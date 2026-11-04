@@ -4,6 +4,7 @@ import { toast } from "sonner";
 import { Field, Select } from "./FormPrimitives";
 import useOperationalRecovery from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
+import { browserZone, zoneOptions } from "../../lib/barnZones";
 
 const FACILITY_TYPES = [
   { v: "private",  l: "Private" },
@@ -17,6 +18,7 @@ const FACILITY_TYPES = [
 
 const BarnStep = ({ onAnyChange }) => {
   const [barn, setBarn] = useState({});
+  const [suggestedZone, setSuggestedZone] = useState(null);
   const [baseVersion, setBaseVersion] = useState(null);
   const [currentSource, setCurrentSource] = useState(null);
   const baseline = useRef({});
@@ -34,7 +36,14 @@ const BarnStep = ({ onAnyChange }) => {
     try {
       const { data } = await api.get("/onboarding/sources/barn", requestConfig);
       if (!current()) return;
-      baseline.current = rawProfile(data.data); setBarn(baseline.current); setBaseVersion(data.source_version);
+      setBaseVersion(data.source_version);
+      // Only a barn the server says has no zone is preselected: a stored New York may be a real choice, and whoever opens this may be travelling.
+      const stored = data.data.timezone_stored !== false;
+      const suggestion = stored ? null : browserZone();
+      setSuggestedZone(suggestion);
+      const profile = rawProfile(data.data);
+      baseline.current = stored ? profile : { ...profile, timezone: suggestion || "" }; // with no suggestion, nothing is picked for them
+      setBarn(baseline.current);
     } catch { if (current()) editor.setError("The facility profile could not be loaded. Reopen this form to try again."); }
   // The captured request identity is stable for this mounted editor.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -60,7 +69,8 @@ const BarnStep = ({ onAnyChange }) => {
         <Field label="Barn name" value={barn.name} onChange={(v) => update({ name: v })} placeholder="Barn name" testid="barn-name" />
         <Select label="Facility type" value={barn.facility_type} onChange={(v) => update({ facility_type: v })} options={FACILITY_TYPES} testid="barn-type" />
         <Field label="Address" value={barn.address} onChange={(v) => update({ address: v })} placeholder="Barn address" testid="barn-address" />
-        <Field label="Timezone" value={barn.timezone} onChange={(v) => update({ timezone: v })} placeholder="America/New_York" testid="barn-tz" />
+        <Select label="Timezone" value={barn.timezone} onChange={(v) => update({ timezone: v })} options={zoneOptions(barn.timezone).map((z) => ({ v: z, l: z }))} testid="barn-tz" />
+        {suggestedZone && barn.timezone === suggestedZone && <p className="text-[12.5px] text-equine-silver/70 md:col-start-2" data-testid="barn-tz-suggested">Suggested from this device. Save to use it.</p>}
         <Field label="Contact email" type="email" value={barn.contact_email} onChange={(v) => update({ contact_email: v })} placeholder="contact@your-domain.com" testid="barn-email" />
         <Field label="Contact phone" value={barn.contact_phone} onChange={(v) => update({ contact_phone: v })} placeholder="Phone number" testid="barn-phone" />
         <Field label="Logo URL" value={barn.logo_url} onChange={(v) => update({ logo_url: v })} placeholder="https://…" testid="barn-logo" />

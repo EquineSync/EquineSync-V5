@@ -10,9 +10,9 @@ import {useAuth} from "../context/AuthContext";
 import useNotificationSettings from "../hooks/useNotificationSettings";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { Card } from "./Primitives";
+import { zoneOptions } from "../lib/barnZones";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
-const ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu", "America/Toronto", "America/Vancouver", "Europe/London", "Europe/Dublin", "Australia/Sydney", "UTC"];
 
 export default function QuietHoursCard(props) { const {user}=useAuth();return <QuietHoursWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id])} {...props}/>;}
 function QuietHoursWorkspace({className=""}) {
@@ -21,7 +21,7 @@ function QuietHoursWorkspace({className=""}) {
   const set=patch=>setBarn({...barn,...patch});
   const save=async e=>{e.preventDefault();if(await editor.execute("save",barn))toast.success("Barn clock saved");};
   const busy=editor.busy;
-  const tzOptions = ZONES.includes(barn.timezone) || !barn.timezone ? ZONES : [barn.timezone, ...ZONES];
+  const tzOptions = zoneOptions(barn.timezone);
   return (
     <Card className={className} data-testid="quiet-hours-card">
       <div className="label-eyebrow">Barn clock</div>
