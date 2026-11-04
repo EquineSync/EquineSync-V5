@@ -43,6 +43,16 @@ def task(tid, horse_id, category="vet", **extra):
             "scheduled_at": when, "title": f"{tid} title", **extra}
 
 
+@pytest.mark.parametrize("no_id", [None, ""])
+def test_no_id_owns_nothing_even_a_horse_with_no_owner_fields(isolated_app_database, no_id):
+    from core.leasee_grants import owner_clause
+
+    isolated_app_database.horses.insert_many([{"id": "h_unowned", "barn_id": BARN}, co_owned("h_owned", "owner_id", "member")])
+    assert isolated_app_database.horses.count_documents(owner_clause(no_id)) == 0
+    assert isolated_app_database.horses.count_documents({"id": "h_unowned", **owner_clause(no_id)}) == 0
+    assert isolated_app_database.horses.count_documents(owner_clause("member")) == 1
+
+
 @pytest.fixture
 def upcoming_db(isolated_app_database):
     d = isolated_app_database
