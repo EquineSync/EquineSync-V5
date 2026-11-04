@@ -91,6 +91,29 @@ def test_barn_owners_plan_barn_wide_and_staff_who_carry_out_the_plan_do_not(clie
     assert turnout(db, "h_duke")["turnout_group"] == "Mares"
 
 
+def test_the_people_offered_are_the_people_a_designation_accepts(client, db, on):
+    db.users.insert_many([{"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": "barn_far",
+                           "email_verified": True, "account_status": "active", "role_status": "active"}
+                          for uid, role in (("guest_cpa", "groom"), ("boarder_cpa", "groom"))])
+    db.account_memberships.insert_many([
+        {"id": "mg", "user_id": "guest_cpa", "barn_id": BARN, "account_type": "facility", "membership_status": "active", "role": "groom", "source": "invite"},
+        {"id": "mb", "user_id": "boarder_cpa", "barn_id": BARN, "account_type": "facility", "membership_status": "active", "role": "horse_owner", "source": "invite"}])
+    people = client.get("/api/turnout-plans/designees/people", headers=h("mgr_cpa"))
+    assert people.status_code == 200, people.text
+    offered = {p["id"]: p["role"] for p in people.json()}
+    assert offered["guest_cpa"] == "groom" and "boarder_cpa" not in offered       # staff here by membership, not a boarder
+    assert not {"mgr_cpa", "own_cpa"} & set(offered)                              # operators plan anyway
+    for uid in offered:
+        added = client.post("/api/turnout-plans/designees", headers=h("mgr_cpa"), json={"user_id": uid})
+        assert added.status_code == 200, added.text
+    mine = client.get("/api/turnout-plans/designees/people", headers=h("trainer_cpa")).json()
+    assert "trainer_cpa" not in [p["id"] for p in mine] and "groom_cpa" in [p["id"] for p in mine]
+
+
+def test_only_those_who_designate_can_read_the_people(client, db, on):
+    assert client.get("/api/turnout-plans/designees/people", headers=h("groom_cpa")).status_code == 403
+
+
 def test_a_designee_plans_within_the_designators_scope(client, db, on):
     assert client.post("/api/turnout-plans/designees", headers=h("trainer_cpa"), json={"user_id": "groom_cpa"}).status_code == 200
     assert client.patch(PROFILE.format("h_comet"), headers=h("groom_cpa"),

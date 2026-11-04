@@ -26,6 +26,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_on()
         return await tp.list_designees(db, user, resolve_barn_id(user))
 
+    @router.get(f"{root}/people")
+    async def designee_people(user=Depends(get_current_user)):
+        _require_on()
+        return await tp.designee_people(db, user, resolve_barn_id(user))
+
     @router.post(root)
     async def designate(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _require_on()

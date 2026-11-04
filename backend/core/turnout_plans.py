@@ -283,6 +283,20 @@ async def list_designees(db, user, barn_id: str) -> List[Dict[str, Any]]:
     return await db[DESIGNEES].find(query, {"_id": 0}).to_list(500)
 
 
+async def designee_people(db, user, barn_id: str) -> List[Dict[str, Any]]:
+    """Whom this person can designate, by the check ``designate`` makes: staff here at home or by membership, which the
+    staff directory can't offer. Operators plan anyway, so they aren't offered, and nor is the reader."""
+    if _role(user) not in OPERATORS | {"trainer"}:
+        raise HTTPException(403, "Only operators see turnout designees.")
+    from core.barn_members import members  # call time: harnesses stub core modules
+    from core.facility_maintenance import barn_principals
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+    roles = set(STAFF_ASSIGNMENT_TARGET_ROLES) - OPERATORS
+    people = await barn_principals(db, barn_id, list(await members(db, barn_id, roles)))
+    return sorted(({"id": p["id"], "name": p["name"], "role": p["role"]} for p in people.values()
+                   if p.get("role") in roles and p["id"] != user.get("id")), key=lambda p: (str(p["name"]).lower(), p["id"]))
+
+
 async def designate(db, user, barn_id: str, target_id: Any, revoke: bool = False) -> Dict[str, Any]:
     """An operator or trainer designates a current staff member of this barn.
     A designator ends their own designations; an operator may end any."""
