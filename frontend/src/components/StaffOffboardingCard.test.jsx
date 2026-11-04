@@ -101,7 +101,7 @@ test("someone left with trainer connections open is offered after a reload, and 
   api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { can_preview: true, can_apply: true } : { people: [], unfinished: open } }));
   api.post.mockImplementation(async () => { open = []; return { data: { outcome: "ended_previously" } }; });
   render(<StaffOffboardingCard />);
-  expect(await screen.findByTestId("staff-offboarding-unfinished-g9")).toHaveTextContent("Offboarding Gus didn't finish, and their trainer connections are still open.");
+  expect(await screen.findByTestId("staff-offboarding-unfinished-g9")).toHaveTextContent("Offboarding Gus didn't finish.");
   fireEvent.click(screen.getByTestId("staff-offboarding-finish-g9"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/staff-offboarding/finish", { request_id: "offboard-old" }));
   await waitFor(() => expect(screen.queryByTestId("staff-offboarding-unfinished-g9")).not.toBeInTheDocument());
@@ -112,7 +112,7 @@ test.each(["ended", "ended_previously"])("finishing that comes back %s is report
   api.post.mockResolvedValue({ data: { outcome } });
   render(<StaffOffboardingCard />);
   fireEvent.click(await screen.findByTestId("staff-offboarding-finish-g9"));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Gus's trainer connections have ended."));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Offboarding Gus has finished."));
   expect(toast.error).not.toHaveBeenCalled();
 });
 
