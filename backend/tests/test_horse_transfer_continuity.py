@@ -362,12 +362,17 @@ def test_the_completed_transfer_note_stamps_the_change_of_hands(monkeypatch):
         app.include_router(horse_routes.build_router(db=db, get_current_user=current, list_collection=None,
                                                      clean=lambda row: {k: v for k, v in row.items() if k != "_id"},
                                                      new_id=lambda: uuid4().hex), prefix="/api")
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"primary_owner_id": "seller", "owner_user_id": "seller",
+                                                            "secondary_owner_ids": ["co-seller"], "owner_user_ids": ["seller"]}})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as c:
             done = await c.post("/api/horses/h-1/transfer", json={"to_owner_id": "sam", "reason": "Sold",
                                                                   "transfer_status": "completed"})
             assert done.status_code == 200, done.text
         horse = await db.horses.find_one({"id": "h-1"})
         assert horse["owner_id"] == "sam" and horse["ownership_transfer_last_at"]
+        # The seller stays an owner through no field, or they could still give a grant.
+        assert (horse["primary_owner_id"], horse["owner_user_id"], horse["secondary_owner_ids"], horse["owner_user_ids"]) \
+            == ("sam", "sam", [], ["sam"])
     _run(check, monkeypatch, staged=False)
 
 
