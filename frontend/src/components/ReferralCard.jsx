@@ -22,7 +22,7 @@ const refusal = (error, fallback) => {
 // only then; a closed one with nothing given says so.
 const standing = (row) => {
   const credit = row.your_credit;
-  if (credit === "granted") return ["success", "Free time added"];
+  if (credit === "granted") return ["success", "Earned"];   // true of today's balance credit and of Finance's redeemable code
   if (credit === "store_offer_owed") return ["neutral", "Not available yet for app store plans"];   // nothing issues store offers yet
   if (row.status !== "pending") return ["neutral", "Closed"];   // void, or credited without this person
   if (typeof credit === "string" && credit.startsWith("held")) return ["warning", "Free time on hold"];
