@@ -575,25 +575,27 @@ async def already_sent_today(db, owner_user_id: str, for_date: str) -> bool:
 
 async def _record_owners(db, known: Set[str]) -> List[dict]:
     """Adults a horse's record names as owner whose account holds another role (founder, 4 Nov 2026: they get the full
-    digest and recap). Selected by the person, not the horse: a minor, or anyone whose age isn't known, is never added,
-    so a rider's login that owns a horse isn't newly emailed here."""
+    digest and recap). Selected by the person, not the horse: a known minor is never added, nor anyone the minor rules
+    list, which includes a rider's login with no age. Another account with no age counts as an adult's, as it does
+    everywhere (founder C26). A failure here leaves the rest out and costs nobody else their digest."""
     from core.barn_members import PERSON_PROJECTION, person_is_current
     from core.horse_documents import owner_user_ids
     from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, known_minor
     from core.minor_communication import resolve_minor_recipients
     fields = {field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}
-    horses = await db.horses.find({}, {"_id": 0, "barn_id": 1, **fields}).to_list(None)
-    barns = {uid: h.get("barn_id") or "" for h in horses for uid in owner_user_ids(h)}
-    wanted = sorted(set(barns) - known)
-    if not wanted:
-        return []
-    people = await db.users.find({"id": {"$in": wanted}}, PERSON_PROJECTION).to_list(len(wanted))
     adults = []
-    for person in people:
-        uid, barn = person["id"], barns[person["id"]]
-        if person_is_current(person) and not await known_minor(db, uid, barn) \
-                and not await resolve_minor_recipients(db, barn_id=barn, user_ids=[uid]):
-            adults.append(person)
+    try:
+        horses = await db.horses.find({}, {"_id": 0, "barn_id": 1, **fields}).to_list(None)
+        barns = {uid: h.get("barn_id") or "" for h in horses for uid in owner_user_ids(h)}
+        wanted = sorted(set(barns) - known)
+        people = await db.users.find({"id": {"$in": wanted}}, PERSON_PROJECTION).to_list(len(wanted)) if wanted else []
+        for person in people:
+            uid, barn = person["id"], barns[person["id"]]
+            if person_is_current(person) and not await known_minor(db, uid, barn) \
+                    and not await resolve_minor_recipients(db, barn_id=barn, user_ids=[uid]):
+                adults.append(person)
+    except Exception:  # noqa: BLE001 - fails closed: whoever isn't confirmed adult stays out
+        logger.exception("digest: owners on a horse record could not all be read; %d kept", len(adults))
     return adults
 
 

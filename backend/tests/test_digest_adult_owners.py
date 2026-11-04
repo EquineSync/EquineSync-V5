@@ -64,12 +64,31 @@ def test_the_weekly_recap_reaches_the_same_people():
     _scenario(check)
 
 
-def test_an_owner_found_on_a_record_gets_the_care_sections_not_updates_only():
+def test_a_membership_reader_who_owns_on_a_record_gets_the_care_sections_once(monkeypatch):
+    # Someone in the updates-only group who is also an adult owner gets the full digest, and only one.
+    monkeypatch.setenv("COMMS_FEATURES", "owner_update_email")
+
     async def check(db, mailer, mails):
         await seed(db)
+        await db.account_memberships.insert_one({"id": "m_coach", "user_id": "coach", "barn_id": "barn_d", "account_id": "barn_d",
+                                                 "account_type": "facility", "role": "horse_owner", "membership_status": "active"})
         await D.run_daily_digest_pass(db, mailer)
-        body = next(m for m in mails if m["to"] == "coach@example.test")
-        assert "H_Coach" in body["text"] or "H_coach" in body["text"]
+        to_coach = [m for m in mails if m["to"] == "coach@example.test"]
+        assert len(to_coach) == 1 and "H_Coach" in to_coach[0]["text"]
+    _scenario(check)
+
+
+def test_a_failure_in_this_selection_costs_nobody_else_their_digest(monkeypatch):
+    async def broken(*_a, **_k):
+        raise RuntimeError("the age read failed")
+    monkeypatch.setattr("core.leasee_grants.known_minor", broken)
+
+    async def check(db, mailer, mails):
+        await seed(db)
+        await db.horses.insert_one({"id": "h_own1", "barn_id": "barn-a", "name": "Own", "owner_id": "own1"})
+        await db.task_events.insert_one({**event("h_own1"), "id": "ev_own1", "barn_id": "barn-a"})
+        await D.run_daily_digest_pass(db, mailer)
+        assert {m["to"] for m in mails} == {"own1@example.com"}   # fails closed: unconfirmed people stay out
     _scenario(check)
 
 
