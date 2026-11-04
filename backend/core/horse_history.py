@@ -40,11 +40,18 @@ def _fields(updates: Any) -> str:
     return ", ".join(names)
 
 
-def _lifecycle_item(row: Dict[str, Any], horse_id: str, staff: bool) -> Optional[Dict[str, Any]]:
+def _changed_by(payload: Dict[str, Any]) -> str:
+    """Founder C83: who changed it is part of the record, and the barn acting for no owner on file says so."""
+    if payload.get("source") != "identity_edit":
+        return "Identity corrected"
+    return "Changed by the barn, no owner on file" if payload.get("acting") == "management_for_no_owner" else "Changed by the owner"
+
+
+def _lifecycle_item(row: Dict[str, Any], horse_id: str, staff: bool, passport_reader: bool) -> Optional[Dict[str, Any]]:
     kind, payload = row.get("event_type"), row.get("payload") or {}
     if kind == "horse.correction_applied":
         fields = _fields(payload.get("updates"))
-        title = f"Identity corrected: {fields}" if fields else "Identity corrected"
+        title = f"{_changed_by(payload)}: {fields}" if fields else _changed_by(payload)
     elif kind == "horse.correction_recorded":
         title = "Identity note recorded"
     elif kind == "horse.passport_recorded":
@@ -56,6 +63,8 @@ def _lifecycle_item(row: Dict[str, Any], horse_id: str, staff: bool) -> Optional
     else:
         return None
     note = payload.get("reason") if kind != "horse.passport_recorded" else None
+    if payload.get("source") == "identity_edit" and not passport_reader:
+        note = None   # this note is part of the passport (founder C83), which a trainer or a groom does not read
     return _item(row.get("id"), kind, row.get("created_at"), title, horse_id, note=note if isinstance(note, str) else None,
                  actor=row.get("actor_user_id"), staff=staff)
 
@@ -79,13 +88,13 @@ def _life_item(fact: Dict[str, Any], horse_id: str, zone, staff: bool) -> Dict[s
                  asserted_at=asserted_at, asserted_date=asserted if asserted_at else None)
 
 
-async def events(db, *, horse_id: str, barn_id: str, zone, staff: bool) -> List[Dict[str, Any]]:
+async def events(db, *, horse_id: str, barn_id: str, zone, staff: bool, passport_reader: bool = False) -> List[Dict[str, Any]]:
     """This horse's identity, passport and lifecycle events as timeline items: lifecycle rows of this barn, and the
     horse's life facts. ``staff`` adds the reason and the recorder; the caller has already decided the reader may see
     the horse's history, and that the horse is in this barn."""
     from core import hlc_features, horse_life_facts as life
     rows = await db.horse_lifecycle_events.find({"horse_id": horse_id, "barn_id": barn_id}, {"_id": 0}).sort("created_at", -1).to_list(ROW_LIMIT)
-    items = [i for i in (_lifecycle_item(r, horse_id, staff) for r in rows) if i]
+    items = [i for i in (_lifecycle_item(r, horse_id, staff, passport_reader) for r in rows) if i]
     if hlc_features.enabled(life.FEATURE):
         # A life fact follows the horse to a new barn, as the life-fact page and the passport read it.
         facts = await db[life.COLLECTION].find({"horse_id": horse_id}, {"_id": 0}).sort("recorded_at", -1).to_list(ROW_LIMIT)
