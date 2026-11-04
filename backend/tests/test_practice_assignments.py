@@ -419,6 +419,18 @@ def test_a_bad_draft_reference_saves_nothing(client, lane, reference):
     assert lane.practice_items.count_documents({}) == 0
 
 
+def test_a_draft_that_cannot_be_read_saves_nothing(client, lane, monkeypatch):
+    from fastapi import HTTPException
+    from core import ai_practice_checklist
+
+    async def unreadable(db, reader, job_id, point):
+        raise HTTPException(503, {"code": "ai_original_source_unavailable", "message": "Unavailable."})
+    monkeypatch.setattr(ai_practice_checklist, "_cited", unreadable)
+    _draft(lane)
+    assert _save(client, "pa-ai-10").status_code == 503
+    assert lane.practice_items.count_documents({}) == 0
+
+
 def test_another_kinds_summary_is_not_a_draft(client, lane):
     _draft(lane)
     lane.ai_draft_jobs.update_one({"id": "job_chk"}, {"$set": {"cited_summary_context.kind": "lesson-prep"}})

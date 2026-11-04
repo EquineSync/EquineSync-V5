@@ -106,6 +106,16 @@ test("a refusal after a reused request id still says the later edit was not save
   expect(await screen.findByRole("status")).toHaveTextContent("1 added. 1 had already been added, so the later edit was not saved. Restricted.");
 });
 
+test("a draft the server can't read says so, and doesn't suggest an item may have been added", async () => {
+  await open();
+  await draftItems();
+  api.post.mockRejectedValueOnce({ response: { status: 503, data: { detail: { code: "ai_original_source_unavailable", message: "The original source text is unavailable." } } } });
+  fireEvent.click(screen.getByTestId("practice-draft-confirm"));
+  const status = await screen.findByRole("status");
+  expect(status).toHaveTextContent("The original source text is unavailable.");
+  expect(status).not.toHaveTextContent("may have been added");
+});
+
 test("two items with the same text are two items", async () => {
   await open();
   await draftItems();
