@@ -107,6 +107,16 @@ test("someone left with trainer connections open is offered after a reload, and 
   await waitFor(() => expect(screen.queryByTestId("staff-offboarding-unfinished-g9")).not.toBeInTheDocument());
 });
 
+test.each(["connections_open", "work_moved_not_ended"])("finishing that comes back %s isn't reported as done", async (outcome) => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { can_preview: true, can_apply: true } : { people: [], unfinished: [{ id: "g9", name: "Gus", request_id: "offboard-old" }] } }));
+  api.post.mockResolvedValue({ data: { outcome } });
+  render(<StaffOffboardingCard />);
+  fireEvent.click(await screen.findByTestId("staff-offboarding-finish-g9"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("That didn't finish for Gus. Try again."));
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(screen.getByTestId("staff-offboarding-unfinished-g9")).toBeInTheDocument();
+});
+
 test("a run someone else already finished leaves the list on a failed try", async () => {
   let open = [{ id: "g9", name: "Gus", request_id: "offboard-old" }];
   api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { can_preview: true, can_apply: true } : { people: [], unfinished: open } }));

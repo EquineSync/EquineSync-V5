@@ -111,8 +111,8 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
     setBusy(true);
     try {
       const { data } = await api.post("/staff-offboarding/finish", { request_id: row.request_id });
-      if (data?.outcome === "connections_open") toast.error(`${row.name}'s trainer connections still didn't end. Try again.`);
-      else toast.success(`${row.name}'s trainer connections have ended.`);
+      if (["ended", "ended_previously"].includes(data?.outcome)) toast.success(`${row.name}'s trainer connections have ended.`);
+      else toast.error(`That didn't finish for ${row.name}. Try again.`);
     } catch (err) {
       toast.error(refusal(err, "That didn't finish. You can try again."));
     } finally {
