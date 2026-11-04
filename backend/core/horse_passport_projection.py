@@ -199,6 +199,10 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
     if cleared_chip_conflict:
         disputes.setdefault("microchip_number", "The passport record still carries a microchip number that a profile "
                                                 "correction cleared; the barn has not reconciled them.")
+    if identity.enabled():   # founder C84: a value someone has asked the owner to change is disputed until they answer
+        from core import horse_identity_requests as requests
+        for row in await requests.open_fields(db, horse):
+            disputes.setdefault(row, "A change to this is waiting for the owner.")
     for field, entry in fields.items():
         entry.update({"disputed": field in disputes, "disputed_reason": disputes.get(field)})
     recorded = identity.passport_recorded(passport)

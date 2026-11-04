@@ -46,6 +46,29 @@ test("Find a lesson time shows only when the server says this person may ask", a
   off.unmount();
 });
 
+test.each([["America/Chicago", /5:00\sPM CT/], ["America/New_York", /6:00\sPM ET/]])("a lesson reads on the barn's clock, zone named, in %s", async (zone, hour) => {
+  api.get.mockResolvedValue({ data: { ...data, barn_timezone: zone } });
+  render(view());
+  expect(await screen.findByText(hour)).toBeInTheDocument();
+});
+
+test("a package's expiry reads on the barn's clock, zone named, because it is a cutoff against lesson times", async () => {
+  mockUser.role = "parent";
+  api.get.mockResolvedValue({ data: { ...data, barn_timezone: "America/New_York", allowances: [
+    { id: "package:soon", rider_id: "rider", kind: "package_credits", label: "Ten lessons", total: 10, remaining: 7, expires_at: "2099-01-01T17:00:00+00:00", expired: false }] } });
+  render(view());
+  expect(await screen.findByTestId("my-lessons-expiry-package:soon")).toHaveTextContent(/12:00\sPM ET\.$/);
+});
+
+test("a lesson and its preparation show the same barn time", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/preparation") ? { preparation: { lesson_id: "lesson", method: "recorded_lesson_checklist", available: true, read_only: true, source: {}, checklist: [], questions: [], message: "",
+    facts: { rider_name: "Riley", start_time: data.lessons[0].start_time, duration_min: 45 } } } : { ...data, barn_timezone: "America/New_York" } }));
+  render(view());
+  await userEvent.click(await screen.findByRole("button", { name: "Prepare for lesson" }));
+  await screen.findByText("Riley");
+  expect(screen.getAllByText(/6:00\sPM ET/)).toHaveLength(2);
+});
+
 test("account or facility change immediately hides former records and ignores delayed response", async () => {
   const replies = [];
   api.get.mockImplementation(() => new Promise((resolve) => replies.push(resolve)));
@@ -111,4 +134,20 @@ test("an expiring package says when its credits expire, and an expired one says 
   expect(screen.getByTestId("my-lessons-expiry-package:gone")).toHaveTextContent(/^Expired .*cover only lessons that started before then\.$/);
   expect(screen.queryByTestId("my-lessons-expiry-package:never")).not.toBeInTheDocument();
   expect(screen.getByText("Package credits: 2 remaining of 5.")).toBeInTheDocument();  // the balance stays shown
+});
+
+test("the practice list shows only where the server says practice is on, for each role that reaches this page", async () => {
+  for (const role of ["rider", "parent", "horse_owner"]) {
+    mockUser = { id: "adult", barn_id: "barn-a", role, minor_status: "adult" };
+    api.get.mockResolvedValue({ data });
+    const off = render(view());
+    await screen.findByRole("heading", { name: "My rider" });
+    expect(screen.queryByRole("heading", { name: "Practice list" })).not.toBeInTheDocument();
+    off.unmount();
+    api.get.mockResolvedValue({ data: { ...data, practice_available: true } });
+    const on = render(view());
+    expect(await screen.findByRole("heading", { name: "Practice list" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open practice list" })).toBeInTheDocument();
+    on.unmount();
+  }
 });

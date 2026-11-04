@@ -428,7 +428,8 @@ async def _notify(db, row: Dict[str, Any], invoice: Dict[str, Any], *, to: str, 
                    else f"Your dispute on {label} was closed: {result}.")
     for uid in people:
         notice_id = f"{row['id']}-{event}-{row.get('version')}-{uid}"
-        notice = {"id": notice_id, "user_id": uid, "event_id": row["id"], "event_type": f"billing.invoice_dispute.{event}",
+        notice = {"id": notice_id, "user_id": uid, "event_id": row["id"], "barn_id": row.get("barn_id"),
+                  "event_type": f"billing.invoice_dispute.{event}",
                   "category": "billing", "title": "Invoice in dispute" if event == "opened" else "Invoice dispute update",
                   "summary": summary, "link": link, "link_label": "Review", "task_id": None, "subject_horse_ids": [],
                   "occurred_at": _now(), "read_at": None, "created_at": _now()}

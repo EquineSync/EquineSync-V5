@@ -1148,7 +1148,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for payer_user_id in sorted({*(await _payer_recipients(existing)), *([paid_by] if paid_by else [])}):
             from core import in_app_notices  # C47: the one in-app notice writer (call time)
             await in_app_notices.insert_one(db, {
-                "id": str(uuid.uuid4()), "user_id": payer_user_id, "event_id": invoice_id,
+                "id": str(uuid.uuid4()), "user_id": payer_user_id, "event_id": invoice_id, "barn_id": existing.get("barn_id"),
                 "event_type": "provider_invoice.payment_returned", "category": "billing",
                 "title": f"Bank transfer returned for {existing.get('provider_name') or 'a provider'} invoice",
                 "summary": (f"Your bank transfer for the {existing.get('provider_name') or 'provider'} invoice was returned unpaid. "

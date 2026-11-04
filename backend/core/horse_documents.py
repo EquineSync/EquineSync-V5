@@ -71,6 +71,7 @@ READ_TTL_MINUTES = 15
 UPLOAD_TTL_MINUTES = 15
 
 VIEWER_OWNER, VIEWER_FACILITY, VIEWER_PROVIDER = "owner", "facility", "provider"
+VIEWER_MINOR_OWNER = "minor_owner"   # reads as an owner does and writes nothing (founder C103)
 
 SAFE_FIELDS = (
     "id", "horse_id", "horse_name", "barn_id", "owner_user_id", "kind", "kind_label", "title", "filename",
@@ -160,9 +161,19 @@ def _clean_date(value: Optional[str], field: str) -> Optional[str]:
     return str(value)[:32]
 
 
+async def _is_minor(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """A known minor by any age record (founder C26). An explicit unknown age fails closed, as billing_access does; an
+    account with no age at all is an adult's legacy access."""
+    from core.billing_access import is_minor_account
+    from core.leasee_grants import _known_minor
+    account = await db.users.find_one({"id": user.get("id")}, {"_id": 0, "minor_status": 1, "birthdate": 1}) or user
+    return is_minor_account(account) or await _known_minor(db, user.get("id"), horse.get("barn_id") or "")
+
+
 async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str) -> Tuple[Dict[str, Any], str]:
     """The horse and the viewer class, or 404. A provider's access is grant-scoped. FD-27: barn staff the owner
-    removed from the horse read it as if it were not there; the fence never applies to its owner or a provider."""
+    removed from the horse read it as if it were not there; the fence never applies to its owner or a provider.
+    Founder C103: a minor is never an owner independently. One named on the horse reads as ``VIEWER_MINOR_OWNER``."""
     if is_provider_user(user):
         horse = await require_provider_horse_access(db, user, horse_id)
         return horse, VIEWER_PROVIDER
@@ -170,11 +181,16 @@ async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str) -> T
     if not horse:
         raise HTTPException(404, "Horse not found")
     if is_owner_of(user, horse):
-        return horse, VIEWER_OWNER
+        return horse, VIEWER_MINOR_OWNER if await _is_minor(db, user, horse) else VIEWER_OWNER
     if horse.get("barn_id") == resolve_barn_id(user) and has_capability(user, HEALTH_READ) \
             and user.get("id") not in (horse.get(REMOVED_FIELD) or []):
         return horse, VIEWER_FACILITY
     raise HTTPException(404, "Horse not found")
+
+
+def refuse_minor_owner(viewer: str) -> None:
+    if viewer == VIEWER_MINOR_OWNER:
+        raise HTTPException(403, "A minor cannot do this for a horse.")
 
 
 def require_uploader(viewer: str) -> None:
@@ -323,7 +339,7 @@ async def _after_upload(db, user: Dict[str, Any], horse: Dict[str, Any], row: Di
             await _coll(db).update_one({"id": document_id}, {"$set": {"request_id": request["id"]}})
             await notify_users(db, await managers_told(db, horse, row.get("barn_id")), event_type="document.request_fulfilled",
                                title=f"{KIND_LABELS.get(row.get('kind'), 'Document')} received for {horse.get('name')}",
-                               summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", resource_id=document_id, horse_ids=[horse.get("id")])
+                               summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.", barn_id=horse.get("barn_id"), resource_id=document_id, horse_ids=[horse.get("id")])
     elif not row.get("request_id"):
         # A request this document already fulfilled (a failure struck before
         # the link was written): record it, so a later decline can reopen it.
@@ -355,7 +371,7 @@ async def decline_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
         await db[REQUESTS_COLLECTION].update_one({"id": row["request_id"]}, {"$set": {"status": "open", "fulfilled_at": None, "fulfilled_by_document_id": None}})
     await notify_users(db, owner_user_ids(horse), event_type="document.declined",
                        title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was declined",
-                       summary=update["decline_reason"][:240], resource_id=document_id, horse_ids=[horse.get("id")])
+                       summary=update["decline_reason"][:240], barn_id=horse.get("barn_id"), resource_id=document_id, horse_ids=[horse.get("id")])
     row.update(update)
     return safe_document(row)
 
@@ -367,6 +383,7 @@ async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewe
         raise HTTPException(403, "Only barn staff or the owner can revoke a horse document.")
     if viewer == VIEWER_PROVIDER:
         raise HTTPException(403, "A provider cannot revoke a horse document.")
+    refuse_minor_owner(viewer)
     row = await _document_on_horse(db, horse, document_id)
     from core.document_editor_effects import ensure_idle
     ensure_idle(row)
@@ -383,7 +400,7 @@ async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewe
     told = await managers_told(db, horse, row.get("barn_id")) if viewer == VIEWER_OWNER else owner_user_ids(horse)
     await notify_users(db, [t for t in told if t != user.get("id")], event_type="document.revoked",
                        title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was revoked",
-                       summary=update["revoke_reason"][:240], resource_id=document_id, horse_ids=[horse.get("id")])
+                       summary=update["revoke_reason"][:240], barn_id=horse.get("barn_id"), resource_id=document_id, horse_ids=[horse.get("id")])
     row.update(update)
     return safe_document(row)
 
@@ -404,7 +421,7 @@ async def request_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
     await notify_users(db, owner_user_ids(horse), event_type="document.requested",
                        title=f"{row['kind_label']} requested for {horse.get('name')}",
                        summary=(row["note"] or f"Please upload {horse.get('name')}'s {row['kind_label']}") + (f" by {row['due_date'][:10]}" if row["due_date"] else ""),
-                       resource_id=row["id"], horse_ids=[horse.get("id")])
+                       barn_id=horse.get("barn_id"), resource_id=row["id"], horse_ids=[horse.get("id")])
     return row
 
 
@@ -465,7 +482,7 @@ async def sweep_document_expiry(db, *, now: Optional[datetime] = None) -> Dict[s
         await notify_users(db, told, event_type=f"document.{state}",
                            title=f"{label} for {horse.get('name') or 'a horse'} {'expired' if state == 'expired' else 'expires soon'}",
                            summary=f"{'Expired' if state == 'expired' else 'Expires'} {when}. Upload the renewed document to replace it.",
-                           resource_id=row["id"], horse_ids=[row.get("horse_id")], now=now)
+                           barn_id=horse.get("barn_id"), resource_id=row["id"], horse_ids=[row.get("horse_id")], now=now)
         await _coll(db).update_one({"id": row["id"]}, {"$set": {flag: now.isoformat()}})
         counts["expiring_soon" if state == "expiring_soon" else "expired"] += 1
     return counts

@@ -1,21 +1,12 @@
 import React, { useCallback, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { barnTime } from "../lib/barnTime";
 
 // FF-15-R001/R002: Find a lesson time and lesson requests, for the family member who may ask for a rider. A request is
 // only a request: the trainer confirms by booking the lesson. Times load when the panel opens.
 const newRequestId = () => globalThis.crypto?.randomUUID?.() || `lesson-request-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-// A lesson's time reads on the barn's clock, wherever the family is.
-const when = (value, zone) => {
-  const date = new Date(value);
-  if (!value || Number.isNaN(date.valueOf())) return "Time to be confirmed";
-  const format = { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
-  try {
-    return date.toLocaleString([], { ...format, timeZone: zone || undefined });
-  } catch {
-    return date.toLocaleString([], format);
-  }
-};
+const when = (value, zone) => barnTime(value, zone, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
 const STATUS = { pending: "Waiting for the trainer", approved: "Approved", declined: "Declined", withdrawn: "Withdrawn" };
 const refusal = (error, fallback) => {
   const detail = error?.response?.data?.detail;

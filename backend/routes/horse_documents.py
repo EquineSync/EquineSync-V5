@@ -69,7 +69,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "can_revoke": viewer == hdocs.VIEWER_OWNER or staff_writer,
                 "can_correct": viewer in (hdocs.VIEWER_OWNER, hdocs.VIEWER_PROVIDER),
                 # FF-31-R010: present only while the export is switched on.
-                **({"can_export": True} if _media_export_on() else {}),
+                **({"can_export": True} if _media_export_on() and viewer != hdocs.VIEWER_MINOR_OWNER else {}),
                 # FF-10-R007 slice 3: present only while document review is switched on.
                 **care_document_review.list_flags(user, viewer)}
 
@@ -119,6 +119,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/documents/{document_id}/confirm")
     async def confirm_upload(horse_id: str, document_id: str, body: ConfirmIn, request: Request, user=Depends(get_current_user)):
         horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)
+        hdocs.refuse_minor_owner(viewer)
         doc = await hdocs.confirm_upload(db, user, horse, document_id, sha256=body.sha256, byte_size=body.byte_size)
         await audit.record(
             action="horse.document.uploaded", user=user, request=request, barn_id=doc["barn_id"],
@@ -152,6 +153,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         import secrets,hashlib
         from datetime import datetime,timedelta,timezone
         horse,viewer=await hdocs.resolve_horse_for_reader(db,user,horse_id)
+        hdocs.refuse_minor_owner(viewer)
         row=await hdocs.document_for_read(db,horse,document_id)
         if row.get('storage_provider')!='protected_recovery':return hdocs.read_url(row)
         if row.get('status') not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:raise hdocs.HTTPException(409,'Document is not available for sharing')
@@ -173,7 +175,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not grant or _date(grant['expires_at'])<=datetime.now(timezone.utc):raise hdocs.HTTPException(404,'Shared document unavailable')
         sharer=await db.users.find_one({'id':grant['shared_by']})
         if not sharer or sharer.get('disabled') or sharer.get('deleted_at') or sharer.get('account_status') in {'suspended','disabled','deleted'}:raise hdocs.HTTPException(404,'Shared document unavailable')
-        try:horse,_=await hdocs.resolve_horse_for_reader(db,sharer,grant['horse_id'])
+        try:
+            horse,viewer=await hdocs.resolve_horse_for_reader(db,sharer,grant['horse_id'])
+            hdocs.refuse_minor_owner(viewer)
         except hdocs.HTTPException:raise hdocs.HTTPException(404,'Shared document unavailable')
         row=await hdocs.document_for_read(db,horse,grant['document_id'])
         if row.get('status') not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:raise hdocs.HTTPException(404,'Shared document unavailable')

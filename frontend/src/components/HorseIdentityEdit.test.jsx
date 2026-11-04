@@ -20,11 +20,54 @@ test('with the switch off the panel shows nothing',async()=>{
   expect(container).toBeEmptyDOMElement();
 });
 
-test('someone who can only ask sees no edit form here',async()=>{
-  api.get.mockResolvedValue(reading({acting:null,authority:Object.fromEntries(fields.map(f=>[f,'request']))}));
+const asking=(over={})=>reading({acting:null,authority:Object.fromEntries(fields.map(f=>[f,'request'])),...over});
+const open={id:'r1',fields:['breed'],updates:{breed:'Arabian'},previous:{breed:'Morgan'},reason:'Registry paper',requester_name:'Tess',requester_user_id:'trainer'};
+
+test('someone who can only see a horse is shown nothing',async()=>{
+  api.get.mockResolvedValue(reading({acting:null,authority:Object.fromEntries(fields.map(f=>[f,'none']))}));
   const {container}=render(<HorseIdentityEdit horseId='h'/>);
   await waitFor(()=>expect(api.get).toHaveBeenCalled());
   await waitFor(()=>expect(container).toBeEmptyDOMElement());
+});
+
+test('someone who asks always gives a reason, and it goes to the owner',async()=>{
+  api.get.mockResolvedValue(asking());
+  render(<HorseIdentityEdit horseId='h'/>);
+  expect(await screen.findByTestId('identity-ask-note')).toBeInTheDocument();
+  fireEvent.change(screen.getByTestId('identity-name'),{target:{value:'Star'}});
+  fireEvent.change(screen.getByTestId('identity-note'),{target:{value:'Registered name'}});
+  expect(screen.getByTestId('identity-save')).toHaveTextContent('Send to the owner');
+  fireEvent.click(screen.getByTestId('identity-save'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/requests',{updates:{name:'Star'},reason:'Registered name'}));
+});
+
+test('the owner reads a request with both values, and accepts or declines it',async()=>{
+  api.get.mockResolvedValue(reading({requests:[open]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  const row=await screen.findByTestId('identity-request-r1');
+  expect(row).toHaveTextContent('Tess asks to change breed from Morgan to Arabian');
+  expect(row).toHaveTextContent('Registry paper');
+  fireEvent.click(screen.getByTestId('identity-accept-r1'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/requests/r1/accept',{}));
+});
+
+test('a request that went stale says so and the list re-reads',async()=>{
+  api.get.mockResolvedValue(reading({requests:[open]}));
+  api.post.mockRejectedValue({response:{data:{detail:{code:'identity_request_stale',message:"This has changed since the request was made"}}}});
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.click(await screen.findByTestId('identity-decline-r1'));
+  expect(await screen.findByTestId('identity-error')).toHaveTextContent('This has changed since');
+  expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test('the person who asked can withdraw, and nobody else in the list can',async()=>{
+  mockActor={id:'trainer',role:'trainer',barn_id:'barn'};
+  api.get.mockResolvedValue(asking({requests:[open,{...open,id:'r2',requester_user_id:'other'}]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.click(await screen.findByTestId('identity-withdraw-r1'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/requests/r1/withdraw',undefined));
+  expect(screen.queryByTestId('identity-withdraw-r2')).toBeNull();
+  mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
 });
 
 test('a name saves with no note, sending only what changed and the version it read',async()=>{

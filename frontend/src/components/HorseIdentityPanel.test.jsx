@@ -76,3 +76,18 @@ test("a merged profile shows where it went and offers no writes", async () => {
   expect(screen.queryByTestId("horse-passport-edit")).not.toBeInTheDocument();
   expect(screen.queryByTestId("horse-correction-submit")).not.toBeInTheDocument();
 });
+
+test("C81: choosing a duplicate shows what the merge would move and refuse, and nothing while the server doesn't offer it", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 2 }, refused: [{ code: "open_horse_stays", message: "This profile has an open arrival or departure." }],
+    running_money: { recurring_charges: 1 }, name_only_note: "Older records stay." } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  expect(await screen.findByTestId("merge-preview")).toHaveTextContent("Moves to this horse: 2 care.");
+  expect(screen.getByTestId("merge-refused-open_horse_stays")).toBeInTheDocument();
+  expect(screen.getByTestId("merge-running-money")).toBeInTheDocument();
+  expect(api.get).toHaveBeenCalledWith("/horses/h1/merge-preview?source_horse_id=h2");
+  await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
+  expect(screen.getByTestId("horse-reconcile-submit")).toBeDisabled();
+});

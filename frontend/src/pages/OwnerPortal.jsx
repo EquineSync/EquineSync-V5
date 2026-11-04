@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState, useRef } from "react"
 import { useLocation } from "react-router-dom";
 import { api, fmtDate, activeBarn } from "../lib/api";
 import { isMergedHorse, withMergedHorses } from "../lib/ownerNeeded";
+import HorseIdentityEdit from "../components/HorseIdentityEdit";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
 import CuratedTimeline from "../components/CuratedTimeline";
@@ -46,7 +47,8 @@ const normalizeItems = (data) => (Array.isArray(data) ? data : data?.items || []
 export default function OwnerPortal() {const {user}=useAuth();return <OwnerPortalWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role])}/>;}
 function OwnerPortalWorkspace() {
   const { user } = useAuth();
-  const { hash } = useLocation();
+  const { hash, search } = useLocation();
+  const linkedHorse = new URLSearchParams(search).get("horse");
   useEffect(() => {
     if (hash === "#billing") {
       const target = document.getElementById("billing");
@@ -88,7 +90,8 @@ function OwnerPortalWorkspace() {
       if(!current())return;
       const rows = normalizeItems(r.data);
       setHorses(rows);
-      if (rows.length && !activeHorseId) setActiveHorseId((rows.find((h) => !isMergedHorse(h)) || rows[0]).id);
+      // A notice names the horse it is about.
+      if (rows.length && !activeHorseId) setActiveHorseId((rows.find((h) => h.id === linkedHorse) || rows.find((h) => !isMergedHorse(h)) || rows[0]).id);
     });
     if (usesOwnerCareRequests) {
       const ledger = activeHorseId
@@ -103,7 +106,7 @@ function OwnerPortalWorkspace() {
     api.get("/arena-schedule-share",requestConfig)
       .then((r) => {if(current())setArenaBoard(r.data);})
       .catch(() => {if(current())setArenaBoard(null);});
-  }, [activeHorseId, usesOwnerCareRequests, usesOwnerSafeHorseList,capture,requestConfig]);
+  }, [linkedHorse, activeHorseId, usesOwnerCareRequests, usesOwnerSafeHorseList,capture,requestConfig]);
   useEffect(() => { load(); }, [load]);
 
   const editor=useWorkspaceEditor({adapter:"service_request_editor",form,setForm,emptyForm:{horse_id:"",type:"extra_ride",details:"",arena_name:"",requested_date:"",requested_time:"",rental_duration:"1_hour"},label:"Service request",onSuccess:()=>{if(form.horse_id)setActiveHorseId(form.horse_id);load();}});
@@ -236,7 +239,7 @@ function OwnerPortalWorkspace() {
           )}
         </div>
         {activeHorseId ? (
-          <CuratedTimeline horseId={activeHorseId} />
+          <><CuratedTimeline horseId={activeHorseId} />{!isOwner && <HorseIdentityEdit key={activeHorseId} horseId={activeHorseId} />}</>
         ) : (
           <div className="text-equine-inkSoft text-[13px] py-8 text-center">
             No horses linked yet.

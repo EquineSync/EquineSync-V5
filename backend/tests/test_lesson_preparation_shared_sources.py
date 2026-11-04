@@ -274,3 +274,13 @@ def test_a_guardian_who_is_also_the_payer_still_prepares_with_the_homework(clien
     _mislabel(db, "guardian_ps")
     view = prep(client, "l_minor", "guardian_ps")
     assert [x["text"] for x in view["shared_sources"]["homework"]] == ["Heels down at the walk"] and view["ask_trainer"]["thread"] == "guardian"
+
+
+def test_a_trainer_confirmed_ai_item_keeps_its_note_here_too(client, db):
+    # FF-16-R003: the note goes wherever the item's text goes.
+    add(client, "r_adult", "ps-add-ai", "Heels down")
+    db.practice_items.update_one({"create_request_id": "ps-add-ai"}, {"$set": {"ai_drafted": True}})
+    add(client, "r_adult", "ps-add-own", "Sitting trot")
+    homework = prep(client)["shared_sources"]["homework"]
+    assert [(x["text"], x.get("ai_note")) for x in homework] == [
+        ("Heels down", "AI assisted. Trainer confirmed."), ("Sitting trot", None)]

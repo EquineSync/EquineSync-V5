@@ -25,6 +25,8 @@ def matches(row, query):
         actual = field(row, k)
         if k == '$or':
             if not any(matches(row, q) for q in v): return False
+        elif k == '$and':
+            if not all(matches(row, q) for q in v): return False
         elif isinstance(v, dict) and set(v) == {'$in'}:
             if actual not in v['$in']: return False
         elif isinstance(v, dict) and set(v) == {'$nin'}:

@@ -1,4 +1,4 @@
-import { canManageBilling, isPlatformAdmin, canAccessRole, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./permissions";
+import { canManageBilling, isPlatformAdmin, canAccessRole, OWNER_HORSE_LIST_ROLES, OWNER_HORSE_ROLES, CARE_WORKFLOW_ROLES } from "./permissions";
 import { isMinorAccount } from "./billingAccess";
 import { activeBarn } from "./api";
 import { safeLoginReturnPath } from "./loginReturn";
@@ -49,6 +49,22 @@ export const ROLE_INTAKE_PATHS = {
   manager: "/role-intake/manager",
   staff: "/role-intake/staff",
 };
+
+// FF-01-R010 (slice 4): the role(s) each /role-home/:profile and
+// /role-intake/:profile page serves, matching the intake APIs' own gates.
+// Any other role is sent to its own landing, never shown another role's home.
+export const ROLE_PROFILE_ROLES = {
+  rider: ["rider"],
+  guardian: ["parent"],
+  owner: ["horse_owner"],
+  "barn-owner": ["barn_owner"],
+  trainer: ["trainer"],
+  manager: ["barn_manager"],
+  staff: ["groom", "working_student"],
+};
+
+export const isRoleProfileFor = (user, profile) =>
+  (ROLE_PROFILE_ROLES[profile] || []).includes(String(user?.role || "").toLowerCase());
 
 export const SETUP_READINESS_ROLES = ["admin", "barn_owner", "barn_manager"];
 export const SETUP_ELIGIBLE_ROLES = ["admin", "barn_owner", "barn_manager"];
@@ -187,7 +203,7 @@ export const resolveLoginReturnPath = (user, requestedPath) => {
   // A login entry may have been retained by a different account. Use the
   // same explicit role lists as these route guards, never sidebar visibility.
   // Authorized deep links keep their original query, fragment and record IDs.
-  const careRoles = /^\/my-horses(?:\/|$)/.test(pathname) ? OWNER_HORSE_ROLES
+  const careRoles = pathname === "/my-horses" ? OWNER_HORSE_LIST_ROLES : /^\/my-horses(?:\/|$)/.test(pathname) ? OWNER_HORSE_ROLES
     : ["/health", "/stall-rest", "/rehab", "/medications", "/turnout", "/feed", "/incidents"].includes(pathname) ? CARE_WORKFLOW_ROLES : null;
   if (careRoles && !canAccessRole(user, careRoles)) return landing;
   return target;

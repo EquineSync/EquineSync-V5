@@ -222,7 +222,7 @@ async def _notify(db, *, key: str, event: str, horse: Mapping[str, Any], recipie
             try:
                 from core import in_app_notices  # C47: the one in-app notice writer (call time)
                 await in_app_notices.insert_one(db, {
-                    "_id": nid, "id": nid, "user_id": uid, "event_id": key,
+                    "_id": nid, "id": nid, "user_id": uid, "event_id": key, "barn_id": horse.get("barn_id"),
                     "event_type": f"{NOTICE_CATEGORY}.{event}", "category": NOTICE_CATEGORY,
                     "title": title[:200], "summary": summary[:200], "link": "/care/instruction-reviews",
                     "link_label": "Review the change", "task_id": None, "subject_horse_ids": [horse["id"]],
@@ -440,8 +440,8 @@ _HORSE_FIELDS = {"_id": 0, "id": 1, "barn_id": 1, "name": 1, "removed_custodian_
 
 
 def _horse_query(user: Mapping[str, Any], barn_id: str, extra: Mapping[str, Any]) -> Dict[str, Any]:
-    from core.horse_scope import removed_custodian_exclusion
-    return {**extra, "barn_id": barn_id, **removed_custodian_exclusion(dict(user))}
+    from core.horse_scope import with_fence
+    return with_fence({**extra, "barn_id": barn_id}, dict(user))
 
 
 async def _horse(db, user: Mapping[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:

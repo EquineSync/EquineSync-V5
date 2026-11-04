@@ -34,6 +34,11 @@ broadcasts, message notices) passes ``already_routed=True`` and is written as
 given. Marking a row read and other updates are not creation and stay where they
 are.
 
+A row that names a barn (``barn_id``) other than its reader's home barn says which one in its title and summary (the
+bell shows the summary): someone who works at a second barn gets notices from it, and nothing else on the row shows
+which barn they are about (the bell opens that barn for them). Rows without a barn, and rows for the reader's own
+barn, are written as given. A guardian's copy says the same as the row it copies.
+
 Every row rerouted or held while C47 is on leaves one ids-free audit row
 (``minor_communication.in_app_notice_routed``: the event type, what happened and
 how many guardian copies), so a notice a minor did not get is visible.
@@ -184,8 +189,33 @@ async def _write_copies(db, copies: List[Dict[str, Any]], session: Any = None) -
     return last, created
 
 
+async def _named(db, row: Mapping[str, Any]) -> Dict[str, Any]:
+    """The row, with the barn in its title and summary when that isn't the reader's home barn. A lookup that
+    fails leaves them as they were: the notice matters more than the label."""
+    barn_id, uid, title = row.get("barn_id"), row.get("user_id"), row.get("title")
+    if not barn_id or not uid or not isinstance(title, str):
+        return row
+    try:
+        from core.tenancy import find_barn_doc, resolve_barn_id
+        person = await db.users.find_one({"id": uid}, {"_id": 0, "barn_id": 1})
+        if person is None or resolve_barn_id(person) == barn_id:
+            return row
+        name = ((await find_barn_doc(db, barn_id, {"_id": 0, "name": 1})) or {}).get("name")
+    except Exception:
+        logger.exception("the barn for a notice to %s could not be named", uid)
+        return row
+    if not isinstance(name, str) or not name.strip():
+        return row
+    named = dict(row)
+    for field in ("title", "summary"):  # a writer's own text may already name the barn
+        if isinstance(row.get(field), str) and name not in row[field]:
+            named[field] = f"{name}: {row[field]}"
+    return named
+
+
 async def insert_one(db, doc: Dict[str, Any], *, already_routed: bool = False, **kwargs) -> Any:
     """``db.notifications.insert_one(doc, **kwargs)``, routed for a minor reader while C47 is on."""
+    doc = await _named(db, doc)
     if already_routed or not _in_effect():
         return await _collection(db).insert_one(doc, **kwargs)
     changed, keep, copies = await _decide(db, doc, _base(doc))
@@ -201,6 +231,9 @@ async def insert_one(db, doc: Dict[str, Any], *, already_routed: bool = False, *
 
 async def insert_many(db, docs: List[Dict[str, Any]], *, already_routed: bool = False, **kwargs) -> Any:
     """``db.notifications.insert_many(docs, **kwargs)``, each row routed while C47 is on."""
+    named = [await _named(db, doc) for doc in docs]
+    if any(new is not old for new, old in zip(named, docs)):
+        docs = named
     if already_routed or not _in_effect():
         return await _collection(db).insert_many(docs, **kwargs)
     kept, notes = [], []
@@ -222,6 +255,10 @@ async def update_one(db, filter: Dict[str, Any], update: Dict[str, Any], *, upse
     """An upsert that creates a row (``{"$setOnInsert": row}``, ``upsert=True``), routed while C47 is on.
     Any other update is passed through unchanged."""
     row = (update or {}).get("$setOnInsert")
+    if upsert and isinstance(row, dict) and set(update) == {"$setOnInsert"}:
+        named = await _named(db, row)
+        if named is not row:
+            row, update = named, {"$setOnInsert": named}
     if (already_routed or not _in_effect() or not upsert or not isinstance(row, dict)
             or set(update) != {"$setOnInsert"}):
         return await _collection(db).update_one(filter, update, upsert=upsert, **kwargs)

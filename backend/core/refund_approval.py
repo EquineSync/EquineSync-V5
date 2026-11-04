@@ -254,7 +254,8 @@ async def _notify(db, row: Dict[str, Any], invoice: Dict[str, Any], *, exclude: 
         notice_id = f"{row['id']}-requested-{uid}"
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
-            "id": notice_id, "user_id": uid, "event_id": invoice["id"], "event_type": "billing.refund_approval_requested",
+            "id": notice_id, "user_id": uid, "event_id": invoice["id"], "barn_id": invoice.get("barn_id"),
+            "event_type": "billing.refund_approval_requested",
             "category": "billing", "title": "A refund needs a second approval", "summary": summary,
             "link": f"/billing/invoices/{invoice['id']}", "link_label": "Review", "task_id": None,
             "subject_horse_ids": [], "occurred_at": row["created_at"], "read_at": None, "created_at": row["created_at"]}},

@@ -492,7 +492,8 @@ def _owned_by_clause(user_id: str) -> Dict[str, Any]:
 def _in_barn(barn_id: str) -> Dict[str, Any]:
     """A membership row of this barn. account_id only counts when the row has
     no barn_id: a row whose barn_id was corrected (F-30-10) belongs to that barn."""
-    return {"$or": [{"barn_id": barn_id}, {"barn_id": None, "account_id": barn_id}]}
+    from core.barn_members import placed_at  # call time: harnesses stub core modules
+    return placed_at(barn_id)
 
 
 async def _is_staff_at(db, person: Dict[str, Any], barn_id: str) -> bool:

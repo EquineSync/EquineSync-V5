@@ -109,7 +109,8 @@ async def authorize_recovery(db, user, context):
     if actor.get("role") not in DAILY_CHECK_ROLES:
         raise HTTPException(403, "Insufficient role for daily checks.")
     horse = await db.horses.find_one({"id": context.get("subject_id"), "barn_id": resolve_barn_id(actor)})
-    if not horse or actor["id"] in (horse.get("removed_custodian_user_ids") or []): raise HTTPException(404, "Horse not found.")
+    from core.horse_ledger_grants import is_removed_custodian
+    if not horse or is_removed_custodian(actor, horse): raise HTTPException(404, "Horse not found.")
     item = next((c for c in candidates(job.get("draft_result")) if c["candidate_id"] == candidate_id), None)
     if not item:
         raise HTTPException(409, "This care candidate changed. Review the current draft.")

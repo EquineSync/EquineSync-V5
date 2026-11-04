@@ -1,6 +1,6 @@
 import React from "react";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
-import BarnSwitcher from "./BarnSwitcher";
+import BarnSwitcher, { activateBarnContext } from "./BarnSwitcher";
 import { activeBarn } from "../lib/api";
 import { registerRecoveryLifecycle, setRecoveryLeaveHandler } from "../lib/recoveryLifecycle";
 
@@ -50,4 +50,14 @@ test("staying in the recovery dialog does not change context", async () => {
     await waitFor(() => expect(activeBarn.get()).toBeNull());
     expect(window.location.assign).not.toHaveBeenCalled();
   } finally { cleanup(); }
+});
+
+describe("activateBarnContext's target", () => {
+  test.each([["/today", "/today"], ["/horses/h1?tab=identity", "/horses/h1?tab=identity"], [undefined, "/dashboard"],
+    ["https://evil.example/x", "/dashboard"], ["//evil.example", "/dashboard"], ["/\\evil.example", "/dashboard"],
+    ["/\t/evil.example", "/dashboard"], ["/\n/evil.example", "/dashboard"], ["/\r/evil.example", "/dashboard"], ["/\t\\evil.example", "/dashboard"],
+    ["javascript:alert(1)", "/dashboard"], ["", "/dashboard"]])("%s lands on %s", async (path, landing) => {
+    await activateBarnContext("barn_b", path);
+    expect(window.location.assign).toHaveBeenCalledWith(landing);
+  });
 });

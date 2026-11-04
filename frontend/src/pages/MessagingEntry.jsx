@@ -4,10 +4,15 @@ import { OPERATIONAL_MESSAGING_ROLES, PARTICIPANT_MESSAGING_ROLES } from "../lib
 import Messaging from "./Messaging";
 import ParticipantInbox from "./ParticipantInbox";
 import Forbidden from "./Forbidden";
+import { BroadcastsLink } from "./Broadcasts";
 
-export default function MessagingEntry() {
+function MessagingForRole() {
   const { user } = useAuth();
   if (PARTICIPANT_MESSAGING_ROLES.includes(user?.role)) return <ParticipantInbox />;
   if (OPERATIONAL_MESSAGING_ROLES.includes(user?.role)) return <Messaging />;
   return <Forbidden />;
+}
+
+export default function MessagingEntry() {
+  return <><BroadcastsLink /><MessagingForRole /></>;
 }

@@ -120,6 +120,15 @@ def correction_lineage(row):
                          for index, v in enumerate(versions) if isinstance(v, dict)]}
 
 
+def version_source(row):
+    """What a reply is bound to. A reader acknowledging a corrected message changes nothing another reader's reply was
+    written against, so it can't strand one. Rows never corrected hash whole, as they always have: saved replies hold
+    those versions."""
+    if not correction_lineage(row):
+        return row
+    return {key: value for key, value in row.items() if key not in ('read', 'read_by')}
+
+
 async def authorize_row(db, user, context, row):
     if not row or row.get('barn_id') != context['barn_id'] or not ordinary(row):
         deny()
@@ -220,13 +229,17 @@ async def project(db, user, context, row, *, include_replies=True):
     message = {'id': row['id'], 'author': {'name': labels.get(row['from_user_id'], 'Member'), 'is_self': row['from_user_id'] == user['id']},
                'subject': text(row.get('subject')), 'body': text(row.get('body')), 'created_at': row['created_at'], 'state': 'stored', 'attachments': attachments}
     correction = correction_lineage(row)
+    capabilities = dict(CAPABILITIES)
     if correction:
-        message['correction'] = correction
-    version = hashlib.sha256(json.dumps([user['id'], user['role'], context['barn_id'], row, guards], sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
+        from core.provider_messaging import acknowledged_current  # call time: harnesses stub other core modules
+        message['correction'] = {**correction, 'acknowledged': acknowledged_current(row, user['id'])}
+        # Only a corrected message, and only a reader's: general acknowledgment is FF-28-R009 PR 2.
+        capabilities['acknowledge'] = row['from_user_id'] != user['id']
+    version = hashlib.sha256(json.dumps([user['id'], user['role'], context['barn_id'], version_source(row), guards], sort_keys=True, separators=(',', ':'), default=str).encode()).hexdigest()
     result = {'conversation_id': row['id'], 'root_message_id': row['id'], 'lineage_kind': 'legacy_message_root',
             'context': dict(context), 'context_version': version,
             'participants': [{'name': labels.get(uid, 'Member'), 'is_self': uid == user['id']} for uid in sorted(people)],
-            'messages': [message], 'capabilities': dict(CAPABILITIES)}
+            'messages': [message], 'capabilities': capabilities}
     if include_replies:
         from core.participant_replies import augment
         return await augment(db, user, context, row, result)

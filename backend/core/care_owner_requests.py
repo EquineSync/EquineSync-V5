@@ -528,7 +528,7 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
             try:
                 from core import in_app_notices  # C47: the one in-app notice writer (call time)
                 await in_app_notices.insert_one(db, {
-                    "_id": nid, "id": nid, "user_id": uid, "event_id": row["id"],
+                    "_id": nid, "id": nid, "user_id": uid, "event_id": row["id"], "barn_id": row.get("barn_id"),
                     "event_type": f"{NOTICE_CATEGORY}.{event}", "category": NOTICE_CATEGORY,
                     "title": title.format(**words)[:200], "summary": summary.format(**words)[:200],
                     "link": link, "link_label": "Open horse", "task_id": None,

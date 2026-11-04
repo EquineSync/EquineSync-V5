@@ -108,9 +108,9 @@ def test_horse_read_filter_carries_the_exclusion_and_never_loses_the_barn_scope(
     q = horse_scope.horse_read_filter(REMOVED_MANAGER, {"id": "h-bella", "barn_id": "barn-9"})
     assert q["barn_id"] == "barn-1"  # caller-supplied barn never wins (tenancy hardening)
     assert q["id"] == "h-bella"
-    assert q[REMOVED_FIELD] == {"$nin": ["mgr-0"]}
+    assert q["$and"][0]["$or"][0] == {REMOVED_FIELD: {"$nin": ["mgr-0"]}}
     assert horse_scope.removed_custodian_exclusion({}) == {}
-    assert REMOVED_FIELD not in horse_scope.horse_read_filter({"barn_id": "barn-1"})
+    assert "$and" not in horse_scope.horse_read_filter({"barn_id": "barn-1"})
 
 
 def test_a_removed_manager_gets_404_on_the_horse_and_never_sees_it_in_the_list():
