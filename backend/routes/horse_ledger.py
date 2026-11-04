@@ -57,6 +57,7 @@ from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
 from core import leasee_grants as fd08  # FF-07-R004: lessee reads go through the lease
+from core.horse_ledger_grants import is_removed_custodian
 from core.horse_scope import NOT_MERGED
 from core.provider_lessee_reads import is_active_lessee
 from routes.admin_portal._helpers import _redact_stripe_in_string
@@ -591,7 +592,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         # A custodian the owner removed (FD-2026-09-09-27) has no forward
         # access to this horse; the miss reads like any other.
-        if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Horse not found")
 
         # ---- Role branch (fail-closed) ----
@@ -977,7 +978,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Horse not found")
         # FD-2026-09-09-27: a custodian the owner removed from this horse has
         # no forward access to its ledger.
-        if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Horse not found")
         return horse
 
@@ -2693,7 +2694,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Not found.")
         # The staff owner-preview is a horse read too. It cannot restore
         # access that the owner ended through the FD-27 custodian removal.
-        if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
         if role in {"horse_owner", "parent"} or _rider_owner(user, horse):
@@ -2916,7 +2917,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if (user.get("role") or "").strip().lower() not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner/guardian-only.")
         horse = await _load_horse_for_owner_or_404(horse_id, user)   # a rider only for a horse they own
-        if user["id"] in (horse.get("removed_custodian_user_ids") or []):
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Not found.")
         return horse
 
