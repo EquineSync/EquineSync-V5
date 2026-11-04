@@ -32,5 +32,5 @@ def test_every_broadcast_bell_link_is_a_real_page():
 def test_the_screens_read_the_lists_the_routes_return():
     routes = (REPO / "backend" / "routes" / "broadcasts.py").read_text(encoding="utf-8")
     page = (REPO / "frontend" / "src" / "pages" / "Broadcasts.jsx").read_text(encoding="utf-8")
-    for key in ("broadcasts", "threads"):
-        assert f'"{key}":' in routes and f"data?.{key}" in page, key
+    assert '{"broadcasts": await broadcasts.received(' in routes and "data?.broadcasts" in page
+    assert '{"threads": await broadcasts.threads_for(' in routes and "data?.threads" in page

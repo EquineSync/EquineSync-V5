@@ -55,7 +55,7 @@ function ReplyBox({ label, post, onPosted }) {
     <form onSubmit={send} className="mt-5" data-testid="broadcast-reply">
       <label className="block text-sm font-semibold" htmlFor="broadcast-reply-body">{label}</label>
       <textarea id="broadcast-reply-body" className="input-field w-full mt-2" rows={4} maxLength={5000} value={text}
-        onChange={e => edit(e.target.value)} />
+        readOnly={busy} onChange={e => edit(e.target.value)} />
       {error && <p role="alert" className="text-sm mt-2">{error}</p>}
       <button type="submit" className="btn-primary min-h-11 mt-3" disabled={busy || !text.trim()}>{busy ? "Sending" : "Send reply"}</button>
     </form>
@@ -99,7 +99,7 @@ export function BroadcastsReceived() {
   }, []);
   return (
     <div>
-      <PageHeader eyebrow="Messages" title="Broadcasts" subtitle="Sent to you by your barn. Other people who received them never see your replies." />
+      <PageHeader eyebrow="Messages" title="Broadcasts" subtitle="Sent to you by your barn. Your replies go to the barn, and to a guardian if your account has one." />
       {error && <p role="alert">{error}</p>}
       {!rows && !error && <p>Loading…</p>}
       {rows && !rows.length && <Empty>No broadcasts yet.</Empty>}

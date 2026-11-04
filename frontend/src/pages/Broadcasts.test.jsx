@@ -128,6 +128,13 @@ test("a late answer for the last broadcast never replaces the one on screen", as
   expect(screen.getByTestId("broadcast-body")).toHaveTextContent("Second body");
 });
 
+test("the list never tells a minor their replies are hidden from a guardian", async () => {
+  gets({ "/broadcasts/received": received([]) });
+  at("/broadcasts/received", "/broadcasts/received", <BroadcastsReceived />);
+  expect(await screen.findByText(/a guardian if your account has one/)).toBeInTheDocument();
+  expect(screen.queryByText(/never see your replies/)).toBeNull();
+});
+
 test("the list opens each broadcast, and says so when there are none", async () => {
   gets({ "/broadcasts/received": received([BROADCAST]) });
   const { unmount } = at("/broadcasts/received", "/broadcasts/received", <BroadcastsReceived />);
