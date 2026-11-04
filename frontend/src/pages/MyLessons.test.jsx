@@ -135,3 +135,19 @@ test("an expiring package says when its credits expire, and an expired one says 
   expect(screen.queryByTestId("my-lessons-expiry-package:never")).not.toBeInTheDocument();
   expect(screen.getByText("Package credits: 2 remaining of 5.")).toBeInTheDocument();  // the balance stays shown
 });
+
+test("the practice list shows only where the server says practice is on, for each role that reaches this page", async () => {
+  for (const role of ["rider", "parent", "horse_owner"]) {
+    mockUser = { id: "adult", barn_id: "barn-a", role, minor_status: "adult" };
+    api.get.mockResolvedValue({ data });
+    const off = render(view());
+    await screen.findByRole("heading", { name: "My rider" });
+    expect(screen.queryByRole("heading", { name: "Practice list" })).not.toBeInTheDocument();
+    off.unmount();
+    api.get.mockResolvedValue({ data: { ...data, practice_available: true } });
+    const on = render(view());
+    expect(await screen.findByRole("heading", { name: "Practice list" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Open practice list" })).toBeInTheDocument();
+    on.unmount();
+  }
+});

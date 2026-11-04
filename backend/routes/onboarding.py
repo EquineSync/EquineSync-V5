@@ -98,6 +98,10 @@ class BarnSettings(BaseModel):
     quiet_hours_end: Optional[str] = "06:30"
 
 
+class StepAssignmentIn(BaseModel):
+    assignee_user_id: str
+
+
 class LocationIn(BaseModel):
     type: str
     name: str
@@ -424,6 +428,12 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
             for step_id in BN16B_DEFERRED_STEP_IDS
         ]
 
+        from core import setup_step_assignments as assignments
+        if assignments.enabled():   # FF-05-R010: readiness says who has each step
+            holders = {row["step_id"]: row["assignee_name"] for row in (await assignments.current(db, barn_id))["assignments"]}
+            for step in [*required_steps, *optional_steps]:
+                if step["id"] in holders:
+                    step["assigned_to"] = holders[step["id"]]
         required_completed = sum(1 for step in required_steps if step["status"] == "complete")
         can_finalize = actor_role in BN16B_COMPLETION_ROLES
         can_view = actor_role in BN16B_SETUP_ACCESS_ROLES
@@ -511,6 +521,44 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         completed_steps = sum(1 for v in fresh.get("steps", {}).values() if v == "complete")
         fresh["percent"] = round(100 * completed_steps / len(ONBOARDING_STEPS))
         return fresh
+
+    def _assignments_open(user) -> str:
+        """FF-05-R010 (founder C86): the barn's setup roles, behind the switch. An assignment adds no authority."""
+        from core import setup_step_assignments as assignments
+        if not assignments.enabled():
+            raise HTTPException(404, "Not found")
+        _require_readiness_view(user)
+        return resolve_barn_id(user)
+
+    @router.get("/onboarding/assignments")
+    async def read_assignments(user=Depends(get_current_user)):
+        from core import setup_step_assignments as assignments
+        return await assignments.current(db, _assignments_open(user))
+
+    @router.put("/onboarding/assignments/{step_id}")
+    async def assign_step(step_id: str, body: StepAssignmentIn, request: Request, user=Depends(get_current_user)):
+        from core import setup_step_assignments as assignments
+        barn_id = _assignments_open(user)
+        now = _iso(_now_utc())
+        row = await assignments.assign(db, barn_id=barn_id, step_id=step_id, assignee_id=body.assignee_user_id, user=user, now=now)
+        await audit.record(action="setup_step.assigned", user=user, request=request, barn_id=barn_id, resource_type="setup_step",
+                           resource_id=step_id, outcome="success", status_code=200, _db=db,
+                           metadata={"assignee_user_id": row["assignee_user_id"]})
+        if row["assignee_user_id"] != user.get("id"):
+            try:
+                await assignments.tell_assignee(db, row, label=_step_label(step_id), now=now)
+            except Exception:  # noqa: BLE001 - the assignment stands; the page shows it
+                logging.getLogger(__name__).exception("setup step notice failed")
+        return await assignments.current(db, barn_id)
+
+    @router.delete("/onboarding/assignments/{step_id}")
+    async def unassign_step(step_id: str, request: Request, user=Depends(get_current_user)):
+        from core import setup_step_assignments as assignments
+        barn_id = _assignments_open(user)
+        if await assignments.unassign(db, barn_id=barn_id, step_id=step_id):   # nothing to clear is no event
+            await audit.record(action="setup_step.unassigned", user=user, request=request, barn_id=barn_id, resource_type="setup_step",
+                               resource_id=step_id, outcome="success", status_code=200, _db=db, metadata={})
+        return await assignments.current(db, barn_id)
 
     @router.get("/onboarding/readiness")
     async def get_readiness(user=Depends(get_current_user)):

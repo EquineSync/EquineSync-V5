@@ -325,7 +325,7 @@ async def notify_status(db, location: Dict[str, Any], actor: Dict[str, Any]) -> 
         try:
             from core import in_app_notices  # C47: the one in-app notice writer (call time)
             await in_app_notices.insert_one(db, {
-                "_id": nid, "id": nid, "user_id": person_id, "event_id": location["id"],
+                "_id": nid, "id": nid, "user_id": person_id, "event_id": location["id"], "barn_id": location["barn_id"],
                 "event_type": "facility_location.status_changed", "category": "facility",
                 "title": f"{location['name']} is now {location['status'].replace('_', ' ')}",
                 "summary": (location.get("status_reason") or "")[:200],

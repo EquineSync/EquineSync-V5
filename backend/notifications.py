@@ -721,6 +721,27 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
     return list(recipients)
 
 
+async def _roles_in_other_barns(db, user: dict, items: list) -> dict:
+    """{barn id: the reader's role there} for rows from a barn they aren't working in: a row's link is for the page
+    it opens in its own barn, and the bell switches to that barn first. A failed read leaves the links as they were."""
+    if not any(n.get("barn_id") and n["barn_id"] != user.get("barn_id") for n in items):
+        return {}
+    try:
+        from core.active_barn import barns_for
+        return {b["barn_id"]: b["role"] for b in await barns_for(db, user)
+                if b.get("barn_id") != user.get("barn_id") and b.get("role")}
+    except Exception:
+        logger.exception("the reader's roles in their other barns could not be read")
+        return {}
+
+
+async def _with_links(db, user: dict, items: list) -> list:
+    """Each row with the page it opens, for the role held in the row's own barn."""
+    from core.notification_links import with_link
+    roles = await _roles_in_other_barns(db, user, items)
+    return [with_link(n, {**user, "role": roles[n["barn_id"]]} if n.get("barn_id") in roles else user) for n in items]
+
+
 async def _quiet_hold(db, event: dict) -> Optional[str]:
     """G1 WS-E (ES-FEAT-TASKS-011): during the barn's quiet hours a
     non-critical event's email is held until they end. Returns the ISO
@@ -1165,8 +1186,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
                 db, await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(size).to_list(size), user)
         unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})
         # Every notification opens its related page (core/notification_links.py).
-        from core.notification_links import with_link
-        return {"items": [with_link(n, user) for n in items], "unread": unread, "view": view}
+        return {"items": await _with_links(db, user, items), "unread": unread, "view": view}
 
     @router.post("/notifications/{notif_id}/read")
     async def mark_read(notif_id: str, user=Depends(get_current_user)):

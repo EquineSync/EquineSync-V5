@@ -1,3 +1,4 @@
+import SetupAssignmentsCard from "../components/onboarding/SetupAssignmentsCard";
 import React, { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useLocation } from "react-router-dom";
 import { api, track, activeBarn, fmtDateTime } from "../lib/api";
@@ -152,6 +153,8 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
   // Founder C66 (b): horses with no owner (as a CSV import may leave them) stay a to-do until an owner is set.
   const ownerNeeded = readiness?.owner_needed || [];
   const canFinalizeSetup = readiness?.can_finalize === true;
+  // FF-05-R010: who has a step, when anyone does.
+  const holderOf = (id) => [...(readiness?.required_steps || []), ...(readiness?.optional_steps || [])].find((step) => step.id === id)?.assigned_to;
 
   const next = () => leave(async () => {
     // Only current saved records establish readiness. A retained private draft
@@ -211,6 +214,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
       {pageError && <p role="alert" className="mb-4">{pageError}</p>}
       <SetupCompletePanel progress={progress} loadError={loadError || loading} blockers={Array.isArray(readiness?.blockers) ? readiness.blockers : null} />
 
+      {!progress.completed && <SetupAssignmentsCard steps={steps} onChanged={() => refreshReadiness().catch(() => null)} />}
       {readiness && (
         <Card hover={false} className="mb-6" data-testid="setup-readiness-panel">
           <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4">
@@ -330,7 +334,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                     }`}>
                       {isDone ? <Check className="w-3.5 h-3.5" /> : <Ic className="w-3.5 h-3.5" />}
                     </div>
-                    <span className="text-[13px] flex-1 text-left">{s.label}</span>
+                    <span className="text-[13px] flex-1 text-left">{s.label}{holderOf(s.id) ? ` · ${holderOf(s.id)}` : ""}</span>
                     {!s.required && (
                       <span className="text-[9px] tracking-[0.18em] uppercase text-equine-platinum/50">opt</span>
                     )}

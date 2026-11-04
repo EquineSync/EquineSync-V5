@@ -357,7 +357,7 @@ async def _notify(db, doc: Dict[str, Any], now: datetime) -> None:
         try:
             from core import in_app_notices  # C47: the one in-app notice writer (call time)
             await in_app_notices.insert_one(db, {
-                "_id": nid, "id": nid, "user_id": recipient["user_id"], "event_id": doc["id"],
+                "_id": nid, "id": nid, "user_id": recipient["user_id"], "event_id": doc["id"], "barn_id": doc.get("barn_id"),
                 "event_type": "care.help_requested", "category": "care_help",
                 "title": ("Urgent: " if urgent else "") + f"{who} asked for help",
                 "summary": doc["message"][:200], "task_id": doc["task_id"],

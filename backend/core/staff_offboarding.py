@@ -57,12 +57,15 @@ async def _person(db, barn_id: str, staff_user_id: Any) -> Dict[str, Any]:
     row = await db.users.find_one({"id": staff_user_id},
                                   {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1, "barn_id": 1})
     role, here, status_here = None, "home_barn", None
-    if row and row.get("barn_id") == barn_id:
+    from core.barn_members import placed_at  # call time: harnesses stub core modules
+    from core.tenancy import resolve_barn_id
+    if row and resolve_barn_id(row) == barn_id:
         role = row.get("role")
     elif row:
+        # Every staff row placed here, not the first active one: apply ends them all, and an ended row is reported.
         rows = await db.account_memberships.find(
             {"user_id": staff_user_id, "account_type": "facility", "source": {"$ne": "users_mirror"},
-             "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+             "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}, **placed_at(barn_id)},
             {"_id": 0, "role": 1, "membership_status": 1}).to_list(20)
         # An active staff membership here wins over an ended one, whatever order they are read in.
         membership = next((m for m in rows if m.get("membership_status") == MEMBERSHIP_STATUS_ACTIVE), rows[0] if rows else {})

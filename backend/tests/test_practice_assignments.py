@@ -5,6 +5,7 @@ Real app and MongoDB.
 from __future__ import annotations
 
 from datetime import date, datetime, timedelta, timezone
+import json
 
 import pytest
 
@@ -347,3 +348,99 @@ def test_an_account_linked_rider_whose_profile_has_no_age_fails_closed_and_says_
         assert refused.status_code == 403 and "check the rider's student profile" in refused.text
     else:
         assert refused.status_code == 404  # #684: a profile without an age is not adult, so the link does not admit
+
+
+def test_a_completed_lesson_stored_without_an_offset_reads_on_the_barns_clock(client, db):
+    # Schedule on the same page shows the barn's wall clock: the practice list must agree in any browser's zone.
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Denver"}})
+    db.lessons.insert_one({"id": "l_wall", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_pa", "start_time": "2026-10-20T16:00:00", "completed": True})
+    view = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
+    assert view["observed_lessons"][0]["start_time"] == "2026-10-20T16:00:00-06:00"
+
+
+# FF-16-R003: a draft the trainer confirmed. The lane's sources and limits are in test_ai_practice_checklist.py.
+def _draft(db, job="job_chk", user="trainer_pa", lesson="l_adult", status="draft_ready", **extra):
+    db.ai_draft_jobs.insert_one({"_id": job, "id": job, "user_id": user, "barn_id": BARN, "source_type": "cited_summary", "status": status,
+                                 "cited_summary_context": {"kind": "practice-checklist", "subject": lesson}, **extra})
+
+
+def _save(client, rid, job="job_chk", rider="r_adult", **body):
+    return client.post(f"/api/riders/{rider}/practice-items", headers=h(), json={"request_id": rid, "text": "Two-point, 3 x 1 minute", "ai_draft": {"job_id": job}, **body})
+
+
+@pytest.fixture
+def lane(db, monkeypatch):
+    monkeypatch.setenv("AI_FEATURES", "assistant_practice_checklist")
+    db.lessons.insert_one({"id": "l_adult", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_pa", "start_time": "2026-10-21T10:00:00Z"})
+    return db
+
+
+def test_a_confirmed_draft_carries_the_note_to_the_family_and_staff(client, lane):
+    _draft(lane)
+    item = ok(_save(client, "pa-ai-1"))
+    assert item["ai_drafted"] is True and item["ai_note"] == "Drafted with AI, confirmed by your trainer."
+    assert "ai_draft_job_id" not in item
+    family = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
+    assert [(i["text"], i["ai_note"]) for i in family["items"]] == [("Two-point, 3 x 1 minute", "Drafted with AI, confirmed by your trainer.")]
+    assert "ai_draft_job_id" not in json.dumps(family)
+    assert ok(client.get("/api/riders/r_adult/practice", headers=h()))["items"][0]["ai_drafted"] is True
+    # Editing it keeps the note: the trainer's wording, from an AI draft.
+    edited = ok(change(client, item, "pa-ai-2", text="Two-point, 5 x 1 minute"))
+    assert edited["ai_note"] == item["ai_note"]
+    assert lane.practice_items.find_one({"id": item["id"]})["ai_draft_job_id"] == "job_chk"
+    # A resend returns the same item.
+    assert ok(_save(client, "pa-ai-1"))["id"] == item["id"]
+
+
+def test_an_item_the_trainer_wrote_has_no_note_and_a_client_cannot_set_it(client, lane):
+    item = ok(client.post("/api/riders/r_adult/practice-items", headers=h(), json={
+        "request_id": "pa-ai-3", "text": "My own item", "ai_drafted": True, "ai_note": "Forged"}))
+    assert "ai_drafted" not in item and "ai_note" not in item
+    assert "ai_drafted" not in lane.practice_items.find_one({"id": item["id"]})
+
+
+@pytest.mark.parametrize("draft, status", [
+    ({"user": "trainer_2"}, 404), ({"status": "draft_processing"}, 404), ({"status": "draft_failed"}, 404),
+    ({"deleted_at": "2026-11-01"}, 404), ({"lesson": "l_minor"}, 409)])
+def test_a_draft_that_is_not_this_trainers_for_this_rider_is_refused(client, lane, draft, status):
+    _draft(lane, **draft)
+    assert _save(client, "pa-ai-4").status_code == status
+    assert lane.practice_items.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("reference", [{"job_id": "missing"}, {"job_id": {"$ne": None}}, {}, "job_chk", 7])
+def test_a_bad_draft_reference_saves_nothing(client, lane, reference):
+    _draft(lane)
+    response = client.post("/api/riders/r_adult/practice-items", headers=h(), json={"request_id": "pa-ai-5", "text": "x", "ai_draft": reference})
+    assert response.status_code == 404
+    assert lane.practice_items.count_documents({}) == 0
+
+
+def test_another_kinds_summary_is_not_a_draft(client, lane):
+    _draft(lane)
+    lane.ai_draft_jobs.update_one({"id": "job_chk"}, {"$set": {"cited_summary_context.kind": "lesson-prep"}})
+    assert _save(client, "pa-ai-6").status_code == 404
+
+
+def test_a_draft_cannot_be_saved_with_the_lane_off_or_after_the_lesson_is_cancelled(client, lane, monkeypatch):
+    _draft(lane)
+    monkeypatch.delenv("AI_FEATURES")
+    assert _save(client, "pa-ai-7").status_code == 404
+    monkeypatch.setenv("AI_FEATURES", "assistant_practice_checklist")
+    lane.lessons.update_one({"id": "l_adult"}, {"$set": {"status": "cancelled"}})
+    assert _save(client, "pa-ai-7").status_code in (403, 409)
+    assert lane.practice_items.count_documents({}) == 0
+
+
+def test_a_restricted_trainer_is_refused_even_with_a_draft(client, lane):
+    _draft(lane, user="trainer_2")
+    response = client.post("/api/riders/r_adult/practice-items", headers=h("trainer_2"), json={
+        "request_id": "pa-ai-8", "text": "x", "ai_draft": {"job_id": "job_chk"}})
+    assert response.status_code == 403
+
+
+def test_the_audit_says_a_draft_was_confirmed(client, lane):
+    _draft(lane)
+    item = ok(_save(client, "pa-ai-9"))
+    row = lane.audit_log.find_one({"action": "practice_item.added", "resource_id": item["id"]})
+    assert row and row["metadata"]["ai_drafted"] is True

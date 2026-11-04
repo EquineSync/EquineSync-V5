@@ -92,6 +92,7 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
             from core import in_app_notices  # C47: the one in-app notice writer (call time); already routed: HLC routes its own readers (routed / _standing_guardians_only)
             await in_app_notices.update_one(db, {"id": key}, {"$setOnInsert": {
                 "id": key, "user_id": uid, "event_type": f"horse_transfer.{stage}", "category": CATEGORY_TRANSFER,
+                "barn_id": barn_id or transfer.get("source_barn_id"),
                 "title": GUARDIAN_TITLE if as_guardian else title,
                 "summary": GUARDIAN_SUMMARY if as_guardian else summary,
                 "event_id": transfer.get("id"), "task_id": None, "subject_horse_ids": [transfer.get("horse_id")],

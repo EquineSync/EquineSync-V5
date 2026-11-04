@@ -113,7 +113,7 @@ async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List
 
 
 async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, title: str, summary: str,
-                  link: Optional[str] = None, category: str = "turnout") -> List[str]:
+                  link: Optional[str] = None, category: str = "turnout", barn_id: Optional[str] = None) -> List[str]:
     """Write each person's notice (once: the id is per event and person). Returns those whose notice is written."""
     ts = _now()
     written: List[str] = []
@@ -123,6 +123,7 @@ async def _notify(db, user_ids: List[str], *, event_id: str, event_type: str, ti
             from core import in_app_notices  # C47: the one in-app notice writer (call time)
             await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
                 "id": nid, "user_id": uid, "event_id": event_id, "event_type": event_type, "category": category,
+                **({"barn_id": barn_id} if barn_id else {}),
                 "title": title, "summary": summary[:200], "link": link, "occurred_at": ts, "read_at": None,
                 "created_at": ts}}, upsert=True)
             written.append(uid)
@@ -293,7 +294,7 @@ async def send_owner_notices(db) -> None:
             if not horse:
                 continue
             await _notify(db, await owner_side_recipients(db, item["barn_id"], horse),
-                          event_id=f"{horse_id}:{uuid.uuid4().hex[:12]}", event_type="turnout.changed_by_facility",
+                          barn_id=horse.get("barn_id"), event_id=f"{horse_id}:{uuid.uuid4().hex[:12]}", event_type="turnout.changed_by_facility",
                           link=f"/horses/{horse_id}",
                           title=f"{horse.get('name') or 'Your horse'}'s turnout was changed",
                           summary=f"{item['by']} changed {item['what']}."
@@ -497,7 +498,7 @@ async def create(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Di
         approvers = await owner_side_recipients(db, barn_id, horse)
         if await has_authority(db, barn_id, horse["id"]):
             approvers = sorted(set(approvers) | set(await management_ids(db, barn_id)))
-    await _notify(db, [a for a in approvers if a != user["id"]], event_id=row["id"], event_type="turnout.request",
+    await _notify(db, [a for a in approvers if a != user["id"]], barn_id=horse.get("barn_id"), event_id=row["id"], event_type="turnout.request",
                   link="/turnout-requests",
                   title=f"Turnout change requested for {horse.get('name') or 'a horse'}",
                   summary=f"{row['requested_by_name']} asks to change {field.replace('_', ' ')}.")
@@ -549,7 +550,7 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
         if not reason or len(reason) > 500:
             raise HTTPException(422, "Say why (up to 500 characters).")
         out = await _close(db, row, DECLINED, user, reason)
-        await _notify(db, [row["requested_by_user_id"]], event_id=row["id"], event_type="turnout.request_declined",
+        await _notify(db, [row["requested_by_user_id"]], barn_id=horse.get("barn_id"), event_id=row["id"], event_type="turnout.request_declined",
                       link=f"/horses/{horse['id']}",
                       title=f"Turnout request for {title_horse} declined", summary=reason)
         return _view(out)
@@ -565,12 +566,12 @@ async def decide(db, barn_id: str, user: Dict[str, Any], request_id: str, body: 
             "state": PENDING, "decided_by_user_id": None, "decided_at": None, "version": out["version"] + 1}})
         raise HTTPException(409, {"code": "turnout_changed",
                                   "message": "The horse's turnout changed since this was asked. Decline it, or ask again."})
-    await _notify(db, [row["requested_by_user_id"]], event_id=row["id"], event_type="turnout.request_approved",
+    await _notify(db, [row["requested_by_user_id"]], barn_id=horse.get("barn_id"), event_id=row["id"], event_type="turnout.request_approved",
                   link=f"/horses/{horse['id']}",
                   title=f"Turnout request for {title_horse} approved", summary=f"{row['field'].replace('_', ' ')} changed.")
     if as_whom == "facility" and not row.get("owner_side_request"):  # the owner side is told (Q5; location: 11:33Z)
         authority = "" if is_location(row["target"], row["field"]) else " under the care authority you gave it"
-        await _notify(db, await owner_side_recipients(db, barn_id, horse), event_id=row["id"], link=f"/horses/{horse['id']}",
+        await _notify(db, await owner_side_recipients(db, barn_id, horse), barn_id=horse.get("barn_id"), event_id=row["id"], link=f"/horses/{horse['id']}",
                       event_type="turnout.changed_by_facility", title=f"{title_horse}'s turnout was changed",
                       summary=f"The barn approved a change to {row['field'].replace('_', ' ')}{authority}.")
     return _view(out)
@@ -708,7 +709,7 @@ async def c73_notice_sweep(db, *, limit: int = 500) -> Dict[str, int]:
                                                      {"$set": {"checked_at": _now()}, "$unset": {"failed_at": ""}}, upsert=True)
                     continue
                 name = horse.get("name") or "your horse"
-                reached = await _notify(db, new, event_id=f"c73:{key[1]}", event_type="turnout.facility_authority_default",
+                reached = await _notify(db, new, barn_id=horse.get("barn_id"), event_id=f"c73:{key[1]}", event_type="turnout.facility_authority_default",
                                         link=f"/horses/{key[1]}", title=f"The barn can set {name}'s turnout time",
                                         summary=("Until you choose, the barn can change this horse's turnout time (day or "
                                                  "night) without asking you first, and tells you each time. You can change "

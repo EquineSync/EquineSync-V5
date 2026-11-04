@@ -10,7 +10,10 @@ import uuid
 import pytest
 from motor.motor_asyncio import AsyncIOMotorClient
 
-from core import barn_members, facility_maintenance as fm
+from fastapi import HTTPException
+
+from core import (barn_members, barn_staff_end, community_help_v2, facility_maintenance as fm, horse_moves,
+                  staff_offboarding, tack_loans, tack_setups)
 from core.tenancy import PRIMARY_BARN_ID
 from test_community_help import BARN, MANAGER, RIDER, _capture_audit, _client, _enable_facility, _opt_in, _seeded_db
 
@@ -142,6 +145,194 @@ def test_the_first_row_is_the_oldest_and_an_empty_barn_id_reads_the_account_id()
                                                   row("blank", "", "rider", account_id=OLD)])
         return await barn_members.first_rows(db, OLD)
     assert run(seed) == {"two": {"role": "rider"}, "blank": {"role": "rider"}}
+
+
+@pytest.mark.usefixtures("_require_mongo")
+class TestTack:
+    """tack_loans.barn_members (anyone here) and tack_setups.barn_riders (riders here)."""
+
+    @staticmethod
+    def read(seed_rows, *people, barn=OLD, reader=tack_loans.barn_members):
+        async def seed(db):
+            await db.users.insert_many(list(people))
+            if seed_rows:
+                await db.account_memberships.insert_many(seed_rows)
+            return await reader(db, barn)
+        return run(seed)
+
+    @pytest.mark.parametrize("reader", [tack_loans.barn_members, tack_setups.barn_riders], ids=["loans", "setups"])
+    def test_a_corrected_row_belongs_to_its_barn_id_not_the_stale_account_id(self, reader):
+        rows = [corrected("moved", "rider")]
+        assert self.read(rows, person("moved"), reader=reader) == {}
+        assert self.read(rows, person("moved"), barn=NEW, reader=reader) == {"moved": "Moved"}
+
+    def test_a_loan_refuses_someone_whose_only_row_here_was_corrected_away(self):
+        async def seed(db):
+            await db.users.insert_many([person("moved")])
+            await db.account_memberships.insert_many([corrected("moved", "rider")])
+            with pytest.raises(HTTPException) as refused:
+                await tack_loans._member(db, OLD, "moved", "holder_user_id")
+            return refused.value.status_code
+        assert run(seed) == 422
+
+    def test_a_loan_member_with_two_rows_is_read_by_the_first(self):
+        def roleless(**extra):
+            return {k: v for k, v in row("two", OLD, "x", **extra).items() if k != "role"}
+        assert self.read([roleless(_id=1), row("two", OLD, "rider", _id=2)], person("two")) == {}
+        pending_first = [row("two", OLD, "rider", role_status="pending_review", _id=1), roleless(_id=2)]
+        assert self.read(pending_first, person("two")) == {}                               # passed over: the next row decides
+
+    def test_a_rider_with_two_rows_is_read_by_the_first(self):
+        assert self.read([row("two", OLD, "groom"), row("two", OLD, "rider")], person("two"),
+                         reader=tack_setups.barn_riders) == {}
+        assert self.read([row("two", OLD, "rider"), row("two", OLD, "groom")], person("two"),
+                         reader=tack_setups.barn_riders) == {"two": "Two"}
+        assert self.read([row("two", OLD, "groom", role_status="pending_review"), row("two", OLD, "rider")], person("two"),
+                         reader=tack_setups.barn_riders) == {"two": "Two"}                 # a non-active row is passed over
+
+    @pytest.mark.parametrize("reader", [tack_loans.barn_members, tack_setups.barn_riders], ids=["loans", "setups"])
+    def test_a_mirror_row_a_role_that_is_not_active_or_a_closed_account_counts_for_nothing(self, reader):
+        rows = [row("mirror", OLD, "rider", source="users_mirror"), row("pending", OLD, "rider", role_status="pending_review"),
+                row("closed", OLD, "rider"), row("held", OLD, "rider"), row("kept", OLD, "rider")]
+        assert self.read(rows, person("mirror"), person("pending"), person("closed", account_status="closed"),
+                         person("held", role_status="suspended"), person("kept"), reader=reader) == {"kept": "Kept"}
+
+    def test_at_their_home_barn_the_home_role_decides_a_rider_and_the_primary_barn_counts_a_blank_home(self):
+        at_home = [person("groom", OLD, "groom"), person("rider", OLD, "rider")]
+        assert self.read([row("groom", OLD, "rider")], *at_home, reader=tack_setups.barn_riders) == {"rider": "Rider"}
+        assert self.read([], *at_home) == {"groom": "Groom", "rider": "Rider"}
+        assert self.read([], person("old", None, "rider"), barn=PRIMARY_BARN_ID) == {"old": "Old"}
+
+    def test_any_role_reads_only_the_named_people_and_a_home_account_with_no_role_holds_none(self):
+        async def seed(db):
+            await db.users.insert_many([person("a", OLD, "groom"), person("b", OLD, "rider"), person("c"),
+                                        person("none", OLD, None)])
+            await db.account_memberships.insert_many([row("c", OLD, "rider")])
+            return (await barn_members.members(db, OLD, barn_members.ANY_ROLE, only=["a", "c", "none"]),
+                    await barn_members.members(db, OLD, barn_members.ANY_ROLE, only=[]))
+        assert run(seed) == ({"a": "groom", "c": "rider"}, {})
+
+    def test_management_shares_a_setup_with_a_rider_here_by_membership_not_one_who_was_corrected_away(self):
+        async def seed(db):
+            await db.users.insert_many([person("guest"), person("moved")])
+            await db.account_memberships.insert_many([row("guest", OLD, "rider"), corrected("moved", "rider")])
+            return await tack_setups.shareable_riders(db, {"id": "mgr", "role": "barn_manager"}, OLD, {})
+        assert run(seed) == {"guest": "Guest"}
+
+    def test_a_person_with_no_name_reads_as_the_site_says(self):
+        guest = {**person("guest"), "full_name": ""}
+        assert self.read([row("guest", OLD, "rider")], guest) == {"guest": "Barn member"}
+        assert self.read([row("guest", OLD, "rider")], guest, reader=tack_setups.barn_riders) == {"guest": "Rider"}
+
+
+@pytest.mark.usefixtures("_require_mongo")
+class TestHelpReporter:
+    """community_help_v2._reporter_in_barn: whether a report can still be approved."""
+
+    @staticmethod
+    def reporter(rows, who, barn=OLD):
+        async def seed(db):
+            await db.account_memberships.insert_many(rows)
+            found = await community_help_v2._reporter_in_barn(db, barn, who)
+            return found and (found["barn_id"], found["role"])
+        return run(seed)
+
+    def test_a_corrected_row_belongs_to_its_barn_id_not_the_stale_account_id(self):
+        assert self.reporter([corrected("moved", "rider")], person("moved")) is None
+        assert self.reporter([corrected("moved", "rider")], person("moved"), NEW) == (NEW, "rider")
+
+    def test_the_approval_check_says_they_left_the_old_barn(self):
+        async def seed(db):
+            await db.users.insert_one(person("moved"))
+            await db.account_memberships.insert_one(corrected("moved", "rider"))
+            return await community_help_v2.reporter_still_eligible(db, OLD, {"reported_by_user_id": "moved"})
+        assert "no longer a member" in run(seed)
+
+    def test_a_person_with_two_rows_acts_by_the_first(self):
+        assert self.reporter([row("two", OLD, "rider", _id=2), row("two", OLD, "groom", _id=1)], person("two")) == (OLD, "groom")
+        passed_over = [row("two", OLD, "groom", role_status="pending_review", _id=1), row("two", OLD, "rider", _id=2)]
+        assert self.reporter(passed_over, person("two")) == (OLD, "rider")
+
+    def test_a_row_that_is_not_active_a_mirror_or_a_row_with_no_role_makes_nobody_a_member(self):
+        roleless = {k: v for k, v in row("x", OLD, "x").items() if k != "role"}
+        for one in (row("x", OLD, "rider", role_status="suspended"), row("x", OLD, "rider", source="users_mirror"), roleless):
+            assert self.reporter([one], person("x")) is None
+
+    def test_at_their_home_barn_the_home_role_decides_and_the_primary_barn_counts_a_blank_home(self):
+        at_home = person("home", OLD, "groom")
+        assert self.reporter([row("home", OLD, "rider")], at_home) == (OLD, "groom")
+        assert self.reporter([row("x", NEW, "rider")], person("old", None, "rider"), PRIMARY_BARN_ID) == (None, "rider")
+
+
+@pytest.mark.usefixtures("_require_mongo")
+class TestOffboardingPerson:
+    """staff_offboarding._person: every staff row placed here, because apply ends them all (core/barn_staff_end.py)."""
+
+    @staticmethod
+    def found(rows, who, barn=OLD):
+        async def seed(db):
+            await db.users.insert_one(who)
+            if rows:
+                await db.account_memberships.insert_many(rows)
+            try:
+                got = await staff_offboarding._person(db, barn, who["id"])
+            except HTTPException as refused:
+                return refused.status_code
+            return got["role"], got["membership_here"], got["current"]
+        return run(seed)
+
+    @staticmethod
+    def apply_reads(rows, who, barn=OLD):
+        async def seed(db):
+            if rows:
+                await db.account_memberships.insert_many(rows)
+            return await barn_staff_end.membership_here(db, who, barn)
+        return run(seed)
+
+    def test_a_corrected_row_belongs_to_its_barn_id_not_the_stale_account_id(self):
+        assert self.found([corrected("moved", "groom")], person("moved")) == 404
+        assert self.apply_reads([corrected("moved", "groom")], person("moved")) is None
+        assert self.found([corrected("moved", "groom")], person("moved"), NEW) == ("groom", "second_barn", True)
+        assert self.apply_reads([corrected("moved", "groom")], person("moved"), NEW) == "second_barn"
+
+    def test_an_empty_barn_id_reads_the_account_id(self):
+        assert self.found([row("blank", "", "groom", account_id=OLD)], person("blank")) == ("groom", "second_barn", True)
+        assert self.apply_reads([row("blank", "", "groom", account_id=OLD)], person("blank")) == "second_barn"
+
+    def test_a_person_with_two_rows_is_shown_by_the_staff_row_apply_would_end_even_behind_another_role(self):
+        behind = [row("two", OLD, "rider", _id=1), row("two", OLD, "groom", _id=2)]
+        assert self.found(behind, person("two")) == ("groom", "second_barn", True)
+        assert self.apply_reads(behind, person("two")) == "second_barn"
+
+    def test_an_active_row_wins_over_an_ended_one_and_an_ended_row_alone_is_reported_as_it_stands(self):
+        either = [row("two", OLD, "groom", membership_status="ended", _id=1), row("two", OLD, "barn_manager", _id=2)]
+        assert self.found(either, person("two")) == ("barn_manager", "second_barn", True)
+        assert self.found([row("gone", OLD, "groom", membership_status="ended")], person("gone")) == ("groom", "second_barn", False)
+
+    def test_a_mirror_row_is_not_staff_here_and_the_primary_barn_counts_a_blank_home(self):
+        assert self.found([row("mirror", OLD, "groom", source="users_mirror")], person("mirror")) == 404
+        assert self.found([], person("old", None, "groom"), PRIMARY_BARN_ID) == ("groom", "home_barn", True)
+        assert self.apply_reads([], person("old", None, "groom"), PRIMARY_BARN_ID) == "home_barn"
+
+
+@pytest.mark.usefixtures("_require_mongo")
+class TestEmptyBarnId:
+    """A row with barn_id "" is placed by its account_id wherever staff end and a horse move read rows."""
+
+    def test_another_manager_on_such_a_row_means_this_one_is_not_the_last(self):
+        async def seed(db, rows):
+            await db.users.insert_one(person("other"))
+            await db.account_memberships.insert_many(rows)
+            return await barn_staff_end._is_last_management(db, {"id": "leaving"}, OLD)
+        assert run(lambda db: seed(db, [row("other", "", "barn_manager", account_id=OLD)])) is False
+        assert run(lambda db: seed(db, [corrected("other", "barn_manager")])) is True
+
+    def test_a_staff_row_counts_as_working_there(self):
+        async def seed(db, rows):
+            await db.account_memberships.insert_many(rows)
+            return await horse_moves._is_staff_at(db, person("owner"), OLD)
+        assert run(lambda db: seed(db, [row("owner", "", "groom", account_id=OLD)])) is True
+        assert run(lambda db: seed(db, [corrected("owner", "groom")])) is False
 
 
 class TestPrograms:

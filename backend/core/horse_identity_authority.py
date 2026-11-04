@@ -166,14 +166,14 @@ def birth_set_by_correction(current: Dict[str, Any], updates: Dict[str, Any]) ->
     return {AGE_RANGE_FIELD: None, PRECISION_FIELD: None, "dob": updates["date_of_birth"]}
 
 
-def _as_stored(value: Any) -> Any:
+def as_stored(value: Any) -> Any:
     return None if value in ("", []) else value
 
 
 def changed(current: Dict[str, Any], clean: Dict[str, Any], also: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Only what differs from the horse as it stands, and what goes with it. A stated age range is the same fact
     whatever day it was stated."""
-    changes = {k: v for k, v in clean.items() if k != "date_of_birth" and v != _as_stored(current.get(k))}
+    changes = {k: v for k, v in clean.items() if k != "date_of_birth" and v != as_stored(current.get(k))}
     if "date_of_birth" not in clean:
         return changes, {}
     if clean["date_of_birth"] == (stated_birth(current) or None):

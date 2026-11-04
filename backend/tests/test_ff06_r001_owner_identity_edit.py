@@ -217,13 +217,14 @@ def test_a_date_of_birth_is_a_date_a_year_or_a_two_year_age_range(client, isolat
 
 def test_a_stated_range_is_credited_and_a_later_correction_replaces_it(client, isolated_app_database, switched_on, monkeypatch):
     db = isolated_app_database
-    _seed(db)
-    assert _edit(client, _owner(), {"age_range": {"low": 18, "high": 20}}, note="Vet estimate").status_code == 200
+    _seed(db, owner=None)   # with an owner on file a correction goes to them as a request (FF-06-R002)
+    admin = _headers(ADMIN, "admin")
+    assert _edit(client, admin, {"age_range": {"low": 18, "high": 20}}, note="Vet estimate").status_code == 200
     monkeypatch.setenv(hlc_features.ENV_VAR, "identity_authority,passport_projection")
-    field = client.get("/api/horses/h_comet/passport?purpose=owner_view", headers=_owner()).json()["fields"]["date_of_birth"]
+    field = client.get("/api/horses/h_comet/passport?purpose=owner_view", headers=admin).json()["fields"]["date_of_birth"]
     assert field["value"].startswith("18 to 20 years, as of ") and field["source"] == "correction"
     corrected = client.post("/api/horses/h_comet/corrections", json={"reason": "Papers found", "updates": {"date_of_birth": "2008-04-02"}},
-                            headers=_headers(ADMIN, "admin"))
+                            headers=admin)
     assert corrected.status_code == 200, corrected.text
     horse = db.horses.find_one({"id": "h_comet"})
     assert (horse["date_of_birth"], horse["dob"], horse["age_range"]) == ("2008-04-02", "2008-04-02", None)
