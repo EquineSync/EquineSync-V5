@@ -64,11 +64,12 @@ async def visible_riders(db, user):
 
 
 async def _trainer_current(db, user, trainer_id):
+    from core.barn_members import members
     try:
-        trainer = await br.require_adult(db, user, trainer_id)
-        return trainer.get('role') == 'trainer'
+        await br.require_adult(db, user, trainer_id)
     except HTTPException:
         return False
+    return trainer_id in await members(db, resolve_barn_id(user), {'trainer'}, only=[trainer_id])
 
 
 def _count(value):

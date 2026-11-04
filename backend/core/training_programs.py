@@ -56,11 +56,11 @@ async def _delegated_trainers(db, user) -> set:
     the trainer, because they commit the trainer to terms. A trainer or manager
     keeps their own authority, so a delegation to them adds nothing here.
 
-    This mirrors core/delegation.active_delegated_capabilities (status, window,
-    current delegator) and fails closed; an Identity helper naming the active
+    This reads as core/delegation.active_delegated_capabilities does (status,
+    window) and fails closed, and also asks that the delegator is a trainer here
+    now, which the session's read doesn't: an Identity helper naming the active
     delegators for a capability would replace it.
     """
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     from core.permissions import CAPABILITIES
     if _manages(user) or user.get("role") in CAPABILITIES.get("training:write", ()) or \
             "training:write" not in (user.get("delegated_capabilities") or ()):
@@ -71,11 +71,10 @@ async def _delegated_trainers(db, user) -> set:
                                           "capabilities": "training:write", "starts_at": {"$lte": now}, "ends_at": {"$gt": now}},
                                          {"_id": 0, "from_user_id": 1}).to_list(50)
         ids = sorted({r["from_user_id"] for r in rows if r.get("from_user_id")})
-        trainers = await db.users.find({"id": {"$in": ids}, "barn_id": user.get("barn_id"), "role": "trainer"},
-                                       {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(len(ids) or 1)
+        from core.barn_members import members  # call time: harnesses stub core modules
+        return set(await members(db, user.get("barn_id"), {"trainer"}, only=ids))
     except Exception:  # a store that cannot answer grants nothing
         return set()
-    return {t["id"] for t in trainers if principal_is_current(t)}
 
 
 async def _access(db, user, program: Optional[Dict[str, Any]] = None) -> str:
@@ -143,10 +142,9 @@ async def _trainer(db, user, value: Any) -> str:
 
 
 async def _trainer_current(db, user, trainer_id: str) -> bool:
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.barn_members import members  # call time: harnesses stub core modules
     from core.tenancy import resolve_barn_id
-    row = await db.users.find_one({"id": trainer_id, "barn_id": resolve_barn_id(user)}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1})
-    return bool(row) and principal_is_current(row) and row.get("role") in TRAINER_ROLES
+    return trainer_id in await members(db, resolve_barn_id(user), TRAINER_ROLES, only=[trainer_id])
 
 
 def owner_ids_of(horse: Dict[str, Any]) -> List[str]:
