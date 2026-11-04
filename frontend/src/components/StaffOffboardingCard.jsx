@@ -124,7 +124,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
     <div className="label-eyebrow mb-1">Offboard a staff member</div>
     <p className="text-sm text-equine-inkMuted mb-3">Review what someone holds and has open, hand it over, and end their staff access at this barn.</p>
     {unfinished.map((row) => <div key={row.request_id} role="alert" className="text-sm mb-3" data-testid={`staff-offboarding-unfinished-${row.id}`}>
-      {row.name}'s staff access has ended, but their trainer connections didn't.{" "}
+      Offboarding {row.name} didn't finish, and their trainer connections are still open.{" "}
       <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => finishRun(row)} data-testid={`staff-offboarding-finish-${row.id}`}>Try again</button>
     </div>)}
     {people === undefined ? <p role="status" className="text-sm">Loading staff…</p>
