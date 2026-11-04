@@ -56,7 +56,11 @@ async def is_minor_reader(db, user: Dict[str, Any]) -> bool:
 async def visible_to_minor(db, docs: Iterable[Dict[str, Any]], *, author_field: str, kind: str,
                            barn_id: Optional[str]) -> List[Dict[str, Any]]:
     """The updates a minor reader may read: their author may message minors (stamped, else decided now and
-    cached per author for this call; a failed read hides the update). Hidden ones are counted, never named."""
+    cached per author for this call; a failed read hides the update). Hidden ones are counted, never named.
+
+    The audit counts reads, not updates or summaries: the same hidden update counts again on each read, and the
+    AI weekly summary (kind ``ai_week``) rebuilds its sources on context, prepare and every re-read, so its totals
+    run above the number of distinct summaries."""
     cache: Dict[Tuple[Any, Any], bool] = {}
     kept: List[Dict[str, Any]] = []
     hidden = 0
