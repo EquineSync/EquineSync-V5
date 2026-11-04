@@ -752,6 +752,16 @@ def test_owner_sees_only_their_own_purchases():
 
     r = client.get("/api/trainer-package-purchases")
     assert [row["id"] for row in r.json()] == ["tpp-owner-1"]
+    assert r.json()[0]["barn_timezone"] == "America/New_York"  # a barn with no zone reads as the default
+
+
+def test_a_family_reads_its_purchases_with_the_barns_zone():
+    db = _FakeDB()
+    db.barns.rows.append({"id": "barn-1", "timezone": "America/Denver"})
+    db.trainer_package_purchases.rows.append({"id": "tpp-1", "barn_id": "barn-1", "purchased_by_user_id": "owner-1",
+                                              "rider_id": "rider-1", "trainer_user_id": "trainer-1", "status": "active"})
+    client, _ = _client(_owner(id="owner-1"), db)
+    assert client.get("/api/trainer-package-purchases").json()[0]["barn_timezone"] == "America/Denver"
 
 
 # ---------------------------------------------------------------------------
