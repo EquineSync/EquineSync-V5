@@ -67,7 +67,7 @@ const whyNoAccept = (row, names, namesKnown) => {
   return null;
 };
 
-function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, notice, onAccept, onDecline }) {
+function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, notice, onClear, onAccept, onDecline }) {
   const [deciding, setDeciding] = useState(false);
   const [reason, setReason] = useState("");
   const [tone, label] = REQUEST_STATUS[row.status] || ["neutral", row.status];
@@ -110,7 +110,7 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
             <button type="submit" className="btn-secondary" disabled={busy || !reason.trim()} data-testid={`visit-request-decline-send-${row.id}`}>
               {saving ? "Saving..." : "Send and decline"}
             </button>
-            <button type="button" className="btn-secondary" disabled={busy} onClick={() => setDeciding(false)}>Keep the request</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDeciding(false); onClear(); }}>Keep the request</button>
           </div>
         </form>
       )}
@@ -118,14 +118,16 @@ function RequestRow({ row, names, namesKnown, canPlan, explained, busy, saving, 
   );
 }
 
-function VisitRow({ visit, names, namesKnown, busy, saving, notice, onReschedule, onCancel }) {
+function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onReschedule, onCancel }) {
   const [opened, setOpened] = useState(null);
   const [tone, label] = VISIT_STATE[visit.state] || ["neutral", visit.state];
   const earlier = (visit.timing_history || []).slice(-1)[0];
   // As the server decides: results lock a visit. Moving it needs every horse's grant; cancelling it needs none.
   const open = visit.status === "planned" && !(visit.results || []).length;
   const canMove = open && !(namesKnown && (visit.horse_ids || []).some((id) => !names[id]));
-  const changing = opened === "time" && !canMove ? null : opened;   // access lost while the form was open
+  const changing = opened === "time" && !canMove ? null : opened;
+  useEffect(() => { if (opened === "time" && !canMove) setOpened(null); }, [opened, canMove]);   // access went: the form goes for good
+  const close = () => { setOpened(null); onClear(); };
   return (
     <li className="border-t border-equine-graphite/40 pt-4 first:border-t-0 first:pt-0" data-testid={`provider-visit-${visit.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
@@ -150,8 +152,8 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onReschedule
       )}
       {/* Keyed by revision: if the visit changes under an open form, the form starts again from what is true now,
           so a change only ever applies to the visit it was opened on. */}
-      {open && changing === "time" && <RescheduleForm key={visit.revision} visit={visit} busy={busy} saving={saving} onSave={(body) => onReschedule(visit, body)} onClose={() => setOpened(null)} />}
-      {open && changing === "cancel" && <CancelVisitForm key={visit.revision} visit={visit} busy={busy} saving={saving} onCancel={(body) => onCancel(visit, body)} onClose={() => setOpened(null)} />}
+      {open && changing === "time" && <RescheduleForm key={visit.revision} visit={visit} busy={busy} saving={saving} onSave={(body) => onReschedule(visit, body)} onClose={close} />}
+      {open && changing === "cancel" && <CancelVisitForm key={visit.revision} visit={visit} busy={busy} saving={saving} onCancel={(body) => onCancel(visit, body)} onClose={close} />}
     </li>
   );
 }
@@ -236,6 +238,9 @@ export default function ProviderVisits() {
   if (!state) return <div data-testid="provider-visits-page">{back}{header}<div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading visits...</div></div>;
 
   const { visits, requests, locked, failed, horses, names, namesKnown } = state;
+  const clearNotice = () => setNotice(null);
+  // A refusal shows beside what was refused, unless the reload took that away too.
+  const beside = notice && (notice.id === "new-visit" ? planning && visits !== null : [...(requests || []), ...(visits || [])].some((row) => row.id === notice.id));
   const offOrEmpty = visits === null && requests === null && !locked;
   const ordered = [...(requests || [])].sort((a, b) => Number(b.status === "open") - Number(a.status === "open"));
   return (
@@ -248,6 +253,7 @@ export default function ProviderVisits() {
           <button type="button" className="btn-secondary mt-3" onClick={() => load()}>Try again</button>
         </Card>
       )}
+      {notice && !beside && <div className="mb-4"><FormNotice>{notice.text}</FormNotice></div>}
       {offOrEmpty && !failed && <Card hover={false} data-testid="provider-visits-off"><p className="text-sm text-equine-ink">Visits and requests aren't available on your account yet.</p></Card>}
       {requests !== null && (
         <Card hover={false} className="mb-6" data-testid="provider-visit-requests">
@@ -255,7 +261,7 @@ export default function ProviderVisits() {
           {ordered.length === 0 && <p className="text-sm text-equine-inkMuted">No requests from clients yet.</p>}
           <ul className="space-y-4">
             {ordered.map((row) => (
-              <RequestRow key={row.id} row={row} names={names} namesKnown={namesKnown} canPlan={visits !== null} explained={Boolean(locked)} busy={acting !== null} saving={acting === row.id} notice={notice?.id === row.id ? notice.text : null} onAccept={accept} onDecline={decline} />
+              <RequestRow key={row.id} row={row} names={names} namesKnown={namesKnown} canPlan={visits !== null} explained={Boolean(locked)} busy={acting !== null} saving={acting === row.id} notice={notice?.id === row.id ? notice.text : null} onClear={clearNotice} onAccept={accept} onDecline={decline} />
             ))}
           </ul>
         </Card>
@@ -267,11 +273,11 @@ export default function ProviderVisits() {
             <h2 className="font-display text-2xl text-equine-ink">Your visits</h2>
             {!planning && horses.length > 0 && <button type="button" className="btn-secondary" onClick={() => setPlanning(true)} data-testid="plan-visit-open">Plan a visit</button>}
           </div>
-          {planning && <PlanVisitForm horses={horses} category={OWN_CATEGORY[user?.role] || "other"} busy={acting !== null} saving={acting === "new-visit"} notice={notice?.id === "new-visit" ? notice.text : null} onPlan={planVisit} onClose={() => setPlanning(false)} />}
+          {planning && <PlanVisitForm horses={horses} category={OWN_CATEGORY[user?.role] || "other"} busy={acting !== null} saving={acting === "new-visit"} notice={notice?.id === "new-visit" ? notice.text : null} onPlan={planVisit} onClose={() => { setPlanning(false); clearNotice(); }} />}
           {visits.length === 0 && <p className="text-sm text-equine-inkMuted">No visits yet. Plan one, or accept a request.</p>}
           <ul className="space-y-4">
             {visits.map((visit) => (
-              <VisitRow key={visit.id} visit={visit} names={names} namesKnown={namesKnown} busy={acting !== null} saving={acting === visit.id} notice={notice?.id === visit.id ? notice.text : null} onReschedule={reschedule} onCancel={cancelVisit} />
+              <VisitRow key={visit.id} visit={visit} names={names} namesKnown={namesKnown} busy={acting !== null} saving={acting === visit.id} notice={notice?.id === visit.id ? notice.text : null} onClear={clearNotice} onReschedule={reschedule} onCancel={cancelVisit} />
             ))}
           </ul>
         </Card>

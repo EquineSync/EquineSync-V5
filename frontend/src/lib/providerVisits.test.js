@@ -57,6 +57,18 @@ test("a mistyped year is stopped here, rather than throwing when it is sent", ()
   expect(timingComplete(window)).toBe(false);
 });
 
+test("a year outside what the server takes is stopped, in every mode", () => {
+  for (const [form, words] of [
+    [{ ...EMPTY_TIMING, day: "20266-12-01" }, "Check the date."], [{ ...EMPTY_TIMING, day: "0202-12-01" }, "Check the date."],
+    [{ ...EMPTY_TIMING, mode: "exact", at: "0202-12-01T10:00" }, "Check the date and time."], [{ ...EMPTY_TIMING, mode: "exact", at: "2100-01-01T10:00" }, "Check the date and time."],
+  ]) {
+    expect(timingProblem(form)).toBe(words);
+    expect(timingComplete(form)).toBe(false);
+  }
+  expect(timingProblem({ ...EMPTY_TIMING, day: "2099-12-31" })).toBeNull();
+  expect(timingProblem({ ...EMPTY_TIMING, mode: "exact", at: "2000-01-01T00:00", day: "20266-12-01" })).toBeNull();   // only this mode's fields count
+});
+
 test("an operation id fits what the server takes", () => {
   expect(newOperationId()).toMatch(/^[A-Za-z0-9_-]{8,80}$/);
 });

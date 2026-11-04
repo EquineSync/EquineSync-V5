@@ -92,9 +92,12 @@ export function PlanVisitForm({ horses, category: firstCategory, busy, saving, n
 export function RescheduleForm({ visit, busy, saving, onSave, onClose }) {
   const [timing, setTiming] = useState(() => timingForm(visit.timing));
   const [reason, setReason] = useState("");
+  // The same time isn't a change. It also keeps an untouched form from moving a visit: a local time can't say which
+  // of the two 1:30s it means on the night the clocks go back.
+  const ready = timingComplete(timing) && JSON.stringify(timing) !== JSON.stringify(timingForm(visit.timing));
   const submit = async (event) => {
     event.preventDefault();
-    if (!timingComplete(timing)) return;
+    if (!ready) return;
     if (await onSave({ timing: timingBody(timing), reason: reason.trim() || null, expected_revision: visit.revision })) onClose();
   };
   return (
@@ -104,7 +107,7 @@ export function RescheduleForm({ visit, busy, saving, onSave, onClose }) {
         <input className={FIELD} maxLength={MAX_WORDS} value={reason} onChange={(event) => setReason(event.target.value)} />
       </label>
       <div className="flex gap-2 flex-wrap">
-        <button type="submit" className="btn-secondary" disabled={busy || !timingComplete(timing)} data-testid={`reschedule-save-${visit.id}`}>{saving ? "Saving..." : "Save the new time"}</button>
+        <button type="submit" className="btn-secondary" disabled={busy || !ready} data-testid={`reschedule-save-${visit.id}`}>{saving ? "Saving..." : "Save the new time"}</button>
         <button type="button" className="btn-secondary" disabled={busy} onClick={onClose}>Keep the time</button>
       </div>
     </form>

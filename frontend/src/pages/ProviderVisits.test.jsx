@@ -512,6 +512,20 @@ describe("planning a visit", () => {
     expect(save).toBeDisabled();
   });
 
+  test("a refusal doesn't wait in the form when it is opened again", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(422, "Name the service."));
+    show();
+    await openForm();
+    fill();
+    fireEvent.click(screen.getByTestId("plan-visit-save"));
+    await screen.findByTestId("provider-visits-notice");
+    await waitFor(() => expect(screen.getByText("Close")).not.toBeDisabled());
+    fireEvent.click(screen.getByText("Close"));
+    fireEvent.click(screen.getByTestId("plan-visit-open"));
+    expect(screen.queryByTestId("provider-visits-notice")).toBeNull();
+  });
+
   test("a horse that leaves the list is never sent", async () => {
     const [first, second] = routes.center.shared_horses;
     serve();
@@ -611,10 +625,12 @@ describe("changing a visit", () => {
     serve({ [VISITS]: { items: [newer, moved] } });
     fireEvent.click(screen.getByTestId(`reschedule-save-${recheck.id}`));
     await waitFor(() => expect(screen.getByTestId("visit-timing-day")).toHaveValue("2026-12-20"));
+    await waitFor(() => expect(screen.getByText("Keep the time")).not.toBeDisabled());
     api.post.mockResolvedValueOnce({ data: newer });
+    fireEvent.change(screen.getByTestId("visit-timing-day"), { target: { value: "2026-12-21" } });
     fireEvent.click(screen.getByTestId(`reschedule-save-${recheck.id}`));
     await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
-    expect(api.post.mock.calls[1][1]).toEqual({ timing: { mode: "day", day: "2026-12-20" }, reason: null, expected_revision: 9 });
+    expect(api.post.mock.calls[1][1]).toEqual({ timing: { mode: "day", day: "2026-12-21" }, reason: null, expected_revision: 9 });
   });
 
   test("a form for moving a visit goes when the horse does", async () => {
@@ -622,10 +638,63 @@ describe("changing a visit", () => {
     api.post.mockRejectedValueOnce(refused(404, "Horse not found"));
     show();
     fireEvent.click(await screen.findByTestId(`visit-reschedule-${recheck.id}`));
+    fireEvent.change(screen.getByTestId("visit-timing-day"), { target: { value: "2026-12-15" } });
     serve({ [CENTER]: { ...routes.center, shared_horses: [] } });
     fireEvent.click(screen.getByTestId(`reschedule-save-${recheck.id}`));
     await waitFor(() => expect(screen.queryByTestId(`reschedule-form-${recheck.id}`)).toBeNull());
     expect(screen.getByTestId(`visit-cancel-${recheck.id}`)).toBeInTheDocument();
+  });
+
+  test("the same time can't be saved, so an untouched form never moves a visit", async () => {
+    serve();
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-reschedule-${recheck.id}`));
+    const save = screen.getByTestId(`reschedule-save-${recheck.id}`);
+    expect(save).toBeDisabled();
+    fireEvent.change(screen.getByTestId("visit-timing-day"), { target: { value: "2026-12-15" } });
+    expect(save).not.toBeDisabled();
+    fireEvent.change(screen.getByTestId("visit-timing-day"), { target: { value: recheck.timing.day } });
+    expect(save).toBeDisabled();
+  });
+
+  test("a form closed when access went doesn't come back with it", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(404, "Horse not found"));
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-reschedule-${recheck.id}`));
+    fireEvent.change(screen.getByTestId("visit-timing-day"), { target: { value: "2026-12-15" } });
+    serve({ [CENTER]: { ...routes.center, shared_horses: [] } });
+    fireEvent.click(screen.getByTestId(`reschedule-save-${recheck.id}`));
+    await waitFor(() => expect(screen.queryByTestId(`reschedule-form-${recheck.id}`)).toBeNull());
+    serve();   // a reload brings the horse back
+    api.post.mockRejectedValueOnce(refused(409, "This visit changed since you loaded it. Reload and try again."));
+    fireEvent.click(await screen.findByTestId(`visit-cancel-${moved.id}`));
+    fireEvent.click(screen.getByTestId(`cancel-save-${moved.id}`));
+    expect(await screen.findByTestId(`visit-reschedule-${recheck.id}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`reschedule-form-${recheck.id}`)).toBeNull();
+  });
+
+  test("a refusal goes when its form does", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(422, "Check that visit."));
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-cancel-${recheck.id}`));
+    fireEvent.click(screen.getByTestId(`cancel-save-${recheck.id}`));
+    await screen.findByTestId("provider-visits-notice");
+    await waitFor(() => expect(screen.getByText("Keep the visit")).not.toBeDisabled());
+    fireEvent.click(screen.getByText("Keep the visit"));
+    expect(screen.queryByTestId("provider-visits-notice")).toBeNull();
+  });
+
+  test("a refusal still shows when the reload took its row away", async () => {
+    serve();
+    api.post.mockRejectedValueOnce(refused(404, "Not found"));
+    show();
+    fireEvent.click(await screen.findByTestId(`visit-cancel-${recheck.id}`));
+    serve({ [VISITS]: refused(404, "Not found") });
+    fireEvent.click(screen.getByTestId(`cancel-save-${recheck.id}`));
+    expect(await screen.findByTestId("provider-visits-notice")).toHaveTextContent("Not found");
+    expect(screen.queryByTestId("provider-visits")).toBeNull();
   });
 
   test("a refusal shows beside what was refused", async () => {
