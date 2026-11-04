@@ -187,6 +187,18 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     def _new_owner_side(transfer: Dict[str, Any]) -> Set[Any]:
         return {transfer.get("to_owner_user_id"), *(transfer.get("to_owner_guardian_user_ids") or [])}
 
+    async def _guardian_stands(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
+        """A transfer carries the guardians it started with, for sync reads. The link is read live, so one that has ended,
+        or a minor who has come of age, leaves their guardian seeing and doing nothing."""
+        uid = user.get("id")
+        if uid not in _guardians(transfer) or _is_adminish(user):
+            return True
+        if uid in (transfer.get("to_owner_guardian_user_ids") or []) and await owners.stands_for_owner(
+                db, user, transfer.get("to_owner_user_id"), transfer.get("source_barn_id")):
+            return True
+        horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
+        return bool(horse) and uid in (transfer.get("from_owner_guardian_user_ids") or []) and await owners.may_write_as_owner(db, user, horse)
+
     def _can_view_transfer(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
         if user.get("id") in {
             transfer.get("from_owner_user_id"),
@@ -392,7 +404,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"$and": [{"$or": open_states}, {"$or": clauses}]},
             {"_id": 0},
         ).sort("created_at", -1).to_list(100)
-        return {"items": [_view(user, await continuity.sync_physical(db, r)) for r in rows]}
+        return {"items": [_view(user, await continuity.sync_physical(db, r)) for r in rows if await _guardian_stands(user, r)]}
 
     @router.get("/capabilities")
     async def transfer_capabilities(user=Depends(get_current_user)):
@@ -420,7 +432,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/{transfer_id}")
     async def get_transfer(transfer_id: str, user=Depends(get_current_user)):
         transfer = await _load_transfer(transfer_id)
-        if not _can_view_transfer(user, transfer):
+        if not _can_view_transfer(user, transfer) or not await _guardian_stands(user, transfer):
             raise HTTPException(404, "Transfer request not found.")
         return _view(user, await continuity.sync_physical(db, transfer))
 
@@ -431,7 +443,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(404, "Transfer request not found.")
         transfer = await _load_transfer(transfer_id)
         party = user.get("id") in _new_owner_side(transfer) or continuity.may_see_care_labels(user, transfer)
-        if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES or not party:
+        if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES or not party or not await _guardian_stands(user, transfer):
             raise HTTPException(404, "Transfer request not found.")
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
         if not horse:
@@ -479,6 +491,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         transfer = await _load_transfer(transfer_id)
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
         require_current_preview(transfer, horse, user)
+        if not await _guardian_stands(user, transfer):
+            raise HTTPException(404, "Transfer request not found.")
         initial_authority = authority(user)
         snapshot = await _build_export_snapshot(transfer, horse)
 
@@ -518,8 +532,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(404, "Transfer request not found.")
         if not _is_adminish(user):
             await owners.refuse_a_minor(db, user, transfer.get("source_barn_id"))
-            if user.get("id") in (transfer.get("from_owner_guardian_user_ids") or []) and not await owners.stands_for_owner(
-                    db, user, transfer.get("from_owner_user_id"), transfer.get("source_barn_id")):
+            if not await _guardian_stands(user, transfer):
                 raise HTTPException(404, "Transfer request not found.")
         updates = {"status": "canceled", "canceled_at": _now_iso(), "updated_at": _now_iso()}
         result = await db[TRANSFER_REQUEST_COLLECTION].update_one(
@@ -775,7 +788,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         # The switch governs new staged acceptances. A transfer already accepted
         # in stages keeps its actions, so it can always be finished.
         transfer = await _load_transfer(transfer_id)
-        if not transfer.get("continuity") or not _can_view_transfer(user, transfer):
+        if not transfer.get("continuity") or not _can_view_transfer(user, transfer) or not await _guardian_stands(user, transfer):
             raise HTTPException(404, "Transfer request not found.")
         return await continuity.sync_physical(db, transfer)
 

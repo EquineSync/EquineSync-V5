@@ -4,6 +4,9 @@
 // only decides what to draw.
 export const PAYER_ROLES = ["horse_owner", "parent"];
 
+// Founder C26, as the server's owner writes read it: an age not recorded isn't a known minor, though billing treats it as one.
+export const isKnownMinor = (user) => isMinorAccount(user) && String(user?.minor_status ?? "").trim().toLowerCase() !== "unknown";
+
 export const isMinorAccount = (user) => {
   const status = user?.minor_status;
   if (status !== undefined && status !== null) {

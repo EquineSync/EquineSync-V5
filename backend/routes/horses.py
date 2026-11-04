@@ -241,7 +241,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         rows = await db.horses.find(horse_read_filter(user, dict(NOT_MERGED)), {"_id": 0}).to_list(2000)
         from core import care_item_instructions as cii
         guarded = set(await cii.guardian_horse_ids(db, user, user.get("barn_id") or ""))
-        return [{**horse_sharing.describe(h), "name": h.get("name")} for h in rows if is_owner_of(user, h) or h.get("id") in guarded]
+        return [{**horse_sharing.describe(h), "name": h.get("name")} for h in rows
+                if is_owner_of(user, h) or (h.get("id") in guarded and await may_write_as_owner(db, user, h))]
 
     @router.get("/horses/{horse_id}/member-sharing")
     async def get_member_sharing(horse_id: str, user=Depends(get_current_user)):

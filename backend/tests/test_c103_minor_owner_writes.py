@@ -240,3 +240,62 @@ def test_a_minor_co_owners_guardian_acts_on_a_horse_an_adult_co_owns(client, iso
     _seed(db, client)
     assert client.patch("/api/horses/h_both", headers=_headers("guardian", "parent"), json={"allergies": "Penicillin"}).status_code == 200
     assert client.patch("/api/horses/h_adult", headers=_headers("guardian", "parent"), json={"allergies": "x"}).status_code in (403, 404)
+
+
+def _open_move(db, **over):
+    db.horse_move_requests.insert_one({"id": "m", "horse_id": "h_minor", "kind": "facility", "status": "awaiting_owner", "owner_user_ids": ["minor"], "owner_guardian_user_ids": ["guardian"],
+                                       "source_barn_id": BARN, "destination_barn_id": "barn_c103_b", "initiated_by_user_id": "manager", "history": [], **over})
+
+
+def test_a_minor_cant_decline_a_move_either(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    _open_move(db)
+    assert client.post("/api/horse-moves/m/decline", headers=_headers("minor"), json={}).status_code == 403
+    assert db.horse_move_requests.find_one({"id": "m"})["status"] == "awaiting_owner"
+    assert client.post("/api/horse-moves/m/decline", headers=_headers("guardian", "parent"), json={}).status_code == 200
+
+
+def test_a_guardian_whose_link_ended_sees_and_does_nothing_on_a_move(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    _open_move(db)
+    db.guardian_links.update_many({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
+    headers = _headers("guardian", "parent")
+    assert client.get("/api/horse-moves", headers=headers).json() == []
+    for action in ("approve", "decline", "cancel"):
+        assert client.post(f"/api/horse-moves/m/{action}", headers=headers, json={}).status_code == 404
+    assert db.horse_move_requests.find_one({"id": "m"})["status"] == "awaiting_owner"
+
+
+def test_a_guardian_whose_link_ended_sees_and_does_nothing_on_a_transfer(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "guardian", "h_minor").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_minor"})
+    headers = _headers("guardian", "parent")
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=headers).status_code == 200
+    db.guardian_links.update_many({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=headers).status_code == 404
+    assert client.get("/api/horse-transfers/pending", headers=headers).json()["items"] == []
+    assert client.get(f"/api/horse-transfers/{row['id']}/export-preview", headers=headers).status_code == 404
+    assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=headers, json={}).status_code == 404
+
+
+def test_a_minor_co_owners_guardian_can_cancel_a_transfer_of_that_horse(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_both").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_both"})
+    assert row["from_owner_guardian_user_ids"] == ["guardian"]
+    assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=_headers("guardian", "parent"), json={}).status_code == 200
+
+
+def test_a_link_to_someone_of_unknown_age_shows_no_horse_in_the_sharing_list(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.student_profiles.insert_one({"id": "stu_no_age", "barn_id": BARN, "full_name": "No age", "minor_status": "unknown", "user_id": "no_age",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    db.guardian_links.insert_one({**db.guardian_links.find_one({"student_profile_id": "stu_minor"}, {"_id": 0}), "id": "link_no_age", "student_profile_id": "stu_no_age"})
+    listed = client.get("/api/horses/member-sharing", headers=_headers("guardian", "parent")).json()
+    assert "h_no_age" not in [h["horse_id"] for h in listed]

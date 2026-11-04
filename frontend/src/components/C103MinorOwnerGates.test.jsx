@@ -52,6 +52,12 @@ test("C103: an adult owner keeps the sharing form", async () => {
   expect(screen.queryByTestId("horse-sharing-minor")).not.toBeInTheDocument();
 });
 
+test("C103: an adult whose age isn't recorded keeps the form, as the server does", async () => {
+  mockUser = { ...adult, minor_status: "unknown" };
+  render(<HorseSharingCard />);
+  expect(await screen.findByRole("button", { name: /save sharing/i })).toBeInTheDocument();
+});
+
 test("C103: a minor sees a move, can't start one and can't answer one", async () => {
   render(<MemoryRouter><HorseMoves /></MemoryRouter>);
   expect(await screen.findByTestId("horse-moves-minor")).toBeInTheDocument();

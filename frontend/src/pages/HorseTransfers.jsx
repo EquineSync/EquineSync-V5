@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
-import { isMinorAccount } from "../lib/billingAccess";
+import { isKnownMinor } from "../lib/billingAccess";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import TransferContinuity, { errorText, useAttemptId } from "../components/TransferContinuity";
 
@@ -468,8 +468,8 @@ export default function HorseTransfers() {
               onAccepted={refetch}
               canBarnApprove={canBarnApprove}
               staged={staged}
-              isRecipient={(transfer.to_owner_user_id === user?.id || transfer.accepts_as_guardian) && !isMinorAccount(user)}
-              minor={isMinorAccount(user)}
+              isRecipient={(transfer.to_owner_user_id === user?.id || transfer.accepts_as_guardian) && !isKnownMinor(user)}
+              minor={isKnownMinor(user)}
             />
           ))}
         </div>

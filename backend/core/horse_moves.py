@@ -250,9 +250,19 @@ def _is_party(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     return barn_scope.is_barn_lead(user) and user.get("barn_id") in (row.get("source_barn_id"), row.get("destination_barn_id"))
 
 
+async def _guardian_stands(db, user, row: Dict[str, Any]) -> bool:
+    """A move carries the guardians it started with, for sync reads. The link is read live, so one that has ended, or a
+    minor who has come of age, leaves their guardian seeing and doing nothing."""
+    uid = user.get("id")
+    if uid not in (row.get("owner_guardian_user_ids") or []) or uid in (row.get("owner_user_ids") or []) or barn_scope.is_barn_lead(user):
+        return True
+    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+    return bool(horse) and await may_write_as_owner(db, user, horse)
+
+
 async def _load(db, user, move_id: str) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({"id": move_id}, {"_id": 0})
-    if not row or not _is_party(user, row):
+    if not row or not _is_party(user, row) or not await _guardian_stands(db, user, row):
         raise HTTPException(404, "Move not found")
     if row.get('editor_effect_request_id') and row['editor_effect_request_id'] != te.CURRENT.get():
         raise HTTPException(409, 'A previous move action needs a verified outcome.')
@@ -305,7 +315,7 @@ async def list_for(db, user) -> List[Dict[str, Any]]:
     if barn_scope.is_barn_lead(user):
         clauses += [{"source_barn_id": user.get("barn_id")}, {"destination_barn_id": user.get("barn_id")}]
     rows = await db[COLLECTION].find({"$or": clauses}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return [view(user, r) for r in rows]
+    return [view(user, r) for r in rows if await _guardian_stands(db, user, r)]
 
 
 # ---- answering ---------------------------------------------------------------
@@ -319,19 +329,22 @@ async def cancel(db, user, move_id: str) -> Dict[str, Any]:
     return view(user, await _save(db, row, user, "cancelled", {"status": "cancelled"}))
 
 
-async def decline(db, user, move_id: str, reason: Optional[str]) -> Dict[str, Any]:
-    row = await _load(db, user, move_id)
+async def _refuse_unless_it_can_answer(db, user, row: Dict[str, Any]) -> None:
     if not _may_answer(user, row):
         raise HTTPException(403, "This move is not waiting on you")
+    if row['status']=='awaiting_owner' and not await may_write_as_owner(db, user, await _horse(db,row['horse_id'])):
+        raise HTTPException(403, 'Only a current owner can answer this horse move.')
+
+
+async def decline(db, user, move_id: str, reason: Optional[str]) -> Dict[str, Any]:
+    row = await _load(db, user, move_id)
+    await _refuse_unless_it_can_answer(db, user, row)
     return view(user, await _save(db, row, user, "declined", {"status": "declined", "decline_reason": (reason or "").strip()[:500] or None}))
 
 
 async def approve(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
-    if not _may_answer(user, row):
-        raise HTTPException(403, "This move is not waiting on you")
-    if row['status']=='awaiting_owner' and not await may_write_as_owner(db, user, await _horse(db,row['horse_id'])):
-        raise HTTPException(403, 'Only a current owner can approve this horse move.')
+    await _refuse_unless_it_can_answer(db, user, row)
     if row.get("kind") == KIND_FACILITY and row["status"] == "awaiting_destination":
         # Before the editor claim, so a held move is not left awaiting a verified outcome.
         await require_schedule_releasable(db, row["horse_id"], row.get("source_barn_id"))

@@ -9,7 +9,7 @@ import { Eye } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
-import { isMinorAccount } from "../lib/billingAccess";
+import { isKnownMinor } from "../lib/billingAccess";
 import { Card } from "./Primitives";
 
 export default function HorseSharingCard({ className = "" }) {
@@ -39,7 +39,7 @@ export default function HorseSharingCard({ className = "" }) {
 function HorseSharingEditor({ horse, onSaved }) {
   const [groups, setGroups] = useState(() => Object.fromEntries(horse.groups.map(group => [group.key, !!group.shared])));
   const editor = useCareEditor({ name: "access_sharing", subjectId: horse.horse_id, form: { groups }, setForm: saved => setGroups(saved.groups || {}), label: "Horse member sharing", onSuccess: () => onSaved() });
-  const minor = isMinorAccount(useAuth()?.user);   // founder C103: a minor sees what's shared and changes nothing
+  const minor = isKnownMinor(useAuth()?.user);   // founder C103: a minor sees what's shared and changes nothing
   const save = async () => { if (editor.disabled || minor) return; if (await editor.execute("save", groups)) toast.success("Sharing choices saved"); };
   return <div className="mt-4 pt-3 hairline" data-testid={`horse-sharing-${horse.horse_id}`}>
     <div className="text-equine-ivory text-[15px] mb-2">{horse.name || "Horse"}</div>
