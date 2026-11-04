@@ -151,6 +151,13 @@ def test_the_clock_change_day_is_the_barns_whole_day(client, isolated_app_databa
     assert [e["id"] for e in items] == ["last", "first"]
 
 
+def test_the_response_names_the_barns_zone_for_staff_and_the_owner_side(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    for headers in (_headers(ADMIN, "admin"), _headers(OWNER, "horse_owner")):
+        assert client.get(URL, headers=headers).json()["barn_timezone"] == "America/Denver"
+
+
 def test_a_date_at_the_calendars_edge_is_refused(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
