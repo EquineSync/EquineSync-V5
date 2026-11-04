@@ -1675,17 +1675,19 @@ async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[s
                              require_current: bool = True) -> Optional[Dict[str, Any]]:
     if not staff_user_id:
         return None
+    fence = {
+        "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
+        "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
+    } if require_current else {}
     row = await db.users.find_one(
-        {
-            "id": staff_user_id,
-            "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
-            "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
-        },
+        {"id": staff_user_id, **fence},
         {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1, "role": 1},
     )
     # FF-22-R008: a suspended, pending or ended account takes no new shifts,
     # handoffs or time entries. Its existing records keep their stable id and
-    # stay editable (require_current=False), so they can still be closed out.
+    # stay editable (require_current=False), so they can still be closed out,
+    # including a guest's clock-in and those of staff whose home barn has moved:
+    # the caller only passes False for an id already on a record of this barn.
     if not row or (require_current and not principal_is_current(row)):
         return None
     return {key: row.get(key) for key in ("id", "full_name", "email", "role")}
