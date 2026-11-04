@@ -36,12 +36,14 @@ const BarnStep = ({ onAnyChange }) => {
     try {
       const { data } = await api.get("/onboarding/sources/barn", requestConfig);
       if (!current()) return;
-      baseline.current = rawProfile(data.data); setBaseVersion(data.source_version);
+      setBaseVersion(data.source_version);
       // Only a barn the server says has no zone is preselected: a stored New York may be a real choice, and whoever opens this may be travelling.
       const stored = data.data.timezone_stored !== false;
       const suggestion = stored ? null : browserZone();
       setSuggestedZone(suggestion);
-      setBarn(stored ? baseline.current : { ...baseline.current, timezone: suggestion || "" }); // with no suggestion, nothing is picked for them
+      const profile = rawProfile(data.data);
+      baseline.current = stored ? profile : { ...profile, timezone: suggestion || "" }; // with no suggestion, nothing is picked for them
+      setBarn(baseline.current);
     } catch { if (current()) editor.setError("The facility profile could not be loaded. Reopen this form to try again."); }
   // The captured request identity is stable for this mounted editor.
   // eslint-disable-next-line react-hooks/exhaustive-deps
