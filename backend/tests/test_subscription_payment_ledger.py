@@ -74,6 +74,17 @@ def test_a_refund_dispute_or_cancellation_restarts_the_clock():
         _scenario(check)
 
 
+def test_a_fee_payment_is_no_disruption():
+    """#960: a reinstatement fee isn't membership, so paying one leaves the run as it was, whatever its refs say."""
+    async def check(db):
+        await _sub(db)
+        await _fact(db, ledger.KIND_PAID, 70)
+        await _fact(db, ledger.KIND_FEE_PAID, 10)
+        result = await ledger.retained_payment(db, account_id="barn_a", now=NOW)
+        assert result["eligible"] and result["settled_since"] == _ago(70) and not result["reversed"]
+    _scenario(check)
+
+
 def test_an_old_disruption_before_a_fresh_sixty_day_run_is_fine():
     async def check(db):
         await _sub(db)

@@ -3069,6 +3069,18 @@ def test_a_paid_session_whose_plan_has_truly_ended_records_the_fee(monkeypatch):
     assert db.subscriptions.rows[0]["dunning_fee_paid_at"]
 
 
+def test_a_paid_session_with_no_row_waits_whatever_stripe_says(monkeypatch):
+    """No row means the webhook is still on its way, even for a plan already ended at Stripe: only a row that exists
+    can be behind, so that row decides, not this read."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    asyncio.run(dunning.attach_checkout_fee(db, _claim(db), "cs_1"))
+    _session("cs_1", "complete", "paid", subscription="sub_new")
+    _stripe().plan_facts.append({"id": "sub_new", "status": "canceled"})
+    with pytest.raises(dunning.CheckoutFeeUnavailable):
+        _claim(db)
+    assert not db.subscriptions.rows[0].get("dunning_fee_paid_at")
+
+
 def test_a_paid_session_whose_row_is_live_asks_stripe_nothing(monkeypatch):
     db = _paid_session_with_a_stale_row(monkeypatch, "active", "active")
     _stripe().plan_facts[:] = []  # asking would raise
