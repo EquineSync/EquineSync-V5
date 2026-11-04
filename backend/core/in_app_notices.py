@@ -34,9 +34,10 @@ broadcasts, message notices) passes ``already_routed=True`` and is written as
 given. Marking a row read and other updates are not creation and stay where they
 are.
 
-A row that names a barn (``barn_id``) other than its reader's home barn says which one in its title: someone who
-works at a second barn gets notices from it, and nothing else on the row shows which barn they are about (the bell
-opens that barn for them). Rows without a barn, and rows for the reader's own barn, are written as given.
+A row that names a barn (``barn_id``) other than its reader's home barn says which one in its title and summary (the
+bell shows the summary): someone who works at a second barn gets notices from it, and nothing else on the row shows
+which barn they are about (the bell opens that barn for them). Rows without a barn, and rows for the reader's own
+barn, are written as given. A guardian's copy says the same as the row it copies.
 
 Every row rerouted or held while C47 is on leaves one ids-free audit row
 (``minor_communication.in_app_notice_routed``: the event type, what happened and
@@ -189,8 +190,8 @@ async def _write_copies(db, copies: List[Dict[str, Any]], session: Any = None) -
 
 
 async def _named(db, row: Mapping[str, Any]) -> Dict[str, Any]:
-    """The row, with the barn in its title when that isn't the reader's home barn. A lookup that fails
-    leaves the title as it was: the notice matters more than the label."""
+    """The row, with the barn in its title and summary when that isn't the reader's home barn. A lookup that
+    fails leaves them as they were: the notice matters more than the label."""
     barn_id, uid, title = row.get("barn_id"), row.get("user_id"), row.get("title")
     if not barn_id or not uid or not isinstance(title, str):
         return row
@@ -203,7 +204,12 @@ async def _named(db, row: Mapping[str, Any]) -> Dict[str, Any]:
     except Exception:
         logger.exception("the barn for a notice to %s could not be named", uid)
         return row
-    return {**row, "title": f"{name}: {title}"} if isinstance(name, str) and name.strip() else row
+    if not isinstance(name, str) or not name.strip():
+        return row
+    named = {**row, "title": f"{name}: {title}"}
+    if isinstance(row.get("summary"), str):
+        named["summary"] = f"{name}: {row['summary']}"
+    return named
 
 
 async def insert_one(db, doc: Dict[str, Any], *, already_routed: bool = False, **kwargs) -> Any:

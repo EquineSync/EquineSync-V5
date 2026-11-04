@@ -1,5 +1,6 @@
-"""A notice from a barn that isn't the reader's home barn names that barn in its title (3 Nov 2026): people who work
-at a second barn now get its notices, and nothing else on the row said which barn they were about."""
+"""A notice from a barn that isn't the reader's home barn names that barn in its title and in the summary the bell
+shows (3 Nov 2026): people who work at a second barn now get its notices, and nothing else on the row said which barn
+they were about. Its link is for the role they hold in that barn, not the one they are working in."""
 import asyncio
 import os
 import uuid
@@ -41,13 +42,17 @@ def _titles(rows):
 def test_the_title_names_the_barn_only_for_a_reader_from_another_barn():
     async def check(db):
         for uid in ("home_mgr", "guest_mgr"):
-            await in_app_notices.insert_one(db, {"id": "n_" + uid, "user_id": uid, "barn_id": BARN, "title": "Stall 4 is closed"})
+            await in_app_notices.insert_one(db, {"id": "n_" + uid, "user_id": uid, "barn_id": BARN, "title": "Stall 4 is closed",
+                                                 "summary": "Closed for repairs"})
         await in_app_notices.insert_one(db, {"id": "n_nobarn", "user_id": "guest_mgr", "title": "No barn on this row"})
         return await db.notifications.find({}, {"_id": 0}).to_list(None)
     rows = _run(check)
     by_id = {r["id"]: r["title"] for r in rows}
     assert by_id == {"n_home_mgr": "Stall 4 is closed", "n_guest_mgr": "Willow Farm: Stall 4 is closed",
                      "n_nobarn": "No barn on this row"}
+    summaries = {r["id"]: r.get("summary") for r in rows}
+    assert summaries["n_guest_mgr"] == "Willow Farm: Closed for repairs"   # the bell shows the summary
+    assert summaries["n_home_mgr"] == "Closed for repairs"
 
 
 def test_an_upsert_and_insert_many_name_it_too():
@@ -73,6 +78,25 @@ def test_a_failed_lookup_or_an_unnamed_barn_still_writes_the_notice():
     assert _run(check) == ("Plain", "T")
 
 
+def test_a_rows_link_is_for_the_role_held_in_its_barn():
+    from core.notification_links import with_link
+    from notifications import _roles_in_other_barns
+
+    async def check(db):
+        # Working in their home barn as a rider; a manager at this barn.
+        reader = {"id": "guest_mgr", "barn_id": "other", "role": "rider"}
+        rows = [{"id": "here", "event_type": "care.missed", "barn_id": BARN, "subject_horse_ids": []},
+                {"id": "home", "event_type": "care.missed", "barn_id": "other", "subject_horse_ids": []},
+                {"id": "plain", "event_type": "care.missed", "subject_horse_ids": []}]
+        roles = await _roles_in_other_barns(db, reader, rows)
+        links = {n["id"]: with_link(n, {**reader, "role": roles[n["barn_id"]]} if n.get("barn_id") in roles else reader)["link"]
+                 for n in rows}
+        return roles, links, await _roles_in_other_barns(db, reader, rows[1:])
+    roles, links, none_needed = _run(check)
+    assert roles == {BARN: "barn_manager"} and none_needed == {}
+    assert links == {"here": "/today", "home": "/owner-portal", "plain": "/owner-portal"}
+
+
 def test_missed_care_reaches_a_second_barn_manager_by_name():
     from core.care_lifecycle import sweep_missed_care
 
@@ -87,3 +111,4 @@ def test_missed_care_reaches_a_second_barn_manager_by_name():
     rows = _run(check)
     assert _titles(rows) == {"home_mgr": "1 care task missed", "guest_mgr": "Willow Farm: 1 care task missed"}
     assert {r["barn_id"] for r in rows} == {BARN}
+    assert {r["user_id"]: r["summary"].startswith("Willow Farm: ") for r in rows} == {"home_mgr": False, "guest_mgr": True}

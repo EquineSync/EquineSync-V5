@@ -1,6 +1,6 @@
 // A notice from another barn the reader belongs to opens in that barn (3 Nov 2026).
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, useLocation } from "react-router-dom";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -32,7 +32,7 @@ beforeEach(() => { jest.clearAllMocks(); activeBarn.clear(); useAuth.mockReturnV
 test("the row opens the notice's barn at its link", async () => {
   await openBell(notice({ barn_id: "second" }));
   await userEvent.click(await screen.findByTestId("notification-n1"));
-  expect(activateBarnContext).toHaveBeenCalledWith("second", "/today");
+  await waitFor(() => expect(activateBarnContext).toHaveBeenCalledWith("second", "/today"));
   expect(screen.getByTestId("target-location")).not.toHaveTextContent("/today");
   expect(api.post.mock.calls.map(([url]) => url)).toEqual(["/notifications/n1/read"]);
 });
@@ -40,7 +40,32 @@ test("the row opens the notice's barn at its link", async () => {
 test("the nested link does the same", async () => {
   await openBell(notice({ barn_id: "second" }));
   await userEvent.click(await screen.findByRole("link", { name: "Open today" }));
-  expect(activateBarnContext).toHaveBeenCalledWith("second", "/today");
+  await waitFor(() => expect(activateBarnContext).toHaveBeenCalledWith("second", "/today"));
+});
+
+test("the read is sent and answered before the page reloads into the barn", async () => {
+  const order = [];
+  api.post.mockImplementation(async () => { order.push("read"); return { data: {} }; });
+  activateBarnContext.mockImplementation(async () => { order.push("switch"); return true; });
+  api.get.mockResolvedValue({ data: { items: [notice({ barn_id: "second" })] } });
+  render(<MemoryRouter><NotificationsBell /><LocationProof /></MemoryRouter>);
+  await userEvent.click(screen.getByLabelText("Notifications"));
+  await userEvent.click(await screen.findByTestId("notification-n1"));
+  await waitFor(() => expect(order).toEqual(["read", "switch"]));
+});
+
+test("a modified click on the link leaves a new tab to the browser", async () => {
+  await openBell(notice({ barn_id: "second" }));
+  const link = await screen.findByRole("link", { name: "Open today" });
+  link.addEventListener("click", (e) => e.preventDefault());   // jsdom can't open a tab
+  fireEvent.click(link, { ctrlKey: true });
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(activateBarnContext).not.toHaveBeenCalled();
+});
+
+test("the barn's name, carried in the summary, is on the row", async () => {
+  await openBell(notice({ barn_id: "second", summary: "Second Barn: Evening feed. Open Today to acknowledge it." }));
+  expect(await screen.findByText(/Second Barn: Evening feed/)).toBeInTheDocument();
 });
 
 test("a notice from the barn being worked in, or one with no barn, just navigates", async () => {
@@ -62,8 +87,6 @@ test("unfinished work that blocks the switch is said, and nothing navigates", as
   activateBarnContext.mockRejectedValue(new Error("private recovery"));
   await openBell(notice({ barn_id: "second" }));
   await userEvent.click(await screen.findByTestId("notification-n1"));
-  await screen.findByTestId("target-location");
-  await new Promise((resolve) => setTimeout(resolve));
-  expect(toast.error).toHaveBeenCalledWith("Your unfinished work needs attention before switching workspaces.");
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Your unfinished work needs attention before switching workspaces."));
   expect(screen.getByTestId("target-location")).not.toHaveTextContent("/today");
 });

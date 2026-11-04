@@ -68,16 +68,18 @@ function NotificationsWorkspace() {
   // A notice from a barn the reader isn't working in opens that barn, when they belong to it.
   const otherBarn = (n) => n.barn_id && n.barn_id !== (activeBarn.get() || user?.barn_id) &&
     eligibleBarnContexts(user).some((barn) => barn.barn_id === n.barn_id);
-  const openInItsBarn = (n, link) => {
+  const openInItsBarn = async (n, link) => {
     setOpen(false);
-    activateBarnContext(n.barn_id, link).catch(() => toast.error("Your unfinished work needs attention before switching workspaces."));
+    // Switching reloads the page, which would cancel the read; a slow one doesn't hold the reader up.
+    await Promise.race([markOne(n.id), new Promise((resolve) => setTimeout(resolve, 1500))]);
+    try { await activateBarnContext(n.barn_id, link); }
+    catch { toast.error("Your unfinished work needs attention before switching workspaces."); }
   };
   const openNotification = (n) => {
-    markOne(n.id);
     const link = notificationLink(n);
-    if (!link) return;
-    if (otherBarn(n)) { openInItsBarn(n, link); return; }
-    setOpen(false); navigate(link);
+    if (link && otherBarn(n)) { openInItsBarn(n, link); return; }
+    markOne(n.id);
+    if (link) { setOpen(false); navigate(link); }
   };
 
   const [open, setOpen] = useState(false);
@@ -390,8 +392,10 @@ function NotificationsWorkspace() {
                         <Link
                           to={notificationLink(n)}
                           onClick={(e) => {
-                            e.stopPropagation(); markOne(n.id); setOpen(false);
-                            if (otherBarn(n)) { e.preventDefault(); openInItsBarn(n, notificationLink(n)); }
+                            e.stopPropagation();
+                            // A new tab or window (a modified click) stays the reader's choice.
+                            if (otherBarn(n) && !(e.metaKey || e.ctrlKey || e.shiftKey)) { e.preventDefault(); openInItsBarn(n, notificationLink(n)); return; }
+                            markOne(n.id); setOpen(false);
                           }}
                           className="inline-block mt-1.5 text-[12px] text-equine-lavenderDeep underline"
                           data-testid={`notification-link-${n.id}`}

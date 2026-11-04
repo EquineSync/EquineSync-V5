@@ -19,10 +19,13 @@ export const eligibleBarnContexts = (user) => {
   });
 };
 
+// Only a path on this site: a stored link reaches a full page load here, which unlike the router would run or leave.
+const sitePath = (path) => (typeof path === "string" && /^\/(?![/\\])/.test(path) ? path : "/dashboard");
+
 export const activateBarnContext = (barnId, path = "/dashboard") => requestRecoveryLeave(async () => {
   if (!await sealRecovery()) throw new Error("Private recovery needs attention before changing workspaces.");
   activeBarn.set(barnId);
-  window.location.assign(path);
+  window.location.assign(sitePath(path));
   return true;
 });
 
