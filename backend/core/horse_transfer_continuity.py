@@ -40,7 +40,7 @@ from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
 
 from core import barn_scope
-from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of
+from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of, stands_for_owner
 
 log = logging.getLogger(__name__)
 
@@ -280,34 +280,37 @@ def _current_barn(transfer: Dict[str, Any]) -> Optional[str]:
     return physical.get("to_barn_id") if physical["state"] == "completed" else transfer.get("source_barn_id")
 
 
-def _is_new_owner(user, transfer, horse=None) -> bool:
-    if user.get("id") not in {transfer.get("to_owner_user_id"), *(transfer.get("to_owner_guardian_user_ids") or [])}:
-        return False   # founder C104: a minor new owner's guardian acts for them; the routes recheck the link
-    return horse is None or is_owner_of(user, horse)
+def _is_new_owner(user, transfer, acting: bool = False) -> bool:
+    """The new owner, or ``acting``: this person stands for them now (founder C104; ``stands_for_owner``, read live)."""
+    return acting or user.get("id") == transfer.get("to_owner_user_id")
+
+
+async def _acting(db, user, transfer: Dict[str, Any]) -> bool:
+    return await stands_for_owner(db, user, transfer.get("to_owner_user_id"), transfer.get("source_barn_id"))
 
 
 def _is_management_at(user, barn_id) -> bool:
     return bool(barn_id) and barn_scope.is_barn_management(user) and user.get("barn_id") == barn_id
 
 
-def may_see_care_labels(user, transfer: Dict[str, Any]) -> bool:
+def may_see_care_labels(user, transfer: Dict[str, Any], acting: bool = False) -> bool:
     """Critical item names are care records. Before acceptance only the people
     who already hold them see the names; the new owner sees counts until the
     transfer is accepted (transfer policy v1)."""
     if not transfer.get("continuity"):
         return (user.get("id") == transfer.get("from_owner_user_id")
                 or _is_management_at(user, transfer.get("source_barn_id")))
-    return _is_new_owner(user, transfer) or any(
+    return _is_new_owner(user, transfer, acting) or any(
         _is_management_at(user, transfer.get(k)) for k in ("source_barn_id", "destination_barn_id"))
 
 
-def _items_for(user, transfer: Dict[str, Any], items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    if may_see_care_labels(user, transfer):
+def _items_for(user, transfer: Dict[str, Any], items: List[Dict[str, Any]], acting: bool = False) -> List[Dict[str, Any]]:
+    if may_see_care_labels(user, transfer, acting):
         return items
     return [{"id": item["id"], "kind": item["kind"]} for item in items]
 
 
-def project(user, transfer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def project(user, transfer: Dict[str, Any], acting: bool = False) -> Optional[Dict[str, Any]]:
     """What this person sees of the stages and what they may do next."""
     continuity = transfer.get("continuity")
     if not continuity:
@@ -323,15 +326,27 @@ def project(user, transfer: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     managing_here = _is_management_at(user, _current_barn(transfer))
     return {
         "state": continuity["state"], "version": continuity["version"], "hold_reasons": hold,
-        "critical_items": _items_for(user, transfer, continuity["critical_items"]), "stages": stages,
+        "critical_items": _items_for(user, transfer, continuity["critical_items"], acting), "stages": stages,
         "completed_at": continuity.get("completed_at"),
         "can_start_move": held and physical["state"] == "pending" and (
-            _is_new_owner(user, transfer) or _is_management_at(user, transfer.get("source_barn_id"))),
+            _is_new_owner(user, transfer, acting) or _is_management_at(user, transfer.get("source_barn_id"))),
         "can_reconcile": held and physical["state"] in ("completed", "not_applicable")
-        and reconciliation["state"] == "open" and (_is_new_owner(user, transfer) or managing_here),
-        "can_retry_successor_access": held and _is_new_owner(user, transfer)
+        and reconciliation["state"] == "open" and (_is_new_owner(user, transfer, acting) or managing_here),
+        "can_retry_successor_access": held and _is_new_owner(user, transfer, acting)
         and stages["responsibility_access"].get("successor_access") in ("pending", "failed"),
     }
+
+
+def waiting_on(transfer: Dict[str, Any]) -> Optional[str]:
+    """What's left of an accepted transfer that's still held, in words for the barns doing it, or None."""
+    state = transfer.get("continuity") or {}
+    if state.get("state") != HELD:
+        return None
+    stages = state.get("stages") or {}
+    moving = (stages.get("physical_movement") or {}).get("state") == "pending"
+    checking = (stages.get("reconciliation") or {}).get("state") == "open"
+    return ("The horse's move and the handover check are" if moving and checking else "The horse's move is" if moving
+            else "The handover check is" if checking else "The rest of the handover is")
 
 
 async def sync_physical(db, transfer: Dict[str, Any]) -> Dict[str, Any]:
@@ -387,7 +402,7 @@ async def start_move(db, user, transfer: Dict[str, Any], *, note: Optional[str])
     physical = transfer["continuity"]["stages"]["physical_movement"]
     if physical["state"] in ("in_progress", "starting"):
         return transfer
-    view = project(user, transfer)
+    view = project(user, transfer, await _acting(db, user, transfer))
     if not view or not view["can_start_move"]:
         raise HTTPException(403, "Only the new owner or the barn the horse is at can start its move.")
     # Claim the start first, so two people pressing it at once make one move.
@@ -427,7 +442,7 @@ async def reconcile(db, user, transfer: Dict[str, Any], *, request_id: str, cont
     stage = transfer["continuity"]["stages"]["reconciliation"]
     if stage["state"] == "recorded" and stage.get("request_id") == request_id:
         return transfer
-    view = project(user, transfer)
+    view = project(user, transfer, await _acting(db, user, transfer))
     if not view or not view["can_reconcile"]:
         if view and view["hold_reasons"] and view["hold_reasons"][0].startswith("physical_movement"):
             raise HTTPException(409, "The horse has not arrived at its new barn yet.")
