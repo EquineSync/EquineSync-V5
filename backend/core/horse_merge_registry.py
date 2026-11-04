@@ -18,9 +18,10 @@ from typing import Dict, Tuple
 # collection: (group, the fields holding the horse id). A "[]" step walks a list of objects.
 MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     **{c: ("care", ("horse_id",)) for c in (
-        "medications", "vet_records", "farrier_history", "injuries", "wellness", "feed_tasks", "horse_daily_check_logs",
+        "medications", "injuries", "wellness", "feed_tasks", "horse_daily_check_logs",
         "horse_ledger_alerts", "care_item_instructions", "care_preparations", "care_owner_requests", "care_help_requests",
         "horse_staff_notes", "temporary_requests", "turnout_change_requests", "stall_rest_orders")},
+    **{c: ("care", ("horse_id", "horse_ids")) for c in ("vet_records", "farrier_history")},   # a visit can name several horses
     "care_misses": ("care", ("horse_ids",)),
     "care_rehab_flags": ("care", ("horse_ids",)),
     "care_group_visits": ("care", ("roster[].horse_id",)),
@@ -35,8 +36,7 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
         "provider_visit_notes", "provider_visit_prep_lists", "provider_care_schedules", "provider_service_requests",
         "service_requests", "training", "training_program_work", "training_owner_updates", "training_enrollments",
         "planned_rides", "lesson_booking_requests", "service_opening_interests", "rider_assessments", "training_event_results",
-        "staff_task_assignments", "automation_suggestions", "community_help_alerts", "ai_draft_jobs",
-        "ai_barn_walk_care_proposals")},
+        "community_help_alerts", "ai_barn_walk_care_proposals")},
     "community_help_reports": ("work", ("linked_horse_ids",)),
     "provider_visit_requests": ("work", ("horse_ids",)),
     "training_plans": ("work", ("data.horse_id",)),
@@ -51,7 +51,8 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
 # What narrows a move. "only": finished work is evidence and stays (founder C93). "no_barn": the row holds no barn.
 MOVE_SCOPES: Dict[str, Dict] = {
     "tasks": {"only": {"status": {"$nin": ["completed", "skipped", "cancelled"]}}},
-    "lessons": {"only": {"status": {"$nin": ["completed", "cancelled", "canceled", "no_show"]}}},
+    "lessons": {"only": {"completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}},
+    "feed_tasks": {"only": {"completed": {"$ne": True}}},
     "training_enrollments": {"only": {"live_key": "live"}},
     "recurring_orders": {"no_barn": True},
     "private_document_share_links": {"no_barn": True},
@@ -65,7 +66,6 @@ HOLDS: Dict[str, Dict] = {
     "horse_access_grants": {"message": "This profile has a lease or access grant", "open": {"status": {"$in": ["active", "pending", "held_for_new_owner_review"]}}},
     "horse_transfer_requests": {"message": "This profile has an open transfer", "barn": "source_barn_id", "open": {"$or": [
         {"status": {"$in": ["owner_approved", "barn_approved", "pending_acceptance"]}}, {"status": "accepted", "continuity.state": "held"}]}},
-    "horse_transfers": {"message": "This profile has an open transfer", "open": {"status": "pending"}},
     "horse_move_requests": {"message": "This profile has an open move", "barn": "source_barn_id", "open": {"status": {"$nin": ["completed", "declined", "cancelled"]}}},
     "horse_stays": {"message": "This profile has an open arrival or departure", "open": {"status": "open"}},
     "trainer_horse_grants": {"message": "A trainer holds a grant on this profile", "open": {"active": True}},
@@ -78,7 +78,10 @@ ACTIVE_ON_BOTH: Dict[str, Tuple[str, Dict]] = {
     "stall_rest_orders": ("Stall rest is active on both profiles", {"ended_at": None}),
     "training_enrollments": ("A training enrolment is live on both profiles", {"live_key": "live"}),
 }
-RUNNING_MONEY: Tuple[str, ...] = ("recurring_charges", "provider_recurring_invoices", "provider_service_plans")
+# Stay for a person to end and set up again (founder C95): collection, and the field that names the horse.
+RUNNING_MONEY: Dict[str, str] = {"recurring_charges": "horse_id", "provider_recurring_invoices": "horse_id", "provider_service_plans": "subject_id"}
+# An ownership change recorded on the horse itself: the older transfer's row is never updated, so it can't say it's open.
+OPEN_TRANSFER_STATES: Tuple[str, ...] = ("pending", "approved")
 STAYS: Tuple[str, ...] = (
     "audit_log", "horse_ledger_audit", "horse_ledger_alert_events", "horse_lifecycle_events", "horse_corrections", "horse_life_facts",
     "care_plan_changes", "horse_passports", "horse_identity_requests", "horse_merges", "horse_merge_runs", "horse_merge_move_items", "sync_conflicts", "horse_transfer_archives", "custodian_removal_requests",
@@ -91,7 +94,7 @@ STAYS: Tuple[str, ...] = (
     "notifications", "notification_digest_log", "horse_open_move_claims", "lesson_subject_fences", "care_ledger_c72_migration",
     "stall_assignments", "facility_care_authority_notices", "training_event_entries", "training_event_stabling",
     "provider_succession_requests", "provider_visit_word_shares", "show_approvals", "message_attachments", "lesson_training_events",
-    "ai_draft_sources", *HOLDS)
+    "ai_draft_sources", "ai_draft_jobs", "automation_suggestions", "staff_task_assignments", "horse_transfers", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  "lease_agreement_copies": "horse_id", "medication_logs": "horse_id", "provider_visits": "horse_ids"}

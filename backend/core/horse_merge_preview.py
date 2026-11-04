@@ -52,6 +52,8 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
         query = {hold.get("barn", "barn_id"): barn_id, hold.get("field", "horse_id"): source_id, **hold["open"]}
         if await db[collection].count_documents(query):
             refused.append({"code": f"open_{collection}", "message": f"{hold['message']}. Keep that profile instead, or end it first."})
+    if source.get("transfer_state") in registry.OPEN_TRANSFER_STATES:
+        refused.append({"code": "open_transfer_state", "message": "This profile has an open transfer. Keep that profile instead, or end it first."})
     for collection, (message, open_filter) in registry.ACTIVE_ON_BOTH.items():
         both = [await _count(db, collection, barn_id, {"horse_id": h, **open_filter}) for h in (source_id, target_id)]
         if all(both):
@@ -70,7 +72,7 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
     kept_as_they_are = [c for c in registry.ONE_PER_HORSE
                         if await _count(db, c, barn_id, {"horse_id": source_id}) and await _count(db, c, barn_id, {"horse_id": target_id})]
     stays = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.SHOWN_STAYING.items()] if n}
-    running = {c: n for c, n in [(c, await _count(db, c, barn_id, {"horse_id": source_id})) for c in registry.RUNNING_MONEY] if n}
+    running = {c: n for c, n in [(c, await _count(db, c, barn_id, {field: source_id})) for c, field in registry.RUNNING_MONEY.items()] if n}
     differences = [f for f in IDENTITY_FIELDS if source.get(f) not in (None, "", []) and source.get(f) != target.get(f)]
     medicines = await db.medications.find({"barn_id": barn_id, "horse_id": {"$in": [source_id, target_id]}, "status": "active"},
                                           {"_id": 0, "horse_id": 1, "name": 1}).to_list(200)

@@ -56,7 +56,6 @@ def test_it_counts_what_moves_by_every_kind_of_field_and_only_in_this_barn(clien
     ("horse_access_grants", {"barn_id": BARN, "horse_id": "h_dup", "status": "held_for_new_owner_review"}, "open_horse_access_grants"),
     ("horse_transfer_requests", {"source_barn_id": BARN, "horse_id": "h_dup", "status": "pending_acceptance"}, "open_horse_transfer_requests"),
     ("horse_transfer_requests", {"source_barn_id": BARN, "horse_id": "h_dup", "status": "accepted", "continuity": {"state": "held"}}, "open_horse_transfer_requests"),
-    ("horse_transfers", {"barn_id": BARN, "horse_id": "h_dup", "status": "pending"}, "open_horse_transfers"),
     ("horse_move_requests", {"source_barn_id": BARN, "horse_id": "h_dup", "status": "awaiting_destination"}, "open_horse_move_requests"),
     ("horse_stays", {"barn_id": BARN, "horse_id": "h_dup", "status": "open"}, "open_horse_stays"),
     ("trainer_horse_grants", {"barn_id": BARN, "horse_id": "h_dup", "active": True}, "open_trainer_horse_grants"),
@@ -89,7 +88,8 @@ def test_finished_work_is_evidence_and_doesnt_count_as_moving(client, isolated_a
     _seed(db)
     db.tasks.insert_many([{"id": "open", "barn_id": BARN, "linked_horse_ids": ["h_dup"], "status": "pending"},
                           {"id": "done", "barn_id": BARN, "linked_horse_ids": ["h_dup"], "status": "completed"}])
-    db.lessons.insert_one({"id": "past", "barn_id": BARN, "horse_id": "h_dup", "status": "completed"})
+    db.lessons.insert_many([{"id": "past", "barn_id": BARN, "horse_id": "h_dup", "completed": True}, {"id": "off", "barn_id": BARN, "horse_id": "h_dup", "cancelled": True}])
+    db.feed_tasks.insert_one({"id": "fed", "barn_id": BARN, "horse_id": "h_dup", "completed": True})
     assert _preview(client)["moves"] == {"work": 1}
 
 
@@ -122,9 +122,21 @@ def test_running_money_and_evidence_are_said_to_stay(client, isolated_app_databa
     db = isolated_app_database
     _seed(db)
     db.recurring_charges.insert_one({"id": "r", "barn_id": BARN, "horse_id": "h_dup"})
+    db.provider_service_plans.insert_one({"id": "p", "barn_id": BARN, "subject_id": "h_dup"})
     db.invoices.insert_one({"id": "i", "barn_id": BARN, "horse_id": "h_dup"})
     picture = _preview(client)
-    assert picture["running_money"] == {"recurring_charges": 1} and picture["stays"] == {"invoices": 1}
+    assert picture["running_money"] == {"recurring_charges": 1, "provider_service_plans": 1} and picture["stays"] == {"invoices": 1}
+
+
+def test_a_visit_naming_several_horses_counts_and_an_older_transfer_reads_from_the_horse(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.vet_records.insert_one({"id": "v", "barn_id": BARN, "horse_id": "h_other", "horse_ids": ["h_other", "h_dup"]})
+    assert _preview(client)["moves"] == {"care": 1}
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"transfer_state": "pending"}})
+    assert "open_transfer_state" in [r["code"] for r in _preview(client)["refused"]]
+    db.horses.update_one({"id": "h_dup"}, {"$set": {"transfer_state": "completed"}})
+    assert _preview(client)["refused"] == []
 
 
 def test_the_version_changes_with_the_picture(client, isolated_app_database):
