@@ -80,11 +80,14 @@ test("management names purchasers from whom the server offers, carrying the vers
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/inventory-operations/purchasers", { user_ids: ["g1", "t1"], version: 3 }));
 });
 
-test("someone no longer staff here isn't sent back", async () => {
+test("someone no longer staff here is said, saves nothing by themselves, and isn't sent back", async () => {
   api.get.mockImplementation(purchasing({ user_ids: ["gone", "g1"], version: 1, people: PEOPLE }));
   api.put.mockResolvedValue({ data: {} });
   render(<InventoryOperationsCard />);
-  fireEvent.click(await screen.findByTestId("inventory-purchaser-t1"));
+  const box = await screen.findByTestId("inventory-purchaser-t1");
+  expect(screen.getByTestId("inventory-purchasers-away")).toHaveTextContent("One person on this list isn't current staff here.");
+  expect(screen.getByTestId("inventory-purchasers-save")).toBeDisabled();
+  fireEvent.click(box);
   fireEvent.click(screen.getByTestId("inventory-purchasers-save"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/inventory-operations/purchasers", { user_ids: ["g1", "t1"], version: 1 }));
 });

@@ -54,7 +54,10 @@ function Purchasers() {
   if (list === undefined) return null;
   if (list === null) return <p role="alert" className="text-sm mb-4" data-testid="inventory-purchasers-failed">Purchasers couldn't be loaded. Reload the page to try again.</p>;
   const toggle = (id) => setChosen((was) => (was.includes(id) ? was.filter((x) => x !== id) : [...was, id]));
-  const unchanged = [...chosen].sort().join() === [...(list.user_ids || [])].sort().join();
+  const offered = new Set((list.people || []).map((p) => p.id));
+  const kept = (list.user_ids || []).filter((id) => offered.has(id));
+  const unchanged = [...chosen].sort().join() === [...kept].sort().join();
+  const away = (list.user_ids || []).length - kept.length;  // not current staff here: the server won't take them back
   const save = async () => {
     if (busy) return;
     setBusy(true);
@@ -79,6 +82,7 @@ function Purchasers() {
               <input type="checkbox" checked={chosen.includes(p.id)} disabled={busy} onChange={() => toggle(p.id)} data-testid={`inventory-purchaser-${p.id}`} />
               {p.name} ({String(p.role || "").replace(/_/g, " ")})
             </label></li>))}</ul>
+          {away > 0 && <p className="text-[12.5px] text-equine-inkMuted mb-2" data-testid="inventory-purchasers-away">{away === 1 ? "One person on this list isn't" : `${away} people on this list aren't`} current staff here. Saving a change takes them off.</p>}
           <button type="button" className="btn-secondary text-[12px]" disabled={busy || unchanged} onClick={save} data-testid="inventory-purchasers-save">Save purchasers</button>
         </>}
     </div>
