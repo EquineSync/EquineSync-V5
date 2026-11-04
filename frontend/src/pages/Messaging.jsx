@@ -132,8 +132,14 @@ function MessagingWorkspace({ user }) {
 
   const acknowledge = async (m) => {
     const version = generation.current;
-    try { await api.post(`/messages/${m.id}/read`, undefined, draft.requestContext); if (version === generation.current) reload(); }
-    catch (err) { if (version === generation.current) toast.error(err?.response?.data?.detail || "Could not acknowledge."); }
+    // A corrected message names the wording on screen, so a newer correction is refused rather than acknowledged unread.
+    const wording = (m.correction_version || 1) > 1 ? { expected_version: m.correction_version } : undefined;
+    try { await api.post(`/messages/${m.id}/read`, wording, draft.requestContext); if (version === generation.current) reload(); }
+    catch (err) {
+      if (version !== generation.current) return;
+      toast.error(err?.response?.data?.detail || "Could not acknowledge.");
+      if (err?.response?.status === 409) reload();
+    }
   };
   const openAttachment = async (m, a) => {
     const version = generation.current;

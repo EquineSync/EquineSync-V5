@@ -130,3 +130,55 @@ def test_a_guardian_acknowledges_for_themselves_and_a_minor_has_no_such_screen(o
         # No direct minor lane at launch: this stays closed.
         assert (await as_("teen-1").get("/api/messages/conversation", params={"conversation_id": mid})).status_code == 403
     on_mongo(scenario)
+
+
+def test_a_screen_showing_old_wording_cannot_acknowledge_the_new_one(on_mongo):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        assert (await correct(as_("trainer-1"), mid)).status_code == 200
+        shown = (await conversation(as_("owner-1"), mid))["messages"][0]["correction"]["version"]
+        assert (await correct(as_("trainer-1"), mid, body="Cancelled.", expected=2, request_id="cor-000002")).status_code == 200
+
+        stale = await as_("owner-1").post(f"/api/messages/{mid}/read", json={"expected_version": shown})
+        assert stale.status_code == 409, stale.text
+        assert (await db.messages.find_one({"id": mid}))["read_by"] == []
+        assert (await conversation(as_("owner-1"), mid))["messages"][0]["correction"]["acknowledged"] is False
+
+        current = (await conversation(as_("owner-1"), mid))["messages"][0]["correction"]["version"]
+        for _ in range(2):   # a retry of the same version adds nothing
+            assert (await as_("owner-1").post(f"/api/messages/{mid}/read", json={"expected_version": current})).status_code == 200
+        row = await db.messages.find_one({"id": mid})
+        assert [(r["user_id"], r["version"]) for r in row["read_by"]] == [("owner-1", 3)]
+    on_mongo(scenario)
+
+
+def test_nobody_can_write_to_a_record_their_inbox_denies(on_mongo):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", **TEEN)
+        assert (await correct(as_("trainer-1"), mid)).status_code == 200
+        # A minor has no such screen.
+        assert (await as_("teen-1").post(f"/api/messages/{mid}/read")).status_code == 403
+        # A guardian whose link ended.
+        await db.guardian_links.update_many({"guardian_user_id": "aunt-1"}, {"$set": {"status": "revoked"}})
+        assert (await as_("aunt-1").post(f"/api/messages/{mid}/read")).status_code == 404
+        assert (await db.messages.find_one({"id": mid}))["read_by"] == []
+    on_mongo(scenario)
+
+
+def test_a_participant_not_on_the_message_cannot_acknowledge_it(on_mongo):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="owner-1", participant_user_ids=["owner-1"])
+        await db.messages.update_one({"id": mid}, {"$set": {"to_user_id": None, "participant_user_ids": ["owner-1"]}})
+        assert (await as_("owner-2").post(f"/api/messages/{mid}/read")).status_code == 404
+        assert (await db.messages.find_one({"id": mid}))["read_by"] == []
+    on_mongo(scenario)
+
+
+def test_staff_keep_their_path_with_and_without_a_version(on_mongo):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        mid = await compose(db, seed, "trainer-1", to_user_id="mgr", participant_user_ids=["mgr"])
+        assert (await as_("mgr").post(f"/api/messages/{mid}/read")).status_code == 200   # no body, as before
+        assert (await correct(as_("trainer-1"), mid)).status_code == 200
+        assert (await as_("mgr").post(f"/api/messages/{mid}/read", json={"expected_version": 1})).status_code == 409
+        assert (await as_("mgr").post(f"/api/messages/{mid}/read", json={"expected_version": 2})).status_code == 200
+    on_mongo(scenario)

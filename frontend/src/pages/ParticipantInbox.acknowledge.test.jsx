@@ -47,7 +47,7 @@ test("a reader of a corrected message can acknowledge that wording, and it shows
   mount();
   fireEvent.click(await button());
   await screen.findByTestId(`participant-acknowledged-${mid}`);
-  expect(api.post).toHaveBeenCalledWith(`/messages/${mid}/read`, undefined, { _expectedUser: "owner-1", _expectedBarn: BARN });
+  expect(api.post).toHaveBeenCalledWith(`/messages/${mid}/read`, { expected_version: routes.corrected.messages[0].correction.version }, { _expectedUser: "owner-1", _expectedBarn: BARN });
   expect(screen.queryByRole("button", { name: NAME })).toBeNull();
   expect(api.get.mock.calls.filter(([url]) => url === "/messages/conversation")).toHaveLength(1);
 });
@@ -118,22 +118,63 @@ test("if the message changed meanwhile, it reads the current wording and says so
   expect(screen.queryByText(/This message changed/)).toBeNull();
 });
 
-test("a failure says it was not saved, and it can be tried again", async () => {
-  api.post.mockRejectedValueOnce({ message: "Network Error" });
+test("before the click the page doesn't claim the sender already knows", async () => {
+  mount();
+  await button();
+  expect(screen.getByText("The sender will see that you acknowledged this version.")).toBeInTheDocument();
+  expect(screen.queryByText("You acknowledged this version.")).toBeNull();
+});
+
+test("keyboard users land on the confirmation, and it is announced", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  mount();
+  (await button()).focus();
+  fireEvent.click(document.activeElement);
+  const done = await screen.findByTestId(`participant-acknowledged-${mid}`);
+  expect(done).toHaveAttribute("role", "status");
+  await waitFor(() => expect(document.activeElement).toBe(done));
+});
+
+test("opening a message already acknowledged takes no focus", async () => {
+  thread = clone(routes.acknowledged);
+  mount();
+  await screen.findByTestId(`participant-acknowledged-${mid}`);
+  expect(document.activeElement).not.toBe(screen.getByTestId(`participant-acknowledged-${mid}`));
+});
+
+test.each([
+  ["a lost answer can't say it wasn't saved", { message: "Network Error" }, "We could not confirm your acknowledgment. Try again."],
+  ["a refusal by the server can", { response: { status: 500 } }, "Your acknowledgment was not saved. Try again."],
+])("%s, and either can be tried again", async (_, failure, words) => {
+  api.post.mockRejectedValueOnce(failure);
   api.post.mockResolvedValueOnce({ data: {} });
   mount();
   fireEvent.click(await button());
-  expect(await screen.findByRole("alert")).toHaveTextContent("Your acknowledgment was not saved. Try again.");
+  expect(await screen.findByRole("alert")).toHaveTextContent(words);
   fireEvent.click(await button());
   await screen.findByTestId(`participant-acknowledged-${mid}`);
   expect(api.post).toHaveBeenCalledTimes(2);
 });
 
-test("a person who lost access is told so", async () => {
+test("a person who lost access loses the conversation too, and private text is sealed", async () => {
   api.post.mockRejectedValue({ response: { status: 404 } });
   mount();
-  fireEvent.click(await button());
+  const target = await button();
+  const body = thread.messages[0].body;
+  api.get.mockImplementation(url => (url === "/recovery-drafts" ? Promise.resolve({ data: { drafts: [], has_more: false, next_after: null } }) : Promise.reject({ response: { status: 404 } })));
+  fireEvent.click(target);
   expect(await screen.findByRole("alert")).toHaveTextContent("This conversation is unavailable");
+  expect(sealRecovery).toHaveBeenCalled();
+  expect(screen.queryByText(body)).toBeNull();
+  expect(screen.queryByLabelText("Your reply")).toBeNull();
+});
+
+test("refused, but the conversation still reads: the reason stays on screen", async () => {
+  api.post.mockRejectedValue({ response: { status: 403 } });
+  mount();
+  fireEvent.click(await button());
+  expect(await screen.findByText(/This conversation is unavailable/)).toBeInTheDocument();
+  await screen.findByTestId(`participant-lineage-${mid}`);
 });
 
 test("a repeat click sends one request", async () => {
