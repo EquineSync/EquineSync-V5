@@ -364,7 +364,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # managers only; ownership only through the transfer flow.
         role = user.get("role")
         is_manager = role in _HORSE_MANAGER_ROLES
-        if not (is_manager or role == "trainer" or user.get("id") in (existing.get("owner_id"), existing.get("primary_owner_id"))):
+        if not (is_manager or role == "trainer" or is_owner_of(user, existing)):   # a co-owner stands as an owner (founder C91)
             raise HTTPException(403, "Only barn management, a trainer or the horse's owner can edit this horse")
         _refuse_merged(existing)
         allowed = _HORSE_EDIT_FIELDS | (_HORSE_MANAGER_FIELDS if is_manager else frozenset())
@@ -732,7 +732,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if not acting:
             raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
         row = await _pending_request(horse, request_id)
-        await _close_request(request_id, requests.DECLINED, user, note=authority.clean_note(body.note) or None)
+        note = authority.clean_note(body.note) or None
+        await _close_request(request_id, requests.DECLINED, user, note=note)
+        await _record_lifecycle_event(user, {"horse_id": horse_id, "event_type": "horse.identity_request_declined",
+                                             "payload": {"source": "identity_request", "request_id": request_id,
+                                                         "fields": row.get("fields"), "reason": note}})
         await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome="declined", now=_iso(_now_utc())))
         return {"id": request_id, "status": requests.DECLINED}
 

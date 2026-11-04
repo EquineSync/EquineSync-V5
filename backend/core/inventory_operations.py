@@ -711,7 +711,7 @@ async def _notify_purchasers(db, barn_id: str, po: Dict[str, Any], discrepancies
     for uid in ids:
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         await in_app_notices.insert_one(db, {
-            "id": "ntf_" + uuid.uuid4().hex[:20], "user_id": uid, "event_id": po["id"], "event_type": "purchase_order_discrepancy",
+            "id": "ntf_" + uuid.uuid4().hex[:20], "user_id": uid, "barn_id": barn_id, "event_id": po["id"], "event_type": "purchase_order_discrepancy",
             "category": "inventory", "title": f"Delivery from {po['vendor']['name']} needs a decision",
             "summary": summary, "task_id": None, "subject_horse_ids": [], "occurred_at": _now(), "read_at": None,
             "created_at": _now()})

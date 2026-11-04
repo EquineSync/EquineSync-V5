@@ -7,6 +7,7 @@ import { useAuth } from "../context/AuthContext";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import {useOperationalContext} from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
+import { activateBarnContext, eligibleBarnContexts } from "./BarnSwitcher";
 import { DECISION_STATES, decisionStateForServiceRequest } from "../lib/trustWorkflow";
 
 const DECIDER_ROLES = ["admin", "barn_manager", "trainer"];
@@ -64,9 +65,20 @@ function NotificationsWorkspace() {
   };
   // Row activation and the real link share the same target, including when
   // the user opens the link from the keyboard or in another tab.
+  // A notice from a barn the reader isn't working in opens that barn, when they belong to it.
+  const otherBarn = (n) => n.barn_id && n.barn_id !== (activeBarn.get() || user?.barn_id) &&
+    eligibleBarnContexts(user).some((barn) => barn.barn_id === n.barn_id);
+  const openInItsBarn = async (n, link) => {
+    setOpen(false);
+    // Switching reloads the page, which would cancel the read; a slow one doesn't hold the reader up.
+    await Promise.race([markOne(n.id), new Promise((resolve) => setTimeout(resolve, 1500))]);
+    try { await activateBarnContext(n.barn_id, link); }
+    catch { toast.error("Your unfinished work needs attention before switching workspaces."); }
+  };
   const openNotification = (n) => {
-    markOne(n.id);
     const link = notificationLink(n);
+    if (link && otherBarn(n)) { openInItsBarn(n, link); return; }
+    markOne(n.id);
     if (link) { setOpen(false); navigate(link); }
   };
 
@@ -379,7 +391,16 @@ function NotificationsWorkspace() {
                       {n.link && (
                         <Link
                           to={notificationLink(n)}
-                          onClick={(e) => { e.stopPropagation(); markOne(n.id); setOpen(false); }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (otherBarn(n)) {
+                              // A new tab or window (a modified click) stays the reader's choice, but it opens in the
+                              // barn they are working in, so the notice stays unread.
+                              if (e.metaKey || e.ctrlKey || e.shiftKey) return;
+                              e.preventDefault(); openInItsBarn(n, notificationLink(n)); return;
+                            }
+                            markOne(n.id); setOpen(false);
+                          }}
                           className="inline-block mt-1.5 text-[12px] text-equine-lavenderDeep underline"
                           data-testid={`notification-link-${n.id}`}
                         >

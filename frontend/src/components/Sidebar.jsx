@@ -16,6 +16,7 @@ import { useArrivalsAvailable } from "../lib/arrivalsCapability";
 import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
 import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "../lib/instructionReviews";
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+import { useRiderOwnsHorse, withRiderHorses } from "../lib/riderHorsesCapability";
 import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import ProfileMenu from "./ProfileMenu";
@@ -180,9 +181,10 @@ export default function Sidebar({ onNavigate }) {
   const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
   const riderAssessments = useRiderAssessmentsAvailable(navSections.some(hasTrainingLog));
   const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
-  const shownSections = withInstructionReviews(withGroupVisits(withRiderAssessments(
+  const riderOwnsHorse = useRiderOwnsHorse(user?.role === "rider");
+  const shownSections = withRiderHorses(withInstructionReviews(withGroupVisits(withRiderAssessments(
     withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments),
-    groupVisits, user?.role), instructionReviews, user?.role);
+    groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse);
   const { pathname } = useLocation();
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.

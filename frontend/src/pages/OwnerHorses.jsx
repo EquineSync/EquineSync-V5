@@ -5,12 +5,13 @@ import TackLoansCard from "../components/TackLoansCard";
 import OwnerTackCard from "../components/OwnerTackCard";
 import { MyTackRecommendations } from "../components/TackRecommendationsCard";
 import { RecurringOrdersCard } from "../components/RecurringSuppliesCard";
-import { Link } from "react-router-dom";
+import { Link, Navigate } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { activeBarn } from "../lib/api";
 import useCareRead from "../hooks/useCareRead";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
+import { resolveDashboardPath } from "../lib/roleLanding";
 
 export default function OwnerHorses({ care = false, purpose = null }) {
   const { user } = useAuth();
@@ -21,6 +22,7 @@ export default function OwnerHorses({ care = false, purpose = null }) {
 
 function OwnerHorseList({ care, purpose }) {
   const target = horse => purpose ? `${purpose.home}/${encodeURIComponent(horse.id)}` : `/owner/horses/${encodeURIComponent(horse.id)}${care ? "?from=care" : ""}`;
+  const { user } = useAuth() || {};
   const [items, setItems] = useState(null);
   const [error, setError] = useState("");
   const readEpoch = useRef(0);
@@ -30,15 +32,18 @@ function OwnerHorseList({ care, purpose }) {
     setError("");
     return read("/owner/horses").then(({ data }) => {
       if (!Array.isArray(data?.items) || data.items.some(horse => !horse || typeof horse.id !== "string" || !horse.id)) throw new Error("The horse list could not be confirmed.");
-      if (epoch === readEpoch.current) setItems(data.items);
+      // This list also holds horses a rider rides; a rider's own are the ones marked owned.
+      if (epoch === readEpoch.current) setItems(user?.role === "rider" ? data.items.filter(horse => horse.owned) : data.items);
     }).catch(() => { if (epoch === readEpoch.current) { setItems(null); setError("Your horses could not be loaded. Try again from My Horses."); } });
-  }, [read]);
+  }, [read, user?.role]);
   useEffect(() => {
     refresh();
     const resume = () => { if (document.visibilityState === "visible") refresh(); };
     window.addEventListener("focus", resume); document.addEventListener("visibilitychange", resume);
     return () => { readEpoch.current += 1; window.removeEventListener("focus", resume); document.removeEventListener("visibilitychange", resume); };
   }, [refresh]);
+  // A rider who owns nothing sees no change: the list is only for a rider with a horse of their own.
+  if (user?.role === "rider" && items && !items.length) return <Navigate to={resolveDashboardPath(user)} replace />;
   return <div className="max-w-4xl mx-auto space-y-5" data-testid="owner-horse-list">
     <header><h1 className="font-display text-4xl text-equine-ink"><FeatureHomeTitle>{purpose?.title || (care ? "Daily Care" : "My Horses")}</FeatureHomeTitle></h1>
       <p className="mt-2 text-equine-inkMuted">{purpose?.description || "Choose a horse to view its current care instructions, health information, training updates and requests."}</p></header>
