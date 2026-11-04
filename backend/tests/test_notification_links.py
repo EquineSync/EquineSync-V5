@@ -58,7 +58,8 @@ def test_a_transfer_notice_opens_the_transfers_page_for_whoever_that_page_admits
     assert link_for(notice, OWNER) == ("/horse-transfers", "Open transfers")
     assert link_for(notice, {"id": "g", "role": "parent"}) == ("/horse-transfers", "Open transfers")
     assert link_for(notice, {"id": "s", "role": "trainer"}) == ("/horse-transfers", "Open transfers")   # a guardian can be staff
-    assert link_for(notice, {"id": "p", "role": "service_provider"}) == ("/horses/h-1", "Open horse")   # the page refuses them
+    assert link_for(notice, {"id": "p", "role": "veterinarian"}) == ("/horse-transfers", "Open transfers")   # so can a provider
+    assert link_for(notice, {"id": "x", "role": "a_role_the_page_refuses"}) == ("/horses/h-1", "Open horse")
     assert link_for({**notice, "no_link": True}, OWNER) is None   # a guardian with nothing to do there
 
 

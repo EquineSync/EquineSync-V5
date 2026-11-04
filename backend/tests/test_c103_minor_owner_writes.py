@@ -520,3 +520,80 @@ def test_the_new_owner_reads_the_name_and_the_receiving_barn_does_after_acceptan
     review = client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("guardian", "parent")).json()["review_version"]
     client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("guardian", "parent"), json={"request_id": "c103-accept-0014", "review_version": review})
     assert [t["horse_name"] for t in client.get("/api/horse-transfers/pending", headers=_headers("manager", "barn_manager")).json()["items"]] == ["Far"]   # they do the handover
+
+
+def test_a_guardian_who_started_a_transfer_before_the_flag_stops_when_their_link_ends(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.horse_transfer_requests.insert_one({"id": "t_old", "horse_id": "h_minor", "source_barn_id": BARN, "status": "pending_acceptance", "to_owner_user_id": "buyer",
+                                           "from_owner_user_id": "minor", "created_by_user_id": "guardian", "from_owner_guardian_user_ids": ["guardian"], "categories": []})
+    headers = _headers("guardian", "parent")
+    assert client.get("/api/horse-transfers/t_old", headers=headers).status_code == 200
+    db.guardian_links.update_many({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
+    assert client.get("/api/horse-transfers/t_old", headers=headers).status_code == 404
+    assert client.get("/api/horse-transfers/pending", headers=headers).json()["items"] == []
+    assert client.post("/api/horse-transfers/t_old/cancel", headers=headers, json={}).status_code == 404
+
+
+def _editor(client, horse, uid, role, request_id, to):
+    from core.recovery_care_editors import SOURCE_VERSION
+    headers = _headers(uid, role)
+    read = client.get("/api/horse-transfers/editor-sources/care_editor_transfer", headers=headers, params={"subject_id": horse})
+    assert read.status_code == 200, read.text
+    source = read.json()
+    return client.post("/api/horse-transfers/editor-commands/care_editor_transfer/create", headers=headers, json={
+        "request_id": request_id, "context": {"subject_id": horse, "record_id": None, "source_version": SOURCE_VERSION},
+        "base_version": source["source_version"], "data": {"horse_id": horse, "new_owner_user_id": to}})
+
+
+def test_a_refused_transfer_leaves_the_form_free_to_name_someone_else(client, isolated_app_database):
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    db = isolated_app_database
+    _seed(db, client)
+    refused = _editor(client, "h_adult", "adult", "horse_owner", "c103-transfer-0001", "little")
+    assert refused.status_code == 409
+    # The code is what lets the screen release the form, and the message is the sentence it shows (operationError).
+    assert refused.json()["detail"] == {"code": "editor_command_rejected",
+                                        "message": "Nobody can accept this yet. This new owner needs a verified guardian linked, or their age confirmed."}
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
+    done = _editor(client, "h_adult", "adult", "horse_owner", "c103-transfer-0001", "buyer")
+    assert done.status_code == 200, done.text
+
+
+def test_a_second_transfer_of_the_horse_is_refused_before_the_receipt_too(client, isolated_app_database):
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    refused = _editor(client, "h_adult", "adult", "horse_owner", "c103-transfer-0002", "buyer")
+    assert refused.status_code == 409
+    assert refused.json()["detail"] == {"code": "editor_command_rejected", "message": "A pending transfer already exists for this horse."}
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
+
+
+def test_the_owners_side_hears_of_approval_only_as_they_can_act(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one({**_person("far_kid"), "barn_id": BARN})   # no age on file, so they act for themselves
+    db.student_profiles.insert_one({"id": "stu_far", "barn_id": BARN, "full_name": "Kid", "minor_status": "unknown", "user_id": "far_kid",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    _link(db, "stu_far", link_id="link_far")
+    db.barns.insert_one({"id": "barn_far", "name": "Far", "status": "active", "timezone": "America/Denver"})
+    db.users.insert_many([{**_person("far_new", minor_status="adult"), "barn_id": "barn_far"}])
+    db.horses.insert_one({"id": "h_kid", "barn_id": BARN, "name": "Kid's", "status": "active", "owner_id": "far_kid"})
+    made = client.post("/api/horse-transfers", headers=_headers("far_kid"), json={"horse_id": "h_kid", "new_owner_user_id": "far_new"})
+    assert made.status_code in (200, 201), made.text
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_kid"})
+    assert client.post(f"/api/horse-transfers/{row['id']}/barn-approve", headers=_headers("manager", "barn_manager"), json={}).status_code == 200
+    told = _told(db, "barn_approved_from")
+    assert told["far_kid"]["summary"] == "The new owner can accept it now."   # told themselves, as they're the one who can act
+    assert told["guardian"]["no_link"] is True and "Open the app with them" in told["guardian"]["summary"]
+
+
+def test_a_guardian_on_a_provider_account_can_open_their_transfers(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.update_one({"id": "guardian"}, {"$set": {"role": "veterinarian"}})
+    assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
+    listed = client.get("/api/horse-transfers/pending", headers=_headers("guardian", "veterinarian"))
+    assert listed.status_code == 200 and [t["accepts_as_guardian"] for t in listed.json()["items"]] == [True]

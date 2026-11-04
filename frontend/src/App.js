@@ -331,8 +331,8 @@ function App() {
               path="/horse-transfers"
               element={
                 <Protected>
-                  {/* A guardian's link can sit on a staff member: the page shows each person only what's theirs. */}
-                  {permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student"])}
+                  {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
+                  {permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
                 </Protected>
               }
             />

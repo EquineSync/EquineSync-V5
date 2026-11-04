@@ -28,7 +28,8 @@ def _one_horse(notification: Dict[str, Any]) -> Optional[str]:
 
 
 # Who the /horse-transfers route admits (frontend/src/App.js). Anyone else told about a transfer opens the horse.
-TRANSFER_PAGE_ROLES = frozenset({"horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student"})
+TRANSFER_PAGE_ROLES = frozenset({"horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student",
+                                 "service_provider", "veterinarian", "farrier"})
 TRANSFER_FINISHED = frozenset({"horse_transfer.accepted", "horse_transfer.accepted_barn", "horse_transfer.canceled"})
 
 
