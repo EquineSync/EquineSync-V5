@@ -20,7 +20,7 @@ DUE = int((NOW + timedelta(days=7)).timestamp())
 @pytest.fixture(autouse=True)
 def _no_real_stripe(monkeypatch):
     """A dispute that isn't a subscription's reads its payment intent for a reinstatement fee (#960): no network here."""
-    monkeypatch.setattr(H, "_retrieve_stripe_payment_intent", lambda pi_id: {"id": pi_id, "metadata": {}})
+    monkeypatch.setattr(H, "_read_fee_payment_intent", lambda pi_id: {"id": pi_id, "metadata": {}})
 
 
 def _scenario(callback, monkeypatch, *, on=True):

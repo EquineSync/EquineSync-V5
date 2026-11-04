@@ -1092,9 +1092,9 @@ def _event_db():
     return db
 
 
-def _process(db, process_event, *events):
+def _process(db, process_event, *events, created=1790000100):
     for event_id, event_type, obj in events:
-        status, _ = asyncio.run(process_event(db, {"id": event_id, "type": event_type, "created": 1790000100,
+        status, _ = asyncio.run(process_event(db, {"id": event_id, "type": event_type, "created": created,
                                                    "data": {"object": obj}}))
         assert status == 200, event_type
 
@@ -2800,7 +2800,7 @@ def test_a_fee_only_chargeback_with_no_payment_row_is_read_from_the_payment_inte
     from routes import subscriptions_webhook_handlers as handlers
 
     db, process_event = _fee_event_db(monkeypatch)
-    monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
     dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 5000, "status": "needs_response"}
     _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
     assert _ledger(db)["disputed"]["account_id"] == "barn-dunning-1"
@@ -2813,7 +2813,7 @@ def test_a_real_stripe_payment_intent_is_read_as_stripe_returns_it(monkeypatch):
 
     db, process_event = _fee_event_db(monkeypatch)
     intent = stripe.StripeObject.construct_from({"id": "pi_fee", "metadata": FEE_METADATA}, "sk_test_x")
-    monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pi_id: intent)
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: intent)
     assert asyncio.run(handlers._reinstatement_fee_payment(db, "pi_fee", None)) == ("barn-dunning-1", "sub_dunning_1")
 
 
@@ -2821,7 +2821,7 @@ def test_a_charge_that_is_not_a_fee_stays_out_of_the_ledger(monkeypatch):
     from routes import subscriptions_webhook_handlers as handlers
 
     db, process_event = _fee_event_db(monkeypatch)
-    monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pi_id: {"id": pi_id, "metadata": {}})
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: {"id": pi_id, "metadata": {}})
     dispute = {"id": "dp_other", "object": "dispute", "payment_intent": "pi_other", "amount": 900, "status": "needs_response"}
     # A package or barn-invoice charge can carry a barn id too: that alone doesn't make it a fee.
     charge = {"id": "ch_other", "object": "charge", "payment_intent": "pi_other", "amount_refunded": 900,
@@ -2839,7 +2839,7 @@ def test_a_payment_intent_stripe_doesnt_have_is_not_ours(monkeypatch):
     def missing(pi_id):
         raise _Missing(pi_id)
 
-    monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", missing)
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", missing)
     assert asyncio.run(handlers._reinstatement_fee_payment(db, "pi_other", None)) == (None, None)
 
 
@@ -2856,13 +2856,13 @@ def test_a_failed_read_of_a_disputed_payment_asks_stripe_to_send_it_again(monkey
         def blip(pi_id):
             raise blip_error
 
-        monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", blip)
+        monkeypatch.setattr(handlers, "_read_fee_payment_intent", blip)
         dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 5000, "status": "needs_response"}
         event = {"id": "evt_dispute", "type": "charge.dispute.created", "created": 1790000100, "data": {"object": dispute}}
         with pytest.raises(HTTPException) as failed:
             asyncio.run(process_event(db, event))
         assert failed.value.status_code == 502 and db.subscription_payment_ledger.rows == []
-        monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
+        monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
         status, _ = asyncio.run(process_event(db, event))
         assert status == 200 and _ledger(db)["disputed"]["account_id"] == "barn-dunning-1"
 
@@ -2879,7 +2879,7 @@ def test_a_failure_a_retry_cant_cure_is_not_retried(monkeypatch):
         def refused(pi_id):
             raise refusal
 
-        monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", refused)
+        monkeypatch.setattr(handlers, "_read_fee_payment_intent", refused)
         assert asyncio.run(handlers._reinstatement_fee_payment(db, "pi_other", None)) == (None, None)
 
 
@@ -3289,7 +3289,7 @@ def test_a_dispute_with_its_payment_webhook_lost_still_has_a_payment(monkeypatch
     from routes import subscriptions_webhook_handlers as handlers
 
     db, process_event = _fee_event_db(monkeypatch)
-    monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
+    monkeypatch.setattr(handlers, "_read_fee_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
     dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 5000, "status": "needs_response"}
     _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute))
     assert _ledger(db)["fee_paid"]["amount_cents"] == 5000
@@ -3498,14 +3498,16 @@ def test_a_fee_refund_is_no_membership_disruption(monkeypatch):
     db, process_event, now = _a_member_of_100_days(monkeypatch)
     charge = {"id": "ch_fee", "object": "charge", "payment_intent": "pi_fee", "amount": 5000, "amount_refunded": 5000,
               "created": int(now.timestamp()), "metadata": FEE_METADATA}
-    _process(db, process_event, ("evt_fee", "checkout.session.completed", FEE_SESSION), ("evt_refund", "charge.refunded", charge))
+    _process(db, process_event, ("evt_fee", "checkout.session.completed", FEE_SESSION), ("evt_refund", "charge.refunded", charge),
+             created=int(now.timestamp()))
     assert _retained(db, now)["eligible"] is True and _retained(db, now)["reversed"] is False
 
 
 def test_a_fee_chargeback_is_no_membership_disruption(monkeypatch):
     db, process_event, now = _a_member_of_100_days(monkeypatch)
     dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 5000, "status": "needs_response"}
-    _process(db, process_event, ("evt_fee", "checkout.session.completed", FEE_SESSION), ("evt_dispute", "charge.dispute.created", dispute))
+    _process(db, process_event, ("evt_fee", "checkout.session.completed", FEE_SESSION), ("evt_dispute", "charge.dispute.created", dispute),
+             created=int(now.timestamp()))
     assert _ledger(db)["disputed"]
     assert _retained(db, now)["eligible"] is True and _retained(db, now)["reversed"] is False
 
@@ -3517,6 +3519,20 @@ def test_a_membership_refund_still_disrupts(monkeypatch):
         {"_id": "stripe:refund:ch_plan:900", "account_id": "barn-dunning-1", "kind": "refunded", "source": "stripe",
          "at": now.isoformat(), "refs": {"stripe_charge_id": "ch_plan"}})
     assert _retained(db, now)["eligible"] is False and _retained(db, now)["reversed"] is True
+
+
+def test_a_refund_on_a_plan_checkout_counts_even_for_the_fee_alone(monkeypatch):
+    """Round 13, lead ruling: not built for. The fee shares the plan's charge, so its $50 can't be told from the plan's
+    own, and the claim in core/dunning.py's header stops at fee-only Checkouts. The debt stays closed either way."""
+    db, process_event, now = _a_member_of_100_days(monkeypatch)
+    db.subscription_invoices.rows.append({"stripe_invoice_id": "in_first", "barn_id": "barn-dunning-1"})
+    db.payments.rows.append({"stripe_payment_intent_id": "pi_plan", "stripe_invoice_id": "in_first"})
+    charge = {"id": "ch_plan", "object": "charge", "payment_intent": "pi_plan", "amount": 6000, "amount_refunded": 5000,
+              "created": int(now.timestamp()), "metadata": FEE_METADATA}
+    _process(db, process_event, ("evt_refund", "charge.refunded", charge), created=int(now.timestamp()))
+    assert "dunning_fee_for" not in _ledger(db)["refunded"]["refs"]
+    assert _retained(db, now)["eligible"] is False and _retained(db, now)["reversed"] is True
+    assert not db.barns.rows[0].get("dunning_ended_owing")
 
 
 def _hung_stripe(monkeypatch):
@@ -3566,6 +3582,66 @@ def test_a_hung_stripe_hands_its_threads_back(monkeypatch):
     assert standing["confirmed"] is False and links == {}
 
 
+def test_a_hung_stripe_on_a_dispute_leaves_the_process_running(monkeypatch):
+    """#960 round 13: most disputes reach this read, and the app is one process. Other work carries on while it hangs,
+    the short client ends it, and Stripe is told to send the event again."""
+    import time
+
+    from fastapi import HTTPException
+
+    from core.stripe_client import stripe_client
+
+    db, process_event = _fee_event_db(monkeypatch)
+    server = _hung_stripe(monkeypatch)
+    monkeypatch.setattr("core.dunning.stripe_client", stripe_client)  # the real SDK, not this file's fake
+    dispute = {"id": "dp_other", "object": "dispute", "payment_intent": "pi_other", "amount": 900, "status": "needs_response"}
+    event = {"id": "evt_dispute", "type": "charge.dispute.created", "created": 1790000100, "data": {"object": dispute}}
+    ticks = []
+
+    async def heartbeat():
+        while True:
+            ticks.append(1)
+            await asyncio.sleep(0.01)
+
+    async def run():
+        beat = asyncio.create_task(heartbeat())
+        try:
+            with pytest.raises(HTTPException) as failed:
+                await process_event(db, event)
+        finally:
+            beat.cancel()
+        return failed.value.status_code
+
+    started = time.monotonic()
+    try:
+        status = asyncio.run(run())
+    finally:
+        server.shutdown()
+    assert time.monotonic() - started < 3
+    assert status == 502 and len(ticks) > 3 and db.subscription_payment_ledger.rows == []
+
+
+def test_a_key_stripe_refuses_is_logged_as_an_error(monkeypatch, caplog):
+    """Round 13: it stays acknowledged, as a retry can't cure it, but every dispute would then go unmatched. Someone
+    should hear. Anything else that can't be cured stays a warning."""
+    import logging
+
+    import stripe
+    from routes import subscriptions_webhook_handlers as handlers
+
+    db, _ = _fee_event_db(monkeypatch)
+    for refusal, level in ((stripe.error.AuthenticationError("revoked"), "ERROR"),
+                           (stripe.error.PermissionError("restricted"), "ERROR"), (ValueError("no key"), "WARNING")):
+        def refused(pi_id):
+            raise refusal
+
+        monkeypatch.setattr(handlers, "_read_fee_payment_intent", refused)
+        caplog.clear()
+        with caplog.at_level(logging.WARNING, logger=handlers.logger.name):
+            assert asyncio.run(handlers._reinstatement_fee_payment(db, "pi_other", None)) == (None, None)
+        assert [record.levelname for record in caplog.records] == [level]
+
+
 def test_only_debt_reads_get_the_short_client():
     from core.stripe_client import stripe_client
 
@@ -3576,11 +3652,11 @@ def test_only_debt_reads_get_the_short_client():
 
 def test_the_routes_stripe_calls_stay_off_the_event_loop(monkeypatch):
     """#960 round 12: the app is one uvicorn process, so a Stripe call on the loop stops every request."""
-    import threading
+    from types import SimpleNamespace
 
     from fastapi import HTTPException
 
-    from routes.subscriptions import _create_checkout_session, _tax_fee_line_like
+    from routes.subscriptions import _create_checkout_session, _ensure_stripe_customer, _tax_fee_line_like
 
     db, fee = _owing_with_pending_fee(monkeypatch)
     _resubscribe(db)
@@ -3588,13 +3664,20 @@ def test_the_routes_stripe_calls_stay_off_the_event_loop(monkeypatch):
 
     def noted(name, call):
         def run(*args, **kwargs):
-            ran_on[name] = threading.get_ident()
+            try:
+                asyncio.get_running_loop()
+                ran_on[name] = "on the loop"
+            except RuntimeError:
+                ran_on[name] = "off the loop"
             return call(*args, **kwargs)
         return run
 
     fake.prices.retrieve = noted("price", fake.prices.retrieve)
     sessions = fake.checkout.sessions
     sessions.create, sessions.expire = noted("create", sessions.create), noted("expire", sessions.expire)
+    fake.customers = SimpleNamespace(create=noted("customer", lambda params: {"id": "cus_new"}))
+    fake.billing_portal = SimpleNamespace(sessions=SimpleNamespace(
+        create=noted("portal", lambda params: {"url": "https://billing.stripe.test/session"})))
 
     async def run():
         claim = await dunning.claim_checkout_fee(db, "barn-dunning-1", client=fake)
@@ -3602,10 +3685,14 @@ def test_the_routes_stripe_calls_stay_off_the_event_loop(monkeypatch):
         db.subscriptions.rows[0]["dunning_fee_checkout_session_id"] = "a later claim"  # so the attach is lost
         with pytest.raises(HTTPException):
             await _create_checkout_session(db, fake, {"mode": "payment", "customer": "cus_dunning_1"}, claim)
+        await _ensure_stripe_customer(db, {"id": "owner-1"}, {"id": "barn-dunning-1"}, client=fake)
 
     asyncio.run(run())
-    assert sorted(ran_on) == ["create", "expire", "price"]
-    assert threading.get_ident() not in ran_on.values()
+    response = _on_the_routes(monkeypatch, db).post("/api/subscriptions/customer-portal",
+                                                    json={"origin_url": "https://app.equine-sync.test"})
+    assert response.status_code == 200, response.text
+    assert sorted(ran_on) == ["create", "customer", "expire", "portal", "price"]
+    assert set(ran_on.values()) == {"off the loop"}
 
 
 def test_an_amount_stripe_couldnt_confirm_is_flagged(monkeypatch):

@@ -20,8 +20,8 @@ def stripe_api_key() -> Optional[str]:
 
 
 def stripe_client(api_key: Optional[str] = None, *, timeout: Optional[float] = None) -> stripe.StripeClient:
-    """``timeout`` ends a slow call at the socket, with no retries, so it hands its thread back. The default is 80
-    seconds with retries, and ``asyncio.wait_for`` only abandons the wait: the thread stays stuck in the call."""
+    """``timeout`` ends a slow call at the socket, so it hands its thread back. The default is 80 seconds, and
+    ``asyncio.wait_for`` only abandons the wait: the thread stays stuck in the call."""
     key = api_key or stripe_api_key()
     if not key:
         raise ValueError("STRIPE_API_KEY is required")

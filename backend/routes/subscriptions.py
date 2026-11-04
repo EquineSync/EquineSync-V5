@@ -348,7 +348,7 @@ async def _ensure_stripe_customer(db, user, barn, *, client) -> str:
     existing = barn.get("stripe_customer_id")
     if existing:
         return existing
-    customer = client.v1.customers.create(params={
+    customer = await asyncio.to_thread(client.v1.customers.create, params={
         "email": user.get("email"),
         "name": user.get("full_name") or user.get("email"),
         "metadata": {
@@ -988,7 +988,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _require_stripe_session_guard("portal")
         client = stripe_client(os.environ.get("STRIPE_API_KEY"))
         try:
-            session = client.v1.billing_portal.sessions.create(params={
+            session = await asyncio.to_thread(client.v1.billing_portal.sessions.create, params={
                 "customer": customer_id,
                 "return_url": f"{normalized_origin}/billing/subscription",
             })

@@ -11,9 +11,13 @@ that goes delinquent:
     Day 60     access restricted and routed to the payment portal
     (any time) full payment of balance + fee restores full access
 
-A fee paid and later refunded or charged back does not reopen the debt: nothing
-re-restricts the barn, and the ledger records the reversal without it counting
-against continuous membership (#960, lead rulings; the founder may change it).
+A fee paid on a fee-only Checkout and later refunded or charged back does not
+reopen the debt: nothing re-restricts the barn, and the ledger records the
+reversal without it counting against continuous membership (#960, lead rulings;
+the founder may change it). A fee paid on a plan Checkout shares one charge with
+the plan. Reversing that charge doesn't reopen the debt either, but it can't be
+told from the plan's own, so it counts as a disruption, even a refund of only
+the fee. A chargeback there really is a membership reversal.
 
 Horse-owner profiles attached to a restricted account keep their own
 horse-data access throughout every stage, including "restricted" — this is

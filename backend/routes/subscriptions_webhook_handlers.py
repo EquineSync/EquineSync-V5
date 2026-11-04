@@ -17,6 +17,7 @@ fields below land in our collections.
 """
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 from datetime import datetime, timezone
@@ -27,7 +28,7 @@ from fastapi import HTTPException
 
 from core import billing_workspace
 from core import subscription_payment_ledger as ledger
-from core.dunning import _as_dict, record_billing_barn, sync_dunning_state
+from core.dunning import _as_dict, _debt_client, record_billing_barn, sync_dunning_state
 from core.entitlements import normalize_plan_code, plan_by_code
 from core.stripe_client import stripe_client
 from core.subscription_records import sync_account_subscription_by_id, sync_account_subscription_records
@@ -712,6 +713,13 @@ def _retrieve_stripe_invoice(stripe_invoice_id: str):
 
 def _retrieve_stripe_payment_intent(stripe_payment_intent_id: str):
     return stripe_client().v1.payment_intents.retrieve(stripe_payment_intent_id)
+
+
+def _read_fee_payment_intent(stripe_payment_intent_id: str):
+    """A dispute's read of its payment intent, which most disputes reach (#960). The short client, on a thread: the app
+    is one process, so a hung Stripe would otherwise hold every request. A timeout is a blip: Stripe sends the event
+    again."""
+    return _debt_client().v1.payment_intents.retrieve(stripe_payment_intent_id)
 
 
 # ----------------------------------------------------------------------
@@ -1415,9 +1423,11 @@ async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optiona
         return row.get("barn_id"), row["dunning_fee_for"]
     if metadata is None and pi_id:
         try:
-            metadata = _as_dict(_retrieve_stripe_payment_intent(pi_id)).get("metadata") or {}
+            metadata = _as_dict(await asyncio.to_thread(_read_fee_payment_intent, pi_id)).get("metadata") or {}
         except _STRIPE_BLIPS as error:
             raise _TransientStripeError(type(error).__name__) from error
+        except (stripe.error.AuthenticationError, stripe.error.PermissionError) as error:
+            logger.error("Stripe refused our key on a disputed payment (%s); handled as another charge", type(error).__name__)
         except Exception as error:
             logger.warning("a disputed payment could not be read (%s); handled as another charge", type(error).__name__)
     metadata = metadata or {}
