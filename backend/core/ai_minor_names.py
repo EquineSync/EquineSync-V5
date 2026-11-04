@@ -160,7 +160,9 @@ def _shortened(value, limit, names=lambda _: ()):
         ending = [left for left, right in names(cut) if right == len(cut)]
         if not ending:
             return cut
-        cut = cut[:min(ending)].rstrip()
+        at = min(ending)
+        held = next((match for match in _PLACEHOLDER.finditer(cut) if match.start() < at < match.end()), None)
+        cut = cut[:held.end() if held else at].rstrip()
 
 
 def _written(out, words):

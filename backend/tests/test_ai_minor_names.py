@@ -323,6 +323,17 @@ def test_a_cut_never_leaves_a_name_that_was_not_there(riders, words, limit, expe
     assert washed(words, limit) == expected
 
 
+@pytest.mark.parametrize("riders,words,limit,expected", [
+    ([{"full_name": "Rider Mia"}, {"full_name": "Ann"}], "Ann Miami-" + "x" * 50, 13, THE_RIDER),
+    ([{"full_name": "Rider Mia"}], "Coach saw the rider Miami-" + "x" * 50, 23, "Coach saw the rider"),
+    ([{"full_name": "Rider M"}], "the rider Miles-" + "x" * 50, 11, THE_RIDER),
+    ([{"full_name": "Emma Rider"}], "Coach saw the rider\uff9ea today", 20, "Coach saw the rider"),
+    ([{"full_name": "Emma Rider"}], "the rider\u0301" + "x" * 50, 10, THE_RIDER),
+])
+def test_stopping_before_a_name_at_the_end_keeps_a_placeholder_whole(riders, words, limit, expected):
+    assert redactor(riders)(words, limit) == expected
+
+
 def test_the_no_names_path_keeps_a_placeholder_whole_too():
     assert redactor([])("the rider\u2105 and more", 9) == ""
 
