@@ -232,6 +232,35 @@ def test_the_portal_list_marks_a_wards_horse_and_only_that(client, world):
     assert client.get("/api/owner-portal/horses", headers=world["owner"]).json()["items"][0].get("guarded") is None
 
 
+def test_a_guardian_of_any_role_reads_the_care_plan_changes(client, world):
+    headers, _ = guardian(client, world, role="horse_owner")
+    assert client.get(f"/api/horse-ledger/{world['hid']}/care-plan-changes", headers=headers).status_code == 200
+
+
+def test_a_ward_of_unknown_age_is_not_marked_and_reads_nothing_new(client, world):
+    headers, _ = guardian(client, world)
+    db, hid = world["db"], world["hid"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "unknown"}})
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    assert [h.get("guarded") for h in client.get("/api/owner-portal/horses", headers=headers).json()["items"]] in ([], [None])
+    assert client.get(f"/api/horses/{hid}/stall-rest", headers=headers).status_code == 404
+    assert client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers).status_code == 404
+
+
+def test_a_removed_guardian_is_not_marked(client, world):
+    headers, uid = guardian(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"removed_custodian_user_ids": [uid]}})
+    assert not any(h.get("guarded") for h in client.get("/api/owner-portal/horses", headers=headers).json()["items"])
+
+
+def test_the_audit_names_a_guardian_as_the_owner_side(client, world):
+    headers, _ = guardian(client, world)
+    db, hid = world["db"], world["hid"]
+    db.provider_documents.insert_one({"id": "pd1", "horse_id": hid, "barn_id": world["bid"], "status": "shared", "title": "Report"})
+    listed = client.get(f"/api/horses/{hid}/provider-documents", headers=headers)
+    assert listed.status_code == 200 and listed.json().get("viewer") == "owner"
+
+
 def test_the_transfer_draft_opens_for_a_guardian_and_not_for_the_minor(client, world):
     from core import recovery_care_editors as editors
     db, hid, bid = world["db"], world["hid"], world["bid"]
