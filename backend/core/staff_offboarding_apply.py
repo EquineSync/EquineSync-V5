@@ -23,10 +23,11 @@ work over and gives a reason. In this order, so that a refusal moves nothing:
 
 What has no governed path is left where it is and listed for a person to finish, never rewritten here:
 staff tasks and shifts (edited on their module pages), handoffs (a record of what the person reported), an
-open time entry, care-provider assignments (revoked separately) and training enrollments (management ends or
-moves each one; ending touches neither billing nor the owner). Unresolved work stays actionable.
+open time entry, care-provider assignments (revoked separately) and training enrollments (never ended here: ending
+one touches neither billing nor the owner). Unresolved work stays actionable.
 
-A run is keyed by its request id: a finished run replays its result; one that stopped part way resumes, since
+If step 5 can't finish, the outcome is "connections_open": the access has ended, and running again with the same request
+id finishes it. A run is keyed by its request id: a finished run replays its result; one that stopped part way resumes, since
 every step above is safe to repeat. If a governed path refuses an item, the run stops before step 4 (outcome
 "work_refused") unless management confirms ``end_even_if_refused``. Needs IDENTITY_FEATURES=barn_staff_end as
 well; without it nothing moves.
@@ -34,15 +35,17 @@ well; without it nothing moves.
 from __future__ import annotations
 
 import hashlib
+import logging
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
 from core import audit, barn_scope, facility_features
 from core import staff_offboarding as so
 
+logger = logging.getLogger(__name__)
 RUNS = "staff_offboarding_runs"
 MOVABLE = {"task_template", "task", "maintenance_issue", "event_duty"}
 MOVABLE_COLLECTIONS = {"task_templates", "tasks", "maintenance_issues", "training_event_duties"}
@@ -54,8 +57,9 @@ LEFT_HOW = {
     "shift": "Edit or remove the shift on Staff Scheduling.",
     "open_time_entry": "Close the open time entry on the Time Clock.",
     "provider_assignment": "Revoke the care-provider assignment on the horse's record.",
-    "training_enrollment": "This stays in place until you end or move it.",
+    "training_enrollment": "This stays in place. Ending their access doesn't end it.",
 }
+CONNECTIONS_OPEN = "connections_open"
 
 
 def _now() -> str:
@@ -203,8 +207,8 @@ async def _end_trainer_connections(db, barn_id, uid, run_id, actor, request) -> 
     from core import trainer_authority, trainer_clients
     from core.tenancy import find_barn_doc
     barn_name = ((await find_barn_doc(db, barn_id, {"_id": 0, "name": 1})) or {}).get("name") or "this barn"
-    grants = await trainer_authority.end_held_here(db, barn_id, uid, barn_name)
-    links = await trainer_clients.end_for_trainer_here(db, barn_id, uid, actor.get("id"), barn_name)
+    grants = await trainer_authority.end_held_here(db, barn_id, uid, barn_name, run_id)
+    links = await trainer_clients.end_for_trainer_here(db, barn_id, uid, actor.get("id"), barn_name, run_id)
     programs = 0
     if (await ch.trainer_settings(db, barn_id, uid)).get("enabled"):
         await ch.set_program_enabled(db, barn_id=barn_id, scope="trainer", enabled=False, actor=actor, trainer_user_id=uid,
@@ -215,6 +219,16 @@ async def _end_trainer_connections(db, barn_id, uid, run_id, actor, request) -> 
         await audit.record(action="staff_offboarding.trainer_connections_ended", user=actor, request=request, barn_id=barn_id,
                            resource_type="user", resource_id=uid, _db=db, metadata={**ended, "staff_offboarding_run": run_id})
     return ended
+
+
+async def _connections_after_end(db, barn_id, uid, run_id, actor, request) -> Optional[Dict[str, int]]:
+    """The end has landed, so this mustn't read as nothing having happened: once more, then None for the caller to report."""
+    for _ in range(2):
+        try:
+            return await _end_trainer_connections(db, barn_id, uid, run_id, actor, request)
+        except Exception:  # noqa: BLE001 - every part is safe to repeat
+            logger.exception("staff offboarding %s: ending trainer connections failed", run_id)
+    return None
 
 
 async def _end(db, bse, staff_id, barn_id, actor, reason, request) -> Dict[str, Any]:
@@ -263,7 +277,9 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         if outcome != "work_moved_not_ended":
             from core import staff_reviews  # their "review shared with you" notices end with their access here
             await staff_reviews.clear_notices(db, barn_id, user_id=staff_id)
-            connections = await _end_trainer_connections(db, barn_id, staff_id, request_id, user, request)
+            connections = await _connections_after_end(db, barn_id, staff_id, request_id, user, request)
+            if connections is None:
+                outcome, connections = CONNECTIONS_OPEN, {}
         result = {"outcome": outcome, "identity": ended, "moved": [], "refused": [], "left": [],
                   "turnout_designations_ended": designations, "trainer_connections_ended": connections,
                   "truncated": [], "request_id": request_id,
@@ -283,7 +299,10 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
         return result
     if checked["membership_here"] is None:
         if run:  # Identity's end landed on an earlier call that did not record it
-            connections = await _end_trainer_connections(db, barn_id, staff_id, request_id, user, request)
+            connections = await _connections_after_end(db, barn_id, staff_id, request_id, user, request)
+            if connections is None:
+                return {**(run.get("result") or {}), "outcome": CONNECTIONS_OPEN, "request_id": request_id,
+                        "trainer_connections_ended": {}}
             result = {**(run.get("result") or {}), "outcome": "ended_previously", "request_id": request_id,
                       "trainer_connections_ended": connections}
             await db[RUNS].update_one({"_id": run_key},
@@ -364,11 +383,13 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
     if outcome != "work_moved_not_ended":
         from core import staff_reviews  # their "review shared with you" notices end with their access here
         await staff_reviews.clear_notices(db, barn_id, user_id=staff_id)
-        connections = await _end_trainer_connections(db, barn_id, staff_id, request_id, user, request)
+        connections = await _connections_after_end(db, barn_id, staff_id, request_id, user, request)
+        if connections is None:
+            outcome, connections = CONNECTIONS_OPEN, {}
     result = {"outcome": outcome, "identity": ended, "moved": moved, "refused": refused, "left": left,
               "turnout_designations_ended": designations, "trainer_connections_ended": connections,
               "truncated": sorted(cut), "request_id": request_id}
-    if outcome != "work_moved_not_ended":
+    if outcome not in ("work_moved_not_ended", CONNECTIONS_OPEN):
         await db[RUNS].update_one({"_id": run_key}, {"$set": {"state": "completed", "completed_at": _now(), "result": result}})
     await audit.record(action="staff_offboarding.applied", user=user, request=request, barn_id=barn_id,
                        resource_type="user", resource_id=staff_id, _db=db,

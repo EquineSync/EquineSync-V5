@@ -121,7 +121,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       <Items title="Access they gave others" rows={preview.access?.given} testid="staff-offboarding-given" />
       <Items title="Open work" rows={preview.open_work} testid="staff-offboarding-work" />
       <Items title="Scheduled" rows={preview.scheduled} testid="staff-offboarding-scheduled" line={(row) => `${named(row)}${row.start ? `, ${String(row.start).slice(0, 10)}` : ""}`} />
-      <Items title="Training enrollments still open" rows={preview.enrollments} testid="staff-offboarding-enrollments" note="These stay in place until you end or move them." />
+      <Items title="Training enrollments still open" rows={preview.enrollments} testid="staff-offboarding-enrollments" note="These stay in place. Ending their access doesn't end them." />
       {!Object.values(preview.counts || {}).some(Boolean) && !preview.enrollments?.length && <p className="text-sm mt-2" data-testid="staff-offboarding-clear">Nothing is assigned to {name}.</p>}
       {preview.truncated?.length > 0 && <p className="text-sm mt-2" data-testid="staff-offboarding-truncated">This shows the newest {preview.limit_per_kind} of each kind. There's more than that.</p>}
       {caps.can_apply ? <div className="mt-4 space-y-3">
@@ -146,6 +146,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
     {result && <div className="mt-4" data-testid="staff-offboarding-result">
       {result.outcome === "not_staff_here" ? <p className="text-sm" data-testid="staff-offboarding-outcome">This person is no longer staff here.</p>
         : finished ? <p className="text-sm" data-testid="staff-offboarding-outcome">{name}'s staff access here has ended.</p>
+        : result.outcome === "connections_open" ? <p className="text-sm" role="alert" data-testid="staff-offboarding-outcome">{name}'s staff access here has ended, but their trainer connections didn't. Try again.</p>
         : result.outcome === "work_refused" ? <p className="text-sm" data-testid="staff-offboarding-outcome">{name}'s access hasn't ended, because some work couldn't be moved.</p>
         : <p className="text-sm" role="alert" data-testid="staff-offboarding-outcome">{result.moved?.length ? "Their work moved, but their access didn't end." : "Their access didn't end."} Try again.</p>}
       {result.note && <p className="text-sm mt-2" data-testid="staff-offboarding-note">{result.note}</p>}
@@ -153,7 +154,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       <Items title="Couldn't be moved" rows={result.refused} testid="staff-offboarding-refused" line={(row) => `${named(row)}: ${REFUSED[row.code] || row.message}`} />
       <Items title="Left to do by hand" rows={result.left} testid="staff-offboarding-left" line={(row) => `${named(row)}: ${row.how}`} />
       {!finished && <div className="flex gap-2 flex-wrap mt-3">
-        {result.outcome === "work_moved_not_ended" && <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(false)} data-testid="staff-offboarding-retry">Try again</button>}
+        {["work_moved_not_ended", "connections_open"].includes(result.outcome) && <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(false)} data-testid="staff-offboarding-retry">Try again</button>}
         <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={review} data-testid="staff-offboarding-again">Review again</button>
         {result.outcome === "work_refused" && <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(true)} data-testid="staff-offboarding-anyway">End access anyway</button>}
       </div>}

@@ -210,25 +210,26 @@ async def end_for_account(db, user_id: str) -> int:
     return int(getattr(done, "modified_count", 0) or 0)
 
 
-async def end_held_here(db, barn_id: str, trainer_id: str, barn_name: str) -> int:
+async def end_held_here(db, barn_id: str, trainer_id: str, barn_name: str, run_id: str) -> int:
     """The barn ended this trainer's staff membership: the grants they hold here end for good, on the row, and each
-    owner hears once per horse. Safe to repeat. What they gave as an owner is not touched."""
+    owner hears once per horse and run. Owners are told first, so a retry after a stop still tells them, and the notice
+    has no link because no screen shows a grant yet. Safe to repeat. What they gave as an owner is not touched."""
     query = {"barn_id": barn_id, "trainer_user_id": trainer_id, "active": True}
     rows = await db[GRANTS].find(query, {"_id": 0}).to_list(None)
     if not rows:
         return 0
-    await db[GRANTS].update_many(query, {"$set": {**_ended_fields(), "lapsed": TRAINER_LEFT}})
     horses = {h["id"]: h.get("name") for h in await db.horses.find(
         {"id": {"$in": sorted({r["horse_id"] for r in rows})}}, {"_id": 0, "id": 1, "name": 1}).to_list(None)}
     from core import turnout_approvals
     for granter, horse_id in sorted({(r["granted_by_user_id"], r["horse_id"]) for r in rows if r.get("granted_by_user_id")}):
         who = next(r.get("trainer_name") for r in rows if r["horse_id"] == horse_id) or "A trainer"
         await turnout_approvals._notify(
-            db, [granter], barn_id=barn_id, event_id=f"{trainer_id}:{horse_id}", event_type="trainer_grant.ended_trainer_left",
-            title=f"{who} no longer works at {barn_name}",
-            summary=f"Your permission for {who} on {horses.get(horse_id) or 'your horse'} has ended. You can give it again if they return.",
-            link="/trainer-connections", category="trainer_clients")
-    return len(rows)
+            db, [granter], barn_id=barn_id, event_id=f"{run_id}:{trainer_id}:{horse_id}",
+            event_type="trainer_grant.ended_trainer_left", title=f"{who} no longer works at {barn_name}",
+            summary=f"{who}'s permission for {horses.get(horse_id) or 'your horse'} has ended. If they return, you'd need to give it again.",
+            category="trainer_clients")
+    done = await db[GRANTS].update_many(query, {"$set": {**_ended_fields(), "lapsed": TRAINER_LEFT}})
+    return int(getattr(done, "modified_count", 0) or 0)
 
 
 async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:

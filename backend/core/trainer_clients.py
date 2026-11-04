@@ -239,9 +239,10 @@ async def end(db, barn_id, user, link_id, body):
 
 async def _close(db, query: Dict[str, Any], *, reason: str, by: Optional[str]) -> int:
     """Close every live link matching ``query`` on the row, so nothing comes back with the person: an active link ends
-    and an invitation is withdrawn, as the people on it would. Safe to repeat."""
+    and an invitation is withdrawn, as the people on it would. Invitations go first: one accepted while this runs is
+    then an active link the next pass ends. Safe to repeat."""
     now, closed = _now(), 0
-    for state, to in ((ACTIVE, ENDED), (INVITED, WITHDRAWN)):
+    for state, to in ((INVITED, WITHDRAWN), (ACTIVE, ENDED)):
         done = await db[LINKS].update_many({**query, "live": True, "state": state}, {
             "$set": {"state": to, "live": False, "ended_at": now, "ended_by_user_id": by, "ended_reason": reason},
             "$inc": {"version": 1}})
@@ -249,19 +250,21 @@ async def _close(db, query: Dict[str, Any], *, reason: str, by: Optional[str]) -
     return closed
 
 
-async def end_for_trainer_here(db, barn_id: str, trainer_id: str, by: Optional[str], barn_name: str) -> int:
-    """The barn ended this trainer's staff membership: their links here end for good and each client hears."""
+async def end_for_trainer_here(db, barn_id: str, trainer_id: str, by: Optional[str], barn_name: str, run_id: str) -> int:
+    """The barn ended this trainer's staff membership: their links here end for good. Each client hears first, once per
+    link and run, so a retry after a stop still tells them."""
     query = {"barn_id": barn_id, "trainer_user_id": trainer_id}
-    rows = await db[LINKS].find({**query, "live": True}, {"_id": 0, "id": 1, "client_user_id": 1, "trainer_name": 1}).to_list(None)
-    closed = await _close(db, query, reason=TRAINER_LEFT, by=by)
+    rows = await db[LINKS].find({**query, "live": True},
+                                {"_id": 0, "id": 1, "client_user_id": 1, "trainer_name": 1, "state": 1}).to_list(None)
     from core import turnout_approvals
     for row in rows:
         who = row.get("trainer_name") or "Your trainer"
+        said = "Their invitation has been withdrawn." if row.get("state") == INVITED else "Your connection has ended."
         await turnout_approvals._notify(
-            db, [row["client_user_id"]], barn_id=barn_id, event_id=row["id"], event_type="trainer_client.ended_trainer_left",
-            title=f"{who} no longer works at {barn_name}", summary="Your connection has ended. See your trainer connections.",
-            link="/trainer-connections", category="trainer_clients")
-    return closed
+            db, [row["client_user_id"]], barn_id=barn_id, event_id=f"{run_id}:{row['id']}",
+            event_type="trainer_client.ended_trainer_left", title=f"{who} no longer works at {barn_name}",
+            summary=f"{said} See your trainer connections.", link="/trainer-connections", category="trainer_clients")
+    return await _close(db, query, reason=TRAINER_LEFT, by=by)
 
 
 async def end_for_account(db, user_id: str) -> int:

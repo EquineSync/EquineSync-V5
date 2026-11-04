@@ -71,7 +71,7 @@ test("open training enrollments are listed under their own heading and say they 
   await reviewed();
   const list = screen.getByTestId("staff-offboarding-enrollments");
   expect(list).toHaveTextContent("Training enrollments still open (1)");
-  expect(list).toHaveTextContent("These stay in place until you end or move them.");
+  expect(list).toHaveTextContent("These stay in place. Ending their access doesn't end them.");
   expect(list).toHaveTextContent("Spring Jumpers: Ace");
 });
 
@@ -82,6 +82,18 @@ test("someone with only an open enrollment isn't described as having nothing ass
   render(<StaffOffboardingCard />);
   await reviewed();
   expect(screen.queryByTestId("staff-offboarding-clear")).not.toBeInTheDocument();
+});
+
+test("access that ended with trainer connections still open says so and offers another try", async () => {
+  serve();
+  api.post.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/preview") ? preview() : { outcome: "connections_open", moved: [], refused: [], left: [] } }));
+  render(<StaffOffboardingCard />);
+  await reviewed();
+  confirmed();
+  fireEvent.click(screen.getByTestId("staff-offboarding-apply"));
+  expect(await screen.findByTestId("staff-offboarding-outcome")).toHaveTextContent("has ended, but their trainer connections didn't");
+  expect(screen.getByTestId("staff-offboarding-retry")).toBeInTheDocument();
+  expect(screen.queryByTestId("staff-offboarding-done")).not.toBeInTheDocument();
 });
 
 test("a person with nothing assigned says so", async () => {

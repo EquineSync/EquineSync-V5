@@ -84,8 +84,8 @@ def send(client, version, who="trainer_t", rid="otc-run-1", **extra):
                                                                   "preview_version": version, **extra})
 
 
-def offboard(client, who="trainer_t"):
-    result = ok(send(client, preview(client, who)["preview_version"], who))
+def offboard(client, who="trainer_t", rid="otc-run-1"):
+    result = ok(send(client, preview(client, who)["preview_version"], who, rid))
     assert result["outcome"] == "ended"
     return result
 
@@ -168,8 +168,11 @@ def test_ending_a_trainer_ends_what_they_hold_and_tells_each_owner_once(client, 
     told = list(db.notifications.find({"user_id": "owner_o", "event_type": "trainer_grant.ended_trainer_left"}))
     assert len(told) == 1
     assert "Willow Barn" in told[0]["title"] and "Ace" in told[0]["summary"] and "give it again" in told[0]["summary"]
-    assert told[0]["barn_id"] == BARN and told[0]["link"] == "/trainer-connections"
-    assert db.notifications.count_documents({"user_id": "owner_o", "event_type": "trainer_client.ended_trainer_left"}) == 1
+    assert told[0]["barn_id"] == BARN and not told[0].get("link")                   # no screen shows a grant yet
+    client_told = db.notifications.find_one({"user_id": "owner_o", "event_type": "trainer_client.ended_trainer_left"})
+    assert "connection has ended" in client_told["summary"] and client_told["link"] == "/trainer-connections"
+    invited_told = db.notifications.find_one({"user_id": "owner_q", "event_type": "trainer_client.ended_trainer_left"})
+    assert "invitation has been withdrawn" in invited_told["summary"]
     assert db.audit_log.count_documents({"action": "staff_offboarding.trainer_connections_ended"}) == 1
 
 
@@ -185,7 +188,7 @@ def test_a_re_invited_trainer_gets_nothing_back(client, db, on):
     link(db, "tcl_1")
     assert roster(db) == {"h_ace"}
     offboard(client)
-    db.users.update_one({"id": "trainer_t"}, {"$set": {"barn_id": BARN}})           # invited back: a trainer here again
+    db.users.update_one({"id": "trainer_t"}, {"$set": {"barn_id": BARN, "workspace": "barn"}})           # invited back: a trainer here again
     assert roster(db) == set()
 
 
@@ -202,7 +205,7 @@ def test_enrollments_are_listed_as_left_and_never_ended(client, db, on):
     enrollment(db, "ten_on")
     result = offboard(client)
     left = [i for i in result["left"] if i["kind"] == "training_enrollment"]
-    assert [(i["id"], i["how"]) for i in left] == [("ten_on", "This stays in place until you end or move it.")]
+    assert [(i["id"], i["how"]) for i in left] == [("ten_on", "This stays in place. Ending their access doesn't end it.")]
     assert db.training_enrollments.find_one({"id": "ten_on"})["state"] == "accepted"
 
 
@@ -220,7 +223,7 @@ def test_if_the_end_fails_every_owners_grant_stands(client, db, on, monkeypatch)
     assert db.notifications.count_documents({"event_type": {"$regex": "ended_trainer_left$"}}) == 0
 
 
-def test_a_run_stopped_after_the_end_finishes_on_the_next_try(client, db, on, monkeypatch):
+def test_if_ending_connections_keeps_failing_the_outcome_says_so_and_the_same_run_finishes(client, db, on, monkeypatch):
     from core import trainer_authority
     grant(db)
     version = preview(client)["preview_version"]
@@ -229,14 +232,81 @@ def test_a_run_stopped_after_the_end_finishes_on_the_next_try(client, db, on, mo
     async def stops(*args, **kwargs):
         raise RuntimeError("stopped here")
     monkeypatch.setattr(trainer_authority, "end_held_here", stops)
-    with pytest.raises(RuntimeError):
-        send(client, version)
+    stuck = ok(send(client, version))
+    assert stuck["outcome"] == "connections_open" and stuck["trainer_connections_ended"] == {}
     assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is True
     assert db.users.find_one({"id": "trainer_t"})["barn_id"] != BARN                # the end landed
+    assert db.staff_offboarding_runs.find_one({"staff_user_id": "trainer_t"})["state"] == "running"
+    assert ok(send(client, version))["outcome"] == "connections_open"               # still failing: still said
     monkeypatch.setattr(trainer_authority, "end_held_here", real)
     again = ok(send(client, version))
     assert again["outcome"] == "ended_previously" and again["trainer_connections_ended"]["grants"] == 1
     assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is False
+    assert db.staff_offboarding_runs.find_one({"staff_user_id": "trainer_t"})["state"] == "completed"
+    assert db.notifications.count_documents({"user_id": "owner_o", "event_type": "trainer_grant.ended_trainer_left"}) == 1
+
+
+def test_one_failure_is_tried_again_at_once(client, db, on, monkeypatch):
+    from core import trainer_authority
+    grant(db)
+    version = preview(client)["preview_version"]
+    real, calls = trainer_authority.end_held_here, []
+
+    async def once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("stopped here")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(trainer_authority, "end_held_here", once)
+    assert ok(send(client, version))["outcome"] == "ended"
+    assert db.trainer_horse_grants.find_one({"horse_id": "h_ace"})["active"] is False
+
+
+def test_owners_and_clients_are_told_even_if_the_run_stops_before_the_rows_close(client, db, on, monkeypatch):
+    from core import trainer_clients
+    grant(db)
+    link(db, "tcl_1")
+    version = preview(client)["preview_version"]
+    real = trainer_clients._close
+
+    async def stops(*args, **kwargs):
+        raise RuntimeError("stopped here")
+    monkeypatch.setattr(trainer_clients, "_close", stops)
+    assert ok(send(client, version))["outcome"] == "connections_open"
+    told = {"event_type": "trainer_client.ended_trainer_left", "user_id": "owner_o"}
+    assert db.notifications.count_documents(told) == 1
+    monkeypatch.setattr(trainer_clients, "_close", real)
+    assert ok(send(client, version))["outcome"] == "ended_previously"
+    assert db.trainer_client_links.find_one({"id": "tcl_1"})["state"] == "ended"
+    assert db.notifications.count_documents(told) == 1                              # told once, not per try
+
+
+def test_leaving_a_second_time_tells_the_owner_again(client, db, on):
+    grant(db)
+    offboard(client)
+    db.users.update_one({"id": "trainer_t"}, {"$set": {"barn_id": BARN, "workspace": "barn"}})
+    grant(db, gid="tag_again")
+    offboard(client, rid="otc-run-2")
+    assert db.notifications.count_documents({"user_id": "owner_o", "event_type": "trainer_grant.ended_trainer_left"}) == 2
+
+
+def test_an_invitation_accepted_while_links_close_is_never_left_live(client, db, on):
+    from core import trainer_clients
+    link(db, "tcl_racing", state="invited")
+
+    class Racing:
+        """The real rows; the client's accept lands right after the first pass, as ``_move`` would write it."""
+        passes = 0
+
+        async def update_many(self, query, update):
+            done = db.trainer_client_links.update_many(query, update)
+            Racing.passes += 1
+            if Racing.passes == 1:
+                db.trainer_client_links.update_one({"id": "tcl_racing", "state": "invited"}, {"$set": {"state": "active"}})
+            return done
+
+    asyncio.run(trainer_clients._close({trainer_clients.LINKS: Racing()}, {"barn_id": BARN}, reason="trainer_left_barn", by="mgr_m"))
+    assert db.trainer_client_links.find_one({"id": "tcl_racing"})["live"] is False
 
 
 @pytest.mark.parametrize("change", [{"role": "groom"}, {"account_status": "suspended"}, {"barn_id": "barn_else"}])
