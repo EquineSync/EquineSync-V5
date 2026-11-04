@@ -90,6 +90,20 @@ def require_reviewer(user: Mapping[str, Any]) -> None:
         raise HTTPException(403, "Barn health staff only.")
 
 
+def list_flags(user: Mapping[str, Any], viewer: str) -> Dict[str, Any]:
+    """What the document list says about review, on: uploads need their dates, and whether this viewer may accept.
+    The screens render this and hold no rule of their own, so who reviews changes here and nowhere else."""
+    if not enabled():
+        return {}
+    from core import horse_documents as docs
+    try:
+        require_reviewer(user)
+        may = viewer == docs.VIEWER_FACILITY
+    except HTTPException:
+        may = False
+    return {"review_required": True, "can_review": may}
+
+
 async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
     from core import horse_documents as docs
     from core.horse_scope import fenced_horse_ids

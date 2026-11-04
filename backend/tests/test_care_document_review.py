@@ -345,6 +345,16 @@ def test_a_non_string_expiry_is_ignored_off_and_refused_on(client, world, monkey
     assert intent(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES, expiry=0).status_code == 201   # not stated
 
 
+def test_the_list_says_whether_review_is_on_and_who_may_accept(client, world, monkeypatch):
+    hid = world["hid"]
+    off = client.get(f"/api/horses/{hid}/documents", headers=world["mgr"]).json()
+    assert "review_required" not in off and "can_review" not in off   # off: the response is what it was
+    monkeypatch.setenv(review.ENV, "1")
+    for who, may in (("mgr", True), ("owner", False), ("prov", False)):
+        listed = client.get(f"/api/horses/{hid}/documents", headers=world[who]).json()
+        assert listed["review_required"] is True and listed["can_review"] is may, who
+
+
 def test_who_reviews_vets_farriers_write_only_delegates_and_a_horses_own_staff_do_not(client, world, on):
     db, hid, owner = world["db"], world["hid"], world["owner"]
     doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)

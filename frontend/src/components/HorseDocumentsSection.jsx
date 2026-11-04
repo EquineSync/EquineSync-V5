@@ -15,6 +15,14 @@ import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 
 const ACCEPT = "application/pdf,image/jpeg,image/png";
 
+// FF-10-R007 slice 3 (CARE_DOCUMENT_REVIEW_ENABLED): where a document stands, as the API reports it. A document from
+// before the lane has no review and reads "Not reviewed". Accepting means it was received and its dates recorded.
+const reviewText = (d) => {
+  if (d.review?.state === "accepted") return `Reviewed by ${d.review.reviewed_by_name || "barn staff"}${d.review.reviewed_at ? ` on ${fmtDate(d.review.reviewed_at)}` : ""}`;
+  if (d.review?.state === "awaiting") return "Awaiting review";
+  return "Not reviewed";
+};
+
 export default function HorseDocumentsSection(props) {
   const {user}=useAuth();const barn=activeBarn?.get?.()||user?.barn_id||user?.primary_barn_id;
   return <HorseDocumentsWorkspace key={JSON.stringify([user?.id,barn,props.horseId,user?.role])} {...props} />;
@@ -23,7 +31,8 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ kind: "coggins_eia", title: "", issued_at: "", expires_at: "", issuer: "" });
+  const [form, setForm] = useState({ kind: "coggins_eia", title: "", issued_at: "", expires_at: "", issuer: "", expiry: "" });
+  const [accepting, setAccepting] = useState(null);   // the document and version being accepted
   const [file, setFile] = useState(null);
   // G1 WS-E documents: requests, decline, revoke, correction (ES-FEAT-DOCUMENTS-006, -009, -011, -012)
   const [correcting, setCorrecting] = useState(null); // document being replaced
@@ -34,13 +43,16 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const [askNote, setAskNote] = useState("");
   const [askDue, setAskDue] = useState("");
 
-  const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");});
+  const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");});
   const files=usePrivateAttachments({adapter:"document_editor_upload",subjectId:horseId,sourceVersion:"everyday-editor:v1",enabled:Boolean(data?.can_upload)});
-  const uploadValue={...form,supersedes_document_id:correcting?.id||"",correction_reason:correctionReason};
-  const setUploadValue=value=>{setForm({kind:value.kind||"coggins_eia",title:value.title||"",issued_at:value.issued_at||"",expires_at:value.expires_at||"",issuer:value.issuer||""});setCorrecting(value.supersedes_document_id?{id:value.supersedes_document_id,kind:value.kind}:null);setCorrectionReason(value.correction_reason||"");};
+  const {expiry,...plainForm}=form;   // "expiry" is a field only where review is on: elsewhere it is refused
+  const uploadValue={...plainForm,...(data?.review_required?{expiry}:{}),supersedes_document_id:correcting?.id||"",correction_reason:correctionReason};
+  const setUploadValue=value=>{setForm({kind:value.kind||"coggins_eia",title:value.title||"",issued_at:value.issued_at||"",expires_at:value.expires_at||"",issuer:value.issuer||"",expiry:value.expiry||""});setCorrecting(value.supersedes_document_id?{id:value.supersedes_document_id,kind:value.kind}:null);setCorrectionReason(value.correction_reason||"");};
   const uploadEditor=useRegisteredEditor({adapter:"document_editor_upload",subjectId:horseId,form:uploadValue,setForm:setUploadValue,emptyForm:{kind:"coggins_eia",title:"",issued_at:"",expires_at:"",issuer:"",supersedes_document_id:"",correction_reason:""},enabled:Boolean(data?.can_upload),label:"Horse document",onSuccess:()=>{setFile(null);files.clearDisplay();load();}});
   const requestEditor=useRegisteredEditor({adapter:"document_editor_request",subjectId:horseId,form:{kind:askKind,note:askNote,due_date:askDue},setForm:value=>{setAskKind(value.kind||"coggins_eia");setAskNote(value.note||"");setAskDue(value.due_date||"");},emptyForm:{kind:"coggins_eia",note:"",due_date:""},enabled:Boolean(data?.can_request),label:"Document request",onSuccess:()=>load()});
   const reasonEditor=useRegisteredEditor({adapter:"document_editor_reason",subjectId:horseId,form:{reason,action:reasonFor?.action||"",document_id:reasonFor?.id||""},setForm:value=>{setReason(value.reason||"");setReasonFor(value.document_id?{id:value.document_id,action:value.action}:null);},emptyForm:{reason:"",action:"",document_id:""},enabled:Boolean(data?.can_decline||data?.can_revoke||data?.can_request),label:"Document reason",onSuccess:()=>load()});
+
+  const reviewEditor=useRegisteredEditor({adapter:"document_editor_review",subjectId:horseId,form:{document_id:accepting?.id||"",uploaded_at:accepting?.uploaded_at||"",sha256:accepting?.sha256||""},setForm:value=>setAccepting(value.document_id?{id:value.document_id,uploaded_at:value.uploaded_at,sha256:value.sha256}:null),emptyForm:{document_id:"",uploaded_at:"",sha256:""},enabled:Boolean(data?.can_review),label:"Document review",onSuccess:()=>{setAccepting(null);load();}});
 
   const {capture: captureScope, requestConfig: scopedRequestConfig}=scope;
   const load = useCallback(() => {
@@ -56,12 +68,17 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   }, [horseId,scopedRequestConfig,captureScope]);
 
   useEffect(() => { load(); }, [load]);
+  // A link to this section (the document review queue's) lands on it once it has loaded.
+  const loaded=Boolean(data);
+  useEffect(()=>{if(loaded&&window.location.hash===`#${testid}`)document.getElementById(testid)?.scrollIntoView?.({block:"start"});},[loaded,testid]);
 
   const upload = async (event) => {
     event.preventDefault();
     const selected=file||files.files[0];
     if (!selected) { toast.error("Choose a file."); return; }
     if(correcting&&!correctionReason.trim()){toast.error("Say why this document is being corrected.");return;}
+    if(data?.review_required&&!form.issued_at){toast.error("Give the date the document was issued.");return;}
+    if(data?.review_required&&!form.expires_at&&form.expiry!=="unknown"){toast.error("Give the expiry date, or say the expiry is unknown.");return;}
     const current=scope.capture();setBusy(true);
     try {
       await files.sync();
@@ -106,6 +123,11 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
     const result=await reasonEditor.execute(reasonFor.action,{document_id:reasonFor.id,reason:reason.trim()});
     if(result)toast.success("Document action recorded.");
   };
+  const accept=async d=>{
+    setAccepting(d);
+    const result=await reviewEditor.execute("accept",{document_id:d.id,uploaded_at:d.uploaded_at,sha256:d.sha256??null});
+    if(result)toast.success("Document accepted as reviewed.");
+  };
   const ask=async e=>{e.preventDefault();const result=await requestEditor.execute("request",{kind:askKind,note:askNote,due_date:askDue});if(result)toast.success("Document request recorded.");};
   const cancelAsk=r=>{setReasonFor({id:r.id,action:"cancel"});setReason("");};
 
@@ -117,7 +139,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const history = data?.history || [];
 
   return (
-    <section data-testid={testid} data-viewer={data?.viewer || ""} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+    <section id={testid} data-testid={testid} data-viewer={data?.viewer || ""} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <FileText className="w-4 h-4 text-equine-lilac" />
@@ -134,6 +156,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       {data?.can_upload && <OperationalRecoveryStatus editor={uploadEditor} />}
       {data?.can_request && <OperationalRecoveryStatus editor={requestEditor} />}
       {reasonFor && <OperationalRecoveryStatus editor={reasonEditor} />}
+      {accepting && <OperationalRecoveryStatus editor={reviewEditor} />}
       {files.error && <p role="alert">{files.error}</p>}
       {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
 
@@ -176,8 +199,10 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           </select>
           <input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Title (optional)" className="input-luxe" data-testid={`${testid}-title`} />
           <input value={form.issuer} onChange={(e) => setForm({ ...form, issuer: e.target.value })} placeholder="Issued by (lab or vet, optional)" className="input-luxe" data-testid={`${testid}-issuer`} />
-          <label className="text-[11px] text-equine-platinum/60">Issued<input type="date" value={form.issued_at} onChange={(e) => setForm({ ...form, issued_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-issued`} /></label>
-          <label className="text-[11px] text-equine-platinum/60">Expires<input type="date" value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-expires`} /></label>
+          <label className="text-[11px] text-equine-platinum/60">Issued{data?.review_required ? " (required)" : ""}<input type="date" required={Boolean(data?.review_required)} value={form.issued_at} onChange={(e) => setForm({ ...form, issued_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-issued`} /></label>
+          <label className="text-[11px] text-equine-platinum/60">Expires<input type="date" disabled={form.expiry === "unknown"} value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-expires`} />
+            {data?.review_required && <span className="mt-1 flex items-center gap-1.5"><input type="checkbox" checked={form.expiry === "unknown"} onChange={(e) => setForm({ ...form, expiry: e.target.checked ? "unknown" : "", expires_at: e.target.checked ? "" : form.expires_at })} data-testid={`${testid}-expiry-unknown`} /> Expiry unknown</span>}
+          </label>
           <div className="flex items-end gap-2">
             <input type="file" accept={ACCEPT} disabled={!files.ready || files.busy} onChange={async e=>{const chosen=e.target.files?.[0];e.target.value="";if(chosen){try{setFile(await files.preserve(chosen));}catch(err){toast.error(err.message);}}}} className="text-[12px]" data-testid={`${testid}-file`} />
             <button type="submit" disabled={busy || uploadEditor.disabled || files.busy} className="btn-primary text-[12px] disabled:opacity-50" data-testid={`${testid}-upload`}>{busy ? "Adding" : "Add"}</button>
@@ -204,9 +229,12 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                 <div className="text-[11.5px] text-equine-platinum/55">
                   {d.kind_label}{d.issuer ? ` · ${d.issuer}` : ""}{d.issued_at ? ` · issued ${fmtDate(d.issued_at)}` : ""}
                   {d.expires_at ? <span className={expired(d) ? "text-equine-clay" : ""}>{` · ${expired(d) ? "expired" : "expires"} ${fmtDate(d.expires_at)}`}</span> : null}
+                  {data?.review_required && !d.issued_at ? " · source date not given" : ""}
+                  {data?.review_required && !d.expires_at ? (d.expiry === "unknown" ? " · expiry unknown" : " · expiry not given") : ""}
                   {d.status !== "uploaded" ? " · upload not finished" : ""}
                   {d.uploaded_by_role === "provider" ? ` · added by ${d.uploaded_by_name || "a provider"}` : ""}
                 </div>
+                {data?.review_required && d.status === "uploaded" && <div className="text-[11.5px] text-equine-lilac" data-testid={`${testid}-review-${d.id}`}>{reviewText(d)}</div>}
               </div>
               <div className="flex gap-2 shrink-0">
                 {d.status === "uploaded" && (
@@ -214,6 +242,9 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                     <button type="button" onClick={() => open(d)} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><Download className="w-3 h-3" />Open</button>
                     <button type="button" onClick={() => share(d)} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share link</button>
                   </>
+                )}
+                {data?.can_review && d.status === "uploaded" && d.review?.state !== "accepted" && (
+                  <button type="button" disabled={reviewEditor.disabled} onClick={() => accept(d)} data-testid={`${testid}-accept-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-sage border border-equine-sage/30 rounded disabled:opacity-40">Accept</button>
                 )}
                 {data?.can_decline && d.status === "uploaded" && (
                   <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "decline" }); setReason(""); }} data-testid={`${testid}-decline-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-clay border border-equine-silver/15 rounded">Decline</button>
