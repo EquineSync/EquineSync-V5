@@ -43,11 +43,16 @@ async def _moving(db, collection: str, barn_id: str, horse_id: str) -> int:
 
 async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> List[Dict[str, str]]:
     """What stops this merge: authority or an open process on the duplicate, or a clash a person has to settle."""
-    from core.horse_owner_needed import owners_differ
+    from core.horse_owner_needed import a_minor_would_come_across, owners_differ
     barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
     refused: List[Dict[str, str]] = []
     if await owners_differ(db, target, source):
         refused.append({"code": "owners_differ", "message": "These profiles name different owners. Settle who owns the horse first."})
+    if await a_minor_would_come_across(db, target, source):
+        refused.append({"code": "minor_owner", "message": "The other profile's owner is a minor, so they can't come across in a merge. "
+                                                          "Their guardian needs to accept a transfer of this horse first."})
+    if await db.horse_merge_runs.count_documents({"target_horse_id": source_id, "state": "running"}):
+        refused.append({"code": "records_still_moving", "message": "Records are still moving onto this profile from an earlier merge. Try again when that has finished."})
     for collection, hold in registry.HOLDS.items():
         query = {hold.get("barn", "barn_id"): barn_id, hold.get("field", "horse_id"): source_id, **hold["open"]}
         if await db[collection].count_documents(query):
@@ -62,6 +67,7 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
 
 
 async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[str, Any]:
+    from core.horse_owner_needed import owners_to_copy
     barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
     moves: Dict[str, int] = {}
     for collection, (group, _fields) in registry.MOVES.items():
@@ -79,6 +85,6 @@ async def build(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Dict[s
     held = {h: {str(m.get("name") or "").strip().lower() for m in medicines if m.get("horse_id") == h} for h in (source_id, target_id)}
     flagged = sorted((held[source_id] & held[target_id]) - {""})
     picture = {"moves": moves, "refused": refused, "kept_as_they_are": kept_as_they_are, "stays": stays, "running_money": running,
-               "differences": differences, "same_medications": flagged}
+               "differences": differences, "same_medications": flagged, "owner_comes_across": bool(owners_to_copy(target, source))}
     return {**picture, "name_only_note": "Older records that hold only a typed name stay as they are.",
             "version": hashlib.sha256(json.dumps(picture, sort_keys=True, default=str).encode()).hexdigest()}
