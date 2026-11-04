@@ -4,7 +4,8 @@ export const LESSON_TIME = { month: "short", day: "numeric", year: "numeric", ho
 
 export const barnTime = (value, zone, format = LESSON_TIME, missing = "Time to be confirmed") => {
   const date = new Date(value);
-  if (!value || Number.isNaN(date.valueOf())) return missing;
+  const dateAlone = typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value.trim()); // not a time, so show none
+  if (!value || dateAlone || Number.isNaN(date.valueOf())) return missing;
   for (const timeZoneName of ["shortGeneric", "short"]) { // an older browser may not know shortGeneric
     try {
       return date.toLocaleString([], { ...format, timeZone: zone || undefined, timeZoneName });

@@ -88,14 +88,14 @@ def family_status(row) -> str:
 
 def with_offset(value, zone):
     """A start stored with no offset is the barn's wall clock, so a family's screen is told which instant that is.
-    A date alone is not a time, so it gives none."""
+    A date alone stays as stored: it is not a time, and readers tell a person they could not read one."""
     try:
         moment = datetime.fromisoformat(value)
     except (TypeError, ValueError):
         return value
-    if moment.tzinfo:
+    if moment.tzinfo or len(value) <= 10:
         return value
-    return moment.replace(tzinfo=zone).isoformat() if len(value.strip()) > 10 else None
+    return moment.replace(tzinfo=zone).isoformat()
 
 
 async def family_lessons(db, user, rows):

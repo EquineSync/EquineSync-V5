@@ -133,7 +133,7 @@ def test_a_start_stored_with_no_offset_reaches_a_family_as_the_barns_wall_clock(
     wall_clock = datetime.fromisoformat(f"{DAY3.isoformat()}T17:00:00").replace(tzinfo=ZoneInfo("America/Chicago")).isoformat()
     assert shown["l_naive"] == wall_clock
     assert shown["l_offset"] == f"{DAY3.isoformat()}T17:00:00+00:00" and shown["l_unreadable"] == "not a time"
-    assert shown["l_date_only"] is None                                 # a date alone is not a time, so none is invented
+    assert shown["l_date_only"] == DAY3.isoformat()                     # a date alone is not a time, so none is invented
 
     def prepared(lesson):
         return ok(client.get(f"/api/my-lessons/{lesson}/preparation", headers=h()))["preparation"]["facts"]["start_time"]

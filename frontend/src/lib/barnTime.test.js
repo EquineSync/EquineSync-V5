@@ -31,7 +31,7 @@ test("a browser without shortGeneric keeps the barn's clock and names the zone a
   expect(barnTime(instant, "America/New_York")).toMatch(/12:00\sPM EST$/);
 });
 
-test.each([[null], [""], ["not a time"]])("%p is not a time", (value) => {
+test.each([[null], [""], ["not a time"], ["2026-11-09"], [" 2026-11-09 "]])("%p is not a time", (value) => {
   expect(barnTime(value, "America/Denver")).toBe("Time to be confirmed");
   expect(barnTime(value, "America/Denver", undefined, "Not recorded")).toBe("Not recorded");
 });
