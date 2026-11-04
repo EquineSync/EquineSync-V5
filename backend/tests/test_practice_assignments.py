@@ -436,3 +436,10 @@ def test_the_audit_says_a_draft_was_confirmed(client, lane):
     item = ok(_save(client, "pa-ai-9"))
     row = lane.audit_log.find_one({"action": "practice_item.added", "resource_id": item["id"]})
     assert row and row["metadata"]["ai_drafted"] is True
+
+
+def test_the_menu_can_ask_whether_practice_is_on(client, db, monkeypatch):
+    assert ok(client.get("/api/practice/available", headers=h()))["available"] is True
+    monkeypatch.setenv("TRAINING_FEATURES", "events")
+    assert client.get("/api/practice/available", headers=h()).status_code == 404
+
