@@ -448,6 +448,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if body.target_user_id == user.get("id"):
             raise HTTPException(422, "A custodian cannot request their own removal here; ask the owner.")
         target = await _custodian_user(horse, body.target_user_id, "target")
+        if hlg.is_owner_of(target, horse):
+            raise HTTPException(409, "That account owns this horse, so it cannot be removed from it.")
         target_role = await hlg.custody_here(db, target, horse)
         if not target_role:
             raise HTTPException(409, "That account is not a barn owner, barn manager, or assigned trainer of "

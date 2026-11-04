@@ -55,6 +55,15 @@ test("selected original file stays private until explicit attach and reload",asy
   await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
 });
 
+test("a minor named on the horse opens a document and is offered no write and no share link", async () => {
+  api.get.mockResolvedValueOnce(listing({ viewer: "minor_owner", can_upload: false, can_archive: false, can_revoke: false,
+    can_correct: false, requests: [{ id: "req1", status: "open", kind: "cvi" }] }));
+  render(<HorseDocumentsSection horseId="h1" />);
+  expect(await screen.findByTestId("horse-documents-open-hdoc_1")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-documents-share-hdoc_1")).toBeNull();
+  expect(screen.getByText("The barn asked for")).toBeInTheDocument();
+});
+
 test("a 404 from the API renders nothing (the viewer may not see this horse)", async () => {
   api.get.mockRejectedValueOnce({ response: { status: 404 } });
   const { container } = render(<HorseDocumentsSection horseId="h1" />);

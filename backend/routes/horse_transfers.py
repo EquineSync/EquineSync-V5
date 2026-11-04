@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 from core import audit, hlc_features
 from core import leasee_grants as owners
 from core import horse_transfer_continuity as continuity
+from core.horse_ledger_grants import is_removed_custodian
 from core import transfer_grant_review  # FF-07-R004 gap 3
 from core import hlc_notices  # FF-07-R008: stage notices, minor rules applied
 from core.tenancy import barn_filter, resolve_barn_id
@@ -460,7 +461,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 or not transfer.get("from_owner_user_id")
                 or not actor.get("id")
                 or resolve_barn_id(actor) != source
-                or actor["id"] in (horse.get("removed_custodian_user_ids") or [])
+                or is_removed_custodian(actor, horse)
                 or not (_is_owner(actor, horse) or _is_adminish(actor) or actor["id"] in (transfer.get("from_owner_guardian_user_ids") or []))
                 or not isinstance(categories, list)
                 or not categories

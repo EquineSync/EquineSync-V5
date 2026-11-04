@@ -12,7 +12,7 @@ import {
 } from "lucide-react";
 import HorseshoeIcon from "../components/icons/HorseshoeIcon";
 import { useAuth } from "../context/AuthContext";
-import { resolvePostLoginPath } from "../lib/roleLanding";
+import { isRoleProfileFor, resolvePostLoginPath } from "../lib/roleLanding";
 import { activeBarn, api } from "../lib/api";
 import useRoleProfileRecovery from "../hooks/useRoleProfileRecovery";
 import RoleProfileRecoveryStatus from "../components/RoleProfileRecoveryStatus";
@@ -2368,6 +2368,7 @@ export default function RoleIntake({ forcedProfile }) {
   const identity = JSON.stringify([user?.id, activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id, user?.role, profile]);
 
   if (!config) return <Navigate to={resolvePostLoginPath(user)} replace />;
+  if (!isRoleProfileFor(user, profile)) return <Navigate to={resolvePostLoginPath(user)} replace />;
   if (profile === "rider") return <RiderHome key={identity} user={user} />;
   if (profile === "guardian") return <GuardianHome key={identity} user={user} />;
   if (profile === "owner") return <OwnerHome key={identity} user={user} />;

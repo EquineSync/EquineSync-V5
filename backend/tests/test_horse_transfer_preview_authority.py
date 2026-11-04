@@ -205,7 +205,6 @@ def test_preview_current_authority_history_or_wrong_context_is_not_a_grant(previ
     ("transfer", "categories", []),
     ("horse", "barn_id", "destination"),
     ("horse", "primary_owner_id", "new-owner"),
-    ("horse", "removed_custodian_user_ids", ["owner"]),
 ])
 def test_preview_current_authority_stale_or_ineligible_request_is_denied(preview_case, change):
     from fastapi import HTTPException

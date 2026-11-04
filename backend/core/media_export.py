@@ -129,6 +129,7 @@ def _entry(row: Dict[str, Any], horse_id: str, provider) -> Dict[str, Any]:
 
 async def horse_manifest(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)  # the download's own check
+    hdocs.refuse_minor_owner(viewer)
     # Archived rows are never served or shown, so they are not in the export.
     query = {"horse_id": horse["id"], "archived_at": {"$exists": False}}
     total = await db[hdocs.COLLECTION].count_documents(query)

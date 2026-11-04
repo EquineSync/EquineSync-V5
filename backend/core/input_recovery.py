@@ -542,7 +542,8 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             fail(403, "recovery_denied", "This recovery context is unavailable.")
     elif adapter in {"care_daily_check", "owner_request"}:
         horse = await db.horses.find_one({"id": subject, "barn_id": barn})
-        if not horse or user["id"] in (horse.get("removed_custodian_user_ids") or []):
+        from core.horse_ledger_grants import is_removed_custodian
+        if not horse or is_removed_custodian(user, horse):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
         if adapter == "owner_request":
             # FF-07-R004: a lessee through the lease itself, not the horse's lessee_user_ids.
@@ -582,7 +583,8 @@ async def validate_subject_fields(db, user, row, payload):
         return
     if horse_id and horse_id != "__none__":
         horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
-        if not horse or user["id"] in (horse.get("removed_custodian_user_ids") or []):
+        from core.horse_ledger_grants import is_removed_custodian
+        if not horse or is_removed_custodian(user, horse):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     adapter = row["adapter"]
     if adapter == "participant_reply":
