@@ -201,7 +201,8 @@ def test_metrics_need_the_setup_role(path):
     assert all(not c.queries for c in db.values())
 
 
-def test_metric_route_serves_registered_ids_only_scoped_to_the_callers_barn():
+def test_metric_route_serves_registered_ids_only_scoped_to_the_callers_barn(monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "report_metrics")
     manager, db = _api({"id": "m", "role": "barn_manager", "barn_id": "barn"})
     assert manager.get("/api/analytics/metrics/adoption.unregistered").status_code == 404
     response = manager.get("/api/analytics/metrics/adoption.barn_setup_progress")

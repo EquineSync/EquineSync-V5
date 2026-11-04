@@ -281,6 +281,11 @@ async def barn_setup_progress(db, barn_id: str, step_ids, *, as_of: Optional[dat
             "confirmed_completion": {"value": confirmed, "of": accounts, "fact_kind": "confirmed"}}
 
 
+def _report_metrics_on() -> bool:
+    from core import comms_features
+    return comms_features.enabled("report_metrics")
+
+
 async def _serve_barn_setup_progress(db, user):
     from core.tenancy import resolve_barn_id
     from routes.onboarding import ONBOARDING_STEPS
@@ -314,7 +319,7 @@ SETUP_PROGRESS = register(MetricContract(
     contains_personal_data=False,
     denominator="current single-barn setup-role members of this barn with a progress record in this barn",
     release_evidence=("backend/tests/test_metric_contracts.py",),
-), _serve_barn_setup_progress)
+), _serve_barn_setup_progress, enabled=_report_metrics_on)
 
 
 # ------------------------------------------------- FF-37-R005 trainer coaching time
@@ -450,11 +455,6 @@ async def _serve_trainer_coaching_time(db, user):
     barn_id = resolve_barn_id(user)
     result = await trainer_coaching_time(db, barn_id)
     return {**result, "names": await _trainer_names(db, barn_id, _keyed(result["booked_lesson_minutes"]))}
-
-
-def _report_metrics_on() -> bool:
-    from core import comms_features
-    return comms_features.enabled("report_metrics")
 
 
 COACHING_TIME = register(MetricContract(

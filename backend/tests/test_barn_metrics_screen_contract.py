@@ -157,13 +157,22 @@ def test_staff_who_cannot_manage_the_barn_read_nothing(on_mongo):
     on_mongo(scenario)
 
 
-def test_with_the_switches_off_only_the_always_on_measure_is_listed(on_mongo, monkeypatch):
+def test_with_the_switch_off_there_is_nothing_to_list_or_read(on_mongo, monkeypatch):
+    """The whole section is dormant until the switch goes on, the setup card included: it reaches real people."""
     async def scenario(db, api, acting):
         monkeypatch.delenv("COMMS_FEATURES")
         monkeypatch.delenv("FACILITY_FEATURES")
+        assert (await api.get("/api/analytics/metrics")).json()["metrics"] == []
+        for metric in (SETUP, COACHING, TURNOUT):
+            assert (await api.get(f"/api/analytics/metrics/{metric}")).status_code == 404
+    on_mongo(scenario)
+
+
+def test_turnout_still_needs_its_own_switch_too(on_mongo, monkeypatch):
+    async def scenario(db, api, acting):
+        monkeypatch.delenv("FACILITY_FEATURES")
         listed = (await api.get("/api/analytics/metrics")).json()["metrics"]
-        assert [m["id"] for m in listed] == [SETUP]
-        assert (await api.get(f"/api/analytics/metrics/{COACHING}")).status_code == 404
+        assert sorted(m["id"] for m in listed) == sorted([SETUP, COACHING])
     on_mongo(scenario)
 
 

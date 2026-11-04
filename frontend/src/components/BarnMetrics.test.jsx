@@ -119,7 +119,7 @@ test("one measure failing leaves the others, and it can be retried", async () =>
   expect(within(box).queryByRole("alert")).toBeNull();
 });
 
-test("with the switches off only the always-on measure shows", async () => {
+test("a measure the list leaves out isn't shown or read", async () => {
   wire({ "/analytics/metrics": { metrics: routes.listed.metrics.filter(m => m.id === SETUP) } });
   await show();
   expect(screen.getByTestId(`metric-${SETUP}`)).toBeInTheDocument();
