@@ -160,6 +160,7 @@ test("work that moved without the access ending says so, and tries again even wh
   expect(outcome).toHaveTextContent("Their work moved, but their access didn't end.");
   expect(outcome).not.toHaveTextContent("IDENTITY_FEATURES");
   await waitFor(() => expect(screen.getByTestId("staff-offboarding-retry")).toBeEnabled());
+  expect(screen.getByTestId("staff-offboarding-again")).toBeEnabled();               // a refused handover can still be changed
   fireEvent.click(screen.getByTestId("staff-offboarding-retry"));
   await waitFor(() => expect(screen.getByTestId("staff-offboarding-outcome")).toHaveTextContent("has ended"));
   expect(screen.getByTestId("staff-offboarding-note")).toBeInTheDocument();

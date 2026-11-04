@@ -151,9 +151,8 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       <Items title="Couldn't be moved" rows={result.refused} testid="staff-offboarding-refused" line={(row) => `${named(row)}: ${REFUSED[row.code] || row.message}`} />
       <Items title="Left to do by hand" rows={result.left} testid="staff-offboarding-left" line={(row) => `${named(row)}: ${row.how}`} />
       {!finished && <div className="flex gap-2 flex-wrap mt-3">
-        {result.outcome === "work_moved_not_ended"
-          ? <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(false)} data-testid="staff-offboarding-retry">Try again</button>
-          : <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={review} data-testid="staff-offboarding-again">Review again</button>}
+        {result.outcome === "work_moved_not_ended" && <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(false)} data-testid="staff-offboarding-retry">Try again</button>}
+        <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={review} data-testid="staff-offboarding-again">Review again</button>
         {result.outcome === "work_refused" && <button type="button" className="btn-secondary min-h-[44px]" disabled={busy} onClick={() => apply(true)} data-testid="staff-offboarding-anyway">End access anyway</button>}
       </div>}
       {finished && <button type="button" className="btn-secondary min-h-[44px] mt-3" onClick={() => pick("")} data-testid="staff-offboarding-done">Done</button>}
