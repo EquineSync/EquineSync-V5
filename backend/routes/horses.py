@@ -22,7 +22,7 @@ from core.account_route_context import account_barn_filter
 from core import limited_trial
 from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, provider_horse_view
-from core.horse_scope import account_horse_read_filter, horse_read_filter
+from core.horse_scope import NOT_MERGED, account_horse_read_filter, horse_read_filter
 from core import audit, barn_scope, hlc_features, horse_sharing
 from core.leasee_grants import is_owner_of
 from core.tenancy import barn_filter, stamp_barn
@@ -210,7 +210,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     @router.get("/horses/member-sharing")
     async def list_member_sharing(user=Depends(get_current_user)):
         """The caller's own horses and what each shares with fellow members."""
-        rows = await db.horses.find(horse_read_filter(user, {}), {"_id": 0}).to_list(2000)
+        rows = await db.horses.find(horse_read_filter(user, dict(NOT_MERGED)), {"_id": 0}).to_list(2000)
         return [{**horse_sharing.describe(h), "name": h.get("name")} for h in rows if is_owner_of(user, h)]
 
     @router.get("/horses/{horse_id}/member-sharing")
@@ -232,13 +232,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         return horse_sharing.describe({**horse, horse_sharing.FIELD: merged})
 
     @router.get("/horses")
-    async def list_horses(account_id: Optional[str] = None, user=Depends(get_current_user)):
+    async def list_horses(account_id: Optional[str] = None, include_merged: bool = False, user=Depends(get_current_user)):
+        # include_merged is for naming work still recorded on a merged profile (the care plan), never for a picker.
+        live = {} if include_merged else NOT_MERGED
         if is_provider_user(user):
             grants = await provider_grants(db, user)
-            rows = await list_collection("horses", grant_horse_filter(grants))
+            rows = await list_collection("horses", {**grant_horse_filter(grants), **live})
             return [provider_horse_view(h, grants) for h in rows]  # FD-27 redactions, no barn access lists
         # BN3C pilot: read scope can use selected account context; writes remain legacy-scoped.
-        rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id))
+        rows = await list_collection("horses", await account_horse_read_filter(db, user, account_id=account_id, extra=dict(live)))
         return await _for_reader(user, rows)
 
     async def _new_horse_turnout(request: Request, user=Depends(get_current_user)):

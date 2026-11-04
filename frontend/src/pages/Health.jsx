@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, fmtDate, fmtTime, money } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Stethoscope, Hammer, Calendar, Activity } from "lucide-react";
 
@@ -40,7 +41,7 @@ export default function Health() {
     api.get("/vet-records").then((r) => setVet(r.data)).catch(() => {});
     api.get("/farrier-history").then((r) => setFarrier(r.data)).catch(() => setFarrier([]));
     api.get("/injuries").then((r) => setInjuries(r.data)).catch(() => {});
-    api.get("/horses").then((r) => {
+    api.get("/horses", withMergedHorses()).then((r) => {
       const map = {};
       (r.data || []).forEach((h) => { map[h.id] = h; });
       setHorses(map);

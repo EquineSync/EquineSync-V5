@@ -57,6 +57,7 @@ from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
 from core import leasee_grants as fd08  # FF-07-R004: lessee reads go through the lease
+from core.horse_scope import NOT_MERGED
 from core.provider_lessee_reads import is_active_lessee
 from routes.admin_portal._helpers import _redact_stripe_in_string
 
@@ -2621,6 +2622,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     def _owner_safe_horse_projection(horse: Dict[str, Any]) -> Dict[str, Any]:
         data = horse.get("data") if isinstance(horse.get("data"), dict) else {}
         return _scrub_strings({
+            **({"merged": True} if horse.get("lifecycle_state") == "merged" else {}),
             "id": horse.get("id"),
             "name": horse.get("name") or data.get("name"),
             "barn_id": horse.get("barn_id"),
@@ -2652,7 +2654,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             fd08.lessee_ids_clause(leased_ids),
         ]
 
-    async def _list_owner_safe_horses(user) -> Dict[str, Any]:
+    async def _list_owner_safe_horses(user, include_merged: bool = False) -> Dict[str, Any]:
         role = (user.get("role") or "").strip().lower()
         if role not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner-safe horse list is owner/guardian/rider only.")
@@ -2666,6 +2668,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {
                 "barn_id": resolve_barn_id(user),
                 "$or": clauses,
+                **({} if include_merged else NOT_MERGED),
             },
             {"_id": 0},
         ).sort("name", 1).to_list(200)
@@ -2701,8 +2704,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await _list_owner_safe_horses(user)
 
     @router.get("/owner-portal/horses")
-    async def owner_portal_horses(user=Depends(get_current_user)):
-        return await _list_owner_safe_horses(user)
+    async def owner_portal_horses(include_merged: bool = False, user=Depends(get_current_user)):
+        # include_merged: the portal reads open requests on a merged profile until its records move (FF-06-R005).
+        return await _list_owner_safe_horses(user, include_merged)
 
     def _owner_request_projection(row: Dict[str, Any]) -> Dict[str, Any]:
         """The owner's own request row, whole. FD-2026-09-09-28: the owner

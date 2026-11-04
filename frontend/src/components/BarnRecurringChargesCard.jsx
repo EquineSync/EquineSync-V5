@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { toast } from "sonner";
 import { api, money } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import useFinanceEditor from "../hooks/useFinanceEditor";
 import FinanceRecovery from "./FinanceRecovery";
 import { Card, StatusPill } from "./Primitives";
@@ -35,7 +36,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const load = useCallback(async () => {
     const current = capture();
     try {
-      const results = await Promise.all(["/recurring-charges", "/invoices/payers", "/horses", "/billing/settings", "/billing/catalog"].map(path => api.get(path, requestConfig)));
+      const results = await Promise.all(["/recurring-charges", "/invoices/payers", "/horses", "/billing/settings", "/billing/catalog"].map(path => api.get(path, path === "/horses" ? withMergedHorses(requestConfig) : requestConfig)));
       if (!current()) return;
       setCharges(Array.isArray(results[0].data) ? results[0].data : []);
       setPayers(Array.isArray(results[1].data) ? results[1].data : []);
@@ -51,7 +52,8 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const payerKey = (p) => p.payer_assignment_id || p.id;
   const selectedPayer = payers.find((p) => payerKey(p) === (form.payer_key || form.owner_id));
   const monthly = catalog.filter((c) => c.billing_kind === "recurring");
-  const ownerHorses = horses.filter((h) => selectedPayer?.payer_assignment_id ? h.id === selectedPayer.horse_id : form.owner_id && h.owner_id === form.owner_id);
+  const liveHorses = horses.filter((h) => h.lifecycle_state !== "merged");   // a merged horse is named on its charges, never offered
+  const ownerHorses = liveHorses.filter((h) => selectedPayer?.payer_assignment_id ? h.id === selectedPayer.horse_id : form.owner_id && h.owner_id === form.owner_id);
   const names = useMemo(() => ({
     owner: Object.fromEntries(payers.map((p) => [p.id, p.full_name])),
     horse: Object.fromEntries(horses.map((h) => [h.id, h.name])),
@@ -94,7 +96,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   // Board level moves (approved 27 Sep 2026): preview the single proration
   // line first, then record. The server refuses a future date.
   const boardLevels = catalog.filter((c) => c.category === "board");
-  const billableHorses = horses.filter((h) => h.owner_id);
+  const billableHorses = liveHorses.filter((h) => h.owner_id);
   const moveBody = () => ({ horse_id: move.horse_id, to_catalog_item_id: move.to_catalog_item_id, effective_date: move.effective_date || todayIso() });
   const previewMove = async () => {
     if (!move.horse_id || !move.to_catalog_item_id) { toast.error("Choose a horse and the board level it moved to."); return; }

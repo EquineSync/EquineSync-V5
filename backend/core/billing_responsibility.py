@@ -200,9 +200,13 @@ async def payer_choices(db, user, *, draft_only=False):
             if r.get('role') in billing_access.PAYER_ROLES]
     if draft_only or user.get('role') in ISSUER_ROLES:
         assignments = await db[COLLECTION].find(barn_filter(user, {'status': 'active'}), {'_id': 0}).to_list(length=None)
+        # FF-06-R005: an assignment stays on a merged profile, but choosing it would bill new work to that profile.
+        named = sorted({row['horse_id'] for row in assignments if row.get('horse_id')})
+        merged = {h['id'] for h in await db.horses.find(barn_filter(user, {'id': {'$in': named}, 'lifecycle_state': 'merged'}),
+                                                        {'_id': 0, 'id': 1}).to_list(length=None)} if named else set()
         for row in assignments:
             payer = names.get(row['payer_user_id'])
-            if not _active(row) or not payer:
+            if not _active(row) or not payer or row.get('horse_id') in merged:
                 continue
             if draft_only:
                 binding = {"owner_id": payer["id"], "payer_assignment_id": row["id"],
