@@ -1,0 +1,142 @@
+import React, { useEffect, useRef, useState } from "react";
+import { api } from "../lib/api";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { barnTime, LESSON_TIME } from "../lib/barnTime";
+
+// FF-16-R002/R005/R006: a rider's practice list on My Lessons, for the rider and for a guardian. Shown only where the
+// server says practice is on. The server decides who may read it: a minor's own login is refused, and their guardian
+// keeps the list. Reports are the rider's own account; lessons the trainer completed stay a separate list.
+const NOTE_LIMIT = 1000;
+const newId = () => `report-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+export const barnToday = (zone, now = new Date()) => new Intl.DateTimeFormat("en-CA", { timeZone: zone || undefined }).format(now);
+const dayText = (day) => new Date(`${day}T12:00:00`).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+const refusal = (error, fallback) => {
+  const detail = error?.response?.data?.detail;
+  return typeof detail === "string" ? detail : detail?.message || fallback;
+};
+
+function Report({ report }) {
+  return <li className="mt-2 border-l-2 border-equine-cloud pl-3" data-testid={`practice-report-${report.id}`}>
+    <p className="text-sm">Practised {dayText(report.practiced_on)}{report.note ? `: ${report.note}` : ""}</p>
+    <p className="text-[12px] text-equine-inkMuted">{report.label}</p>
+    {report.item_changed_since && <p className="text-[12px] text-equine-inkMuted">The item has changed since this report.</p>}
+    {report.response && <p className="text-sm mt-1">Trainer's reply: {report.response.text}</p>}
+  </li>;
+}
+
+function ReportForm({ item, zone, requestConfig, onDone, onChanged }) {
+  const today = barnToday(zone);
+  const [day, setDay] = useState(today);
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState("");
+  // The same report sent again after a lost answer keeps its request id, so it can't be counted twice.
+  const attempt = useRef({ key: "", id: "" });
+
+  const send = async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const text = note.trim();
+    const key = JSON.stringify([item.text_version, day, text]);
+    if (attempt.current.key !== key) attempt.current = { key, id: newId() };
+    setBusy(true);
+    setMessage("");
+    try {
+      await api.post(`/practice-items/${encodeURIComponent(item.id)}/reports`,
+        { request_id: attempt.current.id, item_version: item.text_version, practiced_on: day, note: text || null }, requestConfig);
+      onDone();
+    } catch (error) {
+      const code = error?.response?.data?.detail?.code;
+      if (code === "item_changed" || code === "item_archived") { onChanged(refusal(error, "This item changed. Check it and report again.")); return; }
+      setMessage(error?.response ? refusal(error, "This report could not be saved.") : "This report could not be saved. You can try again; it won't be counted twice.");
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return <form className="mt-2 space-y-2" onSubmit={send} data-testid={`practice-form-${item.id}`}>
+    <label className="block text-sm">Date practised
+      <input type="date" className="input-field mt-1" value={day} max={today} required disabled={busy} onChange={(e) => setDay(e.target.value)} />
+    </label>
+    <label className="block text-sm">Note (optional)
+      <textarea className="input-field mt-1 w-full" rows={2} maxLength={NOTE_LIMIT} value={note} disabled={busy} onChange={(e) => setNote(e.target.value)} />
+    </label>
+    {message && <p role="alert" className="text-sm">{message}</p>}
+    <button type="submit" className="btn-secondary" disabled={busy || !day}>{busy ? "Saving…" : "Save report"}</button>
+  </form>;
+}
+
+export default function PracticeList({ riderId, zone }) {
+  const [view, setView] = useState(null);
+  const [logging, setLogging] = useState(null);
+  const [message, setMessage] = useState("");
+  const epoch = useRef(0);
+  const { capture, requestConfig, locked, lock } = useOperationalContext(() => { epoch.current += 1; setView(null); setLogging(null); });
+  useEffect(() => {
+    epoch.current += 1; setView(null); setLogging(null); setMessage("");
+    return () => { epoch.current += 1; };
+  }, [riderId]);
+
+  const read = async () => {
+    if (locked) return;
+    const generation = ++epoch.current;
+    const context = capture();
+    const current = () => context() && epoch.current === generation;
+    setView((now) => (now?.result ? now : { loading: true }));
+    try {
+      const { data } = await api.get(`/my-practice/${encodeURIComponent(riderId)}`, requestConfig);
+      if (!current()) return;
+      if (data?.rider_id !== riderId || !Array.isArray(data?.items) || !Array.isArray(data?.self_reports) || !Array.isArray(data?.observed_lessons)) throw new Error("Unavailable");
+      setView({ result: data });
+    } catch (error) {
+      if (!current()) return;
+      const status = error?.response?.status;
+      if (status === 401 || status === 404) { lock(); return; }
+      // A minor's own login: the server says who keeps the list.
+      setView({ error: status === 403 ? refusal(error, "This practice list is not available to you.") : "The practice list could not be loaded. You can try again." });
+    }
+  };
+  const close = () => { epoch.current += 1; setView(null); setLogging(null); setMessage(""); };
+
+  if (locked) return <p role="status" className="mt-5">The practice list is unavailable. Reopen your lesson workspace to check your current access.</p>;
+  const result = view?.result;
+  const current = new Set((result?.items || []).map((item) => item.id));
+  const earlier = (result?.self_reports || []).filter((report) => !current.has(report.item_id));
+  return <section aria-label="Practice list" className="mt-6" data-testid={`practice-list-${riderId}`}>
+    <h3 className="font-semibold mb-3">Practice list</h3>
+    <div className="flex gap-3">
+      <button type="button" className="btn-secondary" disabled={view?.loading} onClick={read}>{view ? "Refresh practice list" : "Open practice list"}</button>
+      {view && <button type="button" className="underline" onClick={close}>Close practice list</button>}
+    </div>
+    {view?.loading && <p role="status">Reading the practice list…</p>}
+    {view?.error && <p role="alert" className="mt-2">{view.error}</p>}
+    {message && <p role="status" className="mt-2">{message}</p>}
+    {result && <div className="mt-3">
+      {result.items.length === 0 ? <p>Your trainer has not added practice items yet.</p> : <ul className="space-y-3">
+        {result.items.map((item) => <li key={item.id} className="border border-equine-cloud rounded-xl p-4" data-testid={`practice-item-${item.id}`}>
+          <p className="font-medium">{item.text}</p>
+          {item.ai_note && <p className="text-[12px] text-equine-inkMuted" data-testid={`practice-ai-note-${item.id}`}>{item.ai_note}</p>}
+          <button type="button" className="underline text-sm mt-1" aria-expanded={logging === item.id}
+            onClick={() => { setLogging((now) => (now === item.id ? null : item.id)); setMessage(""); }}>
+            {logging === item.id ? "Cancel" : "Log practice"}
+          </button>
+          {logging === item.id && <ReportForm key={item.text_version} item={item} zone={zone} requestConfig={requestConfig}
+            onDone={() => { setLogging(null); setMessage("Practice logged."); read(); }}
+            onChanged={(text) => { setLogging(null); setMessage(text); read(); }} />}
+          <ul>{result.self_reports.filter((report) => report.item_id === item.id).map((report) => <Report key={report.id} report={report} />)}</ul>
+        </li>)}
+      </ul>}
+      {earlier.length > 0 && <>
+        <h4 className="font-semibold mt-4">Reports on items no longer on the list</h4>
+        <ul>{earlier.map((report) => <Report key={report.id} report={report} />)}</ul>
+      </>}
+      {result.observed_lessons.length > 0 && <>
+        <h4 className="font-semibold mt-4">Lessons your trainer recorded as completed</h4>
+        <ul className="list-disc pl-5">{result.observed_lessons.map((lesson) => <li key={lesson.id}>
+          {barnTime(lesson.start_time, zone, LESSON_TIME, "Not recorded")}{lesson.trainer_name ? ` with ${lesson.trainer_name}` : ""}
+        </li>)}</ul>
+      </>}
+      {result.note && <p className="text-sm text-equine-inkMuted mt-3">{result.note}</p>}
+    </div>}
+  </section>;
+}

@@ -25,7 +25,8 @@ def build_router(*, db, get_current_user):
         view = await workspace(db, user)
         zone = await barn_clock.barn_zone(db, resolve_barn_id(user))  # a lesson happens at the barn: its time reads on the barn's clock
         return {**view, 'barn_timezone': getattr(zone, 'key', None),
-                'lesson_requests_available': await _may_ask(db, user, view['riders'])}
+                'lesson_requests_available': await _may_ask(db, user, view['riders']),
+                'practice_available': training_features.enabled(training_features.PRACTICE)}
 
     @router.get('/my-lessons/{lesson_id}/preparation')
     async def lesson_preparation(lesson_id: str, request: Request, response: Response, user=Depends(get_current_user)):
