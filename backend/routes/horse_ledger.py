@@ -1220,7 +1220,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_care_plan_changes(horse_id: str, user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         role = (user.get("role") or "").strip().lower()
-        owner_view = role in {"horse_owner", "parent"} or _rider_owner(user, horse)
+        owner_view = role in {"horse_owner", "parent"} or _rider_owner(user, horse) or await _rider_guardian(user, horse)
         from core import care_item_instructions as cii  # read when used: harnesses stub core modules
         if owner_view and not _owner_of(user, horse) and not await is_active_lessee(db, user, horse) \
                 and not await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True):
@@ -2617,19 +2617,20 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import care_item_instructions as cii  # read when used: harnesses stub core modules
         return await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
 
+    async def _rider_guardian(user, horse) -> bool:
+        """A rider who is a minor owner's guardian: leasing or riding the horse is not enough."""
+        return (user.get("role") or "").strip().lower() == "rider" and await _is_horse_guardian_for(user, horse)
+
     async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
         # FD-08: an active lessee may use the owner request contract. FF-07-R004:
         # the lease decides, so an expired one stops at its end, not at the expiry pass.
         if role in {"horse_owner", "parent", "rider"} and await is_active_lessee(db, user, horse):
             return True
-        if role == "rider":
-            return _rider_owner(user, horse)
-        if role == "horse_owner":
-            return _is_horse_owner_for(user, horse)
-        if role == "parent":
-            return await _is_horse_guardian_for(user, horse)
-        return False
+        if (role == "rider" and _rider_owner(user, horse)) or (role == "horse_owner" and _is_horse_owner_for(user, horse)):
+            return True
+        # Founder C104: guardianship is the link, not the role: a parent who also owns a horse holds horse_owner.
+        return role in {"horse_owner", "parent", "rider"} and await _is_horse_guardian_for(user, horse)
 
     def _owner_safe_horse_projection(horse: Dict[str, Any]) -> Dict[str, Any]:
         data = horse.get("data") if isinstance(horse.get("data"), dict) else {}
@@ -2671,8 +2672,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner-safe horse list is owner/guardian/rider only.")
         from core import care_item_instructions as cii
-        # A parent's guarded horses, as the owner request contract admits them (role parent only).
-        guarded = await cii.guardian_horse_ids(db, user, resolve_barn_id(user)) if role == "parent" else []
+        # A guardian's wards' horses, as the owner request contract admits them.
+        guarded = await cii.guardian_horse_ids(db, user, resolve_barn_id(user))
         clauses = _owner_safe_horse_clauses(user, await fd08.leased_horse_ids(db, user), guarded)
         if not clauses:
             return {"items": []}
@@ -2703,7 +2704,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if is_removed_custodian(user, horse):
             raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
-        if role in {"horse_owner", "parent"} or _rider_owner(user, horse):
+        if role in {"horse_owner", "parent"} or _rider_owner(user, horse) or await _rider_guardian(user, horse):
             if horse.get("barn_id") != user.get("barn_id"):
                 raise HTTPException(404, "Not found.")
             if not await _can_use_owner_request_contract(user, horse):
@@ -2793,7 +2794,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The active-alert lookup returns only "is there any?" — zero
         # detail crosses the boundary.
         role = (user.get("role") or "").strip().lower()
-        owner_uid = (user.get("id") if role in {"horse_owner", "parent"} or _rider_owner(user, horse)
+        owner_uid = (user.get("id") if role in {"horse_owner", "parent"} or _rider_owner(user, horse) or await _rider_guardian(user, horse)
                      else (horse.get("primary_owner_id") or horse.get("owner_id") or ""))
         care_status = "all_clear"
         active_alert = await db.horse_ledger_alerts.find_one(
@@ -3036,7 +3037,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "source": "owner_care_ledger",
         }
         owner_response = False
-        if role in {"horse_owner", "parent"} or _rider_owner(user, horse):
+        if role in {"horse_owner", "parent"} or _rider_owner(user, horse) or await _rider_guardian(user, horse):
             if not await _can_use_owner_request_contract(user, horse):
                 raise HTTPException(404, "Not found.")
             q["owner_user_id"] = user["id"]
