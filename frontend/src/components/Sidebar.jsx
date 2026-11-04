@@ -18,6 +18,7 @@ import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
 import { useRiderOwnsHorse, withRiderHorses } from "../lib/riderHorsesCapability";
 import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
+import { useRiderPracticeAvailable } from "../lib/riderPracticeCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import ProfileMenu from "./ProfileMenu";
 
@@ -119,6 +120,23 @@ export function withRiderAssessments(sections, available) {
   });
 }
 
+// FF-16-R002/R006: practice lists, beside the Training Log, for the people who keep them (core/practice_assignments
+// _require_author: management and trainers; barn owners read the Training Log but don't keep these).
+export const RIDER_PRACTICE_ROLES = ["admin", "barn_manager", "trainer"];
+export const RIDER_PRACTICE_ITEM = { to: "/rider-practice", label: "Practice lists", icon: "clipboard" };
+
+export function withRiderPractice(sections, available) {
+  if (!available) return sections;
+  if (sections.some((section) => section.items.some((item) => item.to === RIDER_PRACTICE_ITEM.to))) return sections;
+  const at = sections.findIndex(hasTrainingLog);
+  if (at < 0) return sections;
+  return sections.map((section, i) => {
+    if (i !== at) return section;
+    const after = section.items.findIndex((item) => item.to === "/training") + 1;
+    return { ...section, items: [...section.items.slice(0, after), RIDER_PRACTICE_ITEM, ...section.items.slice(after)] };
+  });
+}
+
 // FF-20: facility maintenance, shown only where the server says it is switched on.
 const MAINTENANCE_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student", "horse_owner", "parent"];
 export const MAINTENANCE_ITEM = { to: "/maintenance", label: "Maintenance", icon: "wrench" };
@@ -180,10 +198,11 @@ export default function Sidebar({ onNavigate }) {
   const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
   const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
   const riderAssessments = useRiderAssessmentsAvailable(navSections.some(hasTrainingLog));
+  const riderPractice = useRiderPracticeAvailable(RIDER_PRACTICE_ROLES.includes(user?.role) && navSections.some(hasTrainingLog));
   const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
   const riderOwnsHorse = useRiderOwnsHorse(user?.role === "rider");
-  const shownSections = withRiderHorses(withInstructionReviews(withGroupVisits(withRiderAssessments(
-    withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments),
+  const shownSections = withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
+    withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments), riderPractice),
     groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse);
   const { pathname } = useLocation();
   // Prefer the most specific destination; aliases of one destination share
