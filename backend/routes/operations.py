@@ -905,8 +905,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/lessons", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_lesson(body: LessonIn, request: Request, user=Depends(get_current_user)):
-        doc = await _prepare_lesson(body, request, user)
-        overlaps, _ = await _insert_lesson_fenced(user, doc)
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():  # its checks, then one transaction that a refusal aborts
+            doc = await _prepare_lesson(body, request, user)
+            overlaps, _ = await _insert_lesson_fenced(user, doc)
         from core import lesson_notices
         await lesson_notices.deliver_safely(db, doc["id"], doc.get("barn_id"))
         # A trainer's own booking is deliberate (lead ruling 3 Nov): overlaps are reported for a warning, not refused,
@@ -1708,6 +1710,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/training", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def create_training(body: TrainingSessionIn, request: Request, user=Depends(get_current_user)):
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():  # its checks, then one transaction that a refusal aborts
+            doc = await _write_training(body, request, user)
+        if doc.get("owner_visible"):
+            await _record_lesson_training_event(
+                "training", doc["id"], "training.shared_with_owner", user, {"owner_visible": True},
+            )
+        return clean(doc)
+
+    async def _write_training(body: TrainingSessionIn, request: Request, user) -> Dict[str, Any]:
+        """create_training's checks and fenced insert; returns the session."""
         doc = body.model_dump()
         horse = await db.horses.find_one(horse_read_filter(user, {"id": body.horse_id}), {"_id": 0})
         if not horse:
@@ -1761,11 +1774,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
         await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Training session not confirmed. Refresh before adding it again.")
-        if doc.get("owner_visible"):
-            await _record_lesson_training_event(
-                "training", doc["id"], "training.shared_with_owner", user, {"owner_visible": True},
-            )
-        return clean(doc)
+        return doc
 
     @router.post("/training/{training_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def cancel_training(training_id: str, body: TrainingCancelIn, user=Depends(get_current_user)):
@@ -2455,7 +2464,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             _fr.require_replay_author(repeat, "reported_by_user_id", user)
             return {**clean(repeat), "duplicate": True}
         doc = body.model_dump()
-        _validate_incident_facts(body)
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():  # a pure check of the report's own facts
+            _validate_incident_facts(body)
         queued = _fr.is_queued_write(doc)
         if not queued:
             doc.pop("client_write_id", None)

@@ -108,7 +108,7 @@ async def decide(db,user,horse,viewer,body,action,request_id):
     if action!='cancel':
         update[verb+'_by_name']=user.get('full_name')
         if action=='revoke':update['revoked_by_role']=viewer
-        recipients=await docs.manager_user_ids(db,row['barn_id']) if viewer==docs.VIEWER_OWNER else docs.owner_user_ids(horse)
+        recipients=await docs.managers_told(db,horse,row['barn_id']) if viewer==docs.VIEWER_OWNER else docs.owner_user_ids(horse)
         if action=='revoke':recipients=[uid for uid in recipients if uid!=user['id']]
         notifications=inbox(recipients,key=key,horse=horse,event_type='document.'+verb,title=f"{row.get('title') or docs.KIND_LABELS.get(row.get('kind'),'Document')} for {horse.get('name')} was {verb}",summary=body.reason.strip()[:240],resource_id=row['id'])
     if action=='decline' and row.get('request_id'):
@@ -137,7 +137,7 @@ async def prepare_attachment(db,user,horse,row,sha256):
         ensure_idle(request)
         steps.append({'collection':docs.REQUESTS_COLLECTION,'before':source_row(request),'set':{'status':'fulfilled','fulfilled_at':stamp,'fulfilled_by_document_id':row['id']}})
         final['request_id']=request['id']
-        recipients=await docs.manager_user_ids(db,row['barn_id'])
+        recipients=await docs.managers_told(db,horse,row['barn_id'])
         notifications=inbox(recipients,key=key,horse=horse,event_type='document.request_fulfilled',title=f"{docs.KIND_LABELS.get(row['kind'],'Document')} received for {horse.get('name')}",summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.",resource_id=row['id'])
     plan={'actor_id':user['id'],'state':'pending','result':{'id':row['id'],'status':docs.STATUS_UPLOADED},'steps':steps,'notifications':notifications,'final':final}
     row.setdefault('document_editor_effects',{})[key]=plan

@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { activeBarn, api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import LessonPreparation from "../components/LessonPreparation";
+import LessonRequestsPanel from "../components/LessonRequestsPanel";
 import { purchaseExpiry } from "../lib/packageExpiry";
 
 const FAMILY_ROLES = new Set(["parent", "rider", "horse_owner"]);
@@ -44,6 +45,7 @@ function MyLessonsWorkspace() {
       <p className="mt-3 text-equine-inkMuted">Your linked riders, lesson schedule and recorded lesson allowances.</p>
       <button className="btn-secondary mt-4" type="button" onClick={() => setAttempt((value) => value + 1)}>Refresh lessons</button>
     </header>
+    {data?.lesson_requests_available && <LessonRequestsPanel riders={data.riders} onBooked={() => setAttempt((value) => value + 1)} />}
     {error ? <div role="alert">Your lesson information could not be loaded. Refresh to try again.</div>
       : !data ? <p role="status">Loading your lessons…</p>
         : data.riders.length === 0 ? <p role="status">No rider profile is currently linked to this account. Ask your trainer or barn manager to review the connection.</p>

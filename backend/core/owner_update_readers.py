@@ -56,7 +56,11 @@ async def is_minor_reader(db, user: Dict[str, Any]) -> bool:
 async def visible_to_minor(db, docs: Iterable[Dict[str, Any]], *, author_field: str, kind: str,
                            barn_id: Optional[str]) -> List[Dict[str, Any]]:
     """The updates a minor reader may read: their author may message minors (stamped, else decided now and
-    cached per author for this call; a failed read hides the update). Hidden ones are counted, never named."""
+    cached per author for this call; a failed read hides the update). Hidden ones are counted, never named.
+
+    The audit counts reads, not updates or summaries: the same hidden update counts again on each read, and the
+    AI weekly summary (kind ``ai_week``) rebuilds its sources on context, prepare and every re-read, so its totals
+    run above the number of distinct summaries."""
     cache: Dict[Tuple[Any, Any], bool] = {}
     kept: List[Dict[str, Any]] = []
     hidden = 0
@@ -122,11 +126,21 @@ async def _first_name(db, user_id: str) -> str:
     return name.split()[0] if name else "your rider"
 
 
+
+def _recorded_adult(account: Dict[str, Any]) -> bool:
+    from core import minor_safety
+    if minor_safety.normalize_minor_status(account.get("minor_status")) == minor_safety.MINOR_STATUS_ADULT:
+        return True
+    return bool(account.get("birthdate")) and minor_safety.minor_status_from_birthdate(
+        account["birthdate"]) == minor_safety.MINOR_STATUS_ADULT
+
 async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
-    """The minors this reader stands for with the COMMUNICATION scope: minor user id -> first name."""
+    """The minors this reader stands for with the COMMUNICATION scope: minor user id -> first name. A minor is found
+    through the linked profile, an account naming it, or a rider row carrying it (the places the recipient rules read
+    a minor from); the rules then decide."""
     from core import minor_safety
     from core.care_item_instructions import guardian_stands_for_minor
-    from core.minor_communication import _STUDENT_USER_FIELDS, resolve_minor_recipients
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS, resolve_minor_recipients
     rid = str(reader.get("id") or "")
     if not rid:
         return {}
@@ -140,7 +154,27 @@ async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
         candidates.update(str(profile[f]) for f in _STUDENT_USER_FIELDS if profile.get(f))
     for row in await db.users.find({"student_profile_id": {"$in": sids}}, {"_id": 0, "id": 1}).to_list(len(sids) * 2):
         candidates.add(str(row["id"]))
-    candidates.discard(rid)
+    rider_only = set()
+    riders = getattr(db, "riders", None)
+    if riders is not None:   # C47 row 13 follow-up: a minor linked to the profile only through a rider row
+        for row in await riders.find({"student_profile_id": {"$in": sids}},
+                                     {"_id": 0, **{f: 1 for f in _RIDER_USER_FIELDS}}).to_list(_LINK_CAP):
+            rider_only.update(str(row[f]) for f in _RIDER_USER_FIELDS if row.get(f))
+        rider_only -= candidates
+    candidates = (candidates | rider_only) - {rid}
+    if candidates:           # accounts only: a rider row's own id is not one
+        accounts = {str(u["id"]): u for u in await db.users.find(
+            {"id": {"$in": sorted(candidates)}}, {"_id": 0, "id": 1, "student_profile_id": 1, "minor_status": 1,
+                                                  "birthdate": 1}).to_list(len(candidates))}
+        # Lead, 3 Nov: a rider row alone never makes someone a ward who has a student profile of their own or is
+        # recorded as an adult (a mis-keyed imported or legacy row fails toward privacy).
+        own = set()
+        if rider_only:
+            for profile in await db[minor_safety.STUDENT_PROFILE_COLLECTION].find(
+                    {"$or": [{f: {"$in": sorted(rider_only)}} for f in _STUDENT_USER_FIELDS]}, {"_id": 0}).to_list(_LINK_CAP):
+                own.update(str(profile[f]) for f in _STUDENT_USER_FIELDS if profile.get(f))
+        candidates = {uid for uid, account in accounts.items()
+                      if uid not in rider_only or not (account.get("student_profile_id") or uid in own or _recorded_adult(account))}
     out: Dict[str, str] = {}
     for item in await resolve_minor_recipients(db, barn_id=str(reader.get("barn_id") or "primary"), user_ids=sorted(candidates)):
         if rid in (item.get("guardian_user_ids") or []) and await guardian_stands_for_minor(
