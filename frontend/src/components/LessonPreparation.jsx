@@ -1,14 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api } from "../lib/api";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
-
-const when = (value) => {
-  const date = new Date(value);
-  return value && !Number.isNaN(date.valueOf()) ? date.toLocaleString([], { dateStyle: "medium", timeStyle: "short" }) : "Not recorded";
-};
+import { barnTime, LESSON_TIME } from "../lib/barnTime";
 
 // Explicit, read-only lesson preparation. No private notes or financial tools.
-export default function LessonPreparation({ lessonId }) {
+export default function LessonPreparation({ lessonId, zone }) {
+  const when = (value) => barnTime(value, zone, LESSON_TIME, "Not recorded");
   const [view, setView] = useState(null);
   const epoch = useRef(0);
   const gate = useRef(false);

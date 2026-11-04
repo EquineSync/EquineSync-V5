@@ -1,5 +1,15 @@
 import { describeTerms, expiryToSend, purchaseExpiry, shownInstant } from "./packageExpiry";
 
+test("with no zone a screen keeps its own format, so trainer screens do not change", () => {
+  const at = new Date("2026-11-09T17:00:00Z");
+  expect(shownInstant(at)).toBe(at.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" }));
+});
+
+test.each([[true, /^Expired Jan 1, 2099, 12:00\sPM ET\./], [false, /start before Jan 1, 2099, 12:00\sPM ET\.$/]])(
+  "given a zone, an expiry reads on the barn's clock with the zone named (expired: %s)", (expired, words) => {
+    expect(purchaseExpiry({ expires_at: "2099-01-01T17:00:00+00:00", expired }, undefined, "America/New_York").text).toMatch(words);
+  });
+
 const terms = (extra = {}) => ({ expires: true, expires_after_days: 90, at_expiry: "forfeit", refund_form: null, terms_version: 1, ...extra });
 const now = new Date("2026-11-01T12:00:00Z");
 
