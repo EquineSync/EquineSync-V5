@@ -541,6 +541,34 @@ def test_the_kept_horses_owner_stands_and_nothing_comes_across_otherwise(client,
     assert "owner_copied" not in db.horse_merges.find_one({"source_horse_id": "h_dup"})
 
 
+def test_a_minor_owner_doesnt_come_across_in_a_merge(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.update_one({"id": "c81r_owner"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.horses.update_one({"id": "h_main"}, {"$unset": {"owner_id": ""}})
+    picture = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers()).json()
+    assert [r["code"] for r in picture["refused"]] == ["minor_owner"]
+    assert _merge(client, picture["version"]).status_code == 409
+    assert db.horses.find_one({"id": "h_dup"}).get("lifecycle_state") != "merged"
+    assert "owner_id" not in db.horses.find_one({"id": "h_main"})
+
+
+def test_the_same_minor_owner_on_both_profiles_can_be_merged(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.update_one({"id": "c81r_owner"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    assert _merge(client).status_code == 200   # the guardian's act already put them on the kept horse
+
+
+def test_the_same_owner_in_another_field_brings_nothing_across(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_main"}, {"$unset": {"owner_id": ""}, "$set": {"primary_owner_id": "c81r_owner"}})
+    _merge(client)
+    assert "owner_id" not in db.horses.find_one({"id": "h_main"})
+    assert "owner_copied" not in db.horse_merges.find_one({"source_horse_id": "h_dup"})
+
+
 def test_with_the_switch_off_no_owner_comes_across(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db)

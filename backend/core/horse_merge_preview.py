@@ -43,11 +43,14 @@ async def _moving(db, collection: str, barn_id: str, horse_id: str) -> int:
 
 async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> List[Dict[str, str]]:
     """What stops this merge: authority or an open process on the duplicate, or a clash a person has to settle."""
-    from core.horse_owner_needed import owners_differ
+    from core.horse_owner_needed import a_minor_would_come_across, owners_differ
     barn_id, source_id, target_id = target.get("barn_id"), source["id"], target["id"]
     refused: List[Dict[str, str]] = []
     if await owners_differ(db, target, source):
         refused.append({"code": "owners_differ", "message": "These profiles name different owners. Settle who owns the horse first."})
+    if await a_minor_would_come_across(db, target, source):
+        refused.append({"code": "minor_owner", "message": "The other profile's owner is a minor, so they can't come across in a merge. "
+                                                          "Their guardian needs to accept a transfer of this horse first."})
     if await db.horse_merge_runs.count_documents({"target_horse_id": source_id, "state": "running"}):
         refused.append({"code": "records_still_moving", "message": "Records are still moving onto this profile from an earlier merge. Try again when that has finished."})
     for collection, hold in registry.HOLDS.items():

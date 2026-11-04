@@ -50,6 +50,14 @@ async def _owner_people(db, horse: Dict[str, Any]) -> Set[str]:
     return people
 
 
+async def a_minor_would_come_across(db, target: Dict[str, Any], source: Dict[str, Any]) -> bool:
+    """Founder C104: a horse reaches a minor only through a guardian's act, and a merge isn't one."""
+    from core.leasee_grants import known_minor
+    if not owners_to_copy(target, source):
+        return False
+    return any([await known_minor(db, uid, source.get("barn_id") or "") for uid in sorted(await _owner_people(db, source))])
+
+
 async def owners_differ(db, first: Dict[str, Any], second: Dict[str, Any]) -> bool:
     """Founder C91: two profiles naming different owners aren't merged until ownership is determined. A profile with no
     owner isn't a dispute."""
