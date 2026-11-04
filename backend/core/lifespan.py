@@ -885,7 +885,7 @@ def register_lifecycle(app, *, send_nudges):
                     try:
                         # P01-E (D-08, F-06-1): each automatic pass leaves a job row (fail-open).
                         stats = await audit.job_pass("subscription_email_pass", run_subscription_email_pass(db, mailer))
-                        if any(stats.get(k) for k in ("sent", "failed", "permanent_failures", "unknown_pulled")):
+                        if any(stats.get(k) for k in ("sent", "failed", "held", "permanent_failures", "unknown_pulled")):
                             logger.info("Subscription email pass: %s", stats)
                     except Exception:
                         logger.exception("Subscription email loop iteration failed")

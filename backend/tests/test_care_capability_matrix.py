@@ -30,7 +30,8 @@ CARE_MODULES = {"routes.care", "routes.horse_ledger", "routes.horse_feed", "task
                 "routes.care_preparations", "routes.care_help", "routes.specialist_incidents",
                 "routes.care_task_corrections", "routes.care_recurrence",
                 "routes.care_item_instructions", "routes.care_views", "routes.care_owner_requests",
-                "routes.care_wellness_pulse", "routes.care_staff_notes", "routes.care_rehab_limits"}
+                "routes.care_wellness_pulse", "routes.care_staff_notes", "routes.care_rehab_limits",
+                "routes.care_document_review"}
 CARE_OPERATION_PREFIXES = ("/api/incidents", "/api/safety-stops", "/api/lessons/{lesson_id}/safety-stop",
                            "/api/service-requests")
 # Every editor-command adapter is either Care (its routes are matrix rows) or
@@ -145,7 +146,8 @@ SWITCHED = {"record_preparation": ("CARE_PREPARATION_ENABLED", "routes.care_prep
             "owner_wellness_pulse": ("CARE_WELLNESS_PULSE_ENABLED", "routes.care_wellness_pulse"),
             "staff_notes": ("CARE_STAFF_NOTES_ENABLED", "routes.care_staff_notes"),
             "legacy_note_review": ("CARE_NOTES_REVIEW_ENABLED", "routes.care_note_review"),
-            "rehab_limits": ("CARE_REHAB_LIMITS_ENABLED", "routes.care_rehab_limits")}
+            "rehab_limits": ("CARE_REHAB_LIMITS_ENABLED", "routes.care_rehab_limits"),
+            "document_review": ("CARE_DOCUMENT_REVIEW_ENABLED", "routes.care_document_review")}
 
 
 @pytest.mark.parametrize("row_id", sorted(SWITCHED))
@@ -237,7 +239,7 @@ def test_held_lanes_have_no_reachable_route(mounted):
     for fragment in ("care-preparation", "care-assignment", "need-help", "care-help", "specialist-incident",
                      "biosecurity", "quarantine", "evacuation", "outcome-corrections",
                      "care-item-instructions", "care/views", "care-requests", "rehab-flags",
-                     "stall-rest/restrictions"):
+                     "stall-rest/restrictions", "documents/review-queue", "document_editor_review"):
         assert fragment not in paths
 
 

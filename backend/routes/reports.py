@@ -13,6 +13,7 @@ Phase-F extraction. Routes depend on:
 from __future__ import annotations
 
 from datetime import datetime, timezone, timedelta
+import logging
 import os
 from typing import Any, Dict, List, Optional
 
@@ -20,6 +21,8 @@ from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel
 
 from core.tenancy import resolve_barn_id
+
+logger = logging.getLogger(__name__)
 
 
 class SendNudgesBody(BaseModel):
@@ -201,22 +204,41 @@ def build_reports_module(*, db, onboarding_steps: List[dict], mailer_send, track
                         continue
                 except Exception:
                     pass
-            mail = await mailer_send(
-                to=c["email"],
-                subject=f"Pick up where you left off at {barn.get('name') or 'EquineSync'}",
-                template="onboarding_nudge",
-                variables={
-                    "barn_name": barn.get("name") or "EquineSync",
-                    "invitee_name": (c["full_name"].split(" ")[0]
-                                     if c["full_name"] else c["email"].split("@")[0]),
-                    "days_stalled": c["days_stalled"],
-                    "percent_done": c["percent_done"],
-                    "next_step_label": c["next_step_label"],
-                    "resume_url": f"{base}/onboarding",
-                    "ttl_days": 7,
-                },
-            )
-            sent_ok = mail.get("status") in ("sent", "sandbox", "dev_logged")
+            # C47 design row 17: a minor's nudge copies their guardians, or is held with none.
+            from core.minor_communication import notice_addresses, send_notice
+            try:
+                routed = await notice_addresses(db, user_id=c.get("user_id"), address=c["email"], template="onboarding_nudge",
+                                                source={"kind": "onboarding_nudge", "id": str(c.get("user_id"))})
+            except Exception:  # noqa: BLE001 - this person only: the rest of the pass goes on
+                logger.exception("nudge recipient resolution failed")
+                errors += 1
+                detail.append({"email": c["email"], "result": "error", "error": "recipient_resolution_failed"})
+                continue
+            if not routed["deliveries"]:
+                skipped += 1
+                detail.append({"email": c["email"], "result": "held"})
+                continue
+            variables = {
+                "barn_name": barn.get("name") or "EquineSync",
+                "invitee_name": (c["full_name"].split(" ")[0]
+                                 if c["full_name"] else c["email"].split("@")[0]),
+                "days_stalled": c["days_stalled"],
+                "percent_done": c["percent_done"],
+                "next_step_label": c["next_step_label"],
+                "resume_url": f"{base}/onboarding",
+                "ttl_days": 7,
+            }
+
+            async def to_address(address, variables=variables):
+                return await mailer_send(
+                    to=address,
+                    subject=f"Pick up where you left off at {barn.get('name') or 'EquineSync'}",
+                    template="onboarding_nudge",
+                    variables=variables,
+                )
+            outcome = await send_notice(routed, to_address, accepted=lambda r: (r or {}).get("status") in ("sent", "sandbox", "dev_logged"))
+            mail = outcome["result"] or {}
+            sent_ok = bool(outcome["reached"])   # the cooldown runs from anyone being reached
             if mail.get("status") == "sent":
                 sent += 1
                 detail.append({"email": c["email"], "result": "sent"})

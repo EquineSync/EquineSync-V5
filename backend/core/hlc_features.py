@@ -25,6 +25,8 @@ LEASE_AGREEMENT_ACTIVATION = "lease_agreement_activation"
 PLANNED_RIDES = "planned_rides"
 # FF-07-R002 slice S: the owner's approval to take a leased horse to a show (core/show_approvals.py).
 SHOW_APPROVALS = "show_approvals"
+# FF-06-R001 and R002: the owner changes identity; others ask (core/horse_identity_authority.py, founder C83 and C84).
+IDENTITY_AUTHORITY = "identity_authority"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
