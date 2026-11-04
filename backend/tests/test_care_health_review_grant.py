@@ -425,6 +425,18 @@ def test_recording_an_end_leaves_a_grant_given_since_standing(db):
     assert "ended" not in db.horse_health_review_grants.find_one({"horse_id": "h1"})
 
 
+def test_a_standing_grant_holds_a_horse_merge_and_an_ended_one_does_not(db):
+    """Authority never moves by merge, so a person ends it first."""
+    from core import horse_merge_registry as registry
+    hold = registry.HOLDS[grants.COLLECTION]
+    give(db)
+    query = {"barn_id": BARN, "horse_id": "h1", **hold["open"]}
+    assert db.horse_health_review_grants.count_documents(query) == 1
+    db.horse_health_review_grants.update_one({"horse_id": "h1"}, {"$set": {"ended": {"reason": grants.GRANTER_ENDED}}})
+    assert db.horse_health_review_grants.count_documents(query) == 0
+    assert grants.COLLECTION not in registry.MOVES
+
+
 def test_a_grant_keeps_running_through_a_suspension(db):
     give(db)
     db.users.update_one({"id": "o1"}, {"$set": {"account_status": "suspended"}})
