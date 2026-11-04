@@ -542,6 +542,14 @@ test("a sent reply's own archived copy is not a retained one, and a separate arc
  expect(await open(later)).toMatchObject({ restored: false, retainedCopies: true });
  await later.seal();
 });
+test("an empty box can't write over the record that a reply was sent, and words in it are still offered", async () => {
+ const f = fixture(); await open(f.session); await f.session.write({ sourceText: "sent" }); await f.session.synchronize(); await f.session.complete(); await f.session.seal();
+ const next = new ProtectedDraftSession({ api: f.api, journal: f.journal }); await open(next);
+ expect(await next.readConflicts({ form: { body: "", attachment_ids: [] }, pendingCreate: null })).toEqual([]);
+ const words = { form: { body: "Typed late", attachment_ids: [] }, pendingCreate: null };
+ expect((await next.readConflicts(words)).map((choice) => choice.id)).toEqual(["current"]);
+ await next.seal();
+});
 test("opt-in completion review cannot bypass a pending encrypted offline branch", async () => {
  const f = fixture(); await open(f.session); await f.session.write({ sourceText: "sent input" }); await f.session.synchronize();
  const other = new ProtectedDraftSession({ api: f.api, journal: f.journal }); await open(other); const realPut = f.api.put.getMockImplementation(); f.api.put.mockRejectedValue(new Error("offline"));

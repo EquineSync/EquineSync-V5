@@ -27,6 +27,9 @@ export const decryptDraft = async (key, binding, snapshot) => {
   finally { plaintext.fill(0); }
 };
 
+const isBlank = (value) => value === null || value === undefined || value === "" || value === false
+  || (Array.isArray(value) ? value.every(isBlank) : typeof value === "object" && Object.values(value).every(isBlank));
+
 // A discard authorizes removal of its exact acknowledged snapshot only.
 // An offline branch, conflict archive or completion receipt is not that copy.
 export const matchesDiscardReceipt = (record, receipt) => Boolean(
@@ -416,17 +419,17 @@ export class ProtectedDraftSession {
     const completedIds = new Set(completedReceipts.map((record) => record.record_id));
     const completedSnapshot = completedReceipts.some((record) => serverHolds(record, data));
     const choices = [];
-    if (data.snapshot && !completedSnapshot) {
-      const value = await decryptDraft(key, this.binding, data.snapshot);
-      if (value?._recovery_completed !== true) choices.push({ id: "account", label: "Copy saved to your account", value });
-    }
+    const serverValue = data.snapshot ? await decryptDraft(key, this.binding, data.snapshot) : null;
+    const serverCompleted = serverValue?._recovery_completed === true;
+    if (data.snapshot && !completedSnapshot && !serverCompleted) choices.push({ id: "account", label: "Copy saved to your account", value: serverValue });
     for (const record of records) {
       if (record.completed || completedIds.has(record.id) || serverHolds(record, data) || completedReceipts.some((receipt) => sameCiphertext(receipt, record))) continue;
       const value = await decryptDraft(key, this.binding, record);
       if (value?._recovery_completed === true) continue;
       choices.push({ id: record.id, label: record.conflict_archive ? "Previously retained copy on this device" : "Saved private copy on this device", value });
     }
-    if (currentValue && !choices.some((choice) => JSON.stringify(choice.value) === JSON.stringify(currentValue))) choices.push({ id: "current", label: "Current input on this screen", value: JSON.parse(JSON.stringify(currentValue)) });
+    // An empty box is nothing to keep, and choosing it would write over the record that the reply was sent.
+    if (currentValue && !(serverCompleted && isBlank(currentValue)) && !choices.some((choice) => JSON.stringify(choice.value) === JSON.stringify(currentValue))) choices.push({ id: "current", label: "Current input on this screen", value: JSON.parse(JSON.stringify(currentValue)) });
     this.conflictChoices = { choices, records, revision: data.revision, snapshot: data.snapshot };
     return choices;
   }
