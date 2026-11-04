@@ -43,10 +43,11 @@ def test_current_actor_or_facility_restriction_hides_discovery_metadata(client,i
     assert private['draft_id'] not in response.text and db.private_input_recovery.count_documents({'state':'active'})==1
 
 def test_stale_unsent_draft_remains_held_and_is_never_migrated_deleted_or_made_sendable(client,isolated_app_database):
-    db=seed(isolated_app_database);_,private=open_reply(client)
+    db=seed(isolated_app_database);_,private=open_reply(client);save_words(client,private)
     before=deepcopy(db.private_input_recovery.find_one({'draft_id':private['draft_id']}))
     db.messages.update_one({'id':'incoming-owner'},{'$set':{'body':'Current changed root'}})
-    response=discover(client);assert response.status_code==200 and response.json()['drafts']==[]
+    response=discover(client);assert response.status_code==200 and response.json()['drafts']==[] and response.json()['held_drafts'] is True
+    assert response.json()['unconfirmed_draft_ids']==[]
     assert db.private_input_recovery.find_one({'draft_id':private['draft_id']})==before
     assert db.message_send_commands.count_documents({})==0
 
@@ -108,8 +109,17 @@ def test_optional_context_filter_is_exact_and_cannot_broaden_other_adapter_disco
     assert invalid.status_code==422 and private['draft_id'] not in invalid.text
 
 
+def report_branch(client,private):
+    reported=client.post('/api/recovery-drafts/'+private['draft_id']+'/branches',headers=headers(),json={'device_id':str(uuid.uuid4()),'branch_id':str(uuid.uuid4()),'state':'retained','revision':1,'write_id':str(uuid.uuid4())})
+    assert reported.status_code==200,reported.text
+
+def save_words(client,private):
+    from test_participant_replies import cipher
+    saved=client.put('/api/recovery-drafts/'+private['draft_id'],headers=headers(),json=cipher(private,{'form':{'body':'Private unsent words','attachment_ids':[]},'pendingCreate':None}))
+    assert saved.status_code==200,saved.text
+
 def test_stale_owned_exact_root_holds_new_input_but_other_roots_and_hidden_roots_do_not_leak_presence(client,isolated_app_database):
-    db=seed(isolated_app_database);_,private=open_reply(client)
+    db=seed(isolated_app_database);_,private=open_reply(client);save_words(client,private)
     before=deepcopy(db.private_input_recovery.find_one({'draft_id':private['draft_id']}))
     db.messages.update_one({'id':'incoming-owner'},{'$set':{'body':'Updated authorized body'}})
     stale=discover(client,subject_id='incoming-owner');assert stale.status_code==200,stale.text
@@ -120,6 +130,85 @@ def test_stale_owned_exact_root_holds_new_input_but_other_roots_and_hidden_roots
     denied=discover(client,subject_id='incoming-owner');assert denied.status_code==404 and 'held_drafts' not in denied.json() and private['draft_id'] not in denied.text
     assert db.private_input_recovery.find_one({'draft_id':private['draft_id']})==before
     assert db.message_send_commands.count_documents({})==0
+
+def correct(client,monkeypatch,body='Lesson moves to noon.'):
+    monkeypatch.setenv('COMMS_FEATURES','message_corrections')
+    made=client.post('/api/messages/incoming-owner/corrections',headers=headers('trainer','trainer'),json={'body':body,'expected_version':1,'request_id':'cor-'+uuid.uuid4().hex[:12]})
+    assert made.status_code==200,made.text
+
+def test_opening_a_conversation_and_typing_nothing_never_holds_a_reply_after_a_correction(client,isolated_app_database,monkeypatch):
+    """Opening makes an empty record. A real correction makes it stale. It held every new reply, with nothing to protect."""
+    db=seed(isolated_app_database);_,private=open_reply(client)
+    empty=deepcopy(db.private_input_recovery.find_one({'draft_id':private['draft_id']}))
+    assert empty['snapshot'] is None and empty['revision']==0
+    correct(client,monkeypatch)
+    found=discover(client,subject_id='incoming-owner',device_check='true');assert found.status_code==200,found.text
+    assert found.json()['drafts']==[] and found.json()['held_drafts'] is False
+    # The server can't call it empty: the words may be on the device, so it's named back to its author to check.
+    assert found.json()['unconfirmed_draft_ids']==[private['draft_id']]
+    assert db.private_input_recovery.find_one({'draft_id':private['draft_id']})==empty   # discovery changes nothing
+    body,fresh=open_reply(client)
+    assert fresh['draft_id']!=private['draft_id'] and fresh['source_version']!=private['source_version']
+    made=client.post('/api/messages/conversation/replies',headers=headers(),params={'conversation_id':'incoming-owner'},json=body)
+    assert made.status_code==201,made.text
+
+def test_a_device_that_reported_unsaved_words_holds_with_nothing_on_the_server(client,isolated_app_database,monkeypatch):
+    db=seed(isolated_app_database);_,private=open_reply(client);report_branch(client,private)
+    assert db.private_recovery_branches.count_documents({'draft_id':private['draft_id']})==1
+    correct(client,monkeypatch)
+    found=discover(client,subject_id='incoming-owner',device_check='true').json()
+    assert found['held_drafts'] is True and found['unconfirmed_draft_ids']==[]
+
+def test_a_discarded_branch_does_not_hold(client,isolated_app_database,monkeypatch):
+    db=seed(isolated_app_database);_,private=open_reply(client)
+    db.private_recovery_branches.insert_one({'_id':'b1','draft_id':private['draft_id'],'state':'discarded'})
+    correct(client,monkeypatch)
+    assert discover(client,subject_id='incoming-owner',device_check='true').json()['held_drafts'] is False
+
+def test_unconfirmed_ids_are_only_ever_the_callers_own(client,isolated_app_database,monkeypatch):
+    db=seed(isolated_app_database);_,mine=open_reply(client)
+    db.private_input_recovery.insert_one({**db.private_input_recovery.find_one({'draft_id':mine['draft_id']},{'_id':0}),'_id':'someone-else','draft_id':'someone-else','user_id':'rider','scope_key':'other'})
+    correct(client,monkeypatch)
+    assert discover(client,subject_id='incoming-owner',device_check='true').json()['unconfirmed_draft_ids']==[mine['draft_id']]
+
+def test_no_other_form_is_told_about_held_or_unconfirmed_replies(client,isolated_app_database):
+    seed(isolated_app_database)
+    other=client.get(DISCOVERY,headers=headers(),params={'adapter':'owner_update_edit'});assert other.status_code==200,other.text
+    assert not {'held_drafts','unconfirmed_draft_ids'} & other.json().keys()
+
+def test_words_saved_before_a_correction_still_hold_a_new_reply(client,isolated_app_database,monkeypatch):
+    db=seed(isolated_app_database);_,private=open_reply(client);save_words(client,private)
+    correct(client,monkeypatch)
+    found=discover(client,subject_id='incoming-owner',device_check='true');assert found.status_code==200,found.text
+    assert found.json()['drafts']==[] and found.json()['held_drafts'] is True
+
+@pytest.mark.parametrize('kept',[{'revision':1},{'lifecycle':{'version':1,'kind':'completion_marker'}},{'snapshot':{'revision':1}}],ids=['saved_then_cleared','completion_marker','snapshot'])
+def test_anything_but_a_provably_empty_record_still_holds(client,isolated_app_database,monkeypatch,kept):
+    db=seed(isolated_app_database);_,private=open_reply(client)
+    db.private_input_recovery.update_one({'draft_id':private['draft_id']},{'$set':kept})
+    correct(client,monkeypatch)
+    assert discover(client,subject_id='incoming-owner',device_check='true').json()['held_drafts'] is True
+
+@pytest.mark.parametrize('state,held',[('ready',True),('staging',True),('discarded',False)])
+def test_a_preserved_file_holds_even_with_no_text(client,isolated_app_database,monkeypatch,state,held):
+    from core.recovery_attachments import COLLECTION
+    db=seed(isolated_app_database);_,private=open_reply(client)
+    db[COLLECTION].insert_one({'_id':private['draft_id']+':file','draft_id':private['draft_id'],'state':state})
+    correct(client,monkeypatch)
+    assert discover(client,subject_id='incoming-owner',device_check='true').json()['held_drafts'] is held
+
+def test_an_empty_record_on_another_conversation_changes_nothing_here(client,isolated_app_database,monkeypatch):
+    db=seed(isolated_app_database);db.messages.insert_one(row('other-owner','owner'));open_reply(client,root='other-owner')
+    _,private=open_reply(client);save_words(client,private);correct(client,monkeypatch)
+    assert discover(client,subject_id='other-owner',device_check='true').json()['held_drafts'] is False
+    assert discover(client,subject_id='incoming-owner',device_check='true').json()['held_drafts'] is True
+
+def test_a_client_that_does_not_check_its_device_stays_held(client,isolated_app_database,monkeypatch):
+    """An older bundle or a native shell reads only held_drafts, so it must not be told a record it can't check is fine."""
+    db=seed(isolated_app_database);_,private=open_reply(client)
+    correct(client,monkeypatch)
+    found=discover(client,subject_id='incoming-owner').json()
+    assert found['held_drafts'] is True and found['unconfirmed_draft_ids']==[]
 
 @pytest.mark.parametrize('mutation',['root_visibility','root_addressee','actor_role'])
 def test_exact_root_and_current_actor_rechecked_after_metadata_authorization(client,isolated_app_database,monkeypatch,mutation):

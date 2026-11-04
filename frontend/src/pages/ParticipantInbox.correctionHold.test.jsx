@@ -1,0 +1,154 @@
+// FF-28-R011: a correction never holds a reply when nothing is held, and never loses one that is. These run the real hook,
+// the real session and the real journal, because the words at risk can exist only on the device.
+import React from 'react';
+import {webcrypto} from 'crypto';
+import {TextEncoder,TextDecoder} from 'util';
+import {act,fireEvent,render,screen,waitFor} from '@testing-library/react';
+import {MemoryRouter} from 'react-router-dom';
+import {recoveryIndexedDb} from '../testSupport/recoveryIndexedDb.test.fixture';
+import {decryptDraft,importDraftKey} from '../lib/protectedDraftJournal';
+import {sealRecovery} from '../lib/recoveryLifecycle';
+let mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
+jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:mockActor})}));
+jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn(),post:jest.fn(),put:jest.fn(),delete:jest.fn()},activeBarn:{get:()=>mockActor.barn_id}}));
+import {api} from '../lib/api';
+import ParticipantInbox from './ParticipantInbox';
+jest.setTimeout(60000);
+import {InputRecoveryProvider} from '../context/InputRecoveryContext';
+Object.defineProperty(globalThis,'crypto',{value:webcrypto,configurable:true});
+globalThis.TextEncoder=TextEncoder;globalThis.TextDecoder=TextDecoder;
+const clone=v=>JSON.parse(JSON.stringify(v));
+const V='1'.repeat(64),V2='2'.repeat(64),KEY=Buffer.alloc(32,17).toString('base64');
+const conflict=()=>({response:{status:409,data:{detail:'A reply is unavailable'}}});
+function server(){
+ const S={version:V,rows:new Map(),replies:[],opens:[],puts:[],branches:[],offlinePut:false,raceOpen:false,messages:[{id:'root',author:{name:'Trainer',is_self:false},subject:'Plan',body:'Original wording',created_at:'2026-10-19T01:00:00Z',state:'stored',attachments:[]}]};
+ const binding=row=>({draft_id:row.id,user_id:'owner',barn_id:'barn',adapter:'participant_reply',subject_id:'root',record_id:row.record,source_version:row.v,schema_version:1});
+ const response=row=>({data:{draft_id:row.id,binding:binding(row),revision:row.revision,snapshot:clone(row.snapshot),snapshot_write_id:row.write_id,key_b64:KEY}});
+ const dto=()=>({conversation_id:'root',root_message_id:'root',context:{barn_id:'barn',label:'Cedar'},context_version:S.version,participants:[{name:'Trainer',is_self:false},{name:'Owner',is_self:true}],messages:clone(S.messages),capabilities:{reply:true,acknowledge:false,download_attachments:false}});
+ S.open=(v,record)=>{const id='d-'+v.slice(0,6)+'-'+record;let row=S.rows.get(id);if(!row){row={id,v,record,revision:0,snapshot:null,write_id:null,branches:0};S.rows.set(id,row);}return row;};
+ const rowOf=path=>S.rows.get(path.split('/')[2]);
+ api.get.mockImplementation(async(path,config)=>{
+  if(path==='/messages/inbox')return {data:{state:'loaded',scope:'ordinary_addressed',items:[dto()],next_cursor:null}};
+  if(path==='/messages/conversation')return {data:dto()};
+  if(path==='/recovery-drafts'){const rows=[...S.rows.values()];const checks=config?.params?.device_check===true;if(S.pages)return S.pages.shift();
+   return {data:{drafts:rows.filter(r=>r.v===S.version||r.completed).map(r=>({draft_id:r.id,subject_id:'root',record_id:r.record,source_version:r.v,...(r.completed?{completed_reply:true}:{})})),has_more:false,next_after:null,
+     held_drafts:rows.some(r=>!r.completed&&r.v!==S.version&&(!checks||r.snapshot||r.revision)),unconfirmed_draft_ids:checks?rows.filter(r=>!r.completed&&r.v!==S.version&&!r.snapshot&&!r.revision).map(r=>r.id):[]}};}
+  if(/\/branches$/.test(path))return {data:{items:clone(S.branches),truncated:false,all_devices_accounted:false}};
+  if(path.startsWith('/recovery-drafts/')){const row=rowOf(path);if(row.v!==S.version&&!row.completed)throw conflict();return response(row);}
+  if(path==='/messages/conversation/reply-receipts')throw {response:{status:404}};
+  throw new Error('Unexpected GET '+path);
+ });
+ api.post.mockImplementation(async(path,body)=>{
+  if(path==='/recovery-drafts/open'){S.opens.push(body.source_version);if(S.rows.get('d-'+body.source_version.slice(0,6)+'-'+body.record_id)?.completed)return response(S.open(body.source_version,body.record_id));
+   if(S.raceOpen){S.raceOpen=false;S.version=V2;throw conflict();}
+   if(body.source_version!==S.version)throw conflict();return response(S.open(body.source_version,body.record_id));}
+  if(path==='/recovery-drafts/dispositions')return {data:{receipts:[]}};
+  if(path.endsWith('/branches')){const row=rowOf(path);if(row.v!==S.version&&!row.completed)throw conflict();S.branches.push(clone(body));return {data:{recorded:true,branch_id:body.branch_id}};}
+  if(path==='/messages/conversation/replies'){if(body.expected_context_version!==S.version)throw conflict();S.replies.push(clone(body));S.rows.get('d-'+body.expected_context_version.slice(0,6)+'-'+body.parent_message_id).completed=true;S.version='3'.repeat(64);S.messages.push({id:'reply',parent_message_id:body.parent_message_id,author:{name:'Owner',is_self:true},subject:'Plan',body:body.body,created_at:'2026-10-19T03:00:00Z',state:'stored',attachments:[]});return {data:{state:'completed',result:{id:'reply',conversation_id:'root',parent_message_id:body.parent_message_id},outcome:'stored_in_app',notification:{status:'not_emitted'},external_channels:'not_requested'}};}
+  throw new Error('Unexpected POST '+path);
+ });
+ api.put.mockImplementation(async(path,body)=>{
+  S.puts.push(path);if(S.offlinePut)throw new Error('offline');
+  const row=rowOf(path);if(row.v!==S.version&&!row.completed)throw conflict();
+  if(body.expected_revision!==row.revision)throw {response:{status:409,data:{detail:{code:'recovery_conflict'}}}};
+  row.revision+=1;row.snapshot={revision:row.revision,nonce_b64:body.nonce_b64,ciphertext_b64:body.ciphertext_b64};row.write_id=body.write_id;return {data:{revision:row.revision}};
+ });
+ return S;
+}
+function tree(extra=null){return <MemoryRouter initialEntries={['/messaging?conversation=root']}><InputRecoveryProvider>{extra}<ParticipantInbox/></InputRecoveryProvider></MemoryRouter>;}
+const box=()=>screen.findByRole('textbox',{name:'Your reply'},{timeout:15000});
+const read=async()=>{await act(async()=>{window.dispatchEvent(new Event('focus'));await new Promise(r=>setTimeout(r,20));});};
+const WAIT={timeout:15000};
+const opened=async()=>{const input=await box();await waitFor(()=>expect(input).toBeEnabled(),WAIT);return input;};
+beforeEach(()=>{jest.clearAllMocks();localStorage.clear();globalThis.IS_REACT_ACT_ENVIRONMENT=true;Object.defineProperty(globalThis,'indexedDB',{value:recoveryIndexedDb(),configurable:true});});
+
+
+
+test('an empty box moves to the corrected version once, and the reply goes out on it',async()=>{
+ const S=server();render(tree());await opened();
+ S.version=V2;S.messages.push({id:'m2',parent_message_id:'root',author:{name:'Trainer',is_self:false},subject:'Plan',body:'Second',created_at:'2026-10-19T02:00:00Z',state:'stored',attachments:[]});
+ await read();await waitFor(()=>expect(S.opens).toEqual([V,V2]),WAIT);
+ await opened();await read();await read();expect(S.opens).toEqual([V,V2]);
+ const again=await opened();fireEvent.change(again,{target:{value:'Words on the new version'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
+ expect(S.replies[0].expected_context_version).toBe(V2);expect(S.replies[0].parent_message_id).toBe('m2');
+});
+
+test('reopening after a correction with nothing typed gives a working box and no warning',async()=>{
+ const S=server();const view=render(tree());await opened();
+ S.version=V2;view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
+ render(tree());await opened();
+ expect(screen.queryAllByRole('alert')).toEqual([]);expect(S.opens).toEqual([V,V2]);
+});
+
+test('words typed after a correction the page had not read stay held on reopen, not silently lost',async()=>{
+ const S=server();const view=render(tree());const input=await opened();
+ S.version=V2;
+ fireEvent.change(input,{target:{value:'Private words typed after the correction'}});
+ await screen.findByText('Private draft conflict',{},WAIT);
+ const row=[...S.rows.values()][0];expect(row.revision).toBe(0);expect(row.snapshot).toBe(null);
+ const local=[...globalThis.indexedDB.records.values()].filter(r=>r.draft_id===row.id);expect(local).toHaveLength(1);
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
+ render(tree());
+ expect((await screen.findByRole('alert',{},WAIT)).textContent).toMatch(/A new reply is held/);
+ expect(S.opens).toEqual([V]);
+ expect(screen.queryByRole('textbox',{name:'Your reply'})).toBeNull();
+});
+
+test('if this device cannot say what it holds, the reply stays held',async()=>{
+ const S=server();const view=render(tree());await opened();
+ S.version=V2;view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
+ Object.defineProperty(globalThis,'indexedDB',{value:undefined,configurable:true});
+ render(tree());
+ expect((await screen.findByRole('alert',{},WAIT)).textContent).toMatch(/A new reply is held/);
+});
+
+test('an open page moves too when another device already opened the current version',async()=>{
+ const S=server();render(tree());await opened();
+ S.version=V2;S.open(V2,'root');
+ await read();await waitFor(()=>expect(S.opens).toEqual([V,V2]),WAIT);await opened();
+});
+
+test('after an earlier reply, an empty box still moves: reply, start another, a correction lands',async()=>{
+ const S=server();render(tree());const input=await opened();
+ fireEvent.change(input,{target:{value:'First reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
+ fireEvent.click(await screen.findByRole('button',{name:'Start another reply'},WAIT));
+ const second=await opened();expect(second).toHaveValue('');
+ S.version='4'.repeat(64);S.messages[0].body='Corrected wording';
+ await read();await opened();
+ expect(screen.queryByText(/needs current conversation review/)).toBeNull();
+});
+
+test('words in the box when a correction arrives stay on the version they were written against',async()=>{
+ const S=server();render(tree());const input=await opened();
+ fireEvent.change(input,{target:{value:'Saved words'}});
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ S.version=V2;await read();
+ expect(S.opens).toEqual([V]);
+ expect(await box()).toHaveValue('Saved words');
+});
+
+test('a stale record on an earlier page of saved replies still counts',async()=>{
+ const S=server();const view=render(tree());const input=await opened();
+ S.version=V2;
+ fireEvent.change(input,{target:{value:'Private words typed after the correction'}});
+ await screen.findByText('Private draft conflict',{},WAIT);
+ const row=[...S.rows.values()][0];
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
+ S.pages=[{data:{drafts:[],has_more:true,next_after:'page-2',held_drafts:false,unconfirmed_draft_ids:[row.id]}},{data:{drafts:[],has_more:false,next_after:null,held_drafts:false,unconfirmed_draft_ids:[]}}];
+ render(tree());
+ expect((await screen.findByRole('alert',{},WAIT)).textContent).toMatch(/A new reply is held/);
+});
+
+test('the page asks to check its own device, so the server will trust it to',async()=>{
+ const S=server();render(tree());await opened();
+ const reads=api.get.mock.calls.filter(([path])=>path==='/recovery-drafts');
+ expect(reads.length).toBeGreaterThan(0);
+ expect(reads.every(([,config])=>config.params.device_check===true)).toBe(true);
+});

@@ -32,6 +32,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "can_apply": on and barn_scope.is_barn_management(user) and barn_staff_end.enabled(),
                 "not_built": {"effective_time": "Applying at a later effective time"} if on else {}}
 
+    @router.get(f"{root}/people", dependencies=[Depends(require_capability("staff:read", get_current_user))])
+    async def people(user=Depends(get_current_user)):
+        _require_on()
+        return {"people": await so.people(db, user, resolve_barn_id(user))}
+
     @router.post(f"{root}/preview", dependencies=[Depends(require_capability("staff:read", get_current_user))])
     async def preview(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         """Read-only: what this staff member holds, gave, and is named on, and who could take it over."""

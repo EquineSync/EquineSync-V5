@@ -124,6 +124,15 @@ def is_owner_of(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     return any(uid in (horse.get(f) or []) for f in OWNER_LIST_FIELDS)
 
 
+def owner_clause(user_id: Optional[str]) -> Dict[str, Any]:
+    """``is_owner_of`` as a query on the horses collection: every field a horse names an owner in, so a co-owner holds
+    the same standing as a single owner (founder C91). Its ``$or`` stays alongside a barn filter and the fence's ``$and``.
+    No id owns nothing: ``{field: None}`` would match every horse without that field."""
+    if not user_id:
+        return {"id": "__none__"}
+    return {"$or": [{field: user_id} for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)]}
+
+
 def is_assigned_trainer(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     uid = user.get("id")
     return bool(uid) and (user.get("role") or "").strip().lower() == "trainer" \
@@ -181,6 +190,10 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
     if await _known_minor(db, uid, barn_id):
         return False, True  # a minor owner reads; their guardian acts
     return True, True
+
+
+async def known_minor(db, uid: str, barn_id: str) -> bool:
+    return await _known_minor(db, uid, barn_id)
 
 
 async def _known_minor(db, uid: str, barn_id: str) -> bool:

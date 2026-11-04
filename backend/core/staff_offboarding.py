@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from core import barn_scope, facility_features
-from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, PRINCIPAL_STATUS_PROJECTION,
+from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
                                       membership_status_for_user)
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
 
@@ -67,8 +67,9 @@ async def _person(db, barn_id: str, staff_user_id: Any) -> Dict[str, Any]:
             {"user_id": staff_user_id, "account_type": "facility", "source": {"$ne": "users_mirror"},
              "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}, **placed_at(barn_id)},
             {"_id": 0, "role": 1, "membership_status": 1}).to_list(20)
-        # An active staff membership here wins over an ended one, whatever order they are read in.
-        membership = next((m for m in rows if m.get("membership_status") == MEMBERSHIP_STATUS_ACTIVE), rows[0] if rows else {})
+        # An active staff membership here wins, then any that hasn't ended, whatever order they are read in.
+        membership = next((m for m in rows if m.get("membership_status") == MEMBERSHIP_STATUS_ACTIVE),
+                          next((m for m in rows if m.get("membership_status") != MEMBERSHIP_STATUS_ENDED), rows[0] if rows else {}))
         role, here, status_here = membership.get("role"), "second_barn", membership.get("membership_status")
     if not row or role not in STAFF_ASSIGNMENT_TARGET_ROLES:
         raise HTTPException(404, "No staff member of this barn has that id.")
@@ -226,6 +227,29 @@ async def _candidates(db, barn_id: str, uid: str) -> List[Dict[str, Any]]:
         person = await barn_principal(db, barn_id, person_id)
         if person and person["role"] in STAFF_ASSIGNMENT_TARGET_ROLES:
             out.append({"id": person["id"], "name": person["name"], "role": person["role"]})
+    return sorted(out, key=lambda p: p["name"])
+
+
+async def people(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
+    """Whom management can offboard here: everyone _person admits who hasn't ended, so a suspended person is listed, and
+    someone with a staff row after an earlier non-staff one, as apply ends every staff row. Never the person asking."""
+    barn_scope.require_barn_management(user, "Only barn management may offboard staff.")
+    from core.barn_members import _home_query, placed_at  # call time: harnesses stub core modules
+    from core.tenancy import resolve_barn_id
+    roles = sorted(STAFF_ASSIGNMENT_TARGET_ROLES)
+    home = await db.users.find({**_home_query(barn_id), "role": {"$in": roles}}, {"_id": 0, "id": 1, "barn_id": 1}).to_list(None)
+    rows = await db.account_memberships.find(
+        {"account_type": "facility", "source": {"$ne": "users_mirror"}, "role": {"$in": roles},
+         "membership_status": {"$ne": MEMBERSHIP_STATUS_ENDED}, **placed_at(barn_id)}, {"_id": 0, "user_id": 1}).to_list(None)
+    ids = {r["id"] for r in home if r.get("id") and resolve_barn_id(r) == barn_id} | {r["user_id"] for r in rows if r.get("user_id")}
+    out = []
+    for uid in sorted(ids - {user.get("id")}):
+        try:
+            person = await _person(db, barn_id, uid)
+        except HTTPException:  # a row for someone whose home role here isn't staff: _person is the rule
+            continue
+        if person["membership_status"] != MEMBERSHIP_STATUS_ENDED:
+            out.append({k: person[k] for k in ("id", "name", "role", "membership_here", "membership_status")})
     return sorted(out, key=lambda p: p["name"])
 
 
