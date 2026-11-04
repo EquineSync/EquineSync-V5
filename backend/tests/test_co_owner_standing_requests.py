@@ -263,3 +263,94 @@ def test_a_minor_owners_report_isnt_approved_on_their_ownership_alone(db):
     db.horses.update_one({"id": "h_own"}, {"$set": {"rider_id": "teen"}})
     assert asyncio.run(go()) is None
 
+
+def scope_of(uid, role, writing=False):
+    import asyncio
+    import os
+
+    import motor.motor_asyncio
+
+    from core import community_help as ch
+
+    async def go():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await ch.resolve_alert_scope(client[os.environ["DB_NAME"]], BARN, {"id": uid, "role": role}, writing=writing)
+        finally:
+            client.close()
+    return asyncio.run(go())
+
+
+def test_a_program_doesnt_bring_back_a_horse_the_owner_removed_someone_from(db):
+    # FD-27: one ward's horse connects the guardian to the roster, and the roster still leaves out the horse they were removed from.
+    from core import community_help as ch
+    community_world(db)
+    db.horses.insert_one(horse("h_two", "owner_id", "teen", removed_custodian_user_ids=["mum"]))
+    db.lessons.insert_one({"id": "l_two", "barn_id": BARN, "trainer_id": "coach", "horse_id": "h_two", "rider_id": "someone"})
+    db.community_help_members.insert_one({"id": "mb2", "barn_id": BARN, "user_id": "mum", "opted_in": True})
+    for writing in (False, True):
+        scope = scope_of("mum", "parent", writing)
+        assert scope["horse_ids"] == ["h_own"], scope
+        assert not ch.horse_in_scope(scope, "h_two") and not ch.task_in_scope(scope, {"linked_horse_ids": ["h_two"]})
+
+
+def test_a_barn_wide_program_doesnt_bring_it_back_either(client, db):
+    from core import community_help as ch
+    community_world(db)
+    db.community_help_settings.delete_many({})
+    db.community_help_settings.insert_one({"id": "fs", "barn_id": BARN, "scope": "facility", "enabled": True})
+    db.horses.insert_one(horse("h_two", "owner_id", "teen", removed_custodian_user_ids=["mum"]))
+    db.tasks.insert_one({"id": "t_two", "barn_id": BARN, "title": "Hay", "category": "feed", "status": "scheduled",
+                         "linked_horse_ids": ["h_two"], "scheduled_at": datetime.now(timezone.utc).isoformat()})
+    db.community_help_members.insert_one({"id": "mb2", "barn_id": BARN, "user_id": "mum", "opted_in": True})
+    scope = scope_of("mum", "parent")
+    assert scope["mode"] == "facility" and not ch.horse_in_scope(scope, "h_two") and ch.horse_in_scope(scope, "h_own")
+    board = client.get("/api/community-help/board", headers=h("mum")).json()
+    assert "t_two" not in [t["id"] for t in board["tasks"]] and "t_own" in [t["id"] for t in board["tasks"]]
+    assert [row["id"] for row in board["alertable_horses"]] == ["h_own"]
+
+
+def test_a_guardian_link_that_doesnt_stand_gives_no_reach_through_a_ward_who_rides(db):
+    db.horses.insert_one(horse("h_ridden", "owner_id", "first", rider_id="teen"))
+    assert member_horses("mum", "parent") == {"h_ridden"}
+    db.guardian_links.update_one({"id": "gl_csr"}, {"$set": {"expires_at": "2020-01-01T00:00:00+00:00"}})
+    assert member_horses("mum", "parent") == set()
+
+
+def test_a_report_a_qualification_stops_is_refused_before_its_receipt(client, db, monkeypatch):
+    from core import community_help_programs as programs
+
+    async def as_is(_db, _barn, _user, scope):
+        return scope
+    monkeypatch.setattr(programs, "enabled", lambda: True)
+    monkeypatch.setattr(programs, "apply_admission", as_is)
+    monkeypatch.setattr(programs, "task_allowed", lambda scope, task: False)
+    community_world(db)
+    db.horses.update_one({"id": "h_own"}, {"$set": {"rider_id": "teen"}})
+    adapter, prefix = "care_editor_community_task", "/api/community-help"
+    source = client.get(f"{prefix}/editor-sources/{adapter}", params={"subject_id": "t_own"}, headers=h("teen"))
+    assert source.status_code == 200, source.text
+    r = client.post(f"{prefix}/editor-commands/{adapter}/report", headers=h("teen"), json={
+        "request_id": "qualification-1", "base_version": source.json()["source_version"],
+        "data": {"client_report_id": "report-000002", "outcome": "done"},
+        "context": {"subject_id": "t_own", "record_id": None, "source_version": "everyday-editor:v1"}})
+    assert r.status_code == 403 and "qualification" in r.text
+    assert client.get(f"{prefix}/editor-commands/{adapter}/report/qualification-1", headers=h("teen")).status_code == 404
+    answers = iter([True, False])    # the board offers it through one program, and the write scope's program doesn't allow it
+    monkeypatch.setattr(programs, "task_allowed", lambda scope, task: next(answers))
+    board = client.get(f"{prefix}/board", headers=h("teen")).json()
+    assert [t["id"] for t in board["tasks"]] == ["t_own"] and board["report_task_ids"] == []
+
+
+def test_an_adult_alerting_on_a_horse_gone_from_scope_isnt_told_to_ask_a_guardian(client, db):
+    community_world(db)
+    db.horses.update_one({"id": "h_own"}, {"$set": {"rider_id": "teen"}})
+    db.horses.insert_one(horse("h_gone", "owner_id", "first"))
+    adapter, prefix = "care_editor_community_alert", "/api/community-help"
+    source = client.get(f"{prefix}/editor-sources/{adapter}", params={"subject_id": BARN}, headers=h("teen"))
+    r = client.post(f"{prefix}/editor-commands/{adapter}/alert", headers=h("teen"), json={
+        "request_id": "gone-alert-1", "base_version": source.json()["source_version"],
+        "data": {"horse_id": "h_gone", "kind": "injury", "message": "She is lame"},
+        "context": {"subject_id": BARN, "record_id": None, "source_version": "everyday-editor:v1"}})
+    assert r.status_code == 404 and "guardian" not in r.text
+

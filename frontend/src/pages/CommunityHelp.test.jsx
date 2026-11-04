@@ -59,7 +59,8 @@ test("an opted-in owner sees the board with today's task, not a white page", asy
 
 test("a task the member reads but doesn't report shows no report controls (founder C103)", async () => {
   useAuth.mockReturnValue({ user: { id: "teen-1", role: "rider", barn_id: "barn-1" } });
-  const readOnly = { ...board, report_task_ids: [], can_alert: false, alertable_horses: [] };
+  const readOnly = { ...board, report_task_ids: [], can_alert: false, alertable_horses: [],
+    tasks: [{ ...board.tasks[0], community_review_state: "pending" }] };   // someone else's report: not "yours"
   api.get.mockImplementation((url) => Promise.resolve({ data:
     url === "/community-help/settings" ? settings : url === "/community-help/board" ? readOnly : [] }));
 
@@ -68,6 +69,8 @@ test("a task the member reads but doesn't report shows no report controls (found
   expect(await screen.findByTestId("community-help-not-yours-t-1")).toHaveTextContent("Your guardian or the barn reports this one.");
   expect(screen.getByTestId("community-help-board")).toHaveTextContent("Morning feed · Valencia");
   expect(screen.queryByRole("button", { name: /I did this/i })).not.toBeInTheDocument();
+  expect(screen.getByTestId("community-help-board")).not.toHaveTextContent("Your report is waiting");
+  expect(screen.getByTestId("community-help-alert-closed")).toHaveTextContent("Your guardian or the barn sends alerts");
 });
 
 test("management can run the escalation check from the page (F-35-11)", async () => {

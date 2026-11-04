@@ -296,15 +296,16 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any], *, writing: b
     riders = await db.riders.find({"barn_id": barn_id, "user_id": user_id}, {"_id": 0, "id": 1}).to_list(50)
     rider_ids.update(r.get("id") for r in riders if r.get("id"))
     if _role(user) == "parent":
+        from core.minor_safety import guardian_link_stands
         links = await db.guardian_links.find(
-            {"barn_id": barn_id, "guardian_user_id": user_id, "status": "active"}, {"_id": 0, "student_profile_id": 1},
+            {"barn_id": barn_id, "guardian_user_id": user_id, "status": "active"}, {"_id": 0},
         ).to_list(100)
-        student_ids = [link.get("student_profile_id") for link in links if link.get("student_profile_id")]
-        if student_ids:
-            students = await db.student_profiles.find(
-                {"barn_id": barn_id, "id": {"$in": student_ids}}, {"_id": 0, "linked_user_id": 1, "rider_id": 1},
-            ).to_list(100)
+        by_student = {link["student_profile_id"]: link for link in links if link.get("student_profile_id")}
+        if by_student:
+            students = await db.student_profiles.find({"barn_id": barn_id, "id": {"$in": sorted(by_student)}}, {"_id": 0}).to_list(100)
             for s in students:
+                if not guardian_link_stands(by_student[s["id"]], student=s):   # lead, 1 Nov: only a fully valid link counts
+                    continue
                 for key in ("linked_user_id", "rider_id"):
                     if s.get(key):
                         rider_ids.add(s[key])
@@ -358,9 +359,12 @@ async def _program_scope(db, barn_id: str, user: Dict[str, Any], *, writing: boo
     membership = await membership_for(db, barn_id, user)
     opted_in = bool(membership.get("opted_in"))
     facility = await facility_settings(db, barn_id)
+    # FD-27: a person the owner removed from a horse stays off it, whatever else a program covers.
+    from core.horse_scope import fenced_horse_ids
+    fenced = await fenced_horse_ids(db, user, barn_id)
     if facility.get("enabled"):
         return {"mode": "facility" if opted_in else "not_opted_in", "covered_by": "facility",
-                "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in}
+                "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in, "fenced_horse_ids": fenced}
     programs = await enabled_trainer_programs(db, barn_id)
     if not programs:
         return {"mode": "off", "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in}
@@ -378,7 +382,8 @@ async def _program_scope(db, barn_id: str, user: Dict[str, Any], *, writing: boo
     if not trainers:
         return {"mode": "off", "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in}
     return {"mode": "trainer" if opted_in else "not_opted_in", "covered_by": "trainer",
-            "horse_ids": sorted(covered), "trainer_user_ids": trainers, "opted_in": opted_in}
+            "horse_ids": sorted(covered - set(fenced)), "trainer_user_ids": trainers, "opted_in": opted_in,
+            "fenced_horse_ids": fenced}
 
 
 def scope_is_active(scope: Dict[str, Any]) -> bool:
@@ -388,14 +393,16 @@ def scope_is_active(scope: Dict[str, Any]) -> bool:
 def task_in_scope(scope: Dict[str, Any], task: Dict[str, Any]) -> bool:
     if not scope_is_active(scope):
         return False
+    linked = set(task.get("linked_horse_ids") or [])
+    if linked & set(scope.get("fenced_horse_ids") or []):
+        return False
     if scope.get("horse_ids") is None:
         return True
-    linked = set(task.get("linked_horse_ids") or [])
     return bool(linked & set(scope["horse_ids"]))
 
 
 def horse_in_scope(scope: Dict[str, Any], horse_id: str) -> bool:
-    if not scope_is_active(scope):
+    if not scope_is_active(scope) or horse_id in (scope.get("fenced_horse_ids") or []):
         return False
     if scope.get("horse_ids") is None:
         return True

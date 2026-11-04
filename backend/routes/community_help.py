@@ -422,6 +422,10 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if programs.enabled():
             # FF-22-R007 / QR-080: tasks needing a qualification the member lacks are not offered.
             tasks = [t for t in tasks if programs.task_allowed(scope, t)]
+        # Founder C103: a minor owner reads a task on their own horse without being the one to report it.
+        report_scope = await ch.resolve_member_scope(db, barn_id, user, writing=True)
+        report_task_ids = [t["id"] for t in tasks if ch.task_in_scope(report_scope, t)
+                           and (not programs.enabled() or programs.task_allowed(report_scope, t))]
         if v2.enabled():
             tasks = [v2.trim_board_task(t, scope) for t in tasks]
         horse_ids = sorted({h for t in tasks for h in t.get("linked_horse_ids") or []})
@@ -437,9 +441,9 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             q: Dict[str, Any] = {"barn_id": barn_id, **NOT_MERGED}
             if alert_scope.get("horse_ids") is not None:
                 q["id"] = {"$in": list(alert_scope["horse_ids"])}
+            elif alert_scope.get("fenced_horse_ids"):
+                q["id"] = {"$nin": alert_scope["fenced_horse_ids"]}
             scope_horses = await db.horses.find(q, {"_id": 0, "id": 1, "name": 1}).sort("name", 1).to_list(500)
-        # Founder C103: a minor owner reads a task on their own horse without being the one to report it.
-        report_scope = await ch.resolve_member_scope(db, barn_id, user, writing=True)
         my_reports = await db[ch.REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "reported_by_user_id": user["id"]}, {"_id": 0},
         ).sort("created_at", -1).to_list(50)
@@ -450,7 +454,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             "scope": {"mode": scope["mode"], "covered_by": scope.get("covered_by"),
                       "horse_ids": scope.get("horse_ids"), "opted_in": scope.get("opted_in")},
             "tasks": tasks,
-            "report_task_ids": [t["id"] for t in tasks if ch.task_in_scope(report_scope, t)],
+            "report_task_ids": report_task_ids,
             "horses": {h["id"]: h.get("name") for h in horses},
             "alertable_horses": [{"id": h["id"], "name": h.get("name")} for h in scope_horses],
             "can_alert": ch.scope_is_active(alert_scope),

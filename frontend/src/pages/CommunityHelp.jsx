@@ -439,13 +439,13 @@ const TaskRow = ({ task, horseName, onChange, askWhen = false, canReport = true 
           <StatusPill tone="neutral">{labelFor(task.status)}</StatusPill>
         )}
       </div>
-      {pending ? (
-        <div className="text-[12.5px] text-equine-inkMuted mt-3">
-          Your report is waiting for a trainer or barn manager. It is not on the official record until they approve it.
-        </div>
-      ) : !canReport ? (
+      {!canReport ? (
         <div className="text-[12.5px] text-equine-inkMuted mt-3" data-testid={`community-help-not-yours-${task.id}`}>
           Your guardian or the barn reports this one.
+        </div>
+      ) : pending ? (
+        <div className="text-[12.5px] text-equine-inkMuted mt-3">
+          Your report is waiting for a trainer or barn manager. It is not on the official record until they approve it.
         </div>
       ) : (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
@@ -522,7 +522,9 @@ const AlertComposer = ({ board, active, onChange }) => {
       </div>
       <CareEditorStatus editor={editor} />
       {!active ? (
-        <div className="text-[13px] text-equine-inkSoft">Opt in to send alerts.</div>
+        <div className="text-[13px] text-equine-inkSoft" data-testid="community-help-alert-closed">
+          {["facility", "trainer"].includes(board.scope?.mode) ? "Your guardian or the barn sends alerts for your horse." : "Opt in to send alerts."}
+        </div>
       ) : (
         <div className="space-y-2">
           <select disabled={editor.busy || editor.pending || editor.locked} className="input-field w-full" value={horseId} onChange={(e) => setHorseId(e.target.value)} data-testid="community-help-alert-horse">

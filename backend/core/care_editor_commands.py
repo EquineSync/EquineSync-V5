@@ -236,6 +236,9 @@ def bind(router, db, get_current_user, name, action, callback, *, model=dict,
              project_result=project_result, validator=validator, dependencies=dependencies)
 
 
+NOT_YOURS_TO_RAISE = "This one isn't yours to report. Ask your guardian or the barn."
+
+
 async def validate_registered(db, name, action, parsed, user, context):
     """Reject ordinary validation errors before acquiring an uncertain claim."""
     data = parsed if isinstance(parsed, dict) else parsed.model_dump()
@@ -288,15 +291,21 @@ async def validate_registered(db, name, action, parsed, user, context):
         from core import community_help_v2
         if community_help_v2.enabled(): await community_help_v2.check_review(db, resolve_barn_id(user), user, action, record)
     if name == 'community_task' and action == 'report':
-        from core import community_help as ch, community_help_v2
+        from core import community_help as ch, community_help_programs as programs, community_help_v2
         barn = resolve_barn_id(user)
         task = await db.tasks.find_one({'id': context.get('subject_id'), 'barn_id': barn}, {'_id': 0})
-        # The report's own write gate, before the claim: a minor owner may read this task and not report it (C103).
-        if not task or not ch.task_in_scope(await ch.resolve_member_scope(db, barn, user, writing=True), task):
-            raise HTTPException(403, "This one isn't yours to report. Ask your guardian or the barn.")
+        # The report's own gates, before the claim: a minor owner may read this task and not report it (C103).
+        scope = await ch.resolve_member_scope(db, barn, user, writing=True)
+        if not task or not ch.task_in_scope(scope, task):
+            if task and ch.task_in_scope(await ch.resolve_member_scope(db, barn, user), task): raise HTTPException(403, NOT_YOURS_TO_RAISE)
+            raise HTTPException(404, 'Task not found')
+        if programs.enabled() and not programs.task_allowed(scope, task):
+            raise HTTPException(403, 'This task needs a qualification your program has not given you')
         if community_help_v2.enabled():
             await community_help_v2.check_report_input(db, barn, user, task, data)
     if name == 'community_alert' and action == 'alert':
         from core import community_help as ch
-        if not ch.horse_in_scope(await ch.resolve_alert_scope(db, resolve_barn_id(user), user, writing=True), data.get('horse_id')):
-            raise HTTPException(403, "This one isn't yours to report. Ask your guardian or the barn.")
+        barn, horse_id = resolve_barn_id(user), data.get('horse_id')
+        if not ch.horse_in_scope(await ch.resolve_alert_scope(db, barn, user, writing=True), horse_id):
+            if ch.horse_in_scope(await ch.resolve_alert_scope(db, barn, user), horse_id): raise HTTPException(403, NOT_YOURS_TO_RAISE)
+            raise HTTPException(404, 'Horse not found')
