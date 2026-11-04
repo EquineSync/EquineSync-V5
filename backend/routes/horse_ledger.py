@@ -2617,9 +2617,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import care_item_instructions as cii  # read when used: harnesses stub core modules
         return await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
 
+    async def _is_known_guardian_for(user, horse) -> bool:
+        """A guardian of a known minor owner. Someone of unknown age may be an adult, who answers for their own horse."""
+        from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+        return await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True)
+
     async def _rider_guardian(user, horse) -> bool:
-        """A rider who is a minor owner's guardian: leasing or riding the horse is not enough."""
-        return (user.get("role") or "").strip().lower() == "rider" and await _is_horse_guardian_for(user, horse)
+        """A rider who is a known minor owner's guardian: leasing or riding the horse is not enough."""
+        return (user.get("role") or "").strip().lower() == "rider" and await _is_known_guardian_for(user, horse)
 
     async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
@@ -2629,8 +2634,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return True
         if (role == "rider" and _rider_owner(user, horse)) or (role == "horse_owner" and _is_horse_owner_for(user, horse)):
             return True
+        if role == "parent":
+            return await _is_horse_guardian_for(user, horse)
         # Founder C104: guardianship is the link, not the role: a parent who also owns a horse holds horse_owner.
-        return role in {"horse_owner", "parent", "rider"} and await _is_horse_guardian_for(user, horse)
+        return role in {"horse_owner", "rider"} and await _is_known_guardian_for(user, horse)
 
     def _owner_safe_horse_projection(horse: Dict[str, Any]) -> Dict[str, Any]:
         data = horse.get("data") if isinstance(horse.get("data"), dict) else {}
@@ -2673,7 +2680,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Owner-safe horse list is owner/guardian/rider only.")
         from core import care_item_instructions as cii
         # A guardian's wards' horses, as the owner request contract admits them.
-        guarded = await cii.guardian_horse_ids(db, user, resolve_barn_id(user))
+        guarded = await cii.guardian_horse_ids(db, user, resolve_barn_id(user), known_only=role != "parent")
         clauses = _owner_safe_horse_clauses(user, await fd08.leased_horse_ids(db, user), guarded)
         if not clauses:
             return {"items": []}
