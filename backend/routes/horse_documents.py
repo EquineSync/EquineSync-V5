@@ -172,7 +172,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not grant or _date(grant['expires_at'])<=datetime.now(timezone.utc):raise hdocs.HTTPException(404,'Shared document unavailable')
         sharer=await db.users.find_one({'id':grant['shared_by']})
         if not sharer or sharer.get('disabled') or sharer.get('deleted_at') or sharer.get('account_status') in {'suspended','disabled','deleted'}:raise hdocs.HTTPException(404,'Shared document unavailable')
-        try:horse,_=await hdocs.resolve_horse_for_reader(db,sharer,grant['horse_id'])
+        try:
+            horse,viewer=await hdocs.resolve_horse_for_reader(db,sharer,grant['horse_id'])
+            hdocs.refuse_minor_owner(viewer)
         except hdocs.HTTPException:raise hdocs.HTTPException(404,'Shared document unavailable')
         row=await hdocs.document_for_read(db,horse,grant['document_id'])
         if row.get('status') not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:raise hdocs.HTTPException(404,'Shared document unavailable')
