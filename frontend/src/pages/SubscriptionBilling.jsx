@@ -219,7 +219,7 @@ function SubscriptionBillingWorkspace() {
 
   const payReinstatementFee = useCallback(async () => {
     const current = capture();
-    if (nativeShell || !current()) return;
+    if (!current()) return;
     setBusyAction("reinstatement-fee");
     try {
       const { data } = await api.post("/subscriptions/reinstatement-fee/checkout", {
@@ -231,7 +231,7 @@ function SubscriptionBillingWorkspace() {
       toast.error(e?.response?.data?.detail || "Could not start checkout.");
       setBusyAction("");
     }
-  }, [nativeShell, capture, requestConfig]);
+  }, [capture, requestConfig]);
 
   const launchCheckout = useCallback(async (tier, cycle) => {
     const current = capture();

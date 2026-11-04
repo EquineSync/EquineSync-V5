@@ -2741,7 +2741,9 @@ def test_a_charge_that_is_not_a_fee_stays_out_of_the_ledger(monkeypatch):
     db, process_event = _fee_event_db(monkeypatch)
     monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pi_id: {"id": pi_id, "metadata": {}})
     dispute = {"id": "dp_other", "object": "dispute", "payment_intent": "pi_other", "amount": 900, "status": "needs_response"}
-    charge = {"id": "ch_other", "object": "charge", "payment_intent": "pi_other", "amount_refunded": 900, "metadata": {}}
+    # A package or barn-invoice charge can carry a barn id too: that alone doesn't make it a fee.
+    charge = {"id": "ch_other", "object": "charge", "payment_intent": "pi_other", "amount_refunded": 900,
+              "metadata": {"barn_id": "barn-dunning-1"}}
     _process(db, process_event, ("evt_dispute", "charge.dispute.created", dispute), ("evt_refund", "charge.refunded", charge))
     assert db.subscription_payment_ledger.rows == []
 
@@ -2757,3 +2759,87 @@ def test_a_dispute_whose_payment_intent_cannot_be_read_is_not_ours(monkeypatch):
 
     monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", unreadable)
     assert asyncio.run(handlers._reinstatement_fee_payment(db, "pi_other", None)) == (None, None)
+
+
+def test_a_settle_that_lost_to_another_settle_lifts_nothing(monkeypatch):
+    """The row was settled while this settle read Stripe: it isn't settled twice."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _paid(db, "sub_dunning_1")
+    del _stripe().item_facts[fee]  # forgiven
+    read = dunning._list_invoices
+
+    def racing(client, subscription_id):
+        invoices = read(client, subscription_id)
+        db.subscriptions.rows[0]["dunning_ended_owing"] = False
+        return invoices
+
+    monkeypatch.setattr(dunning, "_list_invoices", racing)
+    assert asyncio.run(dunning.settle_if_paid(db, "sub_dunning_1")) is False
+    assert "dunning_settled_at" not in db.subscriptions.rows[0]
+
+
+def test_the_refusal_adds_the_fee_to_the_balance():
+    refusal = dunning.debt_refusal({"fee_cents": 5000, "balance_cents": 12000})
+    assert "$170.00" in refusal
+
+
+def test_a_personal_plan_marked_owing_is_no_debt_of_the_barn(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    db.subscriptions.rows[0].update(dunning_billing_decided_at="2026-11-03T00:00:00+00:00", dunning_billing_barn_id=None)
+    assert asyncio.run(dunning.barn_debt(db, "barn-dunning-1")) is None
+
+
+def test_a_fee_never_billed_is_not_shown(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    db.subscriptions.rows[0]["dunning_fee_invoice_item_id"] = None
+    assert asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))["fee_cents"] == 0
+
+
+def test_a_claim_in_progress_is_never_asked_of_stripe(monkeypatch):
+    """The marker is a token, not a session: the amount on record stands, with nothing read."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _claim(db)
+    asked = []
+    monkeypatch.setattr(dunning, "_checkout_fee_charged", lambda client, session_id: asked.append(session_id) or 0)
+    assert asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))["fee_cents"] == dunning.REINSTATEMENT_FEE_CENTS
+    assert asked == []
+
+
+def test_only_an_unpaid_invoice_counts_as_owed(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    db.subscription_invoices.rows[0].update(amount_cents=12000, hosted_invoice_url="https://invoice.invalid/open")
+    db.subscription_invoices.rows.append({"stripe_invoice_id": "in_paid", "subscription_id": "sub_dunning_1", "status": "paid",
+                                          "amount_cents": 9000, "hosted_invoice_url": "https://invoice.invalid/paid"})
+    debt = asyncio.run(dunning.barn_debt(db, "barn-dunning-1"))
+    assert debt["balance_cents"] == 12000 and debt["invoice_urls"] == ["https://invoice.invalid/open"]
+
+
+def test_a_barn_holding_no_plan_still_sees_its_debt(monkeypatch):
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    db.barns.rows[0]["subscription_id"] = None
+    body = _on_the_routes(monkeypatch, db).get("/api/subscriptions/me").json()
+    assert body["subscription"] is None and body["debt"]["fee_cents"] == dunning.REINSTATEMENT_FEE_CENTS
+
+
+def test_a_store_conflict_with_no_fee_makes_no_stripe_customer(monkeypatch):
+    """A debt with its fee paid isn't a reason to go on to Stripe: the conflict answers first."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _point_at_a_store_plan(db)
+    db.subscriptions.rows[0]["dunning_fee_paid_at"] = "2026-11-03T00:00:00+00:00"
+    client = _on_the_routes(monkeypatch, db)
+    del db.barns.rows[0]["stripe_customer_id"]
+    response = _plan_checkout(client)
+    assert response.status_code == 409 and response.json()["detail"]["code"] == "subscription_source_conflict"
+
+
+def test_a_lost_race_never_deletes_an_item_already_billed(monkeypatch):
+    """Billed is paid, or about to be: the item stays, whoever won."""
+    db, fee = _owing_with_pending_fee(monkeypatch)
+    _claim(db)
+    _abandon(db)
+    item = _stripe().invoice_items.create({"customer": "cus_dunning_1", "metadata": {"dunning_fee_claim": _marker(db)}})["id"]
+    _stripe().item_facts[item]["invoice"] = "in_renewal"
+    _racing_recovery(monkeypatch, db, winner_item="ii_the_winners")
+    with pytest.raises(dunning.CheckoutFeeUnavailable):
+        _claim(db)
+    assert item in _stripe().item_facts

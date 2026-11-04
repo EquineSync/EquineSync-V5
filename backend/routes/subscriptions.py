@@ -993,13 +993,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         barn = await _resolve_barn(db, user)
         _require_plan_reader(user, barn)
         # #960: what an ended plan still owes, for whoever may pay it. Nothing is added when nothing is owed.
+        from core.dunning import barn_debt
         extra = {}
-        if await billing_workspace.may_bill_barn(db, user, barn.get("id")):
-            from core.dunning import barn_debt
-            debt = await barn_debt(db, barn["id"])
-            if debt:
-                extra["debt"] = {"fee_cents": debt["fee_cents"], "balance_cents": debt["balance_cents"],
-                                 "invoice_urls": debt["invoice_urls"], "fee_only": debt["live_plan"]}
+        debt = await barn_debt(db, barn["id"])
+        if debt and await billing_workspace.may_bill_barn(db, user, barn.get("id")):
+            extra["debt"] = {"fee_cents": debt["fee_cents"], "balance_cents": debt["balance_cents"],
+                             "invoice_urls": debt["invoice_urls"], "fee_only": debt["live_plan"]}
         sub_id = barn.get("subscription_id")
         if not sub_id:
             return {"barn_id": barn["id"], "subscription": None, **extra}

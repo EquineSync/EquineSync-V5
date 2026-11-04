@@ -23,6 +23,18 @@ class Collection:
                     "stripe_customer_id": "must-not-project", "stripe_price_id": "must-not-project"}
         raise AssertionError(f"Unexpected collection access: {self.name}")
 
+    def find(self, query, projection=None):
+        """The one list read: whether an ended plan still owes (#960). Nothing does here."""
+        self.calls.append((self.name, query))
+        assert self.name == "subscriptions" and query.get("dunning_ended_owing") is True
+        cursor = type("Cursor", (), {})()
+
+        async def to_list(length=None):
+            return []
+
+        cursor.to_list = to_list
+        return cursor
+
 
 class DB:
     def __init__(self):
@@ -73,7 +85,7 @@ def test_adult_management_keeps_existing_subscription_read_with_provider_ids_red
     assert response.json()["subscription"]["monthly_price_cents"] == 9900
     assert response.json()["subscription"]["manage_through"] == "EquineSync"
     assert "must-not-project" not in response.text
-    assert [name for name, _ in calls] == ["barns", "subscriptions"]
+    assert [name for name, _ in calls] == ["barns", "subscriptions", "subscriptions"]
 
 
 @pytest.mark.parametrize("role", ["parent", "rider", "groom"])
