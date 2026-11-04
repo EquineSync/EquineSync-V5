@@ -250,6 +250,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_credential", resource_id=credential_id,
                            metadata={"from": row["status"], "to": target,
                                      "provider_user_id": row.get("provider_user_id")})
+        await pc.tell_provider(db, row, body.action)
         return pc.reviewer_view(await db[pc.COLLECTION].find_one({"id": credential_id}, {"_id": 0}), now)
 
     return router
