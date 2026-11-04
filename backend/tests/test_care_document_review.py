@@ -268,6 +268,66 @@ def test_accept_source_makes_its_own_checks(client, world, on):
     assert run(db, steps) == [403, 403, 403]
 
 
+def test_only_uploaded_documents_are_queued(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    unfinished = intent(client, owner, hid, kind="cvi", issued_at=ISSUED, expires_at=EXPIRES).json()["document"]   # awaiting, unconfirmed
+    declined = _upload(client, owner, hid, kind="vaccination_certificate", issued_at=ISSUED, expires_at=EXPIRES)
+    assert client.post(f"/api/horses/{hid}/documents/{declined['id']}/decline", headers=world["mgr"],
+                       json={"reason": "Illegible"}).status_code == 200
+    assert db.horse_documents.find_one({"id": unfinished["id"]})["review"] == {"state": "awaiting"}
+    mgr = actor_of(db, world, "mgr")
+
+    async def steps(as_, _db):
+        return (await as_(mgr, "get", "/api/documents/review-queue")).json()
+    assert [d["id"] for d in run(db, steps)["items"]] == [doc["id"]]
+
+
+def test_an_archived_document_cannot_be_accepted(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    assert client.delete(f"/api/horses/{hid}/documents/{doc['id']}", headers=owner).status_code == 200
+    mgr = actor_of(db, world, "mgr")
+
+    async def steps(as_, _db):
+        return (await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc))).status_code
+    assert run(db, steps) == 404
+    assert db.horse_documents.find_one({"id": doc["id"]})["review"] == {"state": "awaiting"}
+
+
+def test_the_accept_draft_opens_for_a_reviewer_only(client, world, on):
+    db, hid = world["db"], world["hid"]
+    context = {"adapter": "document_editor_review", "subject_id": hid, "source_version": "everyday-editor:v1"}
+    read_only_delegate = {"id": "d2", "role": "groom", "barn_id": world["bid"], "full_name": "Reader"}
+
+    async def steps(as_, _db):
+        await recovery_documents.authorize(_db, actor_of(db, world, "mgr"), context)   # a reviewer opens it
+        with pytest.raises(HTTPException) as owner:
+            await recovery_documents.authorize(_db, actor_of(db, world, "owner"), context)
+        return owner.value.status_code
+    assert run(db, steps) == 403
+    # Someone who can read the barn's health records but not write them never reviews.
+    from core import horse_documents as docs
+    real = docs.has_capability
+    docs.has_capability = lambda user, cap: cap == "health:read"
+    try:
+        with pytest.raises(HTTPException) as refused:
+            review.require_reviewer(read_only_delegate)
+    finally:
+        docs.has_capability = real
+    assert refused.value.status_code == 403
+
+
+def test_a_non_string_expiry_is_ignored_off_and_refused_on(client, world, monkeypatch):
+    hid, owner = world["hid"], world["owner"]
+    assert intent(client, owner, hid, expiry=5).status_code == 201             # off: ignored, as any unknown field
+    assert intent(client, owner, hid, expiry=["unknown"]).status_code == 201
+    monkeypatch.setenv(review.ENV, "1")
+    for odd in (5, True, ["unknown"]):
+        assert intent(client, owner, hid, issued_at=ISSUED, expiry=odd).status_code == 422, odd
+    assert intent(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES, expiry=0).status_code == 201   # not stated
+
+
 def test_who_reviews_vets_farriers_write_only_delegates_and_a_horses_own_staff_do_not(client, world, on):
     db, hid, owner = world["db"], world["hid"], world["owner"]
     doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)

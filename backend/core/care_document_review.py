@@ -79,6 +79,7 @@ def projected(row: Mapping[str, Any]) -> Dict[str, Any]:
 QUEUE_LIMIT = 200
 # Who reviews, in this one place: a reviewer can both open a document and write the barn's health records.
 REVIEWER_CAPABILITIES = ("health:read", "health:write")
+OWNER_FIELDS = ("owner_id", "primary_owner_id", "owner_user_id", "secondary_owner_ids", "owner_user_ids")   # is_owner_of
 
 
 def require_reviewer(user: Mapping[str, Any]) -> None:
@@ -96,7 +97,7 @@ async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
     require_reviewer(user)
     # By the barn's current horses: a document keeps the barn it was uploaded in when its horse moves.
     fenced = set(await fenced_horse_ids(db, dict(user), barn_id))
-    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0}).to_list(5000)
+    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1, **{f: 1 for f in OWNER_FIELDS}}).to_list(5000)
     ids = [h["id"] for h in horses if h.get("id") and h["id"] not in fenced and not is_owner_of(dict(user), h)]
     q: Dict[str, Any] = {"horse_id": {"$in": ids}, "status": docs.STATUS_UPLOADED, f"{FIELD}.state": AWAITING,
                          "archived_at": {"$exists": False}}

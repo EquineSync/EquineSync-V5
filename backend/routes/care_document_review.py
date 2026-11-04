@@ -1,8 +1,9 @@
 """The barn's horse-document review queue and accepting a document (FF-10-R007, slice 3). See
 core/care_document_review.py.
 
-Mounted only when ``CARE_DOCUMENT_REVIEW_ENABLED`` is true for the environment. Barn staff holding health:write read
-the queue and accept a document through an editor command with a receipt. Acceptance is audited.
+Mounted only when ``CARE_DOCUMENT_REVIEW_ENABLED`` is true for the environment. Whoever may both read and write the
+barn's health records reads the queue and accepts a document through an editor command with a receipt. Acceptance is
+audited.
 """
 from __future__ import annotations
 
