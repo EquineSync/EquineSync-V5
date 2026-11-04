@@ -32,20 +32,23 @@ async def seed(db):
         person("teen", "rider", minor_status="minor_13_to_17"),
         person("child", "rider", minor_status="under_13"),
         person("norecord", "rider"),                              # a rider's login with no age: unknown, not adult
+        person("student", "working_student"),                     # often a minor, so no age means held
+        person("grown", "working_student", minor_status="adult"),  # an adult on record is an adult
         person("gone", "trainer", minor_status="adult", account_status="closed"),
         person("paused", "trainer", minor_status="adult", role_status="suspended"),
         person("optout", "trainer", minor_status="adult"),
     ])
     pairs = [("h_coach", "coach", "owner_id"), ("h_mgr", "manager", "primary_owner_id"), ("h_co", "co", "secondary_owner_ids"),
              ("h_teen", "teen", "owner_id"), ("h_child", "child", "owner_user_ids"), ("h_none", "norecord", "owner_id"),
-             ("h_gone", "gone", "owner_id"), ("h_paused", "paused", "owner_id"), ("h_out", "optout", "owner_id")]
+             ("h_gone", "gone", "owner_id"), ("h_paused", "paused", "owner_id"), ("h_out", "optout", "owner_id"),
+             ("h_student", "student", "owner_id"), ("h_grown", "grown", "owner_id")]
     await db.horses.insert_many([horse(h, u, f) for h, u, f in pairs])
     await db.horses.update_one({"id": "h_coach"}, {"$set": {"trainer_id": "onlycoach"}})
     await db.task_events.insert_many([event(h) for h, _u, _f in pairs])
     await db.notification_preferences.insert_one({"user_id": "optout", "digest_enabled": False})
 
 
-REACHED = {"coach@example.test", "manager@example.test", "co@example.test"}
+REACHED = {"coach@example.test", "manager@example.test", "co@example.test", "grown@example.test"}
 
 
 def test_the_daily_pass_reaches_adult_owners_of_any_role_and_nobody_else():
@@ -97,6 +100,6 @@ def test_selection_itself_keeps_out_minors_and_unknown_age():
     async def check(db, mailer, mails):
         await seed(db)
         chosen = {p["id"] for p in await D._record_owners(db, set())}
-        assert chosen == {"coach", "manager", "co", "optout"}   # the preference is the send's to honour
-        assert {p["id"] for p in await D._record_owners(db, {"coach"})} == {"manager", "co", "optout"}
+        assert chosen == {"coach", "manager", "co", "optout", "grown"}   # the preference is the send's to honour
+        assert {p["id"] for p in await D._record_owners(db, {"coach"})} == {"manager", "co", "optout", "grown"}
     _scenario(check)
