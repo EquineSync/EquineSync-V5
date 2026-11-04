@@ -190,3 +190,11 @@ describe("pages that had no way in", () => {
     expect(guardian.filter((entry) => entry.to === "/owner-portal").map((entry) => entry.label)).toEqual(["My horses"]);
   });
 });
+
+// Screen audit, 4 Nov 2026: a transfer waits on a manager's approval or a new owner's acceptance, and neither had a way in.
+test("everyone who acts on a transfer has a way to reach it", () => {
+  const menus = require("./roleNavigation");
+  for (const menu of ["FACILITY_ADMIN_NAVIGATION", "MANAGER_NAVIGATION", "OWNER_NAVIGATION", "INDIVIDUAL_OWNER_NAVIGATION", "GUARDIAN_NAVIGATION"]) {
+    expect(menus[menu].flatMap((group) => group.items).map((entry) => entry.to)).toContain("/horse-transfers");
+  }
+});

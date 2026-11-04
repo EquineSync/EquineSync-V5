@@ -39,6 +39,7 @@ import OwnerWellnessPulse from "../components/OwnerWellnessPulse";
 import OwnerCareRecords from "../components/OwnerCareRecords";
 import HorsePassportView from "../components/HorsePassportView";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
+import { ownerRequestBody } from "../lib/ownerRequestBody";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
@@ -637,7 +638,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
         if (receipt.state === "complete" && receipt.request) return await finish(current);
         setError("The request outcome is still unknown. Keep this reference and check again; another request was not sent."); return false;
       }
-      const body = { request_type: type, message, preferred_contact: contact };
+      const body = ownerRequestBody(type, message, contact);
       const request_id = globalThis.crypto?.randomUUID?.() || `request-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const pending = { state: "unknown", request_id, body };
       await recovery.preserve({ request_type: type, preferred_contact: contact, message, submission: pending });

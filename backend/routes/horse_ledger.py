@@ -568,7 +568,7 @@ def _build_health(meds: List[Dict[str, Any]],
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["horse_ledger"])
 
-    @router.get("/horse-ledger/{horse_id}")
+    @router.get("/horse-ledger/{horse_id}", response_model=None)
     async def get_horse_ledger(
         horse_id: str,
         user=Depends(get_current_user),

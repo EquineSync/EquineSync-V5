@@ -22,7 +22,17 @@ barn's plain trainer assignment on the horse record grant nothing here (C72 Q2).
 runs.
 
 The owner side is the horse's owner, a person on its owner record, or a minor owner's verified guardian
-(care_item_instructions.speaks_for_horse); only they grant or revoke, and a minor's own account never does.
+(care_item_instructions.speaks_for_horse); only they grant or revoke, and a minor's own account never does. These
+are owner horse grants under the founder's decision of 25 Oct 2026: a grant ends for good when its granter's account
+ends, and a suspended owner's keeps running. A suspended guardian no longer speaks for the horse, so theirs stops
+counting until they are reinstated. Its row stays as it was unless someone else on the owner side grants the same
+thing afresh, which retires it (``_live_grant``).
+
+The 25 Oct decision is about the granter. The other side is separate: when a barn ends a trainer's staff membership
+(core/staff_offboarding_apply; founder, Facilities session, 4 Nov 2026, received before 19:52:01Z: "Yes, add it"), the
+grants that trainer holds at that barn end for good and the owner is told, so a re-invite brings nothing back. Grants a
+staff member gave as a horse's owner stay: leaving a staff role doesn't end owning the horse. And with this switch on,
+someone who isn't a current trainer at the barn has no horses here, however they stopped being one.
 """
 from __future__ import annotations
 
@@ -43,6 +53,7 @@ KINDS = {
 }
 ADJUST, RECOMMENDING = "adjust", "recommend"
 ACCOUNT_ENDED = "account_ended"
+TRAINER_LEFT = "trainer_left_barn"
 # C72 Q2 (founder, open): the barn's plain trainer assignment on the horse record does not count yet.
 ASSIGNMENT_COUNTS = False
 
@@ -67,10 +78,17 @@ async def _enrolled(db, barn_id: str, trainer_id: str) -> Set[str]:
     return {r["horse_id"] for r in rows if r.get("horse_id")}
 
 
+async def _current_here(db, barn_id: str, trainer_id: str) -> bool:
+    """A current member here who can run a program (core/training_programs.TRAINER_ROLES: a barn manager can)."""
+    from core import training_programs as tp
+    from core.barn_members import members  # call time: harnesses stub core modules
+    return trainer_id in await members(db, barn_id, tp.TRAINER_ROLES, only=[trainer_id])
+
+
 async def is_enrolled(db, barn_id: str, trainer_id: str, horse_id: str) -> bool:
     """This horse is in an enrollment with this trainer that covers today, as ``_enrolled`` reads it: one that was accepted
-    and has been ended stays until its end date."""
-    return horse_id in await _enrolled(db, barn_id, trainer_id)
+    and has been ended stays until its end date. A trainer who has left has none: the enrollment stays for management."""
+    return await _current_here(db, barn_id, trainer_id) and horse_id in await _enrolled(db, barn_id, trainer_id)
 
 
 async def _owned(db, barn_id: str, trainer_id: str) -> Set[str]:
@@ -90,12 +108,38 @@ async def _owned(db, barn_id: str, trainer_id: str) -> Set[str]:
     return out
 
 
+def _ended_fields() -> Dict[str, Any]:
+    return {"active": False, "revoked_at": _now(), "revoked_by_user_id": None, "lapsed": ACCOUNT_ENDED}
+
+
+async def _standing(db, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """``rows`` without those whose granter's account has ended (deleted, disabled or no record). Each of those ends
+    here, on the row and on the dict passed in, so the account returning brings nothing back. A suspension ends
+    nothing here."""
+    if not rows:
+        return []
+    from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
+    ids = sorted({r["granted_by_user_id"] for r in rows if r.get("granted_by_user_id")})
+    granters = {u["id"]: u for u in await db.users.find({"id": {"$in": ids}}, PRINCIPAL_STATUS_PROJECTION).to_list(None)}
+    out = []
+    for row in rows:
+        granter = granters.get(row.get("granted_by_user_id"))
+        if granter and membership_status_for_user(granter) != MEMBERSHIP_STATUS_ENDED:
+            out.append(row)
+            continue
+        ended = _ended_fields()
+        await db[GRANTS].update_one({"id": row["id"], "active": True}, {"$set": ended})
+        row.update(ended)
+    return out
+
+
 async def _granted(db, barn_id: str, trainer_id: str, kinds: tuple) -> Set[str]:
     """G1 (and the recommend opt-in): live grants from the horse's owner side to this trainer. A grant counts only
     while the horse is here and its granter still speaks for it: a sale, or a guardian link that lapsed, ends it."""
     from core import care_item_instructions as ci
-    rows = await db[GRANTS].find({"barn_id": barn_id, "trainer_user_id": trainer_id, "kind": {"$in": list(kinds)},
-                                  "active": True}, {"_id": 0, "horse_id": 1, "granted_by_user_id": 1}).to_list(None)
+    rows = await _standing(db, await db[GRANTS].find(
+        {"barn_id": barn_id, "trainer_user_id": trainer_id, "kind": {"$in": list(kinds)}, "active": True},
+        {"_id": 0, "id": 1, "horse_id": 1, "granted_by_user_id": 1}).to_list(None))
     horses = {h["id"]: h for h in await db.horses.find(
         {"barn_id": barn_id, "archived_at": {"$exists": False}, "id": {"$in": sorted({r["horse_id"] for r in rows})}},
         {"_id": 0}).to_list(None)}
@@ -110,7 +154,7 @@ async def _granted(db, barn_id: str, trainer_id: str, kinds: tuple) -> Set[str]:
 
 async def roster(db, barn_id: str, trainer_id: Any, purpose: str = ADJUST) -> Set[str]:
     """The horses this trainer has authority for, on the C72 grounds. ``purpose`` "recommend" adds the opt-in."""
-    if not isinstance(trainer_id, str) or not trainer_id:
+    if not isinstance(trainer_id, str) or not trainer_id or not await _current_here(db, barn_id, trainer_id):
         return set()
     kinds = (CARE_CHANGES, RECOMMEND) if purpose == RECOMMENDING else (CARE_CHANGES,)
     from core import trainer_clients
@@ -148,6 +192,8 @@ async def _live_grant(db, barn_id: str, horse: Dict[str, Any], trainer_id: str, 
     no longer does (a sale, a lapsed guardian link) is retired here, so the new owner side can grant afresh."""
     live = await db[GRANTS].find_one({"barn_id": barn_id, "horse_id": horse["id"], "trainer_user_id": trainer_id,
                                       "kind": kind, "active": True}, {"_id": 0})
+    if live and not await _standing(db, [live]):
+        return None
     if live and not await _owner_side(db, {"id": live.get("granted_by_user_id")}, horse, barn_id):
         await db[GRANTS].update_one({"id": live["id"], "active": True}, {"$set": {
             "active": False, "revoked_at": _now(), "revoked_by_user_id": None, "lapsed": "granter_no_longer_owner_side"}})
@@ -160,8 +206,28 @@ async def end_for_account(db, user_id: str) -> int:
     grant from an owner named on the horse would otherwise keep counting: the horse still names the closed account."""
     done = await db[GRANTS].update_many(
         {"active": True, "$or": [{"granted_by_user_id": user_id}, {"trainer_user_id": user_id}]},
-        {"$set": {"active": False, "revoked_at": _now(), "revoked_by_user_id": None, "lapsed": ACCOUNT_ENDED}})
+        {"$set": _ended_fields()})
     return int(getattr(done, "modified_count", 0) or 0)
+
+
+async def end_held_here(db, barn_id: str, trainer_id: str, barn_name: str, run_id: str) -> int:
+    """The barn ended this trainer's staff membership: the grants they hold here end for good, on the row, and each
+    owner hears once per horse and run. Owners are told first, so a retry after a stop still tells them, and the notice
+    has no link because no screen shows a grant yet. Safe to repeat. What they gave as an owner is not touched."""
+    query = {"barn_id": barn_id, "trainer_user_id": trainer_id, "active": True}
+    rows = await db[GRANTS].find(query, {"_id": 0}).to_list(None)
+    horses = {h["id"]: h.get("name") for h in await db.horses.find(
+        {"id": {"$in": sorted({r["horse_id"] for r in rows})}}, {"_id": 0, "id": 1, "name": 1}).to_list(None)}
+    from core import turnout_approvals
+    for granter, horse_id in sorted({(r["granted_by_user_id"], r["horse_id"]) for r in rows if r.get("granted_by_user_id")}):
+        who = next(r.get("trainer_name") for r in rows if r["horse_id"] == horse_id) or "A trainer"
+        await turnout_approvals._notify(
+            db, [granter], barn_id=barn_id, event_id=f"{run_id}:{trainer_id}:{horse_id}",
+            event_type="trainer_grant.ended_trainer_left", title=f"{who} no longer works at {barn_name}",
+            summary=f"{who}'s permission for {horses.get(horse_id) or 'your horse'} has ended. If they return, you'd need to give it again.",
+            category="trainer_clients")
+    await db[GRANTS].update_many(query, {"$set": {**_ended_fields(), "lapsed": TRAINER_LEFT, "ended_run": run_id}})
+    return await db[GRANTS].count_documents({"barn_id": barn_id, "trainer_user_id": trainer_id, "ended_run": run_id})
 
 
 async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:
@@ -194,6 +260,7 @@ async def list_grants(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> 
             raise HTTPException(403, "Only the horse's owner, barn management or the trainer named sees these.")
         query["trainer_user_id"] = user.get("id")
     rows = await db[GRANTS].find(query, {"_id": 0}).sort([("granted_at", -1), ("id", 1)]).to_list(200)
+    await _standing(db, [r for r in rows if r.get("active")])
     out = []
     for r in rows:  # in_force: an active grant counts only while its granter still speaks for the horse
         in_force = bool(r.get("active")) and await _owner_side(db, {"id": r.get("granted_by_user_id")}, horse, barn_id)
