@@ -2,7 +2,12 @@
 
 Behind ``COMMS_FEATURES=owner_conversations``: off, every route here answers 404.
 Staff composing is untouched, and ``/messages/ordinary`` (staff writing to an owner)
-stays held.
+stays held. On the founder's decision this is a new way to start a root in the owner
+direction. It writes through ``compose_message`` with the same read-then-insert checks
+as a staff horse message, not the coordinated protocol that hold waits for.
+
+These rules are this route's. ``POST /messages`` with no horse is older and separate:
+it takes any current barn member by id, from any role.
 
 The horse's trainer, barn management and assigned care staff are offered, under the
 same resolver and gates a staff send runs. Other owners are not, and neither is anyone
@@ -72,7 +77,8 @@ class OwnerConversationIn(BaseModel):
     model_config = ConfigDict(extra='forbid')
     request_id: StrictStr = Field(min_length=6, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
     horse_id: StrictStr = Field(min_length=1, max_length=100)
-    selected_recipient_ids: list[StrictStr] = Field(min_length=1, max_length=50)
+    # Forty-nine, so the sender plus everyone chosen stays within what the inbox reads (participant_inbox.identifiers).
+    selected_recipient_ids: list[StrictStr] = Field(min_length=1, max_length=49)
     recipient_context_version: StrictStr = Field(min_length=64, max_length=64)
     subject: StrictStr = Field(min_length=1, max_length=160)
     body: StrictStr = Field(min_length=1, max_length=4000)

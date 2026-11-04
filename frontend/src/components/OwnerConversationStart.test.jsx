@@ -46,11 +46,20 @@ test("nothing shows while the server says no, or with no horse to write about", 
   expect(screen.queryByTestId("owner-conversation-start")).toBeNull();
 });
 
-test("a read that fails outright shows nothing and breaks nothing", async () => {
-  api.get.mockImplementation(() => { throw new Error("No such read"); });
+test("a check that merely failed offers a retry, and breaks nothing", async () => {
+  api.get.mockImplementation(() => { throw new Error("Network Error"); });
+  show();
+  const again = await screen.findByRole("button", { name: "Try again" });
+  answers();
+  fireEvent.click(again);
+  expect(await screen.findByRole("button", { name: "Start a conversation" })).toBeInTheDocument();
+});
+
+test("a refusal offers no retry", async () => {
+  api.get.mockRejectedValue({ response: { status: 403 } });
   show();
   await act(async () => {});
-  expect(screen.queryByTestId("owner-conversation-start")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
 });
 
 test("an owner chooses a horse and a person, and exactly that is sent", async () => {

@@ -245,6 +245,64 @@ def test_blank_or_overlong_words_are_refused(on, words):
     on(scenario)
 
 
+def test_only_this_barns_horses_are_theirs_here(on):
+    async def scenario(db, as_, seed, audits):
+        await adult(db)
+        await db.horses.insert_one({"id": "h-far", "barn_id": "barn-b", "name": "Far", "owner_id": "owner-1", "trainer_id": "trainer-1"})
+        api = as_("owner-1")
+        assert [row["id"] for row in (await api.get(f"{ROOT}/horses")).json()["horses"]] == ["h-1"]
+        assert (await api.get(f"{ROOT}/recipients", params={"horse_id": "h-far"})).status_code == 404
+        assert (await start(api, "trainer-1", horse="h-far", version=VERSION)).status_code == 404
+        assert await stored(db) == []
+    on(scenario)
+
+
+@pytest.mark.parametrize("change", [
+    ("users", {"id": "owner-1"}, {"status": "suspended"}),
+    ("users", {"id": "owner-1"}, {"role_status": "suspended"}),
+    ("account_memberships", {"user_id": "owner-1"}, {"membership_status": "ended"}),
+    ("barns", {}, {"status": "disabled"}),
+])
+def test_a_change_after_the_review_refuses_the_send(on, change):
+    async def scenario(db, as_, seed, audits):
+        await adult(db)
+        api = as_("owner-1")
+        version = (await recipients(api))["context_version"]
+        collection, match, values = change
+        await db[collection].update_many(match, {"$set": values})
+        assert (await start(api, "trainer-1", version=version)).status_code in (403, 404)
+        assert await stored(db) == []
+    on(scenario)
+
+
+def test_someone_the_owner_removed_from_the_horse_is_not_offered(on):
+    async def scenario(db, as_, seed, audits):
+        from core.horse_ledger_grants import REMOVED_FIELD
+        await adult(db)
+        await db.horses.update_one({"id": "h-1"}, {"$set": {REMOVED_FIELD: ["trainer-1"]}})
+        assert {c["user_id"] for c in (await recipients(as_("owner-1")))["contacts"]} == {"mgr"}
+    on(scenario)
+
+
+def test_fifty_people_is_refused_so_the_owner_can_always_read_what_they_sent(on):
+    async def scenario(db, as_, seed, audits):
+        await adult(db)
+        api = as_("owner-1")
+        assert (await start(api, *[f"p-{n}" for n in range(50)], version=VERSION)).status_code == 422
+    on(scenario)
+
+
+def test_the_older_addressed_send_is_separate_and_this_switch_doesnt_govern_it(on_mongo, monkeypatch):  # noqa: F811
+    # Recorded so nobody reads the rules above as covering it: POST /messages with no horse takes any current barn member
+    # by id, from any role. A provider conversation depends on it. Whether to narrow it is a separate decision.
+    monkeypatch.setenv("COMMS_FEATURES", "")
+
+    async def scenario(db, as_, seed, audits):
+        sent = await as_("owner-1").post("/api/messages", json={"subject": "s", "body": "b", "to_user_id": "trainer-1"})
+        assert sent.status_code == 200, sent.text
+    on_mongo(scenario)
+
+
 def test_the_staff_ways_in_stay_closed_to_owners_and_staff_see_what_they_saw(on):
     async def scenario(db, as_, seed, audits):
         await adult(db)

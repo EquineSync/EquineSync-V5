@@ -7,24 +7,31 @@ import MessageCareRecipients from "./MessageCareRecipients";
 import { CommunicationDraftStatus } from "./OwnerUpdateEditors";
 
 // Founder, 4 Nov 2026: an adult owner may start a conversation about their own horse. The server answers 404 while
-// COMMS_FEATURES=owner_conversations is off and refuses anyone else, a minor included; then nothing shows.
+// COMMS_FEATURES=owner_conversations is off and refuses anyone else, a minor included; then nothing shows. A saved draft
+// stays in Private drafts if the way in goes (the switch, or their last horse). A check that merely failed can be retried.
 const ROOT = "/messages/owner-conversations";
 const EMPTY_FORM = { subject: "", body: "" };
 const FIELD = "block w-full rounded-lg border p-3 mt-1 text-[color:var(--es-text)] bg-white";
 
 export default function OwnerConversationStart({ request, onStarted }) {
   const [may, setMay] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const [retry, setRetry] = useState(0);
   useEffect(() => {
     let live = true;
-    setMay(false);
+    setMay(false); setFailed(false);
     (async () => {
       try {
         const { data } = await api.get(`${ROOT}/horses`, request);
         if (live) setMay(Boolean(data?.horses?.length));
-      } catch { if (live) setMay(false); }   // this box never gets in the way of reading Messages
+      } catch (e) {    // this box never gets in the way of reading Messages
+        if (live) setFailed(![403, 404].includes(e?.response?.status));
+      }
     })();
     return () => { live = false; };
-  }, [request]);
+  }, [request, retry]);
+  if (failed) return <p className="mb-5 text-sm" data-testid="owner-conversation-unchecked">We couldn't check whether you can start a conversation.{" "}
+    <button type="button" className="underline min-h-11" onClick={() => setRetry(value => value + 1)}>Try again</button></p>;
   return may ? <Compose onStarted={onStarted} /> : null;
 }
 
