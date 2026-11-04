@@ -45,7 +45,16 @@ function HorseProfileBody({id,user}) {
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
   // G1 A13: identity records (passport, corrections, reconciliation) are managed by barn management (barn:manage).
   const canManageIdentity = ["admin", "barn_owner", "barn_manager"].includes(user?.role);
-  const TABS = [...BASE_TABS, ...(canManageIdentity ? ["Identity"] : []), ...(canManage ? ["Updates", "Leasee access", "Ledger access", "Relationships"] : [])];
+  // A trainer asks the owner (founder C83), and has the tab only while the server offers it (identity_authority).
+  const [trainerAsks, setTrainerAsks] = useState(false);
+  useEffect(() => {
+    if (user?.role !== "trainer") return undefined;
+    let live = true;
+    api.get(`/horses/${id}/identity/authority`, requestConfig).then(() => { if (live) setTrainerAsks(true); }).catch(() => {});
+    return () => { live = false; };
+  }, [id, user?.role, requestConfig]);
+  const canAskIdentity = canManageIdentity || trainerAsks;
+  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canManage ? ["Updates", "Leasee access", "Ledger access", "Relationships"] : [])];
   const [horse, setHorse] = useState(null);
   const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
   const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
@@ -62,11 +71,13 @@ function HorseProfileBody({id,user}) {
   const [tab, setTab] = useState("Overview");
 
   useEffect(() => {
-    const wanted = {care:"Care Ledger",identity:"Identity",leasee:"Leasee access",ledger:"Ledger access"}[query.get("tab")] || "Overview";
+    const wanted = {care:"Care Ledger",identity:"Identity",leasee:"Leasee access",ledger:"Ledger access",owner:"Owner"}[query.get("tab")] || "Overview";
     setTab(TABS.includes(wanted) ? wanted : "Overview");
     // Tabs are resolved from the current role and the requested editor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, user?.role]);
+  // A link to the trainer's Identity tab can arrive before the server has said it's there; a tab already chosen stays.
+  useEffect(() => { if (trainerAsks && query.get("tab") === "identity") setTab("Identity"); }, [trainerAsks, query]);
   // The two identity panels hold the profile version they read: a save in one re-reads the other.
   const [identityRead, setIdentityRead] = useState(0);
   const identityChanged = () => { setIdentityRead((n) => n + 1); return reloadHorse(); };
@@ -197,8 +208,8 @@ function HorseProfileBody({id,user}) {
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-platinum/60">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p></Card>
-        {!canManageIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
-      {tab === "Identity" && canManageIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} /><HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} /></>}
+        {!canAskIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
+      {tab === "Identity" && canAskIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />{canManageIdentity && <HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
       {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
       {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
         <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />

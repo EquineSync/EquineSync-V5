@@ -42,9 +42,11 @@ def _fields(updates: Any) -> str:
 
 def _changed_by(payload: Dict[str, Any]) -> str:
     """Founder C83: who changed it is part of the record, and the barn acting for no owner on file says so."""
-    if payload.get("source") != "identity_edit":
+    source = payload.get("source")
+    if source not in ("identity_edit", "identity_request"):
         return "Identity corrected"
-    return "Changed by the barn, no owner on file" if payload.get("acting") == "management_for_no_owner" else "Changed by the owner"
+    who = "Changed by the barn, no owner on file" if payload.get("acting") == "management_for_no_owner" else "Changed by the owner"
+    return f"{who}, at the barn's request" if source == "identity_request" else who
 
 
 def _lifecycle_item(row: Dict[str, Any], horse_id: str, staff: bool, passport_reader: bool) -> Optional[Dict[str, Any]]:
@@ -63,7 +65,7 @@ def _lifecycle_item(row: Dict[str, Any], horse_id: str, staff: bool, passport_re
     else:
         return None
     note = payload.get("reason") if kind != "horse.passport_recorded" else None
-    if payload.get("source") == "identity_edit" and not passport_reader:
+    if payload.get("source") in ("identity_edit", "identity_request") and not passport_reader:
         note = None   # this note is part of the passport (founder C83), which a trainer or a groom does not read
     return _item(row.get("id"), kind, row.get("created_at"), title, horse_id, note=note if isinstance(note, str) else None,
                  actor=row.get("actor_user_id"), staff=staff)

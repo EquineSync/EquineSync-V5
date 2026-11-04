@@ -177,6 +177,19 @@ def test_participants_cannot_import_or_apply_but_see_their_own_ride_time(client,
     assert {e["ride_time"]["at"] for e in mine if e.get("ride_time")} == {"2026-11-14T09:10"}
 
 
+def test_a_reviewer_removed_from_one_horse_cannot_write_past_the_same_name_guard(client, db, event):
+    db.horses.update_one({"id": "h3"}, {"$set": {"name": "Bramble"}})
+    ok(client.post(f"{ROOT}/{event['id']}/entries", headers=h(), json={
+        "request_id": "rt-twin-horse", "intent": "enter", "rider_id": "r1", "horse_id": "h3", "division_id": event["divisions"][0]["id"]}))
+    assert make_import(client, event, rows=[ROWS[0]], rid="rt-before")["rows"][0]["state"] == "conflicting"
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["trainer_rt"]}})
+    view = make_import(client, event, rows=[ROWS[0], {**ROWS[3], "ride_time": "2026-11-14T10:00"}], rid="rt-after")
+    assert [(r["state"], r["entry_id"]) for r in view["rows"]] == [("unmatched", None), ("unmatched", None)]  # with a twin, and with none
+    refused = apply(client, event, view, [1], rid="rt-after-apply")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "row_not_matched"
+    assert db.training_event_entries.count_documents({"ride_time": {"$ne": None}, "ride_time.at": {"$exists": True}}) == 0
+
+
 def test_a_waitlisted_same_name_pair_holds_the_row(client, db, event):
     db.horses.update_one({"id": "h1"}, {"$set": {"name": "Bramble"}})
     full = event["divisions"][0]["id"]
