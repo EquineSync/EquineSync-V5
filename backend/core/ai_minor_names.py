@@ -55,6 +55,10 @@ _SEPARATORS = r"[\s\-'\u2019.,()\[\]\"\u201c\u201d\u00b7\u2027\u30fb\uff65\u3001
 # The edge a spaced-script name needs: a word character of a spaced script. Text in a no-space script is
 # not such an edge, so "Miaさん" or "Lowe先生" still withholds the name.
 _EDGE = f"[^\\W{_NO_SPACE_RANGES}]"
+# The placeholder standing as its own words, exactly as written here: "the rider" says nothing a replacement would
+# not, while "The Rider" or "bathe rider" may be a young rider's name and is read like any other text.
+_PLACEHOLDER = re.compile(f"(?<!{_EDGE}){re.escape(THE_RIDER)}(?!{_EDGE})")
+_LAST_SPACE = re.compile(r"\s\S*\Z")
 # Personal honorifics written straight after a name (lead, 31 Oct). They attach only to people, so a
 # one-character name part followed by one is withheld together with it (花ちゃん, 김씨, 王先生), while the same
 # character anywhere else keeps its whole-word rule (花火 and 花が来た are left alone).
@@ -131,6 +135,21 @@ def _alternatives(pieces):
     return f"(?={head})(?:" + "|".join(re.escape(p) for p in sorted(pieces, key=len, reverse=True)) + ")"
 
 
+def _shortened(value, limit, names=lambda _: ()):
+    """``value``, its names already replaced, in at most ``limit`` characters. It ends at a space, so no word is
+    cut short; only text with no space in reach is cut where the limit falls. A cut is read again, because a
+    shortened word can spell a name that was never in the text ("Miami" to "Mia"): it then ends before that name."""
+    if not isinstance(value, str) or limit is None or len(value) <= limit:
+        return text(value, limit)
+    space = _LAST_SPACE.search(value[:limit + 1])  # one more character: a word ending at the limit is whole
+    cut = (value[:space.start()].rstrip() if space else "") or value[:limit]
+    found = names(cut)
+    while found:
+        cut = cut[:found[0][0]].rstrip()
+        found = names(cut)
+    return cut
+
+
 def redactor(riders):
     """Replaces the names of riders not known to be adults in free text.
 
@@ -139,7 +158,8 @@ def redactor(riders):
     one-letter piece (a given name like 花 would otherwise take every 花), needs a word edge. Every
     match at every position is withheld, so an overlapping name never shields another. A one-character part
     followed directly by a personal honorific is withheld with it (花ちゃん). Text is redacted
-    before it is shortened, so a cut name cannot leave a fragment behind."""
+    before it is shortened, so a cut name cannot leave a fragment behind. The placeholder is left alone, so
+    a name part such as "Rider" cannot catch it on a second pass; it reads the same either way."""
     bounded, single, free, titled = set(), set(), set(), set()
     for rider in riders:
         for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name"), *rider.get("other_names", ())):
@@ -160,7 +180,7 @@ def redactor(riders):
     single -= free
     titled -= free
     if not bounded and not single and not free and not titled:
-        return lambda value, limit=1000: text(value, limit)
+        return lambda value, limit=1000: _shortened(value, limit)
     # Each a zero-width lookahead, so every start position is tried and overlapping matches all count.
     patterns = []
     if bounded:
@@ -174,12 +194,10 @@ def redactor(riders):
         honorifics = "|".join(re.escape(plain(h)) for h in sorted(HONORIFICS, key=len, reverse=True))
         patterns.append(re.compile(f"(?=((?:{_alternatives(titled)})(?:{honorifics})))", re.IGNORECASE))
 
-    def clean(value, limit=1000):
-        """Names are found in the folded text but replaced in the original, so everything else keeps its
-        accents and scripts (an owner's "leçon" is sent as written, not "lecon")."""
-        if not isinstance(value, str):
-            return text(value, limit)
+    def names(value):
+        """The (start, end) of each name in ``value``, in order, in the original text."""
         folded, owners = _folded(value)
+        placeholders = [match.span() for match in _PLACEHOLDER.finditer(value)]
         spans = []
         for pattern in patterns:
             for match in pattern.finditer(folded):
@@ -187,9 +205,17 @@ def redactor(riders):
                     start, end = owners[match.start(1)], owners[match.end(1) - 1] + 1
                     while end < len(value) and unicodedata.combining(value[end]):
                         end += 1  # an accent written as its own character belongs to the name it follows
-                    spans.append((start, end))
+                    if not any(left <= start and end <= right for left, right in placeholders):
+                        spans.append((start, end))
+        return sorted(spans)
+
+    def clean(value, limit=1000):
+        """Names are found in the folded text but replaced in the original, so everything else keeps its
+        accents and scripts (an owner's "leçon" is sent as written, not "lecon")."""
+        if not isinstance(value, str):
+            return text(value, limit)
         out, at = [], 0
-        for start, end in sorted(spans):
+        for start, end in names(value):
             if start < at:
                 # Overlapping matches (two names sharing letters, or one character folding to letters of
                 # both, as ℅ to "c/o"): the replacement widens over both, so nothing of either survives.
@@ -199,7 +225,7 @@ def redactor(riders):
             out.append(THE_RIDER)
             at = end
         out.append(value[at:])
-        return text("".join(out), limit)
+        return _shortened("".join(out), limit, names)
     return clean
 
 
@@ -341,7 +367,8 @@ async def redact_intake(db, reader, value, limit=INTAKE_MAX):
 
 
 def scrub(value, clean, key=None):
-    """Every string except record ids and kinds goes through clean."""
+    """Every string except record ids and kinds goes through clean. Nothing is cut here: "the rider" is longer
+    than most names, and a field's own cap has already run on its withheld text (the whole is held to MAX_TEXT)."""
     if key in ("id", "kind", "lesson_id"):
         return value
     if isinstance(value, dict):
@@ -349,5 +376,5 @@ def scrub(value, clean, key=None):
     if isinstance(value, list):
         return [scrub(v, clean) for v in value]
     if isinstance(value, str):
-        return clean(value, max(len(value), 1))
+        return clean(value, None)
     return value
