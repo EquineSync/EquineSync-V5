@@ -119,7 +119,7 @@ test("a pending request can be withdrawn with its version; an answered one canno
   expect(api.post.mock.calls[0][1]).toEqual({ request_id: expect.any(String), version: 1 });
 });
 
-test.each([["Asia/Tokyo", /7:00\sPM/], ["America/New_York", /5:00\sAM/]])("the same instant reads on the barn's clock in %s", async (zone, hour) => {
+test.each([["America/Chicago", /4:00\sAM CT/], ["America/New_York", /5:00\sAM ET/]])("the same instant reads on the barn's clock, zone named, in %s", async (zone, hour) => {
   api.get.mockImplementation((url) => Promise.resolve({ data: url.includes("find-a-time")
     ? { times: [{ ...open, start_time: "2026-11-10T10:00:00+00:00" }], barn_timezone: zone } : { requests: [] } }));
   await openPanel();

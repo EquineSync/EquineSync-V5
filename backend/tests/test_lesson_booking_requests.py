@@ -112,6 +112,16 @@ def test_my_lessons_says_whether_this_person_may_ask(client, db, monkeypatch):
     assert may_ask("guardian_br") is False                              # the environment does not offer it
 
 
+def test_my_lessons_gives_the_barns_clock(client, db):
+    def zone():
+        return ok(client.get("/api/my-lessons", headers=h()))["barn_timezone"]
+    assert zone() == "UTC"
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Chicago"}})
+    assert zone() == "America/Chicago"
+    db.barns.update_one({"id": BARN}, {"$unset": {"timezone": ""}})
+    assert zone() == "America/New_York"                                 # the default, which the screen names rather than hides
+
+
 def test_find_a_lesson_time_offers_only_the_riders_this_person_may_ask_for(client, db, opening):
     def offered(user):
         return {tuple(t["for_rider_ids"]) for t in ok(client.get("/api/my-lessons/find-a-time", headers=h(user)))["times"]}
