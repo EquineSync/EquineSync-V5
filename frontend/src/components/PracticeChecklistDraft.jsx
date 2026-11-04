@@ -57,7 +57,7 @@ function Review({ draft, onDone, onDiscard }) {
   return (
     <div className="mt-2 space-y-2" data-testid="practice-draft-review">
       <div className="text-[12.5px] text-equine-inkMuted">
-        Edit each item. Only what you confirm reaches the rider, with a small note: drafted with AI, confirmed by your trainer.
+        Edit each item. Only what you confirm reaches the rider, with a small note: “AI assisted. Trainer confirmed.”
       </div>
       {rows.map((row, i) => (
         <div key={i} className="rounded-lg border border-equine-hairline px-3 py-2">

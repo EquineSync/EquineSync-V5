@@ -283,4 +283,4 @@ def test_a_trainer_confirmed_ai_item_keeps_its_note_here_too(client, db):
     add(client, "r_adult", "ps-add-own", "Sitting trot")
     homework = prep(client)["shared_sources"]["homework"]
     assert [(x["text"], x.get("ai_note")) for x in homework] == [
-        ("Heels down", "Drafted with AI, confirmed by your trainer."), ("Sitting trot", None)]
+        ("Heels down", "AI assisted. Trainer confirmed."), ("Sitting trot", None)]

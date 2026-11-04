@@ -386,10 +386,10 @@ def lane(db, monkeypatch):
 def test_a_confirmed_draft_carries_the_note_to_the_family_and_staff(client, lane):
     _draft(lane)
     item = ok(_save(client, "pa-ai-1"))
-    assert item["ai_drafted"] is True and item["ai_note"] == "Drafted with AI, confirmed by your trainer."
+    assert item["ai_drafted"] is True and item["ai_note"] == "AI assisted. Trainer confirmed."
     assert "ai_draft_job_id" not in item
     family = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
-    assert [(i["text"], i["ai_note"]) for i in family["items"]] == [("Two-point, 3 x 1 minute", "Drafted with AI, confirmed by your trainer.")]
+    assert [(i["text"], i["ai_note"]) for i in family["items"]] == [("Two-point, 3 x 1 minute", "AI assisted. Trainer confirmed.")]
     assert "ai_draft_job_id" not in json.dumps(family) and "ai_sources" not in json.dumps(family)
     staff = ok(client.get("/api/riders/r_adult/practice", headers=h()))["items"][0]
     assert staff["ai_drafted"] is True and staff["ai_sources"] == CITED  # traceable after saving, by staff
