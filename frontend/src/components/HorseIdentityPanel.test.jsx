@@ -77,6 +77,42 @@ test("a merged profile shows where it went and offers no writes", async () => {
   expect(screen.queryByTestId("horse-correction-submit")).not.toBeInTheDocument();
 });
 
+test("C81: the merge sends the version the person previewed", async () => {
+  mockLoads(identity());
+  const real = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => (url.includes("merge-preview") ? Promise.resolve({ data: { moves: { care: 2 }, refused: [], version: "v7" } }) : real(url)));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("horse-duplicate-candidate-h2"));
+  await screen.findByTestId("merge-preview");
+  await userEvent.type(screen.getByTestId("horse-reconcile-reason"), "Twice");
+  await userEvent.click(screen.getByTestId("horse-reconcile-submit"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("merge", { source_horse_id: "h2", reason: "Twice", preview_version: "v7" }));
+});
+
+test("C81: while a run is moving records the panel drives it, and a finished one says what was left", async () => {
+  mockLoads(identity({ merge_run: { id: "r1", state: "running", moved: 200, left: 0 } }));
+  api.post.mockResolvedValueOnce({ data: { id: "r1", state: "completed_with_items_left", moved: 240, left: 2 } });
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  expect(await screen.findByTestId("merge-run-status")).toHaveTextContent("Moving records: 200 so far");
+  await waitFor(() => expect(screen.getByTestId("merge-run-status")).toHaveTextContent("Records moved: 240. 2 stayed on the old profile"));
+  expect(api.post).toHaveBeenCalledWith("/horses/h1/merge-runs/r1/continue");
+});
+
+test("C81: a pass that fails offers Continue, and a finished run isn't driven", async () => {
+  mockLoads(identity({ merge_run: { id: "r1", state: "running", moved: 1, left: 0 } }));
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce({ data: { id: "r1", state: "completed", moved: 3, left: 0 } });
+  const { unmount } = render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  await userEvent.click(await screen.findByTestId("merge-run-continue"));
+  await waitFor(() => expect(screen.getByTestId("merge-run-status")).toHaveTextContent("Records moved: 3."));
+  unmount();
+  api.post.mockReset();
+  mockLoads(identity({ merge_run: { id: "r2", state: "completed", moved: 3, left: 0 } }));
+  render(<MemoryRouter><HorseIdentityPanel horseId="h1" /></MemoryRouter>);
+  expect(await screen.findByTestId("merge-run-status")).toHaveTextContent("Records moved: 3.");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
 test("C81: choosing a duplicate shows what the merge would move and refuse, and nothing while the server doesn't offer it", async () => {
   mockLoads(identity());
   const real = api.get.getMockImplementation();

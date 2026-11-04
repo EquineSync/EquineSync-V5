@@ -128,6 +128,9 @@ async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[
             "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
 
 
+tell = _tell
+
+
 async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> None:
     """The owner side, or barn management while there is no owner on file. A failed notice leaves the request standing."""
     from core import barn_members

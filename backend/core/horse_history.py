@@ -63,6 +63,9 @@ def _lifecycle_item(row: Dict[str, Any], horse_id: str, staff: bool, passport_re
         title = "Passport recorded"
     elif kind == "horse.merge_applied":
         title = "A duplicate profile was merged into this horse"
+    elif kind == "horse.merge_records_moved":
+        left = payload.get("left") or 0
+        title = f"Records moved from the merged profile: {payload.get('moved') or 0}" + (f", {left} left for someone to sort out" if left else "")
     elif kind == "horse.transfer_completed":
         title = "Ownership transferred"
     else:

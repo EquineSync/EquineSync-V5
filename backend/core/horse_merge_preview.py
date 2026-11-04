@@ -48,6 +48,8 @@ async def refusals(db, *, target: Dict[str, Any], source: Dict[str, Any]) -> Lis
     refused: List[Dict[str, str]] = []
     if await owners_differ(db, target, source):
         refused.append({"code": "owners_differ", "message": "These profiles name different owners. Settle who owns the horse first."})
+    if await db.horse_merge_runs.count_documents({"target_horse_id": source_id, "state": "running"}):
+        refused.append({"code": "records_still_moving", "message": "Records are still moving onto this profile from an earlier merge. Try again when that has finished."})
     for collection, hold in registry.HOLDS.items():
         query = {hold.get("barn", "barn_id"): barn_id, hold.get("field", "horse_id"): source_id, **hold["open"]}
         if await db[collection].count_documents(query):

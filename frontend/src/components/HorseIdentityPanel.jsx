@@ -10,7 +10,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { BookOpen, GitMerge, History } from "lucide-react";
 import { toast } from "sonner";
-import { fmtDate } from "../lib/api";
+import { api, fmtDate } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import HorsePassportView from "./HorsePassportView";
 
@@ -62,6 +62,7 @@ export default function HorseIdentityPanel({ horseId, onChanged, refresh = 0 }) 
         </ul>
       </Card>}
       <CorrectionsCard key={`${horseId}-CorrectionsCard`} horseId={horseId} horse={data.horse} fields={data.identity_fields} corrections={data.corrections} onSaved={changed} disabled={merged || data.corrections_open === false} />
+      {data.merge_run && <MergeRunStatus key={data.merge_run.id} horseId={horseId} run={data.merge_run} onDone={load} />}
       <ReconcileCard key={`${horseId}-ReconcileCard`} read={read} horseId={horseId} horse={data.horse} candidates={data.duplicate_candidates} mergedFrom={data.merged_from} horses={horses} onSaved={changed} disabled={merged} />
     </div>
   );
@@ -176,15 +177,45 @@ function CorrectionsCard({ horseId, horse, fields, corrections, onSaved, disable
   );
 }
 
+// Founder C81: one pass at a time while this panel is open; a sweep on the server finishes it otherwise.
+function MergeRunStatus({ horseId, run, onDone }) {
+  const [current, setCurrent] = useState(run);
+  const [stalled, setStalled] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  useEffect(() => {
+    let live = true;
+    let timer;
+    const step = async (row) => {
+      if (!live) return;
+      if (row.state !== "running") { onDone?.(); return; }
+      try {
+        const { data } = await api.post(`/horses/${horseId}/merge-runs/${row.id}/continue`);
+        if (live) { setCurrent(data); timer = setTimeout(() => step(data), 800); }
+      } catch { if (live) setStalled(true); }
+    };
+    if (run.state === "running") step(run);
+    return () => { live = false; clearTimeout(timer); };
+  }, [horseId, run, onDone, attempt]);
+  const text = current.state === "running" ? `Moving records: ${current.moved} so far. You can leave this page; it carries on.`
+    : current.state === "completed" ? `Records moved: ${current.moved}.`
+      : `Records moved: ${current.moved}. ${current.left} stayed on the old profile for someone to sort out.`;
+  return (
+    <p className="text-[13px] mb-3" data-testid="merge-run-status">
+      {text}
+      {stalled && current.state === "running" && <button type="button" className="underline ml-2" data-testid="merge-run-continue" onClick={() => { setStalled(false); setAttempt((n) => n + 1); }}>Continue</button>}
+    </p>
+  );
+}
+
 // Founder C81: what a merge would do, before it does. Only while the server offers it (merge_moves_records).
 function MergePreview({ horseId, sourceId, read, onRefused }) {
   const [preview, setPreview] = useState(null);
   useEffect(() => {
     let live = true;
     setPreview(null);
-    onRefused(false);
+    onRefused(false, undefined);
     if (sourceId) read(`/horses/${horseId}/merge-preview?source_horse_id=${encodeURIComponent(sourceId)}`)
-      .then((r) => { if (live) { setPreview(r.data); onRefused((r.data?.refused || []).length > 0); } })
+      .then((r) => { if (live) { setPreview(r.data); onRefused((r.data?.refused || []).length > 0, r.data?.version); } })
       .catch(() => { if (live) setPreview(null); });
     return () => { live = false; };
   }, [horseId, sourceId, read, onRefused]);
@@ -212,10 +243,12 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
     setForm: saved => { setSourceId(saved.sourceId || ""); setReason(saved.reason || ""); }, enabled: !disabled, onSuccess: () => onSaved(), label: "Duplicate horse reconciliation" });
   const options = horses.filter((h) => h.id !== horseId && h.lifecycle_state !== "merged");
   const [refused, setRefused] = useState(false);
+  const [previewVersion, setPreviewVersion] = useState(undefined);
+  const previewed = useCallback((no, version) => { setRefused(no); setPreviewVersion(version); }, []);
   const canSubmit = sourceId && reason.trim().length > 0 && !busy && !editor.disabled && !refused;
   const submit = async (e) => {
     e.preventDefault(); if (!canSubmit) return; setBusy(true);
-    try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim() })) return; toast.success("Duplicate reconciled into this profile"); setSourceId(""); setReason(""); onSaved(); }
+    try { if (!await editor.execute("merge", { source_horse_id: sourceId, reason: reason.trim(), ...(previewVersion ? { preview_version: previewVersion } : {}) })) return; toast.success("Duplicate reconciled into this profile"); setSourceId(""); setReason(""); onSaved(); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not reconcile"); }
     finally { setBusy(false); }
   };
@@ -243,7 +276,7 @@ function ReconcileCard({ horseId, horse, candidates, mergedFrom, horses, onSaved
           </label>
           <label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="horse-reconcile-reason" className={input} /></label>
           <div className="flex items-end"><button type="submit" disabled={!canSubmit} data-testid="horse-reconcile-submit" className="btn-primary w-full disabled:opacity-40">{busy ? "Reconciling…" : `Merge into ${horse.name || "this profile"}`}</button></div>
-          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={setRefused} /></div>
+          <div className="md:col-span-3"><MergePreview horseId={horseId} sourceId={sourceId} read={read} onRefused={previewed} /></div>
         </form>
       )}
       {mergedFrom.length > 0 && (
