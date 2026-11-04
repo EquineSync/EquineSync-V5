@@ -41,14 +41,21 @@ const openReview=async()=>{
   await userEvent.click(await screen.findByTestId("invoice-group-toggle-owner"));
   await userEvent.click(screen.getByTestId("send-aging"));
 };
-test.each([["barn_manager",true],["bookkeeper",false]])("a barn with no zone is told before the invoice goes out (%s)",async(role,canSet)=>{
-  useAuth.mockReturnValue({user:{id:"issuer",barn_id:"barn-a",role,minor_status:"adult"}});
+test("a barn with no zone is told before the invoice goes out",async()=>{
   currentBasis=basis({status:"unavailable",issuer_timezone:null,zone_missing:true});
   show();await openReview();
   expect(await screen.findByTestId("barn-zone-missing")).toHaveTextContent("even if one is set later");
-  expect(screen.queryAllByRole("link",{name:"Set the barn's time zone"})).toHaveLength(canSet?1:0);
+  expect(screen.getByRole("link",{name:"Set the barn's time zone"})).toHaveAttribute("href","/settings");
 });
-test("a trainer's unavailable basis is not called a missing barn zone",async()=>{
+test("a signup with no barn yet isn't sent to a card it can't use",async()=>{
+  useAuth.mockReturnValue({user:{id:"issuer",barn_id:"acct_owner_x",role:"barn_owner",workspace:"private",minor_status:"adult"}});
+  currentBasis=basis({status:"unavailable",issuer_timezone:null,zone_missing:true});
+  show();await openReview();
+  await screen.findByTestId("invoice-aging-review");
+  await screen.findByText(/overdue status will be unavailable/);
+  expect(screen.queryByTestId("barn-zone-missing")).not.toBeInTheDocument();
+});
+test("an unavailable basis that isn't about the barn's zone doesn't ask for one",async()=>{
   currentBasis=basis({status:"unavailable",issuer_timezone:null,zone_missing:false});
   show();await openReview();
   await screen.findByTestId("invoice-aging-review");

@@ -13,5 +13,8 @@ export const browserZone = () => {
   }
 };
 
+// Who can set the barn's clock. A barn owner in a private workspace has no barn yet: it is a signup, and saving would make a false barn.
+export const canSetBarnClock = (user) => ["admin", "barn_manager"].includes(user?.role) || (user?.role === "barn_owner" && user?.workspace !== "private");
+
 // The list, with a saved zone that is not on it kept at the top so it can never be lost by opening a form.
 export const zoneOptions = (current) => (!current || ZONES.includes(current) ? ZONES : [current, ...ZONES]);

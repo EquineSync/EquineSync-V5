@@ -1,6 +1,11 @@
-import { browserZone, zoneOptions, ZONES } from "./barnZones";
+import { browserZone, canSetBarnClock, zoneOptions, ZONES } from "./barnZones";
 
 afterEach(() => jest.restoreAllMocks());
+
+test.each([["admin", "barn", true], ["barn_manager", "barn", true], ["barn_manager", "private", true], ["barn_owner", "barn", true],
+  ["barn_owner", "private", false], ["trainer", "barn", false], ["parent", "barn", false]])("the barn clock for %s in a %s workspace: %p", (role, workspace, allowed) => {
+  expect(canSetBarnClock({ role, workspace })).toBe(allowed);
+});
 
 test("a saved zone that is not on the list stays on it, first", () => {
   expect(zoneOptions("America/Boise")).toEqual(["America/Boise", ...ZONES]);

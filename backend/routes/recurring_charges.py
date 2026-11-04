@@ -1040,7 +1040,7 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
             resource_type="barn", resource_id=barn_id,
             metadata={"auto_generate_monthly": settings["auto_generate_monthly"]},
         )
-        return {**_settings_view({"billing_settings": settings}), "zone_missing": await _zone_missing(user)}
+        return _settings_view({"billing_settings": settings})
 
     async def _automatic_pass(today: date) -> Dict[str, Any]:
         """One pass over the barns that turned the option on. Each barn's run

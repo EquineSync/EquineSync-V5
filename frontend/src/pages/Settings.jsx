@@ -18,6 +18,7 @@ import OwnerUpdateEmailCard from "../components/OwnerUpdateEmailCard";
 import SmsProofCard from "../components/SmsProofCard";
 import PushProofCard from "../components/PushProofCard";
 import { SETUP_ROUTE } from "../lib/roleLanding";
+import { canSetBarnClock } from "../lib/barnZones";
 
 const VISIBILITY_POLICY_ROLES = new Set(["admin", "barn_admin", "barn_owner", "barn_manager"]);
 
@@ -154,7 +155,7 @@ export default function Settings() {
       {/* G1 WS-E (HLF-114): restricted or disputed guardian authority */}
       {["admin", "barn_manager", "trainer"].includes(user?.role) && <GuardianAuthorityPanel className="mt-6" />}
       {/* G1 WS-E: barn time zone and quiet hours */}
-      {(["admin", "barn_manager"].includes(user?.role) || (user?.role === "barn_owner" && user?.workspace !== "private")) && <QuietHoursCard className="mt-6" />}
+      {canSetBarnClock(user) && <QuietHoursCard className="mt-6" />}
 
       {canBulkImport && (
         <Card className="mt-6" data-testid="bulk-import-card">

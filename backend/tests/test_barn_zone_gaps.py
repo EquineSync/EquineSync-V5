@@ -48,7 +48,7 @@ def test_barn_says_whether_a_zone_was_ever_saved(client, db, zone, seen):
 def test_put_barn_never_writes_a_zone_nobody_sent(client, db, sent):
     barn(db)
     ok(client.put("/api/barn", headers=h(), json={"name": "Renamed", **sent}))
-    assert stored(db) is None
+    assert "timezone" not in db.barns.find_one({"id": BARN})
 
 
 @pytest.mark.parametrize("sent", [{}, {"timezone": ""}, {"timezone": None}])
@@ -98,4 +98,3 @@ def test_a_trainer_is_not_told_to_set_the_barns_zone(client, db):
 def test_the_recurring_screen_says_when_the_barn_has_no_zone(client, db, zone, missing):
     barn(db, **({} if zone is None else {"timezone": zone}))
     assert ok(client.get("/api/billing/settings", headers=h()))["zone_missing"] is missing
-    assert ok(client.put("/api/billing/settings", headers=h(), json={"auto_generate_monthly": True}))["zone_missing"] is missing

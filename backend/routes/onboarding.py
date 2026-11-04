@@ -630,11 +630,11 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
         barn_id = resolve_barn_id(user)
         doc = body.model_dump()
         if not doc.get("timezone"):
-            # Only a zone someone submitted is written. A stored one stays, carried across if this save moves a legacy barn.
-            stored = (await find_barn_doc(db, barn_id) or {}).get("timezone")
+            # Only a zone someone submitted is written. A stored one stays, carried across only if this save moves a legacy barn.
+            current = await find_barn_doc(db, barn_id) or {}
             doc.pop("timezone", None)
-            if stored:
-                doc["timezone"] = stored
+            if current.get("timezone") and not current.get("profile_in_barns"):
+                doc["timezone"] = current["timezone"]
         from core.barn_clock import valid_hhmm, valid_timezone
         if doc.get("timezone") and not valid_timezone(doc["timezone"]):
             raise HTTPException(422, "timezone must be an IANA zone such as America/Chicago")
