@@ -24,6 +24,7 @@ class Attach(BaseModel):
     issuer:str=''
     supersedes_document_id:str=''
     correction_reason:str=''
+    expiry:str=''   # FF-10-R007 slice 3: "unknown" in place of expires_at; refused as unknown while the lane is off
 class RequestDocument(BaseModel):
     kind:str
     note:str=''
@@ -40,6 +41,9 @@ async def attach_preflight(db,user,context,body):
     docs.validate_upload('document',metadata['type'],metadata['size'])
     if body.kind not in docs.DOCUMENT_KINDS:fail(422,'document_kind','Choose a supported horse document kind.')
     docs._clean_date(body.issued_at or None,'issued_at');docs._clean_date(body.expires_at or None,'expires_at')
+    from core import care_document_review
+    care_document_review.refuse_unknown_field_when_off('expiry' in body.model_fields_set)
+    care_document_review.upload_fields(body.issued_at,body.expires_at,body.expiry)
     if body.supersedes_document_id:
         prior=await docs._document_on_horse(db,horse,body.supersedes_document_id)
         if prior.get('kind')!=body.kind or prior.get('status') not in {docs.STATUS_UPLOADED,docs.STATUS_DECLINED} or not body.correction_reason.strip():fail(409,'document_correction','Review the current document and explain its correction.')
@@ -62,6 +66,8 @@ def register(router,db,get_current_user):
              'storage_provider':'protected_recovery','private_draft_id':private['draft_id'],'private_attachment_id':item['attachment_id'],
              'supersedes_document_id':body.supersedes_document_id or None,'correction_reason':body.correction_reason.strip() or None,
              'recovery_request_id':request_id}
+        from core import care_document_review  # FF-10-R007 slice 3: awaiting review, when on
+        row.update(care_document_review.upload_fields(body.issued_at,body.expires_at,body.expiry))
         await effects.prepare_attachment(db,user,horse,row,metadata['sha256'])
         try:await db[docs.COLLECTION].insert_one(row)
         except DuplicateKeyError:pass

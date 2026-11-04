@@ -10,7 +10,7 @@ No Premium check anywhere: these are the owner's documents (FD-2026-09-20-12).
 """
 from __future__ import annotations
 
-from typing import Optional
+from typing import Any, Optional
 
 from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
@@ -31,6 +31,8 @@ class UploadIntentIn(BaseModel):
     # G1 WS-E (ES-FEAT-DOCUMENTS-012): a correction replaces a document with a reason.
     supersedes_document_id: Optional[str] = Field(None, max_length=64)
     correction_reason: Optional[str] = Field(None, max_length=1000)
+    # FF-10-R007 slice 3 (CARE_DOCUMENT_REVIEW_ENABLED): "unknown" in place of an expiry date. Off, ignored as before.
+    expiry: Any = None
 
 
 class ReasonIn(BaseModel):
@@ -94,11 +96,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/documents/upload-intent", status_code=201)
     async def create_upload_intent(horse_id: str, body: UploadIntentIn, request: Request, user=Depends(get_current_user)):
         horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)
+        from core import care_document_review  # FF-10-R007 slice 3: source dates required, when on
+        review_fields = care_document_review.upload_fields(body.issued_at, body.expires_at, body.expiry)
         result = await hdocs.create_upload_intent(
             db, user, horse, viewer, kind=body.kind, filename=body.filename, mime_type=body.mime_type,
             supersedes_document_id=body.supersedes_document_id, correction_reason=body.correction_reason,
             byte_size=body.byte_size, title=body.title, issued_at=body.issued_at, expires_at=body.expires_at,
-            issuer=body.issuer,
+            issuer=body.issuer, review_fields=review_fields,
         )
         doc = result["document"]
         await audit.record(
