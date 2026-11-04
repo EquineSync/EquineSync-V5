@@ -32,9 +32,9 @@ Messaging and state notices (FF-11-R007):
   stored only on an explicit send, through Communications' minor-safe path
   (send_message_once over compose_message). It carries
   ``care_owner_request_id``, so the request's conversation is the same
-  messages the Inbox and Sent show. The owner side starting a message is
-  held: the shared path's care contacts are staff-only and owner-initiated
-  conversations wait on Communications (ordinary_initialization_authority_pending).
+  messages the Inbox and Sent show. An owner starting a message isn't part
+  of a request: with COMMS_FEATURES=owner_conversations on, they start one
+  about the horse from Messages (core/owner_conversations), unlinked from it.
   An owner's reply through the participant-reply adapter is not linked to
   the request.
 - Each state change leaves an in-app notice, never an email or text: on

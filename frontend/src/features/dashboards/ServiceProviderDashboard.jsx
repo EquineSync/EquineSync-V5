@@ -8,6 +8,7 @@ import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
 import ProviderCredentialsCard from "./ProviderCredentialsCard";
+import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import {useInputRecovery} from "../../context/InputRecoveryContext";
 import {useAuth} from "../../context/AuthContext";
@@ -118,6 +119,8 @@ function ProviderWorkspace() {
             <Stat label="Farrier Records" value={counts.recent_farrier_records || 0} caption="Provider-safe context" accent="lilac" icon={CalendarDays} testid="provider-stat-farrier" />
             <Stat label="Visit Notes" value={counts.visit_notes || 0} caption="Provider-authored" accent="amber" icon={FileText} testid="provider-stat-notes" />
           </div>
+
+          <ProviderVisitsPointer />
 
           <SectionEyebrow>Shared Context</SectionEyebrow>
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">
