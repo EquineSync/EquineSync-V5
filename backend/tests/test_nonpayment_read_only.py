@@ -2845,23 +2845,42 @@ def test_a_payment_intent_stripe_doesnt_have_is_not_ours(monkeypatch):
 
 def test_a_failed_read_of_a_disputed_payment_asks_stripe_to_send_it_again(monkeypatch):
     """#960 round 12: a blip must not drop a chargeback. The event fails, so Stripe retries, and the retry records it."""
-    from routes import subscriptions_webhook_handlers as handlers
+    import stripe
     from fastapi import HTTPException
+    from routes import subscriptions_webhook_handlers as handlers
 
-    db, process_event = _fee_event_db(monkeypatch)
+    for blip_error in (stripe.error.APIConnectionError("down"), stripe.error.RateLimitError("slow down"),
+                       stripe.error.APIError("a 500")):
+        db, process_event = _fee_event_db(monkeypatch)
 
-    def blip(pi_id):
-        raise ConnectionError("Stripe unreachable")
+        def blip(pi_id):
+            raise blip_error
 
-    monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", blip)
-    dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 5000, "status": "needs_response"}
-    event = {"id": "evt_dispute", "type": "charge.dispute.created", "created": 1790000100, "data": {"object": dispute}}
-    with pytest.raises(HTTPException) as failed:
-        asyncio.run(process_event(db, event))
-    assert failed.value.status_code == 502 and db.subscription_payment_ledger.rows == []
-    monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
-    status, _ = asyncio.run(process_event(db, event))
-    assert status == 200 and _ledger(db)["disputed"]["account_id"] == "barn-dunning-1"
+        monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", blip)
+        dispute = {"id": "dp_fee", "object": "dispute", "payment_intent": "pi_fee", "amount": 5000, "status": "needs_response"}
+        event = {"id": "evt_dispute", "type": "charge.dispute.created", "created": 1790000100, "data": {"object": dispute}}
+        with pytest.raises(HTTPException) as failed:
+            asyncio.run(process_event(db, event))
+        assert failed.value.status_code == 502 and db.subscription_payment_ledger.rows == []
+        monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", lambda pi_id: {"id": pi_id, "metadata": FEE_METADATA})
+        status, _ = asyncio.run(process_event(db, event))
+        assert status == 200 and _ledger(db)["disputed"]["account_id"] == "barn-dunning-1"
+
+
+def test_a_failure_a_retry_cant_cure_is_not_retried(monkeypatch):
+    """A refused key, or none: every dispute that isn't a fee would otherwise retry for three days. It goes on as a
+    charge that isn't a fee, as a missing payment intent does."""
+    import stripe
+    from routes import subscriptions_webhook_handlers as handlers
+
+    for refusal in (stripe.error.AuthenticationError("bad key"), ValueError("STRIPE_API_KEY is required")):
+        db, process_event = _fee_event_db(monkeypatch)
+
+        def refused(pi_id):
+            raise refusal
+
+        monkeypatch.setattr(handlers, "_retrieve_stripe_payment_intent", refused)
+        assert asyncio.run(handlers._reinstatement_fee_payment(db, "pi_other", None)) == (None, None)
 
 
 def test_a_settle_that_lost_to_another_settle_lifts_nothing(monkeypatch):

@@ -1390,6 +1390,9 @@ async def _subscription_account_for_payment(db, payment_intent_id: Optional[str]
     return None
 
 
+_STRIPE_BLIPS = (stripe.error.APIConnectionError, stripe.error.RateLimitError, stripe.error.APIError)
+
+
 async def _record_fee_paid(db, pi_id: Optional[str], barn_id: Optional[str], fee_for: str, amount: Optional[int],
                            created: Optional[int], **refs) -> None:
     """A fee-only payment's fact, once under its payment intent. Called on the session, and again from its refund
@@ -1404,17 +1407,19 @@ async def _reinstatement_fee_payment(db, pi_id: Optional[str], metadata: Optiona
     """The (barn, ended subscription) a fee-only Checkout's payment belongs to, or (None, None) for any other
     charge. #960: it has no invoice to tie it back. Our payment row says so, else a charge's own metadata, which
     Stripe copies from the payment intent; a dispute has none of its own (``metadata`` None), so that is read
-    from the payment intent. Stripe having no such intent means a charge from elsewhere, not ours; any other
-    failure may be a blip, so it's raised for Stripe to send the event again, or the dispute would be lost."""
+    from the payment intent. A blip (``_STRIPE_BLIPS``) is raised for Stripe to send the event again, or the dispute
+    would be lost. Anything else, such as Stripe having no such intent (a charge from elsewhere) or a key it
+    refuses, won't be cured by a retry, so the dispute goes on as one that isn't a fee."""
     row = await db.payments.find_one({"stripe_payment_intent_id": pi_id}, {"_id": 0, "barn_id": 1, "dunning_fee_for": 1}) if pi_id else None
     if row and row.get("dunning_fee_for"):
         return row.get("barn_id"), row["dunning_fee_for"]
     if metadata is None and pi_id:
         try:
             metadata = _as_dict(_retrieve_stripe_payment_intent(pi_id)).get("metadata") or {}
+        except _STRIPE_BLIPS as error:
+            raise _TransientStripeError(type(error).__name__) from error
         except Exception as error:
-            if getattr(error, "code", None) != "resource_missing":
-                raise _TransientStripeError(type(error).__name__) from error
+            logger.warning("a disputed payment could not be read (%s); handled as another charge", type(error).__name__)
     metadata = metadata or {}
     if metadata.get("dunning_fee_for") and metadata.get("barn_id"):
         return metadata["barn_id"], metadata["dunning_fee_for"]
