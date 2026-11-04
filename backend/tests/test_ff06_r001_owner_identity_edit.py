@@ -115,6 +115,52 @@ def test_a_change_to_the_same_value_is_not_a_change(client, isolated_app_databas
     assert db.horses.find_one({"id": "h_comet"})["profile_version"] == 3
 
 
+def test_a_horse_keeps_its_name(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db)
+    assert _edit(client, _owner(), {"name": "  "}).status_code == 422
+
+
+def test_a_version_older_code_wrote_as_text_reads_as_zero(client, isolated_app_database, switched_on):
+    db = isolated_app_database
+    _seed(db, profile_version="draft")
+    response = client.get(f"{URL}/authority", headers=_owner())
+    assert response.status_code == 200 and response.json()["version"] == 0
+
+
+def test_a_row_with_only_notes_is_not_a_recorded_passport(client, isolated_app_database, switched_on, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    assert _edit(client, _owner(), {"breed": "Arabian"}, note="Registry paper").status_code == 200
+    identity = client.get(URL, headers=_headers(ADMIN, "admin")).json()
+    assert identity["passport"] is None and identity["identity_notes"][0]["note"] == "Registry paper"
+    # Management reads the notes; a trainer, who cannot read the passport, does not; nobody gets the replaced values.
+    seen = client.get(f"{URL}/authority", headers=_headers(ADMIN, "admin")).json()
+    assert [row["note"] for row in seen["notes"]] == ["Registry paper"] and "previous" not in seen["notes"][0]
+    assert client.get(f"{URL}/authority", headers=_headers(TRAINER, "trainer")).json()["notes"] == []
+    monkeypatch.setenv(hlc_features.ENV_VAR, "identity_authority,passport_projection")
+    projected = client.get("/api/horses/h_comet/passport?purpose=owner_view", headers=_owner()).json()
+    assert projected["passport_recorded"] is False and projected["identity_notes"][0]["note"] == "Registry paper"
+    # Recording the passport keeps the notes, and it is a recorded passport from then on.
+    saved = client.post("/api/horses/h_comet/passport", json={"passport_number": "P-1"}, headers=_headers(ADMIN, "admin"))
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["identity_notes"][0]["note"] == "Registry paper"
+    assert client.get("/api/horses/h_comet/passport?purpose=owner_view", headers=_owner()).json()["passport_recorded"] is True
+
+
+def test_a_change_the_trial_would_refuse_is_refused_here_too(client, isolated_app_database, switched_on, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    from fastapi import HTTPException
+    from core import limited_trial
+
+    def expired(user):
+        raise HTTPException(402, "Trial over")
+
+    monkeypatch.setattr(limited_trial, "require_write_allowed", expired)
+    assert _edit(client, _owner(), {"name": "Star"}).status_code == 402
+
+
 def test_a_stale_screen_is_refused(client, isolated_app_database, switched_on):
     db = isolated_app_database
     _seed(db)
@@ -148,9 +194,13 @@ def test_a_date_of_birth_is_a_date_a_year_or_a_two_year_age_range(client, isolat
 
     horse = birth(3, age_range={"low": 18, "high": 20})
     assert horse["age_range"]["low"] == 18 and horse["age_range"]["as_of"] and horse["date_of_birth_precision"] == "age_range"
-    assert horse["date_of_birth"] is None and horse["dob"] is None
+    assert horse["date_of_birth"] is None and horse["dob"] == "18 to 20 years"   # older readers still say it
+    row = db.horse_corrections.find_one({"horse_id": "h_comet"})
+    assert row["updates"] == {"date_of_birth": "18 to 20 years"}   # the history names the range, not a blank
+    assert client.get(URL, headers=_headers(ADMIN, "admin")).json()["horse"]["date_of_birth"] == "18 to 20 years"
     horse = birth(4, date_of_birth="2008")
     assert (horse["date_of_birth"], horse["date_of_birth_precision"], horse["age_range"]) == ("2008", "year", None)
+    assert horse["dob"] == "2008"
     horse = birth(5, date_of_birth="2008-04-02")
     assert (horse["date_of_birth"], horse["date_of_birth_precision"]) == ("2008-04-02", "day")
     for bad in ({"date_of_birth": "2008-04"}, {"date_of_birth": "2999"}, {"date_of_birth": "2015-02-30"},
@@ -180,32 +230,22 @@ def test_with_no_owner_on_file_the_barn_acts_as_owner_and_the_history_says_so(cl
     assert client.get(f"{URL}/authority", headers=_headers(TRAINER, "trainer")).json()["acting"] is None
 
 
-def test_a_minor_owner_does_not_act_alone(client, isolated_app_database, switched_on, monkeypatch):
+def test_a_verified_guardian_edits_and_the_minor_owner_does_not(client, isolated_app_database, switched_on):
     db = isolated_app_database
     _seed(db, owner=MINOR)
-    _user(db, MINOR, "horse_owner", minor_status="minor_13_to_17")
-    from core import minor_communication
-    real = minor_communication.resolve_minor_recipients
-
-    async def known_minor(db_, *, barn_id, user_ids):
-        return [{"user_id": uid} for uid in user_ids if uid == MINOR] or await real(db_, barn_id=barn_id, user_ids=user_ids)
-
-    monkeypatch.setattr(minor_communication, "resolve_minor_recipients", known_minor)
-    assert _edit(client, _headers(MINOR, "horse_owner"), {"name": "Star"}).status_code in (403, 404)
-    assert db.horses.find_one({"id": "h_comet"})["name"] == "Comet"
-
-
-def test_a_guardian_who_speaks_for_the_horse_may_edit(client, isolated_app_database, switched_on, monkeypatch):
-    db = isolated_app_database
-    _seed(db, owner=MINOR)
+    _user(db, MINOR, "horse_owner", minor_status="under_13")
+    db.users.update_one({"id": MINOR}, {"$set": {"student_profile_id": "sp-kid"}})
     _user(db, "r001_parent", "parent")
-    from core import care_item_instructions as cii
-
-    async def speaks(db_, user, horse, barn_id):
-        return user["id"] == "r001_parent"
-
-    monkeypatch.setattr(cii, "speaks_for_horse", speaks)
-    assert _edit(client, _headers("r001_parent", "parent"), {"name": "Star"}).status_code == 200
+    db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "user_id": MINOR, "linked_user_id": MINOR,
+                                    "minor_status": "under_13"})
+    db.guardian_links.insert_one({"id": "gl-kid", "student_profile_id": "sp-kid", "guardian_user_id": "r001_parent",
+                                  "barn_id": BARN, "status": "active", "authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]})
+    assert _edit(client, _headers(MINOR, "horse_owner"), {"name": "Star"}).status_code == 404   # the panel never shows
+    assert db.horses.find_one({"id": "h_comet"})["name"] == "Comet"
+    parent = _headers("r001_parent", "parent")
+    assert client.get(f"{URL}/authority", headers=parent).json()["acting"] == "owner"
+    response = _edit(client, parent, {"name": "Star"})
+    assert response.status_code == 200, response.text
 
 
 def test_another_barn_and_a_merged_profile_get_the_404_of_any_other_horse(client, isolated_app_database, switched_on):

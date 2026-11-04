@@ -134,9 +134,11 @@ async def _life_status(db, horse: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _field(horse: Dict[str, Any], field: str) -> Any:
-    span = horse.get("age_range") if field == "date_of_birth" else None
-    if isinstance(span, dict):   # founder C83: stated as an age, with the day it was stated
-        return f"{span.get('low')} to {span.get('high')} years, as of {span.get('as_of')}"
+    if field == "date_of_birth":   # founder C83: a date, or an age stated on a day
+        from core.horse_identity_authority import AGE_RANGE_FIELD, stated_birth
+        span = horse.get(AGE_RANGE_FIELD)
+        if isinstance(span, dict) and not horse.get("date_of_birth"):
+            return f"{stated_birth(horse)}, as of {span.get('as_of')}"
     for name in FIELD_ALIASES.get(field, (field,)):
         if not _blank(horse.get(name)):
             return horse.get(name)
@@ -197,8 +199,11 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
                                                 "correction cleared; the barn has not reconciled them.")
     for field, entry in fields.items():
         entry.update({"disputed": field in disputes, "disputed_reason": disputes.get(field)})
+    from core import horse_identity_authority as identity
+    recorded = identity.passport_recorded(passport)
     return {"horse_id": horse_id, "purpose": purpose, "generated_at": _now(), "fields": fields,
-            "notice": NOT_AUTHORITY_NOTICE, "passport_recorded": bool(passport),
-            "passport_record": {k: passport.get(k) for k in PASSPORT_META if k in passport} if passport else None,
+            "notice": NOT_AUTHORITY_NOTICE, "passport_recorded": recorded,
+            "passport_record": {k: passport.get(k) for k in PASSPORT_META if k in passport} if recorded else None,
+            "identity_notes": identity.notes_of(passport),
             "life": await _life_status(db, horse), "merged_into_horse_id": horse.get("merged_into_horse_id"),
             "corrections_count": len(corrections)}

@@ -54,6 +54,12 @@ export default function HorseIdentityPanel({ horseId, onChanged }) {
         <PassportCard key={`${horseId}-PassportCard`} horseId={horseId} passport={data.passport} onSaved={changed} disabled={merged} />
       </div>
       <HorsePassportView key={`${horseId}-passport-${passportRead}`} horseId={horseId} purpose="owner_view" />
+      {data.identity_notes?.length > 0 && <Card data-testid="horse-identity-notes">
+        <div className="label-eyebrow mb-1">Passport notes</div>
+        <ul className="space-y-2 text-[13.5px] text-equine-ivory">
+          {data.identity_notes.map((row) => <li key={row.id}>{fmtDate(row.created_at)}: {row.note}</li>)}
+        </ul>
+      </Card>}
       <CorrectionsCard key={`${horseId}-CorrectionsCard`} horseId={horseId} horse={data.horse} fields={data.identity_fields} corrections={data.corrections} onSaved={changed} disabled={merged} />
       <ReconcileCard key={`${horseId}-ReconcileCard`} horseId={horseId} horse={data.horse} candidates={data.duplicate_candidates} mergedFrom={data.merged_from} horses={horses} onSaved={changed} disabled={merged} />
     </div>

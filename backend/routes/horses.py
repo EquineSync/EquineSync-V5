@@ -430,6 +430,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         return clean(await _commit_identity(user, horse_id, reason=body.reason, updates=dict(body.updates),
                                             evidence_url=body.evidence_url))
 
+    def _profile_version(horse: Dict[str, Any]) -> int:
+        from core.horse_profile_writes import VERSION_FIELD
+        try:   # a version written by older code as something other than a number counts from zero
+            return int(horse.get(VERSION_FIELD) or 0)
+        except (TypeError, ValueError):
+            return 0
+
     async def _commit_identity(user, horse_id: str, *, reason: str, updates: Dict[str, Any], evidence_url=None,
                                prepare=None, on_commit=None, stamped: Optional[Dict[str, Any]] = None):
         """One identity change, whoever makes it. ``prepare(current, version)`` may narrow the change to what differs
@@ -450,10 +457,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 raise HTTPException(404, "Horse not found")
             _refuse_merged(current)
             care_editor_commands.guarded_source("horses", current)   # unchanged since the editor read it
-            try:   # a version written by older code as something other than a number counts from zero
-                before_version = int(current.get(VERSION_FIELD) or 0)
-            except (TypeError, ValueError):
-                before_version = 0
+            before_version = _profile_version(current)
             also: Dict[str, Any] = {}
             if prepare:
                 updates, also = prepare(current, before_version)
@@ -526,10 +530,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         """FF-06-R001 (founder C83): the horse's identity, what this person may do with each field, and the notes kept
         with its passport."""
         from core import horse_identity_authority as authority
-        from core.horse_profile_writes import VERSION_FIELD
         horse, acting = await _identity_reader(user, horse_id)
         passport = await db.horse_passports.find_one({"horse_id": horse_id, "barn_id": horse.get("barn_id")}, {"_id": 0})
-        return authority.view(horse, acting, user, passport, version=int(horse.get(VERSION_FIELD) or 0))
+        return authority.view(horse, acting, user, passport, version=_profile_version(horse))
 
     @router.post("/horses/{horse_id}/identity/edit")
     async def edit_identity(horse_id: str, body: HorseIdentityEditIn, user=Depends(get_current_user),
@@ -538,6 +541,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         sex or date of birth needs a note, which stays with the passport. With no owner on file, barn management acts
         as the owner and the history says so."""
         from core import horse_identity_authority as authority
+        limited_trial.require_write_allowed(user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
             raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner changes this "
@@ -570,7 +574,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                  "$setOnInsert": {"id": new_id(), "created_at": correction["created_at"]}},
                                                 upsert=True, session=session)
 
-        return clean(await _commit_identity(user, horse_id, reason=note or "Changed by the owner", updates={},
+        fallback = "Changed by the owner" if acting == authority.OWNER else "Changed by the barn, no owner on file"
+        return clean(await _commit_identity(user, horse_id, reason=note or fallback, updates={},
                                             prepare=prepare, on_commit=keep_the_note,
                                             stamped={"source": "identity_edit", "acting": acting}))
 
@@ -675,6 +680,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         reasoned corrections with their prior values, the merges, and the
         duplicate candidates (same name or same microchip in the barn).
         The writes existed since Gate 6; nothing read them back."""
+        from core import horse_identity_authority as identity
         horse = await _managed_horse(horse_id, user)
         scope = barn_filter(user)
         passport = await db.horse_passports.find_one(barn_filter(user, {"horse_id": horse_id}), {"_id": 0})
@@ -694,10 +700,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 if same_name or same_chip:
                     candidates.append({**other, "match": "microchip" if same_chip else "name"})
         return {
-            "horse": {"id": horse["id"], **{k: horse.get(k) for k in IDENTITY_FIELDS},
+            "horse": {"id": horse["id"], **{k: horse.get(k) for k in IDENTITY_FIELDS}, "date_of_birth": identity.stated_birth(horse),
                       "lifecycle_state": horse.get("lifecycle_state"), "merged_into_horse_id": horse.get("merged_into_horse_id")},
             "identity_fields": list(IDENTITY_FIELDS),
-            "passport": passport,
+            "passport": passport if identity.passport_recorded(passport) else None,
+            "identity_notes": identity.notes_of(passport),
             "corrections": corrections,
             "merged_from": merged_from,
             "merged_into": merged_into,

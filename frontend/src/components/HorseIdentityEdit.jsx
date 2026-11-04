@@ -98,7 +98,7 @@ export default function HorseIdentityEdit({ horseId, onChanged }) {
         {error && <p role="alert" className="text-sm" data-testid="identity-error">{error}</p>}
         <button type="submit" className="btn-secondary min-h-11" disabled={!dirty || busy} data-testid="identity-save">{busy ? "Saving…" : "Save changes"}</button>
       </form>
-      {data.notes?.length > 0 && <div data-testid="identity-notes">
+      {data.acting === "owner" && data.notes?.length > 0 && <div data-testid="identity-notes">
         <h3 className="font-medium">Passport notes</h3>
         <ul className="space-y-2 text-sm">
           {data.notes.map((row) => <li key={row.id}>{fmtDate(row.created_at)}: {row.note}</li>)}

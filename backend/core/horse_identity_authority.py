@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import re
 from datetime import date
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
 
@@ -117,7 +117,7 @@ def _age_range(value: Any, today: date) -> Dict[str, Any]:
 
 def clean_updates(updates: Dict[str, Any], *, today: date) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """What the person changed, as the history names it, and the fields that go with a date of birth. An age range is
-    recorded under ``date_of_birth``: it is one fact, stated less precisely."""
+    recorded under ``date_of_birth``: it is one fact, stated less precisely. ``also`` wins where both name a field."""
     unknown = sorted(set(updates) - set(FIELDS) - {AGE_RANGE_FIELD})
     if unknown:
         raise HTTPException(422, "Only identity fields can be changed here: " + ", ".join(unknown))
@@ -125,6 +125,8 @@ def clean_updates(updates: Dict[str, Any], *, today: date) -> Tuple[Dict[str, An
         raise HTTPException(422, "Give a date of birth or an age range, not both.")
     clean: Dict[str, Any] = {}
     for field, value in updates.items():
+        if field == "name" and not _text(field, value):
+            raise HTTPException(422, "A horse needs a name.")
         if field == "age":
             clean[field] = _number(field, value, integer=True, top=60)
         elif field == "height_hands":
@@ -137,10 +139,24 @@ def clean_updates(updates: Dict[str, Any], *, today: date) -> Tuple[Dict[str, An
         return clean, {}
     if AGE_RANGE_FIELD in updates:
         span = _age_range(updates[AGE_RANGE_FIELD], today)
-        clean["date_of_birth"] = None
-        return clean, {AGE_RANGE_FIELD: span, PRECISION_FIELD: "age_range", "dob": None}
+        clean["date_of_birth"] = range_text(span)   # what the history and the note say; the field itself stays empty
+        return clean, {"date_of_birth": None, AGE_RANGE_FIELD: span, PRECISION_FIELD: "age_range", "dob": range_text(span)}
     clean["date_of_birth"], precision = _birth_date(updates["date_of_birth"], today)
-    return clean, {AGE_RANGE_FIELD: None, PRECISION_FIELD: precision, "dob": None}
+    # Older readers (the owner's care page, a grant's view) read ``dob`` as it stands.
+    return clean, {AGE_RANGE_FIELD: None, PRECISION_FIELD: precision, "dob": clean["date_of_birth"]}
+
+
+def range_text(span: Dict[str, Any]) -> str:
+    return f"{span.get('low')} to {span.get('high')} years"
+
+
+def stated_birth(horse: Dict[str, Any]) -> Optional[str]:
+    """The date of birth as stated: a date beats an age range, which beats the older ``dob`` name. A correction that
+    sets a date afterwards therefore stands."""
+    if horse.get("date_of_birth"):
+        return horse["date_of_birth"]
+    span = horse.get(AGE_RANGE_FIELD)
+    return range_text(span) if isinstance(span, dict) else horse.get("dob") or None
 
 
 def _as_stored(value: Any) -> Any:
@@ -153,10 +169,7 @@ def changed(current: Dict[str, Any], clean: Dict[str, Any], also: Dict[str, Any]
     changes = {k: v for k, v in clean.items() if k != "date_of_birth" and v != _as_stored(current.get(k))}
     if "date_of_birth" not in clean:
         return changes, {}
-    now_range, new_range = current.get(AGE_RANGE_FIELD) or {}, also.get(AGE_RANGE_FIELD) or {}
-    same = (now_range.get("low"), now_range.get("high")) == (new_range.get("low"), new_range.get("high")) \
-        and clean["date_of_birth"] == _as_stored(current.get("date_of_birth") or current.get("dob"))
-    if same:
+    if clean["date_of_birth"] == (stated_birth(current) or None):
         return changes, {}
     return {**changes, "date_of_birth": clean["date_of_birth"]}, also
 
@@ -175,8 +188,24 @@ def clean_note(value: Any) -> str:
 def view(horse: Dict[str, Any], acting: Optional[str], user: Dict[str, Any], passport: Optional[Dict[str, Any]],
          *, version: int) -> Dict[str, Any]:
     values = {field: horse.get(field) for field in FIELDS}
-    values["date_of_birth"] = horse.get("date_of_birth") or horse.get("dob")
+    by_range = not horse.get("date_of_birth") and isinstance(horse.get(AGE_RANGE_FIELD), dict)
+    values["date_of_birth"] = None if by_range else stated_birth(horse)
+    # The notes are part of the passport, so they go where the passport goes: a trainer asks, and does not read them.
+    reads_notes = acting or barn_scope.is_barn_management(user)
     return {"horse_id": horse.get("id"), "name": horse.get("name"), "values": values, "version": version,
-            "age_range": horse.get(AGE_RANGE_FIELD), "date_of_birth_precision": horse.get(PRECISION_FIELD),
+            "age_range": horse.get(AGE_RANGE_FIELD) if by_range else None,
+            "date_of_birth_precision": "age_range" if by_range else horse.get(PRECISION_FIELD),
             "authority": field_authority(acting, user), "acting": acting, "note_fields": list(NOTE_FIELDS),
-            "notes": list(reversed((passport or {}).get("identity_notes") or []))}
+            "notes": notes_of(passport) if reads_notes else []}
+
+
+def notes_of(passport: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The notes kept with a passport, newest first: why, what and when, without the values that were replaced."""
+    rows = (passport or {}).get("identity_notes") or []
+    return [{k: row.get(k) for k in ("id", "note", "fields", "created_at", "created_by_name")} for row in reversed(rows)]
+
+
+def passport_recorded(passport: Optional[Dict[str, Any]]) -> bool:
+    """A row holding only notes is not a recorded passport."""
+    return any(key in (passport or {}) for key in ("lifecycle_state", "passport_number", "registry_name", "microchip_number",
+                                                   "issued_by", "document_url", "notes"))
