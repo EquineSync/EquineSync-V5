@@ -451,3 +451,38 @@ def test_the_menu_can_ask_whether_practice_is_on(client, db, monkeypatch):
     monkeypatch.setenv("TRAINING_FEATURES", "events")
     assert client.get("/api/practice/available", headers=h()).status_code == 404
 
+
+def _order(client, rider="r_adult", user="trainer_pa", **body):
+    return client.put(f"/api/riders/{rider}/practice-order", headers=h(user), json=body)
+
+
+def test_a_reorder_is_one_request_and_undoes_a_tie_an_older_move_left(client, db):
+    a, b, c = (ok(add(client, rid=f"pa-ord-{n}", text=n)) for n in "abc")
+    db.practice_items.update_one({"id": a["id"]}, {"$set": {"order": 2}})  # a tie the old two-step move could leave for good
+    db.practice_items.update_one({"id": c["id"]}, {"$set": {"order": 2}})
+    view = ok(_order(client, item_ids=[c["id"], a["id"], b["id"]]))
+    assert [i["text"] for i in view["items"]] == ["c", "a", "b"]
+    assert [i["order"] for i in view["items"]] == [1, 2, 3]
+    assert [i["version"] for i in view["items"]] == [1, 1, 1]  # a reorder never refuses someone's open edit
+    assert ok(_order(client, item_ids=[c["id"], a["id"], b["id"]]))["items"] == view["items"]  # the same list again changes nothing
+    assert "practice_item.reordered" in {r["action"] for r in db.audit_log.find({})}
+    assert ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))["items"][0]["text"] == "c"
+
+
+def test_a_reorder_needs_exactly_the_list_on_screen(client, db):
+    a, b = (ok(add(client, rid=f"pa-ord2-{n}", text=n)) for n in "ab")
+    assert code(_order(client, item_ids=[a["id"]])) == "item_changed"
+    assert code(_order(client, item_ids=[a["id"], b["id"], "gone"])) == "item_changed"
+    assert _order(client, item_ids=[a["id"], a["id"]]).status_code == 422
+    assert _order(client, item_ids="nope").status_code == 422
+    ok(change(client, a, "pa-ord2-x", status="archived"))
+    assert code(_order(client, item_ids=[a["id"], b["id"]])) == "item_changed"  # archived since the screen was read
+    ok(_order(client, item_ids=[b["id"]]))
+
+
+def test_only_someone_who_keeps_the_list_can_reorder_it(client, db):
+    a = ok(add(client, rid="pa-ord3-a"))
+    assert _order(client, user="trainer_2", item_ids=[a["id"]]).status_code == 403
+    assert _order(client, user="rider_pa", item_ids=[a["id"]]).status_code == 403
+    assert _order(client, rider="r_nobody", item_ids=[a["id"]]).status_code == 404
+

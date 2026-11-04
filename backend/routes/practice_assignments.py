@@ -61,6 +61,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                      {"rider_id": rider_id, "ai_drafted": bool(view.get("ai_drafted"))})
         return view
 
+    @router.put("/riders/{rider_id}/practice-order")
+    async def reorder(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await pa.reorder(db, user, rider_id, body)
+        await _audit("practice_item.reordered", user, request, "rider", rider_id, {"items": len(body["item_ids"])})
+        return view
+
     @router.patch("/practice-items/{item_id}")
     async def change_item(item_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _on()
