@@ -127,7 +127,7 @@ def test_a_guardian_whose_link_ended_acts_on_nothing(client, isolated_app_databa
     row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
     db.guardian_links.update_many({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
     refused = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("guardian", "parent"), json={"request_id": "c103-accept-0002", "review_version": "x"})
-    assert refused.status_code == 403 and db.horses.find_one({"id": "h_adult"})["owner_id"] == "adult"
+    assert refused.status_code == 404 and db.horses.find_one({"id": "h_adult"})["owner_id"] == "adult"
     assert client.patch("/api/horses/h_minor", headers=_headers("guardian", "parent"), json={"allergies": "x"}).status_code in (403, 404)
 
 
@@ -318,6 +318,7 @@ def test_each_person_is_told_what_they_do_with_a_transfer_to_a_minor(client, iso
     told = {n["user_id"]: n for n in db.notifications.find({"event_type": "horse_transfer.created"})}
     assert told["minor"]["summary"] == "The current owner started the transfer. Your guardian reviews it and accepts it for you."   # no Accept button
     assert told["guardian"]["summary"] == "Review it and accept it for them in Transfers."
+    assert told["guardian"]["title"] == "A transfer to a young rider you look after" and "no_link" not in told["guardian"]
     pending = client.get("/api/horse-transfers/pending", headers=_headers("guardian", "parent")).json()["items"]
     assert [t["horse_name"] for t in pending] == ["Adult's"]
 
@@ -362,6 +363,7 @@ def test_someone_of_unknown_age_is_told_and_accepts_for_themselves(client, isola
     told = _told(db, "created")
     assert told["kid_unknown"]["summary"] == "The current owner started the transfer. Review it and accept it in Transfers."
     assert "Open the app with them" in told["guardian"]["summary"]   # told, as the minor rules say, and not told to accept
+    assert told["guardian"]["title"] == "An update for a young rider you look after" and told["guardian"]["no_link"] is True
     assert client.get("/api/horse-transfers/pending", headers=_headers("guardian", "parent")).json()["items"] == []
     row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
     done = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("kid_unknown"), json={"request_id": "c103-accept-0009", "review_version": "x"})
@@ -420,3 +422,101 @@ def test_a_held_transfer_tells_both_barns_what_is_left(client, isolated_app_data
     assert told["manager"]["summary"].endswith("still to do in Transfers.") and "move" in told["manager"]["summary"]
     from core.notification_links import link_for
     assert link_for(told["manager"], {"id": "manager", "role": "barn_manager"}) == ("/horse-transfers", "Open transfers")
+
+
+def _link(db, profile="stu_minor", guardian="guardian", link_id="link_more"):
+    db.guardian_links.insert_one({**db.guardian_links.find_one({"guardian_user_id": "guardian"}, {"_id": 0}), "id": link_id, "student_profile_id": profile, "guardian_user_id": guardian})
+
+
+def test_a_guardian_linked_after_the_transfer_began_can_accept(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one(_person("later"))   # no age on file, so they can accept for themselves when it begins
+    assert _transfer(client, "adult", "h_adult", to="later").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    db.users.update_one({"id": "later"}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "stu_later"}})
+    db.student_profiles.insert_one({"id": "stu_later", "barn_id": BARN, "full_name": "Later", "birthdate": "2011-05-01", "minor_status": "minor_13_17", "user_id": "later",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    _link(db, "stu_later")
+    headers = _headers("guardian", "parent")
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=headers).status_code == 200
+    assert [t["accepts_as_guardian"] for t in client.get("/api/horse-transfers/pending", headers=headers).json()["items"]] == [True]
+    done = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=headers, json={"request_id": "c103-accept-0011", "review_version": "x"})
+    assert done.status_code == 200, done.text
+    assert db.horses.find_one({"id": "h_adult"})["owner_id"] == "later"
+
+
+def test_a_replacement_guardian_accepts_and_the_one_whose_link_ended_doesnt(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one(_person("second", "parent", minor_status="adult"))
+    assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    _link(db, guardian="second")
+    db.guardian_links.update_many({"guardian_user_id": "guardian"}, {"$set": {"status": "revoked"}})
+    first = {"request_id": "c103-accept-0012", "review_version": "x"}
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers("guardian", "parent")).status_code == 404
+    assert client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("guardian", "parent"), json=first).status_code == 404
+    assert client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("second", "parent"), json=first).status_code == 200
+    assert db.horses.find_one({"id": "h_adult"})["owner_id"] == "minor"
+
+
+def test_a_guardian_can_accept_once_the_barn_records_the_owners_age(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one(_person("recorded"))
+    db.student_profiles.insert_one({"id": "stu_recorded", "barn_id": BARN, "full_name": "Recorded", "minor_status": "unknown", "user_id": "recorded",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    _link(db, "stu_recorded")
+    assert _transfer(client, "adult", "h_adult", to="recorded").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    headers = _headers("guardian", "parent")
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=headers).status_code == 404   # not a known minor yet
+    db.student_profiles.update_one({"id": "stu_recorded"}, {"$set": {"minor_status": "minor_13_17", "birthdate": "2011-05-01"}})
+    done = client.post(f"/api/horse-transfers/{row['id']}/accept", headers=headers, json={"request_id": "c103-accept-0013", "review_version": "x"})
+    assert done.status_code == 200, done.text
+    assert db.horses.find_one({"id": "h_adult"})["owner_id"] == "recorded"
+
+
+def test_a_transfer_nobody_can_accept_isnt_begun(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.student_profiles.insert_one({"id": "stu_unknown", "barn_id": BARN, "full_name": "Stated", "minor_status": "unknown", "user_id": "said_unknown",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    _link(db, "stu_unknown")
+    refused = _transfer(client, "adult", "h_adult", to="said_unknown")   # refused for themselves, and their guardian can't act for an unknown age
+    assert refused.status_code == 409 and "verified guardian linked, or their age confirmed" in refused.json()["detail"]
+    assert db.horse_transfer_requests.count_documents({}) == 0
+
+
+def test_a_new_owner_of_unknown_age_hears_when_its_cancelled(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one(_person("kid_unknown"))
+    db.student_profiles.insert_one({"id": "stu_unknown", "barn_id": BARN, "full_name": "Kid", "minor_status": "unknown", "user_id": "kid_unknown",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    _link(db, "stu_unknown")
+    assert _transfer(client, "adult", "h_adult", to="kid_unknown").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=_headers("adult"), json={}).status_code == 200
+    assert "kid_unknown" in _told(db, "canceled")
+
+
+def test_nobody_is_told_about_their_own_act(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult", to="adult").status_code in (200, 201)
+    assert "adult" not in _told(db, "created")
+
+
+def test_the_new_owner_reads_the_name_and_the_receiving_barn_does_after_acceptance(client, isolated_app_database, monkeypatch):
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.STAGED_TRANSFERS)
+    db = isolated_app_database
+    _seed(db, client)
+    row = _far_barn(db, client)
+    assert [t["horse_name"] for t in client.get("/api/horse-transfers/pending", headers=_headers("minor")).json()["items"]] == ["Far"]
+    _approve(client, row)
+    review = client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("guardian", "parent")).json()["review_version"]
+    client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("guardian", "parent"), json={"request_id": "c103-accept-0014", "review_version": review})
+    assert [t["horse_name"] for t in client.get("/api/horse-transfers/pending", headers=_headers("manager", "barn_manager")).json()["items"]] == ["Far"]   # they do the handover

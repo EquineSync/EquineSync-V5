@@ -185,54 +185,51 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(404, "Transfer request not found.")
         return transfer
 
-    def _guardians(transfer: Dict[str, Any]) -> List[str]:
-        return [*(transfer.get("from_owner_guardian_user_ids") or []), *(transfer.get("to_owner_guardian_user_ids") or [])]
+    async def _accepts(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
+        """Founder C104: this person can accept now, as the adult new owner or as a minor's verified guardian. Read live:
+        a link made or ended since the transfer began counts, and the age on file today decides."""
+        return await owners.stands_for_owner(db, user, transfer.get("to_owner_user_id"), transfer.get("source_barn_id"))
 
-    def _new_owner_side(transfer: Dict[str, Any]) -> Set[Any]:
-        return {transfer.get("to_owner_user_id"), *(transfer.get("to_owner_guardian_user_ids") or [])}
-
-    async def _guardian_stands(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
-        """A transfer carries the guardians it started with, for sync reads. The link is read live, so one that has ended,
-        or a minor who has come of age, leaves their guardian seeing and doing nothing."""
-        uid = user.get("id")
-        if uid not in _guardians(transfer) or _is_adminish(user):
-            return True
-        if uid in (transfer.get("to_owner_guardian_user_ids") or []) and await owners.stands_for_owner(
-                db, user, transfer.get("to_owner_user_id"), transfer.get("source_barn_id")):
-            return True
+    async def _guards_the_horse(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
+        """A verified guardian of a minor who owns the horse being transferred, as it stands now."""
+        from core import care_item_instructions as cii
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
-        return bool(horse) and uid in (transfer.get("from_owner_guardian_user_ids") or []) and await owners.may_write_as_owner(db, user, horse)
+        return bool(horse) and await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True)
 
-    def _only_receiving(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
+    async def _only_receiving(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
         """The receiving barn's management, before acceptance: transfer policy v1 keeps the horse's details from them."""
-        return transfer.get("status") != "accepted" and user.get("id") not in {
-            transfer.get("from_owner_user_id"), transfer.get("created_by_user_id"), *_new_owner_side(transfer), *_guardians(transfer)
-        } and resolve_barn_id(user) != transfer.get("source_barn_id")
+        if transfer.get("status") == "accepted" or user.get("id") in {
+                transfer.get("from_owner_user_id"), transfer.get("to_owner_user_id"), transfer.get("created_by_user_id")}:
+            return False
+        return resolve_barn_id(user) != transfer.get("source_barn_id") and not await _accepts(user, transfer) \
+            and not await _guards_the_horse(user, transfer)
 
-    def _can_view_transfer(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
-        if user.get("id") in {
-            transfer.get("from_owner_user_id"),
-            transfer.get("to_owner_user_id"),
-            transfer.get("created_by_user_id"),
-            *_guardians(transfer),
-        }:
+    def _started_it(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
+        """A guardian who started it stands on their link, which is read live, not on having started it."""
+        return user.get("id") == transfer.get("created_by_user_id") and not transfer.get("created_as_guardian")
+
+    async def _can_view_transfer(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
+        if _started_it(user, transfer) or user.get("id") in {transfer.get("from_owner_user_id"), transfer.get("to_owner_user_id")}:
             return True
-        return _is_adminish(user) and resolve_barn_id(user) in {
+        if _is_adminish(user) and resolve_barn_id(user) in {
             transfer.get("source_barn_id"),
             transfer.get("destination_barn_id"),
-        }
+        }:
+            return True
+        return await _accepts(user, transfer) or await _guards_the_horse(user, transfer)
 
-    def _view(user: Dict[str, Any], transfer: Dict[str, Any]) -> Dict[str, Any]:
+    async def _view(user: Dict[str, Any], transfer: Dict[str, Any]) -> Dict[str, Any]:
         out = _transfer_projection(transfer)
-        out["accepts_as_guardian"] = user.get("id") in (transfer.get("to_owner_guardian_user_ids") or [])
-        staged = continuity.project(user, transfer)
+        accepts = await _accepts(user, transfer)
+        out["accepts_as_guardian"] = accepts and user.get("id") != transfer.get("to_owner_user_id")
+        staged = continuity.project(user, transfer, accepts)
         if staged is not None:
             out["continuity"] = staged
         return out
 
     async def _refuse_all_but_the_new_owner(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """Founder C104: the new owner accepts, and for a minor their guardian does."""
-        if user.get("id") not in _new_owner_side(transfer):
+        if user.get("id") != transfer.get("to_owner_user_id") and not await _accepts(user, transfer):
             raise HTTPException(404, "Transfer request not found.")
         await _refuse_a_minor_new_owner(transfer, user)
 
@@ -302,16 +299,20 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                                                       title=title, summary=summary, actor_id=actor.get("id"),
                                                       occurred_at=occurred_at, **who_acts)
 
+    async def _who_can_accept(to: str, barn_id: Optional[str]) -> Tuple[bool, List[str]]:
+        """(the new owner can accept for themselves, the guardians who can accept for them)."""
+        guardians = await owners.owner_guardians(db, [to], barn_id)
+        return (await owners.stands_for_owner(db, {"id": to}, to, barn_id),
+                [g for g in guardians if await owners.stands_for_owner(db, {"id": g}, to, barn_id)])
+
     async def _tell_who_accepts(transfer: Dict[str, Any], stage: str, actor: Dict[str, Any], *, own: Tuple[str, str],
                                 minor: Tuple[str, str], guardian: Tuple[str, str]) -> Optional[List[str]]:
         """Whoever can accept is told, and read as it stands now, by the check the accept itself makes. A new owner who
         can act for themselves is told even where the minor rules would tell only a guardian (an age not on file), and
         a guardian reads that they accept only if they can. Founder C104: a minor has no button, so they read who does."""
-        to, barn = transfer.get("to_owner_user_id"), transfer.get("source_barn_id")
+        to = transfer.get("to_owner_user_id")
         try:
-            guardians = await owners.owner_guardians(db, [to], barn)
-            acting = [g for g in guardians if await owners.stands_for_owner(db, {"id": g}, to, barn)]
-            acts_alone = await owners.stands_for_owner(db, {"id": to}, to, barn)
+            acts_alone, acting = await _who_can_accept(to, transfer.get("source_barn_id"))
         except Exception:  # noqa: BLE001 - as _notify: a notice never undoes the stage it reports
             logger.exception("horse transfer notice failed for %s", transfer.get("id"))
             return None
@@ -334,10 +335,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         )
         if not new_owner:
             raise HTTPException(404, "New owner not found.")
-        # Founder C104: a horse reaches a minor only through a guardian's act, so their guardian accepts for them.
-        to_guardians = await owners.owner_guardians(db, [new_owner["id"]], horse.get("barn_id"))
-        if not to_guardians and await owners.known_minor(db, new_owner["id"], horse.get("barn_id") or ""):
-            raise HTTPException(409, "This new owner is a minor with no guardian on file, so nobody can accept for them.")
+        # Founder C104: a horse reaches a minor only through a guardian's act, so a transfer nobody can accept isn't begun.
+        accepts_alone, to_guardians = await _who_can_accept(new_owner["id"], horse.get("barn_id"))
+        if not accepts_alone and not to_guardians:
+            raise HTTPException(409, "Nobody can accept this yet. This new owner needs a verified guardian linked, or their age confirmed.")
         source_barn_id = horse.get("barn_id") or resolve_barn_id(user)
         destination_barn_id = body.destination_barn_id or new_owner.get("barn_id") or source_barn_id
         if body.destination_barn_id and new_owner.get("barn_id") and body.destination_barn_id != new_owner.get("barn_id"):
@@ -368,6 +369,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "requires_barn_approval": requires_barn_approval,
             "created_by_user_id": user.get("id"),
             "created_by_role": user.get("role"),
+            "created_as_guardian": not owners.is_owner_of(user, horse),
             "created_at": now,
             "updated_at": now,
             "owner_approved_at": now,
@@ -421,9 +423,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"to_owner_user_id": uid},
             {"from_owner_user_id": uid},
             {"created_by_user_id": uid},
+            # Candidates only: the filter below reads who can act now.
             {"from_owner_guardian_user_ids": uid},
             {"to_owner_guardian_user_ids": uid},
         ]
+        from core import care_item_instructions as cii
+        wards = sorted(await cii.guardian_ward_ids(db, user))
+        if wards:
+            clauses.append({"to_owner_user_id": {"$in": wards}})
+            clauses.append({"horse_id": {"$in": await cii.guardian_horse_ids(db, user, user.get("barn_id") or "")}})
         if role in TRANSFER_ADMIN_ROLES:
             bid = resolve_barn_id(user)
             clauses.extend([
@@ -437,11 +445,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"$and": [{"$or": open_states}, {"$or": clauses}]},
             {"_id": 0},
         ).sort("created_at", -1).to_list(100)
-        rows = [r for r in rows if await _guardian_stands(user, r)]
+        rows = [r for r in rows if await _can_view_transfer(user, r)]
         horses = await db.horses.find({"id": {"$in": [r.get("horse_id") for r in rows]}}, {"_id": 0, "id": 1, "name": 1}).to_list(len(rows))
         names = {h["id"]: h.get("name") for h in horses}
-        return {"items": [{**_view(user, await continuity.sync_physical(db, r)),
-                           "horse_name": None if _only_receiving(user, r) else names.get(r.get("horse_id"))} for r in rows]}
+        return {"items": [{**await _view(user, await continuity.sync_physical(db, r)),
+                           "horse_name": None if await _only_receiving(user, r) else names.get(r.get("horse_id"))} for r in rows]}
 
     @router.get("/capabilities")
     async def transfer_capabilities(user=Depends(get_current_user)):
@@ -469,9 +477,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/{transfer_id}")
     async def get_transfer(transfer_id: str, user=Depends(get_current_user)):
         transfer = await _load_transfer(transfer_id)
-        if not _can_view_transfer(user, transfer) or not await _guardian_stands(user, transfer):
+        if not await _can_view_transfer(user, transfer):
             raise HTTPException(404, "Transfer request not found.")
-        return _view(user, await continuity.sync_physical(db, transfer))
+        return await _view(user, await continuity.sync_physical(db, transfer))
 
     @router.get("/{transfer_id}/continuity-preview")
     async def continuity_preview(transfer_id: str, user=Depends(get_current_user)):
@@ -479,8 +487,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if not hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
             raise HTTPException(404, "Transfer request not found.")
         transfer = await _load_transfer(transfer_id)
-        party = user.get("id") in _new_owner_side(transfer) or continuity.may_see_care_labels(user, transfer)
-        if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES or not party or not await _guardian_stands(user, transfer):
+        party = user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer) \
+            or continuity.may_see_care_labels(user, transfer)
+        if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES or not party:
             raise HTTPException(404, "Transfer request not found.")
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
         if not horse:
@@ -511,7 +520,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 or not actor.get("id")
                 or resolve_barn_id(actor) != source
                 or is_removed_custodian(actor, horse)
-                or not (_is_owner(actor, horse) or _is_adminish(actor) or actor["id"] in (transfer.get("from_owner_guardian_user_ids") or []))
+                or not (_is_owner(actor, horse) or _is_adminish(actor) or guardian)
                 or not isinstance(categories, list)
                 or not categories
                 or any(not isinstance(c, str) or c not in SAFE_TRANSFER_CATEGORIES for c in categories)
@@ -527,9 +536,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         transfer = await _load_transfer(transfer_id)
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
+        guardian = await _guards_the_horse(user, transfer)
         require_current_preview(transfer, horse, user)
-        if not await _guardian_stands(user, transfer):
-            raise HTTPException(404, "Transfer request not found.")
         initial_authority = authority(user)
         snapshot = await _build_export_snapshot(transfer, horse)
 
@@ -560,17 +568,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES:
             raise HTTPException(409, "Only active transfers can be canceled.")
         allowed = (
-            user.get("id") == transfer.get("created_by_user_id")
+            _started_it(user, transfer)
             or user.get("id") == transfer.get("from_owner_user_id")
-            or user.get("id") in (transfer.get("from_owner_guardian_user_ids") or [])
             or (_is_adminish(user) and resolve_barn_id(user) == transfer.get("source_barn_id"))
+            or await _guards_the_horse(user, transfer)
         )
         if not allowed:
             raise HTTPException(404, "Transfer request not found.")
         if not _is_adminish(user):
             await owners.refuse_a_minor(db, user, transfer.get("source_barn_id"))
-            if not await _guardian_stands(user, transfer):
-                raise HTTPException(404, "Transfer request not found.")
         updates = {"status": "canceled", "canceled_at": _now_iso(), "updated_at": _now_iso()}
         result = await db[TRANSFER_REQUEST_COLLECTION].update_one(
             {"id": transfer_id, "status": {"$in": sorted(ACTIVE_TRANSFER_STATUSES)}},
@@ -588,8 +594,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _db=db,
         )
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
-        await _notify(updated, "canceled", [transfer.get("to_owner_user_id"), transfer.get("from_owner_user_id")],
-                      _titled(transfer, "The transfer of {name} was canceled"), "Ownership has not changed.", user)
+        to = transfer.get("to_owner_user_id")
+        try:
+            they_could_accept = (await _who_can_accept(to, transfer.get("source_barn_id")))[0]
+        except Exception:  # noqa: BLE001 - as _notify: a notice never undoes the stage it reports
+            logger.exception("horse transfer notice failed for %s", transfer_id)
+            they_could_accept = False
+        await _notify(updated, "canceled", [to, transfer.get("from_owner_user_id")],
+                      _titled(transfer, "The transfer of {name} was canceled"), "Ownership has not changed.", user,
+                      tell_directly=[to] if they_could_accept else [])
         return _transfer_projection(updated)
 
     @router.post("/{transfer_id}/barn-approve")
@@ -771,7 +784,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         """FF-07-R004 gap 3: an accepted transfer's new owner coming back (a
         retry) finishes the hold of the previous owner's grants, which is safe
         to repeat and only reaches grants issued before the acceptance."""
-        if transfer.get("status") != "accepted" or user.get("id") not in _new_owner_side(transfer):
+        if transfer.get("status") != "accepted" or not (user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer)):
             return
         # FF-07-R008: notices a failure kept from the acceptance are sent now (never twice).
         await _notify_accepted(transfer, user)
@@ -786,9 +799,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def _accept_staged(transfer: Dict[str, Any], body: TransferAccept, user: Dict[str, Any]):
         request_id = continuity.request_id_of(body.request_id)
         accepted = ((transfer.get("continuity") or {}).get("stages") or {}).get("acceptance") or {}
-        if user.get("id") in _new_owner_side(transfer) and accepted.get("request_id") == request_id:
+        new_owner_side = user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer)
+        if new_owner_side and accepted.get("request_id") == request_id:
             await _finish_grant_hold(transfer, user)  # FF-07-R004 gap 3: finish a hold that failed
-            return _view(user, transfer)  # the same attempt, already recorded
+            return await _view(user, transfer)  # the same attempt, already recorded
         await _finish_grant_hold(transfer, user)  # a different attempt after acceptance: finish, then 409 below
         if transfer.get("requires_barn_approval") and transfer.get("status") != "barn_approved":
             raise HTTPException(409, "Barn approval is required before new-owner acceptance.")
@@ -823,36 +837,35 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             _db=db,
         )
         await _notify_accepted(updated, user)
-        return _view(user, updated)
+        return await _view(user, updated)
 
     async def _staged_transfer(transfer_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         # The switch governs new staged acceptances. A transfer already accepted
         # in stages keeps its actions, so it can always be finished.
         transfer = await _load_transfer(transfer_id)
-        if not transfer.get("continuity") or not _can_view_transfer(user, transfer) or not await _guardian_stands(user, transfer):
+        if not transfer.get("continuity") or not await _can_view_transfer(user, transfer):
             raise HTTPException(404, "Transfer request not found.")
         return await continuity.sync_physical(db, transfer)
 
     async def _refuse_a_minor_new_owner(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
-        if user.get("id") in _new_owner_side(transfer):
-            if not await owners.stands_for_owner(db, user, transfer.get("to_owner_user_id"), transfer.get("source_barn_id")):
-                raise HTTPException(403, owners.MINOR_OWNER_MESSAGE)
+        if user.get("id") == transfer.get("to_owner_user_id") and not await _accepts(user, transfer):
+            raise HTTPException(403, owners.MINOR_OWNER_MESSAGE)
 
     @router.post("/{transfer_id}/start-move")
     async def start_transfer_move(transfer_id: str, body: TransferMoveStart, user=Depends(get_current_user)):
         transfer = await _staged_transfer(transfer_id, user)
         await _refuse_a_minor_new_owner(transfer, user)
-        return _view(user, await continuity.start_move(db, user, transfer, note=body.note))
+        return await _view(user, await continuity.start_move(db, user, transfer, note=body.note))
 
     @router.post("/{transfer_id}/successor-access")
     async def retry_successor_access(transfer_id: str, user=Depends(get_current_user)):
         transfer = await _staged_transfer(transfer_id, user)
         await _refuse_a_minor_new_owner(transfer, user)
-        view = continuity.project(user, transfer)
+        view = continuity.project(user, transfer, await _accepts(user, transfer))
         if not view["can_retry_successor_access"]:
             raise HTTPException(409, "There is no failed access step to retry.")
         await continuity.grant_successor_access(db, transfer)
-        return _view(user, await _load_transfer(transfer_id))
+        return await _view(user, await _load_transfer(transfer_id))
 
     @router.post("/{transfer_id}/reconcile")
     async def reconcile_transfer(transfer_id: str, body: TransferReconcile, user=Depends(get_current_user)):
@@ -874,7 +887,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                           "acknowledged_items": len(body.acknowledged_item_ids)},
                 _db=db,
             )
-        return _view(user, updated)
+        return await _view(user, updated)
 
     from core import care_editor_commands as editors
     editors.register_source(router, db, get_current_user, "transfer")

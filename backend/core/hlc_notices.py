@@ -74,15 +74,16 @@ async def barn_management_ids(db, barn_id: Optional[str], roles: Iterable[str]) 
 async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user_ids: Any,
                                title: Any, summary: str, actor_id: Optional[str] = None,
                                barn_id: Optional[str] = None, occurred_at: Optional[str] = None,
-                               acting_guardians: Iterable[str] = (), acting_text: Tuple[str, str] = GUARDIAN_TEXT,
+                               acting_guardians: Optional[Iterable[str]] = None, acting_text: Tuple[str, str] = GUARDIAN_TEXT,
                                tell_directly: Iterable[Any] = (), link: Optional[str] = None) -> Optional[List[str]]:
     """One inbox notice per recipient for this transfer stage, after the minor
     rules; repeating the stage adds nothing. ``user_ids`` and ``title`` may be
     awaitables (the lookups run inside the guard). A failure, the lookups
     included, is logged and never undoes the stage it reports. Returns the
-    recipients notified, or None when it could not finish. ``acting_guardians`` are the
-    guardians who can act on this, and read ``acting_text``. ``tell_directly`` is someone
-    who can act for themselves, told even where the minor rules would leave them out.
+    recipients notified, or None when it could not finish. ``acting_guardians``, when given,
+    are the guardians who can act on this: they read ``acting_text``, and any other guardian
+    told has no link, as the page would show them nothing. ``tell_directly`` is someone who
+    can act for themselves, told even where the minor rules would leave them out.
     ``link`` opens a page for a stage that doesn't normally have one."""
     import inspect
     try:
@@ -100,9 +101,10 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
             await in_app_notices.update_one(db, {"id": key}, {"$setOnInsert": {
                 "id": key, "user_id": uid, "event_type": f"horse_transfer.{stage}", "category": CATEGORY_TRANSFER,
                 "barn_id": barn_id or transfer.get("source_barn_id"),
-                "title": (acting_text if uid in acting_guardians else GUARDIAN_TEXT)[0] if as_guardian else title,
-                "summary": (acting_text if uid in acting_guardians else GUARDIAN_TEXT)[1] if as_guardian else summary,
+                "title": (acting_text if uid in (acting_guardians or ()) else GUARDIAN_TEXT)[0] if as_guardian else title,
+                "summary": (acting_text if uid in (acting_guardians or ()) else GUARDIAN_TEXT)[1] if as_guardian else summary,
                 **({"link": link, "link_label": "Open transfers"} if link else {}),
+                **({"no_link": True} if as_guardian and acting_guardians is not None and uid not in acting_guardians else {}),
                 "event_id": transfer.get("id"), "task_id": None, "subject_horse_ids": [transfer.get("horse_id")],
                 "occurred_at": stamp, "created_at": stamp, "read_at": None}}, upsert=True, already_routed=True)
         return [u for u, _g in people]

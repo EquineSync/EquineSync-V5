@@ -28,7 +28,7 @@ def _one_horse(notification: Dict[str, Any]) -> Optional[str]:
 
 
 # Who the /horse-transfers route admits (frontend/src/App.js). Anyone else told about a transfer opens the horse.
-TRANSFER_PAGE_ROLES = frozenset({"horse_owner", "rider", "parent", "admin", "barn_manager"})
+TRANSFER_PAGE_ROLES = frozenset({"horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student"})
 TRANSFER_FINISHED = frozenset({"horse_transfer.accepted", "horse_transfer.accepted_barn", "horse_transfer.canceled"})
 
 
@@ -41,6 +41,8 @@ def _horse_page(notification: Dict[str, Any], role: str) -> Tuple[str, str]:
 
 def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
     """(path, label) for a notification, or None when no page fits."""
+    if notification.get("no_link"):
+        return None
     if notification.get("link"):
         return notification["link"], notification.get("link_label") or "Open"
     et = str(notification.get("event_type") or "")
