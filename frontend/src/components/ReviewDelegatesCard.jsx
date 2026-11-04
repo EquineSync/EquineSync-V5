@@ -54,7 +54,7 @@ export default function ReviewDelegatesCard({ className = "" }) {
     <section className={`equine-card p-6 ${className}`} data-testid="review-delegates">
       <h2 className="text-base text-equine-ink">Who reviews horse documents</h2>
       <p className="mt-1 text-[12.5px] text-equine-inkMuted">
-        These people can open and accept uploaded documents for the horses whose owner has allowed it. They can't share or export them.
+        These people can accept uploaded documents on the horses whose owner has allowed it.
       </p>
       {people.length === 0 && <p className="mt-3 text-sm text-equine-inkMuted" data-testid="review-delegates-empty">This barn has no managers or trainers yet.</p>}
       <ul className="mt-3 space-y-1">

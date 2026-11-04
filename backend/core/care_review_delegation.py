@@ -8,8 +8,9 @@ The chain: a horse's owner grants the barn owner, and the barn owner delegates (
 * A barn owner or admin (who stands as the barn owner here, as in FD-27) gives it, to any current manager or trainer of the
   barn. Any of them may end it, and ending is never refused as out of date.
 * It stops counting when the person who gave it is no longer a barn owner or admin here, or the delegate is no longer a
-  manager or trainer here. The check is made on every read. It adds no health:read or health:write: a delegate reviews,
-  which is listing, opening and accepting (C90 Option A).
+  manager or trainer here, so a suspension pauses it. The check is made on every read. When either person's account closes
+  or their staff access here ends, it ends for good, on the row, so reactivating or re-inviting them does not bring it back.
+  It adds no health:read or health:write: managers and trainers already read, and this adds accepting (C90 Option A).
 """
 from __future__ import annotations
 
@@ -23,21 +24,30 @@ COLLECTION = "horse_health_review_delegations"
 INDEX = "health_review_delegation_person"
 DELEGATOR_ROLES = ("barn_owner", "admin")
 DELEGATE_ROLES = ("barn_manager", "trainer")
-DELEGATOR_LEFT = "delegator_left"
+DELEGATOR_LEFT, ENDED = "delegator_left", "person_left"
 
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-async def _members(db, barn_id: str, roles) -> Dict[str, str]:
+async def _members(db, barn_id: str, roles, only=None) -> Dict[str, str]:
     from core import barn_members
-    return await barn_members.members(db, barn_id, roles)
+    return await barn_members.members(db, barn_id, roles, only=only)
 
 
-def _require_delegator(user: Mapping[str, Any]) -> None:
-    if (user.get("role") or "") not in DELEGATOR_ROLES:
+async def _require_delegator(db, user: Mapping[str, Any], barn_id: str) -> None:
+    if user.get("id") not in await _members(db, barn_id, DELEGATOR_ROLES, only=[user.get("id")]):
         raise HTTPException(403, "Only the barn owner can do this.")
+
+
+async def end_for(db, user_id: str, *, barn_id: str = None) -> None:
+    """This person's account closes, or their staff access in ``barn_id`` ends: what they gave or hold ends for good."""
+    stamp = _now()
+    scope = {"barn_id": barn_id} if barn_id else {}
+    await db[COLLECTION].update_many({**scope, "delegated": True, "$or": [{"delegate_user_id": user_id}, {"set_by_user_id": user_id}]},
+                                     {"$set": {"delegated": False, "ended": {"reason": ENDED, "at": stamp}},
+                                      "$inc": {"version": 1}, "$push": {"history": {"delegated": False, "ended": ENDED, "at": stamp}}})
 
 
 async def stands(db, barn_id: str, user_id: str) -> bool:
@@ -45,13 +55,13 @@ async def stands(db, barn_id: str, user_id: str) -> bool:
     row = await db[COLLECTION].find_one({"barn_id": barn_id, "delegate_user_id": user_id, "delegated": True}, {"_id": 0})
     if not row:
         return False
-    return user_id in await _members(db, barn_id, DELEGATE_ROLES) \
-        and row.get("set_by_user_id") in await _members(db, barn_id, DELEGATOR_ROLES)
+    return user_id in await _members(db, barn_id, DELEGATE_ROLES, only=[user_id]) \
+        and row.get("set_by_user_id") in await _members(db, barn_id, DELEGATOR_ROLES, only=[row.get("set_by_user_id")])
 
 
 async def view(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
     """The barn's managers and trainers, and who may review."""
-    _require_delegator(user)
+    await _require_delegator(db, user, barn_id)
     people = await _members(db, barn_id, DELEGATE_ROLES)
     leads = await _members(db, barn_id, DELEGATOR_ROLES)
     rows = {r["delegate_user_id"]: r for r in await db[COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(None)}
@@ -63,15 +73,14 @@ async def view(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
         standing = row.get("delegated") is True
         lapsed = DELEGATOR_LEFT if standing and row.get("set_by_user_id") not in leads else None
         items.append({"user_id": uid, "name": names.get(uid), "role": role, "delegated": standing and lapsed is None,
-                      "lapsed": lapsed, "version": row.get("version", 0), "set_by_name": row.get("set_by_name"),
-                      "set_at": row.get("set_at")})
+                      "lapsed": lapsed, "version": row.get("version", 0), "set_at": row.get("set_at")})
     return {"people": sorted(items, key=lambda p: (str(p["name"] or ""), p["user_id"]))}
 
 
 async def set_delegation(db, user: Mapping[str, Any], barn_id: str, delegate_id: str, body: Mapping[str, Any]) -> Dict[str, Any]:
     from pymongo import ReturnDocument
     from pymongo.errors import DuplicateKeyError
-    _require_delegator(user)
+    await _require_delegator(db, user, barn_id)
     delegated = body.get("delegated")
     if not isinstance(delegated, bool):
         raise HTTPException(422, "delegated is true or false.")
@@ -81,6 +90,8 @@ async def set_delegation(db, user: Mapping[str, Any], barn_id: str, delegate_id:
     key = {"barn_id": barn_id, "delegate_user_id": delegate_id}
     row = await db[COLLECTION].find_one(key, {"_id": 0}) or {}
     current = row.get("version", 0)
+    if not delegated and not row:   # nothing to end: never a row for an id that was never named
+        return {"user_id": delegate_id, "delegated": False, "version": 0, "set_at": None}
     changed = HTTPException(409, {"code": "delegation_changed", "message": "This changed since you opened it. Reload and try again."})
     # Giving it is checked against the version read. Ending it never is: it always applies, at once.
     if delegated and body.get("version") != current:
@@ -88,7 +99,8 @@ async def set_delegation(db, user: Mapping[str, Any], barn_id: str, delegate_id:
     stamp = _now()
     entry = {"delegated": delegated, "by_user_id": user.get("id"), "by_name": user.get("full_name"), "at": stamp}
     update = {"$set": {"delegated": delegated, "set_by_user_id": user.get("id"), "set_by_name": user.get("full_name"), "set_at": stamp},
-              "$inc": {"version": 1}, "$push": {"history": entry}, "$setOnInsert": {"id": f"hrd_{uuid.uuid4().hex}"}}
+              "$unset": {"ended": ""}, "$inc": {"version": 1}, "$push": {"history": entry},
+              "$setOnInsert": {"id": f"hrd_{uuid.uuid4().hex}"}}
     # A first delegation only ever inserts, so a row written since it was read refuses it rather than being overwritten.
     query = key if not delegated else {**key, "version": current if row else {"$exists": False}}
     try:

@@ -128,6 +128,8 @@ async def _end_grants_here(db, uid: str, barn_id: str, actor: Dict[str, Any], no
         {"barn_id": barn_id, "status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": actor.get("id"),
                   "revoked_by_name": who, "revoke_reason": ENDED_REASON}})
+    from core.care_review_delegation import end_for
+    await end_for(db, uid, barn_id=barn_id)
     count = lambda r: int(getattr(r, "modified_count", 0) or 0)  # noqa: E731
     return {"staff_grants": count(privileges), "billing_program_grants": count(billing),
             "delegations": count(delegations)}

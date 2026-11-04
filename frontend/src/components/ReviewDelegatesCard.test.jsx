@@ -49,6 +49,7 @@ test("a failed change says so and the list reads again", async () => {
   render(<ReviewDelegatesCard />);
   await userEvent.click(await screen.findByTestId("review-delegate-m1"));
   expect(await screen.findByTestId("review-delegates-error")).toHaveTextContent("This changed.");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
 });
 
 test("says when the person who gave it has left", async () => {
