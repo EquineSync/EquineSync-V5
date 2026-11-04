@@ -68,26 +68,96 @@ async def _indexes(db) -> None:
                                     partialFilterExpression={"status": APPROVED})
 
 
-async def _asker(db, user, rider_id: Any) -> Dict[str, Any]:
-    """The rider, when this family member may ask for them; a minor's own login may not."""
-    from core import rider_profile
+GUARDIAN_ACTS = ("A guardian acts for a minor, or for someone whose age is not recorded, so this login can't do this. "
+                 "If your age is recorded wrongly, ask your barn to correct it.")
+
+
+def _typed_band(row: Dict[str, Any]) -> str:
+    from core import rider_access
+    try:
+        return rider_access.minor_status_for_rider_fields(row.get("age"), row.get("birthdate"))
+    except OverflowError:  # an age of infinity
+        return "unknown"
+
+
+def _says_minor(row: Dict[str, Any]) -> bool:
+    """Whether a record says this is a minor, by the stricter of its status, date of birth and typed age. Unknown says
+    nothing, so a row with no age speaks neither way. A status that isn't one of ours counts as minor, as on a login."""
+    from core.minor_safety import MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNDER_13, MINOR_STATUSES, minor_status_for_student
+    status = row.get("minor_status")
+    if status and (not isinstance(status, str) or status.strip().lower() not in MINOR_STATUSES):
+        return True
+    minors = (MINOR_STATUS_UNDER_13, MINOR_STATUS_MINOR_13_TO_17)
+    return minor_status_for_student(row) in minors or _typed_band(row) in minors
+
+
+def _live(row: Dict[str, Any]) -> bool:
+    """An ended record says nothing about the person now, and no barn can correct it."""
+    from core import rider_access
+    return not row.get("deleted_at") and not row.get("archived_at") and str(row.get("status") or "").strip().lower() not in rider_access._ENDED_PROFILE
+
+
+async def _person_is_minor(db, user) -> bool:
+    """Whether this person is a minor or of unknown age. A minor never acts alone (C103), whoever the rider is. The login
+    alone can't say: every live student profile naming them or linked from them counts, with the rider rows behind those
+    profiles and any naming them, in any barn, because being a minor is a fact about the person. One saying minor decides,
+    whichever is read first. Unlike minor_communication's resolver, whose safe side only copies a guardian, this one blocks
+    a person, so an ended or unknown record doesn't count. A rider account with no age anywhere is unknown (FF-04-R008);
+    a parent with none keeps their access."""
+    from core import billing_access, minor_communication
+    from core.minor_safety import minor_status_for_student
+    if billing_access.is_minor_account(user):
+        return True
+    user_id = user.get("id")
+    riders = await db.riders.find({"$or": [{f: user_id} for f in minor_communication._RIDER_USER_FIELDS]}, {"_id": 0}).to_list(None)
+    profile_ids = {i for i in [user.get("student_profile_id"), *(r.get("student_profile_id") for r in riders)] if isinstance(i, str) and i}
+    named = [{f: user_id} for f in minor_communication._STUDENT_USER_FIELDS] + [{"id": {"$in": sorted(profile_ids)}}]
+    profiles = [p for p in await db.student_profiles.find({"$or": named}, {"_id": 0}).to_list(None) if _live(p)]
+    behind = await db.riders.find({"student_profile_id": {"$in": sorted(p["id"] for p in profiles if isinstance(p.get("id"), str))}}, {"_id": 0}).to_list(None)
+    records = profiles + [r for r in riders + behind if _live(r)]
+    if any(_says_minor(r) for r in records):
+        return True
+    if user.get("role") != "rider" or user.get("minor_status") or user.get("birthdate"):
+        return False
+    return not any(minor_status_for_student(r) == "adult" or _typed_band(r) == "adult" for r in records)
+
+
+async def _own_rider_is_minor(db, user, rider: Dict[str, Any]) -> bool:
+    """On a person's own rider, the linked profile must say adult and the rider's row must not say minor. The row needn't
+    say adult: one older than the age field holds nothing, and its adult would lose their own requests. It is read here
+    as well as in _person_is_minor because the rider list and _live disagree on what counts as ended."""
     from core import training_event_guardians as guardians
+    return guardians.band(await guardians.student_for_rider(db, user, rider)) != "adult" or _says_minor(rider)
+
+
+async def _rider_to_ask_for(db, user, rider_id: Any) -> Dict[str, Any]:
+    """The rider, when this family member may ask for them; a minor's own rider may not."""
+    from core import rider_profile
     if not isinstance(rider_id, str) or not rider_id:
         raise HTTPException(422, "rider_id is required.")
     rider, relation = await rider_profile._reader_rider(db, user, rider_id)
     if relation == "staff":
         raise HTTPException(403, "Staff book lessons directly; requests come from riders and their families.")
-    if relation == "self" and guardians.band(await guardians.student_for_rider(db, user, rider)) != "adult":
-        raise HTTPException(403, "A guardian asks for a lesson for a rider who is a minor, or whose age is not recorded.")
+    if relation == "self" and await _own_rider_is_minor(db, user, rider):
+        raise HTTPException(403, GUARDIAN_ACTS)
     return rider
+
+
+async def _asker(db, user, rider_id: Any) -> Dict[str, Any]:
+    """The rider, when this person may ask for them: a minor does not, for any rider."""
+    if await _person_is_minor(db, user):
+        raise HTTPException(403, GUARDIAN_ACTS)
+    return await _rider_to_ask_for(db, user, rider_id)
 
 
 async def riders_they_may_ask_for(db, user, rider_ids: List[str]) -> List[str]:
     """Which of these riders this person may ask for, by the rule a request meets, so nothing is offered only to be refused."""
+    if await _person_is_minor(db, user):
+        return []
     allowed = []
     for rider_id in rider_ids:
         try:
-            await _asker(db, user, rider_id)
+            await _rider_to_ask_for(db, user, rider_id)
         except HTTPException:
             continue
         allowed.append(rider_id)
@@ -108,11 +178,11 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     barn_id = resolve_barn_id(user)
     body_hash = te._digest(["ask", user.get("id"), body])
     prior = await db[REQUESTS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
+    if prior and prior.get("create_body_hash") != body_hash:
+        raise te._changed("request_id_reused", "This request id was already used for something else.")
+    rider = await _asker(db, user, body.get("rider_id"))  # before a replay, which hands back the trainer's reason and the guardian's note
     if prior:
-        if prior.get("create_body_hash") != body_hash:
-            raise te._changed("request_id_reused", "This request id was already used for something else.")
         return _view(prior, staff=False)
-    rider = await _asker(db, user, body.get("rider_id"))
     note = te._text(body.get("note"), "note", NOTE_LIMIT)
     kind = body.get("kind")
     now = _now()
@@ -194,12 +264,12 @@ async def _request(db, user, request_id_path: str) -> Dict[str, Any]:
 
 async def family_list(db, user) -> Dict[str, Any]:
     from core import rider_profile
-    from core import training_event_guardians as guardians
     from core.own_lessons import visible_riders
+    visible = await visible_riders(db, user)
     riders = []
-    for rider in await visible_riders(db, user):
-        # A minor's own login reads no requests: they carry the trainer's reasons and the guardian's notes.
-        if await rider_profile._own_profile(db, user, rider) and guardians.band(await guardians.student_for_rider(db, user, rider)) != "adult":
+    # A minor's own login reads no requests: they carry the trainer's reasons and the guardian's notes.
+    for rider in [] if await _person_is_minor(db, user) else visible:
+        if await rider_profile._own_profile(db, user, rider) and await _own_rider_is_minor(db, user, rider):
             continue
         riders.append(rider["id"])
     rows = await db[REQUESTS].find(barn_filter(user, {"rider_id": {"$in": riders}}), {"_id": 0}

@@ -37,10 +37,11 @@ def on(monkeypatch):
 def a_manager_stands_in_with_a_grant(monkeypatch):
     """The review mechanics, apart from who reviews: that rule is test_care_document_review_rule.py."""
     from core import care_health_review_grant as grants
+    from core import care_review_delegation as delegation
 
-    async def standing(_db, _horse):
+    async def standing(*_args):
         return True
-    monkeypatch.setattr(review, "BY_GRANT", frozenset({"barn_owner", "admin", "barn_manager"}))
+    monkeypatch.setattr(delegation, "stands", standing)
     monkeypatch.setattr(grants, "in_force", standing)
 
 
