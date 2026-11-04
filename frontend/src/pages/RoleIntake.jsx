@@ -16,7 +16,6 @@ import { isRoleProfileFor, resolvePostLoginPath } from "../lib/roleLanding";
 import { activeBarn, api } from "../lib/api";
 import useRoleProfileRecovery from "../hooks/useRoleProfileRecovery";
 import RoleProfileRecoveryStatus from "../components/RoleProfileRecoveryStatus";
-import MinorRiderLists from "../components/MinorRiderLists";
 
 const RIDER_EXPERIENCE_LEVELS = [
   ["", "Select experience"],
@@ -2071,7 +2070,6 @@ function RiderHome({ user }) {
           ))}
         </aside>
       </div>
-      <MinorRiderLists />
     </div>
   );
 }

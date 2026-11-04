@@ -4,7 +4,7 @@ import { OwnerTackCard } from "./OwnerTackCard";
 import { RecurringOrdersCard } from "./RecurringSuppliesCard";
 
 // Founder B7-5: a minor reads their own tack and recurring orders; their guardian keeps them. A minor who rides and has no
-// horse has no Owner Portal, so the lists are on their home, and only the ones with something on them.
+// horse has no Owner Portal, so the lists are on their dashboard, and only the ones with something on them.
 const listed = async (capabilities, list) => {
   const { data: caps } = await api.get(capabilities);
   if (!caps?.enabled || !caps.read_only) return false;

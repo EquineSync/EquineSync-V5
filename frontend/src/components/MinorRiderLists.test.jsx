@@ -1,4 +1,4 @@
-// B7-5: a minor rider with no horse reads their own tack and recurring orders on their home, when there's something to read.
+// B7-5: a minor rider with no horse reads their own tack and recurring orders on their dashboard, when there's something to read.
 import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, activeBarn: () => null }));
