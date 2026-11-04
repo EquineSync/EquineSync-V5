@@ -3,11 +3,13 @@
 Actual routes and parser with an in-memory DB; no provider, network or Mongo. Saving a confirmed item, and the note
 riders see, are in test_practice_assignments.py.
 """
+import asyncio
 from copy import deepcopy
 import json
 
-import pytest
+from fastapi import HTTPException
 from fastapi.testclient import TestClient
+import pytest
 
 from core import ai_practice_checklist as apc
 from services.ai_draft_extractor import normalize_draft_payload
@@ -288,6 +290,43 @@ def test_judgements_are_recognised(text):
     "Hold your position, don't let your leg go too early.", "Don't let your hands get too high.", "Hold it long enough to count three."])
 def test_ordinary_items_pass(text):
     assert not apc.judges(text)
+
+
+def _confirm(db, view, point, rider="r1"):
+    return asyncio.run(apc.draft_reference(db, db.users.rows[0], rider, {"job_id": view["job"]["id"], "point": point}))
+
+
+def test_a_saved_item_keeps_the_citations_of_its_own_place_in_the_list_shown(on):
+    # The uncited and judging points before it are not counted: the position is the one the trainer saw.
+    points = [{"source_ids": [], "text": "Practise something uncited."},
+              {"source_ids": ["lesson:l1"], "text": "Sam is ready to jump alone."},
+              {"source_ids": ["lesson:l1"], "text": "Practise two-point at the walk."},
+              {"source_ids": ["lesson:l1", NOTES], "text": "Walk the small course first."}]
+    db, _, client = setup(rider_age=34, points=points)
+    view = prepare(client, "chk-request-10", NOTES)
+    assert [p["text"] for p in view["summary"]["points"]] == ["Practise two-point at the walk.", "Walk the small course first."]
+    first = _confirm(db, view, 0)
+    second = _confirm(db, view, 1)
+    assert first["ai_drafted"] is True and first["ai_draft_job_id"] == view["job"]["id"]
+    assert [s["id"] for s in first["ai_sources"]] == ["lesson:l1"]
+    assert second["ai_sources"] == [{"id": "lesson:l1", "label": "This lesson", "kind": "lesson"},
+                                    {"id": NOTES, "label": "Notes on this lesson", "kind": "lesson_notes"}]
+
+
+@pytest.mark.parametrize("point", [None, -1, 1, "0", True, 0.0])
+def test_a_place_that_is_not_in_the_draft_is_refused(on, point):
+    db, _, client = setup(rider_age=34, points=[{"source_ids": ["lesson:l1"], "text": "Practise two-point at the walk."}])
+    view = prepare(client, "chk-request-11")
+    with pytest.raises(HTTPException) as refused:
+        _confirm(db, view, point)
+    assert refused.value.status_code == 422
+
+
+def test_citations_survive_the_cited_record_changing_afterwards(on):
+    db, _, client = setup(rider_age=34, points=[{"source_ids": [NOTES], "text": "Walk the small course first."}])
+    view = prepare(client, "chk-request-12", NOTES)
+    db.lessons.rows[0]["notes"] = "Rewritten."
+    assert [s["id"] for s in _confirm(db, view, 0)["ai_sources"]] == [NOTES]
 
 
 def test_kinds_without_a_pick_are_unchanged(monkeypatch):

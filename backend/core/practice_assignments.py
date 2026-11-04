@@ -167,6 +167,8 @@ def _item_view(row: Dict[str, Any], *, staff: bool) -> Dict[str, Any]:
     if row.get("ai_drafted"):
         view.update(ai_drafted=True, ai_note=AI_NOTE)
     if staff:
+        if row.get("ai_sources"):
+            view["ai_sources"] = row["ai_sources"]  # what the draft cited, kept for tracing; not sent to families
         view.update({"trainer_user_id": row.get("trainer_user_id"),
                      "earlier_versions": [{"text_version": h["text_version"], "text": h["text"], "replaced_at": h["replaced_at"]}
                                           for h in row.get("versions") or []]})
