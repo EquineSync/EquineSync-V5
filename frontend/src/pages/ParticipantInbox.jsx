@@ -169,7 +169,7 @@ function Conversation({ root, barn, request }) {
   const markReviewed = useCallback(identity => { reviewedHere.current.add(identity); setReviewed(old => old.includes(identity) ? old : [...old, identity]); }, []);
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
   const [ackNotice, setAckNotice] = useState("");
-  const [stuck, setStuck] = useState([]);
+  const [stuck, setStuck] = useState([]), [wordsInBox, setWordsInBox] = useState(false);
   const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false);
   const load = useCallback(async () => {
     const generation = ++requestEpoch.current;
@@ -233,20 +233,21 @@ function Conversation({ root, barn, request }) {
         {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
         {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
-      {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={Boolean(binding)} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}
+      {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={wordsInBox} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}
       {!binding && drafts.length > 1 && <div><p>Choose the saved reply you want to review. No new reply will be sent.</p>{drafts.map((row, i) => <button key={row.draft_id} className="btn-secondary min-h-11 mr-2 mt-2" onClick={() => setBinding(row)}>Continue saved reply {i + 1}</button>)}</div>}
       {!binding && !drafts.length && !dto.capabilities.reply && <p>Replies are not available for this conversation. Reading it does not acknowledge or approve anything.</p>}
     </>}
-    {binding && <ReplyEditor key={`${binding.record_id}:${binding.source_version}:${epoch}`} root={root} binding={binding} readCurrent={current} copyable={mayDiscard} onEmptyAndStale={rebind}
+    {binding && <ReplyEditor key={`${binding.record_id}:${binding.source_version}:${epoch}`} root={root} binding={binding} readCurrent={current} copyable={mayDiscard} onWords={setWordsInBox} onEmptyAndStale={rebind}
       stale={current && !draftError && drafts.every(row => (row.completed_reply === true && reviewedHere.current.has(savedIdentity(row))) || (row.record_id === latestMessage && row.source_version === latestVersion))
         && dto.capabilities.reply === true && dto.context_version !== binding.source_version}
       canReply={current && !draftError && dto.capabilities.reply === true && dto.context_version === binding.source_version && dto.messages[dto.messages.length - 1].id === binding.record_id} onCompleted={completed} onReviewed={markReviewed} onChooseOther={drafts.length > 1 ? () => setBinding(null) : null} completedReply={binding.completed_reply === true} onNextReply={allCompletedReviewed && current && !draftError && dto.capabilities.reply ? () => { setBinding({ subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version }); setEpoch(n => n + 1); } : null} />}
   </Card>;
 }
 const savedIdentity = row => JSON.stringify([row.draft_id, row.record_id, row.source_version]);
-function ReplyEditor({ root, binding, readCurrent, stale, copyable, onEmptyAndStale, canReply, onCompleted, completedReply, onNextReply, onReviewed, onChooseOther }) {
+function ReplyEditor({ root, binding, readCurrent, stale, copyable, onWords, onEmptyAndStale, canReply, onCompleted, completedReply, onNextReply, onReviewed, onChooseOther }) {
   const draft = useParticipantReply({ root, parent: binding.record_id, sourceVersion: binding.source_version, readCurrent, canReply, onCompleted });
   const identity = savedIdentity(binding);
+  useEffect(() => { onWords(Boolean(draft.form.body)); return () => onWords(false); }, [draft.form.body, onWords]);
   const completedCopyReviewed = completedReply && draft.recovery.ready && draft.recovery.completionReviewed && !draft.recovery.retainedCopies && !draft.pending && !draft.form.body && !draft.form.attachment_ids.length;
   useEffect(() => { if (readCurrent && completedCopyReviewed) onReviewed(identity); }, [readCurrent, completedCopyReviewed, onReviewed, identity]);
   const nothingToKeep = draft.recovery.ready && !draft.recovery.retainedCopies && !draft.pending && !draft.busy && !draft.form.body && !draft.form.attachment_ids.length && !completedReply;

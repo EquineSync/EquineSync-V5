@@ -317,6 +317,26 @@ test('someone who has replied before can discard too, and carry on',async()=>{
  expect(screen.queryByText(/A new reply is held/)).toBeNull();
 });
 
+test('coming back, with an earlier reply bound and nothing in the box, the warning does not point at the box',async()=>{
+ const S=server();S.discard=true;const view=render(tree());const input=await opened();
+ fireEvent.change(input,{target:{value:'First reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
+ fireEvent.click(await screen.findByRole('button',{name:'Start another reply'},WAIT));
+ const second=await opened();
+ S.version=V2;
+ fireEvent.change(second,{target:{value:'Stuck second reply'}});
+ await screen.findByText('Private draft conflict',{},WAIT);
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+ render(tree());
+ await screen.findByRole('button',{name:'Discard this copy'},WAIT);
+ ask();
+ expect(screen.getByText(/It can't be opened here/)).toBeInTheDocument();
+ expect(screen.queryByText(/Copy anything you want to keep/)).toBeNull();
+});
+
 test('another hold on an earlier page counts too',async()=>{
  const S=server();const {view,row}=await hold(S);
  view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
