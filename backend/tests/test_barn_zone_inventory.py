@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import ast
 import json
+from datetime import datetime, timezone
 from pathlib import Path
 
-from scripts.barn_zone_inventory import summarize
+from scripts.barn_zone_inventory import report, summarize
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "barn_zone_inventory.py"
 
@@ -51,6 +52,11 @@ def test_a_legacy_zone_is_read_as_the_app_reads_it():
     out = summarize(barns, legacy)
     assert out["zones"] == {"America/Denver": 1, "America/Chicago": 1}
     assert ids(out["no_zone_stored"]) == ["legacy_only", "old_blank"] and out["barns"] == 4
+
+
+def test_a_real_date_in_a_barn_does_not_stop_the_report():
+    out = json.loads(report([barn("dated", created_at=datetime(2026, 10, 1, tzinfo=timezone.utc))], []))
+    assert out["no_zone_stored"][0]["created_at"].startswith("2026-10-01")
 
 
 def test_it_names_no_barn_and_no_person():

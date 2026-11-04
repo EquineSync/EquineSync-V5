@@ -752,7 +752,7 @@ def test_owner_sees_only_their_own_purchases():
 
     r = client.get("/api/trainer-package-purchases")
     assert [row["id"] for row in r.json()] == ["tpp-owner-1"]
-    assert r.json()[0]["barn_timezone"] == "America/New_York"  # a barn with no zone reads as the default
+    assert r.json()[0]["barn_timezone"] == "America/New_York"  # with no barn to read, the default
 
 
 def test_a_family_reads_its_purchases_with_the_barns_zone():

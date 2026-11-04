@@ -21,7 +21,9 @@ the barn's record changed for any reason, including an admin re-enabling it. A b
 in a New York browser once the form sends a zone is a real choice but lands here too, so
 read ``created_at`` against that release's date.
 
-    MONGO_URL=... DB_NAME=... python backend/scripts/barn_zone_inventory.py > zones.json
+Run it on production only through the guarded wrapper, scripts/prod_barn_zone_inventory.sh in
+the group's shared notes, which reads the read-only connection from 1Password. A connection
+string never goes on a command line.
 """
 from __future__ import annotations
 
@@ -67,6 +69,11 @@ def summarize(barns: List[Dict[str, Any]], legacy: List[Dict[str, Any]]) -> Dict
     return out
 
 
+def report(barns: List[Dict[str, Any]], legacy: List[Dict[str, Any]]) -> str:
+    """The summary as JSON. A stored date may be a real date, not a string."""
+    return json.dumps(summarize(barns, legacy), indent=2, sort_keys=True, default=str)
+
+
 async def main() -> int:
     from motor.motor_asyncio import AsyncIOMotorClient
     url, name = os.environ.get("MONGO_URL"), os.environ.get("DB_NAME")
@@ -79,7 +86,7 @@ async def main() -> int:
     barns = await db.barns.find({"id": {"$type": "string"}}, fields).to_list(None)
     legacy = await db.barn.find({"id": {"$type": "string"}}, fields).to_list(None)
     client.close()
-    print(json.dumps(summarize(barns, legacy), indent=2, sort_keys=True))
+    print(report(barns, legacy))
     return 0
 
 
