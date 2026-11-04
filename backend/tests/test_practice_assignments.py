@@ -350,6 +350,14 @@ def test_an_account_linked_rider_whose_profile_has_no_age_fails_closed_and_says_
         assert refused.status_code == 404  # #684: a profile without an age is not adult, so the link does not admit
 
 
+def test_a_completed_lesson_stored_without_an_offset_reads_on_the_barns_clock(client, db):
+    # Schedule on the same page shows the barn's wall clock: the practice list must agree in any browser's zone.
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Denver"}})
+    db.lessons.insert_one({"id": "l_wall", "barn_id": BARN, "rider_id": "r_adult", "trainer_id": "trainer_pa", "start_time": "2026-10-20T16:00:00", "completed": True})
+    view = ok(client.get("/api/my-practice/r_adult", headers=h("rider_pa")))
+    assert view["observed_lessons"][0]["start_time"] == "2026-10-20T16:00:00-06:00"
+
+
 # FF-16-R003: a draft the trainer confirmed. The lane's sources and limits are in test_ai_practice_checklist.py.
 def _draft(db, job="job_chk", user="trainer_pa", lesson="l_adult", status="draft_ready", **extra):
     db.ai_draft_jobs.insert_one({"_id": job, "id": job, "user_id": user, "barn_id": BARN, "source_type": "cited_summary", "status": status,
