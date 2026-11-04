@@ -21,7 +21,7 @@ const clone=v=>JSON.parse(JSON.stringify(v));
 const V='1'.repeat(64),V2='2'.repeat(64),KEY=Buffer.alloc(32,17).toString('base64');
 const conflict=()=>({response:{status:409,data:{detail:'A reply is unavailable'}}});
 function server(){
- const S={version:V,rows:new Map(),replies:[],opens:[],puts:[],branches:[],offlinePut:false,raceOpen:false,messages:[{id:'root',author:{name:'Trainer',is_self:false},subject:'Plan',body:'Original wording',created_at:'2026-10-19T01:00:00Z',state:'stored',attachments:[]}]};
+ const S={deletes:[],version:V,rows:new Map(),replies:[],opens:[],puts:[],branches:[],offlinePut:false,raceOpen:false,messages:[{id:'root',author:{name:'Trainer',is_self:false},subject:'Plan',body:'Original wording',created_at:'2026-10-19T01:00:00Z',state:'stored',attachments:[]}]};
  const binding=row=>({draft_id:row.id,user_id:'owner',barn_id:'barn',adapter:'participant_reply',subject_id:'root',record_id:row.record,source_version:row.v,schema_version:1});
  const response=row=>({data:{draft_id:row.id,binding:binding(row),revision:row.revision,snapshot:clone(row.snapshot),snapshot_write_id:row.write_id,key_b64:KEY}});
  const dto=()=>({conversation_id:'root',root_message_id:'root',context:{barn_id:'barn',label:'Cedar'},context_version:S.version,participants:[{name:'Trainer',is_self:false},{name:'Owner',is_self:true}],messages:clone(S.messages),capabilities:{reply:true,acknowledge:false,download_attachments:false}});
@@ -31,7 +31,7 @@ function server(){
   if(path==='/messages/inbox')return {data:{state:'loaded',scope:'ordinary_addressed',items:[dto()],next_cursor:null}};
   if(path==='/messages/conversation')return {data:dto()};
   if(path==='/recovery-drafts'){const rows=[...S.rows.values()];const checks=config?.params?.device_check===true;if(S.pages)return S.pages.shift();
-   return {data:{drafts:rows.filter(r=>r.v===S.version||r.completed).map(r=>({draft_id:r.id,subject_id:'root',record_id:r.record,source_version:r.v,...(r.completed?{completed_reply:true}:{})})),has_more:false,next_after:null,
+   return {data:{...(S.discard&&checks?{stuck_drafts:rows.filter(r=>!r.completed&&r.v!==S.version).map(r=>({draft_id:r.id,revision:r.revision}))}:{}),drafts:rows.filter(r=>r.v===S.version||r.completed).map(r=>({draft_id:r.id,subject_id:'root',record_id:r.record,source_version:r.v,...(r.completed?{completed_reply:true}:{})})),has_more:false,next_after:null,
      held_drafts:rows.some(r=>!r.completed&&r.v!==S.version&&(!checks||r.snapshot||r.revision)),unconfirmed_draft_ids:checks?rows.filter(r=>!r.completed&&r.v!==S.version&&!r.snapshot&&!r.revision).map(r=>r.id):[]}};}
   if(/\/branches$/.test(path))return {data:{items:clone(S.branches),truncated:false,all_devices_accounted:false}};
   if(path.startsWith('/recovery-drafts/')){const row=rowOf(path);if(row.v!==S.version&&!row.completed)throw conflict();return response(row);}
@@ -52,6 +52,11 @@ function server(){
   const row=rowOf(path);if(row.v!==S.version&&!row.completed)throw conflict();
   if(body.expected_revision!==row.revision)throw {response:{status:409,data:{detail:{code:'recovery_conflict'}}}};
   row.revision+=1;row.snapshot={revision:row.revision,nonce_b64:body.nonce_b64,ciphertext_b64:body.ciphertext_b64};row.write_id=body.write_id;return {data:{revision:row.revision}};
+ });
+ api.delete.mockImplementation(async(path,config)=>{
+  S.deletes.push(path);if(S.refuseDiscard)throw S.refuseDiscard;
+  const row=rowOf(path);if(config.params.expected_revision!==row.revision)throw {response:{status:409,data:{detail:{code:'recovery_conflict'}}}};
+  S.rows.delete(row.id);return {data:{draft_id:row.id,discarded:true}};
  });
  return S;
 }
@@ -151,4 +156,78 @@ test('the page asks to check its own device, so the server will trust it to',asy
  const reads=api.get.mock.calls.filter(([path])=>path==='/recovery-drafts');
  expect(reads.length).toBeGreaterThan(0);
  expect(reads.every(([,config])=>config.params.device_check===true)).toBe(true);
+});
+
+// Founder, 4 Nov 2026: a saved reply its author can't open any more.
+const stuck=async(S)=>{
+ S.discard=true;const view=render(tree());const input=await opened();
+ S.version=V2;
+ fireEvent.change(input,{target:{value:'Words nobody can open'}});
+ await screen.findByText('Private draft conflict',{},WAIT);
+ const row=[...S.rows.values()][0];
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
+ render(tree());
+ await screen.findByRole('button',{name:'Discard this copy'},WAIT);
+ return row;
+};
+const onDevice=row=>[...globalThis.indexedDB.records.values()].filter(r=>r.draft_id===row.id);
+const ask=()=>fireEvent.click(screen.getByRole('button',{name:'Discard this copy'}));
+const confirm=()=>fireEvent.click(screen.getByRole('button',{name:'Yes, discard this copy'}));
+
+test('a stuck saved reply goes from the server and this device, and a new reply opens',async()=>{
+ const S=server();const row=await stuck(S);
+ expect(onDevice(row)).toHaveLength(1);
+ ask();
+ expect(S.deletes).toEqual([]);
+ confirm();
+ const input=await opened();
+ expect(input).toHaveValue('');
+ expect(S.deletes).toHaveLength(1);
+ expect(onDevice(row)).toHaveLength(0);
+ expect(screen.queryByText(/A new reply is held/)).toBeNull();
+});
+
+test('asking first deletes nothing, and keeping it changes nothing',async()=>{
+ const S=server();const row=await stuck(S);
+ ask();
+ fireEvent.click(screen.getByRole('button',{name:'Keep it'}));
+ expect(S.deletes).toEqual([]);
+ expect(onDevice(row)).toHaveLength(1);
+ expect(screen.getByRole('button',{name:'Discard this copy'})).toBeInTheDocument();
+});
+
+test('a send not yet confirmed stays held, and this device keeps its copy',async()=>{
+ const S=server();const row=await stuck(S);
+ S.refuseDiscard={response:{status:409,data:{detail:{code:'recovery_submission_unresolved'}}}};
+ ask();confirm();
+ expect((await screen.findByText(/hasn't been confirmed/,{},WAIT))).toBeInTheDocument();
+ expect(onDevice(row)).toHaveLength(1);
+ expect(screen.queryByRole('textbox',{name:'Your reply'})).toBeNull();
+});
+
+test('a lost answer deletes nothing here and says so',async()=>{
+ const S=server();const row=await stuck(S);
+ S.refuseDiscard=new Error('Network Error');
+ ask();confirm();
+ expect((await screen.findByText(/couldn't be discarded/,{},WAIT))).toBeInTheDocument();
+ expect(onDevice(row)).toHaveLength(1);
+});
+
+test('already discarded elsewhere counts as done',async()=>{
+ const S=server();const row=await stuck(S);
+ api.delete.mockImplementationOnce(async()=>{S.rows.delete(row.id);throw {response:{status:404,data:{detail:{code:'recovery_not_found'}}}};});
+ ask();confirm();
+ await opened();
+ expect(onDevice(row)).toHaveLength(0);
+});
+
+test('with the server not offering it there is no button, and the hold stands',async()=>{
+ const S=server();const view=render(tree());const input=await opened();
+ S.version=V2;
+ fireEvent.change(input,{target:{value:'Held words'}});
+ await screen.findByText('Private draft conflict',{},WAIT);
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,10));});
+ render(tree());
+ expect((await screen.findByRole('alert',{},WAIT)).textContent).toMatch(/A new reply is held/);
+ expect(screen.queryByRole('button',{name:/Discard/})).toBeNull();
 });

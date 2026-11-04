@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from core import barn_scope, billing_access
+from core import barn_scope, billing_access, comms_features
 from core.tenancy import resolve_barn_id
 from core.permissions import require_permission
 
@@ -789,6 +789,7 @@ class RecoveryStore:
         drafts = []
         held_drafts = False
         unconfirmed = []
+        stuck = []
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
@@ -805,6 +806,8 @@ class RecoveryStore:
                             held_drafts = True
                         else:
                             unconfirmed.append(row["draft_id"])
+                        # This author can't open it any more, so it's theirs to discard (founder, 4 Nov).
+                        stuck.append({"draft_id": row["draft_id"], "revision": row["revision"]})
                     continue
                 raise
             item = {key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")}
@@ -843,7 +846,8 @@ class RecoveryStore:
                 if current_root["context_version"] != participant_root_version:
                     fail(409, "recovery_context_changed", "The conversation changed. Refresh its current context.")
         return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None,
-                **({"held_drafts": held_drafts, "unconfirmed_draft_ids": unconfirmed} if adapter == "participant_reply" else {})}
+                **({"held_drafts": held_drafts, "unconfirmed_draft_ids": unconfirmed} if adapter == "participant_reply" else {}),
+                **({"stuck_drafts": stuck} if device_check and comms_features.enabled(comms_features.SAVED_REPLY_DISCARD) else {})}
 
     async def get(self, draft_id, user):
         _, keys, _ = configuration()

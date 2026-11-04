@@ -20,6 +20,8 @@ MESSAGE_CORRECTIONS = "message_corrections"
 # ready first (the rule implies it). See core/minor_sender_policy.py.
 MINOR_SENDER_POLICY = "minor_sender_policy"
 MINOR_SENDER_POLICY_SETUP = "minor_sender_policy_setup"
+# Founder, 4 Nov 2026: a person may discard a saved reply they can no longer open.
+SAVED_REPLY_DISCARD = "saved_reply_discard"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
