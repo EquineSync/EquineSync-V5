@@ -107,13 +107,6 @@ async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
 
 # ---------------- accepting a document ----------------
 
-async def refuse_fenced(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> None:
-    """FD-27: as if the horse were not there, for someone its owner removed."""
-    from core.horse_scope import fenced_horse_ids
-    if horse["id"] in await fenced_horse_ids(db, dict(user), horse.get("barn_id")):
-        raise HTTPException(404, "Horse not found")
-
-
 async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
     """The document to accept, as read: uploaded, on this horse, no action pending on it or on a correction of it,
     and still the version the reviewer read."""
@@ -122,7 +115,6 @@ async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
     if viewer != docs.VIEWER_FACILITY:
         raise HTTPException(403, "Barn health staff only.")
     require_reviewer(user)
-    await refuse_fenced(db, user, horse)
     row = await db[docs.COLLECTION].find_one({"id": body.document_id, "horse_id": horse["id"],
                                               "archived_at": {"$exists": False}})
     if not row:

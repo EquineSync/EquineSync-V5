@@ -248,6 +248,26 @@ def test_the_accept_draft_is_refused_while_the_lane_is_off(client, world):
     assert run(db, steps) == 404
 
 
+def test_accept_source_makes_its_own_checks(client, world, on):
+    """The command's authorize runs first and asks the same; accept_source never relies on it."""
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    from routes.care_document_review import Accept
+    body = Accept(document_id=doc["id"], uploaded_at=doc["uploaded_at"], sha256=doc.get("sha256"))
+    groom_no_read = {"id": "x1", "role": "barn_owner", "barn_id": world["bid"], "delegated_capabilities": ["health:write"]}
+    mgr = actor_of(db, world, "mgr")
+
+    async def steps(as_, _db):
+        horse = await _db.horses.find_one({"id": hid}, {"_id": 0})
+        codes = []
+        for who, viewer in ((mgr, "owner"), (mgr, "provider"), (groom_no_read, "facility")):
+            with pytest.raises(HTTPException) as refused:
+                await review.accept_source(_db, who, horse, viewer, body)
+            codes.append(refused.value.status_code)
+        return codes
+    assert run(db, steps) == [403, 403, 403]
+
+
 def test_who_reviews_vets_farriers_write_only_delegates_and_a_horses_own_staff_do_not(client, world, on):
     db, hid, owner = world["db"], world["hid"], world["owner"]
     doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
