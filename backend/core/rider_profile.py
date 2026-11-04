@@ -166,8 +166,9 @@ async def profile(db, user, rider_id: str) -> Dict[str, Any]:
 
     trainer = None
     if rider.get("trainer_id"):
-        row = await db.users.find_one({"id": rider["trainer_id"], "barn_id": rider["barn_id"]}, {"_id": 0, "full_name": 1, "account_status": 1, "status": 1, "disabled": 1})
-        trainer = {"name": row.get("full_name")} if _active_person(row) else None
+        from core.barn_members import ANY_ROLE, member_rows
+        rows = await member_rows(db, rider["barn_id"], ANY_ROLE, [rider["trainer_id"]], {"_id": 0, "full_name": 1, "account_status": 1, "status": 1, "disabled": 1})
+        trainer = {"name": rows[0].get("full_name")} if rows and _active_person(rows[0]) else None
 
     # From the day before the recent window: ISO date prefixes order correctly whatever the time suffix.
     since = (now.astimezone(zone) - timedelta(days=RECENT_DAYS + 1)).date().isoformat()

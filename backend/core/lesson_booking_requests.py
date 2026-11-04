@@ -121,8 +121,7 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
                            "create_request_id": request_id, "create_body_hash": body_hash, "request_log": []}
     if kind == "opening":
         opening = await lo._opening(db, user, body.get("opening_id"))
-        trainer = await db.users.find_one({"id": opening["trainer_user_id"], "barn_id": barn_id, "role": "trainer"},
-                                          {"_id": 0, "id": 1, "account_status": 1, "status": 1, "disabled": 1})
+        trainer = await lo.current_trainer(db, barn_id, opening["trainer_user_id"])
         if opening["status"] != "active" or not lo._includes(opening.get("audience") or {}, rider["id"]) or not lo._active_person(trainer):
             raise HTTPException(404, "Opening not found")  # as Find a lesson time: a departed trainer's openings are gone
         day = lo._date(body.get("date"), "date")
@@ -145,9 +144,7 @@ async def ask(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
                     "dedupe_key": f"opening:{opening['id']}:{day}:{rider['id']}"})
     elif kind == "extra":
         trainer_id = body.get("trainer_user_id")
-        trainer = await db.users.find_one({"id": trainer_id, "barn_id": barn_id, "role": "trainer"},
-                                          {"_id": 0, "id": 1, "full_name": 1, "account_status": 1, "status": 1, "disabled": 1}
-                                          ) if isinstance(trainer_id, str) and trainer_id else None
+        trainer = await lo.current_trainer(db, barn_id, trainer_id) if isinstance(trainer_id, str) and trainer_id else None
         if not lo._active_person(trainer):
             raise HTTPException(422, "trainer_user_id must be a current trainer in this barn.")
         zone = await barn_clock.barn_zone(db, barn_id)
@@ -290,8 +287,7 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, req
         raise HTTPException(422, f"lesson may carry only {', '.join(LESSON_FIELDS)}; the rest is the request's.")
     _still_pending(row, body, staff=True)  # before the lesson checks run; the settle compares again in the transaction
     from core import lesson_openings as lo
-    trainer = await db.users.find_one({"id": row["trainer_user_id"], "barn_id": row["barn_id"], "role": "trainer"},
-                                      {"_id": 0, "id": 1, "account_status": 1, "status": 1, "disabled": 1})
+    trainer = await lo.current_trainer(db, row["barn_id"], row["trainer_user_id"])
     if not lo._active_person(trainer):  # as when it was asked: never a lesson with a trainer who has left
         raise te._changed("trainer_unavailable", "The requested trainer is no longer current in this barn. Decline it with a reason.")
     await _indexes(db)
