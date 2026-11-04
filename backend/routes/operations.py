@@ -86,12 +86,11 @@ def _current_participant_record(row: Optional[Dict[str, Any]]) -> bool:
 
 
 async def _require_same_barn_trainer(db, user: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
-    trainer = await db.users.find_one(
-        barn_filter(user, {"id": trainer_id, "role": "trainer"}),
-        {"_id": 0, "id": 1, "full_name": 1, "email": 1},
-    )
-    if not trainer:
+    from core.barn_members import member_rows  # call time: harnesses stub core modules
+    trainers = await member_rows(db, resolve_barn_id(user), {"trainer"}, [trainer_id], {"_id": 0, "id": 1, "full_name": 1, "email": 1})
+    if not trainers:
         raise HTTPException(422, "Unknown trainer")
+    trainer = trainers[0]
     return trainer
 
 

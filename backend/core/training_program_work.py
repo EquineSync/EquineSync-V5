@@ -78,13 +78,12 @@ def clean_segments(value: Any, required: bool) -> List[Dict[str, Any]]:
 
 
 async def _performer(db, user, value: Any) -> str:
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
     from core.tenancy import resolve_barn_id
     if not isinstance(value, str) or not value:
         raise HTTPException(422, "Name who actually did the work.")
-    row = await db.users.find_one({"id": value, "barn_id": resolve_barn_id(user)}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1})
-    if not row or not principal_is_current(row) or row.get("role") not in STAFF_ASSIGNMENT_TARGET_ROLES:
+    from core.barn_members import members  # call time: harnesses stub core modules
+    if value not in await members(db, resolve_barn_id(user), STAFF_ASSIGNMENT_TARGET_ROLES, only=[value]):
         raise HTTPException(422, "The performer must be a current staff member of this barn.")
     return value
 

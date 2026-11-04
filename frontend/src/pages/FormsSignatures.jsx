@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertTriangle, FileSignature, PenLine, Plus, RefreshCw } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
@@ -23,7 +23,13 @@ export default function FormsSignatures() {
   const [records, setRecords] = useState([]);
   const [documentTypes, setDocumentTypes] = useState({});
   const [templates, setTemplates] = useState([]);
+  // A card holds unsaved agreement text, so one that has opened stays: the list only grows, whatever a newer template
+  // or a reload does to the order. It keeps its place in `templates`, so a failed reload must not empty that either.
+  const [allTemplates, setAllTemplates] = useState(false);
+  const shownTemplates = useRef(new Set());
+  const [allRequests, setAllRequests] = useState(false);
   const [requests, setRequests] = useState([]);
+  const [listsFailed, setListsFailed] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -42,10 +48,9 @@ export default function FormsSignatures() {
       setDocumentTypes(typesRes.data.document_types || {});
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
+      setListsFailed(false);
     } catch {
-      setDocumentTypes({});
-      setTemplates([]);
-      setRequests([]);
+      setListsFailed(true);
     }
   }, []);
 
@@ -79,6 +84,8 @@ export default function FormsSignatures() {
   ])), [records]);
   const documentTypeOptions = useMemo(() => Object.keys(documentTypes).sort(), [documentTypes]);
   const templateOptions = useMemo(() => templates.map((template) => template.id), [templates]);
+  const listedTemplates = templates.filter((template, index) => allTemplates || index < 5 || shownTemplates.current.has(template.id));
+  listedTemplates.forEach((template) => shownTemplates.current.add(template.id));
 
   const setStatus = async (record, status) => {
     setSavingId(record.id);
@@ -123,6 +130,7 @@ export default function FormsSignatures() {
         }
       />
 
+      {listsFailed && (templates.length > 0 || requests.length > 0) && <p role="alert" className="mb-4 text-[13px]">These lists couldn't be refreshed, so they may be out of date.</p>}
       <Card hover={false} className="mb-6 border-equine-lilac/30 bg-equine-lilac/5">
         <div className="flex items-start gap-3">
           <FileSignature className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
@@ -157,7 +165,7 @@ export default function FormsSignatures() {
             <div className="text-[13px] text-equine-inkMuted py-4">No document templates registered yet.</div>
           ) : (
             <div className="space-y-3">
-              {templates.slice(0, 5).map((template) => (
+              {listedTemplates.map((template) => (
                 <div key={template.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -169,6 +177,9 @@ export default function FormsSignatures() {
                   <AgreementTextCard template={template} />
                 </div>
               ))}
+              {listedTemplates.length < templates.length && (
+                <button type="button" className="underline min-h-11" onClick={() => setAllTemplates(true)}>Show all {templates.length} templates</button>
+              )}
             </div>
           )}
         </Card>
@@ -188,7 +199,7 @@ export default function FormsSignatures() {
             <div className="text-[13px] text-equine-inkMuted py-4">No document requests created yet.</div>
           ) : (
             <div className="space-y-3">
-              {requests.slice(0, 5).map((request) => (
+              {(allRequests ? requests : requests.slice(0, 5)).map((request) => (
                 <div key={request.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
@@ -201,6 +212,9 @@ export default function FormsSignatures() {
                   </div>
                 </div>
               ))}
+              {requests.length > 5 && !allRequests && (
+                <button type="button" className="underline min-h-11" onClick={() => setAllRequests(true)}>Show all {requests.length} requests</button>
+              )}
             </div>
           )}
         </Card>

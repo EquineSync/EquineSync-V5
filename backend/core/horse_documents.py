@@ -170,10 +170,12 @@ async def _is_minor(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     return is_minor_account(account) or await _known_minor(db, user.get("id"), horse.get("barn_id") or "")
 
 
-async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str) -> Tuple[Dict[str, Any], str]:
+async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str, *, for_review: bool = False) -> Tuple[Dict[str, Any], str]:
     """The horse and the viewer class, or 404. A provider's access is grant-scoped. FD-27: barn staff the owner
     removed from the horse read it as if it were not there; the fence never applies to its owner or a provider.
-    Founder C103: a minor is never an owner independently. One named on the horse reads as ``VIEWER_MINOR_OWNER``."""
+    Founder C103: a minor is never an owner independently. One named on the horse reads as ``VIEWER_MINOR_OWNER``.
+    ``for_review`` is opted into by listing, opening and accepting a document only: someone with no health:read reads as
+    facility while they may review this horse (FF-10-R007). Export, share and the emergency authorization never opt in."""
     if is_provider_user(user):
         horse = await require_provider_horse_access(db, user, horse_id)
         return horse, VIEWER_PROVIDER
@@ -182,10 +184,18 @@ async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str) -> T
         raise HTTPException(404, "Horse not found")
     if is_owner_of(user, horse):
         return horse, VIEWER_MINOR_OWNER if await _is_minor(db, user, horse) else VIEWER_OWNER
-    if horse.get("barn_id") == resolve_barn_id(user) and has_capability(user, HEALTH_READ) \
-            and user.get("id") not in (horse.get(REMOVED_FIELD) or []):
-        return horse, VIEWER_FACILITY
+    if horse.get("barn_id") == resolve_barn_id(user) and user.get("id") not in (horse.get(REMOVED_FIELD) or []):
+        if has_capability(user, HEALTH_READ):
+            return horse, VIEWER_FACILITY
+        from core import care_document_review
+        if for_review and care_document_review.enabled() and await care_document_review.may_review(db, user, horse):
+            return horse, VIEWER_FACILITY
     raise HTTPException(404, "Horse not found")
+
+
+def is_review_only(user: Dict[str, Any], viewer: str) -> bool:
+    """A facility viewer with no health:read, here through ``for_review``: they list, open and accept, and nothing else."""
+    return viewer == VIEWER_FACILITY and not has_capability(user, HEALTH_READ)
 
 
 def refuse_minor_owner(viewer: str) -> None:

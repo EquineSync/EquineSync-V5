@@ -1694,14 +1694,10 @@ async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[s
 async def _trainer_user_lookup(db, user: Dict[str, Any], trainer_user_id: Optional[str]) -> Optional[Dict[str, Any]]:
     if not trainer_user_id:
         return None
-    return await db.users.find_one(
-        {
-            "id": trainer_user_id,
-            "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
-            "role": "trainer",
-        },
-        {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
-    )
+    from core.barn_members import member_rows
+    rows = await member_rows(db, user.get("barn_id") or DEFAULT_BARN_ID, {"trainer"}, [trainer_user_id],
+                             {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1})
+    return rows[0] if rows else None
 
 
 async def _horse_lookup(db, user: Dict[str, Any], horse_id: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -1767,6 +1763,7 @@ async def _normalize_training_plan_identity_data(
     data: Dict[str, Any],
     *,
     creating: bool = False,
+    previous: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     normalized = dict(data or {})
     if module_key != "training-plans":
@@ -1793,10 +1790,17 @@ async def _normalize_training_plan_identity_data(
         normalized["trainer_user_id"] = trainer_user_id
     if trainer_user_id:
         trainer = await _trainer_user_lookup(db, user, trainer_user_id)
-        if not trainer:
+        if trainer:
+            normalized["trainer_user_id"] = trainer["id"]
+            normalized["trainer_name"] = trainer.get("full_name") or trainer.get("email") or trainer["id"]
+        elif previous is not None and previous.get("trainer_user_id") == trainer_user_id and previous.get("horse_id") == horse_id:
+            # Only a newly named trainer must be here now: a plan stays editable after its trainer leaves,
+            # on its own horse, and keeps the name recorded for them.
+            normalized.pop("trainer_name", None)
+            if previous.get("trainer_name"):
+                normalized["trainer_name"] = previous["trainer_name"]
+        else:
             raise HTTPException(422, "Unknown trainer for training plan")
-        normalized["trainer_user_id"] = trainer["id"]
-        normalized["trainer_name"] = trainer.get("full_name") or trainer.get("email") or trainer["id"]
 
     return normalized
 
@@ -1988,7 +1992,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             user, {**(existing.get("data") or {}), **body.data}, existing)
         data = await _normalize_staff_identity_data(db, user, module_key, {**(existing.get("data") or {}), **body.data},
                                                     previous=existing.get("data") or {})
-        data = await _normalize_training_plan_identity_data(db, user, module_key, data)
+        data = await _normalize_training_plan_identity_data(db, user, module_key, data, previous=existing.get("data") or {})
         data = _normalize_group_message_data(module_key, data)
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)

@@ -373,11 +373,15 @@ ACTIONS: Tuple[Action, ...] = (
            prerequisites=("environment_switch",), switch="core.care_document_review",
            switched_routes=_r("GET /api/documents/review-queue",
                               "POST /api/editor-commands/document_editor_review/accept",
-                              "GET /api/editor-commands/document_editor_review/accept/{request_id}"),
-           switched_authority="health:read and health:write, horse in the barn now (horse_documents.resolve_horse_for_reader "
-                              "as facility; never a provider, never the horse's owner), never a horse whose owner "
-                              "removed the reader",
-           switched_writers=("horse_documents", "audit_log"),
+                              "GET /api/editor-commands/document_editor_review/accept/{request_id}",
+                              "GET /api/horses/{horse_id}/health-review-grant",
+                              "PUT /api/horses/{horse_id}/health-review-grant"),
+           switched_authority="care_document_review.may_review, per horse, in the barn now: the barn owner and admin "
+                              "while the owner's grant is in force, and a trainer on a horse enrolled with them; never a provider, never the horse's owner, never a "
+                              "horse whose owner removed the reader. The health-records review grant: given and withdrawn "
+                              "under leasee_grants.owner_standing or by a minor owner's verified guardian, never by a "
+                              "minor, read by the owner side and barn management.",
+           switched_writers=("horse_documents", "horse_health_review_grants", "audit_log"),
            on_note="An upload gives the date the document was issued, and its expiry date or that the expiry is unknown. "
                    "A new upload waits for review in the barn's queue. Accepting records who reviewed it, when, and the "
                    "version accepted; it never changes the document's status, and decline and revoke work as before. "

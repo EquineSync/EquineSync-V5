@@ -629,7 +629,10 @@ async def validate_subject_fields(db, user, row, payload):
             trainer_id = form["trainer_user_id"]
             if user.get("role") == "trainer" and trainer_id != user["id"]:
                 fail(403, "recovery_denied", "This recovery context is unavailable.")
-            if not await db.users.find_one({"id": trainer_id, "barn_id": barn, "role": "trainer"}):
+            from core.barn_members import members
+            # A home trainer who has since left still passes: the save decides, and a plan outlives its trainer.
+            if not isinstance(trainer_id, str) or (trainer_id not in await members(db, barn, {"trainer"}, only=[trainer_id])
+                                                   and not await db.users.find_one({"id": trainer_id, "barn_id": barn, "role": "trainer"})):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
     if adapter == "quick_add_lesson" and form.get("rider_id"):
         if not await db.riders.find_one({"id": form["rider_id"], "barn_id": barn}):

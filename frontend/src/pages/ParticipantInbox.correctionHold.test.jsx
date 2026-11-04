@@ -312,9 +312,14 @@ test('someone who has replied before can discard too, and carry on',async()=>{
  expect(screen.getByText(/review your saved replies and write a new one/)).toBeInTheDocument();
  confirm();
  await waitFor(()=>expect(S.deletes).toHaveLength(1),WAIT);
- // The hold is gone, and the way on is the usual one: review the earlier reply's copies, then start another.
- expect(await screen.findByRole('button',{name:'Review retained copies'},WAIT)).toBeEnabled();
  expect(screen.queryByText(/A new reply is held/)).toBeNull();
+ fireEvent.click(await screen.findByRole('button',{name:'Start another reply'},WAIT));
+ const third=await opened();expect(third).toHaveValue('');
+ fireEvent.change(third,{target:{value:'Another reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(2),WAIT);
 });
 
 test('coming back, with an earlier reply bound and nothing in the box, the warning does not point at the box',async()=>{
@@ -364,4 +369,40 @@ test('with the server not offering it there is no button, and the hold stands',a
  render(tree());
  expect((await screen.findByRole('alert',{},WAIT)).textContent).toMatch(/A new reply is held/);
  expect(screen.queryByRole('button',{name:/Discard/})).toBeNull();
+});
+
+test('after a reply and a reload, this device can reply again, and the second reply goes out',async()=>{
+ const S=server();const view=render(tree());const input=await opened();
+ fireEvent.change(input,{target:{value:'First reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
+ await screen.findByRole('button',{name:'Start another reply'},WAIT);
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+ render(tree());
+ fireEvent.click(await screen.findByRole('button',{name:'Start another reply'},WAIT));
+ const second=await opened();expect(second).toHaveValue('');
+ fireEvent.change(second,{target:{value:'Second reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(2),WAIT);
+});
+
+test('and it stays that way however many times the page is reloaded',async()=>{
+ const S=server();const view=render(tree());const input=await opened();
+ fireEvent.change(input,{target:{value:'First reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
+ await screen.findByRole('button',{name:'Start another reply'},WAIT);
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+ const again=render(tree());
+ await screen.findByRole('button',{name:'Start another reply'},WAIT);
+ again.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+ render(tree());
+ await screen.findByRole('button',{name:'Start another reply'},WAIT);
+ expect(screen.queryByRole('button',{name:'Review retained copies'})).toBeNull();
 });

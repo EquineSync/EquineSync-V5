@@ -326,3 +326,24 @@ def test_nothing_is_offered_while_a_send_is_unresolved(client,isolated_app_datab
     db.private_input_recovery.update_one({'draft_id':private['draft_id']},{'$set':{'lifecycle':{'unresolved_command':True}}})
     found=discover(client,subject_id='incoming-owner',device_check='true').json()
     assert found['other_hold'] is True and found['held_drafts'] is True
+
+def test_what_a_copy_written_over_a_completion_marker_does(client,isolated_app_database):
+    """Pinned, not endorsed: the server takes it, because resolving a real conflict writes a chosen copy over a marker on
+    purpose. So the screen must not offer an empty copy (protectedDraftJournal.readConflicts). The row stops reading as a
+    completed reply. The API still accepts a new reply, but the page stays bound to this row, so a person here stays held."""
+    from test_participant_replies import cipher
+    db=seed(isolated_app_database);body,private=open_reply(client)
+    made=client.post('/api/messages/conversation/replies',headers=headers(),params={'conversation_id':'incoming-owner'},json=body)
+    assert made.status_code==201,made.text
+    marked=client.put('/api/recovery-drafts/'+private['draft_id'],headers=headers(),json=cipher(private,{'_recovery_completed':True}))
+    assert marked.status_code==200,marked.text
+    assert discover(client,subject_id='incoming-owner',device_check='true').json()['drafts'][0]['completed_reply'] is True
+    over=cipher({**private,'revision':1},{'form':{'body':'','attachment_ids':[]},'pendingCreate':None})
+    assert client.put('/api/recovery-drafts/'+private['draft_id'],headers=headers(),json={**over,'write_id':'reply-over-write-20261104'}).status_code==200
+    assert db.private_input_recovery.find_one({'draft_id':private['draft_id']})['lifecycle']['kind']=='active_snapshot'
+    found=discover(client,subject_id='incoming-owner',device_check='true').json()
+    assert 'completed_reply' not in found['drafts'][0] and found['held_drafts'] is False
+    current=client.get('/api/messages/conversation',headers=headers(),params={'conversation_id':'incoming-owner'}).json()
+    latest=current['messages'][-1]['id']
+    again=client.post('/api/messages/conversation/replies',headers=headers(),params={'conversation_id':'incoming-owner'},json={**body,'request_id':'second-reply-20261104','parent_message_id':latest,'expected_context_version':current['context_version'],'body':'A second reply'})
+    assert again.status_code==201,again.text

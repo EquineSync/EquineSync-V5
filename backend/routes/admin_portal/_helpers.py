@@ -49,6 +49,9 @@ SECTION_CAPABILITIES: Dict[str, List[str]] = {
     "facilities":    ["super_admin", "platform_admin", "support_admin"],
     "horses":        ["super_admin", "platform_admin", "support_admin"],
     "approvals":     ["super_admin", "platform_admin"],
+    # FF-27-R002: provider credential review; core.provider_credentials.REVIEWER_ROLES
+    # is what the routes enforce, and this section must stay the same set.
+    "credentials":   ["super_admin", "platform_admin", "support_admin"],
     "subscriptions": ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
     "billing":       ["super_admin", "platform_admin", "billing_admin", "read_only_auditor"],
     "permissions":   ["super_admin", "platform_admin"],

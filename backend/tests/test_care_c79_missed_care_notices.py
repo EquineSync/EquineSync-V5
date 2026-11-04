@@ -130,3 +130,12 @@ def test_two_sweeps_at_once_stamp_and_tell_once(client, db):
     assert sum(stamped) == 1   # each task counted by the sweep that stamped it
     assert db.care_misses.count_documents({"task_id": "t_june"}) == 1
     assert len(told(db, "mgr")) == 1 and len(told(db, "tr_june")) == 1
+
+
+def test_a_listed_owner_on_the_removed_list_is_still_told(client, db):
+    db.horses.update_one({"id": "h_june"}, {"$set": {"removed_custodian_user_ids": ["tr_june", "bo"],
+                                                     "secondary_owner_ids": ["bo"]}})
+    task(db, "t_june", "June hay", ["h_june"], 1)
+    client.post("/api/care/missed/sweep", headers=h("mgr"))
+    assert told(db, "bo") == ["June hay. Open Today to acknowledge each one."]
+    assert told(db, "tr_june") == []   # on the list and no owner: still not told
