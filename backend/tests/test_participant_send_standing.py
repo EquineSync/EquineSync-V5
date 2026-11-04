@@ -31,10 +31,16 @@ def test_a_fresh_message_to_any_id_is_refused_and_stores_nothing(on_mongo, sende
     on_mongo(scenario)
 
 
+async def granted(db, status="active", barn=BARN):
+    await db.horse_provider_assignments.insert_one({"id": "hpa-1", "status": status, "provider_user_id": "vet-1", "horse_id": "h-1",
+                                                    "barn_id": barn, "category": "vet"})
+
+
 @pytest.mark.parametrize("sender", ["owner-1", "aunt-1", "vet-1"])
 def test_a_reply_to_someone_who_wrote_to_them_goes_out(on_mongo, sender):  # noqa: F811
     async def scenario(db, as_, seed, audits):
         await written(db, "mgr", sender)
+        await granted(db)
         response = await send(as_(sender), "mgr")
         assert response.status_code == 200, response.text
         assert await mine(db, sender) == 1
@@ -115,4 +121,66 @@ def test_the_refused_send_can_be_checked_by_its_receipt_and_retried_as_a_reply(o
         assert (await api.get("/api/messages/send-receipts/send-000001")).json()["state"] == "rejected"
         await written(db, "mgr", "owner-1")
         assert (await send(api, "mgr", request_id="send-000002")).status_code == 200
+    on_mongo(scenario)
+
+
+def test_addressing_yourself_is_not_a_reply(on_mongo):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        # As a provider's own message is stored: the sender is a participant, so it matches their id.
+        await written(db, "vet-1", "owner-1", participant_user_ids=["owner-1", "vet-1"])
+        await granted(db)      # a live grant, so it's the self-address that's refused
+        assert (await send(as_("vet-1"), "vet-1", participant_user_ids=["owner-1"])).status_code == 422
+        assert (await send(as_("vet-1"), "owner-1")).status_code == 422
+        assert await mine(db, "vet-1") == 1
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("link,profile", [
+    ({"field": "linked_user_id"}, {"minor_status": "minor_13_to_17"}),
+    ({"account": "student_profile_id"}, {"minor_status": "under_13"}),
+    ({"field": "user_id"}, {}),
+])
+def test_a_minor_recorded_on_a_profile_with_no_guardian_never_writes_alone(on_mongo, link, profile):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        extra = {"student_profile_id": "sp-young"} if "account" in link else {}
+        seed["users"].append(user("young", "rider", **extra))
+        await db.users.insert_one(user("young", "rider", **extra))
+        await db.account_memberships.insert_one(membership("young", "rider"))
+        await db.student_profiles.insert_one({"id": "sp-young", "barn_id": BARN, **({link["field"]: "young"} if "field" in link else {}), **profile})
+        await written(db, "mgr", "young")
+        assert (await send(as_("young"), "mgr")).status_code in (403, 422)
+        assert await mine(db, "young") == 0
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("role", ["working_student", "groom"])
+def test_a_minor_on_a_staff_role_with_no_guardian_never_writes_alone_either(on_mongo, role):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        seed["users"].append(user("young", role, minor_status="minor_13_to_17"))
+        await db.users.insert_one(user("young", role, minor_status="minor_13_to_17"))
+        await db.account_memberships.insert_one(membership("young", role))
+        assert (await send(as_("young"), "owner-1")).status_code == 422
+        assert await mine(db, "young") == 0
+    on_mongo(scenario)
+
+
+@pytest.mark.parametrize("grant", [{"status": "revoked"}, {"status": "ended"}, {"barn": "barn-b"}, None])
+def test_a_providers_standing_ends_with_their_horse_grant(on_mongo, grant):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        await written(db, "owner-1", "vet-1")
+        if grant is not None:
+            await granted(db, **grant)
+        assert (await send(as_("vet-1"), "owner-1")).status_code == 422
+        assert await mine(db, "vet-1") == 0
+    on_mongo(scenario)
+
+
+def test_an_owners_standing_lasts_while_they_are_a_member(on_mongo):  # noqa: F811
+    async def scenario(db, as_, seed, audits):
+        await written(db, "vet-1", "owner-1")
+        await written(db, "mgr", "owner-1")
+        assert (await send(as_("owner-1"), "mgr")).status_code == 200
+        await db.account_memberships.update_many({"user_id": "mgr"}, {"$set": {"membership_status": "ended"}})
+        await db.users.update_one({"id": "mgr"}, {"$set": {"barn_id": "elsewhere"}})
+        assert (await send(as_("owner-1"), "mgr", request_id="send-000003")).status_code == 422
     on_mongo(scenario)

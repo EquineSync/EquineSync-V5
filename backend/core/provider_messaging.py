@@ -97,15 +97,26 @@ async def members_of_barn(db, user_ids, barn_id: Optional[str]) -> set:
     return members
 
 
+async def minor_without_guardian(db, user: Dict[str, Any], barn_id: Optional[str]) -> bool:
+    """A minor never writes alone (founder C103): true for an account or profile that reads as a minor or of unknown age,
+    wherever that's recorded, when no guardian can be reached. Every sender on this route, staff roles included."""
+    from core.billing_access import is_minor_account
+    from core.minor_communication import resolve_minor_recipients
+    resolved = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[str(user.get("id") or "")])
+    return (is_minor_account(user) or bool(resolved)) and not any(row.get("guardian_user_ids") for row in resolved)
+
+
 async def may_write_back(db, user: Dict[str, Any], to_user_id: Optional[str], named: set, barn_id: Optional[str]) -> bool:
     """Someone who isn't barn staff writes here only inside a conversation (lead, 4 Nov 2026): the addressee wrote to them
     in this barn, and everyone else named is on what the addressee wrote. An owner answers their farrier this way. Starting
-    one takes a route that checks standing (core.owner_conversations). A minor no guardian rule can reach, as one recorded
-    only on their account, never writes alone (founder C103)."""
-    from core.billing_access import is_minor_account
-    from core.minor_communication import resolve_minor_recipients
+    one takes a route that checks standing (core.owner_conversations). Addressing yourself is never a reply: the rows that
+    match would be your own. A provider's standing ends with their horse grant here, as on /service-provider/messages;
+    anyone else's lasts while they're a current member, which the route has already checked."""
+    from core.provider_access import is_provider_user, provider_grants
     me = str(user.get("id") or "")
-    if is_minor_account(user) and not any(row.get("guardian_user_ids") for row in await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[me])):
+    if not to_user_id or to_user_id == me:
+        return False
+    if is_provider_user(user) and not any(grant.get("barn_id") == barn_id for grant in await provider_grants(db, user)):
         return False
     rows = await db.messages.find(
         {"barn_id": barn_id, "from_user_id": to_user_id,

@@ -1984,7 +1984,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                     # provider with no grant here) answers exactly as a guardian withheld by a protected report does
                     # (HLF-115): checked here, under the send command like the withheld case, with the same refusal.
                     barn = resolve_barn_id(user)
-                    if (await pm.members_of_barn(db, named, barn) != named
+                    if (await pm.members_of_barn(db, named, barn) != named or await pm.minor_without_guardian(db, user, barn)
                             or not (barn_scope.is_barn_staff(user) or await pm.may_write_back(db, user, doc.get("to_user_id"), named, barn))):
                         await pm.refuse_no_eligible(db, user, request, doc, doc.get("to_user_id"))
                     return await compose_message(db, user, doc, request, new_id=new_id)
