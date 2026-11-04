@@ -1127,7 +1127,7 @@ async def documents_view(db, user, event_id: str) -> Dict[str, Any]:
         own = await _own_rider_ids(db, user)
         entries = [e for e in entries if e["rider_id"] in own]
     return {"event_id": event["id"], "version": event["version"], "requirements": event.get("document_requirements") or [],
-            "entries": await tdocs.readiness_view(db, event, entries, staff=reviewer), "can_review": reviewer}
+            "entries": await tdocs.readiness_view(db, event, entries, user, staff=reviewer), "can_review": reviewer}
 
 
 async def accept_document(db, user, event_id: str, entry_id: str, requirement_key: str, body: Dict[str, Any]) -> Dict[str, Any]:

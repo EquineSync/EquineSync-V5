@@ -15,7 +15,7 @@ from core.auth import create_token
 
 BARN = "barn_doc"
 ROOT = "/api/training-events"
-ROLES = {"trainer_doc": "trainer", "owner_doc": "horse_owner", "owner2_doc": "horse_owner"}
+ROLES = {"trainer_doc": "trainer", "trainer2_doc": "trainer", "owner_doc": "horse_owner", "owner2_doc": "horse_owner"}
 REQS = [{"key": "coggins", "kind": "coggins_eia", "purpose": "Show office entry"},
         {"key": "health_cert", "kind": "cvi", "purpose": "Crossing state lines"}]
 
@@ -230,6 +230,38 @@ def test_a_horse_that_left_the_barn_shows_no_documents_and_cannot_be_accepted(cl
     assert "c_moved" not in str(view) and "Other vet" not in str(view)
     refused = accept(client, event, entry, "coggins", "c_moved", "doc-acc-moved")
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "document_not_acceptable"
+
+
+def test_a_custodian_the_owner_removed_sees_no_documents_for_that_horse_and_cannot_accept_them(client, db, on):
+    event = make_event(client)
+    enter(client, event, "doc-fd27")
+    doc(db, "c_fd27", issuer="Hill vet")
+    doc(db, "cvi_fd27", kind="cvi", issuer="Hill vet")
+    entry = entry_id(client, event)
+    ok(accept(client, event, entry, "health_cert", "cvi_fd27", "doc-acc-before"))
+    entry = entry_id(client, event)
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["trainer_doc"]}})
+    removed = readiness(client, event)
+    assert states(removed, entry["id"])[0] == {"coggins": "horse_unavailable", "health_cert": "horse_unavailable"}  # even what they accepted
+    assert "c_fd27" not in str(removed) and "cvi_fd27" not in str(removed) and "Hill vet" not in str(removed)
+    refused = accept(client, event, entry, "coggins", "c_fd27", "doc-acc-removed")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "document_not_acceptable"
+    stored = db.training_event_entries.find_one({"id": entry["id"]})
+    assert set(stored["document_acceptances"]) == {"health_cert"} and stored["version"] == entry["version"]
+    assert states(readiness(client, event, "trainer2_doc"), entry["id"])[0] == {"coggins": "needs_review", "health_cert": "accepted"}
+
+
+def test_a_rider_the_owner_removed_is_told_only_that_a_document_is_outstanding(client, db, on):
+    event = make_event(client)
+    enter(client, event, "doc-fd27-rider", rider="r2", horse="h1")
+    doc(db, "cvi_fd27", kind="cvi")
+    entry = entry_id(client, event, rider="r2")
+    ok(accept(client, event, entry, "health_cert", "cvi_fd27", "doc-acc-rider"))
+    assert states(readiness(client, event, "owner2_doc"), entry["id"])[0]["health_cert"] == "accepted"
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["owner2_doc"]}})
+    assert states(readiness(client, event, "owner2_doc"), entry["id"])[0]["health_cert"] == "outstanding"
+    itinerary = ok(client.get(f"{ROOT}/{event['id']}/itinerary", headers=h("owner2_doc")))
+    assert states({"entries": itinerary["personal"]["documents"]}, entry["id"])[0]["health_cert"] == "outstanding"  # the same on both pages
 
 
 def test_one_request_id_cannot_accept_two_requirements(client, db, on):
