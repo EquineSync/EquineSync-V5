@@ -115,7 +115,7 @@ DECISION_NOTICES = {
     "suspend": ("Credential suspended", "Your {label} is suspended. The reason is on your dashboard."),
     "revoke": ("Credential revoked", "Your {label} is revoked. The reason is on your dashboard."),
     "reinstate": ("Credential reinstated", "Your {label} is verified again."),
-    "restrict": ("Restrictions added", "Restrictions were added to your {label}. They are on your dashboard."),
+    "restrict": ("Restrictions changed", "The restrictions on your {label} changed. They are on your dashboard."),
 }
 
 

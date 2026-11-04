@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 import AdminCredentials, { decisionBody } from "./AdminCredentials";
 import { api } from "../../lib/api";
 
+jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (d) => `date:${d}` }));
 
 const claim = (over = {}) => ({
@@ -16,7 +17,8 @@ const claim = (over = {}) => ({
 const serve = (detail, list = [claim()]) => api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("provider-credentials") ? { items: list, count: list.length } : { ...detail, related: detail.related || [] } }));
 const open = async () => { fireEvent.click(await screen.findByTestId("admin-credential-row-cred-1")); await screen.findByTestId("admin-credential-review-cred-1"); };
 const fill = (label, value) => fireEvent.change(screen.getByLabelText(label), { target: { value } });
-const SOURCE = "Where you checked (the authority's site or the person you spoke to)";
+const SOURCE = "Where you checked, such as the authority's website (the provider sees this)";
+const RESTRICTIONS = /^Restrictions, one per line/;
 
 beforeEach(() => { jest.clearAllMocks(); });
 
@@ -72,7 +74,7 @@ test("verifying needs the full manual check and sends the revision it was shown"
   fireEvent.click(save);
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/provider-credentials/cred-1/decision", {
     action: "verify", expected_revision: 3, source: "https://board.example/lookup", authority_status_seen: "Active",
-    identity_match: true, evidence_note: null, no_expiry_confirmed: false, expires_at: "2027-06-30",
+    identity_match: true, evidence_note: null, no_expiry_confirmed: false, expires_at: "2027-06-30", restrictions: [],
   }));
 });
 
@@ -88,6 +90,47 @@ test("a rejection needs a reason and sends nothing from the check fields", async
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/provider-credentials/cred-1/decision", { action: "reject", expected_revision: 3, reason: "No such license" }));
 });
 
+test("changing restrictions starts from the list on record, so nothing is lost by accident", async () => {
+  serve(claim({ status: "verified", effective_status: "verified_restricted", restrictions: ["No controlled substances"] }));
+  api.post.mockResolvedValue({ data: claim({ status: "verified" }) });
+  render(<AdminCredentials />);
+  await open();
+  fireEvent.click(screen.getByTestId("admin-credential-action-restrict"));
+  expect(screen.getByLabelText(RESTRICTIONS)).toHaveValue("No controlled substances");
+  fill(RESTRICTIONS, "No controlled substances\nEquine only");
+  fill("Reason (the provider sees this)", "Board order");
+  fireEvent.click(screen.getByTestId("admin-credential-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/admin/provider-credentials/cred-1/decision", {
+    action: "restrict", expected_revision: 3, reason: "Board order", restrictions: ["No controlled substances", "Equine only"],
+  }));
+});
+
+test("reinstating starts from the recorded expiry and restrictions", async () => {
+  serve(claim({ status: "suspended", effective_status: "suspended", expires_at: "2027-06-30T23:59:59.999999+00:00", restrictions: ["Equine only"] }));
+  api.post.mockResolvedValue({ data: claim({ status: "verified" }) });
+  render(<AdminCredentials />);
+  await open();
+  fireEvent.click(screen.getByTestId("admin-credential-action-reinstate"));
+  expect(screen.getByLabelText("Expiry the authority showed")).toHaveValue("2027-06-30");
+  fill(SOURCE, "https://board.example/lookup");
+  fill("Status the authority showed", "Active");
+  fireEvent.click(screen.getByLabelText("The name on the record matches this provider"));
+  fireEvent.click(screen.getByTestId("admin-credential-save"));
+  await waitFor(() => expect(api.post.mock.calls[0][1]).toMatchObject({ action: "reinstate", expires_at: "2027-06-30", restrictions: ["Equine only"] }));
+});
+
+test("a renewal starts from the expired credential's restrictions; emptying them sends an empty list", async () => {
+  serve(claim({ renewal_of: ["old-1"], prior_restrictions: ["Equine only"] }));
+  render(<AdminCredentials />);
+  await open();
+  expect(screen.getByTestId("admin-credential-renewal")).toHaveTextContent("Equine only");
+  fireEvent.click(screen.getByTestId("admin-credential-action-verify"));
+  expect(screen.getByLabelText(RESTRICTIONS)).toHaveValue("Equine only");
+  fill(RESTRICTIONS, "");
+  const form = { action: "verify", source: "s", authority_status_seen: "Active", identity_match: true, expires_at: "", no_expiry_confirmed: true, restrictions: "", evidence_note: "", reason: "" };
+  expect(decisionBody(form, 1).restrictions).toEqual([]);
+});
+
 test("the step-up refusal keeps what was typed and says what to do", async () => {
   serve(claim());
   api.post.mockRejectedValueOnce({ response: { status: 403, headers: { "x-privileged-session": "step_up_required" }, data: { detail: "Privileged session refused." } } });
@@ -100,7 +143,7 @@ test("the step-up refusal keeps what was typed and says what to do", async () =>
   expect(screen.getByLabelText("Reason (the provider sees this)")).toHaveValue("No such license");
 });
 
-test("a claim that changed is reloaded, and the server's reason is shown", async () => {
+test("a claim that changed is reloaded, shows why, and needs reviewing again", async () => {
   serve(claim());
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "This credential changed since you loaded it. Reload and review again." } } });
   render(<AdminCredentials />);
@@ -111,14 +154,25 @@ test("a claim that changed is reloaded, and the server's reason is shown", async
   fireEvent.click(screen.getByTestId("admin-credential-save"));
   expect(await screen.findByTestId("admin-credential-notice")).toHaveTextContent("changed since you loaded it");
   await waitFor(() => expect(api.get.mock.calls.length).toBeGreaterThan(reads));
+  expect(screen.queryByTestId("admin-credential-save")).toBeNull();     // no one-click resend of the old answer
 });
 
-test("the decision body leaves carried restrictions alone unless changed or cleared", () => {
-  const form = { action: "verify", source: "s", authority_status_seen: "Active", identity_match: true, expires_at: "2027-01-01", no_expiry_confirmed: false, restrictions: "", clear_restrictions: false, evidence_note: "", reason: "" };
-  expect(decisionBody(form, 1)).not.toHaveProperty("restrictions");            // the server carries them forward
-  expect(decisionBody({ ...form, clear_restrictions: true }, 1).restrictions).toEqual([]);
-  expect(decisionBody({ ...form, restrictions: "Equine only, No surgery" }, 1).restrictions).toEqual(["Equine only", "No surgery"]);
-  const none = decisionBody({ ...form, expires_at: "2027-01-01", no_expiry_confirmed: true }, 1);
-  expect(none).not.toHaveProperty("expires_at");
-  expect(none.no_expiry_confirmed).toBe(true);
+test("a slow reply for the previous filter never fills the list", async () => {
+  let slow;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { slow = resolve; }));
+  api.get.mockResolvedValueOnce({ data: { items: [claim({ id: "cred-2", credential_label: "Verified one" })], count: 1 } });
+  render(<AdminCredentials />);
+  fireEvent.change(screen.getByTestId("admin-credentials-filter"), { target: { value: "verified" } });
+  await screen.findByTestId("admin-credential-row-cred-2");
+  slow({ data: { items: [claim()], count: 1 } });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(screen.getByTestId("admin-credential-row-cred-2")).toBeInTheDocument();
+  expect(screen.queryByTestId("admin-credential-row-cred-1")).toBeNull();
+});
+
+test("no expiry sends no date", () => {
+  const form = { action: "verify", source: "s", authority_status_seen: "Active", identity_match: true, expires_at: "2027-01-01", no_expiry_confirmed: true, restrictions: "", evidence_note: "", reason: "" };
+  const body = decisionBody(form, 1);
+  expect(body).not.toHaveProperty("expires_at");
+  expect(body.no_expiry_confirmed).toBe(true);
 });

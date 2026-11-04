@@ -8,7 +8,8 @@
  * is refused and reloaded. All routes are 404 while PROVIDER_FEATURES omits
  * `credentials`.
  */
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
 import { api, fmtDate } from "../../lib/api";
 import { privilegedSessionCode } from "../../lib/privilegedSession";
 
@@ -43,9 +44,9 @@ const ACTIONS = {
   verified: ["restrict", "suspend", "revoke"],
   suspended: ["reinstate", "revoke"],
 };
-const ACTION_LABEL = { verify: "Verify", reject: "Not verified", restrict: "Add restrictions", suspend: "Suspend", revoke: "Revoke", reinstate: "Reinstate" };
+const ACTION_LABEL = { verify: "Verify", reject: "Not verified", restrict: "Change restrictions", suspend: "Suspend", revoke: "Revoke", reinstate: "Reinstate" };
 const CHECKED = ["verify", "reinstate"];   // these record the manual check against the authority
-const EMPTY = { action: null, source: "", authority_status_seen: "", identity_match: false, expires_at: "", no_expiry_confirmed: false, restrictions: "", clear_restrictions: false, evidence_note: "", reason: "" };
+const EMPTY = { action: null, source: "", authority_status_seen: "", identity_match: false, expires_at: "", no_expiry_confirmed: false, restrictions: "", evidence_note: "", reason: "" };
 const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2 text-[13px] text-equinesync-graphite";
 const LABEL = "block text-[12px] text-equinesync-graphite/70";
 
@@ -53,10 +54,12 @@ const detailOf = (error, fallback) => {
   const detail = error?.response?.data?.detail;
   return typeof detail === "string" ? detail : fallback;
 };
-const listOf = (text) => text.split(",").map((part) => part.trim()).filter(Boolean);
+const listOf = (text) => text.split("\n").map((part) => part.trim()).filter(Boolean);
 
 // The decision body: only what this action takes, so a field left over from
-// another action never reaches the record.
+// another action never reaches the record. The server replaces the restrictions
+// with what it is sent (and keeps them when it is sent none), so the form starts
+// from the list on record and always sends the whole list the reviewer can see.
 export const decisionBody = (form, revision) => {
   const body = { action: form.action, expected_revision: revision };
   if (CHECKED.includes(form.action)) {
@@ -65,8 +68,7 @@ export const decisionBody = (form, revision) => {
       evidence_note: form.evidence_note.trim() || null, no_expiry_confirmed: form.no_expiry_confirmed,
     });
     if (form.expires_at && !form.no_expiry_confirmed) body.expires_at = form.expires_at;
-    if (form.clear_restrictions) body.restrictions = [];
-    else if (listOf(form.restrictions).length) body.restrictions = listOf(form.restrictions);
+    body.restrictions = listOf(form.restrictions);
     return body;
   }
   body.reason = form.reason.trim();
@@ -111,21 +113,32 @@ function Review({ id, onChanged }) {
     setForm((before) => ({ ...before, [key]: value }));
   };
 
+  const choose = (action) => {
+    const carried = row.restrictions?.length ? row.restrictions : (action === "verify" ? row.prior_restrictions : null);
+    setForm({ ...EMPTY, action, restrictions: (carried || []).join("\n"), expires_at: action === "reinstate" ? (row.expires_at || "").slice(0, 10) : "" });
+    setNotice(null);
+  };
+
   const submit = async (event) => {
     event.preventDefault();
     if (busy) return;
     setBusy(true); setNotice(null);
     try {
       await api.post(`${ROUTE}/${id}/decision`, decisionBody(form, row.revision));
+      toast.success("Decision saved.");
       setForm(EMPTY);
       await load();
       onChanged();
     } catch (error) {
       if (privilegedSessionCode(error) === "step_up_required") {
         setNotice("Enter your authenticator code in the box that opened, then press Save again. Nothing was saved yet.");
+      } else if (error?.response?.status === 409) {
+        // Changed since it was opened: what was typed answered the old record, so it goes and the new one shows.
+        setForm(EMPTY);
+        setNotice(detailOf(error, "This credential changed. Review it again."));
+        await load();
       } else {
         setNotice(detailOf(error, "The decision could not be saved."));
-        if (error?.response?.status === 409) await load();   // changed since it was opened: show what is there now
       }
     } finally {
       setBusy(false);
@@ -148,7 +161,7 @@ function Review({ id, onChanged }) {
       </div>
       {(row.renewal_of || []).length > 0 && (
         <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-renewal">
-          This renews an expired credential.{(row.prior_restrictions || []).length > 0 && ` Its restrictions (${row.prior_restrictions.join(", ")}) carry forward unless you change or clear them.`}
+          This renews an expired credential.{(row.prior_restrictions || []).length > 0 && ` Its restrictions (${row.prior_restrictions.join(", ")}) carry forward unless you change them.`}
         </p>
       )}
       {(row.related || []).length > 0 && (
@@ -161,7 +174,7 @@ function Review({ id, onChanged }) {
         <div className="flex gap-2 flex-wrap">
           {actions.map((action) => (
             <button key={action} type="button" data-testid={`admin-credential-action-${action}`}
-              onClick={() => { setForm({ ...EMPTY, action }); setNotice(null); }}
+              onClick={() => choose(action)}
               className={`px-3 py-1.5 rounded-lg text-[12.5px] border ${form.action === action ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
               {ACTION_LABEL[action]}
             </button>
@@ -171,7 +184,7 @@ function Review({ id, onChanged }) {
       {form.action && (
         <form onSubmit={submit} className="space-y-3 max-w-xl" data-testid="admin-credential-form">
           {checked && <>
-            <label className={LABEL}>Where you checked (the authority's site or the person you spoke to)
+            <label className={LABEL}>Where you checked, such as the authority's website (the provider sees this)
               <input className={FIELD} maxLength={500} value={form.source} onChange={set("source")} />
             </label>
             <label className={LABEL}>Status the authority showed
@@ -193,14 +206,8 @@ function Review({ id, onChanged }) {
             </label>
           </>}
           {(checked || form.action === "restrict") && (
-            <label className={LABEL}>Restrictions, separated by commas{checked ? " (optional)" : ""}
-              <input className={FIELD} disabled={form.clear_restrictions} value={form.restrictions} onChange={set("restrictions")} />
-            </label>
-          )}
-          {checked && ((row.restrictions || []).length > 0 || (row.prior_restrictions || []).length > 0) && (
-            <label className="flex items-center gap-2 text-[12.5px] text-equinesync-graphite">
-              <input type="checkbox" checked={form.clear_restrictions} onChange={set("clear_restrictions")} />
-              Clear the earlier restrictions
+            <label className={LABEL}>Restrictions, one per line. What's here replaces the list on record{checked ? " (leave empty for none)" : ""}
+              <textarea className={FIELD} rows={3} value={form.restrictions} onChange={set("restrictions")} />
             </label>
           )}
           {!checked && (
@@ -208,13 +215,13 @@ function Review({ id, onChanged }) {
               <textarea className={FIELD} rows={2} maxLength={1000} value={form.reason} onChange={set("reason")} />
             </label>
           )}
-          {notice && <p className="text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-credential-notice">{notice}</p>}
           <button type="submit" disabled={!ready(form) || busy} data-testid="admin-credential-save"
             className="px-4 py-2 rounded-lg text-[13px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50">
             {busy ? "Saving..." : "Save"}
           </button>
         </form>
       )}
+      {notice && <p className="text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-credential-notice">{notice}</p>}
     </div>
   );
 }
@@ -225,13 +232,18 @@ export default function AdminCredentials() {
   const [off, setOff] = useState(false);
   const [err, setErr] = useState(null);
   const [open, setOpen] = useState(null);
+  const latest = useRef(0);   // only the newest read may fill the list: a slow one must not show under another filter
 
   const load = useCallback(async () => {
+    const ticket = latest.current + 1;
+    latest.current = ticket;
     setErr(null);
     try {
       const { data } = await api.get(ROUTE, { params: { status } });
+      if (ticket !== latest.current) return;
       setItems(data.items || []); setOff(false);
     } catch (error) {
+      if (ticket !== latest.current) return;
       setItems(null);
       if (error?.response?.status === 404) setOff(true);
       else setErr(detailOf(error, "The credentials could not be loaded."));
@@ -240,7 +252,7 @@ export default function AdminCredentials() {
   useEffect(() => { load(); }, [load]);
 
   return (
-    <div className="p-6 md:p-8 max-w-5xl" data-testid="admin-credentials">
+    <div className="max-w-5xl" data-testid="admin-credentials">
       <div className="mb-5">
         <h1 className="font-display text-2xl text-equinesync-graphite">Credentials</h1>
         <p className="text-[13px] text-equinesync-graphite/65 mt-1 max-w-2xl">

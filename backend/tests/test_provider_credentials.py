@@ -454,7 +454,7 @@ def test_the_review_queue_reads_these_fields_from_the_real_routes(client, isolat
             "revision", "related"} <= set(one)
     body = {"action": "verify", "expected_revision": one["revision"], "source": "https://board.example.invalid/lookup",
             "authority_status_seen": "Active", "identity_match": True, "evidence_note": None,
-            "no_expiry_confirmed": True}                                      # as the page's decisionBody sends it
+            "no_expiry_confirmed": True, "restrictions": []}                  # as the page's decisionBody sends it
     done = client.post(f"/api/admin/provider-credentials/{made['id']}/decision", headers=ADMIN_H(), json=body)
     assert done.status_code == 200 and done.json()["status"] == pc.VERIFIED, done.text
 
@@ -472,6 +472,14 @@ def test_a_decision_tells_the_provider_where_to_look_and_names_no_reviewer(clien
     assert ADMIN not in str(note) and "No such license" not in str(note)
     app = (Path(__file__).resolve().parents[2] / "frontend/src/App.js").read_text()
     assert f'path="{pc.NOTICE_LINK}"' in app                                    # the link is a real route
+
+
+def test_a_refused_decision_tells_no_one(client, isolated_app_database, enabled, step_ups):
+    db = seed(isolated_app_database)
+    made = claim(client).json()
+    assert decide(client, made["id"], "suspend", made["revision"], reason="Too early").status_code == 409
+    assert decide(client, made["id"], "reject", made["revision"] + 1, reason="Stale").status_code == 409
+    assert db.notifications.count_documents({"event_id": made["id"]}) == 0
 
 
 def test_a_lost_notice_never_fails_a_saved_decision(client, isolated_app_database, enabled, step_ups, monkeypatch):
