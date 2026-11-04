@@ -152,3 +152,39 @@ test('the page asks to check its own device, so the server will trust it to',asy
  expect(reads.length).toBeGreaterThan(0);
  expect(reads.every(([,config])=>config.params.device_check===true)).toBe(true);
 });
+
+test('after a reply and a reload, this device can reply again, and the second reply goes out',async()=>{
+ const S=server();const view=render(tree());const input=await opened();
+ fireEvent.change(input,{target:{value:'First reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
+ await screen.findByRole('button',{name:'Start another reply'},WAIT);
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+ render(tree());
+ fireEvent.click(await screen.findByRole('button',{name:'Start another reply'},WAIT));
+ const second=await opened();expect(second).toHaveValue('');
+ fireEvent.change(second,{target:{value:'Second reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(2),WAIT);
+});
+
+test('and it stays that way however many times the page is reloaded',async()=>{
+ const S=server();const view=render(tree());const input=await opened();
+ fireEvent.change(input,{target:{value:'First reply'}});
+ await waitFor(()=>expect(screen.getByRole('button',{name:'Send reply'})).toBeEnabled(),WAIT);
+ await screen.findByText('Private draft saved to your account',{},WAIT);
+ fireEvent.click(screen.getByRole('button',{name:'Send reply'}));
+ await waitFor(()=>expect(S.replies).toHaveLength(1),WAIT);
+ await screen.findByRole('button',{name:'Start another reply'},WAIT);
+ view.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+ const again=render(tree());
+ await screen.findByRole('button',{name:'Start another reply'},WAIT);
+ again.unmount();await act(async()=>{await new Promise(r=>setTimeout(r,20));});
+ render(tree());
+ await screen.findByRole('button',{name:'Start another reply'},WAIT);
+ expect(screen.queryByRole('button',{name:'Review retained copies'})).toBeNull();
+});
