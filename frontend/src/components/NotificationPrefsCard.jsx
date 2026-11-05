@@ -41,6 +41,7 @@ function NotificationPrefsWorkspace() {
   const { user } = useAuth();
   const isOwner = user?.role === "horse_owner";
   const showsDigest = isOwner || !isMinorAccount(user);   // an adult who owns a horse gets it whatever their role
+  const minorOwner = isOwner && isMinorAccount(user);     // a pause is theirs alone, so a guardian's copy carries on
   const {form:prefs,setForm:setPrefs,loaded,loadError,editor}=useNotificationSettings({adapter:"notification_preferences",url:"/notifications/preferences",label:"Notification preferences",defaults:{inbox_enabled:true,email_enabled:true,push_enabled:false,digest_enabled:true,inbox_rules:{},email_rules:{}}});
   const saving=editor.busy;
   if(!loaded)return <Card className="mt-6"><p>{loadError||"Loading notification preferences…"}</p></Card>;
@@ -115,8 +116,9 @@ function NotificationPrefsWorkspace() {
             <div>
               <div className="text-[13px] text-equine-ink">Morning digest</div>
               <div className="text-[11.5px] text-equine-inkMuted max-w-md">
-                {isOwner ? "One calm email each morning summarising your horse's care, and a Sunday recap. Pause both anytime."
-                  : "If you own a horse, one calm email each morning summarising its care, and a Sunday recap. Pause both anytime."}
+                {minorOwner ? "One calm email each morning summarising your horse's care, and a Sunday recap. Pause yours anytime. Your guardian keeps getting theirs."
+                  : isOwner ? "One calm email each morning summarising your horse's care, and a Sunday recap. Pause both anytime."
+                  : "If you own a horse or are a child's guardian, one calm email each morning summarising its care, and a Sunday recap. Pause both anytime. A child you're guardian for only gets theirs while you get yours."}
               </div>
             </div>
           </div>

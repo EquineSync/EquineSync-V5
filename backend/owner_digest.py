@@ -609,8 +609,8 @@ async def _record_owners(db, known: Set[str]) -> List[dict]:
 
 
 async def run_daily_digest_pass(db, mailer) -> dict:
-    """Run a pass: send to any owner who has digest_enabled=true and hasn't
-    received today's digest yet. Idempotent — safe to call multiple times.
+    """Run a pass: send to any owner who hasn't received today's digest yet,
+    and to whoever is copied, each by their own switches. Idempotent — safe to call multiple times.
     """
     today_str = _now().date().isoformat()
     # FF-04-R009: a recurring send goes only to current principals.

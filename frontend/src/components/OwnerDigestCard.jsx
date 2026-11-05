@@ -3,6 +3,8 @@ import { api } from "../lib/api";
 import { Card } from "./Primitives";
 import { Mail, Send, Loader2, Calendar } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 
 /**
  * Lightweight, owner-facing card that previews tomorrow morning's digest
@@ -10,6 +12,7 @@ import { toast } from "sonner";
  * One toggle governs both surfaces (digest_enabled).
  */
 export default function OwnerDigestCard() {
+  const { user } = useAuth();
   const [preview, setPreview] = useState(null);
   const [weekly, setWeekly] = useState(null);
   const [tab, setTab] = useState("daily");
@@ -54,7 +57,7 @@ export default function OwnerDigestCard() {
       } else if (r.data?.reason === "no_updates") {
         toast.message("Nothing new to share yet.");
       } else if (String(r.data?.reason || "").startsWith("held_")) {
-        toast.message("This can't be sent right now.");   // nothing's on its way: a guardian's email may be off
+        toast.message("This can't be sent right now.");   // nothing's on its way: a guardian may have turned theirs off
       } else {
         toast.message("Queued.");
       }
@@ -72,7 +75,7 @@ export default function OwnerDigestCard() {
       await api.put("/notifications/preferences", { digest_enabled: v });
       toast.success(v
         ? "Daily digest & weekly recap enabled."
-        : "Digest & recap paused.");
+        : isMinorAccount(user) ? "Paused for you. Your guardian keeps getting theirs." : "Digest & recap paused.");
       if (v) load();
     } catch {
       setEnabled(!v);

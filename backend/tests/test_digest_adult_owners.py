@@ -232,14 +232,29 @@ def test_a_guardian_who_paused_the_digest_isnt_copied_on_a_wards_send_me():
     _scenario(check)
 
 
-def test_the_switch_stops_only_a_digest_not_other_mail_through_the_chokepoint():
+@pytest.mark.parametrize("switch", ["email_enabled", "digest_enabled"])
+def test_the_switches_stop_only_a_digest_not_other_mail_through_the_chokepoint(switch):
     from core.minor_communication import resolve_delivery_recipients
 
     async def check(db, mailer, mails):
         await family(db)
-        await email_off(db, "kid", switch="digest_enabled")
+        await email_off(db, "kid", switch=switch)
         out = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=["kid"], source={"kind": "other", "id": "kid"})
         assert {d["user_id"] for d in out["deliveries"]} == {"kid", "mum"}
+    _scenario(check)
+
+
+def test_a_paused_owner_misses_nothing_when_they_come_back():
+    async def check(db, mailer, mails):
+        await db.users.insert_one(person("own", "horse_owner", minor_status="adult"))
+        await db.horses.insert_one(horse("h_own", "own"))
+        await db.task_events.insert_one(event("h_own"))
+        await email_off(db, "own", switch="digest_enabled")
+        await D.run_daily_digest_pass(db, mailer)
+        assert mails == [] and await db.notification_digest_log.count_documents({"owner_user_id": "own"}) == 0
+        await db.notification_preferences.update_one({"user_id": "own"}, {"$set": {"digest_enabled": True}})
+        await D.run_daily_digest_pass(db, mailer)
+        assert [m["to"] for m in mails] == ["own@example.test"]
     _scenario(check)
 
 
