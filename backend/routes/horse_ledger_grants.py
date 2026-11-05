@@ -105,9 +105,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         minor owner and an unscoped guardian read but do not act). Outside the
         horse's barn only someone who acts as its owner gets past, or, for a
         read (``reading``), someone on its owner side; a role elsewhere never
-        carries authority here."""
+        carries authority here. A guardian isn't an owner, so someone the owner removed neither acts nor reads
+        through this (FD-27)."""
         horse = await _load_horse(horse_id)
         owner, reads = await hlg.owner_standing(db, user, horse)
+        if await hlg.removed_from_horse(db, user, horse):
+            owner, reads = False, False
         if horse.get("barn_id") != user.get("barn_id") and not owner and not (reading and reads):
             raise HTTPException(404, "Horse not found")
         return horse, owner, reads
@@ -326,7 +329,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # A preview shows a grantor what the grantee sees: for whoever acts as the owner, or a
                 # grantor role in the horse's own barn. Never a reader only (a payer, a guardian, a minor
                 # owner), nor a role held elsewhere (FF-07-R001; lead, 2 Nov 2026, under C27).
-                owner = await hlg.acts_as_owner(db, user, horse)
+                owner = await hlg.decides_as_owner(db, user, horse)
                 here = user.get("barn_id") == horse.get("barn_id")
                 if not (owner or (here and hlg.may_view(user, horse, owner=False))):
                     raise HTTPException(404, "Horse not found")
@@ -448,7 +451,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if body.target_user_id == user.get("id"):
             raise HTTPException(422, "A custodian cannot request their own removal here; ask the owner.")
         target = await _custodian_user(horse, body.target_user_id, "target")
-        if hlg.is_owner_of(target, horse):
+        if await hlg.owns_in_own_right(db, target, horse):
             raise HTTPException(409, "That account owns this horse, so it cannot be removed from it.")
         target_role = await hlg.custody_here(db, target, horse)
         if not target_role:
@@ -468,10 +471,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         doc = await hlg.request_removal(db, horse=horse, initiator=user, initiator_role=initiator_role,
                                         target=target, target_role=target_role, reason=body.reason,
                                         successor=successor, request=request)
-        owner_id = doc.get("owner_user_id")
-        if owner_id and owner_id != user.get("id"):
+        owner_ids = await hlg.other_owner_ids(db, horse, user.get("id"))
+        if owner_ids:
             await hlc_notices.notify_grant(
-                db, horse=horse, collection=hlg.REMOVAL_COLLECTION, user_ids=[owner_id], result=doc, event_type="custodian_removal.requested", category="ledger_access",
+                db, horse=horse, collection=hlg.REMOVAL_COLLECTION, user_ids=owner_ids, result=doc, event_type="custodian_removal.requested", category="ledger_access",
                 title=f"Transfer of care requested for {horse.get('name') or 'your horse'}",
                 summary=(f"{user.get('full_name') or 'A custodian'} asked to remove a "
                          f"{target_role.replace('_', ' ')} from this horse. Nothing changes until you approve "
@@ -487,6 +490,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not owner:
             raise HTTPException(403, "Only the horse's owner may approve the transfer of care.")
         row = await _load_removal(horse_id, removal_id)
+        # A guardian who is also the custodian leaving, or the one taking over, leaves the decision to someone else.
+        if await hlg.recused_from_removal(db, user, horse, row, body.successor_user_id):
+            raise HTTPException(403, hlg.REMOVAL_RECUSAL)
         if row.get("status") == hlg.REMOVAL_APPROVING:
             # A part-done approval is finished as it was approved (FF-07-R006).
             successor = await _custodian_user(horse, row.get("successor_user_id"), "successor")
@@ -507,12 +513,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
         notices=[]
+        others = await hlg.other_owner_ids(db, horse, user.get("id"))
         for uid, title, summary in (
             (row.get("target_user_id"), f"Care of {horse.get('name') or 'a horse'} has been transferred",
              "The horse's owner approved a transfer of care. Records you authored and any invoices or payments "
              "made or due stay with you; forward access to this horse's ledger has ended."),
             (successor["id"], f"You are now the authorized party for {horse.get('name') or 'a horse'}",
              "The horse's owner approved the transfer of care to you."),
+            *((uid, f"Care of {horse.get('name') or 'your horse'} has been transferred",
+               f"{user.get('full_name') or 'A co-owner'} approved the transfer of care.")
+              for uid in others
+              if uid not in (row.get("target_user_id"), successor["id"])),
         ):
             if uid:
                 stamp=_now().isoformat()
@@ -558,14 +569,29 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                        user=Depends(get_current_user)):
         horse, owner, _reads = await _load_horse_for_grantor(horse_id, user)
         row = await _load_removal(horse_id, removal_id)
-        if not (owner or row.get("initiated_by_user_id") == user.get("id")):
+        # The person who opened it may take it back while they still stand here, as the impact read checks.
+        opener = row.get("initiated_by_user_id") == user.get("id") and hlg.may_view(user, horse, owner=owner) \
+            and not await hlg.removed_from_horse(db, user, horse)
+        if not (owner or opener):
             raise HTTPException(403, "Only the horse's owner or the person who opened this request may cancel it.")
+        if owner and row.get("initiated_by_user_id") != user.get("id") \
+                and await hlg.recused_from_removal(db, user, horse, row, row.get("successor_user_id")):
+            raise HTTPException(403, hlg.REMOVAL_RECUSAL)
         if row.get("status") not in hlg.REMOVAL_OPEN:
             raise HTTPException(409, f"This request is {row.get('status')}.")
         try:
-            updated = await hlg.cancel_removal(db, row=row, actor=user, reason=body.reason, request=request)
+            updated = await hlg.cancel_removal(db, row=row, actor=user, reason=body.reason, horse=horse, request=request)
         except hlg.RemovalConflict as exc:
             raise HTTPException(409, str(exc)) from None
+        # Founder C98: every owner was told nothing changes until they approve, so they're told it's off too.
+        owner_ids = await hlg.other_owner_ids(db, horse, user.get("id"))
+        if owner_ids:
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=hlg.REMOVAL_COLLECTION, user_ids=owner_ids, result=updated, event_type="custodian_removal.cancelled", category="ledger_access",
+                title=f"Transfer of care cancelled for {horse.get('name') or 'your horse'}",
+                summary=f"{user.get('full_name') or 'Someone'} cancelled the request. Nothing changes.",
+                resource_id=removal_id, now=_now(),
+            )
         return {"ok": True, "removal": hlg.removal_view(updated)}
 
     from core.access_editor_commands import register as register_access_editors

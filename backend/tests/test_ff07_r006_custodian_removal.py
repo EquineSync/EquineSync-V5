@@ -285,3 +285,31 @@ def test_a_suspended_successor_cannot_take_custody():
     row = _requested(db)
     next(u for u in db.users.rows if u["id"] == "trainer-2")["account_status"] = "suspended"
     assert _approve(db, row["id"]).status_code == 422
+
+
+def test_every_other_owner_is_told_any_one_approves_and_the_rest_learn_who(_quiet_audit):
+    # Founder C98: any one co-owner decides, and the history names who.
+    db = fd27._db()
+    fd27._horse(db)["secondary_owner_ids"] = [fd27.BUYER["id"], fd27.DEP_OWNER["id"]]
+    db.account_memberships.rows.append({"id": "am-buyer", "user_id": fd27.BUYER["id"], "account_type": "individual_owner",
+                                        "barn_id": None, "membership_status": "active"})
+    row = _requested(db, by=fd27.MANAGER)
+    asked = {n["user_id"] for n in db.notifications.rows if n.get("event_type") == "custodian_removal.requested"}
+    assert asked == {fd27.OWNER["id"], fd27.BUYER["id"], fd27.DEP_OWNER["id"]}
+    r = _approve(db, row["id"], by=fd27.BUYER)
+    assert r.status_code == 200, r.text
+    done = r.json()["removal"]
+    assert done["approved_by_user_id"] == fd27.BUYER["id"]
+    assert fd27.BUYER["id"] in [h.get("actor_user_id") for h in done["history"]]
+    told = {n["user_id"]: n for n in db.notifications.rows if n.get("event_type") == "custodian_removal.approved"}
+    assert fd27.BUYER["id"] not in told
+    for uid in (fd27.OWNER["id"], fd27.DEP_OWNER["id"]):
+        assert fd27.BUYER["full_name"] in told[uid]["summary"]
+
+
+def test_an_owner_who_asks_is_not_told_their_own_request_but_a_co_owner_is(_quiet_audit):
+    db = fd27._db()
+    fd27._horse(db)["secondary_owner_ids"] = [fd27.DEP_OWNER["id"]]
+    _requested(db, by=fd27.OWNER)
+    asked = {n["user_id"] for n in db.notifications.rows if n.get("event_type") == "custodian_removal.requested"}
+    assert asked == {fd27.DEP_OWNER["id"]}

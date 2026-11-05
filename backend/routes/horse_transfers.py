@@ -77,16 +77,6 @@ def _is_adminish(user: Dict[str, Any]) -> bool:
     return _role(user) in TRANSFER_ADMIN_ROLES
 
 
-def _is_owner(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    uid = user.get("id")
-    if not uid:
-        return False
-    if horse.get("owner_id") == uid or horse.get("primary_owner_id") == uid:
-        return True
-    secondary = horse.get("secondary_owner_ids") or []
-    return isinstance(secondary, list) and uid in secondary
-
-
 def _requires_barn_approval(source_barn_id: Optional[str], destination_barn_id: Optional[str]) -> bool:
     return bool(destination_barn_id and destination_barn_id != source_barn_id)
 
@@ -520,7 +510,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 or not actor.get("id")
                 or resolve_barn_id(actor) != source
                 or is_removed_custodian(actor, horse)
-                or not (_is_owner(actor, horse) or _is_adminish(actor) or guardian)
+                or not (owners.is_owner_of(actor, horse) or _is_adminish(actor) or guardian)
                 or not isinstance(categories, list)
                 or not categories
                 or any(not isinstance(c, str) or c not in SAFE_TRANSFER_CATEGORIES for c in categories)

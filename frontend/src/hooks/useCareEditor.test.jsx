@@ -126,9 +126,9 @@ test("checking a restored pending action persists its exact fingerprint without 
  expect(options.value.acknowledged).toEqual(saved.submittedAction);fireEvent.click(screen.getByText("Save"));await screen.findByText(/already been recorded/);expect(api.post).toHaveBeenCalledTimes(1);
 });
 
-function AccessNoticeHarness() {
+function AccessNoticeHarness({name="access_report"}) {
   const [form,setForm]=useState({details:""});
-  const editor=useCareEditor({name:"access_report",subjectId:"barn",recordId:null,form,setForm,label:"Protected report"});
+  const editor=useCareEditor({name,subjectId:"barn",recordId:null,form,setForm,label:"Protected report"});
   mountedEditor=editor;
   const CareEditorStatus=require("../components/CareEditorStatus").default;
   return <><CareEditorStatus editor={editor}/><p>{editor.locked?"sealed":"current"}</p><p>{editor.pending?"held":"resolved"}</p></>;
@@ -146,6 +146,12 @@ test("only explicit repair completes the original saved inbox batch and then rea
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith("/editor-commands/care_editor_access_report/create/saved-access-notices/local-notices",{},expect.objectContaining({_expectedUser:"manager",_expectedBarn:"barn"}));
   expect(api.get).toHaveBeenCalledWith("/editor-commands/care_editor_access_report/create/saved-access-notices",expect.objectContaining({_expectedUser:"manager",_expectedBarn:"barn"}));
+});
+test("a cancelled transfer's saved notices can be completed too: the other owners are still to be told",async()=>{
+  api.get.mockImplementation(path=>Promise.resolve({data:path.endsWith("/local-notices")?{available:true,count:1}:{}}));
+  render(<AccessNoticeHarness name="access_ledger"/>);
+  act(()=>options.onRestore({form:{details:"private unsent concern"},baseVersion:"old-report-source",pendingCreate:{request_id:"saved-cancel-notices",action:"cancel_removal",state:"unknown"}}));
+  expect(await screen.findByRole("button",{name:"Complete saved inbox notices"})).toBeInTheDocument();
 });
 test("a late saved-notice eligibility response cannot expose a repair button for another actor",async()=>{
   let resolve;

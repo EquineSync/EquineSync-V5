@@ -412,6 +412,9 @@ async def _owner_scope(db, user: Dict[str, Any], now: datetime):
         for horse in await _owned_horses(db, list(grants)):
             deciders = await _deciders(db, horse)
             if uid in deciders and uid != provider["id"]:
+                # Ending access is an access decision: a guardian needs the scope, and the owner's removal stands (C104).
+                if deciders[uid] and not await hlg.decides_as_owner(db, user, horse):
+                    continue
                 by_id[horse["id"]] = horse
                 mine[horse["id"]] = grants[horse["id"]]
                 acting[horse["id"]] = deciders[uid]
