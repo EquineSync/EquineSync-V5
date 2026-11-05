@@ -125,6 +125,7 @@ import AdminDashboard from "./pages/admin/AdminDashboard";
 import AdminPlaceholder from "./pages/admin/AdminPlaceholder";
 import AdminUsers from "./pages/admin/AdminUsers";
 import AdminPlatformRoles from "./pages/admin/AdminPlatformRoles";
+import AdminEmergencyAccess from "./pages/admin/AdminEmergencyAccess";
 import AdminApprovals from "./pages/admin/AdminApprovals";
 import AdminCredentials from "./pages/admin/AdminCredentials";
 import AdminFacilities from "./pages/admin/AdminFacilities";
@@ -349,6 +350,7 @@ function App() {
               <Route path="dashboard" element={<AdminDashboard />} />
               <Route path="users" element={<AdminUsers />} />
               <Route path="platform-roles" element={<AdminPlatformRoles />} />
+              <Route path="emergency-access" element={<AdminEmergencyAccess />} />
               <Route path="approvals" element={<AdminApprovals />} />
               <Route path="credentials" element={<AdminCredentials />} />
               <Route path="facilities" element={<AdminFacilities />} />

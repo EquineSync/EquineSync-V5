@@ -46,6 +46,7 @@ SECTION_CAPABILITIES: Dict[str, List[str]] = {
     # super_admin's; it mutates nothing (users.py's actor matrix).
     "users":         ["super_admin", "platform_admin", "support_admin", "read_only_auditor"],
     "platform_roles": ["super_admin", "read_only_auditor"],  # FD-2026-09-20-28 PA-04, amended by F-24-1
+    "emergency_access": ["super_admin"],  # FF-42-R006: core.break_glass.OPERATOR_ROLE
     "facilities":    ["super_admin", "platform_admin", "support_admin"],
     "horses":        ["super_admin", "platform_admin", "support_admin"],
     "approvals":     ["super_admin", "platform_admin"],

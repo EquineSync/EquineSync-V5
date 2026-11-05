@@ -49,6 +49,8 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
     et = str(notification.get("event_type") or "")
     role = _role(user)
 
+    if et == "break_glass_review_overdue":   # derived, so a notice already written opens the screen too
+        return "/admin/portal/emergency-access", "Review it"
     if et.startswith("community_help."):
         return "/community-help", "Open community help"
     if et == "care.missed":
