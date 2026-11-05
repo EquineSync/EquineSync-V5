@@ -146,8 +146,8 @@ def test_a_signed_event_passes_its_signature_check_with_such_a_body(client, worl
     body = '{"id": "evt_probe",  "object": "event", "type": "probe.ignored", "amount": NaN, "data": {"object": {}}}'
     stamp = int(time.time())
     signature = hmac.new(b"whsec_probe", f"{stamp}.{body}".encode(), hashlib.sha256).hexdigest()
-    response = raw(client, "POST", path, body, {"Stripe-Signature": f"t={stamp},v1={signature}"})
-    assert response.status_code == 200, response.text
+    assert raw(client, "POST", path, body, {"Stripe-Signature": f"t={stamp},v1={signature}"}).status_code == 200
+    assert raw(client, "POST", path, body, {"Stripe-Signature": f"t={stamp},v1=wrong"}).status_code == 400  # the check really ran
 
 
 def reads_parsed_body(node, defined, seen=()) -> bool:
@@ -167,7 +167,7 @@ def webhook_handlers(source: str):
         calls = [d for d in node.decorator_list if isinstance(d, ast.Call)]
         paths = [str(a.value) for d in calls for a in d.args if isinstance(a, ast.Constant)]
         names = [getattr(a, "id", "") for d in calls for a in d.args]
-        if any(("webhook" in p or "sms/inbound" in p) and "admin" not in p for p in paths) or "WEBHOOK_PATH" in names:
+        if any(("webhook" in p or "sms/inbound" in p or "sms/status" in p) and "admin" not in p for p in paths) or "WEBHOOK_PATH" in names:
             yield node.name, reads_parsed_body(node, defined)
 
 
@@ -181,8 +181,8 @@ def test_the_scan_follows_a_helper():
 
 def test_no_webhook_declares_a_json_body():
     routes = [r for r in server.app.routes if isinstance(r, APIRoute) and ("webhook" in r.path or r.path.endswith(("/sms/inbound", "/sms/status"))) and "admin" not in r.path]
-    assert len(routes) >= 9  # the check reads the real routes
-    declared = [r.path for r in routes for param in r.dependant.body_params if not isinstance(param.field_info, params.Form)]
+    assert len(routes) >= 10  # the check reads the real routes
+    declared = [r.path for r in routes if r.body_field is not None and not isinstance(r.body_field.field_info, params.Form)]
     assert declared == [], "A webhook must read the raw body or a form: FastAPI parses a declared body, and a provider's body isn't ours to refuse."
 
 
@@ -190,7 +190,7 @@ def test_no_webhook_handler_reads_the_parsed_body():
     backend = Path(__file__).resolve().parents[1]
     files = [*(backend / "routes").rglob("*.py"), backend / "notifications.py"]
     handlers = [(file.name, *hit) for file in files for hit in webhook_handlers(file.read_text())]
-    assert len(handlers) >= 9  # the scan found the real handlers
+    assert len(handlers) >= 10  # the scan found the real handlers
     assert [h for h in handlers if h[2]] == [], "A webhook must read the raw body or a form: a provider's body isn't ours to refuse."
 
 
@@ -213,10 +213,11 @@ def test_a_long_key_is_cut_short(small):
 @pytest.mark.parametrize("key", ["k" * 64, "\\u0000" * 64, "\\\"" * 64, "\u2603" * 64], ids=["plain", "control", "quote", "wide"])
 def test_a_refusal_stays_small_at_every_bound_at_once(small, key):
     depth = request_numbers.DEEPEST - 1
-    body = '{"%s":' % key * depth + "[" + ",".join(["NaN"] * 50) + "]" + "}" * depth
+    body = '{"%s":' % key * depth + "{" + ",".join('"%s%d": NaN' % (key, n) for n in range(50)) + "}" + "}" * depth
     response = small.post("/direct", content=body.encode(), headers=JSON_HEADERS)
     detail = response.json()["detail"]
     assert response.status_code == 422 and len(detail) == request_numbers.NAMED and len(detail[0]["loc"]) == request_numbers.DEEPEST + 1
+    assert all(isinstance(part, str) for part in detail[0]["loc"])  # every place a key, the longest a refusal can be
     assert len(response.content) < 5000
 
 
