@@ -24,7 +24,7 @@ def _place(part: Any) -> Any:
 
 
 def _message(text: Any) -> str:
-    return str(text)[:LONGEST_MESSAGE]
+    return str(text)[:LONGEST_MESSAGE].encode("utf-8", "replace").decode("utf-8")
 
 
 def detail(errors: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:

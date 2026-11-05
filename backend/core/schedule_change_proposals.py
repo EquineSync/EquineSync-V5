@@ -59,13 +59,20 @@ class Selection(BaseModel):
     @field_validator('proposed_date')
     @classmethod
     def valid_date(cls, value):
-        if date.fromisoformat(value).isoformat() != value: raise ValueError('Use YYYY-MM-DD.')
+        try:
+            parsed = date.fromisoformat(value)
+        except ValueError:
+            raise ValueError('Use YYYY-MM-DD.') from None
+        if parsed.isoformat() != value: raise ValueError('Use YYYY-MM-DD.')
         return value
 
     @field_validator('proposed_time')
     @classmethod
     def valid_time(cls, value):
-        parsed = time.fromisoformat(value)
+        try:
+            parsed = time.fromisoformat(value)
+        except ValueError:
+            raise ValueError('Use local HH:MM.') from None
         if parsed.strftime('%H:%M') != value: raise ValueError('Use local HH:MM.')
         return value
 

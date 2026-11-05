@@ -10,8 +10,9 @@ signature is checked over, stay exactly as sent. The parse is the same as before
 ordinary body isn't walked. The body is read before sign-in, so a refusal stays under a few KB however the body is built: at
 most NAMED places, DEEPEST levels down, and LONGEST_KEY characters of a key, each sent as one plain byte. Past DEEPEST the
 refusal names the body. A body nested past the parser's own limit reads as broken JSON, so it's an answer and not a 500. So
-does a lone surrogate: JSON can write one, but nothing after the parser can encode it, so a string holding one failed the
-sign-in route's password check, a write to MongoDB and any response. A real pair reads as one character, so it isn't one.
+does a lone surrogate: nothing after the parser can encode one, so a string holding one failed a MongoDB read or write and any
+response. A body is decoded strictly first, because json.loads on bytes lets a raw one through, and the escaped form is looked
+for after that. A real pair reads as one character, so it isn't one.
 """
 from __future__ import annotations
 
@@ -78,15 +79,16 @@ def parse(body: bytes) -> Any:
         found.append("number")
         return _NOT_FINITE
 
+    text = body.decode(json.detect_encoding(body))
     try:
-        data = json.loads(body, parse_constant=constant, parse_float=number)
+        data = json.loads(text, parse_constant=constant, parse_float=number)
     except RecursionError:
         raise json.JSONDecodeError("Nested too deeply", "", 0) from None
     if found:
         # A key sent twice can overwrite the value that was found, so there may be no place left to name.
         places = list(islice(_places(data), NAMED)) or [()]
-        raise HTTPException(422, [{"type": "finite_number", "loc": ["body", *where], "msg": MESSAGE, "input": None} for where in places])
-    if (b"\\ud" in body or b"\\uD" in body) and _holds_lone_surrogate(data):
+        raise HTTPException(422, [{"type": "finite_number", "loc": ["body", *where], "msg": MESSAGE} for where in places])
+    if ("\\ud" in text or "\\uD" in text) and _holds_lone_surrogate(data):
         raise json.JSONDecodeError("Lone surrogate", "", 0)
     return data
 

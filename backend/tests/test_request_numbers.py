@@ -71,7 +71,7 @@ def test_an_owner_can_t_store_one_on_their_own_horse(client, world, value):
     before = world.horses.find_one({"id": "h_adult"}).get("height_hands")
     response = raw(client, "PATCH", "/api/horses/h_adult", '{"height_hands": %s}' % value, _headers("adult"))
     assert response.status_code == 422
-    assert response.json()["detail"] == [{"type": "finite_number", "loc": ["body", "height_hands"], "msg": request_numbers.MESSAGE, "input": None}]
+    assert response.json()["detail"] == [{"type": "finite_number", "loc": ["body", "height_hands"], "msg": request_numbers.MESSAGE}]
     assert world.horses.find_one({"id": "h_adult"}).get("height_hands") == before
 
 
@@ -251,9 +251,23 @@ def test_a_lone_surrogate_reads_as_broken_json(small, body):
 
 
 def test_a_lone_surrogate_past_python_s_reach_is_still_found():
-    body = '{"a": ' + "[" * 900 + '"\\ud800"' + "]" * 900 + "}"
+    nested = "\ud800"
+    for _ in range(20000):
+        nested = [nested]
+    assert request_numbers._holds_lone_surrogate(nested)
+
+
+@pytest.mark.parametrize("body", [b'"\xed\xa0\x80"', b'"\xed\xa0\xbd\xed\xb8\x80"', '"\\ud800"'.encode("utf-16-be"), '"\\ud800"'.encode("utf-32-le"),
+                                  b'\x00"\xd8\x00\x00"', b'{"a": "\xed\xa0\x80"}'], ids=["raw", "two-halves", "utf-16-escape", "utf-32-escape", "utf-16-raw", "raw-nested"])
+def test_a_surrogate_in_any_encoding_is_refused(small, body):
     with pytest.raises(ValueError):
-        request_numbers.parse(body.encode())
+        request_numbers.parse(body)
+    assert small.post("/typed", content=body, headers=JSON_HEADERS).status_code in (400, 422)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"])
+def test_every_encoding_json_allows_still_reads(encoding):
+    assert request_numbers.parse('{"a": "caf\u00e9 \U0001f600", "b": 1.5}'.encode(encoding)) == {"a": "caf\u00e9 \U0001f600", "b": 1.5}
 
 
 @pytest.mark.parametrize("body, read", [('"\\ud83d\\ude00"', "\U0001f600"), ('"\\ud7ff"', "\ud7ff"), ('"\\ue000"', "\ue000"), ('{"a\\ud83d\\ude00": 1}', {"a\U0001f600": 1})],

@@ -330,6 +330,13 @@ def _expected_twilio_signature(url: str, params: dict[str, str], auth_token: str
     return base64.b64encode(digest).decode("utf-8")
 
 
+def _require_urlencoded(request: Request) -> None:
+    # Twilio only posts urlencoded. A multipart part can name its own charset, and one that decodes to a value nothing can encode
+    # failed here before the signature check.
+    if not request.headers.get("content-type", "").lower().startswith("application/x-www-form-urlencoded"):
+        raise HTTPException(415, "Send this as a urlencoded form")
+
+
 async def _twilio_form_params(request: Request) -> dict[str, str]:
     form = await request.form()
     params: dict[str, str] = {}
@@ -1057,7 +1064,7 @@ async def ensure_indexes(db):
 def build_sms_webhook_router(db) -> APIRouter:
     router = APIRouter()
 
-    @router.post("/notifications/sms/inbound")
+    @router.post("/notifications/sms/inbound", dependencies=[Depends(_require_urlencoded)])
     async def sms_inbound(
         request: Request,
         From: str = Form(...),  # noqa: N803 - Twilio form key
@@ -1136,7 +1143,7 @@ def build_sms_webhook_router(db) -> APIRouter:
             return _reply(SMS_HELP_MESSAGE)
         return Response(content="", media_type="application/xml")
 
-    @router.post("/notifications/sms/status")
+    @router.post("/notifications/sms/status", dependencies=[Depends(_require_urlencoded)])
     async def sms_status_callback(
         request: Request,
         MessageSid: str = Form(""),  # noqa: N803 - Twilio form key
