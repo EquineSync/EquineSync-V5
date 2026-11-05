@@ -106,7 +106,8 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   }, [approveFor, horseId]);
 
   const [listing, setListingDraft] = useState("");
-  const editor = useCareEditor({ name: "access_ledger", subjectId: horseId,
+  // Someone who only reads this list has no draft to keep, so the recovery check never runs for them and can't show as a fault.
+  const editor = useCareEditor({ name: "access_ledger", subjectId: horseId, enabled: data?.people_shown === true,
     form: { grant: form, revokeFor, revokeReason, removal, approveFor, successor, listing },
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });

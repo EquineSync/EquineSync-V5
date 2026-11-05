@@ -221,7 +221,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
         </form></fieldset>
       )}
 
-      {files.files.length>0&&<div className="text-sm">{files.files.map(item=><div key={item.attachment_id}>{item.name} · {item.state==="ready"?"Privately preserved":"Device copy; synchronization pending"}<button type="button" className="ml-2 underline" onClick={()=>setFile(item)}>Use this file</button></div>)}</div>}
+      {files.files.length>0&&<div className="text-sm" data-testid={`${testid}-held-files`}>{files.files.map((item,index)=><div key={item.attachment_id}>{item.name} · {item.state==="ready"?"Privately preserved":"Device copy; synchronization pending"}{(file?file.attachment_id===item.attachment_id:index===0)?<span className="ml-2" data-testid={`${testid}-file-to-add`}>Add will use this file</span>:<button type="button" className="ml-2 underline" onClick={()=>setFile(item)}>Use this file</button>}</div>)}</div>}
       {items.length === 0 ? (
         <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid={`${testid}-empty`}>No documents on file.</div>
       ) : (

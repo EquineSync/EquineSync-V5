@@ -28,6 +28,9 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId, read]);
   useEffect(() => { load(); }, [load]);
   if (!data) return null;
+  // A saved authorization keeps its private copy: saying so on the closed card would read as if the save hadn't happened.
+  const settled = !editing && ["ready", "account", "device"].includes(editor.recovery?.status) && !editor.recovery?.retainedCopies
+    && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
   const begin = () => { setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled || !reviewed) return; setBusy(true);
@@ -41,7 +44,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
         <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Emergency authorization</h3></div>
         {data.set && <StatusPill tone={data.authorized ? "success" : "warning"}>{data.authorized ? "authorized" : "reach owner first"}</StatusPill>}
       </div>
-      <CareEditorStatus editor={editor} />
+      {!settled && <CareEditorStatus editor={editor} />}
       {!editing ? (
         <div className="mt-3 text-[13.5px]">
           <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>

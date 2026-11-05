@@ -1,11 +1,12 @@
 // G1 WS-E (HLF-116): the owner sets the authorization; staff read the summary.
 import React from "react";
 const mockCareExecute = jest.fn();
+const mockRecovery = { current: { status: "inactive" } };
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
-  read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
+  read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: mockRecovery.current, requestConfig: {}, capture: () => () => true,
   guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
 }) }));
-beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
+beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); mockRecovery.current = { status: "inactive" }; });
 
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -35,4 +36,21 @@ test("staff see the summary and no edit control; the summary reads the three sta
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("has not authorized treatment");
   expect(screen.queryByTestId("emergency-authorization-edit")).not.toBeInTheDocument();
   expect(authorizationSummary({ set: true, authorized: true, max_amount: 800, currency: "USD", call_owner_first: false })).toBe("Authorized up to USD 800, no need to reach the owner first");
+});
+
+test.each([["account", false], ["ready", false], ["device", false], ["conflict", true], ["locked", true]])(
+  "a closed card with a %s draft shows its status: %s", async (status, shown) => {
+    mockRecovery.current = { status };
+    api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 100 } });
+    render(<EmergencyVetAuthorizationCard horseId="h1" />);
+    await screen.findByTestId("emergency-authorization-summary");
+    expect(!!screen.queryByTestId("care-editor-recovery")).toBe(shown);
+  });
+
+test("the draft status shows again while the card is being edited", async () => {
+  mockRecovery.current = { status: "account" };
+  api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 100 } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
+  expect(screen.getByTestId("care-editor-recovery")).toHaveTextContent("Private draft saved to your account");
 });

@@ -133,6 +133,12 @@ test('requests returned empty is qualified recent content and still uses the exi
   expect(screen.getByTestId('owner-request-ask-button')).toHaveTextContent('Ask the barn');
   expect(api.post).not.toHaveBeenCalled();
 });
+test('a guardian is not told the horse is theirs',async()=>{
+  mockActor={id:'parent',role:'parent',barn_id:'barn'};
+  render(<MemoryRouter initialEntries={['/owner/horses/horse']}><Routes><Route path='/owner/horses/:horseId' element={<OwnerCareLedger/>}/></Routes></MemoryRouter>);
+  await screen.findByTestId('owner-care-status');
+  expect(screen.getByRole('heading',{level:1})).toHaveTextContent('Horse care');
+});
 test('query strings cannot turn the existing care route into a different content purpose',async()=>{
   render(<MemoryRouter initialEntries={['/owner/horses/horse?purpose=health&from=training']}><Routes><Route path='/owner/horses/:horseId' element={<OwnerCareLedger/>}/></Routes></MemoryRouter>);
   await screen.findByTestId('owner-care-status');
