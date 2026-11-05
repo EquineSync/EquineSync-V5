@@ -292,6 +292,19 @@ async def _known_minor(db, uid: str, barn_id: str) -> bool:
 RECORD_PEOPLE_FIELDS = ("user_id", "owner_user_id", "linked_user_id", "user_ids")
 
 
+async def people_behind(db, owner_ids: List[Any]) -> List[str]:
+    """The people these owner ids mean, for telling them: an owner record is its own people, never a payer or account
+    linked to it (founder B7-5), and an id with no account behind it reaches nobody."""
+    people = {i for i in owner_ids if isinstance(i, str) and i}
+    for record in await db.owners.find({"id": {"$in": sorted(people)}}, {"_id": 0, "id": 1, **{f: 1 for f in RECORD_PEOPLE_FIELDS}}).to_list(50):
+        people.discard(record.get("id"))
+        for field in RECORD_PEOPLE_FIELDS:
+            value = record.get(field)
+            people.update(v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v)
+    rows = await db.users.find({"id": {"$in": sorted(people)}}, {"_id": 0, "id": 1}).to_list(200)
+    return sorted(r["id"] for r in rows)
+
+
 async def _on_owner_record(db, uid: str, horse: Dict[str, Any]) -> bool:
     """This person is one of the record's own people, on an owner record the
     horse names (the fields ``care_item_instructions.owner_side_basis`` reads)."""
