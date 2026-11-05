@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any, Literal
 from datetime import date, datetime, timezone, timedelta
 from datetime import time as dt_time
+import math
 import uuid
 import logging
 
@@ -698,6 +699,21 @@ class TaskEngine:
     # denormalized projections for read-paths that haven't migrated yet.
 
     @staticmethod
+    def _require_finite_cost(task: dict, body: CompleteBody) -> None:
+        """A vet or farrier record reads this cost on done or partial, and float() takes "inf" and "NaN" from a dict body. It's checked
+        before the completion is written, as is an integer too large for a float. Anything else float() can't read, such as a word, keeps its old path: the record is dropped and the completion stands."""
+        if task.get("category") not in ("vet", "farrier") or body.outcome not in ("done", "partial"):
+            return
+        try:
+            cost = float((body.payload_actual or {}).get("cost") or 0)
+        except (TypeError, ValueError):
+            return
+        except OverflowError:
+            cost = math.inf
+        if not math.isfinite(cost):
+            raise HTTPException(422, "cost must be a number")
+
+    @staticmethod
     def _build_vet_record(task: dict, body: CompleteBody, completion_id: str, barn_id: str) -> dict:
         pa = body.payload_actual or {}
         snap = task.get("payload") or {}
@@ -871,6 +887,8 @@ class TaskEngine:
                 from core.field_reliability import require_replay_author
                 require_replay_author(existing, "completed_by_user_id", user)
             return {"task": task, "completion": existing, "deduped": True}
+
+        self._require_finite_cost(task, body)
 
         # FF-21-R004 (CARE_TASK_OUTCOMES_ENABLED): partial is not done.
         from core import care_task_outcomes

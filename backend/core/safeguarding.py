@@ -20,6 +20,7 @@ Staff read it on the incident; only the owner writes it.
 from __future__ import annotations
 from core.access_editor_commands import update_one as access_update, final_insert, notify_final, CURRENT
 
+import math
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set
@@ -290,6 +291,10 @@ def validate_authorization(body: Dict[str, Any]) -> Dict[str, Any]:
             amount = float(amount)
         except (TypeError, ValueError):
             raise HTTPException(422, "max_amount must be a number")
+        except OverflowError:
+            raise HTTPException(422, "max_amount is out of range")
+        if not math.isfinite(amount):  # NaN passes both comparisons below
+            raise HTTPException(422, "Enter the amount as a number")
         if amount < 0 or amount > 1_000_000:
             raise HTTPException(422, "max_amount is out of range")
     else:
