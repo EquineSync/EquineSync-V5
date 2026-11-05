@@ -277,6 +277,14 @@ def test_text_that_cannot_be_encoded_is_refused_not_a_server_error(on_mongo):
     on_mongo(scenario)
 
 
+def test_the_guard_behind_the_parser_still_refuses(on_mongo):
+    async def scenario(db, api):
+        with pytest.raises(texts.AgreementTextError) as caught:
+            await texts.add_version(db, template={"id": "t-1", "barn_id": "barn-1"}, text="bad \ud800 text", created_by="admin-1", expected_latest_version=0)
+        assert caught.value.code == "agreement_text_invalid" and await db[texts.COLLECTION].count_documents({}) == 0
+    on_mongo(scenario)
+
+
 def test_an_admin_may_add_and_read(on_mongo):
     async def scenario(db, api):
         row = (await add(api, WAIVER, 0)).json()

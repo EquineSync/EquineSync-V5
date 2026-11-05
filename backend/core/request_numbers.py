@@ -6,15 +6,16 @@ Bodies are parsed in one place, Starlette's Request.json, whether FastAPI reads 
 itself, so this is the one place to refuse. It answers 422 naming the field, in the shape FastAPI's own 422 has.
 
 Webhooks read the raw body and parse it themselves, so they never come through here: a provider's body, and the bytes a
-signature is checked over, stay exactly as sent. The parse is the same as before unless such a number is found, so an
-ordinary body isn't walked. The body is read before sign-in, so a refusal stays under a few KB however the body is built: at
+signature is checked over, stay exactly as sent. The parse is the same as before unless such a number is found, and a short
+body with no escape isn't walked. The body is read before sign-in, so a refusal stays under a few KB however the body is built: at
 most NAMED places, DEEPEST levels down, and LONGEST_KEY characters of a key, each sent as one plain byte. Past DEEPEST the
 refusal names the body. A body nested past the parser's own limit reads as broken JSON, so it's an answer and not a 500. So
 does a lone surrogate: nothing after the parser can encode one, so a string holding one failed a MongoDB read or write and any
 response. A body is decoded strictly first, because json.loads on bytes lets a raw one through, and the escaped form is looked
 for after that. A real pair reads as one character, so it isn't one. Three more shapes read the same way, because of what
 MongoDB does with them: a NUL in a key can't be stored, though in a value it can; a body nested past DEEPEST_STORED can't either;
-and a $ref key comes back as a DBRef object, so one stored by a stranger at signup would fail every list holding that row.
+and a $ref key beside an $id comes back as a DBRef object, so one stored by a stranger at signup would fail every list holding
+that row. Any $ref key is refused, since no real body has one.
 """
 from __future__ import annotations
 
@@ -54,22 +55,23 @@ def _places(value: Any, where: Tuple[Any, ...] = ()) -> Iterator[Tuple[Any, ...]
 
 
 def _cant_be_stored(data: Any) -> bool:
-    waiting = [(data, 0)]  # not recursive: the parser reads far deeper than Python can walk on 3.12
-    while waiting:
-        value, depth = waiting.pop()
-        if depth > DEEPEST_STORED:
-            return True
-        if isinstance(value, str):
-            if LONE_SURROGATE.search(value):
-                return True
-        elif isinstance(value, dict):
-            if "$ref" in value or any("\x00" in key for key in value):
-                return True
-            waiting.extend((key, depth) for key in value)
-            waiting.extend((item, depth + 1) for item in value.values())
-        elif isinstance(value, list):
-            waiting.extend((item, depth + 1) for item in value)
-    return False
+    level = [data]  # a level at a time: the parser reads far deeper than Python can recurse on 3.12, and a tuple per value costs too much
+    for _ in range(DEEPEST_STORED + 1):
+        below: List[Any] = []
+        for value in level:
+            if isinstance(value, str):
+                if LONE_SURROGATE.search(value):
+                    return True
+            elif isinstance(value, dict):
+                if "$ref" in value or any("\x00" in key or LONE_SURROGATE.search(key) for key in value):
+                    return True
+                below.extend(value.values())
+            elif isinstance(value, list):
+                below.extend(value)
+        if not below:
+            return False
+        level = below
+    return True
 
 
 def parse(body: bytes) -> Any:

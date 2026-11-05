@@ -273,6 +273,10 @@ def test_a_body_exactly_at_the_limit_is_walked_and_reads():
     assert request_numbers.parse(body.encode())["b"] == [1]
 
 
+def test_a_surrogate_in_a_key_below_the_top_is_found():
+    assert request_numbers._cant_be_stored([[{"a": [{"\ud800": 1}]}]])
+
+
 def test_many_rows_aren_t_mistaken_for_depth():
     body = json.dumps([{"a": [i]} for i in range(500)]).encode()
     assert len(request_numbers.parse(body)) == 500
@@ -318,7 +322,7 @@ def test_real_text_reads_as_it_did(body, read):
     assert request_numbers.parse(body.encode()) == read
 
 
-def test_a_body_with_no_such_escape_isn_t_walked(small, monkeypatch):
+def test_a_short_body_with_no_escape_isn_t_walked(small, monkeypatch):
     def walked(*_args):
         raise AssertionError("an ordinary body was walked")
 
