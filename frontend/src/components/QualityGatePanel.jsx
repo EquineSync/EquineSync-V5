@@ -28,7 +28,7 @@ export default function QualityGatePanel({ testid = "tw10-quality-gate-panel" })
           const Icon = ICONS[index % ICONS.length];
           return (
             <div key={item.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 min-w-0 min-h-[10.375rem]" data-testid={`tw10-check-${item.id}`}>
-              <div className="flex flex-wrap items-start justify-between gap-3 mb-3 [&_.pill]:max-w-full [&_.pill]:whitespace-normal [&_.pill]:!text-equine-ink">
+              <div className="flex flex-wrap items-start justify-between gap-3 mb-3 [&_.status-label]:max-w-full [&_.status-label]:whitespace-normal">
                 <div className="flex items-start gap-2 min-w-0 max-w-full">
                   <Icon className="w-3.5 h-3.5 text-equine-icy flex-shrink-0" strokeWidth={1.7} />
                   <div className="es-interface-heading text-equine-ink min-w-0">{item.label}</div>
