@@ -17,17 +17,21 @@ import logging
 import os
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Query, Request
+from pydantic import BaseModel, Field
 
 from core.tenancy import resolve_barn_id
 
 logger = logging.getLogger(__name__)
 
 
+MOST_DAYS = 36500  # timedelta raises long before MongoDB would see these
+MOST_HOURS = 876000
+
+
 class SendNudgesBody(BaseModel):
-    min_days: int = 3
-    cooldown_hours: int = 24
+    min_days: int = Field(3, ge=0, le=MOST_DAYS)
+    cooldown_hours: int = Field(24, ge=0, le=MOST_HOURS)
     user_ids: Optional[List[str]] = None
 
 
@@ -299,7 +303,8 @@ def build_router(*, db, get_current_user, onboarding_steps, mailer_send, track,
         return await setup_health_payload(resolve_barn_id(user))
 
     @router.get("/reports/nudge-candidates")
-    async def list_nudge_candidates(min_days: int = 3, cooldown_hours: int = 24, user=Depends(get_current_user)):
+    async def list_nudge_candidates(min_days: int = Query(3, ge=0, le=MOST_DAYS), cooldown_hours: int = Query(24, ge=0, le=MOST_HOURS),
+                                    user=Depends(get_current_user)):
         require_setup_role(user)
         return await nudge_candidates_fn(min_days, resolve_barn_id(user), cooldown_hours)
 
