@@ -130,12 +130,15 @@ def test_an_operator_ends_one_persons_designation_or_all_of_them(client, db, on)
     assert client.post("/api/turnout-plans/designees", headers=h("mgr_cpa"),
                        json={"user_id": "groom_cpa", "designated_by": "trainer_cpa", "revoke": True}).status_code == 200
     assert live() == ["mgr_cpa"]
+    audited = lambda: sorted(r["metadata"]["designated_by"] for r in db.audit_log.find({"action": "turnout_plans.designee_revoked"}))
+    assert audited() == ["trainer_cpa"]                                           # the row that ended, not who ended it
     trainer = client.post("/api/turnout-plans/designees", headers=h("trainer_cpa"),
                           json={"user_id": "groom_cpa", "designated_by": "mgr_cpa", "revoke": True})
     assert trainer.status_code == 409 and live() == ["mgr_cpa"]                   # a trainer ends only their own
     assert add("trainer_cpa").status_code == 200
     assert client.post("/api/turnout-plans/designees", headers=h("mgr_cpa"), json={"user_id": "groom_cpa", "revoke": True}).status_code == 200
     assert live() == []
+    assert audited() == ["mgr_cpa", "trainer_cpa", "trainer_cpa"]                 # one row per designation ended
 
 
 def test_only_those_who_designate_can_read_the_people(client, db, on):

@@ -321,10 +321,11 @@ async def designate(db, user, barn_id: str, target_id: Any, revoke: bool = False
             query["designated_by"] = user.get("id")
         elif isinstance(designated_by, str) and designated_by:
             query["designated_by"] = designated_by
+        ended = sorted({r.get("designated_by") for r in await db[DESIGNEES].find(query, {"_id": 0, "designated_by": 1}).to_list(None)})
         result = await db[DESIGNEES].update_many(query, {"$set": {"revoked_at": now, "revoked_by": user.get("id")}})
         if not getattr(result, "matched_count", 0):
             raise HTTPException(409, "There is no designation of that person for you to end.")
-        return {"barn_id": barn_id, "user_id": target_id, "designated_by": user.get("id"), "revoked_at": now}
+        return {"barn_id": barn_id, "user_id": target_id, "designated_by": user.get("id"), "revoked_at": now, "ended_for": ended}
     from core.facility_maintenance import _staff_member
     member = await _staff_member(db, barn_id, target_id, "user_id")
     if hasattr(db[DESIGNEES], "create_index"):

@@ -59,7 +59,14 @@ test("a refusal says why and rereads the list", async () => {
   await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url === "/turnout-plans/designees")).toHaveLength(2));
 });
 
-test("a failed read says so, and one after a save keeps what's on screen", async () => {
+test("a first read that fails says so, rather than showing an empty card", async () => {
+  api.get.mockImplementation((url) => (url.endsWith("/capabilities") ? Promise.resolve({ data: CAN }) : Promise.reject(new Error("offline"))));
+  render(<TurnoutDesigneesCard />);
+  expect(await screen.findByTestId("turnout-designee-failed")).toBeInTheDocument();
+  expect(screen.queryByTestId("turnout-designee-none")).not.toBeInTheDocument();
+});
+
+test("a read that fails after a save says so and keeps what's on screen", async () => {
   let fail = false;
   api.get.mockImplementation((url) => (url.endsWith("/capabilities") ? Promise.resolve({ data: CAN })
     : fail ? Promise.reject(new Error("offline")) : Promise.resolve({ data: url.endsWith("/people") ? PEOPLE : [MINE] })));
