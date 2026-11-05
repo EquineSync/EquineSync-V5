@@ -14,7 +14,7 @@ from typing import Annotated, Dict, List, NewType, Optional
 from typing_extensions import TypeAliasType
 
 import pytest
-from fastapi import Body, FastAPI, Query
+from fastapi import Body, FastAPI, Header, Path as PathParam, Query
 from fastapi.dependencies.utils import get_flat_dependant
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -27,12 +27,14 @@ from test_c103_minor_owner_writes import BARN, _headers, _seed
 
 MANAGER = _headers("manager", "barn_manager")
 BACKEND = Path(__file__).resolve().parents[1]
-ROUTE_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "api_route"}
+ROUTE_VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "trace", "api_route"}
+PARAMETER_MARKERS = {"Query", "Path", "Body", "Header", "Cookie", "Form"}
 FLOAT_NAMES = {"float", "PositiveFloat", "NegativeFloat", "NonNegativeFloat", "NonPositiveFloat", "confloat"}
-# FastAPI drops the mark from a bare FiniteFloat with a Query or Body default, so that one form refuses nothing. allow_inf_nan=False
-# on a list parameter fails every request, so the advice is one form that works for all of them.
-PARAMETER_ADVICE = ("On a route parameter write Optional[FiniteFloat] = Query(None), Annotated[FiniteFloat, Query()] = 0 or "
-                    "List[FiniteFloat] = Query([]). A bare FiniteFloat = Query(0) still reads \"inf\".")
+# FastAPI drops the mark from a bare FiniteFloat with a parameter default, so that one form refuses nothing, and allow_inf_nan=False on
+# a list parameter fails every request. Inside Annotated the mark survives, for every kind of parameter, and a required one stays required.
+PARAMETER_ADVICE = ("On a route parameter write x: Annotated[FiniteFloat, Query()], with Query swapped for Path, Body or Header if that's what "
+                    "the parameter is, and = 0 after it for a default. For a list write x: List[FiniteFloat] = Query([]). "
+                    "A bare x: FiniteFloat = Query(0) still reads \"inf\".")
 
 
 def plain_float(tp) -> bool:
@@ -70,14 +72,18 @@ def names_a_float(annotation) -> bool:
 
 
 def loses_its_mark(annotation, default) -> bool:
-    return isinstance(annotation, ast.Name) and annotation.id == "FiniteFloat" and isinstance(default, ast.Call)
+    return (isinstance(annotation, ast.Name) and annotation.id == "FiniteFloat" and isinstance(default, ast.Call)
+            and getattr(default.func, "id", getattr(default.func, "attr", "")) in PARAMETER_MARKERS)
 
 
 def float_attributes(source: str, name: str = "") -> List[str]:
     found = []
     tree = ast.parse(source)
-    registered = {call.args[1].id for call in ast.walk(tree) if isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "add_api_route"
-                  and len(call.args) > 1 and isinstance(call.args[1], ast.Name)}
+    registered = set()
+    for call in ast.walk(tree):
+        if isinstance(call, ast.Call) and getattr(call.func, "attr", "") == "add_api_route":
+            handler = call.args[1] if len(call.args) > 1 else next((k.value for k in call.keywords if k.arg == "endpoint"), None)
+            registered |= {handler.id} if isinstance(handler, ast.Name) else set()
     for node in ast.walk(tree):
         if isinstance(node, ast.ClassDef):
             found += [f"{name}:{node.name}.{item.target.id}" for item in node.body if isinstance(item, ast.AnnAssign)
@@ -136,18 +142,35 @@ def test_the_check_reads_route_parameters():
     assert sorted(plain_params(app)) == ["/a/{part}:amount", "/a/{part}:dropped", "/a/{part}:part", "/a/{part}:rate"]
 
 
-@pytest.mark.parametrize("spelling", ["Optional[FiniteFloat] = Query(None)", "Annotated[FiniteFloat, Query()] = 0", "List[FiniteFloat] = Query([])"])
-def test_the_advice_given_works(spelling):
-    assert spelling in PARAMETER_ADVICE
-    source = f"from __future__ import annotations\ndef a(x: {spelling}):\n    return {{\"x\": str(x)}}\n"
-    space = {"Annotated": Annotated, "FiniteFloat": FiniteFloat, "List": List, "Optional": Optional, "Query": Query}
-    exec(source, space)
+@pytest.mark.parametrize("path, signature, send", [
+    ("/a", "x: Annotated[FiniteFloat, Query()]", lambda client, v: client.post("/a", params={"x": v})),
+    ("/a", "x: Annotated[FiniteFloat, Query()] = 0", lambda client, v: client.post("/a", params={"x": v})),
+    ("/a/{x}", "x: Annotated[FiniteFloat, Path()]", lambda client, v: client.post(f"/a/{v}")),
+    ("/a", "x: Annotated[FiniteFloat, Body(embed=True)]", lambda client, v: client.post("/a", json={"x": v})),
+    ("/a", "x: Annotated[FiniteFloat, Header()]", lambda client, v: client.post("/a", headers={"x": v})),
+    ("/a", "x: List[FiniteFloat] = Query([])", lambda client, v: client.post("/a", params={"x": v})),
+], ids=["query", "default", "path", "body", "header", "list"])
+def test_the_advice_works_for_every_kind_of_parameter(path, signature, send):
+    assert "Annotated[FiniteFloat, Query()]" in PARAMETER_ADVICE and "List[FiniteFloat] = Query([])" in PARAMETER_ADVICE
+    space = {"Annotated": Annotated, "Body": Body, "FiniteFloat": FiniteFloat, "Header": Header, "List": List, "Path": PathParam, "Query": Query}
+    exec(f"from __future__ import annotations\ndef a({signature}):\n    return {{\"x\": str(x)}}\n", space)
     app = FastAPI()
-    app.get("/a")(space["a"])
+    app.post(path)(space["a"])
     probe = TestClient(app, raise_server_exceptions=False)
-    assert probe.get("/a", params={"x": "inf"}).status_code == 422
-    assert probe.get("/a", params={"x": "1.5"}).status_code == 200
-    assert float_attributes(f"@router.get('/a')\ndef a(x: {spelling}):\n    return {{}}\n") == []
+    assert send(probe, "inf").status_code == 422
+    assert send(probe, "1.5").status_code == 200
+    assert plain_params(app) == []
+    assert float_attributes(f"@router.post('/a')\ndef a({signature}):\n    return {{}}\n") == []
+
+
+def test_the_advice_keeps_a_required_parameter_required():
+    app = FastAPI()
+
+    @app.get("/a")
+    def a(x: Annotated[FiniteFloat, Query()]):
+        return {}
+
+    assert TestClient(app).get("/a").status_code == 422
 
 
 def test_no_route_takes_a_plain_float():
@@ -171,6 +194,9 @@ def test_a_module_the_app_didn_t_import_is_held_to_it_too():
     assert float_attributes(route) == [":a.early", ":a.rate", ":a.dropped", ":a.late"]
     assert float_attributes("@router.head('/a')\ndef a(rate: float):\n    return {}\n") == [":a.rate"]
     assert float_attributes("def a(rate: float):\n    return {}\nrouter.add_api_route('/a', a)\n") == [":a.rate"]
+    assert float_attributes("def a(rate: float):\n    return {}\nrouter.add_api_route('/a', endpoint=a)\n") == [":a.rate"]
+    assert float_attributes("@router.trace('/a')\ndef a(rate: float):\n    return {}\n") == [":a.rate"]
+    assert float_attributes("@router.get('/a')\ndef a(x: FiniteFloat = Depends(y), z: FiniteFloat = 0):\n    return {}\n") == []
     assert float_attributes("def a(rate: float = 0):\n    return rate\n") == []  # a helper isn't a route
     files = [f for folder in ("routes", "core", "services") for f in (BACKEND / folder).rglob("*.py")] + list(BACKEND.glob("*.py"))
     assert BACKEND / "routes" / "billing.py" in files  # the scan reads the real source
