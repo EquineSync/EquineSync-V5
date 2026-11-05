@@ -14,7 +14,7 @@ from typing import Annotated, Dict, List, NewType, Optional
 from typing_extensions import TypeAliasType
 
 import pytest
-from fastapi import Body, FastAPI, Header, Path as PathParam, Query
+from fastapi import Body, Cookie, FastAPI, Form, Header, Path as PathParam, Query
 from fastapi.dependencies.utils import get_flat_dependant
 from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
@@ -32,9 +32,10 @@ PARAMETER_MARKERS = {"Query", "Path", "Body", "Header", "Cookie", "Form"}
 FLOAT_NAMES = {"float", "PositiveFloat", "NegativeFloat", "NonNegativeFloat", "NonPositiveFloat", "confloat"}
 # FastAPI drops the mark from a bare FiniteFloat with a parameter default, so that one form refuses nothing, and allow_inf_nan=False on
 # a list parameter fails every request. Inside Annotated the mark survives, for every kind of parameter, and a required one stays required.
-PARAMETER_ADVICE = ("On a route parameter write x: Annotated[FiniteFloat, Query()], with Query swapped for Path, Body or Header if that's what "
-                    "the parameter is, and = 0 after it for a default. For a list write x: List[FiniteFloat] = Query([]). "
-                    "A bare x: FiniteFloat = Query(0) still reads \"inf\".")
+PARAMETER_ADVICE = ("On a route parameter put the whole type inside Annotated with its marker: x: Annotated[FiniteFloat, Query()], with "
+                    "Optional[FiniteFloat] or List[FiniteFloat] in place of FiniteFloat where that's what it is. Keep the marker (Query, Path, "
+                    "Body, Header, Cookie, Form; a bare list is Body) and its other arguments, and move its default after the annotation: "
+                    "= 0, = None, = []. A path parameter has no default. A bare x: FiniteFloat = Query(0) still reads \"inf\".")
 
 
 def plain_float(tp) -> bool:
@@ -142,35 +143,79 @@ def test_the_check_reads_route_parameters():
     assert sorted(plain_params(app)) == ["/a/{part}:amount", "/a/{part}:dropped", "/a/{part}:part", "/a/{part}:rate"]
 
 
-@pytest.mark.parametrize("path, signature, send", [
-    ("/a", "x: Annotated[FiniteFloat, Query()]", lambda client, v: client.post("/a", params={"x": v})),
-    ("/a", "x: Annotated[FiniteFloat, Query()] = 0", lambda client, v: client.post("/a", params={"x": v})),
-    ("/a/{x}", "x: Annotated[FiniteFloat, Path()]", lambda client, v: client.post(f"/a/{v}")),
-    ("/a", "x: Annotated[FiniteFloat, Body(embed=True)]", lambda client, v: client.post("/a", json={"x": v})),
-    ("/a", "x: Annotated[FiniteFloat, Header()]", lambda client, v: client.post("/a", headers={"x": v})),
-    ("/a", "x: List[FiniteFloat] = Query([])", lambda client, v: client.post("/a", params={"x": v})),
-], ids=["query", "default", "path", "body", "header", "list"])
-def test_the_advice_works_for_every_kind_of_parameter(path, signature, send):
-    assert "Annotated[FiniteFloat, Query()]" in PARAMETER_ADVICE and "List[FiniteFloat] = Query([])" in PARAMETER_ADVICE
-    space = {"Annotated": Annotated, "Body": Body, "FiniteFloat": FiniteFloat, "Header": Header, "List": List, "Path": PathParam, "Query": Query}
+def query(client, value):
+    return client.post("/a", params={"x": value})
+
+
+def form(client, value):
+    return client.post("/a", data={"x": value})
+
+
+def embedded(client, value):
+    return client.post("/a", json={"x": value})
+
+
+def body_list(client, value):
+    return client.post("/a", json=[value])
+
+
+def header(client, value):
+    return client.post("/a", headers={"x": value})
+
+
+def cookie(client, value):
+    return client.post("/a", headers={"Cookie": f"x={value}"})
+
+
+# Absent is what a request with no value answers: a status, and for a 200 what the handler saw.
+ADVICE_FORMS = {
+    "required": ("x: Annotated[FiniteFloat, Query()]", query, 422),
+    "default": ("x: Annotated[FiniteFloat, Query()] = 0", query, "0.0"),
+    "optional": ("x: Annotated[Optional[FiniteFloat], Query()] = None", query, "None"),
+    "limit": ("x: Annotated[FiniteFloat, Query(ge=0)] = 0", query, "0.0"),
+    "embedded": ("x: Annotated[FiniteFloat, Body(embed=True)]", embedded, 422),
+    "header": ("x: Annotated[FiniteFloat, Header()]", header, 422),
+    "cookie": ("x: Annotated[FiniteFloat, Cookie()]", cookie, 422),
+    "form": ("x: Annotated[FiniteFloat, Form()]", form, 422),
+    "list": ("x: Annotated[List[FiniteFloat], Query()]", query, 422),
+    "list-default": ("x: Annotated[List[FiniteFloat], Query()] = []", query, "[]"),
+    "list-body": ("x: Annotated[List[FiniteFloat], Body()]", body_list, 422),
+    "list-optional": ("x: Annotated[Optional[List[FiniteFloat]], Query()] = None", query, "None"),
+}
+
+
+def advice_app(path, signature):
+    space = {"Annotated": Annotated, "Body": Body, "Cookie": Cookie, "FiniteFloat": FiniteFloat, "Form": Form, "Header": Header,
+             "List": List, "Optional": Optional, "Path": PathParam, "Query": Query}
     exec(f"from __future__ import annotations\ndef a({signature}):\n    return {{\"x\": str(x)}}\n", space)
     app = FastAPI()
     app.post(path)(space["a"])
+    return app
+
+
+@pytest.mark.parametrize("signature, send, absent", ADVICE_FORMS.values(), ids=ADVICE_FORMS.keys())
+def test_the_advice_works_for_every_kind_of_parameter(signature, send, absent):
+    app = advice_app("/a", signature)
     probe = TestClient(app, raise_server_exceptions=False)
     assert send(probe, "inf").status_code == 422
-    assert send(probe, "1.5").status_code == 200
+    answer = send(probe, "1.5")
+    assert answer.status_code == 200 and "1.5" in answer.json()["x"]
+    empty = probe.post("/a")
+    assert (empty.status_code == absent) if isinstance(absent, int) else (empty.json() == {"x": absent})
     assert plain_params(app) == []
     assert float_attributes(f"@router.post('/a')\ndef a({signature}):\n    return {{}}\n") == []
 
 
-def test_the_advice_keeps_a_required_parameter_required():
-    app = FastAPI()
+def test_the_advice_works_for_a_path_parameter():
+    app = advice_app("/a/{x}", "x: Annotated[FiniteFloat, Path()]")
+    probe = TestClient(app, raise_server_exceptions=False)
+    assert probe.post("/a/inf").status_code == 422 and probe.post("/a/1.5").status_code == 200
+    assert plain_params(app) == []
 
-    @app.get("/a")
-    def a(x: Annotated[FiniteFloat, Query()]):
-        return {}
 
-    assert TestClient(app).get("/a").status_code == 422
+def test_the_message_names_what_those_forms_use():
+    for part in ("Annotated[FiniteFloat, Query()]", "Optional[FiniteFloat]", "List[FiniteFloat]", "= None", "= []", "Query", "Path", "Body", "Header", "Cookie", "Form"):
+        assert part in PARAMETER_ADVICE
 
 
 def test_no_route_takes_a_plain_float():
@@ -197,6 +242,9 @@ def test_a_module_the_app_didn_t_import_is_held_to_it_too():
     assert float_attributes("def a(rate: float):\n    return {}\nrouter.add_api_route('/a', endpoint=a)\n") == [":a.rate"]
     assert float_attributes("@router.trace('/a')\ndef a(rate: float):\n    return {}\n") == [":a.rate"]
     assert float_attributes("@router.get('/a')\ndef a(x: FiniteFloat = Depends(y), z: FiniteFloat = 0):\n    return {}\n") == []
+    for marker in ("Query", "Path", "Body", "Header", "Cookie", "Form"):
+        for call in (marker, f"fastapi.{marker}"):
+            assert float_attributes(f"@router.get('/a')\ndef a(x: FiniteFloat = {call}(0)):\n    return {{}}\n") == [":a.x"]
     assert float_attributes("def a(rate: float = 0):\n    return rate\n") == []  # a helper isn't a route
     files = [f for folder in ("routes", "core", "services") for f in (BACKEND / folder).rglob("*.py")] + list(BACKEND.glob("*.py"))
     assert BACKEND / "routes" / "billing.py" in files  # the scan reads the real source
