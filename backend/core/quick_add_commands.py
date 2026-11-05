@@ -171,6 +171,7 @@ class QuickAddRoute(APIRoute):
                 if not refusal_detail.too_large_to_store(error):raise
                 await release_claim(request)
                 if not refused_before_claim(request):raise
+                refusal_detail.note_too_large()
                 return rejected(HTTPException(422,refusal_detail.TOO_LARGE))
             finally:CURRENT_REQUEST.reset(token)
         return run

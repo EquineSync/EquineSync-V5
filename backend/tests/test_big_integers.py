@@ -76,16 +76,18 @@ def test_a_float_field_is_held_to_it_too_and_an_exponent_still_passes(client, db
 STRING_INTEGER = '{"name": "Probe", "owner_id": "e5_owner", "age": "9223372036854775808"}'
 
 
-def test_a_whole_number_sent_as_text_is_a_refusal_and_not_a_500(client, db):
+def test_a_whole_number_sent_as_text_is_a_refusal_and_not_a_500(client, db, caplog):
     response = client.post("/api/horses", headers=MANAGER, content=STRING_INTEGER)
     assert response.status_code == 422 and response.json()["detail"] == refusal_detail.TOO_LARGE
     assert db.horses.count_documents({"name": "Probe"}) == 0
+    assert "can't store" in caplog.text and "9223372036854775808" not in caplog.text
 
 
-def test_a_quick_add_past_the_parser_releases_its_claim_so_the_form_can_try_again(client, db):
+def test_a_quick_add_past_the_parser_releases_its_claim_so_the_form_can_try_again(client, db, caplog):
     headers = {**MANAGER, "X-Editor-Request-ID": "quick-add-big-2"}
     refused = client.post("/api/horses", headers=headers, content=STRING_INTEGER)
     assert refused.status_code == 422 and refused.json()["code"] == "quick_add_rejected", refused.text
+    assert "can't store" in caplog.text and "9223372036854775808" not in caplog.text
     assert db[COLLECTION].count_documents({}) == 0
     assert client.post("/api/horses", headers=headers, content='{"name": "Probe", "owner_id": "e5_owner", "age": 12}').status_code in (200, 201)
 
@@ -110,6 +112,10 @@ def test_a_query_value_past_the_parser_is_a_refusal_and_not_a_500(client, db):
 def test_date_arithmetic_is_bounded_before_it_can_raise(client, db, params):
     response = client.get("/api/reports/nudge-candidates", params=params, headers=_headers("e5_admin", "admin"))
     assert response.status_code == 422, response.text
+
+
+def test_the_widest_window_a_live_test_uses_still_reads(client, db):
+    assert client.get("/api/reports/nudge-candidates", params={"min_days": 9999}, headers=_headers("e5_admin", "admin")).status_code == 200
 
 
 def test_a_nudge_body_is_bounded_too(client, db):

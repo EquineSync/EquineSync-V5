@@ -25,8 +25,8 @@ from core.tenancy import resolve_barn_id
 logger = logging.getLogger(__name__)
 
 
-MOST_DAYS = 3650  # timedelta raises long before MongoDB would see these
-MOST_HOURS = 87600
+MOST_DAYS = 36500  # timedelta raises long before MongoDB would see these
+MOST_HOURS = 876000
 
 
 class SendNudgesBody(BaseModel):

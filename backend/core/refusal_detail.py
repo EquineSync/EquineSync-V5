@@ -60,12 +60,16 @@ def too_large_to_store(error: BaseException) -> bool:
     return isinstance(error, OverflowError) and BSON_INT_LIMIT in str(error)
 
 
-async def _too_large(_request: Request, error: OverflowError) -> JSONResponse:
-    if not too_large_to_store(error):
-        raise error
+def note_too_large() -> None:
     # It may be a sum the app worked out from stored data and not what a person sent, so it's worth seeing. Never the value.
     logger.warning("a write held a whole number MongoDB can't store; it was refused",
                    extra={"method": request_method_var.get(), "path": request_path_var.get()})
+
+
+async def _too_large(_request: Request, error: OverflowError) -> JSONResponse:
+    if not too_large_to_store(error):
+        raise error
+    note_too_large()
     return JSONResponse({"detail": TOO_LARGE}, status_code=422)
 
 
