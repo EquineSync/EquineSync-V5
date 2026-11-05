@@ -382,7 +382,8 @@ async def _tell_deciders(db, visit: Dict[str, Any], row: Dict[str, Any], horse_i
                 "id": str(uuid.uuid4()), "user_id": user_id, "barn_id": row.get("barn_id"), "event_id": row["id"],
                 "event_type": "provider_visit.words_approval_ended", "category": "providers",
                 "title": f"{provider} corrected their notes on {name}",
-                "summary": "What you shared with the barn changed, so it's no longer shared. Review it to approve it again.",
+                "summary": f"{provider} corrected what you shared with the barn about {name}, so it's no longer shared. "
+                           "Review it to approve it again.",
                 "link": f"/owner/horses/{horse_id}#provider-visits", "link_label": "Review", "task_id": None,
                 "subject_horse_ids": [horse_id], "occurred_at": now, "read_at": None, "created_at": now})
     except Exception:

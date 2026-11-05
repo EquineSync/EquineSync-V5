@@ -295,6 +295,7 @@ def test_an_approval_care_holds_as_withdrawn_is_never_kept(client, isolated_app_
     db.horse_provider_visit_word_withdrawals.insert_one({"_id": "crashed", "approval_id": approval})   # Care went first
     result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
     assert db.provider_visit_word_shares.find_one({"id": approval})["status"] == "withdrawn"
+    assert told(db) == []                                                # the owner withdrew it; no words changed
     _, text = managed(client, visit["id"])
     assert WORDS["notes"] not in text
 
@@ -389,6 +390,7 @@ def test_the_owner_is_told_when_the_words_change_and_can_approve_again(client, i
     assert len(notices) == 1
     assert notices[0]["link"] == "/owner/horses/ws-h1#provider-visits" and notices[0]["barn_id"] == BARN
     assert "Corrected" not in str(notices) and WORDS["notes"] not in str(notices)   # none of the provider's words
+    assert "Bella" in notices[0]["summary"] and "Ws-Vet" in notices[0]["summary"]   # the bell shows only the summary
     assert told(db, VET) == [] and told(db, MANAGER) == []
     app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
     assert 'path="/owner/horses/:horseId"' in app                                   # the link is a real page
@@ -483,6 +485,46 @@ def test_only_a_decider_is_offered_a_choice(client, isolated_app_database, on):
     assert visits(client, GUARD, "ws-h2")[0]["word_share"]["can_share"] is True      # for the minor
     assert visits(client, KID, "ws-h2")[0]["word_share"] == {"shared": False, "can_share": False, "can_withdraw": False}
     assert "word_share" not in visits(client, MANAGER, "ws-h2")[0]                    # not the owner side
+
+
+def test_everyone_told_can_open_the_page_and_act(client, isolated_app_database, on):
+    """The notice sends each decider to the horse page: follow each one, past the notice to the choice itself."""
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    for horse, person in (("ws-h1", STRANGER), ("ws-h2", GUARD)):   # a co-owner, a guardian
+        visit = plan(client, horse)
+        v1 = result(client, visit, horse)
+        assert share(client, person, visit, horse).status_code == 200, person
+        result(client, v1, horse, notes="Corrected", corrects_version=1)
+        assert len(told(db, person)) == 1, person
+        page = client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=h(person))
+        assert page.status_code == 200, (person, page.text)
+        choice = next(i for i in visits(client, person, horse) if i["id"] == visit["id"])["word_share"]
+        assert choice["can_share"] is True, person
+        assert share(client, person, visit, horse, version=2).status_code == 200, person
+
+
+def test_a_person_on_an_owner_record_decides_and_is_told(client, isolated_app_database, on):
+    """They decide (FF-07-R001), though the horse page's own gate doesn't admit them yet: raised with the lead."""
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "own-adult", "barn_id": BARN, "user_id": STRANGER})
+    db.horses.insert_one({"id": "ws-h3", "barn_id": BARN, "name": "Rue", "owner_id": "own-adult"})
+    db.horse_provider_assignments.insert_one({"id": "ws-a-h3", "horse_id": "ws-h3", "barn_id": BARN, "provider_user_id": VET,
+                                              "status": "active", "category": "vet"})
+    visit = plan(client, "ws-h3")
+    v1 = result(client, visit, "ws-h3")
+    assert visits(client, STRANGER, "ws-h3")[0]["word_share"]["can_share"] is True
+    assert share(client, STRANGER, visit, "ws-h3").status_code == 200
+    result(client, v1, "ws-h3", notes="Corrected", corrects_version=1)
+    assert len(told(db, STRANGER)) == 1
+
+
+def test_nothing_is_offered_to_share_with_the_switch_off(client, isolated_app_database, on, monkeypatch):
+    seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    assert visits(client, OWNER)[0]["word_share"]["can_share"] is False
 
 
 def test_shared_words_can_be_taken_back_with_the_switch_off(client, isolated_app_database, on, monkeypatch):

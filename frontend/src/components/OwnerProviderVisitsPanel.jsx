@@ -31,7 +31,7 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
           <div className="text-equine-ivory break-words">{visit.service}</div>
-          <div className="text-[12px] text-equine-platinum/70 break-words">
+          <div className="text-[12px] text-equine-inkMuted break-words">
             {[visit.provider_name, CATEGORY_LABEL[visit.category] || visit.category, timingLabel(visit.timing)].filter(Boolean).join(" · ")}
           </div>
         </div>
@@ -40,14 +40,14 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
       {result && (
         <div className="mt-2 space-y-0.5 text-[13px] text-equine-ivory">
           {result.outcome !== "completed" && <div>{OUTCOME_LABEL[result.outcome] || result.outcome}</div>}
-          {result.performed_on && <div className="text-[12px] text-equine-platinum/70">Done {dayLabel(result.performed_on)}</div>}
+          {result.performed_on && <div className="text-[12px] text-equine-inkMuted">Done {dayLabel(result.performed_on)}</div>}
           {result.service_performed && <div className="break-words">{result.service_performed}</div>}
           {result.remaining_work && <div className="break-words">Still to do: {result.remaining_work}</div>}
           {result.notes && <div className="whitespace-pre-wrap break-words">{result.notes}</div>}
-          {result.follow_up_due && <div className="text-[12px] text-equine-platinum/70">Follow up by {dayLabel(result.follow_up_due)}</div>}
+          {result.follow_up_due && <div className="text-[12px] text-equine-inkMuted">Follow up by {dayLabel(result.follow_up_due)}</div>}
         </div>
       )}
-      {choice?.shared && <div className="mt-2 text-[12px] text-equine-platinum/70" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
+      {choice?.shared && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-visits-notice">{notice}</p>}
       {choice?.can_share && !asking && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-visit-share-${visit.id}`}>Share with the barn</button>

@@ -300,6 +300,10 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </button>}
 
       {!purpose && <>
+      {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
+          First here: panels below load later, and a notice's link must land on it, not where it was a moment before. */}
+      <OwnerProviderVisitsPanel horseId={horseId} />
+
       <PassportTransferPanel
         horseId={horseId}
         onOpenTransfer={() => setTransferOpen(true)}
@@ -345,9 +349,6 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
 
       {/* G1 WS-E (HLF-116): the owner's standing emergency vet authorization */}
       <EmergencyVetAuthorizationCard horseId={horseId} />
-
-      {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off) */}
-      <OwnerProviderVisitsPanel horseId={horseId} />
 
       {/* FD-2026-09-09-28 (A8): the owner sees every provider report on their horse */}
       <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />
