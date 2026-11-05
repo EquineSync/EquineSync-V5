@@ -112,7 +112,8 @@ def test_declined_expired_and_cancelled_requests_leave_nothing(client, isolated_
     r1 = requests_for(client, OWNER)[0]["id"]
     assert decide(client, OWNER, r1, "decline").json()["status"] == "declined"
     r2 = requests_for(client, OWNER2)[0]["id"]
-    db.provider_succession_requests.update_one({"id": r2}, {"$set": {"expires_at": "2020-01-01T00:00:00+00:00"}})
+    an_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    db.provider_succession_requests.update_one({"id": r2}, {"$set": {"expires_at": an_hour_ago}})
     assert requests_for(client, OWNER2)[0]["status"] == "expired"
     assert decide(client, OWNER2, r2).status_code == 409
     assert client.post(f"{START}/{sid}/cancel", headers=h(VET)).json()["status"] == "cancelled"
@@ -817,6 +818,126 @@ def test_the_read_says_who_can_answer_by_the_checks_deciding_applies(client, fam
     assert _row(client, "su-teen", rid)["cannot_decide_reason"] is None
 
 
+def _bella(client, uid=OWNER):
+    return next(r for r in requests_for(client, uid) if r["horse_id"] == "su-h1")
+
+
+def test_accept_isnt_offered_when_the_departing_provider_has_lost_the_horse(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    before = _bella(client)
+    assert before["can_accept"] is True and before["cannot_accept_reason"] is None
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"status": "revoked"}})
+    gone = _bella(client)
+    assert (gone["can_decide"], gone["can_accept"]) == (True, False) and gone["access_ends_on"] is None
+    assert "no longer has access" in gone["cannot_accept_reason"]
+    assert gone["status"] == "pending"
+    assert decide(client, OWNER, gone["id"], "decline").status_code == 200   # declining still works, and nothing was lost
+
+
+def test_accept_isnt_offered_for_a_successor_who_cant_take_it(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [NEXT]}})
+    assert _bella(client)["cannot_accept_reason"] == "The successor already owns this horse."
+    db.horses.update_one({"id": "su-h1"}, {"$unset": {"secondary_owner_ids": ""}})
+    db.users.update_one({"id": NEXT}, {"$set": {"account_status": "suspended"}})
+    row = _bella(client)
+    assert row["can_accept"] is False and row["cannot_accept_reason"] == "The successor's account cannot hold provider access."
+    assert decide(client, OWNER, row["id"]).status_code in (404, 409)
+
+
+def test_the_read_says_when_the_departing_providers_access_ends_only_while_that_will_happen(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    row = _bella(client)
+    assert row["access_ends_on"] == row["handover_on"]
+    duke = next(r for r in requests_for(client, OWNER2) if r["horse_id"] == "su-h2")
+    assert duke["access_ends_on"] == duke["handover_on"]         # an assignment ends too
+    db.provider_succession_requests.update_one({"id": row["id"]}, {"$set": {"handover_on": "2026-01-02"}})
+    assert _bella(client)["access_ends_on"] is None              # that day has gone
+    db.provider_succession_requests.update_one({"id": row["id"]}, {"$set": {"handover_on": row["handover_on"]}})
+    db.provider_successions.update_one({"id": row["succession_id"]}, {"$set": {"status": "handed_over"}})
+    assert _bella(client)["access_ends_on"] is None              # the pass has run
+
+
+def test_a_guardian_is_led_to_the_decision_and_a_minor_isnt_asked_it(client, family, enabled):
+    handover(client)
+    asked = "provider_succession.requested"
+    theirs = [n for n in _named(family, "su-mum", asked) if "su-h1" in n["subject_horse_ids"]]
+    assert len(theirs) == 1 and theirs[0]["link"] == "/owner/horses/su-h1#provider-handover"
+    assert _named(family, "su-teen", asked) == []
+    assert "Grant them access" not in theirs[0]["summary"]
+
+
+def test_an_owner_records_account_holder_isnt_told_what_they_cant_answer(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "su-rec", "barn_id": BARN, "user_id": STRANGER, "account_user_id": OWNER2})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
+    handover(client)
+    asked = "provider_succession.requested"
+    assert [n for n in _named(db, STRANGER, asked) if "su-h1" in n["subject_horse_ids"]]
+    assert [n for n in _named(db, OWNER2, asked) if "su-h1" in n["subject_horse_ids"]] == []
+
+
+def test_a_copy_with_no_link_of_its_own_still_opens_the_horses_page():
+    from core.notification_links import link_for
+    copy = {"event_type": "provider_succession.requested", "subject_horse_ids": ["su-h1"]}
+    assert link_for(copy, {"role": "parent"}) == ("/owner/horses/su-h1#provider-handover", "Review")
+    assert link_for({**copy, "event_type": "provider_succession.declined_by_owner"}, {"role": "horse_owner"})[0] \
+        == "/owner/horses/su-h1#provider-handover"
+    assert link_for(copy, {"role": "barn_manager"}) == ("/horses/su-h1", "Open horse")
+
+
+def test_needs_action_follows_who_can_answer_not_who_was_asked_first(client, family, enabled):
+    def needed(uid):
+        rows = client.get("/api/notifications", headers=h(uid)).json()
+        rows = rows.get("items", rows) if isinstance(rows, dict) else rows
+        return [n.get("action_needed") for n in rows
+                if n.get("event_type") == "provider_succession.requested" and "su-h1" in (n.get("subject_horse_ids") or [])]
+    handover(client)
+    assert needed("su-mum") == [True] and needed(OWNER) == [True]
+    sent = family.notifications.find_one({"user_id": OWNER, "event_type": "provider_succession.requested", "subject_horse_ids": "su-h1"}, {"_id": 0})
+    family.notifications.insert_one({**sent, "id": "su-older-notice", "user_id": "su-teen"})   # sent before minors stopped being asked
+    assert needed("su-teen") == [False]
+    assert decide(client, OWNER, _bella(client)["id"], "decline").status_code == 200
+    assert needed("su-mum") == [False]
+
+
+def test_a_guardian_can_still_read_what_they_decided(client, family, enabled):
+    handover(client)
+    rid = _bella(client, "su-mum")["id"]
+    assert decide(client, "su-mum", rid).status_code == 200
+    assert _row(client, "su-mum", rid)["status"] == "accepted"
+
+
+def test_a_providers_own_words_dont_reach_a_minor(client, family, enabled):
+    handover(client)
+    assert _bella(client)["note"] == "Retiring at the end of the month"
+    assert _bella(client, "su-teen")["note"] is None
+
+
+def test_closed_requests_leave_the_page_after_a_while_and_waiting_ones_dont(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    row = _bella(client)
+    assert decide(client, OWNER, row["id"], "decline").status_code == 200
+    db.provider_succession_requests.update_one({"id": row["id"]}, {"$set": {"decided_at": "2026-01-02T00:00:00+00:00"}})
+    assert [r for r in requests_for(client, OWNER) if r["id"] == row["id"]] == []
+    db.provider_succession_requests.update_one({"id": row["id"]}, {"$set": {"status": "pending", "created_at": "2026-01-01T00:00:00+00:00"}})
+    assert [r["id"] for r in requests_for(client, OWNER) if r["id"] == row["id"]] == [row["id"]]
+
+
+def test_a_co_owner_is_told_in_the_barn_the_horses_page_opens_in(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    handover(client)
+    rid = _bella(client)["id"]
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"barn_id": OTHER_BARN}})
+    assert decide(client, OWNER, rid, "decline").status_code == 200
+    assert _named(db, STRANGER, "provider_succession.declined_by_owner")[0]["barn_id"] == OTHER_BARN
+
+
 def test_the_owner_sees_what_stays_hidden_from_the_successor(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     handover(client)
@@ -833,7 +954,7 @@ def test_handover_notices_open_the_horses_page_and_promise_only_whats_true(clien
     bella = next(n for n in asked if "su-h1" in n["subject_horse_ids"])
     assert bella["link"] == "/owner/horses/su-h1#provider-handover"
     # The handover pass ends the old provider's own access on the date, accepted or not.
-    assert "Nothing changes" not in bella["summary"] and "They get nothing unless it's accepted." in bella["summary"]
+    assert "Nothing changes" not in bella["summary"] and "They get no access to Bella unless it's accepted." in bella["summary"]
     rid = next(r["id"] for r in requests_for(client, OWNER) if r["horse_id"] == "su-h1")
     assert decide(client, OWNER, rid).status_code == 200
     told = _named(db, STRANGER, "provider_succession.accepted_by_owner")

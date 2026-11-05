@@ -13,7 +13,8 @@ const STATE = {
   pending: ["warning", "Waiting for a decision"], accepting: ["info", "Being accepted"], accepted: ["success", "Accepted"],
   declined: ["neutral", "Declined"], withdrawn: ["neutral", "No longer open"], expired: ["neutral", "Expired"],
 };
-const today = () => new Date().toISOString().slice(0, 10);
+// An instant, unlike a day: the request closes at this time wherever the reader is, so it's shown in their own time.
+const closesAt = (at) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 
 function Terms({ item }) {
   const successor = item.successor_name || "The new provider";
@@ -27,10 +28,10 @@ function Terms({ item }) {
         <div>They don't get:</div>
         <ul className="list-disc pl-5">{item.successor_does_not_get.map((line) => <li key={line}>{line}</li>)}</ul>
       </div>
-      {item.grant_terms?.hidden?.length > 0 && <div>Hidden from them: {item.grant_terms.hidden.join(", ")}</div>}
+      <div>{item.grant_terms?.hidden?.length > 0 ? `Hidden from them: ${item.grant_terms.hidden.join(", ")}` : "Nothing extra is hidden from them."}</div>
       <div>This access has no end date. Whoever accepts can end it later under Ledger access on this page.</div>
-      {item.handover_on >= today() && <div>{item.predecessor_name || "The provider"}'s own access is set to end on {dayLabel(item.handover_on)}, whether or not this is accepted.</div>}
-      <div className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others are told. If nobody decides by {dayLabel(item.expires_at.slice(0, 10))}, it expires and {successor} gets nothing.</div>
+      {item.access_ends_on && <div>{item.predecessor_name || "The provider"}'s own access is set to end on {dayLabel(item.access_ends_on)}, whether or not this is accepted.</div>}
+      <div className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others are told. If nobody decides by {closesAt(item.expires_at)}, it expires and {successor} gets nothing.</div>
     </div>
   );
 }
@@ -41,20 +42,21 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
   const pending = item.status === "pending";
   const successor = item.successor_name || "the new provider";
   const predecessor = item.predecessor_name || "The provider";
-  useEffect(() => { if (!item.can_decide) setAsking(null); }, [item.can_decide]);   // no longer on offer
+  // No longer on offer.
+  useEffect(() => { setAsking((open) => (!item.can_decide || (open === "accept" && !item.can_accept) ? null : open)); }, [item.can_decide, item.can_accept]);
   const answer = async (decision) => { if (await onDecide(item, decision)) setAsking(null); };
   return (
     <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-handover-${item.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
-          <div className="text-equine-ivory break-words">{predecessor} is handing over to {successor}</div>
+          <div className="text-equine-ivory break-words">{pending || item.status === "accepting" ? `${predecessor} is handing over to ${successor}` : `Handover from ${predecessor} to ${successor}`}</div>
           {item.handover_on && <div className="text-[12px] text-equine-inkMuted">Handover date {dayLabel(item.handover_on)}</div>}
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
       {item.note && <p className="mt-2 text-[13px] text-equine-ivory whitespace-pre-wrap break-words">{item.note}</p>}
-      {pending && <Terms item={item} />}
-      {item.cannot_decide_reason && <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason}</p>}
+      {pending && !item.cannot_accept_reason && <Terms item={item} />}
+      {(item.cannot_decide_reason || item.cannot_accept_reason) && <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_accept_reason}</p>}
       {["accepted", "declined"].includes(item.status) && (
         <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-handover-decided-${item.id}`}>
           {label}{item.decided_by_name ? ` by ${item.decided_by_name}` : ""}{item.decided_at ? ` on ${dayLabel(item.decided_at.slice(0, 10))}` : ""}.
@@ -63,7 +65,7 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-handover-notice">{notice}</p>}
       {item.can_decide && !asking && (
         <div className="mt-2 flex gap-2 flex-wrap">
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("accept")} data-testid={`owner-handover-accept-${item.id}`}>Accept handover</button>
+          {item.can_accept && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("accept")} data-testid={`owner-handover-accept-${item.id}`}>Accept handover</button>}
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("decline")} data-testid={`owner-handover-decline-${item.id}`}>Decline</button>
         </div>
       )}
@@ -129,7 +131,10 @@ export default function OwnerHandoverPanel({ horseId, onDecided }) {
     } catch (error) {
       if (!current()) return false;
       setNotice({ id: item.id, text: refusal(error, "That could not be saved. Try again.") });
-      if ([403, 404, 409].includes(error?.response?.status)) await load();   // what the page offered is out of date
+      if ([403, 404, 409].includes(error?.response?.status)) {   // what the page offered is out of date
+        if (error.response.status === 409) onDecided?.();   // someone else may have answered first
+        await load();
+      }
       return false;
     } finally {
       if (current()) setActing(null);

@@ -334,3 +334,5 @@ def test_the_notice_paths_are_mounted_on_the_page():
     app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
     for path in ("/service-provider/visits", "/service-provider/visit-requests"):
         assert f'<Route path="{path}" element={{permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)}} />' in app
+    # Handover notices sent before they linked to the horse's page.
+    assert '<Route path="/providers/succession-requests" element={<Navigate to="/my-horses" replace />} />' in app

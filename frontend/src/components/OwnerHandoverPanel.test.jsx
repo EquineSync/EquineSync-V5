@@ -55,6 +55,7 @@ test("shows only this horse's handover, and everything accepting would and would
   expect(shown).toHaveTextContent("This access has no end date. Whoever accepts can end it later under Ledger access on this page.");
   expect(shown).toHaveTextContent("own access is set to end on");
   expect(shown).toHaveTextContent("whether or not this is accepted.");
+  expect(shown).toHaveTextContent("Nothing extra is hidden from them.");
   expect(shown).toHaveTextContent("One decision stands for every owner, and the others are told.");
 });
 
@@ -64,8 +65,14 @@ test("says what stays hidden from the successor, when anything does", async () =
   expect(await screen.findByTestId(`owner-handover-terms-${row.id}`)).toHaveTextContent("Hidden from them: Owner identity, Emergency contacts");
 });
 
-test("doesn't say when the old provider's access will end once that date has passed", async () => {
-  serve(withRow({ handover_on: "2026-01-02" }));
+test("says when the deadline closes in the reader's own time, not a day late", async () => {
+  serve(withRow({ expires_at: "2026-12-19T00:00:00+00:00" }));
+  show();
+  expect(await screen.findByTestId(`owner-handover-terms-${row.id}`)).toHaveTextContent("If nobody decides by Dec 18, 2026, 6:00 PM, it expires");   // CI runs in Chicago
+});
+
+test("doesn't say when the old provider's access will end unless the server does", async () => {
+  serve(withRow({ access_ends_on: null }));
   show();
   expect(await screen.findByTestId(`owner-handover-terms-${row.id}`)).not.toHaveTextContent("set to end on");
 });
@@ -89,10 +96,10 @@ test("asks before accepting, sends the decision once, then shows what is true no
   expect(screen.queryByTestId(`owner-handover-terms-${row.id}`)).toBeNull();
 });
 
-test("the page hears of a decision, and not of a refusal", async () => {
+test("the page hears of a decision and of someone else's, and not of a failure", async () => {
   const onDecided = jest.fn();
   serve();
-  api.post.mockRejectedValueOnce(refused(409, "Reload it and try again.")).mockResolvedValueOnce({ data: {} });
+  api.post.mockRejectedValueOnce(refused(503, "Try again shortly.")).mockRejectedValueOnce(refused(409, "This request is no longer waiting for you.")).mockResolvedValueOnce({ data: {} });
   render(<MemoryRouter><OwnerHandoverPanel horseId={HORSE} onDecided={onDecided} /></MemoryRouter>);
   fireEvent.click(await screen.findByTestId(`owner-handover-accept-${row.id}`));
   fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
@@ -100,6 +107,9 @@ test("the page hears of a decision, and not of a refusal", async () => {
   expect(onDecided).not.toHaveBeenCalled();
   fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
   await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(screen.getByTestId(`owner-handover-yes-${row.id}`)).not.toBeDisabled());
+  fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
+  await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(2));
 });
 
 test("declining asks too, and says they can still be granted access", async () => {
@@ -127,13 +137,63 @@ test("not now closes the question and clears a refusal, with nothing sent", asyn
 });
 
 test("someone who can't answer gets the server's reason and no buttons", async () => {
-  const reason = "A minor owner does not decide a provider handover. Ask your guardian or the barn. It expires if it is not decided.";
-  serve(withRow({ can_decide: false, cannot_decide_reason: reason }));
+  const reason = "A minor owner does not decide a provider handover. Ask your guardian. It expires if it is not decided.";
+  serve(withRow({ can_decide: false, can_accept: false, cannot_decide_reason: reason }));
   show();
   expect(await screen.findByTestId(`owner-handover-why-${row.id}`)).toHaveTextContent(reason);
   expect(screen.queryByTestId(`owner-handover-accept-${row.id}`)).toBeNull();
   expect(screen.queryByTestId(`owner-handover-decline-${row.id}`)).toBeNull();
   expect(screen.getByTestId(`owner-handover-terms-${row.id}`)).toBeInTheDocument();   // they read what's being asked
+});
+
+test("an accept the server would refuse isn't offered, and declining still is, with no promise of access", async () => {
+  const reason = "The departing provider no longer has access to this horse; grant the new provider directly if you want them.";
+  serve(withRow({ can_accept: false, cannot_accept_reason: reason, access_ends_on: null }));
+  api.post.mockResolvedValue({ data: {} });
+  show();
+  expect(await screen.findByTestId(`owner-handover-why-${row.id}`)).toHaveTextContent(reason);
+  expect(screen.queryByTestId(`owner-handover-accept-${row.id}`)).toBeNull();
+  expect(screen.queryByTestId(`owner-handover-terms-${row.id}`)).toBeNull();
+  fireEvent.click(screen.getByTestId(`owner-handover-decline-${row.id}`));
+  fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Handover declined."));
+});
+
+test("an open accept closes when accepting stops being on offer, and an open decline doesn't", async () => {
+  const other = { ...row, id: "pvs-other" };
+  const both = (over) => ({ items: [{ ...row, ...over }, other] });
+  serve(both({}));
+  api.post.mockRejectedValueOnce(refused(409, "This handover is taking effect now. Try again in a minute."));
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-handover-accept-${row.id}`));
+  serve(both({ can_accept: false, cannot_accept_reason: "This handover is taking effect now. Try again in a minute." }));
+  fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
+  await waitFor(() => expect(screen.queryByTestId(`owner-handover-confirm-${row.id}`)).toBeNull());
+});
+
+test("an open decline stays open when accepting stops being on offer", async () => {
+  const other = { ...row, id: "pvs-other" };
+  const both = (over) => ({ items: [{ ...row, ...over }, other] });
+  serve(both({}));
+  api.post.mockRejectedValueOnce(refused(503, "Try again shortly."));
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-handover-decline-${row.id}`));
+  fireEvent.click(screen.getByTestId("owner-handover-accept-pvs-other"));
+  serve(both({ can_accept: false, cannot_accept_reason: "Not now." }));
+  api.post.mockReset();
+  api.post.mockRejectedValueOnce(refused(409, "Reload it."));
+  fireEvent.click(screen.getByTestId("owner-handover-yes-pvs-other"));
+  await screen.findByTestId(`owner-handover-why-${row.id}`);
+  await act(async () => { await settle(); });   // the effect that would close it has run
+  expect(screen.getByTestId(`owner-handover-confirm-${row.id}`)).toHaveTextContent("won't get access");
+});
+
+test("a closed handover reads as past, not as something still happening", async () => {
+  serve(withRow({ status: "withdrawn", can_decide: false, can_accept: false }));
+  show();
+  const shown = await screen.findByTestId(`owner-handover-${row.id}`);
+  expect(shown).toHaveTextContent(`Handover from ${row.predecessor_name} to ${row.successor_name}`);
+  expect(shown).not.toHaveTextContent("is handing over");
 });
 
 test("a decision the server has moved on from shows its words and reloads", async () => {

@@ -71,6 +71,11 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return ("/horse-transfers", "Open transfers") if role in TRANSFER_PAGE_ROLES else _horse_page(notification, role)
     if et.startswith("provider_client_request."):
         return ("/dashboard/service-provider", "Open dashboard") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
+    if et in ("provider_succession.requested", "provider_succession.accepted_by_owner", "provider_succession.declined_by_owner"):
+        horse = _one_horse(notification)   # a guardian's copy of a minor's notice carries no link of its own
+        if horse and role in OWNER_ROLES:
+            return f"/owner/horses/{horse}#provider-handover", "Review"
+        return _horse_page(notification, role)
     if et.startswith(("provider.kyc.", "practice.membership.")):
         return "/billing", "Open billing"
     if et == "message.received":
