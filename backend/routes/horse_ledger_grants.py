@@ -574,7 +574,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             and not await hlg.removed_from_horse(db, user, horse)
         if not (owner or opener):
             raise HTTPException(403, "Only the horse's owner or the person who opened this request may cancel it.")
-        if owner and await hlg.recused_from_removal(db, user, horse, row, row.get("successor_user_id")):   # the opener may
+        if owner and row.get("initiated_by_user_id") != user.get("id") \
+                and await hlg.recused_from_removal(db, user, horse, row, row.get("successor_user_id")):
             raise HTTPException(403, hlg.REMOVAL_RECUSAL)
         if row.get("status") not in hlg.REMOVAL_OPEN:
             raise HTTPException(409, f"This request is {row.get('status')}.")

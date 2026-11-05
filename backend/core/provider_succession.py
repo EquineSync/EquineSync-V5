@@ -254,7 +254,10 @@ async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The requests on the horses this person answers for: every owner's (founder C98) and a minor owner's verified
     guardian's (C104). A sale ends a request, so the owner who was asked must still own the horse."""
     from core import minor_safety
-    owned = await db.horses.find(owner_clause(user.get("id")), {"_id": 0, "id": 1}).to_list(1000)
+    # An owner record the horse names is theirs too (FF-07-R001), and they're told about it.
+    records = await db.owners.find({"$or": [{field: user.get("id")} for field in hlg.fd08.RECORD_PEOPLE_FIELDS]}, {"_id": 0, "id": 1}).to_list(100)
+    clause = [*owner_clause(user.get("id"))["$or"], *(c for r in records for c in owner_clause(r["id"])["$or"])]
+    owned = await db.horses.find({"$or": clause}, {"_id": 0, "id": 1}).to_list(1000)
     query: Dict[str, Any] = {"horse_id": {"$in": sorted(h["id"] for h in owned)}}
     # A guardian's ward can be in any barn, so what's waiting is read and each row checked on its own horse below.
     if await db[minor_safety.GUARDIAN_LINK_COLLECTION].find_one({"guardian_user_id": user.get("id"), "status": "active"}, {"_id": 1}):
@@ -496,7 +499,7 @@ async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[s
         if grant.get("horse_id") != horse_id or grant.get("barn_id") != stored.get("barn_id"):
             continue   # the accepted grant no longer reaches the horse where it is now
         agreed = req.get("owners_at_decision") or [req.get("owner_user_id")]
-        if not any(is_owner_of({"id": uid}, stored) for uid in agreed):
+        if not any([await hlg.owns_in_own_right(db, {"id": uid}, stored) for uid in agreed]):
             continue   # sold since: the new owner never agreed
         seen.add(pid)
         name = req.get("predecessor_name") or "the previous provider"

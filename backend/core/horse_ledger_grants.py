@@ -1013,7 +1013,8 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
 
     def entry(p):
         return {"id": p.get("id"), "full_name": p.get("full_name"), "role": p.get("role")}
-    targets = [entry(p) for p in people if not is_removed_custodian(p, horse) and not is_owner_of(p, horse)
+    owners = set(await other_owner_ids(db, horse, None))
+    targets = [entry(p) for p in people if not is_removed_custodian(p, horse) and p.get("id") not in owners
                and custodian_role_of(p, horse)]
     successors = [entry(p) for p in people if not is_removed_custodian(p, horse) and p.get("barn_id") == horse.get("barn_id")]
     home = {e["id"] for e in successors}
@@ -1023,7 +1024,7 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
         rows = await db.users.find({"id": {"$in": guests}}, projection).to_list(len(guests))
         found = [entry({**p, "role": "barn_manager"}) for p in rows if principal_is_current(p)]
         successors += found
-        targets += [e for e in found if e["id"] not in {t["id"] for t in targets} and not is_owner_of(e, horse)]
+        targets += [e for e in found if e["id"] not in {t["id"] for t in targets} and e["id"] not in owners]
     key = lambda e: (str(e.get("full_name") or ""), str(e.get("id")))
     return {"targets": sorted(targets, key=key), "successors": sorted(successors, key=key)}
 
@@ -1067,7 +1068,7 @@ async def removal_impact(db, *, row: Dict[str, Any], horse: Dict[str, Any]) -> D
 async def current_custody(db, row: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
     """The custody the request's target holds of this horse now. Someone who has come to own it holds none to remove."""
     target = await db.users.find_one({"id": row.get("target_user_id")}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
-    return await custody_here(db, target, horse) if target and not is_owner_of(target, horse) else None
+    return await custody_here(db, target, horse) if target and not await owns_in_own_right(db, target, horse) else None
 
 
 async def grants_to_end(db, *, row: Dict[str, Any], horse: Dict[str, Any], ids: Iterable[str]) -> List[Dict[str, Any]]:
@@ -1148,7 +1149,7 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
             "account_standing": standing, "ended_grant_ids": end_ids, "history": history, "updated_at": iso(current)})
         row = {**row, "status": REMOVAL_APPROVING, "history": history}
     removed = list(horse.get(REMOVED_FIELD) or [])
-    if row["target_user_id"] not in removed and not is_owner_of({"id": row["target_user_id"]}, horse):
+    if row["target_user_id"] not in removed and not await owns_in_own_right(db, {"id": row["target_user_id"]}, horse):
         removed.append(row["target_user_id"])   # someone who came to own the horse since the request stays off the list
     horse_set: Dict[str, Any] = {REMOVED_FIELD: removed}
     if row.get("target_role") == "trainer" and _role(successor) == "trainer":

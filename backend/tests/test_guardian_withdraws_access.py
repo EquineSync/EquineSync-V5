@@ -330,6 +330,53 @@ def test_staff_who_opened_a_transfer_naming_themselves_may_take_it_back(client, 
     assert client.post(f"{REMOVALS}/{rid}/cancel", headers=h("su-mgr"), json={}).status_code == 200
 
 
+def test_a_guardian_who_opened_it_naming_themselves_may_take_it_back_too(client, world):
+    world.guardian_links.update_one({"id": "su-gl"}, {"$set": {"guardian_user_id": NEW_COACH}})
+    r = client.post(REMOVALS, headers=h(NEW_COACH), json={"target_user_id": COACH, "reason": "Moving to another program", "successor_user_id": NEW_COACH})
+    assert r.status_code == 200, r.text
+    rid = r.json()["removal"]["id"]
+    assert editor_cancel(client, NEW_COACH, rid, "opener-cancel-1").status_code == 200
+
+
+def test_staff_who_opened_it_take_it_back_through_the_screen(client, world, monkeypatch):
+    monkeypatch.setitem(ROLES, "su-mgr", ("barn_manager", BARN))
+    world.users.insert_one({"id": "su-mgr", "email": "mgr@example.test", "full_name": "Mgr", "role": "barn_manager", "barn_id": BARN,
+                            "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    r = client.post(REMOVALS, headers=h("su-mgr"), json={"target_user_id": COACH, "reason": "Moving to another program", "successor_user_id": "su-mgr"})
+    assert r.status_code == 200, r.text
+    assert editor_cancel(client, "su-mgr", r.json()["removal"]["id"], "staff-cancel-1").status_code == 200
+
+
+def test_an_owner_on_a_record_isnt_offered_for_removal_and_the_screen_refuses_before_the_receipt(client, world):
+    world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": COACH})
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["rec-own"]}})
+    listed = client.get("/api/horses/su-h1/ledger-access", headers=h(OWNER)).json()
+    assert COACH not in [t["id"] for t in listed["custodian_candidates"]["targets"]]
+    adapter = "care_editor_access_ledger"
+    source = client.get(f"/api/editor-sources/{adapter}", params={"subject_id": "su-h1"}, headers=h(OWNER))
+    r = client.post(f"/api/editor-commands/{adapter}/request_removal", headers=h(OWNER), json={
+        "request_id": "owner-target-1", "base_version": source.json()["source_version"],
+        "context": {"subject_id": "su-h1", "record_id": None, "source_version": "everyday-editor:v1"},
+        "data": {"target_user_id": COACH, "reason": "Moving to another program"}})
+    assert r.status_code == 409 and "owns this horse" in r.text
+    assert client.get(f"/api/editor-commands/{adapter}/request_removal/owner-target-1", headers=h(OWNER)).status_code == 404
+
+
+def test_an_approval_doesnt_put_someone_who_came_to_own_the_horse_on_a_record_on_the_list(client, world):
+    rid = asked(client)
+    world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": COACH})
+    world.horses.update_one({"id": "su-h1"}, {"$addToSet": {"secondary_owner_ids": "rec-own"}})
+    approve(client, rid, OWNER)
+    assert COACH not in (world.horses.find_one({"id": "su-h1"}).get("removed_custodian_user_ids") or [])
+
+
+def test_an_owner_on_a_record_sees_the_handover_they_are_told_about(client, world, enabled):  # noqa: F811
+    world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": OTHER_PARENT})
+    world.horses.update_one({"id": "su-h1"}, {"$addToSet": {"secondary_owner_ids": "rec-own"}})
+    handover(client)
+    assert requests_for(client, OTHER_PARENT), "told, and it's in their list"
+
+
 def test_an_owner_on_a_record_cant_be_named_for_removal(client, world):
     world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": COACH})
     world.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["rec-own"]}})

@@ -766,6 +766,17 @@ def test_a_co_owners_acceptance_outlasts_the_owner_who_was_asked(client, isolate
     assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code in (403, 404)   # nobody who agreed is left
 
 
+def test_an_acceptance_by_someone_on_an_owner_record_outlasts_the_owner_who_was_asked(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "rec-su", "barn_id": BARN, "user_id": STRANGER})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["rec-su"]}})
+    _predecessor_records(db)
+    handover(client)
+    assert decide(client, STRANGER, requests_for(client, STRANGER)[0]["id"]).status_code == 200
+    db.horses.update_one({"id": "su-h1"}, {"$unset": {"owner_id": ""}})   # the person who agreed still owns it, on the record
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 200
+
+
 @pytest.fixture
 def family(isolated_app_database, monkeypatch):
     monkeypatch.setitem(ROLES, "su-teen", ("rider", BARN))

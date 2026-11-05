@@ -64,12 +64,17 @@ def register(router, db, get_current_user, group, namespace):
                     checked = await hlg.check_share(db, horse_id=context['subject_id'], user=user, body=body)
                     await hlg.require_reviewed(db, checked, body.get('projection_version'))
                 except hlg.ShareRefused as exc: raise HTTPException(exc.status, exc.detail) from None
+            if name=='access_ledger' and action=='request_removal':
+                from core import horse_ledger_grants as hlg
+                horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
+                if horse and body.get('target_user_id') and await hlg.owns_in_own_right(db, {'id': body['target_user_id']}, horse):
+                    raise HTTPException(409, 'That account owns this horse, so it cannot be removed from it.')  # before the claim
             if name=='access_ledger' and action=='cancel_removal':
                 from core import horse_ledger_grants as hlg
                 horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
                 row = await db[hlg.REMOVAL_COLLECTION].find_one({'id': body.get('removal_id'), 'horse_id': context['subject_id']}, {'_id': 0})
                 # Before the receipt is claimed. Someone who opened it without deciding may still take it back.
-                if horse and row and await hlg.decides_as_owner(db, user, horse) \
+                if horse and row and row.get('initiated_by_user_id') != user.get('id') and await hlg.decides_as_owner(db, user, horse) \
                         and await hlg.recused_from_removal(db, user, horse, row, row.get('successor_user_id')):
                     raise HTTPException(403, hlg.REMOVAL_RECUSAL)
             if name=='access_ledger' and action=='approve_removal':
