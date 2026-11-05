@@ -75,7 +75,7 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
           <p className="text-[13px] text-equine-ivory">
             {asking === "accept"
               ? `${successor} gets access to ${item.horse_name || "this horse"} now, on the terms above.`
-              : `${successor} won't get access through this handover. You can still grant them access yourself under Ledger access.`}
+              : `${successor} won't get access through this handover.${item.can_accept ? " You can still grant them access yourself under Ledger access." : ""}`}
           </p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => answer(asking)} data-testid={`owner-handover-yes-${item.id}`}>

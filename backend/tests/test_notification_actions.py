@@ -274,6 +274,37 @@ def test_a_successor_who_co_owns_isnt_told_to_act_on_their_own_handover(on_mongo
     on_mongo(scenario)
 
 
+def test_the_bells_read_of_a_handover_asks_only_for_the_horses_on_its_notices(on_mongo):
+    """Every owner's rows share the handover's id, and calls alone can't show what one call loads."""
+    async def scenario(db, as_):
+        await db.horses.insert_many([{"id": f"h{i}", "barn_id": "barn-a", "owner_id": "own1"} for i in range(3)])
+        await db.provider_succession_requests.insert_many([
+            {"id": f"r{i}", "succession_id": "s1", "horse_id": f"h{i}", "owner_user_id": "own1", "status": "pending", "note": "typed"}
+            for i in range(3)])
+        queries = []
+
+        class Spy:
+            def __getitem__(self, name):
+                collection = db[name]
+                if name != "provider_succession_requests":
+                    return collection
+                def find(query, projection=None):
+                    queries.append((query, projection))
+                    return collection.find(query, projection)
+                return type("Requests", (), {"find": staticmethod(find)})
+
+            def __getattr__(self, name):
+                return getattr(db, name)
+        await actions.annotate(Spy(), [note("n", OWNER, "provider_succession.requested", "s1", subject_horse_ids=["h1"])], OWNER)
+        (query, projection), = queries
+        assert query["horse_id"] == {"$in": ["h1"]} and query["status"] == {"$in": ["pending", "accepting"]}
+        assert projection["note"] == 0
+        queries.clear()
+        await actions.annotate(Spy(), [note("n", OWNER, "provider_succession.requested", "s1")], OWNER)
+        assert "horse_id" not in queries[0][0]                  # an older notice names no horse
+    on_mongo(scenario)
+
+
 def test_a_sale_ends_the_wait_for_a_co_owner_who_stays(on_mongo):
     """The owner who was asked must still own the horse, as decide() requires."""
     async def scenario(db, as_):

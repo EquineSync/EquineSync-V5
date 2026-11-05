@@ -928,6 +928,41 @@ def test_one_horses_read_shows_only_who_answers_for_it(client, family, enabled):
     assert _on_page(client, NEXT) == []
 
 
+def test_the_successor_isnt_asked_about_their_own_handover(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "su-rec", "barn_id": BARN, "user_id": NEXT})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
+    handover(client)
+    assert [n for n in _named(db, NEXT, "provider_succession.requested") if "su-h1" in n["subject_horse_ids"]] == []
+    assert [n for n in _named(db, OWNER, "provider_succession.requested") if "su-h1" in n["subject_horse_ids"]]
+
+
+def test_the_successors_notice_keeps_a_hidden_owner_hidden(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    assert _bella(client)["grant_terms"]["hidden"] == ["Owner identity"]    # what the owner was promised
+    assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
+    told = _named(db, NEXT, "provider_succession.accepted")
+    assert len(told) == 1 and "The owner accepted" in told[0]["summary"] and OWNER.title() not in str(told[0])
+
+
+def test_a_successors_notice_names_the_owner_when_nothing_hides_them(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    duke = next(r for r in requests_for(client, OWNER2) if r["horse_id"] == "su-h2")
+    assert decide(client, OWNER2, duke["id"]).status_code == 200
+    assert f"{OWNER2.title()} accepted" in _named(db, NEXT, "provider_succession.accepted")[0]["summary"]
+
+
+def test_a_successors_notice_names_the_barn_the_horse_is_in(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    rid = _bella(client)["id"]
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"barn_id": OTHER_BARN}})
+    assert decide(client, OWNER, rid).status_code == 200
+    assert _named(db, NEXT, "provider_succession.accepted")[0]["barn_id"] == OTHER_BARN
+
+
 def test_told_is_exactly_who_can_answer(client, family, enabled):
     """The list comes from decide()'s own check: a narrowed guardian isn't told, and an adult of unknown age is."""
     family.guardian_links.update_one({"id": "su-gl"}, {"$set": {"authority_scopes": ["MESSAGING"]}})

@@ -213,7 +213,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
             "status": PENDING, "expires_at": expires, "grant_id": None, "decided_at": None,
             "created_at": now.isoformat(), "version": 1})
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
-        for owner_id in await _answerers(db, horse):   # any one of them decides (founder C98, C104)
+        for owner_id in await _answerers(db, horse, successor["id"]):   # any one of them decides (founder C98, C104)
             await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": owner_id, "event_id": succession["id"], "barn_id": horse.get("barn_id"),
                 "event_type": "provider_succession.requested", "category": "providers",
@@ -429,8 +429,11 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
             # Pinned to this claim, so a slow accept never overwrites a claim another retook.
             await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING, "version": claimed},
                                           {"$set": updates, "$inc": {"version": 1}})
-            await _notify(db, successor["id"], row, f"You now have access to {horse.get('name') or 'a horse'}",
-                          f"{user.get('full_name') or 'The owner'} accepted the handover from "
+            # The owner's name stays hidden if the terms hide it, and a guardian is never named to a provider then.
+            hidden = "owner_identity" in (row.get("redactions") or [])
+            await _notify(db, successor["id"], {**row, "barn_id": horse.get("barn_id") or row.get("barn_id")},
+                          f"You now have access to {horse.get('name') or 'a horse'}",
+                          f"{'The owner' if hidden else user.get('full_name') or 'The owner'} accepted the handover from "
                           f"{row.get('predecessor_name') or 'the previous provider'}.")
             await _tell_other_owners(db, horse, row, user, "accepted")
             return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}), for_owner=True)

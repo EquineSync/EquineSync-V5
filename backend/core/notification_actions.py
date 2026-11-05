@@ -114,12 +114,14 @@ async def _provider_succession_requested(db, items, user) -> Dict[str, bool]:
     from core import provider_succession as ps
     from core.leasee_grants import is_owner_of
     ids = _event_ids(items)
-    # Uncapped: every horse in a handover shares its succession id, so one
-    # handover can hold more rows than notifications (all are this reader's).
-    rows = await db[ps.REQUESTS].find({"succession_id": {"$in": ids}}, {"_id": 0}).to_list(None)
-    named = {h for n in items for h in n.get("subject_horse_ids") or [] if h}
+    named = sorted({h for n in items for h in n.get("subject_horse_ids") or [] if h})
     everything = any(not n.get("subject_horse_ids") for n in items)   # an older notice names no horse
-    pending = [r for r in rows if ps.request_status(r) == ps.PENDING and (everything or r.get("horse_id") in named)]
+    # Uncapped: a reader can have more of a handover's horses than notifications. The horses narrow the read because
+    # every owner's rows share the handover's id, and this runs on each poll of the bell.
+    query = {"succession_id": {"$in": ids}, "status": {"$in": [ps.PENDING, ps.ACCEPTING]},
+             **({} if everything else {"horse_id": {"$in": named}})}
+    rows = await db[ps.REQUESTS].find(query, {"_id": 0, "note": 0}).to_list(None)
+    pending = [r for r in rows if ps.request_status(r) == ps.PENDING]
     horses = await _horses(db, [r.get("horse_id") for r in pending])
     owned = []
     for r in pending:

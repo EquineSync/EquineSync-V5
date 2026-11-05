@@ -250,12 +250,19 @@ test("a decided handover reads as what the real route returns, with no choice an
   expect(screen.queryByTestId(`owner-handover-terms-${decided.id}`)).toBeNull();
 });
 
-test("the day of a decision is the reader's own", async () => {
-  const at = "2026-11-05T03:00:00+00:00";   // still the 4th anywhere west of UTC
-  serve(withRow({ status: "accepted", can_decide: false, can_accept: false, decided_by_name: "Co-Owner", decided_at: at }));
+test("the day of a decision is the reader's own, not the instant's in UTC", async () => {
+  const local = jest.spyOn(Date.prototype, "toLocaleDateString").mockReturnValue("Nov 4, 2026");   // a reader west of UTC, on any machine
+  serve(withRow({ status: "accepted", can_decide: false, can_accept: false, decided_by_name: "Co-Owner", decided_at: "2026-11-05T03:00:00+00:00" }));
   show();
-  const day = new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
-  expect(await screen.findByTestId(`owner-handover-decided-${row.id}`)).toHaveTextContent(`Accepted by Co-Owner on ${day}.`);
+  expect(await screen.findByTestId(`owner-handover-decided-${row.id}`)).toHaveTextContent("Accepted by Co-Owner on Nov 4, 2026.");
+  local.mockRestore();
+});
+
+test("declining doesn't offer a grant the account can't hold", async () => {
+  serve(withRow({ can_accept: false, cannot_accept_reason: "The successor's account cannot hold provider access." }));
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-handover-decline-${row.id}`));
+  expect(screen.getByTestId(`owner-handover-confirm-${row.id}`)).not.toHaveTextContent("grant them access");
 });
 
 test("what's waiting comes before what's decided", async () => {
