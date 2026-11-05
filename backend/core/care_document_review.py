@@ -29,6 +29,7 @@ from fastapi import HTTPException
 ENV = "CARE_DOCUMENT_REVIEW_ENABLED"
 FIELD = "review"
 AWAITING, ACCEPTED = "awaiting", "accepted"
+ALREADY_ACCEPTED, CHANGED = "already_accepted", "changed"   # an accept that wrote nothing says which
 UNKNOWN = "unknown"
 
 
@@ -113,6 +114,15 @@ async def may_review(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> b
     return await grants.in_force(db, horse)
 
 
+async def list_flags(db, user: Mapping[str, Any], horse: Mapping[str, Any], viewer: str) -> Dict[str, Any]:
+    """What the document list says about review, on: uploads need their dates, and whether this viewer may accept this
+    horse's documents. The screens render this and hold no rule of their own."""
+    if not enabled():
+        return {}
+    from core import horse_documents as docs
+    return {"review_required": True, "can_review": viewer == docs.VIEWER_FACILITY and await may_review(db, user, horse)}
+
+
 async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
     from core import horse_documents as docs
     from core.horse_scope import fenced_horse_ids
@@ -162,18 +172,34 @@ async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
     return row
 
 
+async def _settled(db, horse_id: str, document_id: str) -> str:
+    """What is true of a document this accept did not write: another reviewer's acceptance, or some other change.
+    On this horse only: a document elsewhere reads as changed, and says nothing of itself."""
+    from core import horse_documents as docs
+    row = await db[docs.COLLECTION].find_one({"id": document_id, "horse_id": horse_id}, {"_id": 0, FIELD: 1}) or {}
+    return ALREADY_ACCEPTED if (row.get(FIELD) or {}).get("state") == ACCEPTED else CHANGED
+
+
 async def accept(db, user, horse, viewer, body, request_id) -> Dict[str, Any]:
     from core import horse_documents as docs
     from core import document_editor_effects as effects
-    row = await accept_source(db, user, horse, viewer, body)
+    closed = {"id": body.document_id, "written": False}
+    try:
+        row = await accept_source(db, user, horse, viewer, body)
+    except HTTPException as refused:
+        if refused.status_code == 403:
+            raise
+        # It changed after the command's check and before this write. Nothing is written, so the receipt closes here:
+        # a receipt left unconfirmed could never be proved either way.
+        return {**closed, "review": await _settled(db, horse["id"], body.document_id)}
     key = effects.effect_id(user, "accept", request_id)
     review = {"state": ACCEPTED, "reviewed_by_user_id": user.get("id"), "reviewed_by_name": user.get("full_name"),
               "reviewed_at": docs._now_iso(), "version": {"uploaded_at": row.get("uploaded_at"), "sha256": row.get("sha256")}}
-    plan = {"actor_id": user.get("id"), "state": "pending", "result": {"id": row["id"], "review": ACCEPTED},
-            "steps": [], "notifications": []}
+    # Complete as written: there are no steps to finish, and a plan left pending would hold the document for good once
+    # the client has dropped the request id that could repair it.
+    plan = {"actor_id": user.get("id"), "state": "complete", "steps": [], "notifications": [],
+            "result": {"id": row["id"], "review": ACCEPTED}}
     changed = await db[docs.COLLECTION].update_one(effects.source_filter(row), {"$set": {FIELD: review, effects.field(key): plan}})
     if not changed.matched_count:
-        raise HTTPException(409, {"code": "document_changed", "message": "The document changed while saving."})
-    row[FIELD] = review
-    row.setdefault("document_editor_effects", {})[key] = plan
-    return await effects.repair(db, docs.COLLECTION, row, key)
+        return {**closed, "review": await _settled(db, horse["id"], row["id"])}   # the same, in the moment of the write
+    return {**plan["result"], "written": True}
