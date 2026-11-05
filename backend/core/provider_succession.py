@@ -154,8 +154,19 @@ def _request_view(row: Dict[str, Any], *, for_owner: bool = False) -> Dict[str, 
             **({"decided_by_name": row.get("decided_by_name")} if for_owner else {}),
             "successor_gets": list(SUCCESSOR_GETS), "successor_does_not_get": list(SUCCESSOR_DOES_NOT_GET),
             # the grant accepting would issue: no end date until the owner revokes it (P3a), these redactions
-            "grant_terms": {"ends": None, "redactions": list(row.get("redactions") or []),
-                            "hidden": [hlg.REDACTIONS[k]["label"] for k in row.get("redactions") or [] if k in hlg.REDACTIONS]}}
+            "grant_terms": _terms(row.get("redactions") or [])}
+
+
+def _terms(redactions: List[str]) -> Dict[str, Any]:
+    return {"ends": None, "redactions": list(redactions),
+            "hidden": [hlg.REDACTIONS[k]["label"] for k in redactions if k in hlg.REDACTIONS]}
+
+
+async def _issued_redactions(db, row: Dict[str, Any], horse: Dict[str, Any], successor: Dict[str, Any]) -> List[str]:
+    """What accepting would hide: the departing provider's redactions and whatever is hidden from the successor now. A
+    provider sees through the least redacted of their grants, so this keeps accepting from opening anything up."""
+    now = grant_redactions(await provider_grants(db, successor), horse["id"], horse.get("barn_id"))
+    return sorted({*(row.get("redactions") or []), *now})
 
 
 def request_expiry(now: datetime, handover_on: date) -> datetime:
@@ -286,7 +297,9 @@ async def _shown(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[D
         horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
         if horse and await hlg.owns_in_own_right(db, {"id": row.get("owner_user_id")}, horse) \
                 and (await hlg.owns_in_own_right(db, user, horse) or await hlg.decides_as_owner(db, user, horse)):
-            out.append({**_request_view(row, for_owner=True), **await _choice(db, user, row, horse)})
+            # The successor never reads who decided, even from the owner side.
+            view = _request_view(row, for_owner=user.get("id") != row.get("successor_user_id"))
+            out.append({**view, **await _choice(db, user, row, horse)})
     return out
 
 
@@ -348,8 +361,11 @@ async def _choice(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str
     if why:
         return {**out, "cannot_decide_reason": why}
     refused = await _cannot_accept(db, row, horse)
-    return {**out, "can_decide": True, "can_accept": refused is None, "cannot_accept_reason": refused,
-            "access_ends_on": await _access_ends_on(db, row)}
+    if refused:
+        return {**out, "can_decide": True, "cannot_accept_reason": refused, "access_ends_on": await _access_ends_on(db, row)}
+    successor = await _current_provider(db, row["successor_user_id"])
+    return {**out, "can_decide": True, "can_accept": True, "access_ends_on": await _access_ends_on(db, row),
+            "grant_terms": _terms(await _issued_redactions(db, row, horse, successor))}   # exactly what accepting issues
 
 
 async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, request=None) -> Dict[str, Any]:
@@ -415,13 +431,11 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
                 raise HTTPException(409, "This request changed. Reload it and try again.")
             claimed = row["version"] + 1
             try:
-                # A provider sees through the least redacted of their grants, so this one also keeps what's hidden
-                # from them now: accepting never opens anything up.
-                hidden_now = grant_redactions(await provider_grants(db, successor), horse["id"])
+                redactions = await _issued_redactions(db, row, horse, successor)
                 doc = await hlg.grant(db, horse=horse, grantor=user,
                                       grantor_kind=hlg.grantor_role(user, horse, owner=True),
                                       category=hlg.CATEGORY_PROVIDER, grantee=successor, grantee_email=None,
-                                      redactions=sorted({*(row.get("redactions") or []), *hidden_now}), ends_at=None,
+                                      redactions=redactions, ends_at=None,
                                       note=f"Handover from {row.get('predecessor_name') or 'the previous provider'}",
                                       request=request)
             except Exception:   # release the claim, so the owner can try again
