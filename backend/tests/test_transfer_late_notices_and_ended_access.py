@@ -185,7 +185,7 @@ def test_a_stale_owner_gets_no_care_labels_from_the_continuity_preview(client, i
     assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
     row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
     assert client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("adult")).status_code == 200
-    db.horses.update_one({"id": "h_adult"}, {"$set": {"owner_id": "stranger"}})   # as a transfer management recorded would leave it
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"owner_id": "stranger"}})   # management recorded it before this switch went on
     assert client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("adult")).status_code == 404
 
 
@@ -201,7 +201,7 @@ def test_a_parent_who_no_longer_owns_the_horse_accepts_without_its_care_labels(c
     row = db.horse_transfer_requests.find_one({"horse_id": "h_parent"})
     url, headers = f"/api/horse-transfers/{row['id']}/continuity-preview", _headers("guardian", "parent")
     assert "PRIVATE-MED" in client.get(url, headers=headers).text
-    db.horses.update_one({"id": "h_parent"}, {"$set": {"owner_id": "stranger"}})   # as a transfer management recorded would leave it
+    db.horses.update_one({"id": "h_parent"}, {"$set": {"owner_id": "stranger"}})   # management recorded it before this switch went on
     stale = client.get(url, headers=headers)
     assert stale.status_code == 200 and "PRIVATE-MED" not in stale.text
     assert stale.json()["critical_items"] == [{"id": "medication:med_1", "kind": "medication"}]
@@ -311,6 +311,19 @@ def test_a_cancel_gives_nothing_back_to_someone_who_had_stopped_owning(client, i
     db.horses.update_one({"id": "h_adult"}, {"$set": {"owner_id": "stranger"}})   # as a transfer management recorded would leave it
     assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=_headers(*MANAGER), json={}).status_code == 200
     assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers("adult")).status_code == 404
+    told = _told(db, "canceled")
+    assert "adult" not in told and "stranger" in told   # the notice follows who owns it, as the page does
+
+
+def test_someone_who_had_stopped_owning_hears_nothing_of_the_acceptance(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"owner_id": "stranger"}})   # as a transfer management recorded would leave it
+    assert client.post(f"/api/horse-transfers/{row['id']}/accept", headers=_headers("buyer"), json={"request_id": "late-accept-0003"}).status_code == 200
+    told = _told(db, "accepted")
+    assert "adult" not in told and "stranger" in told
 
 
 def test_the_owners_keep_a_canceled_transfer_too(client, isolated_app_database):

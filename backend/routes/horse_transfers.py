@@ -201,11 +201,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def _owners_to_tell(transfer: Dict[str, Any]) -> List[str]:
         """Founder C91: a co-owner hears what a single owner hears. Not a co-owner who is the one receiving the horse."""
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
-        people = await owners.people_behind(db, [transfer.get("from_owner_user_id"), *continuity.owner_ids(horse or {})])
-        return [p for p in people if p != transfer.get("to_owner_user_id")]
+        named = continuity.owner_ids(horse) if horse else [transfer.get("from_owner_user_id")]   # the horse says, not the row
+        return [p for p in await owners.people_behind(db, named) if p != transfer.get("to_owner_user_id")]
 
     async def _owners_when_accepted(transfer: Dict[str, Any]) -> List[str]:
-        people = await owners.people_behind(db, [transfer.get("from_owner_user_id"), *(transfer.get("from_owner_people") or [])])
+        recorded = transfer.get("from_owner_people")
+        people = await owners.people_behind(db, [transfer.get("from_owner_user_id")] if recorded is None else recorded)
         return [p for p in people if p != transfer.get("to_owner_user_id")]
 
     async def _owns_the_horse(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
