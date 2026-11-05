@@ -119,6 +119,8 @@ _STEP_UP_MONEY = {
 }
 _STEP_UP_MESSAGING = {
     ("POST", "/api/admin/subscriptions/email-pass"),
+    ("POST", "/api/admin/digest/run-now"),                 # emails every barn's owners (lead, 4 Nov 2026)
+    ("POST", "/api/admin/weekly-recap/run-now"),
     ("POST", "/api/admin/care-reminders/run"),
     ("POST", "/api/admin/billing/kyc/reminders/run"),
     ("POST", "/api/admin/provider-invoices/run"),          # materialises invoices and sends reminders

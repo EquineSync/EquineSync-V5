@@ -73,6 +73,25 @@ def test_through_the_real_app_an_operator_reaches_the_switch(client, isolated_ap
 
 
 @pytest.mark.parametrize("path,switch,name", PATHS)
+def test_a_barn_account_learns_nothing_about_the_switch(ran, monkeypatch, path, switch, name):
+    monkeypatch.setenv(switch, "true")
+    assert as_user({"id": "m", "role": "barn_manager"}).post(path).status_code == 403
+
+
+def test_both_routes_are_a_named_gap_in_the_audit_inventory_not_unclassified():
+    from core import audit_policy as ap
+    for path, _switch, _name in PATHS:
+        assert ap.classify("POST", path) == "outside_p01e"
+
+
+@pytest.mark.parametrize("path,switch,name", PATHS)
+def test_a_stale_second_factor_runs_nothing(ran, path, switch, name):
+    stale = proven_verdict(step_up=False)
+    assert as_user({"id": "p", "role": "horse_owner", "platform_role": "super_admin", "_privileged_session": stale}).post(path).status_code == 403
+    assert ran == []
+
+
+@pytest.mark.parametrize("path,switch,name", PATHS)
 def test_a_pass_says_who_ran_it(ran, monkeypatch, path, switch, name):
     recorded = []
 

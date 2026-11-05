@@ -14,7 +14,7 @@ import os
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from core import audit
+from core import audit, privileged_session
 from core.permissions import require, require_capability, require_platform_role
 from mailer import send as send_email, render as render_email
 from owner_digest import (
@@ -31,10 +31,9 @@ from owner_digest import (
 )
 
 
-def _require_run_now(user, switch: str) -> None:
+def _refuse_if_switched_off(switch: str) -> None:
     """A run-now pass reaches every barn, so it's a platform operator's (lead, 4 Nov 2026), and the job's off switch
-    stops it too: production's DISABLE_ switches are the off switch."""
-    require_platform_role(user, "super_admin", "platform_admin")
+    stops it too: production's DISABLE_ switches are the off switch. Each handler steps up first."""
     if os.environ.get(switch, "").lower() in ("1", "true", "yes"):
         raise HTTPException(409, "This job is switched off here.")
 
@@ -71,7 +70,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/digest/run-now")
     async def digest_run_now(request: Request, user=Depends(get_current_user)):
         """Platform operator: force-run today's digest pass (idempotent — won't double-send)."""
-        _require_run_now(user, "DISABLE_OWNER_DIGEST")
+        require_platform_role(user, "super_admin", "platform_admin")
+        privileged_session.enforce_step_up(user)
+        _refuse_if_switched_off("DISABLE_OWNER_DIGEST")
         mailer_handle = {"send": send_email, "render": render_email}
         out = await run_daily_digest_pass(db, mailer_handle)
         await audit.record(action="owner_digest.pass", user=user, request=request, resource_type="owner_digest", resource_id="pass",
@@ -106,7 +107,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/admin/weekly-recap/run-now")
     async def weekly_recap_run_now(request: Request, user=Depends(get_current_user)):
         """Platform operator: force-run this week's recap pass (idempotent on ISO week key)."""
-        _require_run_now(user, "DISABLE_OWNER_WEEKLY_RECAP")
+        require_platform_role(user, "super_admin", "platform_admin")
+        privileged_session.enforce_step_up(user)
+        _refuse_if_switched_off("DISABLE_OWNER_WEEKLY_RECAP")
         mailer_handle = {"send": send_email, "render": render_email}
         out = await run_weekly_recap_pass(db, mailer_handle)
         await audit.record(action="owner_weekly_recap.pass", user=user, request=request, resource_type="owner_digest", resource_id="pass",
