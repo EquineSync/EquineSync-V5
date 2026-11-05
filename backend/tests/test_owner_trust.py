@@ -79,9 +79,7 @@ def test_digest_preview_endpoint_returns_payload_or_empty(owner_h):
 
 def test_digest_admin_run_now(admin_h):
     r = requests.post(f"{API}/admin/digest/run-now", headers=admin_h, timeout=30)
-    assert r.status_code == 200
-    body = r.json()
-    assert "sent" in body and "skipped" in body and "for_date" in body
+    assert r.status_code == 403     # a pass reaches every barn, so it's a platform operator's
 
 
 def test_service_request_decline(owner_h, admin_h):

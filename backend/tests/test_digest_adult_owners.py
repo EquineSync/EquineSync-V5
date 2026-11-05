@@ -5,6 +5,7 @@ age counts as an adult (founder C26). Selected by the person, not the horse.
 Real Mongo, private database.
 """
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -111,7 +112,7 @@ def test_a_failure_in_this_selection_costs_nobody_else_their_digest(monkeypatch)
     ("working_student", {"birthdate": " "}, False),
     ("rider", {"minor_status": ""}, False), ("rider", {"minor_status": "unknown"}, False),
 ])
-def test_a_blank_or_unknown_age_is_read_the_same_way_as_no_age(role, age, chosen):
+def test_a_blank_age_is_no_age_and_an_explicit_unknown_fails_closed(role, age, chosen):
     async def check(db, mailer, mails):
         await db.users.insert_one(person("someone", role, **age))
         await db.horses.insert_one(horse("h_someone", "someone"))
@@ -127,3 +128,76 @@ def test_selection_itself_keeps_out_minors_and_riders_with_no_age():
         assert chosen == {"coach", "manager", "co", "optout", "noemail", "ownernoemail", "grown"}   # preferences are the send's to honour
         assert {p["id"] for p in await D._record_owners(db, {"coach"})} == {"manager", "co", "optout", "noemail", "ownernoemail", "grown"}
     _scenario(check)
+
+
+# The Email switch governs mail to that person (lead, 4 Nov 2026).
+
+async def family(db, *, status="minor_13_to_17", guardians=("mum",)):
+    await db.users.insert_one(person("kid", "horse_owner", minor_status=status, student_profile_id="sp_kid"))
+    await db.student_profiles.insert_one({"id": "sp_kid", "barn_id": "barn_d", "minor_status": status, "linked_user_id": "kid"})
+    for uid in guardians:
+        await db.users.insert_one(person(uid, "parent", minor_status="adult"))
+        await db.guardian_links.insert_one({"id": f"gl_{uid}", "guardian_user_id": uid, "student_profile_id": "sp_kid", "barn_id": "barn_d",
+                                            "status": "active", "authority_scopes": ["COMMUNICATION"]})
+    await db.horses.insert_one(horse("h_kid", "kid"))
+    await db.task_events.insert_one(event("h_kid"))
+
+
+async def email_off(db, *uids):
+    await db.notification_preferences.insert_many([{"user_id": uid, "email_enabled": False} for uid in uids])
+
+
+@pytest.mark.parametrize("off,reached", [
+    ((), {"kid", "mum"}),             # a 13 to 17 owner, with their guardian copied
+    (("kid",), {"mum"}),              # the minor's switch leaves the guardian's copy alone
+    (("mum",), set()),                # no guardian copied, so the minor is held too
+    (("kid", "mum"), set()),
+])
+@pytest.mark.parametrize("run", [D.run_daily_digest_pass, D.run_weekly_recap_pass])
+def test_a_minor_owner_and_their_guardian_each_have_their_own_switch(run, off, reached):
+    async def check(db, mailer, mails):
+        await family(db)
+        if off:
+            await email_off(db, *off)
+        await run(db, mailer)
+        assert {m["to"] for m in mails} == {f"{uid}@example.test" for uid in reached}
+    _scenario(check)
+
+
+@pytest.mark.parametrize("off,reached", [((), {"mum"}), (("kid",), {"mum"}), (("mum",), set())])
+def test_an_under_13_owners_guardian_receives_it_in_their_place(off, reached):
+    async def check(db, mailer, mails):
+        await family(db, status="under_13")
+        if off:
+            await email_off(db, *off)
+        await D.run_daily_digest_pass(db, mailer)
+        assert {m["to"] for m in mails} == {f"{uid}@example.test" for uid in reached}
+    _scenario(check)
+
+
+def test_one_guardian_with_email_off_leaves_the_other_copied():
+    async def check(db, mailer, mails):
+        await family(db, guardians=("mum", "dad"))
+        await email_off(db, "mum")
+        await D.run_daily_digest_pass(db, mailer)
+        assert {m["to"] for m in mails} == {"kid@example.test", "dad@example.test"}
+    _scenario(check)
+
+
+def test_send_me_is_a_request_so_the_switch_doesnt_stop_it():
+    async def check(db, mailer, mails):
+        await db.users.insert_one(person("own", "horse_owner", minor_status="adult"))
+        await db.horses.insert_one(horse("h_own", "own"))
+        await db.task_events.insert_one(event("h_own"))
+        await email_off(db, "own")
+        assert (await D.send_digest_to_owner(db, mailer, "own"))["sent"] is True
+    _scenario(check)
+
+
+def test_an_owner_of_any_role_gets_a_link_their_role_can_open():
+    app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
+    assert '<Route path="/dashboard" element={<DashboardResolver />} />' in app    # no role list: every role lands somewhere
+    payload = {"sections": [], "owner_updates": [{"title": "New update", "horse_name": "Halo"}]}
+    html, text = D.render_digest_html(payload, app_base_url="https://app.example"), D.render_digest_text(payload)
+    assert 'href="https://app.example/dashboard"' in html and "/my-horses" not in html and "Open EquineSync" in text
+
