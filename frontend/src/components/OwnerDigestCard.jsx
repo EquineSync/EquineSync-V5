@@ -75,7 +75,7 @@ export default function OwnerDigestCard() {
       await api.put("/notifications/preferences", { digest_enabled: v });
       toast.success(v
         ? "Daily digest & weekly recap enabled."
-        : isMinorAccount(user) ? "Paused for you. This doesn't change your guardian's copy." : "Digest & recap paused.");
+        : isMinorAccount(user) ? "Paused on this account. This doesn't change what a guardian receives." : "Digest & recap paused.");
       if (v) load();
     } catch {
       setEnabled(!v);

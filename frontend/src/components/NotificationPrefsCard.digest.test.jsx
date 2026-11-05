@@ -14,8 +14,8 @@ jest.mock("../hooks/useNotificationSettings", () => {
 });
 
 // Anyone the digest can reach can stop it from this screen (founder, 4 Nov 2026: adult owners of any role get it).
-test.each([["trainer", "If you own a horse"], ["parent", "a child you're guardian for does"], ["horse_owner", "your horse's care"]])(
-  "a %s can pause the digest, and a guardian among them is told a pause can reach a child", (role, words) => {
+test.each([["trainer", "If you own a horse"], ["parent", "are guardian to a child who does"], ["horse_owner", "your horse's care"]])(
+  "a %s can pause the digest, and reads that a pause can reach a child", (role, words) => {
     mockUser = { id: "u", role, minor_status: "adult" };
     render(<NotificationPrefsCard />);
     expect(screen.getByTestId("toggle-digest-enabled")).toBeInTheDocument();
@@ -26,7 +26,7 @@ test.each([["trainer", "If you own a horse"], ["parent", "a child you're guardia
 test("a minor who owns a horse is told a pause is theirs alone", () => {
   mockUser = { id: "u", role: "horse_owner", minor_status: "minor_13_to_17" };
   render(<NotificationPrefsCard />);
-  expect(screen.getByText(/It doesn't change your guardian's/)).toBeInTheDocument();
+  expect(screen.getByText(/It doesn't change what a guardian receives/)).toBeInTheDocument();
   expect(screen.queryByText(/Pause both anytime/)).toBeNull();
 });
 

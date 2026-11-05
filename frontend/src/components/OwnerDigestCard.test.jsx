@@ -28,7 +28,7 @@ test("a held send doesn't say it's queued: nothing is on its way", async () => {
   expect(toast.message).not.toHaveBeenCalledWith("Queued.");
 });
 
-test.each([["minor_13_to_17", "Paused for you. This doesn't change your guardian's copy."], ["adult", "Digest & recap paused."]])(
+test.each([["minor_13_to_17", "Paused on this account. This doesn't change what a guardian receives."], ["adult", "Digest & recap paused."]])(
   "pausing as a %s account says what it did", async (minor_status, words) => {
     mockUser = { id: "u", role: "horse_owner", minor_status };
     api.post.mockResolvedValue({ data: { empty: false, payload: { sections: [] } } });
