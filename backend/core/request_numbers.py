@@ -16,6 +16,10 @@ for after that. A real pair reads as one character, so it isn't one. Three more 
 MongoDB does with them: a NUL in a key can't be stored, though in a value it can; a body nested past DEEPEST_STORED can't either;
 and a $ref key beside an $id comes back as a DBRef object, so one stored by a stranger at signup would fail every list holding
 that row. Any $ref key is refused, since no real body has one.
+
+A whole number MongoDB can't hold gets the number refusal too. It failed at the write as a 500, and on a Quick Add left the
+receipt held, because the write comes after the claim and this comes before it. A number written with an exponent is a float, so
+1e308 still passes.
 """
 from __future__ import annotations
 
@@ -29,21 +33,25 @@ from fastapi import HTTPException
 from starlette.requests import Request
 
 MESSAGE = "Input should be a finite number"
+TOO_LARGE_MESSAGE = "Input is too large"
+LARGEST_STORED = 2 ** 63 - 1
 NAMED = 10
 DEEPEST = 8
 LONGEST_KEY = 32
 DEEPEST_STORED = 90  # MongoDB stops at 100 levels, and a record wraps what it was sent
 LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _NOT_FINITE = object()
+_TOO_LARGE = object()
+_REFUSALS = {_NOT_FINITE: ("finite_number", MESSAGE), _TOO_LARGE: ("int_too_large", TOO_LARGE_MESSAGE)}
 
 
 def plain_key(key: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "?", key[:LONGEST_KEY])  # a field's name is plain, and anything else can cost 6 bytes or fail to send
 
 
-def _places(value: Any, where: Tuple[Any, ...] = ()) -> Iterator[Tuple[Any, ...]]:
-    if value is _NOT_FINITE:
-        yield where
+def _places(value: Any, where: Tuple[Any, ...] = ()) -> Iterator[Tuple[Tuple[Any, ...], Any]]:
+    if value is _NOT_FINITE or value is _TOO_LARGE:
+        yield where, value
     elif len(where) >= DEEPEST:
         return
     elif isinstance(value, dict):
@@ -75,28 +83,35 @@ def _cant_be_stored(data: Any) -> bool:
 
 
 def parse(body: bytes) -> Any:
-    found: List[str] = []
+    found: List[Any] = []
 
     def constant(_text: str) -> Any:  # NaN, Infinity, -Infinity
-        found.append("constant")
+        found.append(_NOT_FINITE)
         return _NOT_FINITE
 
     def number(text: str) -> Any:  # 1e999 parses to infinity, with no constant to catch it
         value = float(text)
         if math.isfinite(value):
             return value
-        found.append("number")
+        found.append(_NOT_FINITE)
         return _NOT_FINITE
+
+    def whole(text: str) -> Any:
+        value = int(text)
+        if -LARGEST_STORED - 1 <= value <= LARGEST_STORED:
+            return value
+        found.append(_TOO_LARGE)
+        return _TOO_LARGE
 
     text = body.decode(json.detect_encoding(body))
     try:
-        data = json.loads(text, parse_constant=constant, parse_float=number)
+        data = json.loads(text, parse_constant=constant, parse_float=number, parse_int=whole)
     except RecursionError:
         raise json.JSONDecodeError("Nested too deeply", "", 0) from None
     if found:
         # A key sent twice can overwrite the value that was found, so there may be no place left to name.
-        places = list(islice(_places(data), NAMED)) or [()]
-        raise HTTPException(422, [{"type": "finite_number", "loc": ["body", *where], "msg": MESSAGE} for where in places])
+        places = list(islice(_places(data), NAMED)) or [((), found[0])]
+        raise HTTPException(422, [{"type": _REFUSALS[kind][0], "loc": ["body", *where], "msg": _REFUSALS[kind][1]} for where, kind in places])
     if ("\\u" in text or "$ref" in text or text.count("[") + text.count("{") > DEEPEST_STORED) and _cant_be_stored(data):
         raise json.JSONDecodeError("Can't be stored", "", 0)
     return data
