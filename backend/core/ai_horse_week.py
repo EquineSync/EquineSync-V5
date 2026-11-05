@@ -88,12 +88,11 @@ async def actor(db, user):
 
 
 def _owned(reader, horse_id):
+    from core.leasee_grants import owner_clause
     from core.tenancy import barn_filter
-    uid = reader["id"]
-    # The horse ledger's owner rule (routes/horse_ledger.py _is_horse_owner_for), which
-    # guards the health sections read here. The FD-27 fence never reaches an owner.
-    return barn_filter(reader, {"id": horse_id,
-                                "$or": [{"primary_owner_id": uid}, {"owner_id": uid}, {"secondary_owner_ids": uid}]})
+    # The horse ledger's owner rule, which guards the health sections read here.
+    # The FD-27 fence never reaches an owner.
+    return barn_filter(reader, {"id": horse_id, **owner_clause(reader["id"])})
 
 
 async def _minor_filter(db, reader) -> bool:

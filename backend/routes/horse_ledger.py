@@ -568,7 +568,7 @@ def _build_health(meds: List[Dict[str, Any]],
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["horse_ledger"])
 
-    @router.get("/horse-ledger/{horse_id}")
+    @router.get("/horse-ledger/{horse_id}", response_model=None)
     async def get_horse_ledger(
         horse_id: str,
         user=Depends(get_current_user),
@@ -613,11 +613,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # provider reads through /horses/{id}/ledger-view and its grant.
         owner_view = False
         if not barn_scope.is_barn_staff(user):
-            primary = horse.get("primary_owner_id") or horse.get("owner_id")
-            secondary = horse.get("secondary_owner_ids") or []
-            uid = user.get("id")
             if not _rider_owner(user, horse) and ((user.get("role") or "").strip().lower() not in ("horse_owner", "parent")
-                                                  or (uid != primary and uid not in secondary)):
+                                                  or not fd08.is_owner_of(user, horse)):
                 raise HTTPException(404, "Horse not found")
             owner_view = True
 
@@ -985,14 +982,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     def _owner_of(user, horse) -> bool:
         """FD-2026-09-09-28: the horse's owner reads everything about the
         horse, including history, daily checks, and alerts."""
-        uid = user.get("id")
         if _rider_owner(user, horse):
             return True
-        if not uid or (user.get("role") or "").strip().lower() != "horse_owner":
-            return False
-        if horse.get("primary_owner_id") == uid or horse.get("owner_id") == uid:
-            return True
-        return uid in (horse.get("secondary_owner_ids") or [])
+        return (user.get("role") or "").strip().lower() == "horse_owner" and fd08.is_owner_of(user, horse)
 
     async def _owner_side_reader(user, horse) -> Optional[str]:
         """Founder, 31 Oct 2026 15:21Z: the owner side reads every care item on the horse.
@@ -1220,7 +1212,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_care_plan_changes(horse_id: str, user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         role = (user.get("role") or "").strip().lower()
-        owner_view = role in {"horse_owner", "parent"} or _rider_owner(user, horse)
+        owner_view = role in {"horse_owner", "parent"} or _rider_owner(user, horse) or await _rider_guardian(user, horse)
         from core import care_item_instructions as cii  # read when used: harnesses stub core modules
         if owner_view and not _owner_of(user, horse) and not await is_active_lessee(db, user, horse) \
                 and not await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True):
@@ -2582,6 +2574,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     _STAFF_NOTE_MAX      = 500
     _OWNER_RATE_WINDOW_S = 3600
     _OWNER_RATE_CAP      = 5
+    _NOT_A_LESSON        = {"care", "hauling", "show_prep"}
     _OWNER_STATUS        = {"new", "in_progress", "resolved"}
     _OWNER_VALID_TRANS = {
         ("new", "in_progress"), ("new", "resolved"),
@@ -2593,23 +2586,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """A rider who owns this horse stands as its owner; riding or leasing it doesn't make them one."""
         return (user.get("role") or "").strip().lower() == "rider" and fd08.is_owner_of(user, horse)
 
-    def _is_horse_owner_for(user, horse) -> bool:
-        """Owner if `user.id` matches `horses.primary_owner_id` (the
-        locked Care Ledger field name from 1-A), `horses.owner_id`
-        (legacy alias still in use across older docs), or appears in
-        `horses.secondary_owner_ids`. Round-1 fix: 1-E originally
-        only checked `owner_id` which caused 404s for every horse
-        whose owner is recorded under `primary_owner_id`."""
-        uid = user.get("id")
-        if not uid:
-            return False
-        if horse.get("primary_owner_id") == uid:
-            return True
-        if horse.get("owner_id") == uid:
-            return True
-        sec = horse.get("secondary_owner_ids") or []
-        return isinstance(sec, list) and uid in sec
-
     async def _is_horse_guardian_for(user, horse) -> bool:
         """A verified guardian of a minor who owns the horse, through a guardian link that stands
         (core.care_item_instructions.guardian_of_minor_owner). Being named on the horse record
@@ -2617,19 +2593,42 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core import care_item_instructions as cii  # read when used: harnesses stub core modules
         return await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
 
+    async def _request_owner_ids(user, horse) -> List[str]:
+        """Whose owner requests this reader sees: every owner's on the horse (founder C97), and a guardian's filed for a
+        minor owner. A lessee, who stands by the lease, sees their own."""
+        from core.horse_documents import owner_user_ids
+        owners = owner_user_ids(horse)
+        people = {*owners, *await fd08.owner_guardians(db, owners, horse.get("barn_id"))}
+        role = (user.get("role") or "").strip().lower()
+        if role not in {"horse_owner", "parent"} and not _rider_owner(user, horse) and not await _rider_guardian(user, horse):
+            return sorted(people)   # the staff preview
+        if is_removed_custodian(user, horse):
+            return [user["id"]]   # FD-27: a removed guardian keeps what they wrote and reads nobody else's
+        if user.get("id") in people:
+            return sorted(people)
+        return [user["id"]] if await is_active_lessee(db, user, horse) else sorted({*people, user["id"]})
+
+    async def _is_known_guardian_for(user, horse) -> bool:
+        """A guardian of a known minor owner. Someone of unknown age may be an adult, who answers for their own horse."""
+        from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+        return await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True)
+
+    async def _rider_guardian(user, horse) -> bool:
+        """A rider who is a known minor owner's guardian: leasing or riding the horse is not enough."""
+        return (user.get("role") or "").strip().lower() == "rider" and await _is_known_guardian_for(user, horse)
+
     async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
         # FD-08: an active lessee may use the owner request contract. FF-07-R004:
         # the lease decides, so an expired one stops at its end, not at the expiry pass.
         if role in {"horse_owner", "parent", "rider"} and await is_active_lessee(db, user, horse):
             return True
-        if role == "rider":
-            return _rider_owner(user, horse)
-        if role == "horse_owner":
-            return _is_horse_owner_for(user, horse)
+        if (role == "rider" and _rider_owner(user, horse)) or (role == "horse_owner" and fd08.is_owner_of(user, horse)):
+            return True
         if role == "parent":
             return await _is_horse_guardian_for(user, horse)
-        return False
+        # Founder C104: guardianship is the link, not the role: a parent who also owns a horse holds horse_owner.
+        return role in {"horse_owner", "rider"} and await _is_known_guardian_for(user, horse)
 
     def _owner_safe_horse_projection(horse: Dict[str, Any]) -> Dict[str, Any]:
         data = horse.get("data") if isinstance(horse.get("data"), dict) else {}
@@ -2671,8 +2670,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner-safe horse list is owner/guardian/rider only.")
         from core import care_item_instructions as cii
-        # A parent's guarded horses, as the owner request contract admits them (role parent only).
-        guarded = await cii.guardian_horse_ids(db, user, resolve_barn_id(user)) if role == "parent" else []
+        # A guardian's wards' horses, as the owner request contract admits them.
+        guarded = await cii.guardian_horse_ids(db, user, resolve_barn_id(user), known_only=role != "parent")
         clauses = _owner_safe_horse_clauses(user, await fd08.leased_horse_ids(db, user), guarded)
         if not clauses:
             return {"items": []}
@@ -2703,7 +2702,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if is_removed_custodian(user, horse):
             raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
-        if role in {"horse_owner", "parent"} or _rider_owner(user, horse):
+        if role in {"horse_owner", "parent"} or _rider_owner(user, horse) or await _rider_guardian(user, horse):
             if horse.get("barn_id") != user.get("barn_id"):
                 raise HTTPException(404, "Not found.")
             if not await _can_use_owner_request_contract(user, horse):
@@ -2732,6 +2731,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         owner's request included (it was withheld as ``staff_note`` before
         10 Sep 2026)."""
         return dict(row or {})
+
+    def _shared_request_projection(row: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+        """A request as an owner-side reader sees it. Co-owners see each other's (founder C97); the manager's note
+        stays with the person it answered until the founder says it is shared."""
+        shown = _owner_request_projection(row)
+        if shown.get("owner_user_id") != user.get("id"):
+            shown.pop("staff_note", None)
+        return shown
 
     def _owner_visible_work_filter(horse: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -2793,8 +2800,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The active-alert lookup returns only "is there any?" — zero
         # detail crosses the boundary.
         role = (user.get("role") or "").strip().lower()
-        owner_uid = (user.get("id") if role in {"horse_owner", "parent"} or _rider_owner(user, horse)
-                     else (horse.get("primary_owner_id") or horse.get("owner_id") or ""))
+        request_owners = await _request_owner_ids(user, horse)
         care_status = "all_clear"
         active_alert = await db.horse_ledger_alerts.find_one(
             {"horse_id": horse_id, "barn_id": horse["barn_id"],
@@ -2803,11 +2809,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         if active_alert:
             care_status = "barn_reviewing"
-        elif owner_uid:
+        elif request_owners:
             open_req = await db.service_requests.find_one(
                 {"horse_id": horse_id, "barn_id": horse["barn_id"],
                  "source": "owner_care_ledger",
-                 "owner_user_id": owner_uid,
+                 "owner_user_id": {"$in": request_owners},
                  "status": {"$in": ["new", "in_progress"]}},
                 {"_id": 0, "id": 1},
             )
@@ -2866,15 +2872,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             _card("equipment",       "Equipment",        visible_sections["equipment"]),
             _card("health",          "Health",           visible_sections["health"]),
         ]
-        # Owner's recent requests (own only — even when called by staff preview).
+        # The recent requests of everyone who stands as owner (founder C97), a lessee's own, or the staff preview's.
         recent_requests: List[Dict[str, Any]] = []
-        if owner_uid:
+        if request_owners:
             rows = await db.service_requests.find(
                 {"horse_id": horse_id, "barn_id": horse["barn_id"],
-                 "source": "owner_care_ledger", "owner_user_id": owner_uid},
+                 "source": "owner_care_ledger", "owner_user_id": {"$in": request_owners}},
                 {"_id": 0},
             ).sort("created_at", -1).to_list(10)
-            recent_requests = [_owner_request_projection(r) for r in rows]
+            preview = role in {"admin", "barn_manager"}
+            recent_requests = [_owner_request_projection(r) if preview else _shared_request_projection(r, user) for r in rows]
         owner_lessons = await db.lessons.find(
             _owner_visible_work_filter(horse, {"horse_id": horse_id}),
             {"_id": 0},
@@ -2957,13 +2964,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _refuse_a_minor_owner(user, horse)
         if not isinstance(body, dict):
             raise HTTPException(422, "Body must be an object.")
-        allowed = {"request_type", "message", "preferred_contact", "request_id"}
+        allowed = {"request_type", "message", "preferred_contact", "request_id", "service_type"}
         bad = [k for k in body if k not in allowed]
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
         rt = body.get("request_type")
         if rt not in _OWNER_REQUEST_TYPES:
             raise HTTPException(422, "request_type invalid.")
+        service_type = body.get("service_type")
+        if service_type is not None and (rt != "appointment_request" or service_type not in {"lesson", *_NOT_A_LESSON}):
+            raise HTTPException(422, "service_type invalid.")
+        # An appointment that doesn't say what it's for may be a lesson, so it's refused as one: a minor lessee's care
+        # request stays theirs (it says so), and a client that sends no marker doesn't get a lesson through.
+        if rt == "appointment_request" and service_type not in _NOT_A_LESSON:
+            from core import lesson_booking_requests
+            await lesson_booking_requests.refuse_a_minor(db, user)
         pc = body.get("preferred_contact")
         if pc is not None and pc not in _OWNER_CONTACT:
             raise HTTPException(422, "preferred_contact invalid.")
@@ -3002,6 +3017,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "horse_id": horse_id, "barn_id": horse["barn_id"],
             "owner_user_id": user["id"],
             "request_type": rt,
+            **({"service_type": service_type} if service_type else {}),
             "message": msg,
             "preferred_contact": pc or "app",
             "status": "new",
@@ -3022,8 +3038,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horse-ledger/{horse_id}/owner-service-requests")
     async def list_owner_requests(horse_id: str, user=Depends(get_current_user)):
-        # Owner/guardian sees own; manager/admin sees all owner-care
-        # requests on the horse. Other staff → 404 (founder lock #6 —
+        # Owners and guardians see every owner's; manager/admin sees all
+        # owner-care requests on the horse. Other staff → 404 (founder lock #6 —
         # no assigned-staff visibility in 1-E).
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if not horse:
@@ -3036,10 +3052,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "source": "owner_care_ledger",
         }
         owner_response = False
-        if role in {"horse_owner", "parent"} or _rider_owner(user, horse):
+        if role in {"horse_owner", "parent"} or _rider_owner(user, horse) or await _rider_guardian(user, horse):
             if not await _can_use_owner_request_contract(user, horse):
                 raise HTTPException(404, "Not found.")
-            q["owner_user_id"] = user["id"]
+            q["owner_user_id"] = {"$in": await _request_owner_ids(user, horse)}
             owner_response = True
         elif role in {"admin", "barn_manager"}:
             pass  # full barn-scoped view
@@ -3048,7 +3064,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.service_requests.find(q, {"_id": 0}) \
             .sort("created_at", -1).to_list(50)
         if owner_response:
-            rows = [_owner_request_projection(r) for r in rows]
+            rows = [_shared_request_projection(r, user) for r in rows]
         return _scrub_strings({"items": rows})
 
     @router.patch("/horse-ledger/{horse_id}/owner-service-requests/{rid}")

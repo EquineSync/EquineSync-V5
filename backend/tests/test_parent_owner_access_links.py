@@ -63,8 +63,8 @@ def test_the_owner_horse_lists_follow_the_links_not_the_horse_record(client, db)
     assert listed(client, "susp_pl") == [] and listed(client, "rec_pl") == []
     portal = client.get("/api/owner-portal/horses", headers=h("good_pl"))
     assert portal.status_code == 200 and sorted(x["id"] for x in portal.json()["items"]) == ["h_pip", "h_rec"]
-    # Other roles' lists are as before: a horse_owner who also holds a link is not listed the minor's horses.
-    assert listed(client, "ownguard_pl") == []
+    # Guardianship is the link, not the role: a parent who also owns a horse holds horse_owner (founder C104).
+    assert listed(client, "ownguard_pl") == ["h_pip", "h_rec"]
 
 
 @pytest.mark.parametrize("path", ["/api/horse-ledger/{}/owner-summary", "/api/horse-ledger/{}/owner-service-requests"])

@@ -13,6 +13,7 @@ guardian stands in for the owner everywhere, and a minor's own account never act
 """
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -20,9 +21,11 @@ from typing import Any, Dict, List, Optional, Set
 
 from fastapi import HTTPException
 
+logger = logging.getLogger(__name__)
 LINKS = "trainer_client_links"
 INVITED, ACTIVE, DECLINED, WITHDRAWN, ENDED = "invited", "active", "declined", "withdrawn", "ended"
 LIVE = (INVITED, ACTIVE)
+ACCOUNT_ENDED, TRAINER_LEFT = "account_ended", "trainer_left_barn"
 CLIENT_ROLES = ("horse_owner", "parent")  # people who own horses or stand in for a minor who does
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_-]{8,100}$")
 
@@ -209,6 +212,12 @@ async def _move(db, barn_id: str, user: Dict[str, Any], link_id: str, body: Dict
     done = await db[LINKS].update_one({"id": link_id, "state": allowed_from, "version": row["version"]}, {"$set": changes})
     if not done.matched_count:
         raise HTTPException(409, {"code": "connection_changed", "message": "This connection changed. Reload it."})
+    if to == ENDED:  # the link has ended: nothing here may undo that, and a later read of the grant retires what this misses
+        from core import trainer_authority
+        try:
+            await trainer_authority.end_review_for_link(db, link_id)
+        except Exception:
+            logger.exception("trainer_client_link %s ended; its review grant was not ended here", link_id)
     row = {**row, **changes}
     other = row["client_user_id"] if side == "trainer" else row["trainer_user_id"]
     name = (row.get("client_name") if side == "client" else row.get("trainer_name")) or "Your connection"
@@ -234,3 +243,40 @@ async def withdraw(db, barn_id, user, link_id, body):
 
 async def end(db, barn_id, user, link_id, body):
     return await _move(db, barn_id, user, link_id, body, allowed_from=ACTIVE, to=ENDED, who="either")
+
+
+async def _close(db, query: Dict[str, Any], *, reason: str, by: Optional[str], run_id: Optional[str] = None) -> int:
+    """Close every live link matching ``query`` on the row, so nothing comes back with the person: an active link ends
+    and an invitation is withdrawn, as the people on it would. Invitations go first: one accepted while this runs is
+    then an active link the next pass ends. Safe to repeat."""
+    now, closed = _now(), 0
+    for state, to in ((INVITED, WITHDRAWN), (ACTIVE, ENDED)):
+        done = await db[LINKS].update_many({**query, "live": True, "state": state}, {
+            "$set": {"state": to, "live": False, "ended_at": now, "ended_by_user_id": by, "ended_reason": reason,
+                     **({"ended_run": run_id} if run_id else {})},
+            "$inc": {"version": 1}})
+        closed += int(getattr(done, "modified_count", 0) or 0)
+    return closed
+
+
+async def end_for_trainer_here(db, barn_id: str, trainer_id: str, by: Optional[str], barn_name: str, run_id: str) -> int:
+    """The barn ended this trainer's staff membership: their links here end for good. Each client hears first, once per
+    link and run, so a retry after a stop still tells them."""
+    query = {"barn_id": barn_id, "trainer_user_id": trainer_id}
+    rows = await db[LINKS].find({**query, "live": True},
+                                {"_id": 0, "id": 1, "client_user_id": 1, "trainer_name": 1, "state": 1}).to_list(None)
+    from core import turnout_approvals
+    for row in rows:
+        who = row.get("trainer_name") or "Your trainer"
+        said = "Their invitation has been withdrawn." if row.get("state") == INVITED else "Your connection has ended."
+        await turnout_approvals._notify(
+            db, [row["client_user_id"]], barn_id=barn_id, event_id=f"{run_id}:{row['id']}",
+            event_type="trainer_client.ended_trainer_left", title=f"{who} no longer works at {barn_name}",
+            summary=f"{said} See your trainer connections.", link="/trainer-connections", category="trainer_clients")
+    await _close(db, query, reason=TRAINER_LEFT, by=by, run_id=run_id)
+    return await db[LINKS].count_documents({**query, "ended_run": run_id})
+
+
+async def end_for_account(db, user_id: str) -> int:
+    """An account is closing: its links end on either side, on the row, so reactivating it brings nothing back."""
+    return await _close(db, {"$or": [{"trainer_user_id": user_id}, {"client_user_id": user_id}]}, reason=ACCOUNT_ENDED, by=None)

@@ -64,6 +64,78 @@ test("the review shows what they hold, have open and have scheduled, and asks be
   expect(api.post).toHaveBeenCalledTimes(1);
 });
 
+test("open training enrollments are listed under their own heading and say they stay", async () => {
+  serve();
+  api.post.mockResolvedValue({ data: preview({ enrollments: [{ kind: "training_enrollment", id: "e1", label: "Spring Jumpers: Ace" }] }) });
+  render(<StaffOffboardingCard />);
+  await reviewed();
+  const list = screen.getByTestId("staff-offboarding-enrollments");
+  expect(list).toHaveTextContent("Training enrollments still open (1)");
+  expect(list).toHaveTextContent("These stay in place. Ending their access doesn't end them.");
+  expect(list).toHaveTextContent("Spring Jumpers: Ace");
+});
+
+test("someone with only an open enrollment isn't described as having nothing assigned", async () => {
+  serve();
+  api.post.mockResolvedValue({ data: preview({ counts: { received: 0, given: 0, open_work: 0, scheduled: 0 }, access: { received: [], given: [] }, open_work: [], scheduled: [],
+    enrollments: [{ kind: "training_enrollment", id: "e1", label: "Spring Jumpers: Ace" }] }) });
+  render(<StaffOffboardingCard />);
+  await reviewed();
+  expect(screen.queryByTestId("staff-offboarding-clear")).not.toBeInTheDocument();
+});
+
+test("access that ended with trainer connections still open says so and offers another try", async () => {
+  serve();
+  api.post.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/preview") ? preview() : { outcome: "connections_open", moved: [], refused: [], left: [] } }));
+  render(<StaffOffboardingCard />);
+  await reviewed();
+  confirmed();
+  fireEvent.click(screen.getByTestId("staff-offboarding-apply"));
+  expect(await screen.findByTestId("staff-offboarding-outcome")).toHaveTextContent("has ended, but their trainer connections didn't");
+  expect(screen.getByTestId("staff-offboarding-retry")).toBeInTheDocument();
+  expect(screen.queryByTestId("staff-offboarding-done")).not.toBeInTheDocument();
+});
+
+test("someone left with trainer connections open is offered after a reload, and finishing clears them", async () => {
+  let open = [{ id: "g9", name: "Gus", request_id: "offboard-old" }];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { can_preview: true, can_apply: true } : { people: [], unfinished: open } }));
+  api.post.mockImplementation(async () => { open = []; return { data: { outcome: "ended_previously" } }; });
+  render(<StaffOffboardingCard />);
+  expect(await screen.findByTestId("staff-offboarding-unfinished-g9")).toHaveTextContent("Offboarding Gus didn't finish.");
+  fireEvent.click(screen.getByTestId("staff-offboarding-finish-g9"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/staff-offboarding/finish", { request_id: "offboard-old" }));
+  await waitFor(() => expect(screen.queryByTestId("staff-offboarding-unfinished-g9")).not.toBeInTheDocument());
+});
+
+test.each(["ended", "ended_previously"])("finishing that comes back %s is reported as done", async (outcome) => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { can_preview: true, can_apply: true } : { people: [], unfinished: [{ id: "g9", name: "Gus", request_id: "offboard-old" }] } }));
+  api.post.mockResolvedValue({ data: { outcome } });
+  render(<StaffOffboardingCard />);
+  fireEvent.click(await screen.findByTestId("staff-offboarding-finish-g9"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Offboarding Gus has finished."));
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+test.each(["connections_open", "work_moved_not_ended"])("finishing that comes back %s isn't reported as done", async (outcome) => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { can_preview: true, can_apply: true } : { people: [], unfinished: [{ id: "g9", name: "Gus", request_id: "offboard-old" }] } }));
+  api.post.mockResolvedValue({ data: { outcome } });
+  render(<StaffOffboardingCard />);
+  fireEvent.click(await screen.findByTestId("staff-offboarding-finish-g9"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("That didn't finish for Gus. Try again."));
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(screen.getByTestId("staff-offboarding-unfinished-g9")).toBeInTheDocument();
+});
+
+test("a run someone else already finished leaves the list on a failed try", async () => {
+  let open = [{ id: "g9", name: "Gus", request_id: "offboard-old" }];
+  api.get.mockImplementation((url) => Promise.resolve({ data: url.endsWith("/capabilities") ? { can_preview: true, can_apply: true } : { people: [], unfinished: open } }));
+  api.post.mockImplementation(async () => { open = []; throw Object.assign(new Error("gone"), { response: { data: { detail: "Nothing is waiting to finish for that run." } } }); });
+  render(<StaffOffboardingCard />);
+  fireEvent.click(await screen.findByTestId("staff-offboarding-finish-g9"));
+  await waitFor(() => expect(screen.queryByTestId("staff-offboarding-unfinished-g9")).not.toBeInTheDocument());
+  expect(toast.error).toHaveBeenCalledWith("Nothing is waiting to finish for that run.");
+});
+
 test("a person with nothing assigned says so", async () => {
   serve();
   api.post.mockResolvedValue({ data: preview({ counts: { received: 0, given: 0, open_work: 0, scheduled: 0 }, access: { received: [], given: [] }, open_work: [], scheduled: [] }) });

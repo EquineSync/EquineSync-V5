@@ -125,6 +125,7 @@ import AdminDashboard from "./pages/admin/AdminDashboard";
 import AdminPlaceholder from "./pages/admin/AdminPlaceholder";
 import AdminUsers from "./pages/admin/AdminUsers";
 import AdminPlatformRoles from "./pages/admin/AdminPlatformRoles";
+import AdminEmergencyAccess from "./pages/admin/AdminEmergencyAccess";
 import AdminApprovals from "./pages/admin/AdminApprovals";
 import AdminCredentials from "./pages/admin/AdminCredentials";
 import AdminFacilities from "./pages/admin/AdminFacilities";
@@ -154,6 +155,7 @@ import NativeGmailReturn from "./components/NativeGmailReturn";
 import { TrainingEventsList, TrainingEventDetail } from "./pages/TrainingEvents";
 import { MaintenanceHome, MaintenanceIssueDetail, MAINTENANCE_ROLES } from "./pages/Maintenance";
 import AddPeople from "./pages/AddPeople";
+import PurchaseOrders from "./pages/PurchaseOrders";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
@@ -239,7 +241,7 @@ const AnalyticsRouteTracker = () => {
 
 const permit = (element, roles) => <RoleProtected roles={roles}>{element}</RoleProtected>;
 // FF-12 arrivals: the server decides each person's projection.
-const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner"];
+const HORSE_STAY_ROLES = ["admin", "barn_owner", "barn_manager", "groom", "working_student", "trainer", "horse_owner", "parent"];
 // FF-10 group provider visits: management organises; the owner side signs its own horses up. The server decides.
 const GROUP_VISIT_OWNER_ROLES = [...GROUP_VISIT_OWNER_SIDE_ROLES, ...GROUP_VISIT_MANAGEMENT_ROLES];
 // FF-17 training events: staff manage; owners and guardians see their own riders' entries.
@@ -331,7 +333,8 @@ function App() {
               path="/horse-transfers"
               element={
                 <Protected>
-                  {permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager"])}
+                  {/* A guardian's link can sit on anyone's account: the page shows each person only what's theirs. */}
+                  {permit(<HorseTransfers />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
                 </Protected>
               }
             />
@@ -348,6 +351,7 @@ function App() {
               <Route path="dashboard" element={<AdminDashboard />} />
               <Route path="users" element={<AdminUsers />} />
               <Route path="platform-roles" element={<AdminPlatformRoles />} />
+              <Route path="emergency-access" element={<AdminEmergencyAccess />} />
               <Route path="approvals" element={<AdminApprovals />} />
               <Route path="credentials" element={<AdminCredentials />} />
               <Route path="facilities" element={<AdminFacilities />} />
@@ -438,6 +442,8 @@ function App() {
               <Route path="/feed" element={permit(<Feed />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/inventory" element={permit(<Inventory />, BN17D_DIRECT_ROUTE_ROLES.inventoryWorkflow)} />
               <Route path="/supply-inventory" element={<Navigate to="/inventory" replace />} />
+              {/* FF-24-R003: a trainer or groom named as a purchaser; the page and server decide who holds it. */}
+              <Route path="/purchase-orders" element={permit(<PurchaseOrders />, ["trainer", "groom"])} />
               <Route path="/equipment" element={permit(<Equipment />, ROLE_GROUPS.equipment)} />
               <Route path="/health-reminders" element={permit(<HealthReminders />, ROLE_GROUPS.care)} />
               <Route path="/health-documents" element={permit(<HealthDocuments />, ROLE_GROUPS.care)} />

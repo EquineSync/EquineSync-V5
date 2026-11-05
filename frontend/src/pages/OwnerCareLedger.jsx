@@ -39,17 +39,18 @@ import OwnerWellnessPulse from "../components/OwnerWellnessPulse";
 import OwnerCareRecords from "../components/OwnerCareRecords";
 import HorsePassportView from "../components/HorsePassportView";
 import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
+import { ownerRequestBody } from "../lib/ownerRequestBody";
 
 const CARE_STATUS_COPY = {
   all_clear:            { label: "Care overview", message: "Review current instructions and recorded care activity below." },
   barn_reviewing:       { label: "Barn team reviewing", message: "The barn team is reviewing care for this horse." },
-  follow_up_available:  { label: "Follow-up in progress", message: "Your follow-up is with the barn team." },
+  follow_up_available:  { label: "Follow-up in progress", message: "A follow-up is with the barn team." },
 };
 // FF-11-R006: what is open and when care was last recorded, never a conclusion from what is missing.
 function careStateCopy(state) {
   if (!state) return null;
   if (state.state === "alerts_open") return { label: "Barn team reviewing", message: "The barn team is reviewing an open alert for this horse." };
-  if (state.state === "owner_request_open") return { label: "Follow-up in progress", message: "Your follow-up is with the barn team." };
+  if (state.state === "owner_request_open") return { label: "Follow-up in progress", message: "A follow-up is with the barn team." };
   if (state.state !== "nothing_open") return null;
   const last = state.last_recorded_at
     ? `The most recent care record is from ${fmtDateTime(state.last_recorded_at)}.`
@@ -155,7 +156,7 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
 function RecentOwnerRequests({ requests, showEmpty = false }) {
   if (!requests?.length && !showEmpty) return null;
   return <section className="rounded-lg border border-equine-hairline bg-equine-card p-4" data-testid="owner-recent-requests">
-    <h2 className="label-eyebrow mb-3">Your recent requests</h2>
+    <h2 className="label-eyebrow mb-3">Recent requests</h2>
     {showEmpty && <p className="text-sm text-equine-inkMuted mb-3">Showing up to 10 recent care requests for this horse.</p>}
     {requests?.length ? <ul className="space-y-4">{requests.map(request => <li key={request.id} data-testid={`owner-request-row-${request.id}`} className="space-y-2 text-sm">
       <div className="flex flex-wrap items-start justify-between gap-2"><p className="break-words">{request.message}</p><Pill status={request.status} /></div>
@@ -637,7 +638,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
         if (receipt.state === "complete" && receipt.request) return await finish(current);
         setError("The request outcome is still unknown. Keep this reference and check again; another request was not sent."); return false;
       }
-      const body = { request_type: type, message, preferred_contact: contact };
+      const body = ownerRequestBody(type, message, contact);
       const request_id = globalThis.crypto?.randomUUID?.() || `request-${Date.now()}-${Math.random().toString(36).slice(2)}`;
       const pending = { state: "unknown", request_id, body };
       await recovery.preserve({ request_type: type, preferred_contact: contact, message, submission: pending });

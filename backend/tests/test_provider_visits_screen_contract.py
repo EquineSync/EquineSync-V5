@@ -17,8 +17,8 @@ from core.auth import create_token
 
 FIXTURE = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages" / "__fixtures__" / "provider_visit_routes.json"
 BARN = "pvs-barn"
-VET, FREE, OWNER = "pvs-vet", "pvs-free", "pvs-owner"
-ROLES = {VET: "veterinarian", FREE: "farrier", OWNER: "horse_owner"}
+VET, FREE, OWNER, MANAGER = "pvs-vet", "pvs-free", "pvs-owner", "pvs-manager"
+ROLES = {VET: "veterinarian", FREE: "farrier", OWNER: "horse_owner", MANAGER: "barn_manager"}
 GONE = "pvs-gone"   # a horse whose grant ended after the visit was planned
 
 
@@ -105,20 +105,30 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
 
     plan(client, "Recheck", {"mode": "day", "day": later(days=9)[:10]})
     plan(client, "Farrier consult", {"mode": "exact", "at": later(days=2)})
+    moved = plan(client, "Moved visit", {"mode": "day", "day": later(days=12)[:10]})
+    assert client.post(f"/api/service-provider/visits/{moved['id']}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "day", "day": later(days=14)[:10]}, "reason": "Truck in the shop.",
+        "expected_revision": moved["revision"]}).status_code == 200
     partly = plan(client, "Two horses, one seen", {"mode": "day", "day": later(days=-1)[:10]}, ("pvs-h1", GONE))
     recorded = client.post(f"/api/service-provider/visits/{partly['id']}/results", headers=h(VET), json={
         "horse_id": "pvs-h1", "outcome": "partial", "remaining_work": "Second hoof.", "expected_revision": partly["revision"]})
     assert recorded.status_code == 200, recorded.text
     finished = plan(client, "All done", {"mode": "day", "day": later(days=-2)[:10]})
-    assert client.post(f"/api/service-provider/visits/{finished['id']}/results", headers=h(VET), json={
-        "horse_id": "pvs-h1", "outcome": "completed", "expected_revision": finished["revision"]}).status_code == 200
+    first_result = client.post(f"/api/service-provider/visits/{finished['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "completed", "expected_revision": finished["revision"]})
+    assert first_result.status_code == 200, first_result.text
+    corrected = client.post(f"/api/service-provider/visits/{finished['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "completed", "service_performed": "Full exam", "notes": "Sound at the trot.",
+        "performed_on": later(days=-2)[:10], "follow_up_due": later(days=30)[:10], "corrects_version": 1,
+        "expected_revision": first_result.json()["revision"]})
+    assert corrected.status_code == 200, corrected.text
     underway = plan(client, "One of two so far", {"mode": "day", "day": later(days=-2)[:10]}, ("pvs-h1", "pvs-h2"))
     assert client.post(f"/api/service-provider/visits/{underway['id']}/results", headers=h(VET), json={
         "horse_id": "pvs-h1", "outcome": "completed", "expected_revision": underway["revision"]}).status_code == 200
     plan(client, "Never recorded", {"mode": "day", "day": later(days=-3)[:10]})
     called_off = plan(client, "Called off", {"mode": "day", "day": later(days=20)[:10]})
     assert client.post(f"/api/service-provider/visits/{called_off['id']}/cancel", headers=h(VET),
-                       json={"expected_revision": called_off["revision"]}).status_code == 200
+                       json={"reason": "Client moved barns.", "expected_revision": called_off["revision"]}).status_code == 200
     db.horse_provider_assignments.update_one({"id": f"pvs-hpa-{GONE}"}, {"$set": {"status": "revoked"}})
 
     requests = client.get("/api/service-provider/visit-requests", headers=h(VET))
@@ -152,6 +162,126 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     assert set(recorded_routes) == set(captured)
     for name, response in captured.items():
         assert shape(response) == shape(recorded_routes[name]), name
+
+
+def instant(**kw):
+    """As the page sends a time: Date.toISOString()."""
+    return (datetime.now(timezone.utc) + timedelta(**kw)).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def test_what_the_forms_send_is_what_the_routes_take(world):
+    client, db = world
+    url = "/api/service-provider/visits"
+    body = {"horse_ids": ["pvs-h1", "pvs-h2"], "category": "vet", "service": "Spring shots", "operation_id": "8f14e45f-ceea-4e7d-9a3c-1c2b3d4e5f60",
+            "timing": {"mode": "window", "window_start": instant(days=4), "window_end": instant(days=4, hours=2)}}
+    first = client.post(url, headers=h(VET), json=body)
+    assert first.status_code == 201, first.text
+    again = client.post(url, headers=h(VET), json=body)   # a lost response, sent again
+    assert again.json()["id"] == first.json()["id"]
+    assert db.provider_visits.count_documents({"provider_user_id": VET}) == 1
+    visit = first.json()
+
+    moved = client.post(f"{url}/{visit['id']}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "exact", "at": instant(days=5)}, "reason": None, "expected_revision": visit["revision"]})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["timing"]["mode"] == "exact"
+    stale = client.post(f"{url}/{visit['id']}/cancel", headers=h(VET), json={"reason": None, "expected_revision": visit["revision"]})
+    assert stale.status_code == 409   # the page shows the server's words and reloads
+
+    done = client.post(f"{url}/{visit['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "completed", "expected_revision": moved.json()["revision"]})
+    assert done.status_code == 200, done.text
+    locked = done.json()
+    for action, extra in (("reschedule", {"timing": {"mode": "day", "day": later(days=9)[:10]}}), ("cancel", {})):
+        refused = client.post(f"{url}/{visit['id']}/{action}", headers=h(VET), json={**extra, "expected_revision": locked["revision"]})
+        assert refused.status_code == 409, action   # so the page offers neither once a result is in
+
+
+def test_a_result_is_what_the_form_sends_and_a_correction_names_what_it_corrects(world):
+    client, db = world
+    visit = plan(client, "Exam", {"mode": "day", "day": later(days=-1)[:10]}, ("pvs-h1", "pvs-h2"))
+    url = f"/api/service-provider/visits/{visit['id']}/results"
+    blank = {"performed_on": None, "follow_up_due": None, "service_performed": None, "notes": None, "remaining_work": None,
+             "corrects_version": None, "operation_id": "11111111-2222-3333-4444-555555555555"}
+
+    unresolved = client.post(url, headers=h(VET), json={**blank, "horse_id": "pvs-h1", "outcome": "partial", "expected_revision": visit["revision"]})
+    assert unresolved.status_code == 422   # so the form asks for what still needs doing
+
+    saved = client.post(url, headers=h(VET), json={**blank, "horse_id": "pvs-h1", "outcome": "partial", "remaining_work": "Second hoof.", "expected_revision": visit["revision"]})
+    assert saved.status_code == 200, saved.text
+    again = client.post(url, headers=h(VET), json={**blank, "horse_id": "pvs-h1", "outcome": "partial", "remaining_work": "Second hoof.", "expected_revision": visit["revision"]})
+    assert len(again.json()["result_history"]) == 1   # a lost response, sent again
+    row = saved.json()
+
+    second = {**blank, "operation_id": "11111111-2222-3333-4444-666666666666", "horse_id": "pvs-h1", "outcome": "completed", "expected_revision": row["revision"]}
+    assert client.post(url, headers=h(VET), json=second).status_code == 409   # a result is only ever corrected by name
+    fixed = client.post(url, headers=h(VET), json={**second, "corrects_version": 1})
+    assert fixed.status_code == 200, fixed.text
+    assert [r["version"] for r in fixed.json()["result_history"]] == [1, 2]   # the earlier one is kept
+    assert fixed.json()["results"][0]["version"] == 2
+
+    stale = {**blank, "operation_id": "11111111-2222-3333-4444-777777777777", "horse_id": "pvs-h2", "outcome": "completed", "expected_revision": row["revision"]}
+    assert client.post(url, headers=h(VET), json=stale).status_code == 409
+
+    db.horse_provider_assignments.update_one({"id": "pvs-hpa-pvs-h1"}, {"$set": {"status": "revoked"}})
+    lost = client.post(url, headers=h(VET), json={**second, "operation_id": "11111111-2222-3333-4444-888888888888", "corrects_version": 2, "expected_revision": fixed.json()["revision"]})
+    assert lost.status_code in (403, 404), lost.text   # so the page offers no correction once the horse has gone
+
+
+def test_what_the_form_says_about_who_reads_a_result_is_true(world):
+    client, _ = world
+    visit = plan(client, "Exam", {"mode": "day", "day": later(days=-1)[:10]})
+    worked, due = later(days=-1)[:10], later(days=30)[:10]
+    saved = client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "partial", "notes": "Typed note", "service_performed": "Typed service", "remaining_work": "Typed remainder",
+        "performed_on": worked, "follow_up_due": due, "expected_revision": visit["revision"]})
+    assert saved.status_code == 200, saved.text
+    corrected = client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h1", "outcome": "partial", "notes": "Better note", "remaining_work": "Typed remainder", "performed_on": worked,
+        "follow_up_due": due, "corrects_version": 1, "expected_revision": saved.json()["revision"]})
+    assert corrected.status_code == 200, corrected.text
+    words = ("Typed note", "Typed service", "Typed remainder")
+
+    owner = client.get("/api/horses/pvs-h1/provider-visits", headers=h(OWNER))
+    assert all(word in owner.text for word in words)   # "the earlier result is kept, and the owner can still read it"
+    assert "Better note" in owner.text
+
+    staff = client.get("/api/horses/pvs-h1/provider-visits", headers=h(MANAGER))
+    assert staff.status_code == 200, staff.text
+    assert not any(word in staff.text for word in (*words, "Better note"))
+    seen = next(row for row in staff.json()["items"] if row["id"] == visit["id"])["result"]   # "barn staff see the outcome and dates"
+    assert (seen["outcome"], seen["performed_on"], seen["follow_up_due"]) == ("partial", worked, due)
+
+
+def test_a_lost_horse_blocks_moving_a_visit_but_not_cancelling_it(world):
+    client, db = world
+    visit = plan(client, "Lost a horse", {"mode": "day", "day": later(days=9)[:10]}, ("pvs-h1", GONE))
+    db.horse_provider_assignments.update_one({"id": f"pvs-hpa-{GONE}"}, {"$set": {"status": "revoked"}})
+    moved = client.post(f"/api/service-provider/visits/{visit['id']}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "day", "day": later(days=10)[:10]}, "expected_revision": visit["revision"]})
+    assert moved.status_code in (403, 404), moved.text
+    cancelled = client.post(f"/api/service-provider/visits/{visit['id']}/cancel", headers=h(VET), json={"expected_revision": visit["revision"]})
+    assert cancelled.status_code == 200, cancelled.text
+
+
+def test_a_reason_stays_with_the_provider(world):
+    """The forms say only the provider sees these words."""
+    client, _ = world
+    moved = plan(client, "Moved", {"mode": "day", "day": later(days=9)[:10]})
+    assert client.post(f"/api/service-provider/visits/{moved['id']}/reschedule", headers=h(VET), json={
+        "timing": {"mode": "day", "day": later(days=10)[:10]}, "reason": "Private reason one", "expected_revision": moved["revision"]}).status_code == 200
+    gone = plan(client, "Gone", {"mode": "day", "day": later(days=9)[:10]})
+    assert client.post(f"/api/service-provider/visits/{gone['id']}/cancel", headers=h(VET), json={
+        "reason": "Private reason two", "expected_revision": gone["revision"]}).status_code == 200
+    mine = client.get("/api/service-provider/visits", headers=h(VET)).text
+    assert "Private reason one" in mine and "Private reason two" in mine
+    for reader in (OWNER, MANAGER):
+        read = client.get("/api/horses/pvs-h1/provider-visits", headers=h(reader))
+        assert read.status_code == 200, read.text
+        items = {row["id"]: row for row in read.json()["items"]}
+        assert {moved["id"], gone["id"]} <= set(items), reader   # they read the visits, just not the words
+        assert items[moved["id"]]["rescheduled"] is True
+        assert "Private reason" not in read.text
 
 
 def test_a_free_plan_provider_keeps_the_request_list_the_page_shows_them(world):

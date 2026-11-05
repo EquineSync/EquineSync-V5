@@ -23,6 +23,7 @@ Row statuses:
 """
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -172,15 +173,29 @@ def _first(row: Dict[str, str], *keys: str) -> str:
 def _maybe_int(value: Any) -> Optional[int]:
     try:
         return int(float(value)) if value not in (None, "") else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def _maybe_float(value: Any) -> Optional[float]:
+    """A number the app can store and send back. inf and nan parse, but no response can carry them: one stored in
+    height_hands fails the whole barn's horse list, so they read as any other unreadable cell."""
     try:
-        return float(value) if value not in (None, "") else None
+        number = float(value) if value not in (None, "") else None
     except (TypeError, ValueError):
         return None
+    return number if number is None or math.isfinite(number) else None
+
+
+MAX_AGE = 120  # as rider_access.minor_status_for_rider_fields reads an age
+AGE_OUT_OF_RANGE = f"Age must be a whole number from 0 to {MAX_AGE}, or left blank."
+
+
+def _age_out_of_range(value: Any) -> bool:
+    """A readable age that can't be a real one. It stays an error in the preview, because a number too large to store
+    would otherwise read as ready and stop the batch at commit."""
+    years = _maybe_int(value)
+    return years is not None and not 0 <= years <= MAX_AGE
 
 
 def _split_list(value: str, *seps: str) -> List[str]:
@@ -245,6 +260,10 @@ async def _horses_context(db, user, rows, settings) -> ImportContext:
             if m.get("id") and key:
                 candidates.setdefault(key.lower(), set()).add(m["id"])
     ctx.lookups["owner_candidates"] = candidates
+    # Founder C103: a minor isn't a horse's owner on their own, so a row naming one is refused rather than left without an owner.
+    from core.leasee_grants import names_a_minor
+    named = {(_first(normalize_row(row), "owner", "owner_name") or "").lower() for row in rows}
+    ctx.lookups["minor_owners"] = {i for name in named for i in candidates.get(name, ()) if await names_a_minor(db, i, ctx.barn_id)}
     # C72 (lead, 3 Nov): a new horse's stall and turnout group are the barn's (or a trainer's off a shared facility).
     from core import turnout_approvals
     ctx.lookups["turnout"] = {"sets_location": (not turnout_approvals.enabled())
@@ -256,11 +275,10 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     name = _first(row, "name")
     if not name:
         return RowResult(STATUS_ERROR, [MISSING_IDENTITY])
+    if _age_out_of_range(row.get("age")):
+        return RowResult(STATUS_ERROR, [AGE_OUT_OF_RANGE])
     raw_score = row.get("wellness_score")
-    try:
-        wellness_score = _maybe_int(raw_score)
-    except OverflowError:
-        wellness_score = None
+    wellness_score = _maybe_int(raw_score)
     if raw_score not in (None, "") and wellness_score is None:
         return RowResult(STATUS_ERROR, ["Wellness score must be a finite numeric value or left blank."])
     if not ctx.lookups.get("turnout", {}).get("sets_location", True) and any(
@@ -280,6 +298,8 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
             return RowResult(STATUS_ERROR, [f"More than one owner in this barn is named {owner_name!r}. Use the "
                                             "owner's email, or add this horse from the horse page."])
         owner_id = next(iter(matches))
+        if owner_id in ctx.lookups.get("minor_owners", ()):
+            return RowResult(STATUS_ERROR, [f"{owner_name} is a minor and can't be a horse's owner on their own. Name their guardian as the owner."])
     else:
         messages.append("No owner named; the horse is saved marked \"Owner needed\" and stays on management's to-do "
                         "until its owner is chosen on the horse's page.")
@@ -373,6 +393,8 @@ def _build_rider(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     name = _first(row, "full_name", "name")
     if not name:
         return RowResult(STATUS_ERROR, [MISSING_IDENTITY])
+    if _age_out_of_range(row.get("age")):
+        return RowResult(STATUS_ERROR, [AGE_OUT_OF_RANGE])
     status = rider_minor_status(row)
     if requires_guardian(status):
         reason = ("age not given" if status == MINOR_STATUS_UNKNOWN else f"classified {status}")

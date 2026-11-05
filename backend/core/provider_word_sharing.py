@@ -6,9 +6,12 @@ remaining work) is read by the owner side, an active leasee and the provider; ba
 care ledger's readers see the structured rest only (#825). Here the owner side shares one result's words
 with them. Design: providers-ff46-r008-f1-design-2026-10-31.md (lead and Care, 31 Oct 2026).
 
-* **What.** One horse's result at one version, whole: the words the owner sees. A correction is a new
-  version with new words; the share does not carry over (lead L2), and a share stands only while its
-  version is that horse's latest result and that result is completed.
+* **What.** One horse's result at one version, whole: the words the owner sees. A share stands only while
+  its version is that horse's latest result and that result is completed.
+* **A correction** (lead, 4 Nov 2026; ``follow_correction``, behind ``service_closure``). Approval is per result
+  (lead L2) and attaches to that result's words. A correction that leaves them unchanged keeps the approval, which
+  moves to the new version. One that changes them withdraws it, for good as any withdrawal is, and they need a new
+  approval.
 * **Who.** The horse's deciders (``provider_dormancy.deciders``): a current adult owner, an owner named
   through an owner record, or a minor owner's verified guardian acting for the minor. Never the minor, an
   active leasee (lead L1), a payer or account link, or the provider.
@@ -17,7 +20,8 @@ with them. Design: providers-ff46-r008-f1-design-2026-10-31.md (lead and Care, 3
   ``service_closure`` is on. A ledger entry written later picks the share up (``ledger_share``).
 * **Withdrawal.** Any current decider withdraws; the words leave both places. Care keeps the withdrawal so a
   late or retried share of that approval is refused for good.
-* **The provider is told** when their words are shared and when they are withdrawn, with no veto (lead L3).
+* **The provider is told** when the owner side shares their words or withdraws them, with no veto (lead L3). A
+  withdrawal their own correction caused tells them nothing they don't know.
 
 The words themselves are never copied here: the share record names the result version and who approved, and
 the words stay on the visit's result.
@@ -40,6 +44,7 @@ COLLECTION = "provider_visit_word_shares"
 # A share is written ``pending``, becomes ``active`` only once Care has answered, and ends ``withdrawn`` (or
 # ``failed`` when the result moved on before the ledger took it). Only an active share shows anywhere.
 PENDING, ACTIVE, WITHDRAWN, FAILED = "pending", "active", "withdrawn", "failed"
+CORRECTION = "provider_correction"   # withdrawn_by when the provider's correction ended a share, not a person
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 
 
@@ -300,6 +305,65 @@ async def ledger_share(db, visit: Dict[str, Any], horse_id: str) -> Optional[str
             logging.getLogger(__name__).warning("Care refused word share %s: %s", row.get("id"), code)
             return code
         raise
+
+
+async def follow_correction(db, visit: Dict[str, Any], horse_id: str) -> List[Tuple[str, str]]:
+    """After a provider writes a horse's result, before the care ledger hears of it
+    (``provider_service_closure.sync_ledger``, which is what keeps this behind ``service_closure``): every active share
+    on an earlier version follows the words. Returns what happened, as (``kept`` or ``withdrawn``, share id).
+
+    A share is kept only if no version since it has changed its words, so a change is never forgotten because a later
+    one put the words back, even if the write that made it never got here; and only if no later approval exists, in any
+    state but failed, so one left over from a race can't outlive an approval the owner has since withdrawn. Anything else
+    ends. So a write that stopped part way is finished by the next one, a retry or a new correction. Care clears the
+    entry's words on a new version either way; ``ledger_share`` then gives a kept approval back at that version."""
+    if not enabled():
+        return []
+    latest = _latest(visit, horse_id)
+    if not latest:
+        return []
+    shares = await db[COLLECTION].find({"visit_id": visit.get("id"), "horse_id": horse_id}, {"_id": 0}) \
+        .sort("result_version", -1).to_list(200)
+    rows = [s for s in shares if s.get("status") == ACTIVE and s.get("result_version") < latest.get("version")]
+    if not rows:
+        return []
+    from core import care_provider_visits as care
+    results = [r for r in visit.get("results") or [] if r.get("horse_id") == horse_id]
+    done: List[Tuple[str, str]] = []
+    for row in rows:
+        approved = _words(_version(visit, horse_id, row.get("result_version")))
+        unchanged = all(_words(r) == approved for r in results if (r.get("version") or 0) > row.get("result_version"))
+        latest_approval = not any(s.get("result_version") > row.get("result_version") and s.get("status") != FAILED
+                                  for s in shares)   # a failed share was never shown, and so never withdrawn
+        if unchanged and latest_approval \
+                and not await db[care.WITHDRAWALS].find_one({"approval_id": row["id"]}, {"_id": 1}):
+            kept = await _carry(db, row, latest.get("version"))
+            if kept is not None:
+                done.extend([("kept", row["id"])] if kept else [])
+                continue
+        await care.withdraw_approved_words(db, barn_id=row["barn_id"], visit_id=row["visit_id"], horse_id=horse_id,
+                                           approval_id=row["id"], withdrawn_by=CORRECTION)
+        ended = await db[COLLECTION].update_one(
+            {"id": row["id"], "status": ACTIVE},
+            {"$set": {"status": WITHDRAWN, "withdrawn_by": CORRECTION, "withdrawn_at": _now(),
+                      "ended_by_version": latest.get("version")}, "$unset": {"holds": ""}})
+        if ended.modified_count:
+            done.append(("withdrawn", row["id"]))
+    return done
+
+
+async def _carry(db, row: Dict[str, Any], version: int) -> Optional[bool]:
+    """Move an active share to ``version``. False if another write moved or ended it meanwhile (if moved, the next
+    write to this result takes it on); None if another approval already holds that version, so it has no place to go."""
+    from pymongo.errors import DuplicateKeyError
+    try:
+        moved = await db[COLLECTION].update_one(
+            {"id": row["id"], "status": ACTIVE, "result_version": row["result_version"]},
+            {"$set": {"result_version": version, "carried_at": _now()},
+             "$push": {"carried_from": row["result_version"]}})
+    except DuplicateKeyError:
+        return None
+    return bool(moved.modified_count)
 
 
 async def _tell_provider(db, row: Dict[str, Any], horse: Dict[str, Any], *, shared: bool) -> None:

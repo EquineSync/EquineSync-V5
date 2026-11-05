@@ -94,7 +94,8 @@ async def _find(db, collection: str, query: Dict[str, Any], cut: set) -> List[Di
 
 
 async def _access(db, barn_id: str, uid: str, cut: set) -> Dict[str, List[Dict[str, Any]]]:
-    from core import barn_grants, delegation, leasee_grants, trainer_billing_authority as billing, turnout_plans
+    from core import barn_grants, delegation, leasee_grants, trainer_authority, trainer_billing_authority as billing, \
+        trainer_clients, turnout_plans
     now = _now().isoformat()
     received, given = [], []
     for g in await _find(db, barn_grants.COLLECTION, {"barn_id": barn_id, "grantee_user_id": uid,
@@ -129,6 +130,12 @@ async def _access(db, barn_id: str, uid: str, cut: set) -> Dict[str, List[Dict[s
                                                             "status": "active"}, cut):
         received.append(_item("provider_assignment", g, "care provider for a horse", UNUSABLE, ENDS,
                               horse_id=g.get("horse_id")))
+    for g in await _find(db, trainer_authority.GRANTS, {"barn_id": barn_id, "trainer_user_id": uid, "active": True}, cut):
+        received.append(_item("trainer_horse_grant", g, trainer_authority.KINDS.get(g.get("kind")) or "horse owner's permission",
+                              UNUSABLE, ENDS, horse_id=g.get("horse_id")))
+    for g in await _find(db, trainer_clients.LINKS, {"barn_id": barn_id, "trainer_user_id": uid, "live": True}, cut):
+        received.append(_item("trainer_client_link", g, f"Client: {g.get('client_name') or 'a horse owner'}", UNUSABLE, ENDS,
+                              client_user_id=g.get("client_user_id"), state=g.get("state")))
     for g in await _find(db, turnout_plans.DESIGNEES, {"barn_id": barn_id, "user_id": uid, "revoked_at": None}, cut):
         received.append(_item("turnout_designation", {"id": g.get("designated_by")}, "turnout planning", UNUSABLE, ENDS,
                               designated_by=g.get("designated_by")))
@@ -211,6 +218,33 @@ async def _schedule(db, barn_id: str, uid: str, cut: set) -> List[Dict[str, Any]
     return out
 
 
+async def _enrollments(db, barn_id: str, uid: str, cut: set) -> List[Dict[str, Any]]:
+    """Training enrollments still open with this person: never ended here, because ending one touches neither billing
+    nor the owner, and a horse may need a new trainer rather than an end. Management decides each (Training, 4 Nov 2026)."""
+    from core import training_programs as tp
+    today = _now().date().isoformat()
+    theirs = [p["id"] for p in await db[tp.PROGRAMS].find({"barn_id": barn_id, "trainer_user_id": uid},
+                                                          {"_id": 0, "id": 1}).to_list(None)]
+    rows = await _find(db, tp.ENROLLMENTS, {
+        "barn_id": barn_id, "state": {"$in": [tp.PROPOSED, tp.ACCEPTED]},
+        "$and": [{"$or": [{"trainer_user_id": uid}, {"trainer_user_id": {"$in": [None, ""]}, "program_id": {"$in": theirs}}]},
+                 {"$or": [{"effective_to": None}, {"effective_to": {"$gte": today}}]}]}, cut)
+    programs = {p["id"]: p for p in await db[tp.PROGRAMS].find(
+        {"id": {"$in": sorted({r.get("program_id") for r in rows if r.get("program_id")})}}, {"_id": 0}).to_list(None)}
+    horses = {h["id"]: h.get("name") for h in await db.horses.find(
+        {"id": {"$in": sorted({r.get("horse_id") for r in rows if r.get("horse_id")})}}, {"_id": 0, "id": 1, "name": 1}).to_list(None)}
+    out = []
+    for r in rows:
+        program = programs.get(r.get("program_id")) or {}
+        program_name = (program.get("terms") or {}).get("name") or program.get("name") or "Training program"
+        horse_name = horses.get(r.get("horse_id")) or "Horse"
+        out.append({"kind": "training_enrollment", "id": r.get("id"), "label": f"{program_name}: {horse_name}",
+                    "program_id": r.get("program_id"), "program_name": program_name, "horse_id": r.get("horse_id"),
+                    "horse_name": horse_name, "state": r.get("state"), "effective_from": r.get("effective_from"),
+                    "effective_to": r.get("effective_to")})
+    return out
+
+
 async def _candidates(db, barn_id: str, uid: str) -> List[Dict[str, Any]]:
     """Current staff of this barn who could take work over (the maintenance people list, without permissions)."""
     from core.facility_maintenance import MEMBERSHIPS, barn_principal
@@ -261,10 +295,12 @@ async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) ->
     access = await _access(db, barn_id, uid, cut)
     work = await _work(db, barn_id, uid, cut)
     schedule = await _schedule(db, barn_id, uid, cut)
+    enrollments = await _enrollments(db, barn_id, uid, cut)
     # What was reviewed: apply refuses if any listed item has changed since (FF-22-R008 apply).
     listed = sorted([[i["kind"], str(i.get("id")), i.get("on_suspend")] for i in access["received"] + access["given"]]
                     + [[w["kind"], str(w.get("id")), str(w.get("status"))] for w in work]
-                    + [[s["kind"], str(s.get("id")), str(s.get("start"))] for s in schedule])
+                    + [[s["kind"], str(s.get("id")), str(s.get("start"))] for s in schedule]
+                    + [[e["kind"], str(e.get("id")), str(e.get("state"))] for e in enrollments])
     version = hashlib.sha256(json.dumps([person["membership_status"], listed]).encode()).hexdigest()[:24]
     return {
         "person": person,
@@ -272,6 +308,7 @@ async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) ->
         "access": access,
         "open_work": work,
         "scheduled": schedule,
+        "enrollments": enrollments,
         "replacement_candidates": await _candidates(db, barn_id, uid),
         "counts": {"received": len(access["received"]), "given": len(access["given"]),
                    "open_work": len(work), "scheduled": len(schedule)},

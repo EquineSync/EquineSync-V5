@@ -53,6 +53,18 @@ const FOLD_FIELDS = [
   { key: "end_fold", label: "End, if the hour repeats", kind: "select", opts: FOLD_OPTS },
 ];
 
+// FF-19-R005 (arena_requests): a booking can say which lesson it's for. The server takes any current lesson; the list
+// offers the ones still to come, soonest first.
+export const lessonOptions = (rows, now = new Date()) => (Array.isArray(rows) ? rows : [])
+  .filter((row) => row?.id && !row.cancelled && !["cancelled", "canceled"].includes(String(row.status || "").toLowerCase()))
+  .filter((row) => new Date(row.start_time) >= now)
+  .sort((a, b) => new Date(a.start_time) - new Date(b.start_time))
+  .slice(0, 100)
+  .map((row) => ({ v: row.id, l: `${new Date(row.start_time).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}${row.rider_name ? ` · ${row.rider_name}` : ""}${row.horse_name ? ` · ${row.horse_name}` : ""}` }));
+
+// A block left at "open" is free time and holds nothing, so a lesson on it would change nothing families see.
+export const blockData = (form) => (form.lesson_id && form.status === "open" ? { ...form, status: "lesson" } : form);
+
 // Roles that can open the Lessons page (App.js trainingWorkflow).
 const LESSON_ROLES = ["admin", "barn_owner", "barn_manager", "trainer"];
 
@@ -68,6 +80,7 @@ export default function ArenaSchedule() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
+  const [lessons, setLessons] = useState([]);
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
   const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const savingId = actionEditor.busy ? "pending" : null;
@@ -81,6 +94,14 @@ export default function ArenaSchedule() {
   const editorRef=useRef(editor);editorRef.current=editor;
   const {capture,requestConfig}=editor;
 
+
+  useEffect(() => {
+    if (!addOpen || !board?.lesson_links || !LESSON_ROLES.includes(user?.role)) return undefined;
+    const current = capture();
+    api.get("/lessons", requestConfig).then(({ data }) => { if (current()) setLessons(lessonOptions(data)); })
+      .catch(() => { if (current()) setLessons([]); });  // the field is optional: the block can still be added
+    return undefined;
+  }, [addOpen, board?.lesson_links, capture, requestConfig, user?.role]);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -331,10 +352,11 @@ export default function ArenaSchedule() {
         onClose={() => setAddOpen(false)}
         title="Add arena block"
         eyebrow="Operations"
-        fields={Array.isArray(board?.resources) ? [...ADD_FIELDS, ...FOLD_FIELDS] : ADD_FIELDS}
+        fields={[...ADD_FIELDS, ...(Array.isArray(board?.resources) ? FOLD_FIELDS : []),
+          ...(lessons.length ? [{ key: "lesson_id", label: "Lesson (optional)", kind: "select", opts: lessons, full: true }] : [])]}
         endpoint="/feature-modules/arena-schedule/records"
         initialValues={{ status: "open", visibility: "shared_with_owners" }}
-        transform={(form) => ({ data: form })}
+        transform={(form) => ({ data: blockData(form) })}
         submitLabel="Save block"
         testidPrefix="arena-add"
         onCreated={load}

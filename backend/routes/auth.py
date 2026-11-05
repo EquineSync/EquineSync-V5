@@ -239,6 +239,11 @@ async def user_safe_with_context(db, user: dict) -> dict:
         # endpoints still enforce current authority and the UI offers retry.
         safe["billing_capabilities"] = {"draft_invoices": False, "manage_invoices": False, "manage_responsibilities": False,
                                         "my_bills": False, "review_responsibility": False, "unavailable": True}
+    from core import inventory_operations
+    try:
+        safe["purchase_orders"] = await inventory_operations.holds_purchase_orders(db, user)
+    except Exception:  # a menu entry; its own page and routes still check
+        safe["purchase_orders"] = False
     role = (safe.get("role") or "").strip().lower()
     # The Settings account card shows the barn's name, falling back to its id;
     # the response never carried the name, so production showed the id.

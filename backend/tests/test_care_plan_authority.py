@@ -91,6 +91,60 @@ def test_barn_owners_plan_barn_wide_and_staff_who_carry_out_the_plan_do_not(clie
     assert turnout(db, "h_duke")["turnout_group"] == "Mares"
 
 
+def test_the_people_offered_are_the_people_a_designation_accepts(client, db, on):
+    db.users.insert_many([{"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": "barn_far",
+                           "email_verified": True, "account_status": "active", "role_status": "active"}
+                          for uid, role in (("guest_cpa", "groom"), ("boarder_cpa", "groom"))])
+    db.account_memberships.insert_many([
+        {"id": "mg", "user_id": "guest_cpa", "barn_id": BARN, "account_type": "facility", "membership_status": "active", "role": "groom", "source": "invite"},
+        {"id": "mb", "user_id": "boarder_cpa", "barn_id": BARN, "account_type": "facility", "membership_status": "active", "role": "horse_owner", "source": "invite"}])
+    people = client.get("/api/turnout-plans/designees/people", headers=h("mgr_cpa"))
+    assert people.status_code == 200, people.text
+    offered = {p["id"]: p["role"] for p in people.json()}
+    assert offered["guest_cpa"] == "groom" and "boarder_cpa" not in offered       # staff here by membership, not a boarder
+    assert not {"mgr_cpa", "own_cpa"} & set(offered)                              # operators plan anyway
+    for uid in offered:
+        added = client.post("/api/turnout-plans/designees", headers=h("mgr_cpa"), json={"user_id": uid})
+        assert added.status_code == 200, added.text
+    mine = client.get("/api/turnout-plans/designees/people", headers=h("trainer_cpa")).json()
+    assert "trainer_cpa" not in [p["id"] for p in mine] and "groom_cpa" in [p["id"] for p in mine]
+
+
+def test_under_c72_a_designation_has_no_effect_and_the_card_is_told(client, db, on, monkeypatch):
+    caps = lambda who: client.get("/api/turnout-plans/designees/capabilities", headers=h(who)).json()
+    assert caps("mgr_cpa") == {"enabled": True, "can_designate": True, "superseded": False}
+    assert caps("trainer_cpa")["can_designate"] is True and caps("groom_cpa")["can_designate"] is False
+    monkeypatch.setenv("FACILITY_FEATURES", "turnout_plans,trainer_authority")
+    assert caps("mgr_cpa") == {"enabled": True, "can_designate": True, "superseded": True}
+    assert client.post("/api/turnout-plans/designees", headers=h("trainer_cpa"), json={"user_id": "groom_cpa"}).status_code == 200
+    refused = client.patch(PROFILE.format("h_comet"), headers=h("groom_cpa"), json={"turnout": {"pasture_paddock_assignment": "South"}})
+    assert refused.status_code == 403                                             # why it's hidden: the designee has no path
+    monkeypatch.delenv("FACILITY_FEATURES")
+    assert caps("mgr_cpa") == {"enabled": False, "can_designate": False, "superseded": False}
+
+
+def test_an_operator_ends_one_persons_designation_or_all_of_them(client, db, on):
+    add = lambda who: client.post("/api/turnout-plans/designees", headers=h(who), json={"user_id": "groom_cpa"})
+    assert add("trainer_cpa").status_code == 200 and add("mgr_cpa").status_code == 200
+    live = lambda: sorted(r["designated_by"] for r in db.turnout_plan_designees.find({"user_id": "groom_cpa", "revoked_at": None}))
+    assert client.post("/api/turnout-plans/designees", headers=h("mgr_cpa"),
+                       json={"user_id": "groom_cpa", "designated_by": "trainer_cpa", "revoke": True}).status_code == 200
+    assert live() == ["mgr_cpa"]
+    audited = lambda: sorted(r["metadata"]["designated_by"] for r in db.audit_log.find({"action": "turnout_plans.designee_revoked"}))
+    assert audited() == ["trainer_cpa"]                                           # the row that ended, not who ended it
+    trainer = client.post("/api/turnout-plans/designees", headers=h("trainer_cpa"),
+                          json={"user_id": "groom_cpa", "designated_by": "mgr_cpa", "revoke": True})
+    assert trainer.status_code == 409 and live() == ["mgr_cpa"]                   # a trainer ends only their own
+    assert add("trainer_cpa").status_code == 200
+    assert client.post("/api/turnout-plans/designees", headers=h("mgr_cpa"), json={"user_id": "groom_cpa", "revoke": True}).status_code == 200
+    assert live() == []
+    assert audited() == ["mgr_cpa", "trainer_cpa", "trainer_cpa"]                 # one row per designation ended
+
+
+def test_only_those_who_designate_can_read_the_people(client, db, on):
+    assert client.get("/api/turnout-plans/designees/people", headers=h("groom_cpa")).status_code == 403
+
+
 def test_a_designee_plans_within_the_designators_scope(client, db, on):
     assert client.post("/api/turnout-plans/designees", headers=h("trainer_cpa"), json={"user_id": "groom_cpa"}).status_code == 200
     assert client.patch(PROFILE.format("h_comet"), headers=h("groom_cpa"),

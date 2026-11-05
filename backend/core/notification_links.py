@@ -27,6 +27,12 @@ def _one_horse(notification: Dict[str, Any]) -> Optional[str]:
     return horses[0] if len(horses) == 1 else None
 
 
+# Who the /horse-transfers route admits (frontend/src/App.js). Anyone else told about a transfer opens the horse.
+TRANSFER_PAGE_ROLES = frozenset({"horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student",
+                                 "service_provider", "veterinarian", "farrier"})
+TRANSFER_FINISHED = frozenset({"horse_transfer.accepted", "horse_transfer.accepted_barn", "horse_transfer.canceled"})
+
+
 def _horse_page(notification: Dict[str, Any], role: str) -> Tuple[str, str]:
     horse = _one_horse(notification)
     if role in OWNER_ROLES:
@@ -36,11 +42,15 @@ def _horse_page(notification: Dict[str, Any], role: str) -> Tuple[str, str]:
 
 def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
     """(path, label) for a notification, or None when no page fits."""
+    if notification.get("no_link"):
+        return None
     if notification.get("link"):
         return notification["link"], notification.get("link_label") or "Open"
     et = str(notification.get("event_type") or "")
     role = _role(user)
 
+    if et == "break_glass_review_overdue":   # derived, so a notice already written opens the screen too
+        return "/admin/portal/emergency-access", "Review it"
     if et.startswith("community_help."):
         return "/community-help", "Open community help"
     if et == "care.missed":
@@ -55,6 +65,10 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return ("/owner-documents", "Open documents") if role in OWNER_ROLES else ("/documents", "Open documents")
     if et.startswith(("leasee_grant.", "ledger_grant.", "barn_board.")):
         return _horse_page(notification, role)
+    if et in TRANSFER_FINISHED:
+        return None   # the page lists open transfers, and the previous owner no longer reads the horse
+    if et.startswith("horse_transfer."):
+        return ("/horse-transfers", "Open transfers") if role in TRANSFER_PAGE_ROLES else _horse_page(notification, role)
     if et.startswith("provider_client_request."):
         return ("/dashboard/service-provider", "Open dashboard") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
     if et.startswith(("provider.kyc.", "practice.membership.")):

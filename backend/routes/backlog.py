@@ -1675,17 +1675,19 @@ async def _staff_user_lookup(db, user: Dict[str, Any], staff_user_id: Optional[s
                              require_current: bool = True) -> Optional[Dict[str, Any]]:
     if not staff_user_id:
         return None
+    fence = {
+        "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
+        "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
+    } if require_current else {}
     row = await db.users.find_one(
-        {
-            "id": staff_user_id,
-            "barn_id": user.get("barn_id") or DEFAULT_BARN_ID,
-            "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)},
-        },
+        {"id": staff_user_id, **fence},
         {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "email": 1, "role": 1},
     )
     # FF-22-R008: a suspended, pending or ended account takes no new shifts,
     # handoffs or time entries. Its existing records keep their stable id and
-    # stay editable (require_current=False), so they can still be closed out.
+    # stay editable (require_current=False), so they can still be closed out,
+    # including a guest's clock-in and those of staff whose home barn has moved:
+    # the caller only passes False for an id already on a record of this barn.
     if not row or (require_current and not principal_is_current(row)):
         return None
     return {key: row.get(key) for key in ("id", "full_name", "email", "role")}
@@ -1783,11 +1785,21 @@ async def _normalize_training_plan_identity_data(
         normalized["horse_name"] = horse.get("name") or horse["id"]
 
     trainer_user_id = normalized.get("trainer_user_id")
-    if (user.get("role") or "").strip().lower() == "trainer":
+    from core.training_plan_notes import MANAGEMENT_ROLES
+    role = (user.get("role") or "").strip().lower()
+    manages = role in MANAGEMENT_ROLES  # anyone else with training:write holds it by delegation
+    holder = (previous or {}).get("trainer_user_id")
+    # A plan another trainer holds isn't taken by naming yourself or clearing them: may_set would then read the new name as
+    # its only trainer, and the holder's private notes could reach owners. Moving a plan is management's.
+    if role == "trainer":
         if trainer_user_id and trainer_user_id != user.get("id"):
             raise HTTPException(403, "Trainer can only assign their own trainer id")
+        if holder not in (None, "", user.get("id")):
+            raise HTTPException(403, "This plan belongs to another trainer. Barn management can move it.")
         trainer_user_id = user.get("id")
         normalized["trainer_user_id"] = trainer_user_id
+    elif not manages and previous is not None and (trainer_user_id or None) != (holder or None):
+        raise HTTPException(403, "Barn management can move this plan.")
     if trainer_user_id:
         trainer = await _trainer_user_lookup(db, user, trainer_user_id)
         if trainer:
@@ -1801,6 +1813,19 @@ async def _normalize_training_plan_identity_data(
                 normalized["trainer_name"] = previous["trainer_name"]
         else:
             raise HTTPException(422, "Unknown trainer for training plan")
+    else:
+        # A name with no id behind it isn't typed in, and one whose trainer was cleared goes with them. Only a plan that
+        # never had an id keeps the name it was written with.
+        normalized.pop("trainer_name", None)
+        if previous is not None and not previous.get("trainer_user_id") and previous.get("trainer_name"):
+            normalized["trainer_name"] = previous["trainer_name"]
+
+    # The legacy trainer id decides who a plan's trainer is, so a request can't write one. It stays until management
+    # names a verified trainer, which replaces it; a trainer stamping their own id leaves the legacy trainer in place.
+    normalized.pop("trainer_id", None)
+    replaced = manages and trainer_user_id and trainer_user_id != holder
+    if previous is not None and previous.get("trainer_id") and not replaced:
+        normalized["trainer_id"] = previous["trainer_id"]
 
     return normalized
 
@@ -1951,7 +1976,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
-            doc = await arena_admission.create(db, doc)
+            from core.quick_add_commands import refusal_writes_nothing
+            async with refusal_writes_nothing():  # one transaction that a refusal aborts
+                doc = await arena_admission.create(db, doc)
             conflict = doc["data"]["conflict_details"]
         elif module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: place status, capacity and one place per horse, inside a fence.

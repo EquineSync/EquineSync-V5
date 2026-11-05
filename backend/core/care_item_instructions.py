@@ -161,33 +161,16 @@ async def guardian_of_minor_owner(db, user: Dict[str, Any], horse: Dict[str, Any
     return await _guardian_among(db, uid, guarded, guardian_scope)
 
 
-async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str) -> List[str]:
+async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str, *, known_only: bool = False) -> List[str]:
     """The barn's horses this person is a verified guardian for (guardian_of_minor_owner): owned, directly or
     through an owner record (in any barn), by a minor this person holds an active guardian link to. The minor is
     found as the message path finds them: any user field on the student profile (issue-login writes
     linked_user_id), a user account carrying the profile's id, or a rider row carrying it
     (minor_communication's rider fields)."""
     from core import leasee_grants as owners
-    from core import minor_safety
-    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
-    uid = user.get("id")
-    if not uid or not barn_id:
+    if not user.get("id") or not barn_id:
         return []
-    links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
-        {"guardian_user_id": uid, "status": "active"}, {"_id": 0, "student_profile_id": 1}).to_list(500)
-    student_ids = sorted({l.get("student_profile_id") for l in links if l.get("student_profile_id")})
-    if not student_ids:
-        return []
-    minors: Set[str] = set()
-    for profile in await db[minor_safety.STUDENT_PROFILE_COLLECTION].find(
-            {"id": {"$in": student_ids}}, {"_id": 0}).to_list(500):
-        minors |= {profile.get(f) for f in _STUDENT_USER_FIELDS if isinstance(profile.get(f), str) and profile.get(f)}
-    minors |= {u.get("id") for u in await db.users.find(
-        {"student_profile_id": {"$in": student_ids}}, {"_id": 0, "id": 1}).to_list(500) if u.get("id")}
-    riders = getattr(db, "riders", None)   # as minor_communication reads it: some test databases have none
-    if riders is not None:
-        for rider in await riders.find({"student_profile_id": {"$in": student_ids}}, {"_id": 0}).to_list(500):
-            minors |= {rider.get(f) for f in _RIDER_USER_FIELDS if isinstance(rider.get(f), str) and rider.get(f)}
+    minors = await guardian_ward_ids(db, user)
     if not minors:
         return []
     names = sorted(minors)
@@ -198,7 +181,32 @@ async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str) -> List[str
     fields = list(owners.OWNER_FIELDS) + list(owners.OWNER_LIST_FIELDS)
     candidates = await db.horses.find({"barn_id": barn_id, "$or": [{f: {"$in": named}} for f in fields]},
                                       {"_id": 0}).sort("id", 1).to_list(1000)
-    return [h["id"] for h in candidates if await guardian_of_minor_owner(db, user, h, barn_id)]
+    return [h["id"] for h in candidates if await guardian_of_minor_owner(db, user, h, barn_id, known_only=known_only)]
+
+
+async def guardian_ward_ids(db, user: Dict[str, Any]) -> Set[str]:
+    """The accounts this person holds an active guardian link to, as candidates: a caller still checks the link stands."""
+    from core import minor_safety
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
+    uid = user.get("id")
+    if not uid:
+        return set()
+    links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
+        {"guardian_user_id": uid, "status": "active"}, {"_id": 0, "student_profile_id": 1}).to_list(500)
+    student_ids = sorted({l.get("student_profile_id") for l in links if l.get("student_profile_id")})
+    if not student_ids:
+        return set()
+    minors: Set[str] = set()
+    for profile in await db[minor_safety.STUDENT_PROFILE_COLLECTION].find(
+            {"id": {"$in": student_ids}}, {"_id": 0}).to_list(500):
+        minors |= {profile.get(f) for f in _STUDENT_USER_FIELDS if isinstance(profile.get(f), str) and profile.get(f)}
+    minors |= {u.get("id") for u in await db.users.find(
+        {"student_profile_id": {"$in": student_ids}}, {"_id": 0, "id": 1}).to_list(500) if u.get("id")}
+    riders = getattr(db, "riders", None)   # as minor_communication reads it: some test databases have none
+    if riders is not None:
+        for rider in await riders.find({"student_profile_id": {"$in": student_ids}}, {"_id": 0}).to_list(500):
+            minors |= {rider.get(f) for f in _RIDER_USER_FIELDS if isinstance(rider.get(f), str) and rider.get(f)}
+    return minors
 
 
 async def speaks_for_horse(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:

@@ -292,14 +292,13 @@ def test_fifty_people_is_refused_so_the_owner_can_always_read_what_they_sent(on)
     on(scenario)
 
 
-def test_the_older_addressed_send_is_separate_and_this_switch_doesnt_govern_it(on_mongo, monkeypatch):  # noqa: F811
-    # Recorded so nobody reads the rules above as covering it: POST /messages with no horse takes any current barn member
-    # by id, from any role. A provider conversation depends on it. Whether to narrow it is a separate decision.
+def test_the_older_addressed_send_is_no_way_round_this_with_the_switch_off(on_mongo, monkeypatch):  # noqa: F811
     monkeypatch.setenv("COMMS_FEATURES", "")
 
     async def scenario(db, as_, seed, audits):
+        await adult(db)
         sent = await as_("owner-1").post("/api/messages", json={"subject": "s", "body": "b", "to_user_id": "trainer-1"})
-        assert sent.status_code == 200, sent.text
+        assert sent.status_code == 422 and await stored(db) == []
     on_mongo(scenario)
 
 

@@ -227,6 +227,15 @@ def test_owner_relationship_revocation_withholds_recovery_key():
     assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 404
 
 
+def test_an_owner_request_saying_what_the_appointment_is_saves_as_a_draft():
+    c, db, _ = client(user={"id": "owner", "barn_id": "barn", "role": "horse_owner"})
+    db.horses.rows.append({"id": "horse", "barn_id": "barn", "owner_id": "owner"})
+    opened = open_draft(c, "owner_request", subject_id="horse")
+    fields = {"request_type": "appointment_request", "preferred_contact": "app", "message": "Please check water"}
+    snapshot = {**fields, "submission": {"state": "unknown", "request_id": "owner-request-stable-id", "body": {**fields, "service_type": "care"}}}
+    assert put(c, opened, encrypted(opened, snapshot)).status_code == 200
+
+
 def test_owner_request_frozen_command_survives_until_receipt_is_reconciled():
     c, db, _ = client(user={"id": "owner", "barn_id": "barn", "role": "horse_owner"})
     db.horses.rows.append({"id": "horse", "barn_id": "barn", "owner_id": "owner"})
@@ -597,3 +606,22 @@ def test_an_owner_can_discard_their_private_copy_after_the_output_was_removed():
     assert c.get(route).status_code == 404
     discarded = c.delete(route, params={"expected_revision": 0})
     assert discarded.status_code == 200 and discarded.json()["discarded"], discarded.text
+
+
+@pytest.mark.parametrize("field,value", [("primary_owner_id", "owner"), ("owner_user_id", "owner"),
+                                         ("secondary_owner_ids", ["owner"]), ("owner_user_ids", ["owner"])])
+def test_a_co_owner_recovers_their_owner_request_draft(field, value):
+    c, db, _ = client(user={"id": "owner", "barn_id": "barn", "role": "horse_owner"})
+    db.horses.rows.append({"id": "horse", "barn_id": "barn", "owner_id": "someone-else", field: value})
+    opened = open_draft(c, "owner_request", subject_id="horse")
+    assert put(c, opened, encrypted(opened, {"request_type": "question", "preferred_contact": "app", "message": "Private"})).status_code == 200
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 200
+    db.horses.rows[0].pop(field)
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 404
+
+
+@pytest.mark.parametrize("field,value", [("lesson_id", "lesson_1"), ("start_fold", "earlier"), ("end_fold", "later")])
+def test_the_arena_form_saves_its_raw_fields_to_recovery(field, value):
+    """FF-19-R005, R007: these are on the form but not the display registry, so a draft holding one failed to sync."""
+    recovery.validate_payload("quick_add_arena_schedule", {"form": {"arena_name": "Indoor", field: value}, "submission": None})
+

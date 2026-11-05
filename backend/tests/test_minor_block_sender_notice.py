@@ -97,6 +97,7 @@ def test_staff_sender_is_told_which_student_has_no_birthdate_and_how_to_fix_it(m
 
 def test_a_non_staff_sender_gets_the_direction_but_no_student_names():
     db = _aunt_also_guards_an_unknown_age_student(_db())
+    db.messages.rows.append({"id": "m-prior", "barn_id": "barn-1", "from_user_id": "teen-1", "to_user_id": "aunt-1", "subject": "s", "body": "b"})
     r = _messages_client(db, AUNT).post("/api/messages", json=TEEN_MESSAGE)
     assert r.status_code == 403, r.text
     notice = r.json()["detail"]["notice"]
@@ -109,6 +110,7 @@ def test_with_c47_in_effect_a_non_staff_sender_may_not_message_a_minor_and_no_st
     """Founder C47 (COMMS_FEATURES=minor_sender_policy): refused before the guardian gates."""
     monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
     db = _aunt_also_guards_an_unknown_age_student(_db())
+    db.messages.rows.append({"id": "m-prior", "barn_id": "barn-1", "from_user_id": "teen-1", "to_user_id": "aunt-1", "subject": "s", "body": "b"})
     r = _messages_client(db, AUNT).post("/api/messages", json=TEEN_MESSAGE)
     assert r.status_code == 403, r.text
     assert r.json()["detail"]["code"] == "MINOR_MESSAGING_NOT_PERMITTED" and "hint" not in r.json()["detail"]

@@ -37,7 +37,7 @@ export const privateDraftHome = (adapter, subject, record, role) => {
     const tab = ['passport','correction','reconcile'].includes(name) ? 'identity' : name.startsWith('stall_') ? 'overview' : 'care';
     return `${horseHome}?tab=${tab}&careDraft=${name}${target}`;
   }
-  if (adapter.startsWith("admin_")) return adapter === "admin_assist_editor" ? "/admin/portal/assist" : adapter === "admin_support_editor" ? `/admin/portal/support?ticket=${encoded}` : adapter.startsWith("admin_facility_") ? `/admin/portal/facilities?facility=${encoded}` : `/admin/portal/users?user=${encoded}&action=${encodeURIComponent(record || "")}`;
+  if (adapter.startsWith("admin_")) return adapter === "admin_emergency_access_editor" ? "/admin/portal/emergency-access" : adapter === "admin_assist_editor" ? "/admin/portal/assist" : adapter === "admin_support_editor" ? `/admin/portal/support?ticket=${encoded}` : adapter.startsWith("admin_facility_") ? `/admin/portal/facilities?facility=${encoded}` : `/admin/portal/users?user=${encoded}&action=${encodeURIComponent(record || "")}`;
   if (adapter.startsWith("provider_") && adapter.endsWith("_editor")) return "/dashboard/service-provider";
   if (adapter.startsWith('document_editor_')) return adapter === 'document_editor_scan' ? '/mobile-readiness' : `${horseHome}?tab=care`;
   const quickHomes = {

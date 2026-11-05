@@ -159,7 +159,218 @@ def test_a_correction_needs_its_own_approval(client, isolated_app_database, on):
     item, _ = managed(client, visit["id"])
     assert item["result"]["notes"] == "Corrected: no swelling"
     assert "notes" not in item["result_history"][0]                       # version 1's words were never shared
-    assert db.provider_visit_word_shares.count_documents({"status": "active"}) == 2
+    assert db.provider_visit_word_shares.count_documents({"status": "active"}) == 1      # version 1's ended with its words
+
+
+def test_a_correction_that_leaves_the_words_alone_keeps_the_approval(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    approval = db.provider_visit_word_shares.find_one({"status": "active"})["id"]
+    result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    item, text = managed(client, visit["id"])
+    assert WORDS["notes"] in text                                        # still shared with the barn
+    assert WORDS["notes"] in str(ledger(client))                         # and on the care ledger, at the new version
+    row = db.provider_visit_word_shares.find_one({"id": approval})
+    assert (row["status"], row["result_version"], row["carried_from"]) == ("active", 2, [1])
+    assert db.provider_visit_word_shares.count_documents({}) == 1
+
+
+def test_a_correction_that_changes_the_words_withdraws_the_approval(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    approval = db.provider_visit_word_shares.find_one({"status": "active"})["id"]
+    result(client, v1, notes="Corrected: no swelling", corrects_version=1)
+    row = db.provider_visit_word_shares.find_one({"id": approval})
+    assert (row["status"], row["withdrawn_by"], row["ended_by_version"]) == ("withdrawn", "provider_correction", 2)
+    assert "holds" not in row
+    assert WORDS["notes"] not in str(ledger(client))
+    assert db.horse_provider_visit_word_withdrawals.count_documents({"approval_id": approval}) == 1   # for good
+    assert share(client, OWNER, visit, version=2).status_code == 200                # approving again is a new approval
+    assert db.provider_visit_word_shares.find_one({"status": "active"})["id"] != approval
+
+
+def test_clearing_a_shared_word_is_a_change(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    result(client, v1, notes=None, corrects_version=1)
+    assert db.provider_visit_word_shares.count_documents({"status": "active"}) == 0
+
+
+def test_a_result_leaving_completed_with_its_words_keeps_the_approval_for_when_it_returns(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    v2 = result(client, v1, outcome="partial", corrects_version=1)
+    _, text = managed(client, visit["id"])
+    assert WORDS["notes"] not in text                                    # a share stands only on a completed result
+    assert WORDS["notes"] not in str(ledger(client))
+    result(client, v2, corrects_version=2)
+    _, text = managed(client, visit["id"])
+    assert WORDS["notes"] in text and WORDS["notes"] in str(ledger(client))
+
+
+def test_an_owners_own_withdrawal_stands_through_a_correction(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    assert withdraw(client, OWNER, visit).status_code == 200
+    result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    _, text = managed(client, visit["id"])
+    assert WORDS["notes"] not in text and WORDS["notes"] not in str(ledger(client))
+    row = db.provider_visit_word_shares.find_one({})
+    assert (row["status"], row["result_version"]) == ("withdrawn", 1)     # not moved, and not ended by the provider
+    assert row["withdrawn_by"] == OWNER
+
+
+def test_without_service_closure_a_correction_changes_nothing_here(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,word_sharing")
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    result(client, v1, notes="Corrected", corrects_version=1)
+    row = db.provider_visit_word_shares.find_one({})
+    assert (row["status"], row["result_version"]) == ("active", 1)
+    _, text = managed(client, visit["id"])
+    assert WORDS["notes"] not in text                                    # hidden on the old version, as before this rule
+
+
+def missed_once(monkeypatch):
+    """The step that follows a correction doesn't run for the next write, as if it had crashed."""
+    from core import provider_word_sharing as ws
+    real = ws.follow_correction
+
+    async def boom(*args, **kwargs):
+        monkeypatch.setattr(ws, "follow_correction", real)
+        raise RuntimeError("lost")
+    monkeypatch.setattr(ws, "follow_correction", boom)
+
+
+def test_words_changed_and_changed_back_are_still_a_change(client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    approval = db.provider_visit_word_shares.find_one({})["id"]
+    missed_once(monkeypatch)
+    v2 = result(client, v1, notes="Changed", corrects_version=1)     # the change is saved, but nothing followed it
+    assert db.provider_visit_word_shares.find_one({"id": approval})["status"] == "active"
+    result(client, v2, notes=WORDS["notes"], corrects_version=2)     # back to the words the owner approved
+    row = db.provider_visit_word_shares.find_one({"id": approval})
+    assert (row["status"], row["withdrawn_by"]) == ("withdrawn", "provider_correction")
+    _, text = managed(client, visit["id"])
+    assert WORDS["notes"] not in text and WORDS["notes"] not in str(ledger(client))
+
+
+def test_an_unchanged_correction_missed_once_is_kept_by_the_next(client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    missed_once(monkeypatch)
+    v2 = result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    result(client, v2, follow_up_due="2026-12-02", corrects_version=2)
+    row = db.provider_visit_word_shares.find_one({})
+    assert (row["status"], row["result_version"], row["carried_from"]) == ("active", 3, [1])
+    _, text = managed(client, visit["id"])
+    assert WORDS["notes"] in text and WORDS["notes"] in str(ledger(client))
+
+
+def test_an_approval_care_holds_as_withdrawn_is_never_kept(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    approval = db.provider_visit_word_shares.find_one({})["id"]
+    db.horse_provider_visit_word_withdrawals.insert_one({"_id": "crashed", "approval_id": approval})   # Care went first
+    result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    assert db.provider_visit_word_shares.find_one({"id": approval})["status"] == "withdrawn"
+    _, text = managed(client, visit["id"])
+    assert WORDS["notes"] not in text
+
+
+def test_a_leftover_approval_never_comes_back_after_the_owner_withdraws(client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    first = db.provider_visit_word_shares.find_one({})["id"]
+    missed_once(monkeypatch)
+    v2 = result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    assert share(client, OWNER, visit, version=2).status_code == 200   # two holding approvals, as a race leaves them
+    assert withdraw(client, OWNER, visit).status_code == 200           # ends the newest
+    result(client, v2, follow_up_due="2026-12-02", corrects_version=2)
+    row = db.provider_visit_word_shares.find_one({"id": first})
+    assert (row["status"], row["result_version"]) == ("withdrawn", 1)
+    _, text = managed(client, visit["id"])
+    assert WORDS["notes"] not in text and WORDS["notes"] not in str(ledger(client))
+
+
+def test_a_failed_later_approval_doesnt_end_a_kept_one(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    db.provider_visit_word_shares.insert_one({"id": "pvws_failed", "visit_id": visit["id"], "horse_id": "ws-h1",
+                                              "result_version": 5, "status": "failed", "barn_id": BARN})
+    result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    row = db.provider_visit_word_shares.find_one({"id": {"$ne": "pvws_failed"}})
+    assert (row["status"], row["result_version"]) == ("active", 2)
+
+
+def test_a_new_approval_in_the_way_ends_the_old_one(client, isolated_app_database, on, monkeypatch):
+    from core import provider_word_sharing as ws
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    first = db.provider_visit_word_shares.find_one({})["id"]
+    real = ws.follow_correction
+
+    async def owner_gets_there_first(database, row, horse_id):
+        await database[ws.COLLECTION].insert_one({"id": "pvws_second", "visit_id": row["id"], "horse_id": horse_id, "result_version": 2,
+                                                  "status": "pending", "holds": True, "barn_id": BARN})
+        return await real(database, row, horse_id)
+    monkeypatch.setattr(ws, "follow_correction", owner_gets_there_first)
+    result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    row = db.provider_visit_word_shares.find_one({"id": first})
+    assert (row["status"], row["withdrawn_by"]) == ("withdrawn", "provider_correction")
+    assert db.provider_visit_word_shares.count_documents({"holds": True}) == 1
+
+
+def test_the_audit_names_the_approval_and_only_what_happened(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    approval = db.provider_visit_word_shares.find_one({})["id"]
+    v2 = result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    result(client, v2, notes="Changed", corrects_version=2)
+    actions = {row["action"]: row for row in db.audit_log.find({"action": {"$regex": "on_correction$"}}, {"_id": 0})}
+    assert set(actions) == {"provider_visit.words_kept_on_correction", "provider_visit.words_withdrawn_on_correction"}
+    assert all(row["metadata"]["share_id"] == approval for row in actions.values())
+
+
+def test_the_audit_says_nothing_of_an_approval_that_ended_in_the_same_moment(client, isolated_app_database, on, monkeypatch):
+    from core import provider_word_sharing as ws
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+
+    async def owner_withdrew_first(*args):
+        return False
+    monkeypatch.setattr(ws, "_carry", owner_withdrew_first)
+    result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    assert db.audit_log.count_documents({"action": {"$regex": "on_correction$"}}) == 0
 
 
 def test_only_a_completed_result_with_words_can_be_shared(client, isolated_app_database, on):

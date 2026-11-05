@@ -212,9 +212,9 @@ def test_life_facts_join_on_the_day_they_assert_behind_their_switch(client, isol
     db = isolated_app_database
     _seed(db)
     db.horse_life_facts.insert_many([
-        {"id": "f-birth", "horse_id": "h_comet", "barn_id": BARN, "event": "birth", "source": "reported", "asserted_date": "2015-04-02",
+        {"id": "f-birth", "request_id": "f-birth", "horse_id": "h_comet", "barn_id": BARN, "event": "birth", "source": "reported", "asserted_date": "2015-04-02",
          "recorded_at": "2026-10-01T15:00:00+00:00", "superseded_by": None, "note": "Breeder's word"},
-        {"id": "f-ret", "horse_id": "h_comet", "barn_id": BARN, "event": "retirement", "source": "observed", "asserted_date": "2024",
+        {"id": "f-ret", "request_id": "f-ret", "horse_id": "h_comet", "barn_id": BARN, "event": "retirement", "source": "observed", "asserted_date": "2024",
          "recorded_at": "2026-10-02T15:00:00+00:00", "superseded_by": None}])
     admin = _headers(ADMIN, "admin")
     monkeypatch.delenv(hlc_features.ENV_VAR, raising=False)

@@ -198,6 +198,7 @@ for _adapter, _module in QUICK_MODULE_ADAPTERS.items():
 FORM_FIELDS["quick_add_handoff_reports"].update({"outgoing_staff_user_id", "incoming_staff_user_id", "priority", "status"})
 FORM_FIELDS["quick_add_staff_scheduling"].add("staff_user_id")
 FORM_FIELDS["quick_add_time_clock"].add("staff_user_id")
+FORM_FIELDS["quick_add_arena_schedule"].update({"lesson_id", "start_fold", "end_fold"})
 FORM_FIELDS["quick_add_training_plans"].update({"horse_id", "trainer_user_id"})
 FORM_FIELDS.update({
     "quick_add_inventory": {"category", "name", "quantity", "unit", "reorder_at", "vendor", "cost_per_unit", "notes"},
@@ -363,7 +364,7 @@ def validate_payload(adapter, payload, context=None):
         elif adapter == "owner_request":
             _object(payload["submission"], {"state", "request_id", "body"})
             if "body" in payload["submission"]:
-                _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact"})
+                _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact", "service_type"})
         elif adapter == "engine_turnout":
             # Exact complete/skip bodies and source binding are checked by
             # the owning registered module above; this is not a generic send.
@@ -549,7 +550,8 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             # FF-07-R004: a lessee through the lease itself, not the horse's lessee_user_ids.
             from core.provider_lessee_reads import is_active_lessee
             lessee = await is_active_lessee(db, user, horse)
-            owner = lessee or user["id"] in [horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])]
+            from core.leasee_grants import is_owner_of
+            owner = lessee or is_owner_of(user, horse)
             # B7-5, as horse_ledger's owner request contract: a verified guardian through a link that stands.
             from core import care_item_instructions as cii
             guardian = lessee or (role == "parent" and await cii.guardian_of_minor_owner(db, user, horse, barn))
