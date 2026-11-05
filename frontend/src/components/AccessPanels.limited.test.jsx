@@ -62,7 +62,7 @@ test("the lease list shows each lease's state, not who holds it, and offers no a
   expect(mockEnabled[mockEnabled.length - 1]).toBe(false);
 });
 
-test("someone who can issue keeps their draft on both lists", async () => {
+test("the draft editor is on for someone who can issue, on both lists", async () => {
   api.get.mockResolvedValue({ data: {
     items: [], viewer_role: "owner", owner_controls: true, people_shown: true, listing: { state: "not_listed" }, no_hide_rule: "x",
     categories: [], redactions: [], active_viewer_user_ids: [], removed_custodian_user_ids: [], custodian_removals: [],

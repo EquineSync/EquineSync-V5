@@ -21,17 +21,19 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   const editor = useCareEditor({ name: "emergency", subjectId: horseId, form, setForm,
     enabled: Boolean(data?.can_edit), label: "Emergency veterinary authorization",
-    onSuccess: async () => { await load(); setEditing(false); setReviewed(false); }, onRestore: () => { setEditing(true); setReviewed(false); }, onLock: () => { setData(null); setEditing(false); } });
+    onSuccess: async () => { await load(); setEditing(false); setReviewed(false); setJustSaved(true); }, onRestore: () => { setEditing(true); setReviewed(false); setJustSaved(false); }, onLock: () => { setData(null); setEditing(false); } });
   const read = editor.read;
   const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId, read]);
   useEffect(() => { load(); }, [load]);
   if (!data) return null;
-  // A saved authorization keeps its private copy: saying so on the closed card would read as if the save hadn't happened.
-  const settled = !editing && ["ready", "account", "device"].includes(editor.recovery?.status) && !editor.recovery?.retainedCopies
-    && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
-  const begin = () => { setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
+  // A saved authorization keeps its private copy: saying so straight after the save would read as if it hadn't happened.
+  // Only after a save: a closed card can also hold a draft someone kept on purpose, and that's theirs to see.
+  const settled = justSaved && !editing && ["ready", "account", "device"].includes(editor.recovery?.status) && !editor.recovery?.error
+    && !editor.recovery?.retainedCopies && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
+  const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled || !reviewed) return; setBusy(true);
     try { const r = await editor.execute("save", form); if (!r) return; await load(); setEditing(false); toast.success("Emergency authorization saved"); }
