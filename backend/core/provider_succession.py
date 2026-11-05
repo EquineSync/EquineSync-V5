@@ -204,7 +204,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
             "status": PENDING, "expires_at": expires, "grant_id": None, "decided_at": None,
             "created_at": now.isoformat(), "version": 1})
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
-        for owner_id in hlg.other_owner_ids(horse, None):   # any one of them decides (founder C98)
+        for owner_id in await hlg.other_owner_ids(db, horse, None):   # any one of them decides (founder C98)
             await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": owner_id, "event_id": succession["id"], "barn_id": horse.get("barn_id"),
                 "event_type": "provider_succession.requested", "category": "providers",
@@ -311,7 +311,7 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
     updates: Dict[str, Any] = {"status": DECLINED if decision == "decline" else ACCEPTED,
                                "decided_at": _now().isoformat(), "decided_by": user["id"],
                                "decided_by_name": user.get("full_name"),
-                               "owners_at_decision": hlg.other_owner_ids(horse, None)}
+                               "owners_at_decision": await hlg.other_owner_ids(db, horse, None)}
     if premise:
         updates["premise"] = premise
     if decision == "accept":
@@ -380,7 +380,7 @@ async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: st
 async def _tell_other_owners(db, horse: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any], outcome: str) -> None:
     """One decision stands for every owner (founder C98), so the others are told who made it."""
     name = user.get("full_name") or "A co-owner"
-    for owner_id in hlg.other_owner_ids(horse, user.get("id")):
+    for owner_id in await hlg.other_owner_ids(db, horse, user.get("id")):
         await _notify(db, owner_id, row, f"{name} {outcome} the handover for {horse.get('name') or 'your horse'}",
                       f"The handover from {row.get('predecessor_name') or 'the previous provider'} to "
                       f"{row.get('successor_name') or 'the new provider'} was {outcome}.",

@@ -879,10 +879,23 @@ async def _whose_standing(db, decider: Dict[str, Any], horse: Dict[str, Any]) ->
     return decider
 
 
-def other_owner_ids(horse: Dict[str, Any], user_id: Optional[str]) -> List[str]:
-    """Everyone else the horse names as owner. Any one of them decides (founder C98), so each is told."""
+async def other_owner_ids(db, horse: Dict[str, Any], user_id: Optional[str]) -> List[str]:
+    """Everyone else who owns the horse. Any one of them decides (founder C98), so each is told. An owner record stands
+    for its own people, never a paying-account link (founder C27): a notice to the record's id reaches nobody."""
     from core.provider_care_reminders import owner_user_ids
-    return [uid for uid in owner_user_ids(horse) if uid != user_id]
+    named = owner_user_ids(horse)
+    records = {row["id"]: row for row in await db.owners.find(
+        {"id": {"$in": named}}, {"_id": 0, "id": 1, **{field: 1 for field in fd08.RECORD_PEOPLE_FIELDS}}).to_list(len(named))} if named else {}
+    people: List[str] = []
+    for uid in named:
+        row = records.get(uid)
+        if row is None:
+            people.append(uid)
+            continue
+        for field in fd08.RECORD_PEOPLE_FIELDS:
+            value = row.get(field)
+            people.extend(value if isinstance(value, list) else [value])
+    return list(dict.fromkeys(uid for uid in people if uid and uid != user_id))
 
 
 async def horse_owner_user(db, horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -945,7 +958,7 @@ async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any
                               target_role=target_role, reason=reason, successor=successor, standing=standing,
                               now=current)
     from core.access_editor_commands import final_insert
-    if not other_owner_ids(horse, initiator.get("id")):
+    if not await other_owner_ids(db, horse, initiator.get("id")):
         await final_insert(db, REMOVAL_COLLECTION, doc)
     else: await db[REMOVAL_COLLECTION].insert_one(dict(doc))
     await audit.record(
@@ -1171,7 +1184,7 @@ async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reas
     current = now or now_utc()
     history = list(row.get("history") or []) + [_history("cancelled", actor.get("id"), current, reason=reason)]
     # As request_removal: while another owner is still to be told, the notice is the action's final proof.
-    final = None if other_owner_ids(horse, actor.get("id")) else {"id": row["id"], "status": REMOVAL_CANCELLED}
+    final = None if await other_owner_ids(db, horse, actor.get("id")) else {"id": row["id"], "status": REMOVAL_CANCELLED}
     await _claim_removal(db, row, {"status": REMOVAL_CANCELLED, "cancelled_at": iso(current), "history": history,
                                    "updated_at": iso(current)}, final_result=final)
     await audit.record(

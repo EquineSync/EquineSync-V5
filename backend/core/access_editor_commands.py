@@ -68,8 +68,10 @@ def register(router, db, get_current_user, group, namespace):
                 from core import horse_ledger_grants as hlg
                 horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
                 row = await db[hlg.REMOVAL_COLLECTION].find_one({'id': body.get('removal_id'), 'horse_id': context['subject_id']}, {'_id': 0})
-                if horse and row and await hlg.recused_from_removal(db, user, horse, row, row.get('successor_user_id')):
-                    raise HTTPException(403, hlg.REMOVAL_RECUSAL)  # before the receipt is claimed
+                # Before the receipt is claimed. Someone who opened it without deciding may still take it back.
+                if horse and row and await hlg.decides_as_owner(db, user, horse) \
+                        and await hlg.recused_from_removal(db, user, horse, row, row.get('successor_user_id')):
+                    raise HTTPException(403, hlg.REMOVAL_RECUSAL)
             if name=='access_ledger' and action=='approve_removal':
                 # FF-07-R006: a stale request or a wrong grant choice is refused
                 # before the receipt is claimed, never held as an unknown attempt.

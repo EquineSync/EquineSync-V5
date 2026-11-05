@@ -263,7 +263,8 @@ def test_a_cancel_through_the_editor_tells_the_other_owners_and_a_lost_notice_st
     rid = asked(client)
     r = editor_cancel(client, OWNER, rid, "editor-cancel-1")
     assert r.status_code == 200, r.text
-    assert world.notifications.find_one({"event_type": "custodian_removal.cancelled"})
+    told = {n["user_id"] for n in world.notifications.find({"event_type": "custodian_removal.cancelled"})}
+    assert told and told <= {TEEN, MUM}, told                         # the minor co-owner's side, and nobody else
 
 
 @pytest.mark.parametrize("others,final", [(["su-second"], False), ([], True)])
@@ -285,9 +286,61 @@ def test_a_cancel_holds_its_final_proof_back_while_an_owner_is_to_be_told(monkey
             return {"id": "rm"}
     monkeypatch.setattr(hlg, "_claim_removal", claim)
     monkeypatch.setattr(hlg.audit, "record", noted)
-    monkeypatch.setattr(hlg, "other_owner_ids", lambda _horse, _uid: others)
+    async def told(_db, _horse, _uid):
+        return others
+    monkeypatch.setattr(hlg, "other_owner_ids", told)
     asyncio.run(hlg.cancel_removal({hlg.REMOVAL_COLLECTION: Rows()}, row={"id": "rm"}, actor={"id": OWNER}, reason=None, horse={"id": "su-h1"}))
     assert (seen["final_result"] is not None) is final
+
+
+def test_an_owner_record_is_told_through_its_own_people_and_not_a_payer(client, world):
+    world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_ids": [OWNER, NEW_COACH], "account_user_id": OTHER_PARENT})
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": "rec-own"}, "$unset": {"secondary_owner_ids": ""}})
+    rid = asked(client)
+    assert client.post(f"{REMOVALS}/{rid}/cancel", headers=h(OWNER), json={}).status_code == 200
+    told = {n["user_id"] for n in world.notifications.find({"event_type": "custodian_removal.cancelled"})}
+    assert told == {NEW_COACH}, told
+
+
+def test_the_list_of_owners_holds_a_records_people_and_never_its_payer():
+    import asyncio
+
+    from core import horse_ledger_grants as hlg
+
+    class Owners:
+        def find(self, *_a):
+            return self
+
+        async def to_list(self, _n):
+            return [{"id": "rec-own", "user_ids": ["person-a", "person-b"], "account_user_id": "payer"}]
+
+    class Db:
+        owners = Owners()
+    people = asyncio.run(hlg.other_owner_ids(Db(), {"id": "h", "owner_id": "rec-own", "secondary_owner_ids": ["direct"]}, "person-a"))
+    assert sorted(people) == ["direct", "person-b"]
+
+
+def test_staff_who_opened_a_transfer_naming_themselves_may_take_it_back(client, world, monkeypatch):
+    monkeypatch.setitem(ROLES, "su-mgr", ("barn_manager", BARN))
+    world.users.insert_one({"id": "su-mgr", "email": "mgr@example.test", "full_name": "Mgr", "role": "barn_manager", "barn_id": BARN,
+                            "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    r = client.post(REMOVALS, headers=h("su-mgr"), json={"target_user_id": COACH, "reason": "Moving to another program", "successor_user_id": "su-mgr"})
+    assert r.status_code == 200, r.text
+    rid = r.json()["removal"]["id"]
+    assert client.post(f"{REMOVALS}/{rid}/cancel", headers=h("su-mgr"), json={}).status_code == 200
+
+
+def test_an_owner_on_a_record_cant_be_named_for_removal(client, world):
+    world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": COACH})
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["rec-own"]}})
+    r = client.post(REMOVALS, headers=h(OWNER), json={"target_user_id": COACH, "reason": "Moving to another program"})
+    assert r.status_code == 409 and "owns this horse" in r.text
+
+
+def test_a_cancels_saved_notices_can_be_repaired(client, world):
+    # The repair route exists for this action: an unknown attempt is its own 404, not an unrouted path.
+    r = client.get("/api/editor-commands/care_editor_access_ledger/cancel_removal/no-such-attempt/local-notices", headers=h(OWNER))
+    assert r.status_code == 404 and "Saved access action unavailable" in r.text
 
 
 def test_a_recused_guardians_cancel_leaves_no_pending_receipt(client, world):
