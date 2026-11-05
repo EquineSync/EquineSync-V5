@@ -268,8 +268,8 @@ def _share_bad(code: str, message: str) -> HTTPException:
 async def share_approved_words(db, *, barn_id: str, visit_id: str, horse_id: str, result_version: int,
                                approval: Dict[str, Any], words: Dict[str, Any]) -> Dict[str, Any]:
     """Providers recorded the owner's approval of this horse's result version: keep the provider's words on the
-    entry at exactly that version. A different version, or a retracted entry, is refused (a correction must be
-    approved again). The same approval again is a replay; another approval while one stands is refused; an approval
+    entry at exactly that version. A different version, or a retracted entry, is refused (Providers moves an
+    approval to a correction that leaves the words unchanged, and sends it again at that version). The same approval again is a replay; another approval while one stands is refused; an approval
     that was withdrawn, even before this call arrived, is refused for good, so no retry brings the words back."""
     barn_id, horse_id, visit_id = _id(barn_id, "barn_id"), _id(horse_id, "horse_id"), _id(visit_id, "visit_id")
     if not isinstance(result_version, int) or isinstance(result_version, bool) or result_version < 1:
