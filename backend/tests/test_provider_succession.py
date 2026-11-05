@@ -969,12 +969,40 @@ def test_a_successor_on_the_owner_side_isnt_told_as_an_owner(client, isolated_ap
     assert _named(db, NEXT, "provider_succession.declined_by_owner") == []
 
 
-def test_a_successors_notice_names_the_owner_when_nothing_hides_them(client, isolated_app_database, enabled):
+def test_the_successors_notice_never_names_who_decided(client, isolated_app_database, enabled):
+    """Not even with nothing hidden on this request: a grant they already hold may hide the owner."""
+    db = seed(isolated_app_database)
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"redactions": []}})
+    db.horse_access_grants.insert_one({
+        "id": "su-g-next", "barn_id": BARN, "horse_id": "su-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": NEXT, "granted_by_user_id": OWNER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": ["owner_identity"], "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+    handover(client)
+    assert _bella(client)["grant_terms"]["hidden"] == []
+    assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
+    told = _named(db, NEXT, "provider_succession.accepted")
+    assert len(told) == 1 and "The owner accepted" in told[0]["summary"] and OWNER.title() not in str(told[0])
+
+
+def test_accepting_opens_up_nothing_hidden_from_the_successor_now(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horse_access_grants.insert_one({    # another grantor's: not this owner's to count as already given
+        "id": "su-g-other", "barn_id": BARN, "horse_id": "su-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": NEXT, "granted_by_user_id": OWNER2, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": ["emergency_contacts", "owner_identity"], "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+    handover(client)
+    assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
+    made = db.horse_access_grants.find_one({"grantee_user_id": NEXT, "horse_id": "su-h1", "granted_by_user_id": OWNER})
+    assert sorted(made["redactions"]) == ["emergency_contacts", "owner_identity"]
+
+
+def test_a_successor_with_no_access_gets_exactly_the_shown_redactions(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     handover(client)
-    duke = next(r for r in requests_for(client, OWNER2) if r["horse_id"] == "su-h2")
-    assert decide(client, OWNER2, duke["id"]).status_code == 200
-    assert f"{OWNER2.title()} accepted" in _named(db, NEXT, "provider_succession.accepted")[0]["summary"]
+    assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
+    assert db.horse_access_grants.find_one({"grantee_user_id": NEXT, "horse_id": "su-h1"})["redactions"] == ["owner_identity"]
 
 
 def test_a_successors_notice_names_the_barn_the_horse_is_in(client, isolated_app_database, enabled):
@@ -1052,7 +1080,7 @@ def test_handover_notices_open_the_horses_page_and_promise_only_whats_true(clien
     bella = next(n for n in asked if "su-h1" in n["subject_horse_ids"])
     assert bella["link"] == "/owner/horses/su-h1#provider-handover"
     # The handover pass ends the old provider's own access on the date, accepted or not.
-    assert "Nothing changes" not in bella["summary"] and "They get no access to Bella unless it's accepted." in bella["summary"]
+    assert "Nothing changes" not in bella["summary"] and "This handover gives them nothing on Bella unless it's accepted." in bella["summary"]
     rid = next(r["id"] for r in requests_for(client, OWNER) if r["horse_id"] == "su-h1")
     assert decide(client, OWNER, rid).status_code == 200
     told = _named(db, STRANGER, "provider_succession.accepted_by_owner")

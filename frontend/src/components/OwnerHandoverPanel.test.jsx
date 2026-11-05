@@ -90,7 +90,7 @@ test("asks before accepting, sends the decision once, then shows what is true no
   show();
   fireEvent.click(await screen.findByTestId(`owner-handover-accept-${row.id}`));
   expect(api.post).not.toHaveBeenCalled();
-  expect(screen.getByTestId(`owner-handover-confirm-${row.id}`)).toHaveTextContent(`gets access to ${row.horse_name} now, on the terms above.`);
+  expect(screen.getByTestId(`owner-handover-confirm-${row.id}`)).toHaveTextContent(`gets this access to ${row.horse_name} now, on the terms above.`);
   serve(withRow({ status: "accepted", can_decide: false, decided_by_name: "Pvs-Owner", decided_at: "2026-11-05T08:00:00+00:00" }));
   fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Handover accepted."));

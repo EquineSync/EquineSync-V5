@@ -32,7 +32,7 @@ function Terms({ item }) {
       <div>{item.grant_terms?.hidden?.length > 0 ? `This access hides: ${item.grant_terms.hidden.join(", ")}. Access they already hold isn't changed.` : "This access hides nothing extra."}</div>
       <div>This access has no end date. Whoever accepts can end it later under Ledger access on this page.</div>
       {item.access_ends_on && <div>{item.predecessor_name || "The provider"}'s own access is set to end on {dayLabel(item.access_ends_on)}, whether or not this is accepted.</div>}
-      <div className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told. If nobody decides by {closesAt(item.expires_at)}, it expires and {successor} gets nothing.</div>
+      <div className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told. If nobody decides by {closesAt(item.expires_at)}, it expires and the handover gives {successor} nothing.</div>
     </div>
   );
 }
@@ -74,7 +74,7 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
         <div className="mt-2 space-y-2" data-testid={`owner-handover-confirm-${item.id}`}>
           <p className="text-[13px] text-equine-ivory">
             {asking === "accept"
-              ? `${successor} gets access to ${item.horse_name || "this horse"} now, on the terms above.`
+              ? `${successor} gets this access to ${item.horse_name || "this horse"} now, on the terms above.`
               : `${successor} won't get access through this handover.${item.can_accept ? " You can still grant them access yourself under Ledger access." : ""}`}
           </p>
           <div className="flex gap-2 flex-wrap">
