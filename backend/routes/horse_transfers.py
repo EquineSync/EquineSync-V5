@@ -194,12 +194,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def _guards_the_horse(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
         """A verified guardian of a minor who owns the horse being transferred, as it stands now."""
         from core import care_item_instructions as cii
+        if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES:
+            return False   # an earlier sale of the horse isn't a later owner's to read
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
         return bool(horse) and await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True)
 
     async def _people_who_own(horse: Dict[str, Any]) -> List[str]:
-        """Each person who owns the horse now, as recorded with an acceptance, which rewrites the owner fields. Read for
-        notices, so a failed lookup never stops the stage they report."""
+        """Each person who owns the horse now: who's told, who sees an open transfer, and who an acceptance records, as it
+        rewrites the owner fields. A failed lookup never stops a stage."""
         try:
             return await owners.people_behind(db, continuity.owner_ids(horse))
         except Exception:  # noqa: BLE001 - as _notify
@@ -217,14 +219,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return [p for p in people if p != transfer.get("to_owner_user_id")]
 
     async def _owns_the_horse(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
-        """An owner in their own right, on a transfer still open: a guardian stands on their link (_guards_the_horse), and
-        an earlier sale of the horse isn't a later owner's to read."""
+        """An owner in their own right, on a transfer still open. A guardian stands on their link (_guards_the_horse)."""
         if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES:
             return False
-        from core import care_item_instructions as cii
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
-        return bool(horse) and await cii.owner_side_basis(db, user, horse, horse.get("barn_id") or "") in (
-            cii.OWNER_SIDE_OWNER, cii.OWNER_SIDE_RECORD)
+        return bool(horse) and user.get("id") in await _people_who_own(horse)
 
     async def _only_receiving(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
         """The receiving barn's management, before acceptance: transfer policy v1 keeps the horse's details from them."""
@@ -588,6 +587,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         current_horse = await db.horses.find_one(
             {"id": current_transfer.get("horse_id")}, {"_id": 0}
         )
+        guardian = await _guards_the_horse(current_user, current_transfer)
+        owns = await _owns_the_horse(current_user, current_transfer)
         require_current_preview(current_transfer, current_horse, current_user)
         if (
             authority(current_user) != initial_authority
@@ -698,8 +699,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             owner_side = await _owners_to_tell(transfer)
             answers = {person: await _who_can_accept(person, transfer.get("source_barn_id")) for person in owner_side}
             acting = sorted({g for _alone, guardians in answers.values() for g in guardians})
-            if current_owner in answers and answers[current_owner][0]:
-                tell_directly = [current_owner]
+            tell_directly = [p for p in await owners.people_behind(db, [current_owner]) if p in answers and answers[p][0]]
         except Exception:  # noqa: BLE001 - as _notify: a notice never undoes the stage it reports
             logger.exception("horse transfer notice failed for %s", transfer_id)
         await _notify(updated, "barn_approved_from", owner_side,

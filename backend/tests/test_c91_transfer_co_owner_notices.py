@@ -244,3 +244,38 @@ def test_an_owner_id_with_nobody_behind_it_gets_no_notice(client, isolated_app_d
     _approved_for_far_buyer(db, client)
     told = _told(db, "barn_approved_from")
     assert "co" in told and not {"rec_nobody", "nobody_at_all"} & set(told)
+
+
+def test_a_payer_on_an_adults_record_is_no_owner_either(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one(_person("payer", "parent", minor_status="adult"))
+    db.owners.insert_one({"id": "rec_adult", "barn_id": "barn_c103", "name": "Grown", "user_id": "buyer", "account_user_id": "payer"})
+    db.horses.update_one({"id": "h_both"}, {"$set": {"secondary_owner_ids": ["rec_adult"]}})
+    row = _approved_for_far_buyer(db, client)
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers("payer", "parent")).status_code == 404
+    assert client.get(f"/api/horse-transfers/{row['id']}/export-preview", headers=_headers("payer", "parent")).status_code == 404
+
+
+def test_an_owner_through_a_record_of_unknown_age_is_told_as_the_one_who_acts(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    _far_buyer(db)
+    db.users.insert_one(_person("via_record"))
+    db.student_profiles.insert_one({"id": "stu_via", "barn_id": "barn_c103", "full_name": "Via", "minor_status": "unknown", "user_id": "via_record",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    db.owners.insert_one({"id": "rec_via", "barn_id": "barn_c103", "name": "Via", "user_id": "via_record"})
+    db.horses.insert_one({"id": "h_via", "barn_id": "barn_c103", "name": "Via", "status": "active", "owner_id": "rec_via"})
+    db.horse_transfer_requests.insert_one({"id": "t_via", "horse_id": "h_via", "source_barn_id": "barn_c103", "destination_barn_id": "barn_c103_b",
+                                           "status": "owner_approved", "requires_barn_approval": True, "to_owner_user_id": "far_buyer",
+                                           "from_owner_user_id": "rec_via", "created_by_user_id": "via_record", "categories": []})
+    assert client.post("/api/horse-transfers/t_via/barn-approve", headers=_headers("manager", "barn_manager"), json={}).status_code == 200
+    assert _told(db, "barn_approved_from")["via_record"]["summary"] == "The new owner can accept it now."
+
+
+def test_an_earlier_sale_isnt_a_later_guardians_to_read_either(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.horse_transfer_requests.insert_one({"id": "t_old", "horse_id": "h_minor", "source_barn_id": "barn_c103", "status": "canceled", "to_owner_user_id": "buyer",
+                                           "from_owner_user_id": "someone_before", "created_by_user_id": "someone_before", "categories": []})
+    assert client.get("/api/horse-transfers/t_old", headers=_headers("guardian", "parent")).status_code == 404
