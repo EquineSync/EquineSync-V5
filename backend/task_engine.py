@@ -701,7 +701,7 @@ class TaskEngine:
     @staticmethod
     def _require_finite_cost(task: dict, body: CompleteBody) -> None:
         """A vet or farrier record reads this cost on done or partial, and float() takes "inf" and "NaN" from a dict body. It's checked
-        before the completion is written, as is an integer too large for a float. A word keeps its old path: the record is dropped and the completion stands."""
+        before the completion is written, as is an integer too large for a float. Anything else float() can't read, such as a word, keeps its old path: the record is dropped and the completion stands."""
         if task.get("category") not in ("vet", "farrier") or body.outcome not in ("done", "partial"):
             return
         try:
