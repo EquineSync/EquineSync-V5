@@ -1,15 +1,18 @@
-"""A whole number MongoDB can't hold is refused at the parser, and a Quick Add receipt can't stick on one.
+"""A whole number MongoDB can't hold is refused, and a Quick Add receipt can't stick on one.
 
-It used to reach the write and fail as a 500. Through the real routes and MongoDB.
+It used to reach the write and fail as a 500. The parser stops the plain number, and whatever gets past it ends at bson's own
+refusal. Through the real routes and MongoDB.
 """
 from __future__ import annotations
 
 import json
 
+import bson
 import pytest
-from fastapi import HTTPException
+from fastapi import FastAPI, HTTPException
+from fastapi.testclient import TestClient
 
-from core import request_numbers, safeguarding
+from core import quick_add_commands, refusal_detail, request_numbers, safeguarding
 from core.quick_add_commands import COLLECTION
 from routes.backlog import _not_finite
 from task_engine import CompleteBody, TaskEngine
@@ -64,10 +67,60 @@ def test_a_cost_on_a_task_that_never_reads_it_is_refused_too(client, db):
     assert db.task_completions.count_documents({}) == 0
 
 
-def test_a_float_field_is_held_to_it_too_and_an_exponent_still_passes():
-    with pytest.raises(HTTPException):
-        request_numbers.parse(b'{"hay_lbs": 100000000000000000000}')
-    assert request_numbers.parse(b'{"hay_lbs": 1e20, "x": 1e308}') == {"hay_lbs": 1e20, "x": 1e308}
+def test_a_float_field_is_held_to_it_too_and_an_exponent_still_passes(client, db):
+    too_large = client.post("/api/feed-templates", headers=MANAGER, content='{"meal": "morning", "hay_lbs": 100000000000000000000}')
+    assert too_large.status_code == 422 and too_large.json()["detail"][0]["type"] == "int_too_large"
+    assert client.post("/api/feed-templates", headers=MANAGER, content='{"meal": "morning", "hay_lbs": 1e20}').status_code in (200, 201)
+
+
+STRING_INTEGER = '{"name": "Probe", "owner_id": "e5_owner", "age": "9223372036854775808"}'
+
+
+def test_a_whole_number_sent_as_text_is_a_refusal_and_not_a_500(client, db):
+    response = client.post("/api/horses", headers=MANAGER, content=STRING_INTEGER)
+    assert response.status_code == 422 and response.json()["detail"] == refusal_detail.TOO_LARGE
+    assert db.horses.count_documents({"name": "Probe"}) == 0
+
+
+def test_a_quick_add_past_the_parser_releases_its_claim_so_the_form_can_try_again(client, db):
+    headers = {**MANAGER, "X-Editor-Request-ID": "quick-add-big-2"}
+    refused = client.post("/api/horses", headers=headers, content=STRING_INTEGER)
+    assert refused.status_code == 422 and refused.json()["code"] == "quick_add_rejected", refused.text
+    assert db[COLLECTION].count_documents({}) == 0
+    assert client.post("/api/horses", headers=headers, content='{"name": "Probe", "owner_id": "e5_owner", "age": 12}').status_code in (200, 201)
+
+
+def test_any_other_overflow_after_a_claim_keeps_it_held(client, db, monkeypatch):
+    async def broken(*_args, **_kwargs):
+        raise OverflowError("math range error")
+
+    monkeypatch.setattr(quick_add_commands, "insert_record", broken)
+    headers = {**MANAGER, "X-Editor-Request-ID": "quick-add-big-3"}
+    with pytest.raises(OverflowError):
+        client.post("/api/horses", headers=headers, content='{"name": "Probe", "owner_id": "e5_owner", "age": 12}')
+    assert db[COLLECTION].count_documents({"state": "pending"}) == 1
+
+
+def test_a_query_value_past_the_parser_is_a_refusal_and_not_a_500(client, db):
+    response = client.get("/api/audit-logs", params={"offset": 2 ** 63}, headers=_headers("e5_admin", "admin"))
+    assert response.status_code == 422 and response.json()["detail"] == refusal_detail.TOO_LARGE
+
+
+def test_bson_still_says_what_the_handler_looks_for():
+    with pytest.raises(OverflowError) as caught:
+        bson.encode({"a": 2 ** 63})
+    assert refusal_detail.too_large_to_store(caught.value)
+
+
+def test_any_other_overflow_stays_a_real_fault():
+    app = FastAPI()
+    refusal_detail.install(app)
+
+    @app.get("/a")
+    def a():
+        raise OverflowError("math range error")
+
+    assert TestClient(app, raise_server_exceptions=False).get("/a").status_code == 500
 
 
 def test_a_number_beyond_python_s_limit_answers_as_it_did(client, db):

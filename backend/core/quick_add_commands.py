@@ -63,12 +63,17 @@ async def refusal_writes_nothing():
     try:yield
     except StarletteHTTPException as refusal:
         request=CURRENT_REQUEST.get()
-        claim=request.scope.get('quick_add_key') if request else None
-        if claim and 400<=refusal.status_code<500 and not request.scope.get('quick_add_insert_started'):
-            await request.app.state.quick_add_db[COLLECTION].delete_one({'_id':claim['_id'],'state':'pending'})
-            request.scope.pop('quick_add_key',None)
-            request.scope['quick_add_claimed']=False
+        if request and 400<=refusal.status_code<500 and not request.scope.get('quick_add_insert_started'):
+            await release_claim(request)
         raise
+
+
+async def release_claim(request):
+    claim=request.scope.get('quick_add_key')
+    if claim:
+        await request.app.state.quick_add_db[COLLECTION].delete_one({'_id':claim['_id'],'state':'pending'})
+        request.scope.pop('quick_add_key',None)
+        request.scope['quick_add_claimed']=False
 
 async def recover_record(db,row):
     collection=SINGLE_RECORDS.get(row['adapter'])
@@ -159,6 +164,12 @@ class QuickAddRoute(APIRoute):
             except (StarletteHTTPException,RequestValidationError) as error:
                 if not refused_before_claim(request):raise
                 return rejected(error)
+            except OverflowError as error:
+                # bson refused the write while encoding it, so nothing reached the server and the attempt can be released.
+                if not refusal_detail.too_large_to_store(error):raise
+                await release_claim(request)
+                if not refused_before_claim(request):raise
+                return rejected(HTTPException(422,refusal_detail.TOO_LARGE))
             finally:CURRENT_REQUEST.reset(token)
         return run
 
