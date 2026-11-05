@@ -52,21 +52,23 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
 };
 
 export const StatusPill = ({ tone = "info", children, dot = false, ...rest }) => {
+  // Each fill is solid, so a pill reads the same on a card, a tinted panel or a horse photo. StatusPill.test.jsx holds every pair to 4.5:1.
   const map = {
-    success: "bg-equine-sage/12 text-equine-sage border-equine-sage/30",
-    warning: "bg-equine-amber/12 text-equine-amber border-equine-amber/30",
-    critical: "bg-equine-clay/12 text-equine-clay border-equine-clay/30",
-    info: "bg-equine-icy/12 text-equine-icyLight border-equine-icy/30",
-    brass: "bg-equine-icy/12 text-equine-icyLight border-equine-icy/35",
-    saddle: "bg-equine-lavenderSoft/12 text-equine-lilac border-equine-lavenderSoft/35",
-    neutral: "bg-equine-soft text-equine-platinum/85 border-equine-graphite/40",
+    success: "bg-equine-sageWash text-equine-sageInk border-equine-sage/30",
+    warning: "bg-equine-amberWash text-equine-amberInk border-equine-amber/30",
+    critical: "bg-equine-clayWash text-equine-clay border-equine-clay/30",
+    info: "bg-equine-icyWash text-equine-navyLift border-equine-icy/30",
+    brass: "bg-equine-icyWash text-equine-navyLift border-equine-icy/35",
+    saddle: "bg-equine-lilacWash text-equine-lilacInk border-equine-lavenderSoft/35",
+    neutral: "bg-equine-soft text-equine-inkMuted border-equine-graphite/40",
   };
+  const known = map[tone] ? tone : "neutral";     // a tone not listed here reads as neutral, never as no styling
   const dotColor = {
     success: "bg-equine-sage", warning: "bg-equine-amber", critical: "bg-equine-clay",
     info: "bg-equine-icyLight", brass: "bg-equine-icyLight", saddle: "bg-equine-lavenderSoft", neutral: "bg-equine-platinum/50",
-  }[tone];
+  }[known];
   return (
-    <span className={`pill ${map[tone]}`} {...rest}>
+    <span className={`pill ${map[known]}`} {...rest}>
       {dot && <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${dotColor}`} />}
       {children}
     </span>
