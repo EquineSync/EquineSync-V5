@@ -1042,6 +1042,45 @@ def test_a_left_over_row_doesnt_cancel_what_a_current_grant_hides(client, isolat
     assert sorted(made["redactions"]) == ["emergency_contacts", "owner_identity"]
 
 
+def test_a_grant_left_at_an_old_barn_isnt_counted_as_already_given(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horse_access_grants.insert_one({
+        "id": "su-g-old", "barn_id": OTHER_BARN, "horse_id": "su-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": NEXT, "granted_by_user_id": OWNER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": ["owner_identity"], "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+    assert client.get("/api/horses/su-h1", headers=h(NEXT)).status_code == 404    # it reaches nothing here
+    handover(client)
+    assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
+    assert client.get("/api/horses/su-h1", headers=h(NEXT)).status_code == 200    # accepting gave them access
+
+
+def test_a_grant_at_an_old_barn_keeps_what_it_hides_on_the_ledger_view(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"redactions": []}})
+    db.horse_access_grants.insert_one({
+        "id": "su-g-old", "barn_id": OTHER_BARN, "horse_id": "su-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": NEXT, "granted_by_user_id": OWNER2, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": ["owner_identity"], "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+    handover(client)
+    assert _bella(client)["grant_terms"]["redactions"] == ["owner_identity"]
+    assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
+    made = db.horse_access_grants.find_one({"grantee_user_id": NEXT, "horse_id": "su-h1", "granted_by_user_id": OWNER})
+    assert made["redactions"] == ["owner_identity"]
+
+
+def test_someone_who_cant_accept_reads_the_same_terms(client, family, enabled):
+    family.horse_access_grants.insert_one({
+        "id": "su-g-other", "barn_id": BARN, "horse_id": "su-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": NEXT, "granted_by_user_id": OWNER2, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": ["emergency_contacts"], "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+    handover(client)
+    assert _bella(client, "su-teen")["grant_terms"] == _bella(client)["grant_terms"]
+    assert "Emergency contacts" in _bella(client, "su-teen")["grant_terms"]["hidden"]
+
+
 def test_redactions_count_only_rows_that_reach_the_horses_barn():
     from core.provider_access import grant_redactions
     here = {"horse_id": "h", "barn_id": "now", "redactions": ["owner_identity"]}

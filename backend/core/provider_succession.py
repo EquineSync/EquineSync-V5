@@ -164,9 +164,11 @@ def _terms(redactions: List[str]) -> Dict[str, Any]:
 
 async def _issued_redactions(db, row: Dict[str, Any], horse: Dict[str, Any], successor: Dict[str, Any]) -> List[str]:
     """What accepting would hide: the departing provider's redactions and whatever is hidden from the successor now. A
-    provider sees through the least redacted of their grants, so this keeps accepting from opening anything up."""
-    now = grant_redactions(await provider_grants(db, successor), horse["id"], horse.get("barn_id"))
-    return sorted({*(row.get("redactions") or []), *now})
+    provider sees through the least redacted of their grants, so this keeps accepting from opening anything up, on the
+    reads that count a row from a barn the horse left (the ledger view) and on those that don't."""
+    grants = await provider_grants(db, successor)
+    return sorted({*(row.get("redactions") or []), *grant_redactions(grants, horse["id"], horse.get("barn_id")),
+                   *grant_redactions(grants, horse["id"])})
 
 
 def request_expiry(now: datetime, handover_on: date) -> datetime:
@@ -358,14 +360,14 @@ async def _choice(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str
            "access_ends_on": None, **({"note": None} if why == MINOR_REFUSAL else {})}
     if request_status(row) != PENDING:
         return out
+    refused = await _cannot_accept(db, row, horse)
+    if not refused:   # exactly what accepting issues, for everyone reading them
+        successor = await _current_provider(db, row["successor_user_id"])
+        out["grant_terms"] = _terms(await _issued_redactions(db, row, horse, successor))
     if why:
         return {**out, "cannot_decide_reason": why}
-    refused = await _cannot_accept(db, row, horse)
-    if refused:
-        return {**out, "can_decide": True, "cannot_accept_reason": refused, "access_ends_on": await _access_ends_on(db, row)}
-    successor = await _current_provider(db, row["successor_user_id"])
-    return {**out, "can_decide": True, "can_accept": True, "access_ends_on": await _access_ends_on(db, row),
-            "grant_terms": _terms(await _issued_redactions(db, row, horse, successor))}   # exactly what accepting issues
+    return {**out, "can_decide": True, "can_accept": not refused, "cannot_accept_reason": refused,
+            "access_ends_on": await _access_ends_on(db, row)}
 
 
 async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, request=None) -> Dict[str, Any]:
@@ -417,10 +419,12 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
         held = await db[hlg.COLLECTION].find_one(
             {"horse_id": horse["id"], "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER,
              "grantee_user_id": successor["id"], "granted_by_user_id": user["id"], "status": hlg.STATUS_ACTIVE},
-            {"_id": 0, "id": 1, "status": 1, "ends_at": 1, "redactions": 1})
-        # It counts only on the terms the owner was shown (P3a, P3b): no end date, and no fewer redactions.
+            {"_id": 0, "id": 1, "status": 1, "ends_at": 1, "redactions": 1, "barn_id": 1})
+        # It counts only on the terms the owner was shown (P3a, P3b): no end date, and no fewer redactions. And only
+        # where it reaches the horse: one left at a barn the horse moved from gives no access here.
         if held and hlg.effective_status(held) == hlg.STATUS_ACTIVE and not held.get("ends_at") \
-                and set(row.get("redactions") or []) <= set(held.get("redactions") or []):
+                and set(row.get("redactions") or []) <= set(held.get("redactions") or []) \
+                and held.get("barn_id") in (None, "", horse.get("barn_id")):
             updates["grant_id"] = held["id"]   # they already hold the owner's grant; nothing new is issued
         else:
             # Claim the request first, so two accepts never issue two grants.
