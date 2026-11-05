@@ -5,6 +5,7 @@ Through the real app, before sign-in, where it matters. A small app holds the sh
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from typing import List
 
 import pytest
@@ -13,7 +14,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
-from core import quick_add_commands, refusal_detail, request_numbers
+from core import mfa, quick_add_commands, refusal_detail, request_numbers
+from test_privileged_session_p01d import SECRET_PWD, _enrol, _signup
 
 JSON_HEADERS = {"Content-Type": "application/json"}
 LOGIN = "/api/auth/login"
@@ -98,9 +100,34 @@ def test_a_twilio_route_refuses_a_form_that_names_its_own_charset(client, path, 
     assert answer.status_code == 415
 
 
-def test_a_twilio_route_still_takes_its_urlencoded_form(client):
-    answer = client.post("/api/notifications/sms/status", data={"MessageSid": "SM1", "MessageStatus": "delivered"})
-    assert answer.status_code != 415
+@pytest.mark.parametrize("kind", ["application/x-www-form-urlencoded", "application/x-www-form-urlencoded; charset=UTF-8"])
+def test_a_twilio_route_still_takes_its_urlencoded_form(client, kind):
+    answer = client.post("/api/notifications/sms/status", content=b"MessageSid=SM1&MessageStatus=delivered", headers={"Content-Type": kind})
+    assert answer.status_code == 200, answer.text
+
+
+def test_a_signature_header_that_isn_t_ascii_is_a_refusal(client, monkeypatch):
+    monkeypatch.setenv("TWILIO_VALIDATE_WEBHOOK_SIGNATURES", "true")
+    monkeypatch.setenv("TWILIO_AUTH_TOKEN", "probe-token")
+    answer = TestClient(client.app, raise_server_exceptions=False).post(
+        "/api/notifications/sms/status", content=b"MessageSid=SM1", headers={"Content-Type": "application/x-www-form-urlencoded", "X-Twilio-Signature": "caf\xe9".encode("latin-1")})
+    assert answer.status_code == 403
+
+
+def test_a_nul_in_a_signup_key_isn_t_a_500(client):
+    body = '{"email": "new@fixtures.equinesync.invalid", "password": "12345678", "full_name": "x", "role": "rider", "birthdate": "1990-01-01", "profile": {"a\\u0000b": 1}}'
+    answer = TestClient(client.app, raise_server_exceptions=False).post("/api/auth/signup", content=body, headers=JSON_HEADERS)
+    assert answer.status_code == 422 and answer.json()["detail"][0]["type"] == "json_invalid"
+
+
+@pytest.mark.parametrize("code", ["\u0661\u0662\u0663\u0664\u0665\u0666", "\uff11\uff12\uff13\uff14\uff15\uff16", "\u00b9\u00b2\u00b3\u2074\u2075\u2076"], ids=["arabic", "fullwidth", "superscript"])
+def test_a_sign_in_code_in_other_digits_is_a_refusal(client, code):
+    email, account = _signup(client)
+    secret, _, _ = _enrol(client, account["token"])
+    challenge = client.post(LOGIN, json={"email": email, "password": SECRET_PWD}).json()["challenge"]
+    refused = client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": code})
+    assert refused.status_code == 401, refused.text
+    assert client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": mfa.totp_now(secret)}).status_code == 200
 
 
 def test_a_field_it_refuses_can_be_large_and_the_answer_stays_small(client):
@@ -130,9 +157,32 @@ def test_a_deep_place_is_cut_short():
     assert len(refusal_detail.detail(errors)[0]["loc"]) == request_numbers.DEEPEST + 1
 
 
-def test_a_validator_s_message_can_t_buy_a_large_answer(small):
-    response = small.post("/noisy", json={"name": "x" * 200000})
-    assert response.status_code == 422 and len(response.json()["detail"][0]["msg"]) == refusal_detail.LONGEST_MESSAGE
+def test_a_message_that_quotes_the_value_gives_way(small):
+    response = small.post("/noisy", json={"name": SECRET})
+    assert response.status_code == 422 and response.json()["detail"][0]["msg"] == refusal_detail.PLAIN_MESSAGE
+
+
+def test_a_quote_in_another_case_gives_way_too():
+    errors = [{"type": "value_error", "loc": ("body", "rule"), "msg": "Invalid RRULE: invalid 'FREQ': WEEKLYISH", "input": "weeklyish"}]
+    assert refusal_detail.detail(errors)[0]["msg"] == refusal_detail.PLAIN_MESSAGE
+
+
+def test_a_short_value_doesn_t_empty_an_ordinary_message():
+    errors = [{"type": "missing", "loc": ("body", "name"), "msg": "Field required", "input": "Fie"}]
+    assert refusal_detail.detail(errors)[0]["msg"] == "Field required"
+
+
+def test_a_long_message_is_cut_short():
+    errors = [{"type": "value_error", "loc": ("body", "name"), "msg": "x" * 2000, "input": 1}]
+    assert len(refusal_detail.detail(errors)[0]["msg"]) == refusal_detail.LONGEST_MESSAGE
+
+
+def test_nothing_hands_pydantic_s_errors_straight_back():
+    backend = Path(__file__).resolve().parents[1]
+    files = [f for folder in ("routes", "core", "services") for f in (backend / folder).rglob("*.py")] + list(backend.glob("*.py"))
+    assert backend / "routes" / "operations.py" in files  # the scan reads the real source
+    lines = [f"{f.name}:{n}" for f in files for n, line in enumerate(f.read_text().split("\n"), 1) if ".errors(" in line and "detail(error.errors())" not in line]
+    assert lines == [], f"{lines} would send a refused value back to the caller. Use core.refusal_detail.detail(error.errors())."
 
 
 def test_a_quick_add_refusal_is_held_to_it_too():

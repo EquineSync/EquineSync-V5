@@ -12,7 +12,8 @@ most NAMED places, DEEPEST levels down, and LONGEST_KEY characters of a key, eac
 refusal names the body. A body nested past the parser's own limit reads as broken JSON, so it's an answer and not a 500. So
 does a lone surrogate: nothing after the parser can encode one, so a string holding one failed a MongoDB read or write and any
 response. A body is decoded strictly first, because json.loads on bytes lets a raw one through, and the escaped form is looked
-for after that. A real pair reads as one character, so it isn't one.
+for after that. A real pair reads as one character, so it isn't one. A NUL in a key reads the same way, because MongoDB can't
+store it; in a value it can.
 """
 from __future__ import annotations
 
@@ -50,7 +51,7 @@ def _places(value: Any, where: Tuple[Any, ...] = ()) -> Iterator[Tuple[Any, ...]
             yield from _places(item, (*where, index))
 
 
-def _holds_lone_surrogate(data: Any) -> bool:
+def _cant_be_stored(data: Any) -> bool:
     waiting = [data]  # not recursive: the parser reads far deeper than Python can walk on 3.12
     while waiting:
         value = waiting.pop()
@@ -58,6 +59,8 @@ def _holds_lone_surrogate(data: Any) -> bool:
             if LONE_SURROGATE.search(value):
                 return True
         elif isinstance(value, dict):
+            if any("\x00" in key for key in value):
+                return True
             waiting.extend(value.keys())
             waiting.extend(value.values())
         elif isinstance(value, list):
@@ -88,8 +91,8 @@ def parse(body: bytes) -> Any:
         # A key sent twice can overwrite the value that was found, so there may be no place left to name.
         places = list(islice(_places(data), NAMED)) or [()]
         raise HTTPException(422, [{"type": "finite_number", "loc": ["body", *where], "msg": MESSAGE} for where in places])
-    if ("\\ud" in text or "\\uD" in text) and _holds_lone_surrogate(data):
-        raise json.JSONDecodeError("Lone surrogate", "", 0)
+    if ("\\ud" in text or "\\uD" in text or "\\u0000" in text) and _cant_be_stored(data):
+        raise json.JSONDecodeError("Can't be stored", "", 0)
     return data
 
 

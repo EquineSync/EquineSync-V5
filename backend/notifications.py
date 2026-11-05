@@ -331,8 +331,8 @@ def _expected_twilio_signature(url: str, params: dict[str, str], auth_token: str
 
 
 def _require_urlencoded(request: Request) -> None:
-    # Twilio only posts urlencoded. A multipart part can name its own charset, and one that decodes to a value nothing can encode
-    # failed here before the signature check.
+    # These routes read a urlencoded form. A multipart request can name its own charset, and one that decodes to a value nothing can
+    # encode failed here before the signature check.
     if not request.headers.get("content-type", "").lower().startswith("application/x-www-form-urlencoded"):
         raise HTTPException(415, "Send this as a urlencoded form")
 
@@ -358,7 +358,7 @@ def _validate_twilio_signature(request: Request, params: dict[str, str]) -> None
         {key: value for key, value in params.items() if value is not None},
         auth_token,
     )
-    if not hmac.compare_digest(provided, expected):
+    if not hmac.compare_digest(provided.encode(), expected.encode()):  # on two strs it raises for a non-ASCII header
         raise HTTPException(403, "Invalid Twilio webhook signature")
 
 

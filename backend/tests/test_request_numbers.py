@@ -254,7 +254,17 @@ def test_a_lone_surrogate_past_python_s_reach_is_still_found():
     nested = "\ud800"
     for _ in range(20000):
         nested = [nested]
-    assert request_numbers._holds_lone_surrogate(nested)
+    assert request_numbers._cant_be_stored(nested)
+
+
+@pytest.mark.parametrize("body", ['{"a\\u0000b": 1}', '{"x": [{"\\u0000": 1}]}'], ids=["key", "nested"])
+def test_a_nul_in_a_key_reads_as_broken_json(body):
+    with pytest.raises(ValueError):
+        request_numbers.parse(body.encode())
+
+
+def test_a_nul_in_a_value_reads_as_it_did():
+    assert request_numbers.parse(b'{"a": "x\\u0000y"}') == {"a": "x\x00y"}
 
 
 @pytest.mark.parametrize("body", [b'"\xed\xa0\x80"', b'"\xed\xa0\xbd\xed\xb8\x80"', '"\\ud800"'.encode("utf-16-be"), '"\\ud800"'.encode("utf-32-le"),
@@ -280,7 +290,7 @@ def test_a_body_with_no_such_escape_isn_t_walked(small, monkeypatch):
     def walked(*_args):
         raise AssertionError("an ordinary body was walked")
 
-    monkeypatch.setattr(request_numbers, "_holds_lone_surrogate", walked)
+    monkeypatch.setattr(request_numbers, "_cant_be_stored", walked)
     assert small.post("/direct", content='{"a": ["\\u00e9", 1.5]}', headers=JSON_HEADERS).status_code == 200
 
 

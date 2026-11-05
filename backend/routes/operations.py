@@ -893,10 +893,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         fenced insert, with ``also(session, doc)`` committed in the same transaction. The one path an approved lesson
         request books by (core/lesson_booking_writer.py)."""
         from pydantic import ValidationError
+        from core import refusal_detail
         try:
             body = LessonIn(**fields)
         except ValidationError as error:
-            raise HTTPException(422, error.errors(include_url=False, include_context=False)) from None
+            raise HTTPException(422, refusal_detail.detail(error.errors())) from None
         doc = await _prepare_lesson(body, request, user)
         overlaps, result = await _insert_lesson_fenced(user, doc, also=also, refuse_overlaps=True)
         from core import lesson_notices
