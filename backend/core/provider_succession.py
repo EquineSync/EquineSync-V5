@@ -266,8 +266,8 @@ async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     out = []
     for row in rows:
         horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
-        if horse and is_owner_of({"id": row.get("owner_user_id")}, horse) \
-                and (is_owner_of(user, horse) or await hlg.decides_as_owner(db, user, horse)):
+        if horse and await hlg.owns_in_own_right(db, {"id": row.get("owner_user_id")}, horse) \
+                and (await hlg.owns_in_own_right(db, user, horse) or await hlg.decides_as_owner(db, user, horse)):
             out.append(_request_view(row, for_owner=True))
     return out
 
@@ -280,11 +280,11 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
     row = await db[REQUESTS].find_one({"id": request_id}, {"_id": 0})
     horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0}) if row else None
     # A sale ends the request: the owner who was asked must still own the horse.
-    if not row or not horse or not is_owner_of({"id": row.get("owner_user_id")}, horse):
+    if not row or not horse or not await hlg.owns_in_own_right(db, {"id": row.get("owner_user_id")}, horse):
         raise HTTPException(404, "Request not found")
     # FF-07-R001: deciding sets the owner's own ledger access, which a known minor owner does not do.
     if not await hlg.decides_as_owner(db, user, horse):
-        if not is_owner_of(user, horse):
+        if not await hlg.owns_in_own_right(db, user, horse):
             raise HTTPException(404, "Request not found")
         raise HTTPException(403, "A minor owner does not decide a provider handover. Ask your guardian or the barn. "
                                  "It expires if it is not decided.")

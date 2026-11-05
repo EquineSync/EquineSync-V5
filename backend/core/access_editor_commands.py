@@ -67,7 +67,8 @@ def register(router, db, get_current_user, group, namespace):
             if name=='access_ledger' and action=='request_removal':
                 from core import horse_ledger_grants as hlg
                 horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
-                if horse and body.get('target_user_id') and await hlg.owns_in_own_right(db, {'id': body['target_user_id']}, horse):
+                target = body.get('target_user_id')
+                if horse and isinstance(target, str) and target and await hlg.owns_in_own_right(db, {'id': target}, horse):
                     raise HTTPException(409, 'That account owns this horse, so it cannot be removed from it.')  # before the claim
             if name=='access_ledger' and action=='cancel_removal':
                 from core import horse_ledger_grants as hlg

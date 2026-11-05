@@ -366,6 +366,18 @@ def test_an_approval_doesnt_put_someone_who_came_to_own_the_horse_on_a_record_on
     rid = asked(client)
     world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": COACH})
     world.horses.update_one({"id": "su-h1"}, {"$addToSet": {"secondary_owner_ids": "rec-own"}})
+    r = approve(client, rid, OWNER)
+    assert r.status_code == 409, r.text                       # stale: they hold no custody to remove now
+    assert COACH not in (world.horses.find_one({"id": "su-h1"}).get("removed_custodian_user_ids") or [])
+    assert world.horses.find_one({"id": "su-h1"})["trainer_id"] == COACH
+
+
+def test_a_part_done_approval_keeps_someone_who_came_to_own_the_horse_off_the_list(client, world):
+    rid = asked(client)
+    world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": COACH})
+    world.horses.update_one({"id": "su-h1"}, {"$addToSet": {"secondary_owner_ids": "rec-own"}})
+    world.custodian_removal_requests.update_one({"id": rid}, {"$set": {"status": "approving", "successor_user_id": NEW_COACH, "account_standing": {},
+                                                                        "approved_by_user_id": OWNER}})
     approve(client, rid, OWNER)
     assert COACH not in (world.horses.find_one({"id": "su-h1"}).get("removed_custodian_user_ids") or [])
 
@@ -375,6 +387,35 @@ def test_an_owner_on_a_record_sees_the_handover_they_are_told_about(client, worl
     world.horses.update_one({"id": "su-h1"}, {"$addToSet": {"secondary_owner_ids": "rec-own"}})
     handover(client)
     assert requests_for(client, OTHER_PARENT), "told, and it's in their list"
+
+
+def test_a_minor_on_a_record_reads_the_handover_they_are_told_about_and_is_sent_to_a_guardian(client, world, enabled):  # noqa: F811
+    world.owners.insert_one({"id": "rec-teen", "barn_id": BARN, "user_id": TEEN})
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["rec-teen"]}})
+    handover(client)
+    rows = requests_for(client, TEEN)
+    assert rows
+    r = decide(client, TEEN, rows[0]["id"])
+    assert r.status_code == 403 and "guardian" in r.json()["detail"]
+
+
+def test_a_request_outlasts_its_owner_moving_onto_a_record(client, world, enabled):  # noqa: F811
+    handover(client)
+    world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": OWNER})
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": "rec-own"}})
+    assert requests_for(client, OWNER)
+
+
+def test_a_malformed_target_isnt_read_as_a_query(client, world):
+    adapter = "care_editor_access_ledger"
+    world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": NEW_COACH})
+    world.horses.update_one({"id": "su-h1"}, {"$addToSet": {"secondary_owner_ids": "rec-own"}})
+    source = client.get(f"/api/editor-sources/{adapter}", params={"subject_id": "su-h1"}, headers=h(OWNER))
+    r = client.post(f"/api/editor-commands/{adapter}/request_removal", headers=h(OWNER), json={
+        "request_id": "malformed-1", "base_version": source.json()["source_version"],
+        "context": {"subject_id": "su-h1", "record_id": None, "source_version": "everyday-editor:v1"},
+        "data": {"target_user_id": {"$exists": True}, "reason": "Moving to another program"}})
+    assert r.status_code == 422, r.text
 
 
 def test_an_owner_on_a_record_cant_be_named_for_removal(client, world):
