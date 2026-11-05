@@ -35,7 +35,8 @@ FLOAT_NAMES = {"float", "PositiveFloat", "NegativeFloat", "NonNegativeFloat", "N
 PARAMETER_ADVICE = ("On a route parameter put the whole type inside Annotated with its marker: x: Annotated[FiniteFloat, Query()], with "
                     "Optional[FiniteFloat] or List[FiniteFloat] in place of FiniteFloat where that's what it is. Keep the marker (Query, Path, "
                     "Body, Header, Cookie, Form; a bare list is Body) and its other arguments, and move its default after the annotation: "
-                    "= 0, = None, = []. A path parameter has no default. A bare x: FiniteFloat = Query(0) still reads \"inf\".")
+                    "= 0, = None, = []. A required parameter or a path parameter has no default: leave ... out. A limit in the type "
+                    "(PositiveFloat, confloat) moves into the marker: Query(gt=0). A bare x: FiniteFloat = Query(0) still reads \"inf\".")
 
 
 def plain_float(tp) -> bool:
@@ -213,8 +214,13 @@ def test_the_advice_works_for_a_path_parameter():
     assert plain_params(app) == []
 
 
+def test_a_limit_moved_into_the_marker_still_holds():
+    probe = TestClient(advice_app("/a", "x: Annotated[FiniteFloat, Query(gt=0)]"), raise_server_exceptions=False)
+    assert query(probe, "-1").status_code == 422 and query(probe, "inf").status_code == 422 and query(probe, "1.5").status_code == 200
+
+
 def test_the_message_names_what_those_forms_use():
-    for part in ("Annotated[FiniteFloat, Query()]", "Optional[FiniteFloat]", "List[FiniteFloat]", "= None", "= []", "Query", "Path", "Body", "Header", "Cookie", "Form"):
+    for part in ("Annotated[FiniteFloat, Query()]", "Optional[FiniteFloat]", "List[FiniteFloat]", "= None", "= []", "leave ... out", "Query(gt=0)", "Query", "Path", "Body", "Header", "Cookie", "Form"):
         assert part in PARAMETER_ADVICE
 
 
