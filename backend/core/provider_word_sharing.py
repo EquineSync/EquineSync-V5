@@ -160,7 +160,7 @@ async def _holding(db, user_id: str, where: Dict[str, Any], operation_id: Option
         prior = await db[COLLECTION].find_one({"operation_id": operation_id}, {"_id": 0})
         if prior:
             if prior.get("approved_by") != user_id or any(prior.get(k) != v for k, v in where.items()):
-                raise _conflict("provider_visit_operation_reused", "That operation id names another share.")
+                raise _conflict("provider_visit_operation_reused", "This visit has changed. Review it and try again.")
             if prior.get("status") == WITHDRAWN:
                 raise _conflict("provider_visit_approval_withdrawn", "This share was withdrawn. Share again.")
             if prior.get("status") == FAILED:
@@ -187,6 +187,9 @@ async def share(db, user: Dict[str, Any], *, visit_id: str, horse_id: str, resul
     row = await _holding(db, user["id"], where, operation_id)
     latest = _latest(visit, horse_id)
     if not row:
+        if visit.get("barn_id") != horse.get("barn_id"):   # its ledger entry is at the old barn, where nobody sees it
+            raise _conflict("provider_visit_share_other_barn",
+                            "This visit was at another barn, so there's no barn to share it with.")
         if not latest or latest.get("version") != result_version:
             raise _conflict("provider_visit_share_version_mismatch",
                             "That is not this horse's latest result. Review the latest one.")
@@ -374,10 +377,10 @@ def _can_be_shared(result: Dict[str, Any]) -> bool:
 
 
 async def _tell_deciders(db, visit: Dict[str, Any], row: Dict[str, Any], horse_id: str, latest: Dict[str, Any]) -> None:
-    """Each decider but the provider hears that the words they approved changed, and none of the words, and what they
-    can do now: a corrected result that can't be shared has nothing to approve yet. The notice names the horse's
-    current barn, where its page opens. The approval has already ended; a lost notice is logged, never a failed
-    result."""
+    """Each decider but the provider hears that the shared words changed, and none of the words, and what they can do
+    now: a corrected result that can't be shared has nothing to decide yet. Co-owners hear it too, so the words fit
+    whoever approved. The notice names the horse's current barn. The approval has already ended; a lost notice is
+    logged, never a failed result, and never costs the next decider theirs."""
     try:
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         from core.provider_dormancy import deciders
@@ -385,50 +388,60 @@ async def _tell_deciders(db, visit: Dict[str, Any], row: Dict[str, Any], horse_i
         name = horse.get("name") or "your horse"
         provider = visit.get("provider_name") or ""   # an email stands in for a missing name, and isn't for a bell
         provider = "Your provider" if not provider or "@" in provider else provider
-        next_step = "Review it to approve it again." if _can_be_shared(latest) else "Review it on the horse's page."
+        next_step = "Review it to decide whether to share it." if _can_be_shared(latest) else "Review it on the horse's page."
         now = _now()
-        for user_id in await deciders(db, horse):
-            if user_id == visit.get("provider_user_id"):
-                continue
+        who = await deciders(db, horse)
+    except Exception:
+        logging.getLogger(__name__).exception("Word-approval notice failed for %s", row.get("id"))
+        return
+    for user_id in who:
+        if user_id == visit.get("provider_user_id"):
+            continue
+        try:
             await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": user_id, "barn_id": horse.get("barn_id") or row.get("barn_id"),
                 "event_id": row["id"],
                 "event_type": "provider_visit.words_approval_ended", "category": "providers",
                 "title": f"{provider} corrected their notes on {name}",
-                "summary": f"{provider} corrected what you shared with the barn about {name}, so it's no longer shared. "
+                "summary": f"{provider} corrected what was shared with the barn about {name}, so it's no longer shared. "
                            f"{next_step}",
                 "link": f"/owner/horses/{horse_id}#provider-visits", "link_label": "Review", "task_id": None,
                 "subject_horse_ids": [horse_id], "occurred_at": now, "read_at": None, "created_at": now})
-    except Exception:
-        logging.getLogger(__name__).exception("Word-approval notice failed for %s", row.get("id"))
+        except Exception:
+            logging.getLogger(__name__).exception("Word-approval notice failed for %s", row.get("id"))
 
 
 async def owner_choices(db, user: Dict[str, Any], horse: Dict[str, Any], items: List[Dict[str, Any]]) -> None:
     """On the owner side's read of a horse's visits: what stands on each visit's latest result and what this person
-    may do about it, by the rules ``share`` and ``withdraw`` apply, so the page never works it out. Withdrawing stays
-    open while the switch is off, as its route does, so shared words can always be taken back."""
+    may do about it, so the page never works it out. ``shared`` is what the horse's barn really sees: the words its
+    Care Ledger holds, the one screen that shows them, whatever the switches or an approval's row say. Sharing is on
+    offer only where it would show there: with the ledger on, for a visit at the barn the horse is in now.
+    Withdrawing stays open with the switch off, as its route does, so shared words can always be taken back."""
     if not items:
         return
-    from core import provider_service_closure as sc
+    from core import care_provider_visits as care, provider_service_closure as sc
     from core.provider_dormancy import deciders
     who = await deciders(db, horse)
-    held = await db[COLLECTION].find({"visit_id": {"$in": [i.get("id") for i in items]}, "horse_id": horse.get("id"),
-                                      "holds": True}, {"_id": 0}).to_list(500)
-    care_record = sc.enabled()
+    ids = [i.get("id") for i in items]
+    held = await db[COLLECTION].find({"visit_id": {"$in": ids}, "horse_id": horse.get("id"), "holds": True},
+                                     {"_id": 0}).to_list(500)
+    entries = await db[care.COLLECTION].find({"visit_id": {"$in": ids}, "horse_id": horse.get("id"),
+                                              "barn_id": horse.get("barn_id")}, {"_id": 0}).to_list(500)
+    showing = {e.get("visit_id") for e in entries if care.shared_words(e)}
     for item in items:
         mine = [r for r in held if r.get("visit_id") == item.get("id")]
         result = item.get("result") or {}
         decides = user.get("id") in who and user.get("id") != item.get("provider_user_id")
         here = [r for r in mine if r.get("result_version") == result.get("version")]
-        shared = any(r.get("status") == ACTIVE for r in here)
+        shared = item.get("id") in showing
         # Another decider's share still being finished holds this version; your own is yours to finish.
         taken = any(r.get("approved_by") != user.get("id") for r in here)
-        standing_share = shared and result.get("outcome") == "completed"
-        item["word_share"] = {"shared": standing_share,
-                              "can_share": bool(enabled() and decides and not shared and not taken and _can_be_shared(result)),
+        here_now = item.get("barn_id") == horse.get("barn_id")
+        item["word_share"] = {"shared": shared,
+                              "can_share": bool(enabled() and sc.enabled() and here_now and decides and not shared
+                                                and not taken and _can_be_shared(result)),
                               "can_withdraw": bool(decides and mine),
-                              "on_hold": bool(mine) and not standing_share,   # approved, and not showing right now
-                              "care_record": care_record}
+                              "on_hold": bool(mine) and not shared}   # approved, and not showing right now
 
 
 async def _tell_provider(db, row: Dict[str, Any], horse: Dict[str, Any], *, shared: bool) -> None:
@@ -440,13 +453,13 @@ async def _tell_provider(db, row: Dict[str, Any], horse: Dict[str, Any], *, shar
     who = "the owner's guardian" if row.get("acting_for") else "the owner"
     title = (f"Your visit notes for {name} were shared with the barn" if shared
              else f"Your visit notes for {name} are no longer shared")
-    summary = (f"{who.capitalize()} shared what you wrote on this visit with the barn's staff and care record."
+    summary = (f"{who.capitalize()} shared what you wrote on this visit with the barn."
                if shared else f"{who.capitalize()} withdrew the sharing of what you wrote on this visit.")
     now = _now()
     try:
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
         await in_app_notices.insert_one(db, {
-            "id": str(uuid.uuid4()), "user_id": provider_id, "event_id": row["id"],
+            "id": str(uuid.uuid4()), "user_id": provider_id, "barn_id": row.get("barn_id"), "event_id": row["id"],
             "event_type": "provider_visit.words_shared" if shared else "provider_visit.words_withdrawn",
             "category": "providers", "title": title, "summary": summary, "link": "/service-provider/visits",
             "link_label": "Open visits", "task_id": None, "subject_horse_ids": [row.get("horse_id")],

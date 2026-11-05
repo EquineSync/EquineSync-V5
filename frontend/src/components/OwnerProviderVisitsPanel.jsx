@@ -49,14 +49,14 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
         </div>
       )}
       {choice?.shared && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
-      {choice?.on_hold && choice?.can_withdraw && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-on-hold-${visit.id}`}>You approved sharing on this visit. The barn isn't seeing it right now.</div>}
+      {choice?.on_hold && choice?.can_withdraw && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-on-hold-${visit.id}`}>Sharing was approved on this visit, but the barn isn't seeing it right now.</div>}
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-visits-notice">{notice}</p>}
       {choice?.can_share && !asking && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-visit-share-${visit.id}`}>Share with the barn</button>
       )}
       {choice?.can_share && asking && (
         <div className="mt-2 space-y-2" data-testid={`owner-visit-confirm-${visit.id}`}>
-          <p className="text-[13px] text-equine-ivory">{choice.care_record ? "Barn staff and this horse's care record" : "Barn staff"} will show what was done, what's still to do and the notes above. The provider is told, and you can stop sharing at any time.</p>
+          <p className="text-[13px] text-equine-ivory">The barn's Care Ledger for this horse will show what was done, what's still to do and the notes above. The provider is told, and you can stop sharing at any time.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onShare(horseId, visit)) setAsking(false); }} data-testid={`owner-visit-share-yes-${visit.id}`}>{saving ? "Saving..." : "Yes, share it"}</button>
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); onClear(); }}>Not now</button>
@@ -77,7 +77,8 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
   const [failed, setFailed] = useState(false);
   const attempts = useRef({});
   const panel = useRef(null);
-  const { hash } = useLocation();
+  const { hash, key } = useLocation();
+  const landing = hash === "#provider-visits" ? key : null;   // each arrival, even from this same page, as the bell's is
   const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); });
 
   const load = useCallback(async () => {
@@ -91,10 +92,10 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
       else setFailed(true);
     }
   }, [horseId, capture, requestConfig]);
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, landing]);
 
   const ready = Boolean(items?.length);
-  useEffect(() => { if (ready && hash === "#provider-visits") panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, hash]);
+  useEffect(() => { if (ready && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, landing]);
 
   const act = async (visit, send, done) => {
     if (acting) return false;
@@ -118,17 +119,28 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
   const base = (id, visit) => `/horses/${encodeURIComponent(id)}/provider-visits/${encodeURIComponent(visit.id)}/share-words`;
   const share = (id, visit) => {
     // One id per intended approval, until the server has answered it: sending it again after a lost response is the
-    // same approval. A later approval is a new one, and the server refuses an id whose share was withdrawn.
+    // same approval. Once answered, a later approval is a new one: the server refuses an id whose share was withdrawn.
     const version = visit.result.version;
-    const key = `${visit.id}:${version}`;
-    attempts.current[key] = attempts.current[key] || newOperationId();
-    return act(visit, () => api.post(base(id, visit), { result_version: version, operation_id: attempts.current[key] }, requestConfig), "Shared with the barn.")
-      .then((saved) => { if (saved) delete attempts.current[key]; return saved; });
+    const attempt = `${visit.id}:${version}`;
+    attempts.current[attempt] = attempts.current[attempt] || newOperationId();
+    const answered = () => { delete attempts.current[attempt]; };
+    return act(visit, async () => {
+      try {
+        await api.post(base(id, visit), { result_version: version, operation_id: attempts.current[attempt] }, requestConfig);
+        answered();
+      } catch (error) {
+        if (error?.response?.status < 500) answered();
+        throw error;
+      }
+    }, "Shared with the barn.");
   };
-  const stop = (id, visit) => act(visit, () => api.post(`${base(id, visit)}/withdraw`, {}, requestConfig), "Sharing stopped.");
+  const stop = (id, visit) => act(visit, async () => {
+    await api.post(`${base(id, visit)}/withdraw`, {}, requestConfig);
+    Object.keys(attempts.current).filter((attempt) => attempt.startsWith(`${visit.id}:`)).forEach((attempt) => { delete attempts.current[attempt]; });
+  }, "Sharing stopped.");
 
   // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
-  if (failed && !ready && hash === "#provider-visits") {
+  if (failed && !ready && landing !== null) {
     return (
       <section id="provider-visits" data-testid="owner-provider-visits-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
         <p className="text-[13px] text-equine-ivory">Provider visits could not be loaded.</p>
@@ -140,6 +152,11 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
   return (
     <section ref={panel} id="provider-visits" data-testid="owner-provider-visits" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
       <div className="label-eyebrow mb-2">Provider visits</div>
+      {failed && (
+        <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-visits-stale">
+          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+        </p>
+      )}
       <ul className="space-y-3">
         {items.map((visit) => (
           <VisitRow key={visit.id} horseId={horseId} visit={visit} busy={acting !== null} saving={acting === visit.id}

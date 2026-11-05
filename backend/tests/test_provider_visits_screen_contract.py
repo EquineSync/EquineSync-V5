@@ -160,6 +160,15 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     assert staff.status_code == 200, staff.text
     captured["staff_visits"] = staff.json()
     assert all("word_share" not in row for row in staff.json()["items"])
+    shared = client.post(f"/api/horses/pvs-h1/provider-visits/{finished['id']}/share-words", headers=h(OWNER),
+                         json={"result_version": 2, "operation_id": "contract-share"})
+    assert shared.status_code == 200, shared.text
+    captured["owner_visits_shared"] = client.get("/api/horses/pvs-h1/provider-visits", headers=h(OWNER)).json()
+    assert any(row["word_share"]["shared"] for row in captured["owner_visits_shared"]["items"])
+    ledger = client.get("/api/horse-ledger/pvs-h1/history", headers=h(MANAGER), params={"limit": 50})   # the barn's screen
+    assert ledger.status_code == 200, ledger.text
+    captured["ledger_history"] = ledger.json()
+    assert any((row.get("shared_words") or {}).get("notes") == "Sound at the trot." for row in ledger.json()["items"])
     free_center = client.get("/api/service-provider/operating-center", headers=h(FREE))
     assert free_center.status_code == 200, free_center.text
     captured["free_capabilities"] = {"client_notes": free_center.json()["entitlements"]["capabilities"]["client_notes"]}

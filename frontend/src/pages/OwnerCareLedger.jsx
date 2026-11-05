@@ -233,6 +233,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </header>
 
       {!purpose && <>
+      {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
+          First here: panels below load later, and a notice's link must land on it, not where it was a moment before. */}
+      <OwnerProviderVisitsPanel horseId={horseId} />
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
       <section
@@ -300,10 +303,6 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </button>}
 
       {!purpose && <>
-      {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
-          First here: panels below load later, and a notice's link must land on it, not where it was a moment before. */}
-      <OwnerProviderVisitsPanel horseId={horseId} />
-
       <PassportTransferPanel
         horseId={horseId}
         onOpenTransfer={() => setTransferOpen(true)}

@@ -391,7 +391,7 @@ def test_the_owner_is_told_when_the_words_change_and_can_approve_again(client, i
     assert notices[0]["link"] == "/owner/horses/ws-h1#provider-visits" and notices[0]["barn_id"] == BARN
     assert "Corrected" not in str(notices) and WORDS["notes"] not in str(notices)   # none of the provider's words
     assert "Bella" in notices[0]["summary"] and "Ws-Vet" in notices[0]["summary"]   # the bell shows only the summary
-    assert "approve it again" in notices[0]["summary"]
+    assert "decide whether to share it" in notices[0]["summary"] and "you shared" not in notices[0]["summary"]
     assert told(db, VET) == [] and told(db, MANAGER) == []
     app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
     assert 'path="/owner/horses/:horseId"' in app                                   # the link is a real page
@@ -415,9 +415,10 @@ def test_a_retried_correction_tells_the_owner_once(client, isolated_app_database
     v1 = result(client, visit)
     assert share(client, OWNER, visit).status_code == 200
     for _ in range(2):   # the same operation: a lost response, sent again
-        client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(VET), json={
+        out = client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(VET), json={
             "horse_id": "ws-h1", "outcome": "completed", **WORDS, "notes": "Corrected", "corrects_version": 1,
             "operation_id": "retried-correction", "expected_revision": v1["revision"]})
+        assert out.status_code == 200, out.text
     assert len(told(db)) == 1
 
 
@@ -462,9 +463,7 @@ def test_the_owners_read_says_what_stands_and_what_they_can_do(client, isolated_
     seed(isolated_app_database)
     visit = plan(client)
     def choice():
-        out = dict(visits(client, OWNER)[0]["word_share"])
-        assert out.pop("care_record") is True
-        return out
+        return visits(client, OWNER)[0]["word_share"]
     nothing = {"shared": False, "can_share": False, "can_withdraw": False, "on_hold": False}
     assert choice() == nothing                                            # no result yet
     v1 = result(client, visit)
@@ -480,12 +479,53 @@ def test_the_owners_read_says_what_stands_and_what_they_can_do(client, isolated_
     assert choice() == {**nothing, "shared": True, "can_withdraw": True}    # the same words, completed again
 
 
-def test_the_care_record_is_promised_only_while_it_applies(client, isolated_app_database, on, monkeypatch):
+def test_sharing_isnt_offered_while_no_screen_would_show_it(client, isolated_app_database, on, monkeypatch):
     seed(isolated_app_database)
     visit = plan(client)
     result(client, visit)
     monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,word_sharing")
-    assert visits(client, OWNER)[0]["word_share"]["care_record"] is False
+    assert visits(client, OWNER)[0]["word_share"]["can_share"] is False
+
+
+def test_shared_means_what_the_barns_ledger_holds_whatever_the_switches_say(client, isolated_app_database, on, monkeypatch):
+    seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits")   # both off: Care's history has no switch of its own
+    choice = visits(client, OWNER)[0]["word_share"]
+    assert (choice["shared"], choice["on_hold"], choice["can_withdraw"]) == (True, False, True)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,word_sharing")
+    result(client, v1, notes="Changed while the ledger is off", corrects_version=1)
+    choice = visits(client, OWNER)[0]["word_share"]
+    assert (choice["shared"], choice["on_hold"]) == (True, False)    # the ledger still shows the approved words
+
+
+def test_a_share_that_never_reached_a_ledger_isnt_called_shared(client, isolated_app_database, on, monkeypatch):
+    seed(isolated_app_database)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,word_sharing")
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    choice = visits(client, OWNER)[0]["word_share"]
+    assert (choice["shared"], choice["on_hold"], choice["can_withdraw"]) == (False, True, True)
+
+
+def test_a_visit_at_a_barn_the_horse_has_left_is_shared_with_nobody(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    earlier = plan(client)
+    result(client, earlier)
+    assert share(client, OWNER, earlier).status_code == 200
+    later = plan(client)
+    result(client, later)
+    db.barns.insert_one({"id": "ws-barn-2", "name": "Moved Barn", "status": "active", "timezone": "America/Chicago"})
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"barn_id": "ws-barn-2"}})
+    by_id = {row["id"]: row["word_share"] for row in visits(client, OWNER)}
+    assert by_id[later["id"]]["can_share"] is False
+    refused = share(client, OWNER, later)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "provider_visit_share_other_barn"
+    gone = by_id[earlier["id"]]
+    assert (gone["shared"], gone["on_hold"], gone["can_withdraw"]) == (False, True, True)   # still theirs to stop
 
 
 def test_another_deciders_unfinished_share_isnt_offered_again(client, isolated_app_database, on):
@@ -518,6 +558,32 @@ def test_a_provider_who_co_owns_the_horse_isnt_asked_to_approve_their_own_correc
     assert share(client, OWNER, visit).status_code == 200
     result(client, v1, notes="Corrected", corrects_version=1)
     assert len(told(db)) == 1 and told(db, VET) == []
+
+
+def test_one_lost_notice_doesnt_cost_the_next_decider_theirs(client, isolated_app_database, on, monkeypatch):
+    from core import in_app_notices
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    real = in_app_notices.insert_one
+    async def flaky(database, row, *a, **k):
+        if row.get("event_type") == "provider_visit.words_approval_ended" and row["user_id"] == OWNER:
+            raise RuntimeError("lost")
+        return await real(database, row, *a, **k)
+    monkeypatch.setattr(in_app_notices, "insert_one", flaky)
+    result(client, v1, notes="Corrected", corrects_version=1)
+    assert told(db) == [] and len(told(db, STRANGER)) == 1
+
+
+def test_the_provider_is_told_with_the_barn_stamped_and_no_promise_of_a_record(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    notice = db.notifications.find_one({"user_id": VET, "event_type": "provider_visit.words_shared"})
+    assert notice["barn_id"] == BARN and "care record" not in notice["summary"]
 
 
 def test_the_notice_names_the_horses_barn_and_never_an_email(client, isolated_app_database, on):
@@ -599,7 +665,7 @@ def test_shared_words_can_be_taken_back_with_the_switch_off(client, isolated_app
     assert share(client, OWNER, visit).status_code == 200
     monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
     choice = visits(client, OWNER)[0]["word_share"]
-    assert choice["can_withdraw"] is True and choice["can_share"] is False
+    assert choice["can_withdraw"] is True and choice["can_share"] is False and choice["shared"] is True
 
 
 def test_only_a_completed_result_with_words_can_be_shared(client, isolated_app_database, on):
