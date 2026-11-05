@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import FacilityLocationsCard from "../components/FacilityLocationsCard";
+import TurnoutDesigneesCard from "../components/TurnoutDesigneesCard";
 import { refusalText, versionConfig } from "../lib/recordWrites";
 
 const GRID_ROWS = 4;
@@ -171,6 +172,7 @@ export default function StallMap() {
       </div>
 
       <FacilityLocationsCard caps={caps} canManage={Boolean(caps.can_manage)} />
+      <TurnoutDesigneesCard />
 
       {loading ? (
         <Card hover={false}>

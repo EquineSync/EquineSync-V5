@@ -1976,7 +1976,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
-            doc = await arena_admission.create(db, doc)
+            from core.quick_add_commands import refusal_writes_nothing
+            async with refusal_writes_nothing():  # one transaction that a refusal aborts
+                doc = await arena_admission.create(db, doc)
             conflict = doc["data"]["conflict_details"]
         elif module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: place status, capacity and one place per horse, inside a fence.

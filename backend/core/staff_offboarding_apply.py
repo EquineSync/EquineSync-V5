@@ -27,8 +27,7 @@ open time entry, care-provider assignments (revoked separately) and training enr
 one touches neither billing nor the owner). Unresolved work stays actionable.
 
 If step 5 can't finish, the outcome is "connections_open": the access has ended and the run stays open. By then the
-person can't be picked, so ``unfinished`` lists any open run whose person has left with connections still open, however
-it stopped, and ``finish`` completes it. Someone back on staff is not listed: their access is current, and a fresh
+person can't be picked, so ``unfinished`` lists any open run whose person was left part way, and ``finish`` completes it. Someone back on staff is not listed: their access is current, and a fresh
 offboarding is how it ends. A run is keyed by its request id: a finished run replays its result; one that stopped part way resumes, since
 every step above is safe to repeat. If a governed path refuses an item, the run stops before step 4 (outcome
 "work_refused") unless management confirms ``end_even_if_refused``. Needs IDENTITY_FEATURES=barn_staff_end as
@@ -250,12 +249,15 @@ async def _finish_connections(db, run, barn_id, user, request) -> Dict[str, Any]
     return result
 
 
-async def _left_with_connections_open(db, barn_id: str, uid: Any) -> bool:
-    """They're no longer staff here, yet a horse grant, client link or community help program of theirs still is."""
+async def _left_part_way(db, barn_id: str, uid: Any) -> bool:
+    """Identity's end stopped part way, or they're no longer staff here yet a horse grant, client link or community help
+    program of theirs is still open."""
     from core import barn_staff_end as bse
     from core import community_help as ch
     from core import trainer_authority, trainer_clients
     person = await db.users.find_one({"id": uid}, {"_id": 0}) or {"id": uid}
+    if await bse.resumable(db, person, barn_id):
+        return True
     if await bse.membership_here(db, person, barn_id) is not None:
         return False
     held = {"barn_id": barn_id, "trainer_user_id": uid}
@@ -265,7 +267,7 @@ async def _left_with_connections_open(db, barn_id: str, uid: Any) -> bool:
 
 
 async def unfinished(db, user, barn_id: str) -> List[Dict[str, Any]]:
-    """Whose access has ended with trainer connections still open: they've left the staff list, so the card can't pick them."""
+    """Who was left part way: they've left the staff list, so the card can't pick them."""
     from core import barn_staff_end as bse
     barn_scope.require_barn_management(user, "Only barn management may offboard staff.")
     if not bse.enabled():
@@ -273,7 +275,7 @@ async def unfinished(db, user, barn_id: str) -> List[Dict[str, Any]]:
     open_runs: Dict[str, str] = {}
     async for run in db[RUNS].find({"barn_id": barn_id, "state": "running"}, {"_id": 0, "staff_user_id": 1, "request_id": 1}):
         uid = run.get("staff_user_id")
-        if uid not in open_runs and await _left_with_connections_open(db, barn_id, uid):
+        if uid not in open_runs and await _left_part_way(db, barn_id, uid):
             open_runs[uid] = run.get("request_id")
     names = {u["id"]: u.get("full_name") for u in await db.users.find(
         {"id": {"$in": sorted(open_runs)}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)}
@@ -287,7 +289,7 @@ async def finish(db, user, barn_id: str, body: Dict[str, Any], request=None) -> 
         raise _identity_error(bse.BarnStaffEndDisabled())
     request_id = body.get("request_id")
     run = await db[RUNS].find_one({"_id": f"{barn_id}:{request_id}", "state": "running"}) if isinstance(request_id, str) else None
-    if not run or not await _left_with_connections_open(db, barn_id, run.get("staff_user_id")):
+    if not run or not await _left_part_way(db, barn_id, run.get("staff_user_id")):
         raise HTTPException(404, "Nothing is waiting to finish for that run.")
     try:
         checked = await bse.check_barn_staff_end(db, person={"id": run.get("staff_user_id")}, barn_id=barn_id, actor=user,

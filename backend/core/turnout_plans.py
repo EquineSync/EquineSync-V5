@@ -283,9 +283,32 @@ async def list_designees(db, user, barn_id: str) -> List[Dict[str, Any]]:
     return await db[DESIGNEES].find(query, {"_id": 0}).to_list(500)
 
 
-async def designate(db, user, barn_id: str, target_id: Any, revoke: bool = False) -> Dict[str, Any]:
+def designee_capabilities(user) -> Dict[str, Any]:
+    """Under C72 a trainer's or designee's change is a request, and a designee can't raise one (care_plan_authority.plan_editor),
+    so a designation has no effect while it's on: designees are superseded there (lead, 4 Nov 2026)."""
+    from core import turnout_approvals
+    on = enabled()
+    return {"enabled": on, "can_designate": on and _role(user) in OPERATORS | {"trainer"},
+            "superseded": on and turnout_approvals.enabled()}
+
+
+async def designee_people(db, user, barn_id: str) -> List[Dict[str, Any]]:
+    """Whom this person can designate, by the check ``designate`` makes: staff here at home or by membership, which the
+    staff directory can't offer. Operators plan anyway, so they aren't offered, and nor is the reader."""
+    if _role(user) not in OPERATORS | {"trainer"}:
+        raise HTTPException(403, "Only operators see turnout designees.")
+    from core.barn_members import members  # call time: harnesses stub core modules
+    from core.facility_maintenance import barn_principals
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+    roles = set(STAFF_ASSIGNMENT_TARGET_ROLES) - OPERATORS
+    people = await barn_principals(db, barn_id, list(await members(db, barn_id, roles)))
+    return sorted(({"id": p["id"], "name": p["name"], "role": p["role"]} for p in people.values()
+                   if p.get("role") in roles and p["id"] != user.get("id")), key=lambda p: (str(p["name"]).lower(), p["id"]))
+
+
+async def designate(db, user, barn_id: str, target_id: Any, revoke: bool = False, designated_by: Any = None) -> Dict[str, Any]:
     """An operator or trainer designates a current staff member of this barn.
-    A designator ends their own designations; an operator may end any."""
+    A designator ends their own designations; an operator may end any, or the one ``designated_by`` names."""
     role = _role(user)
     if role not in OPERATORS | {"trainer"}:
         raise HTTPException(403, "Only barn managers, barn owners or trainers designate someone.")
@@ -296,10 +319,13 @@ async def designate(db, user, barn_id: str, target_id: Any, revoke: bool = False
         query = {"barn_id": barn_id, "user_id": target_id, "revoked_at": None}
         if role not in OPERATORS:
             query["designated_by"] = user.get("id")
+        elif isinstance(designated_by, str) and designated_by:
+            query["designated_by"] = designated_by
+        ended = sorted({r.get("designated_by") for r in await db[DESIGNEES].find(query, {"_id": 0, "designated_by": 1}).to_list(None)})
         result = await db[DESIGNEES].update_many(query, {"$set": {"revoked_at": now, "revoked_by": user.get("id")}})
         if not getattr(result, "matched_count", 0):
             raise HTTPException(409, "There is no designation of that person for you to end.")
-        return {"barn_id": barn_id, "user_id": target_id, "designated_by": user.get("id"), "revoked_at": now}
+        return {"barn_id": barn_id, "user_id": target_id, "designated_by": user.get("id"), "revoked_at": now, "ended_for": ended}
     from core.facility_maintenance import _staff_member
     member = await _staff_member(db, barn_id, target_id, "user_id")
     if hasattr(db[DESIGNEES], "create_index"):
