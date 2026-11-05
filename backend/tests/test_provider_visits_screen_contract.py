@@ -78,7 +78,7 @@ def plan(client, service, timing, horses=("pvs-h1",)):
 
 @pytest.fixture
 def world(client, isolated_app_database, monkeypatch):
-    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,service_closure,word_sharing")
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,service_closure,word_sharing,succession")
     seed(isolated_app_database)
     return client, isolated_app_database
 
@@ -170,6 +170,17 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     assert ledger.status_code == 200, ledger.text
     captured["ledger_history"] = ledger.json()
     assert any((row.get("shared_words") or {}).get("notes") == "Sound at the trot." for row in ledger.json()["items"])
+    started = client.post("/api/service-provider/succession", headers=h(VET), json={
+        "successor_user_id": FREE, "handover_on": later(days=14)[:10], "note": "Retiring at the end of the month."})
+    assert started.status_code == 201, started.text
+    handovers = client.get("/api/me/succession-requests", headers=h(OWNER))    # what the owner's handover panel reads
+    assert handovers.status_code == 200, handovers.text
+    captured["owner_handovers"] = handovers.json()
+    assert handovers.json()["items"] and all(row["can_decide"] for row in handovers.json()["items"])
+    accepted = next(row for row in handovers.json()["items"] if row["horse_id"] == "pvs-h2")
+    decided = client.post(f"/api/me/succession-requests/{accepted['id']}/decision", headers=h(OWNER), json={"decision": "accept"})
+    assert decided.status_code == 200, decided.text
+    captured["owner_handovers_decided"] = client.get("/api/me/succession-requests", headers=h(OWNER)).json()
     free_center = client.get("/api/service-provider/operating-center", headers=h(FREE))
     assert free_center.status_code == 200, free_center.text
     captured["free_capabilities"] = {"client_notes": free_center.json()["entitlements"]["capabilities"]["client_notes"]}

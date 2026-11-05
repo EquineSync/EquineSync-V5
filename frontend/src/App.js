@@ -493,6 +493,8 @@ function App() {
               <Route path="/broadcast-threads/:threadId" element={<BroadcastThread />} />
               <Route path="/group-messaging" element={<Navigate to="/messaging" replace />} />
               <Route path="/owner-updates" element={<Navigate to="/review-queue" replace />} />
+              {/* Handover notices sent before they linked to the horse's page (FF-46-R009). */}
+              <Route path="/providers/succession-requests" element={<Navigate to="/my-horses" replace />} />
               <Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.documents)} />
               <Route path="/emergency-contacts" element={permit(<EmergencyContacts />, ROLE_GROUPS.communication)} />
               <Route path="/emergency-workflows" element={permit(<EmergencyWorkflows />, ROLE_GROUPS.communication)} />

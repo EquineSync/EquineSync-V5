@@ -30,6 +30,7 @@ import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizati
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import CuratedTimeline from "../components/CuratedTimeline";
@@ -233,6 +234,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </header>
 
       {!purpose && <>
+      {/* FF-46-R009 part C: a provider handing over, for the owner side to answer (hidden while there's none, or the
+          feature is off). First of all: it's a decision waiting, and a notice lands on it. */}
+      <OwnerHandoverPanel horseId={horseId} />
       {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
           First here: panels below load later, and a notice's link must land on it, not where it was a moment before. */}
       <OwnerProviderVisitsPanel horseId={horseId} />

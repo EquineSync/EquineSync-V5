@@ -527,7 +527,7 @@ def test_the_owner_sees_what_the_successor_gets_and_does_not(client, isolated_ap
     assert any("labelled as theirs" in g for g in req["successor_gets"])
     assert {"The previous provider's invoices", "Their payouts", "Their disputes", "Their messages"} == \
         set(req["successor_does_not_get"])
-    assert req["grant_terms"] == {"ends": None, "redactions": ["owner_identity"]}   # no end date (P3a)
+    assert req["grant_terms"] == {"ends": None, "redactions": ["owner_identity"], "hidden": ["Owner identity"]}   # no end date (P3a)
 
 
 def _owner_grant_to_next(db, gid, *, ends_at=None, redactions=("owner_identity",)):
@@ -797,6 +797,48 @@ def test_a_minor_co_owner_reads_a_handover_and_does_not_decide(client, family, e
     r = decide(client, "su-teen", rid)
     assert r.status_code == 403 and "guardian" in r.json()["detail"]
     assert family.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 0
+
+
+def test_the_read_says_who_can_answer_by_the_checks_deciding_applies(client, family, enabled):
+    handover(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    assert _row(client, OWNER, rid)["can_decide"] is True and _row(client, OWNER, rid)["cannot_decide_reason"] is None
+    assert _row(client, "su-mum", rid)["can_decide"] is True      # for the minor co-owner
+    minor = _row(client, "su-teen", rid)
+    assert minor["can_decide"] is False and "guardian" in minor["cannot_decide_reason"]
+    assert decide(client, "su-teen", rid).status_code == 403
+    family.horses.update_one({"id": "su-h1"}, {"$addToSet": {"secondary_owner_ids": NEXT}})   # the successor bought in
+    theirs = _row(client, NEXT, rid)
+    assert theirs["can_decide"] is False and "Another owner decides" in theirs["cannot_decide_reason"]
+    assert decide(client, NEXT, rid).status_code == 409
+    assert decide(client, OWNER, rid, "decline").status_code == 200
+    decided = _row(client, OWNER, rid)
+    assert decided["can_decide"] is False and decided["cannot_decide_reason"] is None   # nothing left to answer
+    assert _row(client, "su-teen", rid)["cannot_decide_reason"] is None
+
+
+def test_the_owner_sees_what_stays_hidden_from_the_successor(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    handover(client)
+    row = next(r for r in requests_for(client, OWNER) if r["horse_id"] == "su-h1")
+    assert row["grant_terms"]["hidden"] == ["Owner identity"]
+    assert row["grant_terms"]["redactions"] == ["owner_identity"]
+
+
+def test_handover_notices_open_the_horses_page_and_promise_only_whats_true(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    handover(client)
+    asked = _named(db, OWNER, "provider_succession.requested")
+    bella = next(n for n in asked if "su-h1" in n["subject_horse_ids"])
+    assert bella["link"] == "/owner/horses/su-h1#provider-handover"
+    # The handover pass ends the old provider's own access on the date, accepted or not.
+    assert "Nothing changes" not in bella["summary"] and "They get nothing unless it's accepted." in bella["summary"]
+    rid = next(r["id"] for r in requests_for(client, OWNER) if r["horse_id"] == "su-h1")
+    assert decide(client, OWNER, rid).status_code == 200
+    told = _named(db, STRANGER, "provider_succession.accepted_by_owner")
+    assert [(n["link"], n["link_label"]) for n in told] == [("/owner/horses/su-h1#provider-handover", "Review")]
+    assert _named(db, NEXT, "provider_succession.accepted")[0]["link"] == "/service-provider/horses"   # theirs stays
 
 
 def test_a_verified_guardian_decides_for_a_minor_co_owner(client, family, enabled):

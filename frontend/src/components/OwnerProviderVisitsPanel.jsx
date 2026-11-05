@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { toast } from "sonner";
 import { api } from "../lib/api";
-import { CATEGORY_LABEL, OUTCOME_LABEL, dayLabel, newOperationId, timingLabel } from "../lib/providerVisits";
+import { CATEGORY_LABEL, OUTCOME_LABEL, dayLabel, newOperationId, refusal, timingLabel } from "../lib/providerVisits";
 import { StatusPill } from "./Primitives";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
@@ -15,11 +15,6 @@ const STATE = {
   unresolved: ["warning", "Work remaining"], cancelled: ["neutral", "Cancelled"],
 };
 
-const refusal = (error, fallback) => {
-  const detail = error?.response?.data?.detail;
-  if (typeof detail === "string") return detail;
-  return typeof detail?.message === "string" ? detail.message : fallback;
-};
 
 function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onClear }) {
   const [asking, setAsking] = useState(false);

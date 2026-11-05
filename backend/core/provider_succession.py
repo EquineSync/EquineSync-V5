@@ -84,6 +84,8 @@ PENDING, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "pending", "accepted", "declin
 ACCEPTING = "accepting"   # claimed by an accept in flight; a claim older than CLAIM_SECONDS is abandoned
 CLAIM_SECONDS = 120
 NOTE_LIMIT = 2000
+MINOR_REFUSAL = "A minor owner does not decide a provider handover. Ask your guardian or the barn. It expires if it is not decided."
+SUCCESSOR_REFUSAL = "The provider taking over can't accept their own handover. Another owner decides."
 
 
 def enabled(env=None) -> bool:
@@ -146,7 +148,8 @@ def _request_view(row: Dict[str, Any], *, for_owner: bool = False) -> Dict[str, 
             **({"decided_by_name": row.get("decided_by_name")} if for_owner else {}),
             "successor_gets": list(SUCCESSOR_GETS), "successor_does_not_get": list(SUCCESSOR_DOES_NOT_GET),
             # the grant accepting would issue: no end date until the owner revokes it (P3a), these redactions
-            "grant_terms": {"ends": None, "redactions": list(row.get("redactions") or [])}}
+            "grant_terms": {"ends": None, "redactions": list(row.get("redactions") or []),
+                            "hidden": [hlg.REDACTIONS[k]["label"] for k in row.get("redactions") or [] if k in hlg.REDACTIONS]}}
 
 
 def request_expiry(now: datetime, handover_on: date) -> datetime:
@@ -211,8 +214,8 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
                 "title": f"{user.get('full_name') or 'Your provider'} is handing over",
                 "summary": (f"{user.get('full_name') or 'Your provider'} is handing over to "
                             f"{successor.get('full_name') or 'another provider'}. Grant them access to "
-                            f"{horse.get('name') or 'your horse'}? Nothing changes unless you accept."),
-                "link": "/providers/succession-requests", "link_label": "Review", "task_id": None,
+                            f"{horse.get('name') or 'your horse'}? They get nothing unless it's accepted."),
+                "link": _owner_link(horse_id), "link_label": "Review", "task_id": None,
                 "subject_horse_ids": [horse_id], "occurred_at": now.isoformat(), "read_at": None,
                 "created_at": now.isoformat()})
         made += 1
@@ -268,8 +271,20 @@ async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
         if horse and await hlg.owns_in_own_right(db, {"id": row.get("owner_user_id")}, horse) \
                 and (await hlg.owns_in_own_right(db, user, horse) or await hlg.decides_as_owner(db, user, horse)):
-            out.append(_request_view(row, for_owner=True))
+            out.append({**_request_view(row, for_owner=True), **await _choice(db, user, row, horse)})
     return out
+
+
+async def _choice(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, Any]:
+    """Whether this person may answer, by the checks ``decide`` applies, so the page never works it out. Why not is
+    said while the request waits, so a minor owner or a successor who co-owns is told who answers instead."""
+    if request_status(row) != PENDING:
+        return {"can_decide": False, "cannot_decide_reason": None}
+    if not await hlg.decides_as_owner(db, user, horse):
+        return {"can_decide": False, "cannot_decide_reason": MINOR_REFUSAL}
+    if user.get("id") == row.get("successor_user_id"):
+        return {"can_decide": False, "cannot_decide_reason": SUCCESSOR_REFUSAL}
+    return {"can_decide": True, "cannot_decide_reason": None}
 
 
 async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, request=None) -> Dict[str, Any]:
@@ -286,10 +301,9 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
     if not await hlg.decides_as_owner(db, user, horse):
         if not await hlg.owns_in_own_right(db, user, horse):
             raise HTTPException(404, "Request not found")
-        raise HTTPException(403, "A minor owner does not decide a provider handover. Ask your guardian or the barn. "
-                                 "It expires if it is not decided.")
+        raise HTTPException(403, MINOR_REFUSAL)
     if user.get("id") == row.get("successor_user_id"):
-        raise HTTPException(409, "The provider taking over can't accept their own handover. Another owner decides.")
+        raise HTTPException(409, SUCCESSOR_REFUSAL)
     if request_status(row) != PENDING:
         raise HTTPException(409, "This request is no longer waiting for you.")
     succession = await db[SUCCESSIONS].find_one({"id": row["succession_id"]}, {"_id": 0, "status": 1, "id": 1})
@@ -368,14 +382,19 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
     return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}), for_owner=True)
 
 
+def _owner_link(horse_id: str) -> str:
+    return f"/owner/horses/{horse_id}#provider-handover"
+
+
 async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str, *,
-                  event: str = "provider_succession.accepted") -> None:
+                  event: str = "provider_succession.accepted", link: str = "/service-provider/horses",
+                  link_label: str = "Open") -> None:
     now = _now().isoformat()
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["succession_id"], "barn_id": row.get("barn_id"),
         "event_type": event, "category": "providers", "title": title, "summary": summary,
-        "link": "/service-provider/horses", "link_label": "Open", "task_id": None,
+        "link": link, "link_label": link_label, "task_id": None,
         "subject_horse_ids": [row["horse_id"]] if row.get("horse_id") else [], "occurred_at": now, "read_at": None,
         "created_at": now})
 
@@ -387,7 +406,7 @@ async def _tell_other_owners(db, horse: Dict[str, Any], row: Dict[str, Any], use
         await _notify(db, owner_id, row, f"{name} {outcome} the handover for {horse.get('name') or 'your horse'}",
                       f"The handover from {row.get('predecessor_name') or 'the previous provider'} to "
                       f"{row.get('successor_name') or 'the new provider'} was {outcome}.",
-                      event=f"provider_succession.{outcome}_by_owner")
+                      event=f"provider_succession.{outcome}_by_owner", link=_owner_link(horse["id"]), link_label="Review")
 
 
 def _handover_start(row: Dict[str, Any]) -> str:
