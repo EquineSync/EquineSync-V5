@@ -7,6 +7,7 @@ without disturbing existing Emergent-built routes.
 """
 from __future__ import annotations
 
+import math
 import re
 import json
 from html import escape
@@ -670,12 +671,28 @@ def _exact_name_query(name: Optional[str]) -> Dict[str, str]:
     return {"$regex": f"^{re.escape(name or '')}$", "$options": "i"}
 
 
+def _not_finite(value: Any) -> bool:
+    try:
+        return not math.isfinite(float(value))
+    except (TypeError, ValueError):
+        return False
+    except OverflowError:
+        return True
+
+
 def _validate_record(mod: Dict[str, Any], data: Dict[str, Any]):
     if not isinstance(data, dict) or not data:
         raise HTTPException(422, "Record data is required")
     missing = [key for key in _required_fields(mod) if data.get(key) in (None, "")]
     if missing:
         raise HTTPException(422, f"Missing required field(s): {', '.join(missing)}")
+
+
+def _require_finite_numbers(mod: Dict[str, Any], sent: Dict[str, Any]):
+    # Only what this request sent: a value already stored must not stop an edit of another field.
+    for field in mod["fields"]:
+        if field.get("type") == NUMBER and _not_finite(sent.get(field["key"])):
+            raise HTTPException(422, f"{field['label']} must be a number")
 
 
 def _split_id_list(value: Any) -> List[str]:
@@ -1052,7 +1069,7 @@ def _entry_hours(data: Dict[str, Any]) -> Dict[str, Any]:
     except (TypeError, ValueError):
         return {"hours": None, "state": "invalid"}
     worked = ((end - start).total_seconds() / 3600) - (break_minutes / 60)
-    if break_minutes < 0 or worked < 0:
+    if not math.isfinite(break_minutes) or break_minutes < 0 or worked < 0:  # NaN passes both comparisons
         return {"hours": None, "state": "invalid"}
     return {"hours": round(worked, 2), "state": "complete"}
 
@@ -1963,6 +1980,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
+            _require_finite_numbers(mod, data)
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
@@ -1976,7 +1996,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
-            from core.quick_add_commands import refusal_writes_nothing
             async with refusal_writes_nothing():  # one transaction that a refusal aborts
                 doc = await arena_admission.create(db, doc)
             conflict = doc["data"]["conflict_details"]
@@ -2027,6 +2046,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data),
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
+        _require_finite_numbers(mod, body.data)
         await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
@@ -3528,6 +3548,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             mod = _module_for(module_key)
             _require_module_permission(user, mod, "write")
             _validate_record(mod, body.data)
+            _require_finite_numbers(mod, body.data)
             allowed = {field["key"] for field in mod["fields"]}
             if set(body.data) - allowed: raise HTTPException(422, "This setup editor cannot change those fields.")
             if module_key == "stall-map" and facility_locations.enabled():
