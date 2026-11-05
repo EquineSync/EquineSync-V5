@@ -29,9 +29,10 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId, read]);
   useEffect(() => { load(); }, [load]);
   if (!data) return null;
-  // A saved authorization keeps its private copy: saying so straight after the save would read as if it hadn't happened.
-  // Only after a save: a closed card can also hold a draft someone kept on purpose, and that's theirs to see.
-  const settled = justSaved && !editing && ["ready", "account", "device"].includes(editor.recovery?.status) && !editor.recovery?.error
+  // "ready" means nothing is held. A saved authorization keeps its private copy, and saying so straight after the save would
+  // read as if it hadn't happened; any other time a closed card can hold a draft someone kept on purpose, which is theirs to see.
+  const status = editor.recovery?.status;
+  const settled = !editing && (status === "ready" || (justSaved && ["account", "device"].includes(status))) && !editor.recovery?.error
     && !editor.recovery?.retainedCopies && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
   const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
   const save = async (e) => {

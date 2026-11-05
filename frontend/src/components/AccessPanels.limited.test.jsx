@@ -74,3 +74,12 @@ test("the draft editor is on for someone who can issue, on both lists", async ()
     unmount();
   }
 });
+
+test("someone with the owner's controls is told about this horse, since a guardian can be one", async () => {
+  api.get.mockResolvedValue({ data: {
+    items: [], viewer_role: "owner", owner_controls: true, people_shown: true, listing: { state: "not_listed" }, no_hide_rule: "x",
+    categories: [], redactions: [], active_viewer_user_ids: [], removed_custodian_user_ids: [], custodian_removals: [],
+    custodian_candidates: null } });
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  expect(await screen.findByText(/You see everything about this horse/)).toBeInTheDocument();
+});

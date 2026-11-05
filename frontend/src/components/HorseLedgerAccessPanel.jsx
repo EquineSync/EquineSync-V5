@@ -382,7 +382,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         <div>
           <div className="label-eyebrow">Ledger access</div>
           <div className={`text-[12.5px] ${muted}`}>
-            Who may read this horse&apos;s ledger. {isOwner ? "You see everything about your horse and decide who else does." : "The owner sees everything and may end any access at any time."}
+            Who may read this horse&apos;s ledger. {isOwner ? "You see everything about this horse and decide who else does." : "The owner sees everything and may end any access at any time."}
           </div>
         </div>
         {viewerRole && peopleShown && (
