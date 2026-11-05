@@ -9,7 +9,9 @@ Webhooks read the raw body and parse it themselves, so they never come through h
 signature is checked over, stay exactly as sent. The parse is the same as before unless such a number is found, so an
 ordinary body isn't walked. The body is read before sign-in, so a refusal stays under a few KB however the body is built: at
 most NAMED places, DEEPEST levels down, and LONGEST_KEY characters of a key, each sent as one plain byte. Past DEEPEST the
-refusal names the body. A body nested past the parser's own limit reads as broken JSON, so it's an answer and not a 500.
+refusal names the body. A body nested past the parser's own limit reads as broken JSON, so it's an answer and not a 500. So
+does a lone surrogate: JSON can write one, but nothing after the parser can encode it, so a string holding one failed the
+sign-in route's password check, a write to MongoDB and any response. A real pair reads as one character, so it isn't one.
 """
 from __future__ import annotations
 
@@ -26,10 +28,11 @@ MESSAGE = "Input should be a finite number"
 NAMED = 10
 DEEPEST = 8
 LONGEST_KEY = 32
+LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _NOT_FINITE = object()
 
 
-def _key(key: str) -> str:
+def plain_key(key: str) -> str:
     return re.sub(r"[^A-Za-z0-9_.-]", "?", key[:LONGEST_KEY])  # a field's name is plain, and anything else can cost 6 bytes or fail to send
 
 
@@ -40,10 +43,25 @@ def _places(value: Any, where: Tuple[Any, ...] = ()) -> Iterator[Tuple[Any, ...]
         return
     elif isinstance(value, dict):
         for key, item in value.items():
-            yield from _places(item, (*where, _key(key)))
+            yield from _places(item, (*where, plain_key(key)))
     elif isinstance(value, list):
         for index, item in enumerate(value):
             yield from _places(item, (*where, index))
+
+
+def _holds_lone_surrogate(data: Any) -> bool:
+    waiting = [data]  # not recursive: the parser reads far deeper than Python can walk on 3.12
+    while waiting:
+        value = waiting.pop()
+        if isinstance(value, str):
+            if LONE_SURROGATE.search(value):
+                return True
+        elif isinstance(value, dict):
+            waiting.extend(value.keys())
+            waiting.extend(value.values())
+        elif isinstance(value, list):
+            waiting.extend(value)
+    return False
 
 
 def parse(body: bytes) -> Any:
@@ -68,6 +86,8 @@ def parse(body: bytes) -> Any:
         # A key sent twice can overwrite the value that was found, so there may be no place left to name.
         places = list(islice(_places(data), NAMED)) or [()]
         raise HTTPException(422, [{"type": "finite_number", "loc": ["body", *where], "msg": MESSAGE, "input": None} for where in places])
+    if (b"\\ud" in body or b"\\uD" in body) and _holds_lone_surrogate(data):
+        raise json.JSONDecodeError("Lone surrogate", "", 0)
     return data
 
 

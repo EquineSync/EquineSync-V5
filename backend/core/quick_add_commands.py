@@ -20,14 +20,13 @@ from functools import wraps
 import inspect
 import re
 from fastapi import Depends, HTTPException, Response
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pymongo.errors import DuplicateKeyError
 from core.editor_commands import version, identity, receipt_view, default_projection, validate_projection
-from core import input_recovery
+from core import input_recovery, refusal_detail
 
 COLLECTION='quick_add_command_receipts'
 CURRENT_REQUEST=ContextVar('quick_add_request',default=None)
@@ -175,7 +174,7 @@ def refused_before_claim(request):
 def rejected(error):
     # FastAPI's standard status, headers and detail, plus the marker beside them.
     if isinstance(error,RequestValidationError):
-        return JSONResponse({'detail':jsonable_encoder(error.errors()),'code':REJECTED},status_code=422)
+        return JSONResponse({'detail':refusal_detail.detail(error.errors()),'code':REJECTED},status_code=422)
     return JSONResponse({'detail':error.detail,'code':REJECTED},status_code=error.status_code,headers=getattr(error,'headers',None))
 
 

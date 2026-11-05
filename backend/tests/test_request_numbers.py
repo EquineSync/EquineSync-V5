@@ -241,6 +241,35 @@ def test_a_body_past_the_parser_s_limit_reads_as_broken_json(small, leaf):
     assert response.status_code == 422 and response.json()["detail"][0]["type"] == "json_invalid"
 
 
+@pytest.mark.parametrize("body", ['"\\ud800"', '"\\uDC00"', '"a\\ud800b"', '{"\\ud800": 1}', '{"a": ["\\ud800"]}', '[[{"a": [1, "\\udfff"]}]]'],
+                         ids=["value", "upper", "inside", "key", "nested", "deep"])
+def test_a_lone_surrogate_reads_as_broken_json(small, body):
+    with pytest.raises(ValueError):  # what every direct reader catches
+        request_numbers.parse(body.encode())
+    response = small.post("/typed", content=body, headers=JSON_HEADERS)
+    assert response.status_code == 422 and response.json()["detail"][0]["type"] == "json_invalid"
+
+
+def test_a_lone_surrogate_past_python_s_reach_is_still_found():
+    body = '{"a": ' + "[" * 900 + '"\\ud800"' + "]" * 900 + "}"
+    with pytest.raises(ValueError):
+        request_numbers.parse(body.encode())
+
+
+@pytest.mark.parametrize("body, read", [('"\\ud83d\\ude00"', "\U0001f600"), ('"\\ud7ff"', "\ud7ff"), ('"\\ue000"', "\ue000"), ('{"a\\ud83d\\ude00": 1}', {"a\U0001f600": 1})],
+                         ids=["pair", "below", "above", "pair-key"])
+def test_real_text_reads_as_it_did(body, read):
+    assert request_numbers.parse(body.encode()) == read
+
+
+def test_a_body_with_no_such_escape_isn_t_walked(small, monkeypatch):
+    def walked(*_args):
+        raise AssertionError("an ordinary body was walked")
+
+    monkeypatch.setattr(request_numbers, "_holds_lone_surrogate", walked)
+    assert small.post("/direct", content='{"a": ["\\u00e9", 1.5]}', headers=JSON_HEADERS).status_code == 200
+
+
 def test_a_key_sent_twice_still_gets_a_refusal_that_names_something(small):
     response = small.post("/direct", content='{"height": NaN, "height": 3}', headers=JSON_HEADERS)
     assert response.status_code == 422 and response.json()["detail"][0]["loc"] == ["body"]
