@@ -944,6 +944,29 @@ def test_the_successors_notice_keeps_a_hidden_owner_hidden(client, isolated_app_
     assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
     told = _named(db, NEXT, "provider_succession.accepted")
     assert len(told) == 1 and "The owner accepted" in told[0]["summary"] and OWNER.title() not in str(told[0])
+    assert "Bella" in told[0]["summary"]    # the bell shows only the summary, and a handover covers many horses
+
+
+def test_the_successor_is_told_when_they_already_held_the_owners_grant(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    db.horse_access_grants.insert_one({
+        "id": "su-g-next", "barn_id": BARN, "horse_id": "su-h1", "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": NEXT, "granted_by_user_id": OWNER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": ["owner_identity"], "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+    assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 1   # no second grant
+    assert len(_named(db, NEXT, "provider_succession.accepted")) == 1
+
+
+def test_a_successor_on_the_owner_side_isnt_told_as_an_owner(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "su-rec", "barn_id": BARN, "user_id": NEXT})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
+    handover(client)
+    assert decide(client, OWNER, _bella(client)["id"], "decline").status_code == 200
+    assert _named(db, NEXT, "provider_succession.declined_by_owner") == []
 
 
 def test_a_successors_notice_names_the_owner_when_nothing_hides_them(client, isolated_app_database, enabled):

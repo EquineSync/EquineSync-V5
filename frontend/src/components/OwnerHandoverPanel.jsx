@@ -29,7 +29,7 @@ function Terms({ item }) {
         <div>They don't get:</div>
         <ul className="list-disc pl-5">{item.successor_does_not_get.map((line) => <li key={line}>{line}</li>)}</ul>
       </div>
-      <div>{item.grant_terms?.hidden?.length > 0 ? `Hidden from them: ${item.grant_terms.hidden.join(", ")}` : "Nothing extra is hidden from them."}</div>
+      <div>{item.grant_terms?.hidden?.length > 0 ? `This access hides: ${item.grant_terms.hidden.join(", ")}. Access they already hold isn't changed.` : "This access hides nothing extra."}</div>
       <div>This access has no end date. Whoever accepts can end it later under Ledger access on this page.</div>
       {item.access_ends_on && <div>{item.predecessor_name || "The provider"}'s own access is set to end on {dayLabel(item.access_ends_on)}, whether or not this is accepted.</div>}
       <div className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told. If nobody decides by {closesAt(item.expires_at)}, it expires and {successor} gets nothing.</div>

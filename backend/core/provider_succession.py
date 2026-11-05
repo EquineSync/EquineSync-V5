@@ -429,18 +429,15 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
             # Pinned to this claim, so a slow accept never overwrites a claim another retook.
             await db[REQUESTS].update_one({"id": request_id, "status": ACCEPTING, "version": claimed},
                                           {"$set": updates, "$inc": {"version": 1}})
-            # The owner's name stays hidden if the terms hide it, and a guardian is never named to a provider then.
-            hidden = "owner_identity" in (row.get("redactions") or [])
-            await _notify(db, successor["id"], {**row, "barn_id": horse.get("barn_id") or row.get("barn_id")},
-                          f"You now have access to {horse.get('name') or 'a horse'}",
-                          f"{'The owner' if hidden else user.get('full_name') or 'The owner'} accepted the handover from "
-                          f"{row.get('predecessor_name') or 'the previous provider'}.")
+            await _tell_successor(db, successor["id"], horse, row, user)
             await _tell_other_owners(db, horse, row, user, "accepted")
             return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}), for_owner=True)
     result = await db[REQUESTS].update_one({"id": request_id, "status": row["status"], "version": row["version"]},
                                            {"$set": updates, "$inc": {"version": 1}})
     if result.matched_count != 1:
         raise HTTPException(409, "This request changed. Reload it and try again.")
+    if decision == "accept":   # they already held this owner's grant, and now the old provider's records too
+        await _tell_successor(db, successor["id"], horse, row, user)
     await _tell_other_owners(db, horse, row, user, "accepted" if decision == "accept" else "declined")
     return _request_view(await db[REQUESTS].find_one({"id": request_id}, {"_id": 0}), for_owner=True)
 
@@ -449,11 +446,11 @@ def _owner_link(horse_id: str) -> str:
     return f"/owner/horses/{horse_id}#provider-handover"
 
 
-async def _answerers(db, horse: Dict[str, Any], skip: Optional[str] = None) -> List[str]:
+async def _answerers(db, horse: Dict[str, Any], *skip: Optional[str]) -> List[str]:
     """Who's told about a request: everyone ``decide`` lets answer, by its own check, so told and can answer stay the
     same people: the horse's owners and a minor owner's verified guardians (founder C98, C104), and never a minor."""
     from core.provider_dormancy import deciders   # read when used: it needs nothing from here, and neither order may
-    people = (set(await hlg.other_owner_ids(db, horse, None)) | set(await deciders(db, horse))) - {skip}
+    people = (set(await hlg.other_owner_ids(db, horse, None)) | set(await deciders(db, horse))) - set(skip)
     rows = await db.users.find({"id": {"$in": sorted(p for p in people if p)}}, {"_id": 0}).to_list(len(people) or 1)
     return sorted([row["id"] for row in rows if principal_is_current(row) and await hlg.decides_as_owner(db, row, horse)])
 
@@ -471,13 +468,23 @@ async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: st
         "created_at": now})
 
 
+async def _tell_successor(db, successor_id: str, horse: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any]) -> None:
+    """The owner's name stays hidden if the terms hide it, and a guardian is never named to a provider then. The horse
+    is in the summary: it's all the bell shows, and a handover covers many."""
+    hidden = "owner_identity" in (row.get("redactions") or [])
+    name = horse.get("name") or "a horse"
+    await _notify(db, successor_id, {**row, "barn_id": horse.get("barn_id") or row.get("barn_id")}, f"You now have access to {name}",
+                  f"{'The owner' if hidden else user.get('full_name') or 'The owner'} accepted the handover from "
+                  f"{row.get('predecessor_name') or 'the previous provider'} for {name}.")
+
+
 async def _tell_other_owners(db, horse: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any], outcome: str) -> None:
     """One decision stands for every owner (founder C98), so the others are told who made it, in the summary: it's
     all the bell shows."""
     name = user.get("full_name") or "A co-owner"
     horse_name = horse.get("name") or "your horse"
     current = {**row, "barn_id": horse.get("barn_id") or row.get("barn_id")}   # the barn the horse's page opens in
-    for owner_id in await _answerers(db, horse, user.get("id")):
+    for owner_id in await _answerers(db, horse, user.get("id"), row.get("successor_user_id")):
         await _notify(db, owner_id, current, f"{name} {outcome} the handover for {horse_name}",
                       f"{name} {outcome} the handover from {row.get('predecessor_name') or 'the previous provider'} to "
                       f"{row.get('successor_name') or 'the new provider'} for {horse_name}.",

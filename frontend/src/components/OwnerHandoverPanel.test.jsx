@@ -55,7 +55,7 @@ test("shows only this horse's handover, and everything accepting would and would
   expect(shown).toHaveTextContent("This access has no end date. Whoever accepts can end it later under Ledger access on this page.");
   expect(shown).toHaveTextContent("own access is set to end on");
   expect(shown).toHaveTextContent("whether or not this is accepted.");
-  expect(shown).toHaveTextContent("Nothing extra is hidden from them.");
+  expect(shown).toHaveTextContent("This access hides nothing extra.");
   expect(shown).toHaveTextContent("One decision stands for every owner, and the others who can decide are told.");
   expect(api.get.mock.calls[0][1].params).toEqual({ horse_id: HORSE });   // one horse's, read on every view of its page
 });
@@ -63,17 +63,19 @@ test("shows only this horse's handover, and everything accepting would and would
 test("says what stays hidden from the successor, when anything does", async () => {
   serve(withRow({ grant_terms: { ...row.grant_terms, hidden: ["Owner identity", "Emergency contacts"] } }));
   show();
-  expect(await screen.findByTestId(`owner-handover-terms-${row.id}`)).toHaveTextContent("Hidden from them: Owner identity, Emergency contacts");
+  expect(await screen.findByTestId(`owner-handover-terms-${row.id}`)).toHaveTextContent("This access hides: Owner identity, Emergency contacts. Access they already hold isn't changed.");
 });
 
 test("says when the deadline closes in the reader's own time, not a day late", async () => {
   const closes = "2026-12-19T00:00:00+00:00";
+  const local = jest.spyOn(Date.prototype, "toLocaleString");
   const inChicago = new Date(closes).toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
   expect(inChicago).toBe("Dec 18, 2026, 6:00 PM");   // the reader's zone decides the day: this instant is the 18th in Chicago
   serve(withRow({ expires_at: closes }));
   show();
   expect(await screen.findByTestId(`owner-handover-terms-${row.id}`)).toHaveTextContent(`If nobody decides by ${closesAt(closes)}, it expires`);
-  expect(screen.getByTestId(`owner-handover-terms-${row.id}`)).toHaveTextContent(/, \d{1,2}:\d{2}\s?[AP]M, it expires/);   // a moment, never just a day
+  expect(local.mock.calls.some(([, options]) => options?.hour === "numeric" && !options.timeZone)).toBe(true);   // a moment, in the reader's zone
+  local.mockRestore();
 });
 
 test("doesn't say when the old provider's access will end unless the server does", async () => {
@@ -255,6 +257,7 @@ test("the day of a decision is the reader's own, not the instant's in UTC", asyn
   serve(withRow({ status: "accepted", can_decide: false, can_accept: false, decided_by_name: "Co-Owner", decided_at: "2026-11-05T03:00:00+00:00" }));
   show();
   expect(await screen.findByTestId(`owner-handover-decided-${row.id}`)).toHaveTextContent("Accepted by Co-Owner on Nov 4, 2026.");
+  expect(local.mock.calls.every(([, options]) => !options?.timeZone)).toBe(true);
   local.mockRestore();
 });
 
