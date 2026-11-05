@@ -30,6 +30,7 @@ import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizati
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import CuratedTimeline from "../components/CuratedTimeline";
@@ -176,6 +177,7 @@ export default function OwnerCareLedger({ purpose = null }) {
 
 function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const { user } = useAuth();
+  const [accessRead, setAccessRead] = useState(0);   // an accepted handover adds a grant: Ledger access reads again
   const location = useLocation();
   const origin = new URLSearchParams(location.search).get("from");
   const staffPreview = ["admin", "barn_manager"].includes(user?.role);
@@ -233,8 +235,12 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </header>
 
       {!purpose && <>
+      {/* FF-46-R009 part C: a provider handing over, for the owner side to answer (hidden while there's none, or the
+          feature is off). First of all: it's a decision waiting, and a notice lands on it. */}
+      <OwnerHandoverPanel horseId={horseId} onDecided={() => setAccessRead((read) => read + 1)} />
       {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
-          First here: panels below load later, and a notice's link must land on it, not where it was a moment before. */}
+          Above the panels that load later, and a notice's link must land on it, not where it was a moment before. Only
+          a handover row above it, rare and read at the same moment, can move that landing. */}
       <OwnerProviderVisitsPanel horseId={horseId} />
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
@@ -338,7 +344,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         data-testid="owner-ledger-access-section"
         className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
       >
-        <HorseLedgerAccessPanel horseId={horseId} />
+        <HorseLedgerAccessPanel key={accessRead} horseId={horseId} />
       </section>
 
       {/* G1 A9 (D-V11): the horse's certificates, the owner's documents */}

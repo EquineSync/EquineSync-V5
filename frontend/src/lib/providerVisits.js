@@ -6,6 +6,13 @@ export const OUTCOME_LABEL = { completed: "Completed", partial: "Partly done", d
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
+// The server's words for a refusal; never a transport message.
+export const refusal = (error, fallback) => {
+  const detail = error?.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  return typeof detail?.message === "string" ? detail.message : fallback;
+};
+
 // A day-only visit has no time, so it never goes through a Date: as an instant it would read as the day
 // before anywhere west of UTC.
 export const dayLabel = (day) => {

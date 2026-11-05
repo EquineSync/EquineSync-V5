@@ -1,0 +1,171 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { toast } from "sonner";
+import { api } from "../lib/api";
+import { dayLabel, refusal } from "../lib/providerVisits";
+import { StatusPill } from "./Primitives";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+
+// FF-46-R009 part C: a provider handing over, on the horse's page, for the owner side to accept or decline. The server
+// says who may answer (can_decide on each request) and what accepting gives; this panel only shows it. Handover
+// notices link here (#provider-handover). The route is 404 while PROVIDER_FEATURES omits `succession`.
+const STATE = {
+  pending: ["warning", "Waiting for a decision"], accepting: ["info", "Being accepted"], accepted: ["success", "Accepted"],
+  declined: ["neutral", "Declined"], withdrawn: ["neutral", "No longer open"], expired: ["neutral", "Expired"],
+};
+// An instant, unlike a day: the request closes at this time wherever the reader is, so it's shown in their own time.
+export const closesAt = (at) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+const decidedOn = (at) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+
+function Terms({ item }) {
+  const successor = item.successor_name || "The new provider";
+  return (
+    <div className="mt-2 space-y-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-terms-${item.id}`}>
+      <div>
+        <div>If it's accepted, {successor} gets:</div>
+        <ul className="list-disc pl-5">{item.successor_gets.map((line) => <li key={line}>{line}</li>)}</ul>
+      </div>
+      <div>
+        <div>They don't get:</div>
+        <ul className="list-disc pl-5">{item.successor_does_not_get.map((line) => <li key={line}>{line}</li>)}</ul>
+      </div>
+      <div>{item.grant_terms?.hidden?.length > 0 ? `This access hides: ${item.grant_terms.hidden.join(", ")}. Access they already hold isn't changed.` : "This access hides nothing extra."}</div>
+      <div>This access has no end date. Whoever accepts can end it later under Ledger access on this page.</div>
+      {item.access_ends_on && <div>{item.predecessor_name || "The provider"}'s own access is set to end on {dayLabel(item.access_ends_on)}, whether or not this is accepted.</div>}
+      <div className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told. If nobody decides by {closesAt(item.expires_at)}, it expires and the handover gives {successor} nothing.</div>
+    </div>
+  );
+}
+
+function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
+  const [asking, setAsking] = useState(null);
+  const [tone, label] = STATE[item.status] || ["neutral", item.status];
+  const pending = item.status === "pending";
+  const successor = item.successor_name || "the new provider";
+  const predecessor = item.predecessor_name || "The provider";
+  // No longer on offer.
+  useEffect(() => { setAsking((open) => (!item.can_decide || (open === "accept" && !item.can_accept) ? null : open)); }, [item.can_decide, item.can_accept]);
+  const answer = async (decision) => { if (await onDecide(item, decision)) setAsking(null); };
+  return (
+    <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-handover-${item.id}`}>
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <div className="text-equine-ivory break-words">{pending || item.status === "accepting" ? `${predecessor} is handing over to ${successor}` : `Handover from ${predecessor} to ${successor}`}</div>
+          {item.handover_on && <div className="text-[12px] text-equine-inkMuted">Handover date {dayLabel(item.handover_on)}</div>}
+        </div>
+        <StatusPill tone={tone}>{label}</StatusPill>
+      </div>
+      {item.note && <p className="mt-2 text-[13px] text-equine-ivory whitespace-pre-wrap break-words">{item.note}</p>}
+      {pending && !item.cannot_accept_reason && <Terms item={item} />}
+      {(item.cannot_decide_reason || item.cannot_accept_reason) && <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_accept_reason}</p>}
+      {["accepted", "declined"].includes(item.status) && (
+        <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-handover-decided-${item.id}`}>
+          {label}{item.decided_by_name ? ` by ${item.decided_by_name}` : ""}{item.decided_at ? ` on ${decidedOn(item.decided_at)}` : ""}.
+        </div>
+      )}
+      {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-handover-notice">{notice}</p>}
+      {item.can_decide && !asking && (
+        <div className="mt-2 flex gap-2 flex-wrap">
+          {item.can_accept && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("accept")} data-testid={`owner-handover-accept-${item.id}`}>Accept handover</button>}
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => setAsking("decline")} data-testid={`owner-handover-decline-${item.id}`}>Decline</button>
+        </div>
+      )}
+      {item.can_decide && asking && (
+        <div className="mt-2 space-y-2" data-testid={`owner-handover-confirm-${item.id}`}>
+          <p className="text-[13px] text-equine-ivory">
+            {asking === "accept"
+              ? `${successor} gets this access to ${item.horse_name || "this horse"} now, on the terms above.`
+              : `${successor} won't get access through this handover.${item.can_accept ? " You can still grant them access yourself under Ledger access." : ""}`}
+          </p>
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => answer(asking)} data-testid={`owner-handover-yes-${item.id}`}>
+              {saving ? "Saving..." : asking === "accept" ? "Yes, accept" : "Yes, decline"}
+            </button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(null); onClear(); }}>Not now</button>
+          </div>
+        </div>
+      )}
+    </li>
+  );
+}
+
+export default function OwnerHandoverPanel({ horseId, onDecided }) {
+  const [items, setItems] = useState(null);
+  const [acting, setActing] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const [failed, setFailed] = useState(false);
+  const panel = useRef(null);
+  const { hash, key } = useLocation();
+  const landing = hash === "#provider-handover" ? key : null;   // each arrival, even from this same page, as the bell's is
+  const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); });
+
+  const load = useCallback(async () => {
+    const current = capture();
+    try {
+      const { data } = await api.get("/me/succession-requests", { ...requestConfig, params: { horse_id: horseId } });
+      if (!current()) return;
+      const here = (data?.items || []).filter((row) => row.horse_id === horseId);
+      setItems(here.filter((row) => row.status === "pending").concat(here.filter((row) => row.status !== "pending")));
+      setFailed(false);
+    } catch (error) {
+      if (!current()) return;
+      if ([403, 404].includes(error?.response?.status)) { setItems(null); setFailed(false); }   // off, or not for this reader
+      else setFailed(true);
+    }
+  }, [horseId, capture, requestConfig]);
+  useEffect(() => { load(); }, [load, landing]);
+
+  const ready = Boolean(items?.length);
+  useEffect(() => { if (ready && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, landing]);
+
+  const decide = async (item, decision) => {
+    if (acting) return false;
+    const current = capture();
+    setActing(item.id); setNotice(null);
+    try {
+      await api.post(`/me/succession-requests/${encodeURIComponent(item.id)}/decision`, { decision }, requestConfig);
+      if (!current()) return false;
+      toast.success(decision === "accept" ? "Handover accepted." : "Handover declined.");
+      onDecided?.();
+      await load();
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      setNotice({ id: item.id, text: refusal(error, "That could not be saved. Try again.") });
+      if ([403, 404, 409].includes(error?.response?.status)) {   // what the page offered is out of date
+        if (error.response.status === 409) onDecided?.();   // someone else may have answered first
+        await load();
+      }
+      return false;
+    } finally {
+      if (current()) setActing(null);
+    }
+  };
+
+  // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
+  if (failed && !ready && landing !== null) {
+    return (
+      <section id="provider-handover" data-testid="owner-handover-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+        <p className="text-[13px] text-equine-ivory">This handover could not be loaded.</p>
+        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try again</button>
+      </section>
+    );
+  }
+  if (!ready) return null;
+  return (
+    <section ref={panel} id="provider-handover" data-testid="owner-handover" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
+      <div className="label-eyebrow mb-2">Provider handover</div>
+      {failed && (
+        <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-handover-stale">
+          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+        </p>
+      )}
+      <ul className="space-y-3">
+        {items.map((item) => (
+          <HandoverRow key={item.id} item={item} busy={acting !== null} saving={acting === item.id}
+            notice={notice?.id === item.id ? notice.text : null} onDecide={decide} onClear={() => setNotice(null)} />
+        ))}
+      </ul>
+    </section>
+  );
+}

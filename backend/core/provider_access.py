@@ -147,12 +147,16 @@ def grant_care_filter(grants: List[Dict[str, Any]], horse_id: Optional[str] = No
     return clauses[0] if len(clauses) == 1 else {"$or": clauses}
 
 
-def grant_redactions(grants: List[Dict[str, Any]], horse_id: Optional[str]) -> List[str]:
+def grant_redactions(grants: List[Dict[str, Any]], horse_id: Optional[str], barn_id: Optional[str] = None) -> List[str]:
     """The FD-27 identity redactions in force for this provider on this horse.
-    An unredacted assignment or grant on the same horse lifts them."""
+    An unredacted assignment or grant on the same horse lifts them; with the
+    horse's ``barn_id``, one left over from a barn it has moved from doesn't,
+    because that row reaches nothing here."""
     keys: Optional[set] = None
     for row in grants:
         if row.get("horse_id") != horse_id:
+            continue
+        if barn_id and row.get("barn_id") and row.get("barn_id") != barn_id:
             continue
         current = set(row.get("redactions") or [])
         keys = current if keys is None else (keys & current)
@@ -160,7 +164,7 @@ def grant_redactions(grants: List[Dict[str, Any]], horse_id: Optional[str]) -> L
 
 
 def redact_for_grants(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Dict[str, Any]:
-    keys = grant_redactions(grants, (horse or {}).get("id"))
+    keys = grant_redactions(grants, (horse or {}).get("id"), (horse or {}).get("barn_id"))
     if not keys:
         return horse
     from core import horse_ledger_grants as hlg

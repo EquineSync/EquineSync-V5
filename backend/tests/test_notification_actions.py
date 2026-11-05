@@ -247,6 +247,74 @@ def test_two_hundred_notifications_cost_at_most_two_reads_per_type(on_mongo):
     on_mongo(scenario)
 
 
+def test_a_big_handover_costs_a_guardian_reads_only_for_the_horse_on_their_notice(on_mongo):
+    """Everyone's rows share the handover's id: one notice mustn't pay for every owner's horses."""
+    reader = {"id": "gdn1", "role": "parent", "barn_id": "barn-a"}
+
+    async def scenario(db, as_):
+        await db.horses.insert_many([{"id": f"h{i}", "barn_id": "barn-a", "owner_id": f"own{i}"} for i in range(150)])
+        await db.provider_succession_requests.insert_many([
+            {"id": f"r{i}", "succession_id": "s1", "horse_id": f"h{i}", "owner_user_id": f"own{i}", "status": "pending"}
+            for i in range(150)])
+        counted = _Counting(db)
+        annotated = await actions.annotate(counted, [note("n", reader, "provider_succession.requested", "s1", subject_horse_ids=["h3"])], reader)
+        assert counted.calls <= 20 and annotated[0]["action_needed"] is False   # one horse's checks, not 150
+    on_mongo(scenario)
+
+
+def test_a_successor_who_co_owns_isnt_told_to_act_on_their_own_handover(on_mongo):
+    reader = {"id": "own1", "role": "veterinarian", "barn_id": "barn-a"}
+
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h1", "barn_id": "barn-a", "owner_id": "own2", "secondary_owner_ids": ["own1"]})
+        await db.provider_succession_requests.insert_one({"id": "r1", "succession_id": "s1", "horse_id": "h1", "owner_user_id": "own2",
+                                                          "successor_user_id": "own1", "status": "pending"})
+        annotated = await actions.annotate(db, [note("n", reader, "provider_succession.requested", "s1", subject_horse_ids=["h1"])], reader)
+        assert annotated[0]["action_needed"] is False
+    on_mongo(scenario)
+
+
+def test_the_bells_read_of_a_handover_asks_only_for_the_horses_on_its_notices(on_mongo):
+    """Every owner's rows share the handover's id, and calls alone can't show what one call loads."""
+    async def scenario(db, as_):
+        await db.horses.insert_many([{"id": f"h{i}", "barn_id": "barn-a", "owner_id": "own1"} for i in range(3)])
+        await db.provider_succession_requests.insert_many([
+            {"id": f"r{i}", "succession_id": "s1", "horse_id": f"h{i}", "owner_user_id": "own1", "status": "pending", "note": "typed"}
+            for i in range(3)])
+        queries = []
+
+        class Spy:
+            def __getitem__(self, name):
+                collection = db[name]
+                if name != "provider_succession_requests":
+                    return collection
+                def find(query, projection=None):
+                    queries.append((query, projection))
+                    return collection.find(query, projection)
+                return type("Requests", (), {"find": staticmethod(find)})
+
+            def __getattr__(self, name):
+                return getattr(db, name)
+        await actions.annotate(Spy(), [note("n", OWNER, "provider_succession.requested", "s1", subject_horse_ids=["h1"])], OWNER)
+        (query, projection), = queries
+        assert query["horse_id"] == {"$in": ["h1"]} and query["status"] == {"$in": ["pending", "accepting"]}
+        assert projection["note"] == 0
+        queries.clear()
+        await actions.annotate(Spy(), [note("n", OWNER, "provider_succession.requested", "s1")], OWNER)
+        assert "horse_id" not in queries[0][0]                  # an older notice names no horse
+    on_mongo(scenario)
+
+
+def test_a_sale_ends_the_wait_for_a_co_owner_who_stays(on_mongo):
+    """The owner who was asked must still own the horse, as decide() requires."""
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h1", "barn_id": "barn-a", "owner_id": "own1"})   # own2, who was asked, sold
+        await db.provider_succession_requests.insert_one({"id": "r1", "succession_id": "s1", "horse_id": "h1", "owner_user_id": "own2", "status": "pending"})
+        annotated = await actions.annotate(db, [note("n", OWNER, "provider_succession.requested", "s1", subject_horse_ids=["h1"])], OWNER)
+        assert annotated[0]["action_needed"] is False
+    on_mongo(scenario)
+
+
 def test_a_handover_with_more_horses_than_any_cap_answers_for_every_one(on_mongo):
     """All horses in a handover share its id: one batch must read every row, not the first hundred."""
     async def scenario(db, as_):

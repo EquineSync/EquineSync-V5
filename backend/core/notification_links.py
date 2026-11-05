@@ -33,6 +33,10 @@ TRANSFER_PAGE_ROLES = frozenset({"horse_owner", "rider", "parent", "admin", "bar
 TRANSFER_FINISHED = frozenset({"horse_transfer.accepted", "horse_transfer.accepted_barn", "horse_transfer.canceled"})
 
 
+HANDOVER_TO_OWNERS = frozenset({"provider_succession.requested", "provider_succession.accepted_by_owner",
+                                "provider_succession.declined_by_owner"})
+
+
 def _horse_page(notification: Dict[str, Any], role: str) -> Tuple[str, str]:
     horse = _one_horse(notification)
     if role in OWNER_ROLES:
@@ -44,10 +48,13 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
     """(path, label) for a notification, or None when no page fits."""
     if notification.get("no_link"):
         return None
-    if notification.get("link"):
-        return notification["link"], notification.get("link_label") or "Open"
     et = str(notification.get("event_type") or "")
     role = _role(user)
+    if et in HANDOVER_TO_OWNERS and role in OWNER_ROLES and _one_horse(notification):
+        # A guardian's copy carries no link, and rows sent earlier carry one an owner can't open.
+        return f"/owner/horses/{_one_horse(notification)}#provider-handover", "Review"
+    if notification.get("link"):
+        return notification["link"], notification.get("link_label") or "Open"
 
     if et == "break_glass_review_overdue":   # derived, so a notice already written opens the screen too
         return "/admin/portal/emergency-access", "Review it"
@@ -71,6 +78,8 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return ("/horse-transfers", "Open transfers") if role in TRANSFER_PAGE_ROLES else _horse_page(notification, role)
     if et.startswith("provider_client_request."):
         return ("/dashboard/service-provider", "Open dashboard") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
+    if et in HANDOVER_TO_OWNERS:
+        return _horse_page(notification, role)
     if et.startswith(("provider.kyc.", "practice.membership.")):
         return "/billing", "Open billing"
     if et == "message.received":
