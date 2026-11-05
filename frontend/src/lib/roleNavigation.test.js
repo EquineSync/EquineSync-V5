@@ -1,4 +1,4 @@
-import { BARN_OWNER_NAVIGATION, FACILITY_ADMIN_NAVIGATION, GUARDIAN_NAVIGATION, MANAGER_NAVIGATION, OWNER_NAVIGATION, RIDER_NAVIGATION } from "./roleNavigation";
+import { BARN_OWNER_NAVIGATION, getRoleNavigation, FACILITY_ADMIN_NAVIGATION, GUARDIAN_NAVIGATION, MANAGER_NAVIGATION, OWNER_NAVIGATION, RIDER_NAVIGATION } from "./roleNavigation";
 import { isBillingPayer, isMinorAccount } from "./billingAccess";
 
 // F-27-5 (Directive 27, 1 Oct 2026): the barn owner's Billing menu item used to
@@ -198,3 +198,10 @@ test("everyone who acts on a transfer has a way to reach it", () => {
     expect(menus[menu].flatMap((group) => group.items).map((entry) => entry.to)).toContain("/horse-transfers");
   }
 });
+
+// FF-24-R003: only someone the server says holds it gets the entry.
+test.each([["trainer", true], ["groom", true], ["trainer", false], ["groom", undefined]])("%s with purchase_orders %s", (role, held) => {
+  const routes = getRoleNavigation({ role, barn_id: "b1", purchase_orders: held }).flatMap((section) => section.items.map((entry) => entry.to));
+  expect(routes.includes("/purchase-orders")).toBe(held === true);
+});
+
