@@ -64,6 +64,11 @@ async def recipients(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
     return [u for u, _g in await routed(db, barn_id=barn_id, user_ids=user_ids, exclude=exclude)]
 
 
+async def gather(person: Any, others: Any) -> List[Any]:
+    """One person and an awaited list, for ``user_ids``: the lookup runs inside send_transfer_notice's guard."""
+    return [person, *(await others)]
+
+
 async def barn_management_ids(db, barn_id: Optional[str], roles: Iterable[str]) -> List[str]:
     """The current accounts of a barn (home or by membership) that hold one of ``roles``:
     the caller names the roles that may see and act on what the notice is about."""
@@ -75,7 +80,8 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
                                title: Any, summary: str, actor_id: Optional[str] = None,
                                barn_id: Optional[str] = None, occurred_at: Optional[str] = None,
                                acting_guardians: Optional[Iterable[str]] = None, acting_text: Tuple[str, str] = GUARDIAN_TEXT,
-                               tell_directly: Iterable[Any] = (), link: Optional[str] = None) -> Optional[List[str]]:
+                               tell_directly: Iterable[Any] = (), link: Optional[str] = None,
+                               leave_out: Iterable[Any] = ()) -> Optional[List[str]]:
     """One inbox notice per recipient for this transfer stage, after the minor
     rules; repeating the stage adds nothing. ``user_ids`` and ``title`` may be
     awaitables (the lookups run inside the guard). A failure, the lookups
@@ -84,7 +90,8 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
     are the guardians who can act on this: they read ``acting_text``, and any other guardian
     told has no link, as the page would show them nothing. ``tell_directly`` is someone who
     can act for themselves, told even where the minor rules would leave them out.
-    ``link`` opens a page for a stage that doesn't normally have one."""
+    ``link`` opens a page for a stage that doesn't normally have one. ``leave_out`` is someone this
+    stage isn't for, even as a guardian of someone it is."""
     import inspect
     try:
         if inspect.isawaitable(user_ids):
@@ -92,7 +99,7 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
         if inspect.isawaitable(title):
             title = await title
         people = await routed(db, barn_id=barn_id or transfer.get("source_barn_id"), user_ids=user_ids,
-                              exclude=[actor_id] if actor_id else [])
+                              exclude=[*leave_out, *([actor_id] if actor_id else [])])
         people += [(uid, False) for uid in tell_directly if uid != actor_id and uid not in {u for u, _g in people}]
         stamp = occurred_at or datetime.now(timezone.utc).isoformat()
         for uid, as_guardian in people:
