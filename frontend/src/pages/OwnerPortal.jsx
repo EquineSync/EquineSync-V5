@@ -220,7 +220,7 @@ function OwnerPortalWorkspace() {
             <div>
               <h2 className="font-display text-2xl text-equine-ink">Care Timeline</h2>
               <div className="text-[12.5px] text-equine-inkMuted">
-                Recorded care for your horse: every care task the barn schedules and records.
+                Recorded care for this horse: every care task the barn schedules and records.
               </div>
             </div>
           </div>

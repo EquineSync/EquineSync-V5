@@ -112,7 +112,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const [termsV2For, setTermsV2For] = useState(null);
   const [approveAgree, setApproveAgree] = useState({});
 
-  const editor = useCareEditor({ name: "access_lease", subjectId: horseId,
+  // Someone who only reads this list has no draft to keep, so the recovery check never runs for them and can't show as a fault.
+  const editor = useCareEditor({ name: "access_lease", subjectId: horseId, enabled: data?.people_shown === true,
     form: { grant: form, revokeFor, revokeReason, termsFor, termsDraft },
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}), terms: termsForm(saved.grant?.terms) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setTermsFor(saved.termsFor?.id ? saved.termsFor : null); setTermsDraft(termsForm(saved.termsDraft)); },
     label: "Horse lease access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });

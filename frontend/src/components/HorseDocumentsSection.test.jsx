@@ -70,3 +70,12 @@ test("a 404 from the API renders nothing (the viewer may not see this horse)", a
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container.querySelector('[data-testid="horse-documents"]')).toBeNull();
 });
+
+test("the form says which file Add will use, since the file picker clears itself", async () => {
+  api.get.mockResolvedValue(listing());
+  render(<HorseDocumentsSection horseId="h1" />);
+  fireEvent.change(await screen.findByTestId("horse-documents-file"),{target:{files:[new File(["%PDF"],"coggins.pdf",{type:"application/pdf"})]}});
+  expect(await screen.findByTestId("horse-documents-file-to-add")).toHaveTextContent("Add will use this file");
+  expect(screen.getByTestId("horse-documents-held-files")).toHaveTextContent("coggins.pdf");
+  expect(screen.queryByRole("button",{name:"Use this file"})).toBeNull();
+});

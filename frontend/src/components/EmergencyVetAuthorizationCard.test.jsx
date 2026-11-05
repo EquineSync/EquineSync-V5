@@ -1,13 +1,15 @@
 // G1 WS-E (HLF-116): the owner sets the authorization; staff read the summary.
 import React from "react";
 const mockCareExecute = jest.fn();
-jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => ({
-  read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {}, capture: () => () => true,
+const mockRecovery = { current: { status: "inactive" } };
+const mockOptions = { current: null };
+jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: options => (mockOptions.current = options, {
+  read: require("../lib/api").api.get, disabled: false, locked: false, pending: null, busy: false, recovery: mockRecovery.current, requestConfig: {}, capture: () => () => true,
   guardLeave: action => action(), execute: async (action, data) => { const result = await mockCareExecute(action, data); if (result) await options.onSuccess?.(result.data, action); return result; }
 }) }));
-beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); });
+beforeEach(() => { mockCareExecute.mockReset(); mockCareExecute.mockResolvedValue({ data: { ok: true } }); mockRecovery.current = { status: "inactive" }; });
 
-import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { render, screen, fireEvent, waitFor, act } from "@testing-library/react";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), put: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
@@ -35,4 +37,60 @@ test("staff see the summary and no edit control; the summary reads the three sta
   expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("has not authorized treatment");
   expect(screen.queryByTestId("emergency-authorization-edit")).not.toBeInTheDocument();
   expect(authorizationSummary({ set: true, authorized: true, max_amount: 800, currency: "USD", call_owner_first: false })).toBe("Authorized up to USD 800, no need to reach the owner first");
+});
+
+const onFile = { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 100 };
+const saveOnce = async () => {
+  api.get.mockResolvedValue({ data: onFile });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  fireEvent.click(await screen.findByTestId("emergency-authorization-edit"));
+  fireEvent.click(screen.getByLabelText("I reviewed this authorization and want to save it."));
+  fireEvent.click(screen.getByTestId("emergency-authorization-save"));
+  await waitFor(() => expect(mockCareExecute).toHaveBeenCalled());
+  await waitFor(() => expect(screen.queryByTestId("emergency-authorization-save")).toBeNull());
+};
+
+test("straight after a save the card doesn't say a draft is waiting", async () => {
+  mockRecovery.current = { status: "account" };
+  await saveOnce();
+  expect(screen.queryByTestId("care-editor-recovery")).toBeNull();
+});
+
+test("a problem with the draft still shows straight after a save", async () => {
+  mockRecovery.current = { status: "device", error: "Account synchronization needs attention." };
+  await saveOnce();
+  expect(screen.getByTestId("care-editor-recovery")).toHaveTextContent("Account synchronization needs attention.");
+});
+
+test.each(["account", "device", "conflict", "locked"])("a closed card nobody just saved shows a %s draft: it may be one they kept", async (status) => {
+  mockRecovery.current = { status };
+  api.get.mockResolvedValue({ data: onFile });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  await screen.findByTestId("emergency-authorization-summary");
+  expect(screen.getByTestId("care-editor-recovery")).toBeInTheDocument();
+});
+
+test("a closed card with nothing held says nothing about a draft", async () => {
+  mockRecovery.current = { status: "ready" };
+  api.get.mockResolvedValue({ data: onFile });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  await screen.findByTestId("emergency-authorization-summary");
+  expect(screen.queryByTestId("care-editor-recovery")).toBeNull();
+});
+
+test("a draft kept after reopening a saved card stays visible once it's closed", async () => {
+  mockRecovery.current = { status: "account" };
+  await saveOnce();
+  fireEvent.click(screen.getByTestId("emergency-authorization-edit"));
+  expect(screen.getByTestId("care-editor-recovery")).toHaveTextContent("Private draft saved to your account");
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByTestId("care-editor-recovery")).toBeInTheDocument();
+});
+
+test("a draft restored after a save stays visible once it's closed", async () => {
+  mockRecovery.current = { status: "account" };
+  await saveOnce();
+  act(() => mockOptions.current.onRestore());
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByTestId("care-editor-recovery")).toBeInTheDocument();
 });

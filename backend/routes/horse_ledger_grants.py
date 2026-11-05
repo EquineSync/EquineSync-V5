@@ -139,7 +139,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # On the owner side from outside the barn: an owner-side reader, never a role elsewhere.
             viewer_role = "owner" if reads else None
         else:
-            # A minor owner, or a guardian whose scope is not named yet, reads the list without the owner's controls.
+            # A minor owner, or a guardian whose link doesn't give them the say, reads the list without the owner's controls.
             viewer_role = hlg.grantor_role(user, horse, owner=owner or reads)
         if not viewer_role:
             raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn owner or manager "

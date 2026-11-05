@@ -98,7 +98,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
     <Card className={className} data-testid="care-plan-changes">
       <div className="label-eyebrow mb-1">Care plan</div>
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-plan changes</h3>
-      <p className="text-[12.5px] text-equine-platinum/60 mt-1 mb-3">{ownerView ? "Changes the barn made to your horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>
+      <p className="text-[12.5px] text-equine-platinum/60 mt-1 mb-3">{ownerView ? "Changes the barn made to this horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>
       <CareEditorStatus editor={editor} />
       {canEdit && !ownerView && (
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="care-plan-change-form">

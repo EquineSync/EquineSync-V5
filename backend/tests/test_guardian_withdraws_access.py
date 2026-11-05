@@ -10,13 +10,14 @@ import pytest
 
 from test_provider_succession import BARN, NEXT, OWNER, ROLES, decide, enabled, h, handover, requests_for, seed  # noqa: F401
 
-MUM, TEEN, COACH, NEW_COACH, OTHER_PARENT = "su-mum", "su-teen", "su-coach", "su-coach2", "su-other-parent"
+MUM, TEEN, COACH, NEW_COACH, OTHER_PARENT, STAFF = "su-mum", "su-teen", "su-coach", "su-coach2", "su-other-parent", "su-staff"
 REMOVALS = "/api/horses/su-h1/custodian-removals"
 
 
 @pytest.fixture
 def world(isolated_app_database, monkeypatch):
-    for uid, role in ((TEEN, "rider"), (MUM, "parent"), (COACH, "trainer"), (NEW_COACH, "trainer"), (OTHER_PARENT, "parent")):
+    for uid, role in ((TEEN, "rider"), (MUM, "parent"), (COACH, "trainer"), (NEW_COACH, "trainer"), (OTHER_PARENT, "parent"),
+                       (STAFF, "admin")):
         monkeypatch.setitem(ROLES, uid, (role, BARN))
     db = seed(isolated_app_database)
     db.users.update_one({"id": TEEN}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "su-sp"}})
@@ -469,3 +470,13 @@ def test_a_parent_who_is_nobodys_guardian_here_does_nothing(client, world):
 def test_a_minor_owner_still_does_not_withdraw(client, world):
     rid = asked(client)
     assert approve(client, rid, TEEN).status_code == 403
+
+
+def test_a_link_made_through_the_product_gives_the_guardian_the_owners_say_however_it_was_asked_for(client, world):
+    # Founder, 6 Sep 2026: a guardian keeps access to all parts of a minor's account. A narrower link is a fixture, never a family.
+    assert client.get("/api/horses/su-h1/ledger-access", headers=h(OTHER_PARENT)).status_code == 403
+    r = client.post("/api/student-profiles/su-sp/guardian-links", headers=h(STAFF),
+                    json={"guardian_user_id": OTHER_PARENT, "authority_scopes": ["COMMUNICATION"]})
+    assert r.status_code == 200, r.text
+    seen = client.get("/api/horses/su-h1/ledger-access", headers=h(OTHER_PARENT))
+    assert seen.status_code == 200 and seen.json()["owner_controls"] is True, seen.text

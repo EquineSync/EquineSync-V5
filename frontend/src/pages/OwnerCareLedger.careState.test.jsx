@@ -26,7 +26,7 @@ test('nothing open says so with the last record, and is not a health statement',
   const banner=await screen.findByTestId('owner-care-status');
   expect(banner).toHaveAttribute('data-state','nothing_open');
   expect(banner).toHaveTextContent('No open alerts or requests are recorded. The most recent care record is from Nov 9');
-  expect(banner).toHaveTextContent("This is not a statement about your horse's health.");
+  expect(banner).toHaveTextContent("This is not a statement about this horse's health.");
 });
 
 test('nothing recorded at all says that, not that all is well',async()=>{

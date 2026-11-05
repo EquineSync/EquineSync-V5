@@ -21,14 +21,20 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
   const [form, setForm] = useState({});
   const [busy, setBusy] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const [justSaved, setJustSaved] = useState(false);
   const editor = useCareEditor({ name: "emergency", subjectId: horseId, form, setForm,
     enabled: Boolean(data?.can_edit), label: "Emergency veterinary authorization",
-    onSuccess: async () => { await load(); setEditing(false); setReviewed(false); }, onRestore: () => { setEditing(true); setReviewed(false); }, onLock: () => { setData(null); setEditing(false); } });
+    onSuccess: async () => { await load(); setEditing(false); setReviewed(false); setJustSaved(true); }, onRestore: () => { setEditing(true); setReviewed(false); setJustSaved(false); }, onLock: () => { setData(null); setEditing(false); } });
   const read = editor.read;
   const load = useCallback(() => read(`/horses/${horseId}/emergency-authorization`).then((r) => setData(r.data)).catch(() => setData(null)), [horseId, read]);
   useEffect(() => { load(); }, [load]);
   if (!data) return null;
-  const begin = () => { setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
+  // "ready" means nothing is held. A saved authorization keeps its private copy, and saying so straight after the save would
+  // read as if it hadn't happened; any other time a closed card can hold a draft someone kept on purpose, which is theirs to see.
+  const status = editor.recovery?.status;
+  const settled = !editing && (status === "ready" || (justSaved && ["account", "device"].includes(status))) && !editor.recovery?.error
+    && !editor.recovery?.retainedCopies && !editor.pending && !editor.error && !editor.sourceError && !editor.noticeRepair && !editor.sourceReview;
+  const begin = () => { setJustSaved(false); setReviewed(false); setForm({ authorized: data.authorized ?? true, max_amount: data.max_amount ?? "", call_owner_first: data.call_owner_first ?? true, conditions: data.conditions || "", preferred_vet: data.preferred_vet || "", preferred_vet_phone: data.preferred_vet_phone || "", notes: data.notes || "" }); setEditing(true); };
   const save = async (e) => {
     e.preventDefault(); if (editor.disabled || !reviewed) return; setBusy(true);
     try { const r = await editor.execute("save", form); if (!r) return; await load(); setEditing(false); toast.success("Emergency authorization saved"); }
@@ -41,7 +47,7 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
         <div><div className="label-eyebrow mb-1">Emergency vet</div><h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Stethoscope className="w-5 h-5 text-equine-lilac" /> Emergency authorization</h3></div>
         {data.set && <StatusPill tone={data.authorized ? "success" : "warning"}>{data.authorized ? "authorized" : "reach owner first"}</StatusPill>}
       </div>
-      <CareEditorStatus editor={editor} />
+      {!settled && <CareEditorStatus editor={editor} />}
       {!editing ? (
         <div className="mt-3 text-[13.5px]">
           <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>

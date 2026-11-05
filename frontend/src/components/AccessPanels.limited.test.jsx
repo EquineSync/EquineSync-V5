@@ -2,15 +2,17 @@
 // guardian, a minor owner) sees what access exists on the horse, not who holds
 // it, and is offered nothing to act on.
 import React from "react";
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "kid-owner", role: "horse_owner" } }) }));
 jest.mock("./PrivacyNudge", () => () => null);
 jest.mock("./CareEditorStatus", () => () => null);
-jest.mock("../hooks/useCareEditor", () => () => {
+const mockEnabled = [];
+jest.mock("../hooks/useCareEditor", () => (options) => {
   const { api } = require("../lib/api");
+  mockEnabled.push(options.enabled);
   return { read: api.get, execute: jest.fn(), disabled: false, busy: false, pending: false, locked: false,
            requestConfig: {}, guardLeave: (action) => action() };
 });
@@ -42,6 +44,7 @@ test("the ledger access list shows the access, not who holds it, and offers no a
   expect(screen.queryByTestId("custodian-removal-open")).toBeNull();
   expect(screen.getByTestId("custodian-removal-r1")).toHaveTextContent("Remove a trainer");
   expect(screen.queryByTestId("custodian-removal-cancel-r2")).toBeNull();
+  expect(mockEnabled[mockEnabled.length - 1]).toBe(false);                 // no draft to keep, so no recovery check to fail
 });
 
 test("the lease list shows each lease's state, not who holds it, and offers no actions", async () => {
@@ -56,4 +59,27 @@ test("the lease list shows each lease's state, not who holds it, and offers no a
   expect(screen.queryByTestId("leasee-grant-revoke-l1")).toBeNull();
   expect(screen.queryByTestId("leasee-grant-terms-l1")).toBeNull();
   expect(screen.queryByTestId("leasee-grant-open")).toBeNull();
+  expect(mockEnabled[mockEnabled.length - 1]).toBe(false);
+});
+
+test("the draft editor is on for someone who can issue, on both lists", async () => {
+  api.get.mockResolvedValue({ data: {
+    items: [], viewer_role: "owner", owner_controls: true, people_shown: true, listing: { state: "not_listed" }, no_hide_rule: "x",
+    categories: [], redactions: [], active_viewer_user_ids: [], removed_custodian_user_ids: [], custodian_removals: [],
+    custodian_candidates: null, active_lessee_user_ids: [], record_only_notice: "Record only.", permitted_use_options: [] } });
+  for (const Panel of [HorseLedgerAccessPanel, LeaseeGrantsPanel]) {
+    mockEnabled.length = 0;
+    const { unmount } = render(<Panel horseId="h1" />);
+    await waitFor(() => expect(mockEnabled[mockEnabled.length - 1]).toBe(true));
+    unmount();
+  }
+});
+
+test("someone with the owner's controls is told about this horse, since a guardian can be one", async () => {
+  api.get.mockResolvedValue({ data: {
+    items: [], viewer_role: "owner", owner_controls: true, people_shown: true, listing: { state: "not_listed" }, no_hide_rule: "x",
+    categories: [], redactions: [], active_viewer_user_ids: [], removed_custodian_user_ids: [], custodian_removals: [],
+    custodian_candidates: null } });
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  expect(await screen.findByText(/You see everything about this horse/)).toBeInTheDocument();
 });
