@@ -78,7 +78,7 @@ def plan(client, service, timing, horses=("pvs-h1",)):
 
 @pytest.fixture
 def world(client, isolated_app_database, monkeypatch):
-    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,service_closure,word_sharing")
     seed(isolated_app_database)
     return client, isolated_app_database
 
@@ -150,6 +150,16 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     free = client.get("/api/service-provider/visits", headers=h(FREE))
     assert free.status_code == 403, free.text
     captured["premium_refusal"] = free.json()
+
+    owner = client.get("/api/horses/pvs-h1/provider-visits", headers=h(OWNER))     # what the owner's panel reads
+    assert owner.status_code == 200, owner.text
+    captured["owner_visits"] = owner.json()
+    choices = [row["word_share"] for row in owner.json()["items"]]
+    assert any(c["can_share"] for c in choices) and not any(c["shared"] for c in choices)
+    staff = client.get("/api/horses/pvs-h1/provider-visits", headers=h(MANAGER))
+    assert staff.status_code == 200, staff.text
+    captured["staff_visits"] = staff.json()
+    assert all("word_share" not in row for row in staff.json()["items"])
     free_center = client.get("/api/service-provider/operating-center", headers=h(FREE))
     assert free_center.status_code == 200, free_center.text
     captured["free_capabilities"] = {"client_notes": free_center.json()["entitlements"]["capabilities"]["client_notes"]}

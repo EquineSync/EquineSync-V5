@@ -1,6 +1,8 @@
 """FF-46-R008-F1: the owner side shares what a provider typed on a result (core/provider_word_sharing.py), behind
 PROVIDER_FEATURES=word_sharing. Founder 31 Oct 2026 13:10Z ("only be shared at owner's approval"); lead decisions
 L1-L3 and Care's contract (#832), 31 Oct 2026. Real application, normal JWT, test DB."""
+from pathlib import Path
+
 import pytest
 
 from core.auth import create_token
@@ -371,6 +373,126 @@ def test_the_audit_says_nothing_of_an_approval_that_ended_in_the_same_moment(cli
     monkeypatch.setattr(ws, "_carry", owner_withdrew_first)
     result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
     assert db.audit_log.count_documents({"action": {"$regex": "on_correction$"}}) == 0
+
+
+def told(db, uid=OWNER):
+    return list(db.notifications.find({"user_id": uid, "event_type": "provider_visit.words_approval_ended"}, {"_id": 0}))
+
+
+def test_the_owner_is_told_when_the_words_change_and_can_approve_again(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    result(client, v1, notes="Corrected: no swelling", corrects_version=1)
+    notices = told(db)
+    assert len(notices) == 1
+    assert notices[0]["link"] == "/owner/horses/ws-h1#provider-visits" and notices[0]["barn_id"] == BARN
+    assert "Corrected" not in str(notices) and WORDS["notes"] not in str(notices)   # none of the provider's words
+    assert told(db, VET) == [] and told(db, MANAGER) == []
+    app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
+    assert 'path="/owner/horses/:horseId"' in app                                   # the link is a real page
+    item = next(i for i in visits(client, OWNER) if i["id"] == visit["id"])
+    assert item["word_share"] == {"shared": False, "can_share": True, "can_withdraw": False}   # and it can be done there
+
+
+def test_the_owner_isnt_told_when_nothing_they_approved_changed(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    v2 = result(client, v1, follow_up_due="2026-12-01", corrects_version=1)     # words unchanged
+    result(client, v2, outcome="partial", corrects_version=2)                   # leaves completed, same words
+    assert told(db) == []
+
+
+def test_a_retried_correction_tells_the_owner_once(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    for _ in range(2):   # the same operation: a lost response, sent again
+        client.post(f"/api/service-provider/visits/{visit['id']}/results", headers=h(VET), json={
+            "horse_id": "ws-h1", "outcome": "completed", **WORDS, "notes": "Corrected", "corrects_version": 1,
+            "operation_id": "retried-correction", "expected_revision": v1["revision"]})
+    assert len(told(db)) == 1
+
+
+def test_a_leftover_approval_ending_tells_nobody(client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    missed_once(monkeypatch)
+    v2 = result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    assert share(client, OWNER, visit, version=2).status_code == 200   # the first is now left over
+    result(client, v2, follow_up_due="2026-12-02", corrects_version=2)
+    assert told(db) == []
+
+
+def test_every_co_owner_is_told(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    result(client, v1, notes="Corrected", corrects_version=1)
+    assert len(told(db)) == 1 and len(told(db, STRANGER)) == 1
+
+
+def test_a_minor_horses_guardian_is_told_and_the_payer_is_not(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client, "ws-h2")
+    v1 = result(client, visit, "ws-h2")
+    assert share(client, GUARD, visit, "ws-h2").status_code == 200
+    result(client, v1, "ws-h2", notes="Corrected", corrects_version=1)
+    assert len(told(db, GUARD)) == 1 and told(db, PAYER) == []
+
+
+def visits(client, uid, horse="ws-h1"):
+    out = client.get(f"/api/horses/{horse}/provider-visits", headers=h(uid))
+    assert out.status_code == 200, out.text
+    return out.json()["items"]
+
+
+def test_the_owners_read_says_what_stands_and_what_they_can_do(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    visit = plan(client)
+    assert visits(client, OWNER)[0]["word_share"] == {"shared": False, "can_share": False, "can_withdraw": False}   # no result
+    v1 = result(client, visit)
+    assert visits(client, OWNER)[0]["word_share"] == {"shared": False, "can_share": True, "can_withdraw": False}
+    assert share(client, OWNER, visit).status_code == 200
+    assert visits(client, OWNER)[0]["word_share"] == {"shared": True, "can_share": False, "can_withdraw": True}
+    assert withdraw(client, OWNER, visit).status_code == 200
+    assert visits(client, OWNER)[0]["word_share"] == {"shared": False, "can_share": True, "can_withdraw": False}
+    result(client, v1, outcome="partial", corrects_version=1)
+    assert visits(client, OWNER)[0]["word_share"]["can_share"] is False   # only a completed result can be shared
+
+
+def test_a_result_with_no_words_offers_nothing_to_share(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit, notes=None, service_performed=None, remaining_work=None)
+    assert visits(client, OWNER)[0]["word_share"]["can_share"] is False
+
+
+def test_only_a_decider_is_offered_a_choice(client, isolated_app_database, on):
+    seed(isolated_app_database)
+    visit = plan(client, "ws-h2")
+    result(client, visit, "ws-h2")
+    assert visits(client, GUARD, "ws-h2")[0]["word_share"]["can_share"] is True      # for the minor
+    assert visits(client, KID, "ws-h2")[0]["word_share"] == {"shared": False, "can_share": False, "can_withdraw": False}
+    assert "word_share" not in visits(client, MANAGER, "ws-h2")[0]                    # not the owner side
+
+
+def test_shared_words_can_be_taken_back_with_the_switch_off(client, isolated_app_database, on, monkeypatch):
+    seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")
+    choice = visits(client, OWNER)[0]["word_share"]
+    assert choice["can_withdraw"] is True and choice["can_share"] is False
 
 
 def test_only_a_completed_result_with_words_can_be_shared(client, isolated_app_database, on):

@@ -30,6 +30,7 @@ import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizati
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
@@ -344,6 +345,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
 
       {/* G1 WS-E (HLF-116): the owner's standing emergency vet authorization */}
       <EmergencyVetAuthorizationCard horseId={horseId} />
+
+      {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off) */}
+      <OwnerProviderVisitsPanel horseId={horseId} />
 
       {/* FD-2026-09-09-28 (A8): the owner sees every provider report on their horse */}
       <ProviderDocumentsList horseId={horseId} testid="owner-provider-documents" />

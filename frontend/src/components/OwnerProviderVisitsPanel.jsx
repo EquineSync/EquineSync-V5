@@ -1,0 +1,135 @@
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { useLocation } from "react-router-dom";
+import { toast } from "sonner";
+import { api } from "../lib/api";
+import { CATEGORY_LABEL, OUTCOME_LABEL, dayLabel, newOperationId, timingLabel } from "../lib/providerVisits";
+import { StatusPill } from "./Primitives";
+import { useOperationalContext } from "../hooks/useOperationalRecovery";
+
+// FF-46-R008-F1: a horse's provider visits, and the owner side's choice to share what a provider wrote with the barn.
+// The server decides who may do what (word_share on each visit) and what each reader sees; this panel only shows it.
+// A notice about a correction links here (#provider-visits). Every route is 404 while PROVIDER_FEATURES omits
+// `provider_visits`, so the panel shows only after a good answer.
+const STATE = {
+  planned: ["info", "Planned"], missed: ["warning", "Missed"], completed: ["success", "Completed"],
+  unresolved: ["warning", "Work remaining"], cancelled: ["neutral", "Cancelled"],
+};
+
+const refusal = (error, fallback) => {
+  const detail = error?.response?.data?.detail;
+  if (typeof detail === "string") return detail;
+  return typeof detail?.message === "string" ? detail.message : fallback;
+};
+
+function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onClear }) {
+  const [asking, setAsking] = useState(false);
+  const result = visit.result;
+  const choice = visit.word_share;
+  const [tone, label] = STATE[visit.state] || ["neutral", visit.state];
+  return (
+    <li className="border-t border-equine-silver/10 pt-3 first:border-t-0 first:pt-0" data-testid={`owner-visit-${visit.id}`}>
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <div className="text-equine-ivory break-words">{visit.service}</div>
+          <div className="text-[12px] text-equine-platinum/70 break-words">
+            {[visit.provider_name, CATEGORY_LABEL[visit.category] || visit.category, timingLabel(visit.timing)].filter(Boolean).join(" · ")}
+          </div>
+        </div>
+        <StatusPill tone={tone}>{label}</StatusPill>
+      </div>
+      {result && (
+        <div className="mt-2 space-y-0.5 text-[13px] text-equine-ivory">
+          {result.outcome !== "completed" && <div>{OUTCOME_LABEL[result.outcome] || result.outcome}</div>}
+          {result.performed_on && <div className="text-[12px] text-equine-platinum/70">Done {dayLabel(result.performed_on)}</div>}
+          {result.service_performed && <div className="break-words">{result.service_performed}</div>}
+          {result.remaining_work && <div className="break-words">Still to do: {result.remaining_work}</div>}
+          {result.notes && <div className="whitespace-pre-wrap break-words">{result.notes}</div>}
+          {result.follow_up_due && <div className="text-[12px] text-equine-platinum/70">Follow up by {dayLabel(result.follow_up_due)}</div>}
+        </div>
+      )}
+      {choice?.shared && <div className="mt-2 text-[12px] text-equine-platinum/70" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
+      {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-visits-notice">{notice}</p>}
+      {choice?.can_share && !asking && (
+        <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-visit-share-${visit.id}`}>Share with the barn</button>
+      )}
+      {choice?.can_share && asking && (
+        <div className="mt-2 space-y-2" data-testid={`owner-visit-confirm-${visit.id}`}>
+          <p className="text-[13px] text-equine-ivory">Barn staff and this horse's care record will show what was done, what's still to do and the notes above. The provider is told, and you can stop sharing at any time.</p>
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onShare(horseId, visit)) setAsking(false); }} data-testid={`owner-visit-share-yes-${visit.id}`}>{saving ? "Saving..." : "Yes, share it"}</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); onClear(); }}>Not now</button>
+          </div>
+        </div>
+      )}
+      {choice?.can_withdraw && (
+        <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => onStop(horseId, visit)} data-testid={`owner-visit-stop-${visit.id}`}>{saving ? "Saving..." : "Stop sharing"}</button>
+      )}
+    </li>
+  );
+}
+
+export default function OwnerProviderVisitsPanel({ horseId }) {
+  const [items, setItems] = useState(null);
+  const [acting, setActing] = useState(null);
+  const [notice, setNotice] = useState(null);
+  const attempts = useRef({});
+  const panel = useRef(null);
+  const { hash } = useLocation();
+  const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); });
+
+  const load = useCallback(async () => {
+    const current = capture();
+    try {
+      const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/provider-visits`, requestConfig);
+      if (current()) setItems(data?.items || []);
+    } catch (error) {
+      if (current() && [403, 404].includes(error?.response?.status)) setItems(null);   // off, or not for this reader
+    }
+  }, [horseId, capture, requestConfig]);
+  useEffect(() => { load(); }, [load]);
+
+  const ready = Boolean(items?.length);
+  useEffect(() => { if (ready && hash === "#provider-visits") panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, hash]);
+
+  const act = async (visit, send, done) => {
+    if (acting) return false;
+    const current = capture();
+    setActing(visit.id); setNotice(null);
+    try {
+      await send();
+      if (!current()) return false;
+      toast.success(done);
+      await load();
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      setNotice({ id: visit.id, text: refusal(error, "That could not be saved. Try again.") });
+      if ([403, 404, 409].includes(error?.response?.status)) await load();   // what the page offered is out of date
+      return false;
+    } finally {
+      if (current()) setActing(null);
+    }
+  };
+  const base = (id, visit) => `/horses/${encodeURIComponent(id)}/provider-visits/${encodeURIComponent(visit.id)}/share-words`;
+  const share = (id, visit) => {
+    // One id per result version: sending it again after a lost response is the same approval.
+    const version = visit.result.version;
+    const key = `${visit.id}:${version}`;
+    attempts.current[key] = attempts.current[key] || newOperationId();
+    return act(visit, () => api.post(base(id, visit), { result_version: version, operation_id: attempts.current[key] }, requestConfig), "Shared with the barn.");
+  };
+  const stop = (id, visit) => act(visit, () => api.post(`${base(id, visit)}/withdraw`, {}, requestConfig), "No longer shared with the barn.");
+
+  if (!ready) return null;
+  return (
+    <section ref={panel} id="provider-visits" data-testid="owner-provider-visits" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
+      <div className="label-eyebrow mb-2">Provider visits</div>
+      <ul className="space-y-3">
+        {items.map((visit) => (
+          <VisitRow key={visit.id} horseId={horseId} visit={visit} busy={acting !== null} saving={acting === visit.id}
+            notice={notice?.id === visit.id ? notice.text : null} onShare={share} onStop={stop} onClear={() => setNotice(null)} />
+        ))}
+      </ul>
+    </section>
+  );
+}
