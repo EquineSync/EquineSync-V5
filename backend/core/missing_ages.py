@@ -193,4 +193,7 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
         raise HTTPException(422, "Record a rider record's age from the rider's record")
     if result.matched_count != 1:
         raise HTTPException(409, ALREADY_RECORDED)
+    from core import hlc_notices
+    await hlc_notices.an_age_was_recorded(db, user_ids=[target_id] if kind == KIND_ACCOUNT else [],
+                                          student_profile=profile if kind == KIND_STUDENT_PROFILE else None)
     return {"kind": kind, "target_id": target_id, "minor_status": status, "source": source}

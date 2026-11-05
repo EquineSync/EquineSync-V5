@@ -223,13 +223,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return resolve_barn_id(user) != transfer.get("source_barn_id") and not await _accepts(user, transfer) \
             and not await _guards_the_horse(user, transfer) and not await _owns_the_horse(user, transfer)
 
-    def _started_it(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
-        """A guardian who started it stands on their link, which is read live, not on having started it."""
-        return user.get("id") == transfer.get("created_by_user_id") and not transfer.get("created_as_guardian") \
-            and user.get("id") not in (transfer.get("from_owner_guardian_user_ids") or [])   # a row from before the flag
+    async def _on_the_owners_side_of_it(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
+        """Who started it or is named as its owner stands on owning the horse, read live, not on the row: a link or a place
+        on the horse that has ended leaves them nothing, on a row of any age. A finished transfer is theirs who owned it."""
+        uid = user.get("id")
+        if transfer.get("status") in ACTIVE_TRANSFER_STATUSES:
+            return uid in {transfer.get("from_owner_user_id"), transfer.get("created_by_user_id")} and await _owns_the_horse(user, transfer)
+        return uid in {transfer.get("from_owner_user_id"), *(transfer.get("from_owner_people") or [])}
 
     async def _can_view_transfer(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
-        if _started_it(user, transfer) or user.get("id") in {transfer.get("from_owner_user_id"), transfer.get("to_owner_user_id")}:
+        if user.get("id") == transfer.get("to_owner_user_id") or await _on_the_owners_side_of_it(user, transfer):
             return True
         if _is_adminish(user) and resolve_barn_id(user) in {
             transfer.get("source_barn_id"),
@@ -340,6 +343,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return await _notify(transfer, stage, [to], _titled(transfer, title), summary, actor, acting_guardians=acting,
                              acting_text=guardian, tell_directly=[to] if acts_alone else [])
 
+    async def _why_nobody_can_accept(to: str, barn_id: Optional[str]) -> str:
+        """The fix that would work: a guardian who's linked needs the age, and a known minor needs a guardian."""
+        if await owners.owner_guardians(db, [to], barn_id):
+            return "Nobody can accept this yet. This new owner's age needs confirming first."
+        if await owners._known_minor(db, to, barn_id or ""):
+            return "Nobody can accept this yet. This new owner needs a verified guardian linked."
+        return "Nobody can accept this yet. This new owner needs a verified guardian linked, or their age confirmed."
+
     async def _what_a_transfer_needs(body: "TransferCreate", user: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any], Dict[str, Any], List[str]]:
         """(the categories, the horse, the new owner, the guardians who can accept), or what stops it. It only reads, so the
         editor runs it before claiming a receipt: a refusal there leaves the form free to change the answer."""
@@ -354,7 +365,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         # Founder C104: a horse reaches a minor only through a guardian's act, so a transfer nobody can accept isn't begun.
         accepts_alone, to_guardians = await _who_can_accept(new_owner["id"], horse.get("barn_id"))
         if not accepts_alone and not to_guardians:
-            raise HTTPException(409, "Nobody can accept this yet. This new owner needs a verified guardian linked, or their age confirmed.")
+            raise HTTPException(409, await _why_nobody_can_accept(new_owner["id"], horse.get("barn_id")))
         if body.destination_barn_id and new_owner.get("barn_id") and body.destination_barn_id != new_owner.get("barn_id"):
             raise HTTPException(422, "Destination barn must match the new owner's barn.")
         if await db[TRANSFER_REQUEST_COLLECTION].find_one(
@@ -588,18 +599,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(404, "Transfer request not found.")
         return snapshot
 
-    @router.post("/{transfer_id}/cancel")
-    async def cancel_transfer(
-        transfer_id: str,
-        body: TransferStatusPatch,
-        user=Depends(get_current_user),
-    ):
-        transfer = await _load_transfer(transfer_id)
+    async def _what_a_cancel_needs(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
+        """What stops a cancel. It only reads, so the editor runs it before claiming a receipt."""
         if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES:
             raise HTTPException(409, "Only active transfers can be canceled.")
         allowed = (
-            _started_it(user, transfer)
-            or user.get("id") == transfer.get("from_owner_user_id")
+            await _on_the_owners_side_of_it(user, transfer)
             or (_is_adminish(user) and resolve_barn_id(user) == transfer.get("source_barn_id"))
             or await _guards_the_horse(user, transfer)
         )
@@ -607,6 +612,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(404, "Transfer request not found.")
         if not _is_adminish(user):
             await owners.refuse_a_minor(db, user, transfer.get("source_barn_id"))
+
+    @router.post("/{transfer_id}/cancel")
+    async def cancel_transfer(
+        transfer_id: str,
+        body: TransferStatusPatch,
+        user=Depends(get_current_user),
+    ):
+        transfer = await _load_transfer(transfer_id)
+        await _what_a_cancel_needs(transfer, user)
         updates = {"status": "canceled", "canceled_at": _now_iso(), "updated_at": _now_iso()}
         result = await db[TRANSFER_REQUEST_COLLECTION].update_one(
             {"id": transfer_id, "status": {"$in": sorted(ACTIVE_TRANSFER_STATUSES)}},
@@ -946,6 +960,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     async def cancel_subject(body, user, context):
         transfer = await _load_transfer(body.get('transfer_id'))
         if transfer.get('horse_id') != context['subject_id']: raise HTTPException(404, "Transfer unavailable.")
+        await _what_a_cancel_needs(transfer, user)
     editors.bind(router, db, get_current_user, "transfer", "cancel", cancel_transfer, arguments={"transfer_id": lambda body, ctx: body.get('transfer_id')}, body_transform=lambda body, ctx: TransferStatusPatch(), validator=cancel_subject)
 
     return router

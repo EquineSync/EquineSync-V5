@@ -32,6 +32,9 @@ GUARDIAN_TITLE = "An update for a young rider you look after"
 GUARDIAN_SUMMARY = ("You are told this as the guardian of a young rider it concerns. Open the app with them to "
                     "see the details.")
 GUARDIAN_TEXT = (GUARDIAN_TITLE, GUARDIAN_SUMMARY)
+# Told once when someone becomes able to accept an open transfer after it began (see tell_who_can_now_accept).
+CAN_NOW_ACCEPT = ("You can accept the transfer of {name} now", "Review it and accept it in Transfers.")
+CAN_NOW_ACCEPT_FOR_THEM = ("A transfer to a young rider you look after", "You can accept it for them now, in Transfers.")
 
 
 async def routed(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
@@ -62,6 +65,59 @@ async def _standing_guardians_only(db, minor: Dict[str, Any]) -> Dict[str, Any]:
 async def recipients(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
                      exclude: Iterable[Any] = ()) -> List[str]:
     return [u for u, _g in await routed(db, barn_id=barn_id, user_ids=user_ids, exclude=exclude)]
+
+
+async def tell_who_can_now_accept(db, owner_ids: Iterable[Any], *, only: Optional[Iterable[str]] = None) -> None:
+    """An open transfer to these people waits on someone who wasn't there to be told when it reached them: a guardian
+    linked since, or a person whose age was recorded since. Asks what the accept itself asks, so nobody is told who can't,
+    and each person hears once. ``only`` narrows it to those people. A failure is logged and never undoes what prompted it."""
+    from core import leasee_grants as owners
+    ids = sorted({str(u) for u in owner_ids if u})
+    if not ids:
+        return
+    try:
+        transfers = await db.horse_transfer_requests.find(
+            {"to_owner_user_id": {"$in": ids}, "status": {"$in": ["pending_acceptance", "barn_approved"]}}, {"_id": 0}).to_list(50)
+        for transfer in transfers:
+            to, barn_id = transfer.get("to_owner_user_id"), transfer.get("source_barn_id")
+            acting = [g for g in await owners.owner_guardians(db, [to], barn_id) if await owners.stands_for_owner(db, {"id": g}, to, barn_id)]
+            alone = [to] if await owners.stands_for_owner(db, {"id": to}, to, barn_id) else []
+            if only is not None:
+                wanted = set(only)
+                acting, alone = [g for g in acting if g in wanted], [p for p in alone if p in wanted]
+            horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0, "name": 1}) or {}
+            title, summary = CAN_NOW_ACCEPT
+            if alone:
+                await send_transfer_notice(db, transfer=transfer, stage="can_accept", user_ids=[], tell_directly=alone,
+                                           title=title.format(name=horse.get("name") or "this horse"), summary=summary)
+            if acting:
+                await send_transfer_notice(db, transfer=transfer, stage="can_accept", user_ids=[], tell_directly=acting,
+                                           title=CAN_NOW_ACCEPT_FOR_THEM[0], summary=CAN_NOW_ACCEPT_FOR_THEM[1])
+    except Exception:  # noqa: BLE001 - what prompted this stands
+        logger.exception("horse transfer late notice failed for %s", ids)
+
+
+async def a_guardian_was_linked(db, guardian_id: str) -> None:
+    from core.care_item_instructions import guardian_ward_ids
+    try:
+        wards = await guardian_ward_ids(db, {"id": guardian_id})
+    except Exception:  # noqa: BLE001 - the link stands
+        logger.exception("horse transfer late notice failed for guardian %s", guardian_id)
+        return
+    await tell_who_can_now_accept(db, wards, only=[guardian_id])
+
+
+async def an_age_was_recorded(db, *, user_ids: Iterable[Any] = (), student_profile: Optional[Dict[str, Any]] = None) -> None:
+    """The people that age is about, on a profile or an account: the same fields the age rules read."""
+    from core.minor_communication import _STUDENT_USER_FIELDS
+    people = [*user_ids]
+    if student_profile:
+        people += [student_profile.get(field) for field in _STUDENT_USER_FIELDS]
+        try:
+            people += [row["id"] for row in await db.users.find({"student_profile_id": student_profile.get("id")}, {"_id": 0, "id": 1}).to_list(20)]
+        except Exception:  # noqa: BLE001 - the age stands
+            logger.exception("horse transfer late notice failed for profile %s", student_profile.get("id"))
+    await tell_who_can_now_accept(db, people)
 
 
 async def gather(person: Any, others: Any) -> List[Any]:

@@ -554,7 +554,7 @@ def test_a_refused_transfer_leaves_the_form_free_to_name_someone_else(client, is
     assert refused.status_code == 409
     # The code is what lets the screen release the form, and the message is the sentence it shows (operationError).
     assert refused.json()["detail"] == {"code": "editor_command_rejected",
-                                        "message": "Nobody can accept this yet. This new owner needs a verified guardian linked, or their age confirmed."}
+                                        "message": "Nobody can accept this yet. This new owner needs a verified guardian linked."}
     assert db[COMMAND_RECEIPTS].count_documents({}) == 0
     done = _editor(client, "h_adult", "adult", "horse_owner", "c103-transfer-0001", "buyer")
     assert done.status_code == 200, done.text
