@@ -218,7 +218,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 await require_owner_write(db, user, horse, "Only the horse's owner decides what is shared")
             return horse
         # A minor owner's guardian (founder C104). Sharing is an access decision, so changing it needs the scope (lead, 4 Nov).
-        if await (decides_as_owner if write else may_write_as_owner)(db, user, horse):
+        if await may_write_as_owner(db, user, horse) and (not write or await decides_as_owner(db, user, horse)):
             return horse
         if not write and barn_scope.is_barn_management(user):
             return horse

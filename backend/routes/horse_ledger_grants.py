@@ -109,7 +109,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         through this (FD-27)."""
         horse = await _load_horse(horse_id)
         owner, reads = await hlg.owner_standing(db, user, horse)
-        if hlg.is_removed_custodian(user, horse):
+        if await hlg.removed_from_horse(db, user, horse):
             owner, reads = False, False
         if horse.get("barn_id") != user.get("barn_id") and not owner and not (reading and reads):
             raise HTTPException(404, "Horse not found")
@@ -491,7 +491,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Only the horse's owner may approve the transfer of care.")
         row = await _load_removal(horse_id, removal_id)
         # A guardian who is also the custodian leaving, or the one taking over, leaves the decision to someone else.
-        if hlg.recused_from_removal(user, horse, row, body.successor_user_id):
+        if await hlg.recused_from_removal(db, user, horse, row, body.successor_user_id):
             raise HTTPException(403, hlg.REMOVAL_RECUSAL)
         if row.get("status") == hlg.REMOVAL_APPROVING:
             # A part-done approval is finished as it was approved (FF-07-R006).
@@ -570,15 +570,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await _load_removal(horse_id, removal_id)
         # The person who opened it may take it back while they still stand here, as the impact read checks.
         opener = row.get("initiated_by_user_id") == user.get("id") and hlg.may_view(user, horse, owner=owner) \
-            and not hlg.is_removed_custodian(user, horse)
+            and not await hlg.removed_from_horse(db, user, horse)
         if not (owner or opener):
             raise HTTPException(403, "Only the horse's owner or the person who opened this request may cancel it.")
-        if hlg.recused_from_removal(user, horse, row):
+        if await hlg.recused_from_removal(db, user, horse, row, row.get("successor_user_id")):
             raise HTTPException(403, hlg.REMOVAL_RECUSAL)
         if row.get("status") not in hlg.REMOVAL_OPEN:
             raise HTTPException(409, f"This request is {row.get('status')}.")
         try:
-            updated = await hlg.cancel_removal(db, row=row, actor=user, reason=body.reason, request=request)
+            updated = await hlg.cancel_removal(db, row=row, actor=user, reason=body.reason, horse=horse, request=request)
         except hlg.RemovalConflict as exc:
             raise HTTPException(409, str(exc)) from None
         # Founder C98: every owner was told nothing changes until they approve, so they're told it's off too.

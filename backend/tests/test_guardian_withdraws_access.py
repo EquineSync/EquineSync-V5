@@ -127,12 +127,13 @@ def test_an_adult_on_a_record_who_is_also_a_minors_guardian_stands_on_their_own_
 
 
 def test_a_narrowed_link_changes_no_sharing_and_a_full_one_does(client, world):
-    path, body = "/api/horses/su-h1/member-sharing", {"mode": "barn"}
-    full = client.put(path, headers=h(MUM), json=body)
+    path = "/api/horses/su-h1/member-sharing"
+    full = client.put(path, headers=h(MUM), json={"health": True})
+    assert full.status_code == 200, full.text
+    groups = client.get(path, headers=h(MUM)).json()["groups"]
+    assert next(g for g in groups if g["key"] == "health")["shared"] is True
     world.guardian_links.update_one({"id": "su-gl"}, {"$set": {"authority_scopes": ["COMMUNICATION"]}})
-    narrowed = client.put(path, headers=h(MUM), json=body)
-    assert full.status_code not in (403, 404), full.text
-    assert narrowed.status_code in (403, 404), narrowed.text
+    assert client.put(path, headers=h(MUM), json={"health": False}).status_code in (403, 404)
 
 
 def test_a_removed_guardian_reads_nothing_here_either(client, world, enabled, monkeypatch):  # noqa: F811
@@ -199,8 +200,103 @@ def test_a_guardian_who_is_the_custodian_leaving_can_neither_approve_nor_cancel_
 def test_the_opener_whose_link_was_narrowed_cant_take_it_back(client, world):
     rid = asked(client, MUM)
     world.guardian_links.update_one({"id": "su-gl"}, {"$set": {"authority_scopes": ["COMMUNICATION"]}})
-    world.horses.update_one({"id": "su-h1"}, {"$set": {"removed_custodian_user_ids": [MUM]}})
     assert client.post(f"{REMOVALS}/{rid}/cancel", headers=h(MUM), json={}).status_code == 403
+
+
+def test_the_opener_the_owner_removed_cant_take_it_back(client, world):
+    rid = asked(client, MUM)
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"removed_custodian_user_ids": [MUM]}})
+    assert client.post(f"{REMOVALS}/{rid}/cancel", headers=h(MUM), json={}).status_code in (403, 404)
+
+
+def on_a_record(world, uid):
+    world.owners.insert_one({"id": "rec-own", "barn_id": BARN, "user_id": uid})
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": "rec-own"}, "$unset": {"secondary_owner_ids": ""}})
+
+
+def test_a_sole_owner_on_a_record_may_take_the_horse_on_themselves(client, world):
+    on_a_record(world, OWNER)
+    rid = asked(client)
+    r = approve(client, rid, OWNER, successor=OWNER)
+    assert r.status_code != 403 or "another owner decides" not in r.text, r.text
+
+
+def test_an_owner_on_a_record_who_is_the_custodian_leaving_can_still_cancel(client, world):
+    on_a_record(world, COACH)
+    world.account_memberships.insert_one({"id": "m-c", "user_id": COACH, "account_type": "individual_owner", "membership_status": "active"})
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"trainer_id": COACH}})
+    rid = world.custodian_removal_requests.insert_one({"id": "rm-1", "horse_id": "su-h1", "barn_id": BARN, "status": "pending_owner_approval",
+                                                       "target_user_id": COACH, "target_role": "trainer", "history": []}) and "rm-1"
+    r = client.post(f"{REMOVALS}/{rid}/cancel", headers=h(COACH), json={})
+    assert r.status_code == 200, r.text
+
+
+def test_an_owner_on_a_record_on_the_removed_list_is_still_an_owner(client, world):
+    on_a_record(world, OWNER)
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"removed_custodian_user_ids": [OWNER]}})
+    assert client.get("/api/horses/su-h1/relationships", headers=h(OWNER)).status_code == 200
+
+
+def test_an_adult_on_a_record_writes_sharing_no_more_than_they_read_it(client, world):
+    on_a_record(world, OWNER)
+    assert client.put("/api/horses/su-h1/member-sharing", headers=h(OWNER), json={"health": True}).status_code in (403, 404)
+
+
+def test_a_removed_lessee_keeps_their_own_signed_lease(client, world):
+    world.horse_access_grants.insert_one({"id": "lease-2", "barn_id": BARN, "horse_id": "su-h1", "grant_type": "lessee", "grantee_user_id": MUM,
+                                          "status": "active", "scope": ["read"], "granted_by_user_id": OWNER})
+    world.horses.update_one({"id": "su-h1"}, {"$set": {"removed_custodian_user_ids": [MUM]}})
+    assert client.get("/api/horses/su-h1/leasee-grants/lease-2/signed-copy", headers=h(MUM)).status_code != 403
+
+
+def editor_cancel(client, by, rid, request_id):
+    adapter = "care_editor_access_ledger"
+    source = client.get(f"/api/editor-sources/{adapter}", params={"subject_id": "su-h1"}, headers=h(by))
+    assert source.status_code == 200, source.text
+    return client.post(f"/api/editor-commands/{adapter}/cancel_removal", headers=h(by), json={
+        "request_id": request_id, "base_version": source.json()["source_version"],
+        "context": {"subject_id": "su-h1", "record_id": None, "source_version": "everyday-editor:v1"},
+        "data": {"removal_id": rid, "reason": "No longer needed"}})
+
+
+def test_a_cancel_through_the_editor_tells_the_other_owners_and_a_lost_notice_stays_recoverable(client, world):
+    rid = asked(client)
+    r = editor_cancel(client, OWNER, rid, "editor-cancel-1")
+    assert r.status_code == 200, r.text
+    assert world.notifications.find_one({"event_type": "custodian_removal.cancelled"})
+
+
+@pytest.mark.parametrize("others,final", [(["su-second"], False), ([], True)])
+def test_a_cancel_holds_its_final_proof_back_while_an_owner_is_to_be_told(monkeypatch, others, final):
+    # Proof on the row before the notice would let a retry report completed with nobody told (founder C98).
+    import asyncio
+
+    from core import horse_ledger_grants as hlg
+    seen = {}
+
+    async def claim(_db, _row, _updates, **kwargs):
+        seen.update(kwargs)
+
+    async def noted(**_kwargs):
+        return None
+
+    class Rows:
+        async def find_one(self, *_a):
+            return {"id": "rm"}
+    monkeypatch.setattr(hlg, "_claim_removal", claim)
+    monkeypatch.setattr(hlg.audit, "record", noted)
+    monkeypatch.setattr(hlg, "other_owner_ids", lambda _horse, _uid: others)
+    asyncio.run(hlg.cancel_removal({hlg.REMOVAL_COLLECTION: Rows()}, row={"id": "rm"}, actor={"id": OWNER}, reason=None, horse={"id": "su-h1"}))
+    assert (seen["final_result"] is not None) is final
+
+
+def test_a_recused_guardians_cancel_leaves_no_pending_receipt(client, world):
+    world.guardian_links.update_one({"id": "su-gl"}, {"$set": {"guardian_user_id": COACH}})
+    rid = asked(client)
+    r = editor_cancel(client, COACH, rid, "recused-cancel-1")
+    assert r.status_code == 403 and "another owner decides" in r.text
+    adapter = "care_editor_access_ledger"
+    assert client.get(f"/api/editor-commands/{adapter}/cancel_removal/recused-cancel-1", headers=h(COACH)).status_code == 404
 
 
 def test_every_other_owner_is_told_a_transfer_was_cancelled(client, world):

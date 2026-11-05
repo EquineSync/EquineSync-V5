@@ -141,7 +141,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _load_horse_to_change(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
         """FD-27: someone the owner removed changes nothing here, a guardian with a standing link included."""
         horse = await _load_horse(horse_id, user)
-        if hlg.is_removed_custodian(user, horse):
+        if await hlg.removed_from_horse(db, user, horse):
             raise HTTPException(403, "You were removed from this horse.")
         return horse
 
@@ -390,8 +390,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/leasee-grants/{grant_id}/signed-copy")
     async def signed_copy_read(horse_id: str, grant_id: str, user=Depends(get_current_user)):
-        horse = await _load_horse_to_change(horse_id, user)
+        horse = await _load_horse(horse_id, user)
         row = await _lease_row(horse_id, grant_id)
+        # The lessee keeps their own signed lease, whatever else this person was removed from.
+        if row.get("grantee_user_id") != user.get("id") and await hlg.removed_from_horse(db, user, horse):
+            raise HTTPException(403, "You were removed from this horse.")
         if not lease_agreements.may_read(user, horse, row, owner=await grants.acts_as_owner(db, user, horse)):
             raise HTTPException(403, "Only the horse's owner, the lessee, or barn management reads the signed lease.")
         return await lease_agreements.read_url(db, row)
