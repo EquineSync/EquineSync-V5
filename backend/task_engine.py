@@ -245,7 +245,7 @@ class TaskTemplateIn(BaseModel):
             rrulestr(v if v.upper().startswith("RRULE") else f"RRULE:{v}",
                      dtstart=datetime.now(timezone.utc))
         except Exception as exc:
-            raise ValueError(f"Invalid RRULE: {exc}") from exc
+            raise ValueError("That repeat rule isn't valid.") from exc
         return v
 
 

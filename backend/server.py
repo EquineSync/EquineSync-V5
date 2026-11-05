@@ -51,6 +51,7 @@ from core.lifespan import register_lifecycle
 from core.logging_config import configure_logging
 from core.middleware import RequestContextMiddleware
 from core import response_numbers
+from core import refusal_detail
 from core import request_numbers
 from core.client_ip import ClientIpMiddleware
 
@@ -234,6 +235,7 @@ logger = logging.getLogger(__name__)
 _schema_public = os.environ.get("API_SCHEMA_PUBLIC", "true").strip().lower() not in ("0", "false", "no", "off")
 app = FastAPI(title="EquineSync API",
               **({} if _schema_public else {"openapi_url": None, "docs_url": None, "redoc_url": None}))
+refusal_detail.install(app)
 api_router = APIRouter(prefix="/api")
 
 # ---------------- Router assembly ----------------

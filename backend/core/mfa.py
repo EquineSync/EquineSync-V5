@@ -49,7 +49,7 @@ def totp_now(secret: str, now: Optional[float] = None) -> str:
 
 def verify_totp(secret: str, code: str, now: Optional[float] = None, window: int = WINDOW) -> bool:
     code = (code or "").strip().replace(" ", "")
-    if not code.isdigit() or len(code) != DIGITS or not secret:
+    if not (code.isascii() and code.isdigit()) or len(code) != DIGITS or not secret:  # compare_digest raises on other digits
         return False
     counter = int((now or time.time()) // STEP_SECONDS)
     return any(hmac.compare_digest(totp_at(secret, counter + delta), code) for delta in range(-window, window + 1))

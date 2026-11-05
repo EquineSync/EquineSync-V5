@@ -272,9 +272,16 @@ def test_text_that_cannot_be_encoded_is_refused_not_a_server_error(on_mongo):
         response = await api.post("/api/document-signatures/templates/t-1/texts",
                                   content='{"text": "bad \\ud800 text", "expected_latest_version": 0}',
                                   headers={"Content-Type": "application/json"})
-        assert response.status_code == 422 and response.json()["detail"]["code"] == "agreement_text_invalid"
-        assert response.headers["cache-control"] == "no-store, private"
+        assert response.status_code == 422 and response.json()["detail"][0]["type"] == "json_invalid"  # the parser gets there first
         assert await db[texts.COLLECTION].count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_the_guard_behind_the_parser_still_refuses(on_mongo):
+    async def scenario(db, api):
+        with pytest.raises(texts.AgreementTextError) as caught:
+            await texts.add_version(db, template={"id": "t-1", "barn_id": "barn-1"}, text="bad \ud800 text", created_by="admin-1", expected_latest_version=0)
+        assert caught.value.code == "agreement_text_invalid" and await db[texts.COLLECTION].count_documents({}) == 0
     on_mongo(scenario)
 
 

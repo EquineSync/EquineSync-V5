@@ -71,7 +71,7 @@ def test_an_owner_can_t_store_one_on_their_own_horse(client, world, value):
     before = world.horses.find_one({"id": "h_adult"}).get("height_hands")
     response = raw(client, "PATCH", "/api/horses/h_adult", '{"height_hands": %s}' % value, _headers("adult"))
     assert response.status_code == 422
-    assert response.json()["detail"] == [{"type": "finite_number", "loc": ["body", "height_hands"], "msg": request_numbers.MESSAGE, "input": None}]
+    assert response.json()["detail"] == [{"type": "finite_number", "loc": ["body", "height_hands"], "msg": request_numbers.MESSAGE}]
     assert world.horses.find_one({"id": "h_adult"}).get("height_hands") == before
 
 
@@ -239,6 +239,95 @@ def test_a_body_past_the_parser_s_limit_reads_as_broken_json(small, leaf):
         request_numbers.parse(body.encode())
     response = small.post("/typed", content=body, headers=JSON_HEADERS)
     assert response.status_code == 422 and response.json()["detail"][0]["type"] == "json_invalid"
+
+
+@pytest.mark.parametrize("body", ['"\\ud800"', '"\\uDC00"', '"a\\ud800b"', '{"\\ud800": 1}', '{"a": ["\\ud800"]}', '[[{"a": [1, "\\udfff"]}]]'],
+                         ids=["value", "upper", "inside", "key", "nested", "deep"])
+def test_a_lone_surrogate_reads_as_broken_json(small, body):
+    with pytest.raises(ValueError):  # what every direct reader catches
+        request_numbers.parse(body.encode())
+    response = small.post("/typed", content=body, headers=JSON_HEADERS)
+    assert response.status_code == 422 and response.json()["detail"][0]["type"] == "json_invalid"
+
+
+def test_a_lone_surrogate_past_python_s_reach_is_still_found(monkeypatch):
+    monkeypatch.setattr(request_numbers, "DEEPEST_STORED", 10 ** 6)
+    nested = "\ud800"
+    for _ in range(20000):
+        nested = [nested]
+    assert request_numbers._cant_be_stored(nested)
+
+
+@pytest.mark.parametrize("wrap", [("[", "]"), ('{"a":', "}")], ids=["list", "dict"])
+def test_a_body_too_deep_to_store_reads_as_broken_json(wrap):
+    deep = request_numbers.DEEPEST_STORED + 1
+    with pytest.raises(ValueError):
+        request_numbers.parse((wrap[0] * deep + "1" + wrap[1] * deep).encode())
+    within = request_numbers.DEEPEST_STORED
+    assert request_numbers.parse((wrap[0] * within + "1" + wrap[1] * within).encode()) is not None
+
+
+def test_a_body_exactly_at_the_limit_is_walked_and_reads():
+    within = request_numbers.DEEPEST_STORED - 1
+    body = '{"b": [1], "a": ' + "[" * within + "1" + "]" * within + "}"  # enough brackets to be walked
+    assert request_numbers.parse(body.encode())["b"] == [1]
+
+
+def test_a_surrogate_in_a_key_below_the_top_is_found():
+    assert request_numbers._cant_be_stored([[{"a": [{"\ud800": 1}]}]])
+
+
+def test_many_rows_aren_t_mistaken_for_depth():
+    body = json.dumps([{"a": [i]} for i in range(500)]).encode()
+    assert len(request_numbers.parse(body)) == 500
+
+
+@pytest.mark.parametrize("body", ['{"$ref": "x", "$id": 1}', '{"profile": {"notes": {"$ref": "x", "$id": 1}}}', '{"\\u0024ref": "x", "$id": 1}', '[{"$ref": 1}]'],
+                         ids=["bare", "nested", "escaped", "list"])
+def test_a_ref_key_reads_as_broken_json(body):
+    with pytest.raises(ValueError):
+        request_numbers.parse(body.encode())
+
+
+def test_text_that_only_mentions_a_ref_reads_as_it_did():
+    assert request_numbers.parse(b'{"note": "$ref", "$id": 1}') == {"note": "$ref", "$id": 1}
+
+
+@pytest.mark.parametrize("body", ['{"a\\u0000b": 1}', '{"x": [{"\\u0000": 1}]}'], ids=["key", "nested"])
+def test_a_nul_in_a_key_reads_as_broken_json(body):
+    with pytest.raises(ValueError):
+        request_numbers.parse(body.encode())
+
+
+def test_a_nul_in_a_value_reads_as_it_did():
+    assert request_numbers.parse(b'{"a": "x\\u0000y"}') == {"a": "x\x00y"}
+
+
+@pytest.mark.parametrize("body", [b'"\xed\xa0\x80"', b'"\xed\xa0\xbd\xed\xb8\x80"', '"\\ud800"'.encode("utf-16-be"), '"\\ud800"'.encode("utf-32-le"),
+                                  b'\x00"\xd8\x00\x00"', b'{"a": "\xed\xa0\x80"}'], ids=["raw", "two-halves", "utf-16-escape", "utf-32-escape", "utf-16-raw", "raw-nested"])
+def test_a_surrogate_in_any_encoding_is_refused(small, body):
+    with pytest.raises(ValueError):
+        request_numbers.parse(body)
+    assert small.post("/typed", content=body, headers=JSON_HEADERS).status_code in (400, 422)
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-16-le", "utf-16-be", "utf-32", "utf-32-le", "utf-32-be"])
+def test_every_encoding_json_allows_still_reads(encoding):
+    assert request_numbers.parse('{"a": "caf\u00e9 \U0001f600", "b": 1.5}'.encode(encoding)) == {"a": "caf\u00e9 \U0001f600", "b": 1.5}
+
+
+@pytest.mark.parametrize("body, read", [('"\\ud83d\\ude00"', "\U0001f600"), ('"\\ud7ff"', "\ud7ff"), ('"\\ue000"', "\ue000"), ('{"a\\ud83d\\ude00": 1}', {"a\U0001f600": 1})],
+                         ids=["pair", "below", "above", "pair-key"])
+def test_real_text_reads_as_it_did(body, read):
+    assert request_numbers.parse(body.encode()) == read
+
+
+def test_a_body_with_no_escape_no_ref_and_few_brackets_isn_t_walked(small, monkeypatch):
+    def walked(*_args):
+        raise AssertionError("an ordinary body was walked")
+
+    monkeypatch.setattr(request_numbers, "_cant_be_stored", walked)
+    assert small.post("/direct", content='{"a": ["caf\u00e9", 1.5]}'.encode(), headers=JSON_HEADERS).status_code == 200
 
 
 def test_a_key_sent_twice_still_gets_a_refusal_that_names_something(small):

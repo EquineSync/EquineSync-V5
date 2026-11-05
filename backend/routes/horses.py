@@ -101,7 +101,7 @@ class HorseCorrectionIn(BaseModel):
     def identity_updates_only(cls, value):
         refused = sorted(key for key in value if key not in IDENTITY_FIELDS)
         if refused:
-            raise ValueError("Only identity fields can be corrected here: " + ", ".join(refused))
+            raise ValueError("Only identity fields can be corrected here.")
         return value
 
 
