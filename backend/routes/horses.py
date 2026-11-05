@@ -24,6 +24,7 @@ from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, provider_horse_view
 from core.horse_scope import NOT_MERGED, account_horse_read_filter, horse_read_filter
 from core import audit, barn_scope, hlc_features, horse_sharing
+from core.horse_ledger_grants import decides_as_owner
 from core.leasee_grants import is_owner_of, may_write_as_owner, refuse_a_minor, refuse_naming_a_minor, require_owner_write
 from core.tenancy import barn_filter, stamp_barn
 
@@ -216,7 +217,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             if write:
                 await require_owner_write(db, user, horse, "Only the horse's owner decides what is shared")
             return horse
-        if await may_write_as_owner(db, user, horse):   # a minor owner's guardian (founder C104)
+        # A minor owner's guardian (founder C104). Sharing is an access decision, so changing it needs the scope (lead, 4 Nov).
+        if await (decides_as_owner if write else may_write_as_owner)(db, user, horse):
             return horse
         if not write and barn_scope.is_barn_management(user):
             return horse

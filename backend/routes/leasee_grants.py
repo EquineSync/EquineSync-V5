@@ -40,6 +40,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
+from core import horse_ledger_grants as hlg
 from core import leasee_grants as grants
 from core import lease_agreements
 from core import provider_kyc as kyc
@@ -137,6 +138,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Horse not found")
         return horse
 
+    async def _load_horse_to_change(horse_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+        """FD-27: someone the owner removed changes nothing here, a guardian with a standing link included."""
+        horse = await _load_horse(horse_id, user)
+        if hlg.is_removed_custodian(user, horse):
+            raise HTTPException(403, "You were removed from this horse.")
+        return horse
+
     async def _grants_for_horse(horse_id: str) -> List[Dict[str, Any]]:
         return await db[grants.COLLECTION].find(
             {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE}, {"_id": 0}).sort("created_at", -1).to_list(200)
@@ -154,7 +162,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/leasee-grants")
     async def create_leasee_grant(horse_id: str, body: LeaseeGrantIn, request: Request,
                                   user=Depends(get_current_user)):
-        horse = await _load_horse(horse_id, user)
+        horse = await _load_horse_to_change(horse_id, user)
         kind = grants.grantor_role(user, horse, owner=await grants.acts_as_owner(db, user, horse))  # FF-07-R001
         if not kind:
             raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn admin or manager "
@@ -215,7 +223,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/leasee-grants")
     async def list_leasee_grants(horse_id: str, user=Depends(get_current_user)):
-        horse = await _load_horse(horse_id, user)
+        horse = await _load_horse_to_change(horse_id, user)
         reads = (await grants.owner_standing(db, user, horse))[1]
         if not grants.may_view(user, horse, owner=reads):
             raise HTTPException(403, "Only the horse's owner, its assigned trainer, or a barn admin or manager "
@@ -251,7 +259,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.put("/horses/{horse_id}/leasee-grants/{grant_id}/terms")
     async def record_leasee_terms(horse_id: str, grant_id: str, body: RecordTermsIn, request: Request,
                                   user=Depends(get_current_user)):
-        horse = await _load_horse(horse_id, user)
+        horse = await _load_horse_to_change(horse_id, user)
         row = await db[grants.COLLECTION].find_one(
             {"id": grant_id, "horse_id": horse_id, "grant_type": grants.GRANT_TYPE}, {"_id": 0})
         if not row:
@@ -278,7 +286,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/revoke")
     async def revoke_leasee_grant(horse_id: str, grant_id: str, body: RevokeIn, request: Request,
                                   user=Depends(get_current_user)):
-        horse = await _load_horse(horse_id, user)
+        horse = await _load_horse_to_change(horse_id, user)
         row = await db[grants.COLLECTION].find_one(
             {"id": grant_id, "horse_id": horse_id, "grant_type": grants.GRANT_TYPE}, {"_id": 0})
         if not row:
@@ -317,7 +325,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """FF-07-R002 slice B: the owner (or whoever may revoke the grant) sets this lease's rights and requirements
         while it awaits its agreement. Only the owner can agree that a show organizer receives their contact."""
         from core import lease_terms
-        horse = await _load_horse(horse_id, user)
+        horse = await _load_horse_to_change(horse_id, user)
         row = await _lease_row(horse_id, grant_id)
         owner = await grants.acts_as_owner(db, user, horse)
         if not grants.may_revoke(user, horse, row, owner=owner):
@@ -342,7 +350,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def approve_lease_terms_v2(horse_id: str, grant_id: str, body: ApproveTermsIn, request: Request,
                                      user=Depends(get_current_user)):
         """Founder (3 Nov): a trainer brokering a lease (or management) suggests the terms; the owner approves them."""
-        horse = await _load_horse(horse_id, user)
+        horse = await _load_horse_to_change(horse_id, user)
         row = await _lease_row(horse_id, grant_id)
         if not await grants.acts_as_owner(db, user, horse):
             raise HTTPException(403, "Only the horse's owner approves the lease terms.")
@@ -356,7 +364,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/signed-copy")
     async def signed_copy_intent(horse_id: str, grant_id: str, body: SignedCopyIn, user=Depends(get_current_user)):
-        horse = await _load_horse(horse_id, user)
+        horse = await _load_horse_to_change(horse_id, user)
         row = await _lease_row(horse_id, grant_id)
         return await lease_agreements.create_upload_intent(db, user, horse, row, filename=body.filename,
                                                            mime_type=body.mime_type, byte_size=body.byte_size)
@@ -364,7 +372,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/leasee-grants/{grant_id}/signed-copy/{copy_id}/confirm")
     async def signed_copy_confirm(horse_id: str, grant_id: str, copy_id: str, body: SignedCopyConfirmIn,
                                   request: Request, user=Depends(get_current_user)):
-        horse = await _load_horse(horse_id, user)
+        horse = await _load_horse_to_change(horse_id, user)
         row = await _lease_row(horse_id, grant_id)
         result = await lease_agreements.confirm(db, user, horse, row, copy_id, byte_size=body.byte_size,
                                                 request=request)
@@ -382,7 +390,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horses/{horse_id}/leasee-grants/{grant_id}/signed-copy")
     async def signed_copy_read(horse_id: str, grant_id: str, user=Depends(get_current_user)):
-        horse = await _load_horse(horse_id, user)
+        horse = await _load_horse_to_change(horse_id, user)
         row = await _lease_row(horse_id, grant_id)
         if not lease_agreements.may_read(user, horse, row, owner=await grants.acts_as_owner(db, user, horse)):
             raise HTTPException(403, "Only the horse's owner, the lessee, or barn management reads the signed lease.")

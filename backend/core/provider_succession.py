@@ -258,7 +258,7 @@ async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     query: Dict[str, Any] = {"horse_id": {"$in": sorted(h["id"] for h in owned)}}
     # A guardian's ward can be in any barn, so what's waiting is read and each row checked on its own horse below.
     if await db[minor_safety.GUARDIAN_LINK_COLLECTION].find_one({"guardian_user_id": user.get("id"), "status": "active"}, {"_id": 1}):
-        query = {"$or": [query, {"status": PENDING}]}
+        query = {"$or": [query, {"status": PENDING, "expires_at": {"$gt": _now().isoformat()}}]}
     rows = await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
     out = []
     for row in rows:

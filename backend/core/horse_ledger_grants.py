@@ -846,6 +846,26 @@ async def decides_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> b
     return not is_removed_custodian(user, horse) and await acts_as_owner(db, user, horse)
 
 
+REMOVAL_RECUSAL = "You're part of this transfer of care, so another owner decides it."
+
+
+def recused_from_removal(user: Dict[str, Any], horse: Dict[str, Any], row: Dict[str, Any], successor_id: Optional[str] = None) -> bool:
+    """A guardian who is the custodian leaving, or the one taking over, leaves the decision to someone else."""
+    return not is_owner_of(user, horse) and user.get("id") in (row.get("target_user_id"), successor_id)
+
+
+async def _whose_standing(db, decider: Dict[str, Any], horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Whose account a decision rests on: the decider's own, or for a guardian the minor they act for (founder C104)."""
+    from core import care_item_instructions as cii
+    uid, barn_id = decider.get("id"), horse.get("barn_id") or ""
+    if is_owner_of(decider, horse) or await fd08._on_owner_record(db, uid, horse):
+        return decider
+    for minor in (await cii._minor_owners(db, horse, barn_id))[0]:
+        if await cii.guardian_stands_for_minor(db, uid, minor, fd08.GUARDIAN_GRANT_AUTHORITY_SCOPE):
+            return await db.users.find_one({"id": minor.get("user_id")}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
+    return decider
+
+
 def other_owner_ids(horse: Dict[str, Any], user_id: Optional[str]) -> List[str]:
     """Everyone else the horse names as owner. Any one of them decides (founder C98), so each is told."""
     from core.provider_care_reminders import owner_user_ids
@@ -1056,10 +1076,8 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     assignment passes to a trainer successor, and the grants the target issued
     stay (the owner may revoke them separately). Nothing is deleted."""
     current = now or now_utc()
-    # A guardian approves for the minor who owns the horse, so it's the owner's standing that counts.
-    standing_of = owner if is_owner_of(owner, horse) else await horse_owner_user(db, horse)
     standing = row.get("account_standing") if row.get("status") == REMOVAL_APPROVING else \
-        await owner_account_standing(db, standing_of, horse.get("barn_id"))
+        await owner_account_standing(db, await _whose_standing(db, owner, horse), horse.get("barn_id"))
     if row.get("status") != REMOVAL_APPROVING and standing.get("dependent_on_facility"):
         history = list(row.get("history") or []) + [_history("blocked", owner.get("id"), current,
                                                               basis=standing.get("basis"))]

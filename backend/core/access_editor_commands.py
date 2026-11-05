@@ -72,6 +72,8 @@ def register(router, db, get_current_user, group, namespace):
                 row = await db[hlg.REMOVAL_COLLECTION].find_one({'id': body.get('removal_id'), 'horse_id': context['subject_id']}, {'_id': 0})
                 if horse and row and not await hlg.decides_as_owner(db, user, horse):  # FF-07-R001, C104
                     raise HTTPException(403, "Only the horse's owner may approve the transfer of care.")
+                if horse and row and hlg.recused_from_removal(user, horse, row, body.get('successor_user_id')):
+                    raise HTTPException(403, hlg.REMOVAL_RECUSAL)
                 if row and row.get('status') not in (*hlg.REMOVAL_OPEN, hlg.REMOVAL_APPROVING):
                     raise HTTPException(409, f"This request is {row.get('status')}.")
                 if horse and row and row.get('status') in hlg.REMOVAL_OPEN:

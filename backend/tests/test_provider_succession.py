@@ -823,8 +823,10 @@ def test_who_decided_stays_on_the_owners_side(client, isolated_app_database, ena
     assert db.provider_succession_requests.find_one({"id": rid})["decided_by_name"] == OWNER.title()
 
 
-def test_a_guardian_in_another_barn_lists_and_decides(client, family, enabled):
+def test_a_guardian_in_another_barn_lists_and_decides(client, family, enabled, monkeypatch):
+    monkeypatch.setitem(ROLES, "su-mum", ("parent", OTHER_BARN))
     family.users.update_one({"id": "su-mum"}, {"$set": {"barn_id": OTHER_BARN}})
+    family.account_memberships.delete_many({"user_id": "su-mum"})   # or the request is moved back to the horse's barn
     handover(client)
     rid = requests_for(client, OWNER)[0]["id"]
     assert _row(client, "su-mum", rid)
