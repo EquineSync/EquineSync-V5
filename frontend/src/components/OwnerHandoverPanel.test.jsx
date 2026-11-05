@@ -3,7 +3,7 @@
 import React from "react";
 import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
 import { MemoryRouter, useNavigate } from "react-router-dom";
-import OwnerHandoverPanel from "./OwnerHandoverPanel";
+import OwnerHandoverPanel, { closesAt } from "./OwnerHandoverPanel";
 import routes from "../pages/__fixtures__/provider_visit_routes.json";
 import { api } from "../lib/api";
 import { toast } from "sonner";
@@ -56,7 +56,8 @@ test("shows only this horse's handover, and everything accepting would and would
   expect(shown).toHaveTextContent("own access is set to end on");
   expect(shown).toHaveTextContent("whether or not this is accepted.");
   expect(shown).toHaveTextContent("Nothing extra is hidden from them.");
-  expect(shown).toHaveTextContent("One decision stands for every owner, and the others are told.");
+  expect(shown).toHaveTextContent("One decision stands for every owner, and the others who can decide are told.");
+  expect(api.get.mock.calls[0][1].params).toEqual({ horse_id: HORSE });   // one horse's, read on every view of its page
 });
 
 test("says what stays hidden from the successor, when anything does", async () => {
@@ -66,9 +67,13 @@ test("says what stays hidden from the successor, when anything does", async () =
 });
 
 test("says when the deadline closes in the reader's own time, not a day late", async () => {
-  serve(withRow({ expires_at: "2026-12-19T00:00:00+00:00" }));
+  const closes = "2026-12-19T00:00:00+00:00";
+  const inChicago = new Date(closes).toLocaleString("en-US", { timeZone: "America/Chicago", month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+  expect(inChicago).toBe("Dec 18, 2026, 6:00 PM");   // the reader's zone decides the day: this instant is the 18th in Chicago
+  serve(withRow({ expires_at: closes }));
   show();
-  expect(await screen.findByTestId(`owner-handover-terms-${row.id}`)).toHaveTextContent("If nobody decides by Dec 18, 2026, 6:00 PM, it expires");   // CI runs in Chicago
+  expect(await screen.findByTestId(`owner-handover-terms-${row.id}`)).toHaveTextContent(`If nobody decides by ${closesAt(closes)}, it expires`);
+  expect(screen.getByTestId(`owner-handover-terms-${row.id}`)).toHaveTextContent(/, \d{1,2}:\d{2}\s?[AP]M, it expires/);   // a moment, never just a day
 });
 
 test("doesn't say when the old provider's access will end unless the server does", async () => {
@@ -243,6 +248,14 @@ test("a decided handover reads as what the real route returns, with no choice an
   expect(await screen.findByTestId(`owner-handover-decided-${decided.id}`)).toHaveTextContent(`Accepted by ${decided.decided_by_name} on`);
   expect(screen.queryByTestId(`owner-handover-accept-${decided.id}`)).toBeNull();
   expect(screen.queryByTestId(`owner-handover-terms-${decided.id}`)).toBeNull();
+});
+
+test("the day of a decision is the reader's own", async () => {
+  const at = "2026-11-05T03:00:00+00:00";   // still the 4th anywhere west of UTC
+  serve(withRow({ status: "accepted", can_decide: false, can_accept: false, decided_by_name: "Co-Owner", decided_at: at }));
+  show();
+  const day = new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
+  expect(await screen.findByTestId(`owner-handover-decided-${row.id}`)).toHaveTextContent(`Accepted by Co-Owner on ${day}.`);
 });
 
 test("what's waiting comes before what's decided", async () => {

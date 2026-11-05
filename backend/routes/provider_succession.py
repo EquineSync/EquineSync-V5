@@ -76,8 +76,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await ps.predecessor_records(db, user, horse_id)
 
     @router.get("/me/succession-requests", dependencies=gated)
-    async def owner_requests(user=Depends(get_current_user)):
-        return {"items": await ps.owner_requests(db, user)}
+    async def owner_requests(horse_id: Optional[str] = None, user=Depends(get_current_user)):
+        return {"items": await ps.owner_requests(db, user, horse_id)}
 
     @router.post("/me/succession-requests/{request_id}/decision", dependencies=gated)
     async def decide(request_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):

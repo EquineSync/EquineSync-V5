@@ -117,6 +117,7 @@ async def ensure_indexes(db) -> None:
     await db[REQUESTS].create_index("id", unique=True, name="provider_succession_requests_id")
     await db[REQUESTS].create_index([("succession_id", 1), ("horse_id", 1)], unique=True,
                                     name="provider_succession_requests_one_per_horse")
+    await db[REQUESTS].create_index([("horse_id", 1), ("created_at", -1)], name="provider_succession_requests_by_horse")   # the horse's page
     await db[REQUESTS].create_index([("owner_user_id", 1), ("created_at", -1)],
                                     name="provider_succession_requests_by_owner")
 
@@ -258,10 +259,13 @@ async def cancel(db, user: Dict[str, Any], succession_id: str) -> Dict[str, Any]
     return {"id": succession_id, "status": CANCELLED, "withdrawn": result.modified_count}
 
 
-async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+async def owner_requests(db, user: Dict[str, Any], horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """The requests on the horses this person answers for: every owner's (founder C98) and a minor owner's verified
-    guardian's (C104). A sale ends a request, so the owner who was asked must still own the horse."""
+    guardian's (C104). A sale ends a request, so the owner who was asked must still own the horse. For one horse (the
+    horse's page, on every view) it reads only that horse's, in any state, and each row is checked on it below."""
     from core import minor_safety
+    if horse_id is not None:
+        return await _shown(db, user, await db[REQUESTS].find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(200))
     # An owner record the horse names is theirs too (FF-07-R001), and they're told about it.
     records = await db.owners.find({"$or": [{field: user.get("id")} for field in hlg.fd08.RECORD_PEOPLE_FIELDS]}, {"_id": 0, "id": 1}).to_list(100)
     clause = [*owner_clause(user.get("id"))["$or"], *(c for r in records for c in owner_clause(r["id"])["$or"])]
@@ -269,9 +273,11 @@ async def owner_requests(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     query: Dict[str, Any] = {"horse_id": {"$in": sorted(h["id"] for h in owned)}}
     # A guardian's ward can be in any barn, so what's waiting is read and each row checked on its own horse below.
     if await db[minor_safety.GUARDIAN_LINK_COLLECTION].find_one({"guardian_user_id": user.get("id"), "status": "active"}, {"_id": 1}):
-        query = {"$or": [query, {"status": PENDING, "expires_at": {"$gt": _now().isoformat()}},
-                         {"decided_by": user.get("id")}]}   # what they decided stays theirs to read
-    rows = await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(200)
+        query = {"$or": [query, {"status": PENDING, "expires_at": {"$gt": _now().isoformat()}}]}
+    return await _shown(db, user, await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(200))
+
+
+async def _shown(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
     oldest = (_now() - timedelta(days=CLOSED_SHOWN_DAYS)).isoformat()
     for row in rows:
@@ -441,12 +447,12 @@ def _owner_link(horse_id: str) -> str:
 
 
 async def _answerers(db, horse: Dict[str, Any], skip: Optional[str] = None) -> List[str]:
-    """Who's told about a request: the owners who answer for themselves and a minor owner's verified guardians, who act
-    for them (founder C98, C104). A minor isn't asked what they can't decide."""
+    """Who's told about a request: everyone ``decide`` lets answer, by its own check, so told and can answer stay the
+    same people: the horse's owners and a minor owner's verified guardians (founder C98, C104), and never a minor."""
     from core.provider_dormancy import deciders   # read when used: it needs nothing from here, and neither order may
-    owners = set(await hlg.other_owner_ids(db, horse, None))
-    return sorted(uid for uid, acting_for in (await deciders(db, horse)).items()
-                  if uid != skip and (acting_for or uid in owners))
+    people = (set(await hlg.other_owner_ids(db, horse, None)) | set(await deciders(db, horse))) - {skip}
+    rows = await db.users.find({"id": {"$in": sorted(p for p in people if p)}}, {"_id": 0}).to_list(len(people) or 1)
+    return sorted([row["id"] for row in rows if principal_is_current(row) and await hlg.decides_as_owner(db, row, horse)])
 
 
 async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str, *,

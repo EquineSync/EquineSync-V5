@@ -14,7 +14,8 @@ const STATE = {
   declined: ["neutral", "Declined"], withdrawn: ["neutral", "No longer open"], expired: ["neutral", "Expired"],
 };
 // An instant, unlike a day: the request closes at this time wherever the reader is, so it's shown in their own time.
-const closesAt = (at) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+export const closesAt = (at) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
+const decidedOn = (at) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 
 function Terms({ item }) {
   const successor = item.successor_name || "The new provider";
@@ -31,7 +32,7 @@ function Terms({ item }) {
       <div>{item.grant_terms?.hidden?.length > 0 ? `Hidden from them: ${item.grant_terms.hidden.join(", ")}` : "Nothing extra is hidden from them."}</div>
       <div>This access has no end date. Whoever accepts can end it later under Ledger access on this page.</div>
       {item.access_ends_on && <div>{item.predecessor_name || "The provider"}'s own access is set to end on {dayLabel(item.access_ends_on)}, whether or not this is accepted.</div>}
-      <div className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others are told. If nobody decides by {closesAt(item.expires_at)}, it expires and {successor} gets nothing.</div>
+      <div className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told. If nobody decides by {closesAt(item.expires_at)}, it expires and {successor} gets nothing.</div>
     </div>
   );
 }
@@ -59,7 +60,7 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
       {(item.cannot_decide_reason || item.cannot_accept_reason) && <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_accept_reason}</p>}
       {["accepted", "declined"].includes(item.status) && (
         <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-handover-decided-${item.id}`}>
-          {label}{item.decided_by_name ? ` by ${item.decided_by_name}` : ""}{item.decided_at ? ` on ${dayLabel(item.decided_at.slice(0, 10))}` : ""}.
+          {label}{item.decided_by_name ? ` by ${item.decided_by_name}` : ""}{item.decided_at ? ` on ${decidedOn(item.decided_at)}` : ""}.
         </div>
       )}
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-handover-notice">{notice}</p>}
@@ -101,7 +102,7 @@ export default function OwnerHandoverPanel({ horseId, onDecided }) {
   const load = useCallback(async () => {
     const current = capture();
     try {
-      const { data } = await api.get("/me/succession-requests", requestConfig);
+      const { data } = await api.get("/me/succession-requests", { ...requestConfig, params: { horse_id: horseId } });
       if (!current()) return;
       const here = (data?.items || []).filter((row) => row.horse_id === horseId);
       setItems(here.filter((row) => row.status === "pending").concat(here.filter((row) => row.status !== "pending")));

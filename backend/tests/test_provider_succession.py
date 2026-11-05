@@ -900,15 +900,55 @@ def test_needs_action_follows_who_can_answer_not_who_was_asked_first(client, fam
     sent = family.notifications.find_one({"user_id": OWNER, "event_type": "provider_succession.requested", "subject_horse_ids": "su-h1"}, {"_id": 0})
     family.notifications.insert_one({**sent, "id": "su-older-notice", "user_id": "su-teen"})   # sent before minors stopped being asked
     assert needed("su-teen") == [False]
+    family.users.update_one({"id": "su-teen"}, {"$unset": {"minor_status": ""}})   # known a minor by the student profile alone
+    assert needed("su-teen") == [False]
     assert decide(client, OWNER, _bella(client)["id"], "decline").status_code == 200
     assert needed("su-mum") == [False]
 
 
-def test_a_guardian_can_still_read_what_they_decided(client, family, enabled):
+def _on_page(client, uid, horse="su-h1"):
+    out = client.get(MINE, headers=h(uid), params={"horse_id": horse})
+    assert out.status_code == 200, out.text
+    return out.json()["items"]
+
+
+def test_a_guardian_reads_how_it_ended_on_the_horses_page(client, family, enabled):
     handover(client)
     rid = _bella(client, "su-mum")["id"]
-    assert decide(client, "su-mum", rid).status_code == 200
-    assert _row(client, "su-mum", rid)["status"] == "accepted"
+    assert decide(client, OWNER, rid).status_code == 200       # an owner got there first; the guardian's told
+    assert family.notifications.find_one({"user_id": "su-mum", "event_type": "provider_succession.accepted_by_owner"})
+    assert [(r["id"], r["status"], r["decided_by_name"]) for r in _on_page(client, "su-mum")] == [(rid, "accepted", OWNER.title())]
+
+
+def test_one_horses_read_shows_only_who_answers_for_it(client, family, enabled):
+    handover(client)
+    assert [r["horse_id"] for r in _on_page(client, OWNER)] == ["su-h1"]
+    assert _on_page(client, OWNER, "su-h2") == []              # OWNER2's horse
+    assert _on_page(client, STRANGER) == []
+    assert _on_page(client, NEXT) == []
+
+
+def test_told_is_exactly_who_can_answer(client, family, enabled):
+    """The list comes from decide()'s own check: a narrowed guardian isn't told, and an adult of unknown age is."""
+    family.guardian_links.update_one({"id": "su-gl"}, {"$set": {"authority_scopes": ["MESSAGING"]}})
+    family.student_profiles.insert_one({"id": "su-sp2", "barn_id": BARN, "minor_status": "unknown", "linked_user_id": OWNER})
+    family.users.update_one({"id": OWNER}, {"$set": {"student_profile_id": "su-sp2"}})
+    handover(client)
+    asked = "provider_succession.requested"
+    bella = lambda uid: [n for n in _named(family, uid, asked) if "su-h1" in n["subject_horse_ids"]]
+    assert len(bella(OWNER)) == 1 and _bella(client)["can_decide"] is True
+    assert bella("su-mum") == [] and _on_page(client, "su-mum") == []
+
+
+def test_a_notice_sent_earlier_opens_the_horses_page_for_an_owner():
+    from core.notification_links import link_for
+    sent = {"subject_horse_ids": ["su-h1"], "link": "/service-provider/horses", "link_label": "Open"}
+    target = ("/owner/horses/su-h1#provider-handover", "Review")
+    assert link_for({**sent, "event_type": "provider_succession.accepted_by_owner"}, {"role": "horse_owner"}) == target
+    assert link_for({**sent, "event_type": "provider_succession.requested", "link": "/providers/succession-requests"}, {"role": "parent"}) == target
+    theirs = {**sent, "event_type": "provider_succession.accepted"}   # the successor's stays theirs
+    assert link_for(theirs, {"role": "veterinarian"}) == ("/service-provider/horses", "Open")
+    assert link_for(theirs, {"role": "horse_owner"}) == ("/service-provider/horses", "Open")   # by event, not by reader
 
 
 def test_a_providers_own_words_dont_reach_a_minor(client, family, enabled):

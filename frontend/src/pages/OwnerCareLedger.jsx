@@ -239,7 +239,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
           feature is off). First of all: it's a decision waiting, and a notice lands on it. */}
       <OwnerHandoverPanel horseId={horseId} onDecided={() => setAccessRead((read) => read + 1)} />
       {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
-          First here: panels below load later, and a notice's link must land on it, not where it was a moment before. */}
+          Above the panels that load later, and a notice's link must land on it, not where it was a moment before. Only
+          a handover row above it, rare and read at the same moment, can move that landing. */}
       <OwnerProviderVisitsPanel horseId={horseId} />
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
