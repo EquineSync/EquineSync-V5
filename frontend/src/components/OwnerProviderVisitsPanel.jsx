@@ -49,8 +49,8 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
         </div>
       )}
       {choice?.shared && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
-      {choice?.earlier_shown && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-earlier-${visit.id}`}>The barn still sees the earlier version of these notes.</div>}
-      {choice?.on_hold && choice?.can_withdraw && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-on-hold-${visit.id}`}>Sharing was approved on this visit, but the barn isn't seeing it right now.</div>}
+      {choice?.earlier_shown && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-earlier-${visit.id}`}>The barn's Care Ledger still shows the earlier version of these notes.</div>}
+      {choice?.on_hold && choice?.can_withdraw && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-on-hold-${visit.id}`}>Sharing was approved on this visit, but it isn't on the barn's Care Ledger right now.</div>}
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-visits-notice">{notice}</p>}
       {choice?.can_share && !asking && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-visit-share-${visit.id}`}>Share with the barn</button>
@@ -105,7 +105,7 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
     try {
       await send();
       if (!current()) return false;
-      toast.success(done);
+      toast.success(typeof done === "function" ? done() : done);
       await load();
       return true;
     } catch (error) {
@@ -125,15 +125,17 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
     const attempt = `${visit.id}:${version}`;
     attempts.current[attempt] = attempts.current[attempt] || newOperationId();
     const answered = () => { delete attempts.current[attempt]; };
+    let ledger = null;
     return act(visit, async () => {
       try {
-        await api.post(base(id, visit), { result_version: version, operation_id: attempts.current[attempt] }, requestConfig);
+        const { data } = await api.post(base(id, visit), { result_version: version, operation_id: attempts.current[attempt] }, requestConfig);
+        ledger = data?.ledger;
         answered();
       } catch (error) {
         if (error?.response?.status < 500) answered();
         throw error;
       }
-    }, "Shared with the barn.");
+    }, () => (["shared", "replayed"].includes(ledger) ? "Shared with the barn." : "Approved, but it isn't on the barn's Care Ledger yet."));
   };
   const stop = (id, visit) => act(visit, async () => {
     await api.post(`${base(id, visit)}/withdraw`, {}, requestConfig);

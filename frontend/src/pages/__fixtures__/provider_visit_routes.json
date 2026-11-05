@@ -2,8 +2,8 @@
   "accept": {
     "barn_id": "pvs-barn",
     "category": "vet",
-    "created_at": "2026-11-05T04:44:08.424428+00:00",
-    "decided_at": "2026-11-05T04:44:08.633777+00:00",
+    "created_at": "2026-11-05T05:12:10.706795+00:00",
+    "decided_at": "2026-11-05T05:12:10.926404+00:00",
     "decision_reason": null,
     "horse_ids": [
       "pvs-h1",
@@ -13,21 +13,21 @@
       "Bella",
       "Comet"
     ],
-    "id": "pvr_08eb21de15e7440ea6c84e33",
+    "id": "pvr_aece86bf04f34883b8f2431e",
     "note": "Please call the barn first.",
     "preferred_timing": {
       "mode": "window",
-      "window_end": "2026-11-10T08:44:08.413890+00:00",
-      "window_start": "2026-11-10T04:44:08.413883+00:00"
+      "window_end": "2026-11-10T09:12:10.696143+00:00",
+      "window_start": "2026-11-10T05:12:10.696135+00:00"
     },
     "provider_name": "Pvs-Vet",
     "provider_user_id": "pvs-vet",
     "requested_by_name": "Pvs-Owner",
-    "respond_by": "2026-11-08T04:44:08.413895+00:00",
+    "respond_by": "2026-11-08T05:12:10.696147+00:00",
     "service": "Coggins draw",
     "source": null,
     "status": "accepted",
-    "visit_id": "pvisit_75bcc4c1d10b43a2b3f692b2"
+    "visit_id": "pvisit_56e24d7710e24bdbb4e5f70e"
   },
   "center": {
     "entitlements": {
@@ -49,8 +49,8 @@
   "decline": {
     "barn_id": "pvs-barn",
     "category": "vet",
-    "created_at": "2026-11-05T04:44:08.460345+00:00",
-    "decided_at": "2026-11-05T04:44:08.662868+00:00",
+    "created_at": "2026-11-05T05:12:10.737093+00:00",
+    "decided_at": "2026-11-05T05:12:10.958175+00:00",
     "decision_reason": "I'm away that week.",
     "horse_ids": [
       "pvs-h1"
@@ -58,17 +58,17 @@
     "horse_names": [
       "Bella"
     ],
-    "id": "pvr_819fb69e4e36469e88cc815b",
+    "id": "pvr_10a67020bf1a4081b659a97e",
     "note": null,
     "preferred_timing": {
       "mode": "window",
-      "window_end": "2026-11-10T08:44:08.449884+00:00",
-      "window_start": "2026-11-10T04:44:08.449878+00:00"
+      "window_end": "2026-11-10T09:12:10.726684+00:00",
+      "window_start": "2026-11-10T05:12:10.726680+00:00"
     },
     "provider_name": "Pvs-Vet",
     "provider_user_id": "pvs-vet",
     "requested_by_name": "Pvs-Owner",
-    "respond_by": "2026-11-08T04:44:08.449889+00:00",
+    "respond_by": "2026-11-08T05:12:10.726688+00:00",
     "service": "Dental float",
     "source": null,
     "status": "declined",
@@ -83,12 +83,12 @@
         "category": "vet",
         "entry_type": "provider_visit",
         "follow_up": null,
-        "id": "cpv_c51b1ebf0d3a6f9b41f7897c55ccdfa9",
+        "id": "cpv_1b779d3cfc66aa196c0af148c6d12a53",
         "provider_name": "Pvs-Vet",
         "services": [],
         "shared_words": null,
-        "ts": "2026-11-05T04:44:08.951893+00:00",
-        "visit_id": "pvisit_c00b3f4f2700416ea4f9b630"
+        "ts": "2026-11-05T05:12:11.243669+00:00",
+        "visit_id": "pvisit_e0bec44cf30a41d5827add0a"
       },
       {
         "category": "vet",
@@ -97,20 +97,20 @@
           "due_date": "2026-12-05",
           "services": []
         },
-        "id": "cpv_ed21ef91f6fa601c701d1bc978497317",
+        "id": "cpv_ade93d062d56382524938262cc324c82",
         "provider_name": "Pvs-Vet",
         "services": [],
         "shared_words": {
           "acting_for_minor": false,
-          "approval_id": "pvws_e12ec66f02154c829233ec24f1fe79a3",
-          "approved_at": "2026-11-05T04:44:09.160082+00:00",
+          "approval_id": "pvws_4059b052c01a47c6a1440f52e825f720",
+          "approved_at": "2026-11-05T05:12:11.508973+00:00",
           "notes": "Sound at the trot.",
           "remaining_work": null,
           "service_performed": "Full exam",
           "shared_by": "owner"
         },
         "ts": "2026-11-03T18:00:00+00:00",
-        "visit_id": "pvisit_757dd69a608d428293e59cda"
+        "visit_id": "pvisit_c265685479594de1bbe75419"
       }
     ]
   },
@@ -119,9 +119,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.994058+00:00",
+        "created_at": "2026-11-05T05:12:11.302247+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_fb4dcff8482f49c8b11cfc20",
+        "id": "pvisit_d78ba6338da249b0ad17d00a",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -145,9 +145,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.976642+00:00",
+        "created_at": "2026-11-05T05:12:11.279458+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_dc10c3ba5cb74208a7ebe295",
+        "id": "pvisit_61a050a182d44892a6a19dba",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -171,9 +171,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.935873+00:00",
+        "created_at": "2026-11-05T05:12:11.225546+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_c00b3f4f2700416ea4f9b630",
+        "id": "pvisit_e0bec44cf30a41d5827add0a",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -186,7 +186,7 @@
           "operation_id": null,
           "outcome": "completed",
           "performed_on": null,
-          "recorded_at": "2026-11-05T04:44:08.951893+00:00",
+          "recorded_at": "2026-11-05T05:12:11.243669+00:00",
           "recorded_by": "pvs-vet",
           "remaining_work": null,
           "service_performed": null,
@@ -201,7 +201,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.951893+00:00",
+            "recorded_at": "2026-11-05T05:12:11.243669+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": null,
@@ -225,9 +225,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.846903+00:00",
+        "created_at": "2026-11-05T05:12:11.121843+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_757dd69a608d428293e59cda",
+        "id": "pvisit_c265685479594de1bbe75419",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -240,7 +240,7 @@
           "operation_id": null,
           "outcome": "completed",
           "performed_on": "2026-11-03",
-          "recorded_at": "2026-11-05T04:44:08.910393+00:00",
+          "recorded_at": "2026-11-05T05:12:11.193429+00:00",
           "recorded_by": "pvs-vet",
           "remaining_work": null,
           "service_performed": "Full exam",
@@ -255,7 +255,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.868573+00:00",
+            "recorded_at": "2026-11-05T05:12:11.142860+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": null,
@@ -269,7 +269,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": "2026-11-03",
-            "recorded_at": "2026-11-05T04:44:08.910393+00:00",
+            "recorded_at": "2026-11-05T05:12:11.193429+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": "Full exam",
@@ -293,9 +293,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.796967+00:00",
+        "created_at": "2026-11-05T05:12:11.085807+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_bb92bcafa8424f0e8f22c5f6",
+        "id": "pvisit_abf46e9f9cd2498bad1463ef",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -308,7 +308,7 @@
           "operation_id": null,
           "outcome": "partial",
           "performed_on": null,
-          "recorded_at": "2026-11-05T04:44:08.817269+00:00",
+          "recorded_at": "2026-11-05T05:12:11.102687+00:00",
           "recorded_by": "pvs-vet",
           "remaining_work": "Second hoof.",
           "service_performed": null,
@@ -323,7 +323,7 @@
             "operation_id": null,
             "outcome": "partial",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.817269+00:00",
+            "recorded_at": "2026-11-05T05:12:11.102687+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": "Second hoof.",
             "service_performed": null,
@@ -347,9 +347,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.748104+00:00",
+        "created_at": "2026-11-05T05:12:11.044696+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_d4d6747c2c8b4421aa44eb94",
+        "id": "pvisit_f3aee03fc5df40b8a169acc0",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -373,9 +373,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.727444+00:00",
+        "created_at": "2026-11-05T05:12:11.025605+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_a3567141cff64ca6a289b74e",
+        "id": "pvisit_13af8f21e83e4057a2b7310d",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -385,7 +385,7 @@
         "service": "Farrier consult",
         "state": "planned",
         "timing": {
-          "at": "2026-11-07T04:44:08.719913+00:00",
+          "at": "2026-11-07T05:12:11.018523+00:00",
           "mode": "exact"
         },
         "word_share": {
@@ -399,9 +399,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.707667+00:00",
+        "created_at": "2026-11-05T05:12:11.004315+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_b93311e0740b40ccbb39b5b1",
+        "id": "pvisit_8f49e978fcd34ed999b20f47",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -425,12 +425,12 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.627117+00:00",
+        "created_at": "2026-11-05T05:12:10.919310+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_75bcc4c1d10b43a2b3f692b2",
+        "id": "pvisit_56e24d7710e24bdbb4e5f70e",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
-        "request_id": "pvr_08eb21de15e7440ea6c84e33",
+        "request_id": "pvr_aece86bf04f34883b8f2431e",
         "rescheduled": false,
         "result": null,
         "result_history": [],
@@ -438,8 +438,8 @@
         "state": "planned",
         "timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.413890+00:00",
-          "window_start": "2026-11-10T04:44:08.413883+00:00"
+          "window_end": "2026-11-10T09:12:10.696143+00:00",
+          "window_start": "2026-11-10T05:12:10.696135+00:00"
         },
         "word_share": {
           "can_share": false,
@@ -456,9 +456,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.994058+00:00",
+        "created_at": "2026-11-05T05:12:11.302247+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_fb4dcff8482f49c8b11cfc20",
+        "id": "pvisit_d78ba6338da249b0ad17d00a",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -482,9 +482,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.976642+00:00",
+        "created_at": "2026-11-05T05:12:11.279458+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_dc10c3ba5cb74208a7ebe295",
+        "id": "pvisit_61a050a182d44892a6a19dba",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -508,9 +508,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.935873+00:00",
+        "created_at": "2026-11-05T05:12:11.225546+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_c00b3f4f2700416ea4f9b630",
+        "id": "pvisit_e0bec44cf30a41d5827add0a",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -523,7 +523,7 @@
           "operation_id": null,
           "outcome": "completed",
           "performed_on": null,
-          "recorded_at": "2026-11-05T04:44:08.951893+00:00",
+          "recorded_at": "2026-11-05T05:12:11.243669+00:00",
           "recorded_by": "pvs-vet",
           "remaining_work": null,
           "service_performed": null,
@@ -538,7 +538,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.951893+00:00",
+            "recorded_at": "2026-11-05T05:12:11.243669+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": null,
@@ -562,9 +562,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.846903+00:00",
+        "created_at": "2026-11-05T05:12:11.121843+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_757dd69a608d428293e59cda",
+        "id": "pvisit_c265685479594de1bbe75419",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -577,7 +577,7 @@
           "operation_id": null,
           "outcome": "completed",
           "performed_on": "2026-11-03",
-          "recorded_at": "2026-11-05T04:44:08.910393+00:00",
+          "recorded_at": "2026-11-05T05:12:11.193429+00:00",
           "recorded_by": "pvs-vet",
           "remaining_work": null,
           "service_performed": "Full exam",
@@ -592,7 +592,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.868573+00:00",
+            "recorded_at": "2026-11-05T05:12:11.142860+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": null,
@@ -606,7 +606,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": "2026-11-03",
-            "recorded_at": "2026-11-05T04:44:08.910393+00:00",
+            "recorded_at": "2026-11-05T05:12:11.193429+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": "Full exam",
@@ -630,9 +630,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.796967+00:00",
+        "created_at": "2026-11-05T05:12:11.085807+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_bb92bcafa8424f0e8f22c5f6",
+        "id": "pvisit_abf46e9f9cd2498bad1463ef",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -645,7 +645,7 @@
           "operation_id": null,
           "outcome": "partial",
           "performed_on": null,
-          "recorded_at": "2026-11-05T04:44:08.817269+00:00",
+          "recorded_at": "2026-11-05T05:12:11.102687+00:00",
           "recorded_by": "pvs-vet",
           "remaining_work": "Second hoof.",
           "service_performed": null,
@@ -660,7 +660,7 @@
             "operation_id": null,
             "outcome": "partial",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.817269+00:00",
+            "recorded_at": "2026-11-05T05:12:11.102687+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": "Second hoof.",
             "service_performed": null,
@@ -684,9 +684,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.748104+00:00",
+        "created_at": "2026-11-05T05:12:11.044696+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_d4d6747c2c8b4421aa44eb94",
+        "id": "pvisit_f3aee03fc5df40b8a169acc0",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -710,9 +710,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.727444+00:00",
+        "created_at": "2026-11-05T05:12:11.025605+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_a3567141cff64ca6a289b74e",
+        "id": "pvisit_13af8f21e83e4057a2b7310d",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -722,7 +722,7 @@
         "service": "Farrier consult",
         "state": "planned",
         "timing": {
-          "at": "2026-11-07T04:44:08.719913+00:00",
+          "at": "2026-11-07T05:12:11.018523+00:00",
           "mode": "exact"
         },
         "word_share": {
@@ -736,9 +736,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.707667+00:00",
+        "created_at": "2026-11-05T05:12:11.004315+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_b93311e0740b40ccbb39b5b1",
+        "id": "pvisit_8f49e978fcd34ed999b20f47",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -762,12 +762,12 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.627117+00:00",
+        "created_at": "2026-11-05T05:12:10.919310+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_75bcc4c1d10b43a2b3f692b2",
+        "id": "pvisit_56e24d7710e24bdbb4e5f70e",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
-        "request_id": "pvr_08eb21de15e7440ea6c84e33",
+        "request_id": "pvr_aece86bf04f34883b8f2431e",
         "rescheduled": false,
         "result": null,
         "result_history": [],
@@ -775,8 +775,8 @@
         "state": "planned",
         "timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.413890+00:00",
-          "window_start": "2026-11-10T04:44:08.413883+00:00"
+          "window_end": "2026-11-10T09:12:10.696143+00:00",
+          "window_start": "2026-11-10T05:12:10.696135+00:00"
         },
         "word_share": {
           "can_share": false,
@@ -802,7 +802,7 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.525177+00:00",
+        "created_at": "2026-11-05T05:12:10.803032+00:00",
         "decided_at": null,
         "decision_reason": null,
         "horse_ids": [
@@ -811,17 +811,17 @@
         "horse_names": [
           "Bella"
         ],
-        "id": "pvr_e88391a913b3426681390ccf",
+        "id": "pvr_f9c4cf0071f04cafa651e16f",
         "note": "Please call the barn first.",
         "preferred_timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.515447+00:00",
-          "window_start": "2026-11-10T04:44:08.515441+00:00"
+          "window_end": "2026-11-10T09:12:10.793125+00:00",
+          "window_start": "2026-11-10T05:12:10.793118+00:00"
         },
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "requested_by_name": "Pvs-Owner",
-        "respond_by": "2026-11-04T04:44:08.545469+00:00",
+        "respond_by": "2026-11-04T05:12:10.830888+00:00",
         "service": "Annual exam",
         "source": null,
         "status": "expired",
@@ -830,8 +830,8 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.492882+00:00",
-        "decided_at": "2026-11-05T04:44:08.682447+00:00",
+        "created_at": "2026-11-05T05:12:10.771060+00:00",
+        "decided_at": "2026-11-05T05:12:10.978839+00:00",
         "decision_reason": null,
         "horse_ids": [
           "pvs-h1"
@@ -839,17 +839,17 @@
         "horse_names": [
           "Bella"
         ],
-        "id": "pvr_002fe2e8ee5840c9a75b9bfe",
+        "id": "pvr_60276eac7057402bb642d9d8",
         "note": "Please call the barn first.",
         "preferred_timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.482549+00:00",
-          "window_start": "2026-11-10T04:44:08.482543+00:00"
+          "window_end": "2026-11-10T09:12:10.761457+00:00",
+          "window_start": "2026-11-10T05:12:10.761452+00:00"
         },
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "requested_by_name": "Pvs-Owner",
-        "respond_by": "2026-11-08T04:44:08.482552+00:00",
+        "respond_by": "2026-11-08T05:12:10.761460+00:00",
         "service": "Lameness exam",
         "source": null,
         "status": "withdrawn",
@@ -858,8 +858,8 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.460345+00:00",
-        "decided_at": "2026-11-05T04:44:08.662868+00:00",
+        "created_at": "2026-11-05T05:12:10.737093+00:00",
+        "decided_at": "2026-11-05T05:12:10.958175+00:00",
         "decision_reason": "I'm away that week.",
         "horse_ids": [
           "pvs-h1"
@@ -867,17 +867,17 @@
         "horse_names": [
           "Bella"
         ],
-        "id": "pvr_819fb69e4e36469e88cc815b",
+        "id": "pvr_10a67020bf1a4081b659a97e",
         "note": null,
         "preferred_timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.449884+00:00",
-          "window_start": "2026-11-10T04:44:08.449878+00:00"
+          "window_end": "2026-11-10T09:12:10.726684+00:00",
+          "window_start": "2026-11-10T05:12:10.726680+00:00"
         },
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "requested_by_name": "Pvs-Owner",
-        "respond_by": "2026-11-08T04:44:08.449889+00:00",
+        "respond_by": "2026-11-08T05:12:10.726688+00:00",
         "service": "Dental float",
         "source": null,
         "status": "declined",
@@ -886,8 +886,8 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.424428+00:00",
-        "decided_at": "2026-11-05T04:44:08.633777+00:00",
+        "created_at": "2026-11-05T05:12:10.706795+00:00",
+        "decided_at": "2026-11-05T05:12:10.926404+00:00",
         "decision_reason": null,
         "horse_ids": [
           "pvs-h1",
@@ -897,26 +897,26 @@
           "Bella",
           "Comet"
         ],
-        "id": "pvr_08eb21de15e7440ea6c84e33",
+        "id": "pvr_aece86bf04f34883b8f2431e",
         "note": "Please call the barn first.",
         "preferred_timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.413890+00:00",
-          "window_start": "2026-11-10T04:44:08.413883+00:00"
+          "window_end": "2026-11-10T09:12:10.696143+00:00",
+          "window_start": "2026-11-10T05:12:10.696135+00:00"
         },
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "requested_by_name": "Pvs-Owner",
-        "respond_by": "2026-11-08T04:44:08.413895+00:00",
+        "respond_by": "2026-11-08T05:12:10.696147+00:00",
         "service": "Coggins draw",
         "source": null,
         "status": "accepted",
-        "visit_id": "pvisit_75bcc4c1d10b43a2b3f692b2"
+        "visit_id": "pvisit_56e24d7710e24bdbb4e5f70e"
       },
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.387539+00:00",
+        "created_at": "2026-11-05T05:12:10.670613+00:00",
         "decided_at": null,
         "decision_reason": null,
         "horse_ids": [
@@ -927,17 +927,17 @@
           "Bella",
           "Dusty"
         ],
-        "id": "pvr_6cdbcac2cd0448df81eb1bc4",
+        "id": "pvr_32940b0a0cb94d84ade109ae",
         "note": "Please call the barn first.",
         "preferred_timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.375313+00:00",
-          "window_start": "2026-11-10T04:44:08.375308+00:00"
+          "window_end": "2026-11-10T09:12:10.658905+00:00",
+          "window_start": "2026-11-10T05:12:10.658897+00:00"
         },
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "requested_by_name": "Pvs-Owner",
-        "respond_by": "2026-11-08T04:44:08.375317+00:00",
+        "respond_by": "2026-11-08T05:12:10.658909+00:00",
         "service": "Herd check",
         "source": null,
         "status": "open",
@@ -946,7 +946,7 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.278518+00:00",
+        "created_at": "2026-11-05T05:12:10.544579+00:00",
         "decided_at": null,
         "decision_reason": null,
         "horse_ids": [
@@ -955,17 +955,17 @@
         "horse_names": [
           "Bella"
         ],
-        "id": "pvr_00a5c0ffc71347109db71641",
+        "id": "pvr_82f1f9a6c6654944b838fa00",
         "note": "Please call the barn first.",
         "preferred_timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.259939+00:00",
-          "window_start": "2026-11-10T04:44:08.259922+00:00"
+          "window_end": "2026-11-10T09:12:10.527171+00:00",
+          "window_start": "2026-11-10T05:12:10.527157+00:00"
         },
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "requested_by_name": "Pvs-Owner",
-        "respond_by": "2026-11-08T04:44:08.259948+00:00",
+        "respond_by": "2026-11-08T05:12:10.527178+00:00",
         "service": "Spring vaccinations",
         "source": null,
         "status": "open",
@@ -973,14 +973,29 @@
       }
     ]
   },
+  "share": {
+    "ledger": "shared",
+    "replayed": false,
+    "share": {
+      "acting_for_minor": false,
+      "approved_at": "2026-11-05T05:12:11.508973+00:00",
+      "barn_id": "pvs-barn",
+      "horse_id": "pvs-h1",
+      "id": "pvws_4059b052c01a47c6a1440f52e825f720",
+      "result_version": 2,
+      "status": "active",
+      "visit_id": "pvisit_c265685479594de1bbe75419",
+      "withdrawn_at": null
+    }
+  },
   "staff_visits": {
     "items": [
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.994058+00:00",
+        "created_at": "2026-11-05T05:12:11.302247+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_fb4dcff8482f49c8b11cfc20",
+        "id": "pvisit_d78ba6338da249b0ad17d00a",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -997,9 +1012,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.976642+00:00",
+        "created_at": "2026-11-05T05:12:11.279458+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_dc10c3ba5cb74208a7ebe295",
+        "id": "pvisit_61a050a182d44892a6a19dba",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -1016,9 +1031,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.935873+00:00",
+        "created_at": "2026-11-05T05:12:11.225546+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_c00b3f4f2700416ea4f9b630",
+        "id": "pvisit_e0bec44cf30a41d5827add0a",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -1030,7 +1045,7 @@
           "operation_id": null,
           "outcome": "completed",
           "performed_on": null,
-          "recorded_at": "2026-11-05T04:44:08.951893+00:00",
+          "recorded_at": "2026-11-05T05:12:11.243669+00:00",
           "recorded_by": "pvs-vet",
           "version": 1
         },
@@ -1042,7 +1057,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.951893+00:00",
+            "recorded_at": "2026-11-05T05:12:11.243669+00:00",
             "recorded_by": "pvs-vet",
             "version": 1
           }
@@ -1057,9 +1072,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.846903+00:00",
+        "created_at": "2026-11-05T05:12:11.121843+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_757dd69a608d428293e59cda",
+        "id": "pvisit_c265685479594de1bbe75419",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -1071,7 +1086,7 @@
           "operation_id": null,
           "outcome": "completed",
           "performed_on": "2026-11-03",
-          "recorded_at": "2026-11-05T04:44:08.910393+00:00",
+          "recorded_at": "2026-11-05T05:12:11.193429+00:00",
           "recorded_by": "pvs-vet",
           "version": 2
         },
@@ -1083,7 +1098,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.868573+00:00",
+            "recorded_at": "2026-11-05T05:12:11.142860+00:00",
             "recorded_by": "pvs-vet",
             "version": 1
           },
@@ -1094,7 +1109,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": "2026-11-03",
-            "recorded_at": "2026-11-05T04:44:08.910393+00:00",
+            "recorded_at": "2026-11-05T05:12:11.193429+00:00",
             "recorded_by": "pvs-vet",
             "version": 2
           }
@@ -1109,9 +1124,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.796967+00:00",
+        "created_at": "2026-11-05T05:12:11.085807+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_bb92bcafa8424f0e8f22c5f6",
+        "id": "pvisit_abf46e9f9cd2498bad1463ef",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -1123,7 +1138,7 @@
           "operation_id": null,
           "outcome": "partial",
           "performed_on": null,
-          "recorded_at": "2026-11-05T04:44:08.817269+00:00",
+          "recorded_at": "2026-11-05T05:12:11.102687+00:00",
           "recorded_by": "pvs-vet",
           "version": 1
         },
@@ -1135,7 +1150,7 @@
             "operation_id": null,
             "outcome": "partial",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.817269+00:00",
+            "recorded_at": "2026-11-05T05:12:11.102687+00:00",
             "recorded_by": "pvs-vet",
             "version": 1
           }
@@ -1150,9 +1165,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.748104+00:00",
+        "created_at": "2026-11-05T05:12:11.044696+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_d4d6747c2c8b4421aa44eb94",
+        "id": "pvisit_f3aee03fc5df40b8a169acc0",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -1169,9 +1184,9 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.727444+00:00",
+        "created_at": "2026-11-05T05:12:11.025605+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_a3567141cff64ca6a289b74e",
+        "id": "pvisit_13af8f21e83e4057a2b7310d",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -1181,16 +1196,16 @@
         "service": "Farrier consult",
         "state": "planned",
         "timing": {
-          "at": "2026-11-07T04:44:08.719913+00:00",
+          "at": "2026-11-07T05:12:11.018523+00:00",
           "mode": "exact"
         }
       },
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.707667+00:00",
+        "created_at": "2026-11-05T05:12:11.004315+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_b93311e0740b40ccbb39b5b1",
+        "id": "pvisit_8f49e978fcd34ed999b20f47",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "request_id": null,
@@ -1207,12 +1222,12 @@
       {
         "barn_id": "pvs-barn",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.627117+00:00",
+        "created_at": "2026-11-05T05:12:10.919310+00:00",
         "horse_id": "pvs-h1",
-        "id": "pvisit_75bcc4c1d10b43a2b3f692b2",
+        "id": "pvisit_56e24d7710e24bdbb4e5f70e",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
-        "request_id": "pvr_08eb21de15e7440ea6c84e33",
+        "request_id": "pvr_aece86bf04f34883b8f2431e",
         "rescheduled": false,
         "result": null,
         "result_history": [],
@@ -1220,8 +1235,8 @@
         "state": "planned",
         "timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.413890+00:00",
-          "window_start": "2026-11-10T04:44:08.413883+00:00"
+          "window_end": "2026-11-10T09:12:10.696143+00:00",
+          "window_start": "2026-11-10T05:12:10.696135+00:00"
         }
       }
     ]
@@ -1232,11 +1247,11 @@
         "barn_id": "pvs-barn",
         "cancel_reason": "Client moved barns.",
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.994058+00:00",
+        "created_at": "2026-11-05T05:12:11.302247+00:00",
         "horse_ids": [
           "pvs-h1"
         ],
-        "id": "pvisit_fb4dcff8482f49c8b11cfc20",
+        "id": "pvisit_d78ba6338da249b0ad17d00a",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "result_history": [],
@@ -1258,17 +1273,17 @@
           "mode": "day"
         },
         "timing_history": [],
-        "updated_at": "2026-11-05T04:44:09.011267+00:00"
+        "updated_at": "2026-11-05T05:12:11.331347+00:00"
       },
       {
         "barn_id": "pvs-barn",
         "cancel_reason": null,
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.976642+00:00",
+        "created_at": "2026-11-05T05:12:11.279458+00:00",
         "horse_ids": [
           "pvs-h1"
         ],
-        "id": "pvisit_dc10c3ba5cb74208a7ebe295",
+        "id": "pvisit_61a050a182d44892a6a19dba",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "result_history": [],
@@ -1290,18 +1305,18 @@
           "mode": "day"
         },
         "timing_history": [],
-        "updated_at": "2026-11-05T04:44:08.976642+00:00"
+        "updated_at": "2026-11-05T05:12:11.279458+00:00"
       },
       {
         "barn_id": "pvs-barn",
         "cancel_reason": null,
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.935873+00:00",
+        "created_at": "2026-11-05T05:12:11.225546+00:00",
         "horse_ids": [
           "pvs-h1",
           "pvs-h2"
         ],
-        "id": "pvisit_c00b3f4f2700416ea4f9b630",
+        "id": "pvisit_e0bec44cf30a41d5827add0a",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "result_history": [
@@ -1313,7 +1328,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.951893+00:00",
+            "recorded_at": "2026-11-05T05:12:11.243669+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": null,
@@ -1329,7 +1344,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.951893+00:00",
+            "recorded_at": "2026-11-05T05:12:11.243669+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": null,
@@ -1355,17 +1370,17 @@
           "mode": "day"
         },
         "timing_history": [],
-        "updated_at": "2026-11-05T04:44:08.951898+00:00"
+        "updated_at": "2026-11-05T05:12:11.243693+00:00"
       },
       {
         "barn_id": "pvs-barn",
         "cancel_reason": null,
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.846903+00:00",
+        "created_at": "2026-11-05T05:12:11.121843+00:00",
         "horse_ids": [
           "pvs-h1"
         ],
-        "id": "pvisit_757dd69a608d428293e59cda",
+        "id": "pvisit_c265685479594de1bbe75419",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "result_history": [
@@ -1377,7 +1392,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.868573+00:00",
+            "recorded_at": "2026-11-05T05:12:11.142860+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": null,
@@ -1391,7 +1406,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": "2026-11-03",
-            "recorded_at": "2026-11-05T04:44:08.910393+00:00",
+            "recorded_at": "2026-11-05T05:12:11.193429+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": "Full exam",
@@ -1407,7 +1422,7 @@
             "operation_id": null,
             "outcome": "completed",
             "performed_on": "2026-11-03",
-            "recorded_at": "2026-11-05T04:44:08.910393+00:00",
+            "recorded_at": "2026-11-05T05:12:11.193429+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": null,
             "service_performed": "Full exam",
@@ -1431,18 +1446,18 @@
           "mode": "day"
         },
         "timing_history": [],
-        "updated_at": "2026-11-05T04:44:08.910400+00:00"
+        "updated_at": "2026-11-05T05:12:11.193435+00:00"
       },
       {
         "barn_id": "pvs-barn",
         "cancel_reason": null,
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.796967+00:00",
+        "created_at": "2026-11-05T05:12:11.085807+00:00",
         "horse_ids": [
           "pvs-h1",
           "pvs-gone"
         ],
-        "id": "pvisit_bb92bcafa8424f0e8f22c5f6",
+        "id": "pvisit_abf46e9f9cd2498bad1463ef",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "result_history": [
@@ -1454,7 +1469,7 @@
             "operation_id": null,
             "outcome": "partial",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.817269+00:00",
+            "recorded_at": "2026-11-05T05:12:11.102687+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": "Second hoof.",
             "service_performed": null,
@@ -1470,7 +1485,7 @@
             "operation_id": null,
             "outcome": "partial",
             "performed_on": null,
-            "recorded_at": "2026-11-05T04:44:08.817269+00:00",
+            "recorded_at": "2026-11-05T05:12:11.102687+00:00",
             "recorded_by": "pvs-vet",
             "remaining_work": "Second hoof.",
             "service_performed": null,
@@ -1496,17 +1511,17 @@
           "mode": "day"
         },
         "timing_history": [],
-        "updated_at": "2026-11-05T04:44:08.817281+00:00"
+        "updated_at": "2026-11-05T05:12:11.102696+00:00"
       },
       {
         "barn_id": "pvs-barn",
         "cancel_reason": null,
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.748104+00:00",
+        "created_at": "2026-11-05T05:12:11.044696+00:00",
         "horse_ids": [
           "pvs-h1"
         ],
-        "id": "pvisit_d4d6747c2c8b4421aa44eb94",
+        "id": "pvisit_f3aee03fc5df40b8a169acc0",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "result_history": [],
@@ -1531,24 +1546,24 @@
           {
             "by": "pvs-vet",
             "reason": "Truck in the shop.",
-            "replaced_at": "2026-11-05T04:44:08.773462+00:00",
+            "replaced_at": "2026-11-05T05:12:11.061976+00:00",
             "timing": {
               "day": "2026-11-17",
               "mode": "day"
             }
           }
         ],
-        "updated_at": "2026-11-05T04:44:08.773476+00:00"
+        "updated_at": "2026-11-05T05:12:11.061982+00:00"
       },
       {
         "barn_id": "pvs-barn",
         "cancel_reason": null,
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.727444+00:00",
+        "created_at": "2026-11-05T05:12:11.025605+00:00",
         "horse_ids": [
           "pvs-h1"
         ],
-        "id": "pvisit_a3567141cff64ca6a289b74e",
+        "id": "pvisit_13af8f21e83e4057a2b7310d",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "result_history": [],
@@ -1566,21 +1581,21 @@
           "unresolved": []
         },
         "timing": {
-          "at": "2026-11-07T04:44:08.719913+00:00",
+          "at": "2026-11-07T05:12:11.018523+00:00",
           "mode": "exact"
         },
         "timing_history": [],
-        "updated_at": "2026-11-05T04:44:08.727444+00:00"
+        "updated_at": "2026-11-05T05:12:11.025605+00:00"
       },
       {
         "barn_id": "pvs-barn",
         "cancel_reason": null,
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.707667+00:00",
+        "created_at": "2026-11-05T05:12:11.004315+00:00",
         "horse_ids": [
           "pvs-h1"
         ],
-        "id": "pvisit_b93311e0740b40ccbb39b5b1",
+        "id": "pvisit_8f49e978fcd34ed999b20f47",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "result_history": [],
@@ -1602,18 +1617,18 @@
           "mode": "day"
         },
         "timing_history": [],
-        "updated_at": "2026-11-05T04:44:08.707667+00:00"
+        "updated_at": "2026-11-05T05:12:11.004315+00:00"
       },
       {
         "barn_id": "pvs-barn",
         "cancel_reason": null,
         "category": "vet",
-        "created_at": "2026-11-05T04:44:08.627117+00:00",
+        "created_at": "2026-11-05T05:12:10.919310+00:00",
         "horse_ids": [
           "pvs-h1",
           "pvs-h2"
         ],
-        "id": "pvisit_75bcc4c1d10b43a2b3f692b2",
+        "id": "pvisit_56e24d7710e24bdbb4e5f70e",
         "provider_name": "Pvs-Vet",
         "provider_user_id": "pvs-vet",
         "result_history": [],
@@ -1633,11 +1648,11 @@
         },
         "timing": {
           "mode": "window",
-          "window_end": "2026-11-10T08:44:08.413890+00:00",
-          "window_start": "2026-11-10T04:44:08.413883+00:00"
+          "window_end": "2026-11-10T09:12:10.696143+00:00",
+          "window_start": "2026-11-10T05:12:10.696135+00:00"
         },
         "timing_history": [],
-        "updated_at": "2026-11-05T04:44:08.627117+00:00"
+        "updated_at": "2026-11-05T05:12:10.919310+00:00"
       }
     ]
   }

@@ -434,6 +434,44 @@ def test_a_leftover_approval_ending_tells_nobody(client, isolated_app_database, 
     assert told(db) == []
 
 
+def test_a_leftover_and_a_current_approval_ending_together_tell_once(client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    missed_once(monkeypatch)
+    v2 = result(client, v1, follow_up_due="2026-12-01", corrects_version=1)
+    assert share(client, OWNER, visit, version=2).status_code == 200
+    result(client, v2, notes="Changed", corrects_version=2)
+    assert len(told(db)) == 1
+
+
+def test_asking_again_gives_the_ledger_a_share_it_lost(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    db.horse_provider_visit_entries.update_many({"visit_id": visit["id"]}, {"$unset": {"approved_words": ""}})
+    stranded = visits(client, OWNER)[0]["word_share"]
+    assert (stranded["shared"], stranded["on_hold"], stranded["can_share"]) == (False, True, True)
+    again = share(client, OWNER, visit, operation_id="asking-again")
+    assert again.status_code == 200 and again.json()["replayed"] is True and again.json()["ledger"] == "shared"
+    assert visits(client, OWNER)[0]["word_share"]["shared"] is True
+
+
+def test_the_visits_own_provider_never_decides_even_as_a_co_owner(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"secondary_owner_ids": [VET, STRANGER]}})
+    visit = plan(client)
+    result(client, visit)
+    assert share(client, VET, visit).status_code == 404
+    assert share(client, OWNER, visit).status_code == 200
+    assert withdraw(client, VET, visit).status_code == 404
+    db.provider_visits.update_one({"id": visit["id"]}, {"$set": {"provider_user_id": STRANGER}})   # a role that can read
+    choice = visits(client, STRANGER)[0]["word_share"]
+    assert (choice["can_share"], choice["can_withdraw"]) == (False, False)
+
+
 def test_every_co_owner_is_told(client, isolated_app_database, on):
     db = seed(isolated_app_database)
     db.horses.update_one({"id": "ws-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
@@ -573,7 +611,7 @@ def test_a_correction_that_cant_be_shared_doesnt_promise_it_can(client, isolated
     assert share(client, OWNER, visit).status_code == 200
     result(client, v1, outcome="partial", remaining_work="Coggins still to draw", corrects_version=1)
     notices = told(db)
-    assert len(notices) == 1 and "approve" not in notices[0]["summary"] and "Review it" in notices[0]["summary"]
+    assert len(notices) == 1 and "decide" not in notices[0]["summary"] and "Review it" in notices[0]["summary"]
     assert "Coggins" not in str(notices)
 
 

@@ -163,6 +163,7 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     shared = client.post(f"/api/horses/pvs-h1/provider-visits/{finished['id']}/share-words", headers=h(OWNER),
                          json={"result_version": 2, "operation_id": "contract-share"})
     assert shared.status_code == 200, shared.text
+    captured["share"] = shared.json()
     captured["owner_visits_shared"] = client.get("/api/horses/pvs-h1/provider-visits", headers=h(OWNER)).json()
     assert any(row["word_share"]["shared"] for row in captured["owner_visits_shared"]["items"])
     ledger = client.get("/api/horse-ledger/pvs-h1/history", headers=h(MANAGER), params={"limit": 50})   # the barn's screen

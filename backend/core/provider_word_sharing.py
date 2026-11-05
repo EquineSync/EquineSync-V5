@@ -216,7 +216,8 @@ async def share(db, user: Dict[str, Any], *, visit_id: str, horse_id: str, resul
         raise _conflict("provider_visit_share_version_mismatch",
                         "That is not this horse's latest result. Review the latest one.")
     if row.get("status") == ACTIVE:
-        return {"share": _view(row), "ledger": "replayed", "replayed": True}
+        # A retry, or an owner asking again because the ledger lost it: Care takes the same approval safely.
+        return {"share": _view(row), "ledger": await ledger_share(db, visit, horse_id) or "replayed", "replayed": True}
     # Pending: Care first, then active. A failure leaves it pending, shown nowhere, and a retry resumes it.
     try:
         ledger = await _to_ledger(db, row, _words(_version(visit, horse_id, result_version)))
