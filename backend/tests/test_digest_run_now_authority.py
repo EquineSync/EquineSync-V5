@@ -7,14 +7,14 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
-from privileged_session_support import proven_verdict
+from privileged_session_support import establish_privileged_session, proven_verdict
 from routes import digests
 
 PATHS = [("/api/admin/digest/run-now", "DISABLE_OWNER_DIGEST", "run_daily_digest_pass"),
          ("/api/admin/weekly-recap/run-now", "DISABLE_OWNER_WEEKLY_RECAP", "run_weekly_recap_pass")]
 
 
-def client(user):
+def as_user(user):
     async def current():
         return dict(user)
     app = FastAPI()
@@ -40,13 +40,13 @@ def ran(monkeypatch):
                                   {"id": "s", "role": "horse_owner", "platform_role": "support_admin", "_privileged_session": proven_verdict()},
                                   {"id": "r", "role": "horse_owner", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict()}])
 def test_nobody_but_a_platform_operator_runs_a_pass(ran, path, switch, name, user):
-    assert client(user).post(path).status_code == 403
+    assert as_user(user).post(path).status_code == 403
     assert ran == []
 
 
 @pytest.mark.parametrize("path,switch,name", PATHS)
 def test_the_role_alone_isnt_a_session(ran, path, switch, name):
-    assert client({"id": "p", "role": "horse_owner", "platform_role": "platform_admin"}).post(path).status_code == 403
+    assert as_user({"id": "p", "role": "horse_owner", "platform_role": "platform_admin"}).post(path).status_code == 403
     assert ran == []
 
 
@@ -54,8 +54,32 @@ def test_the_role_alone_isnt_a_session(ran, path, switch, name):
 @pytest.mark.parametrize("role", ["super_admin", "platform_admin"])
 def test_a_platform_operator_runs_it_and_the_switch_stops_them(ran, monkeypatch, path, switch, name, role):
     operator = {"id": "p", "role": "horse_owner", "platform_role": role, "_privileged_session": proven_verdict()}
-    assert client(operator).post(path).status_code == 200
+    assert as_user(operator).post(path).status_code == 200
     assert ran == ["ran"]
     monkeypatch.setenv(switch, "true")
-    assert client(operator).post(path).status_code == 409
+    assert as_user(operator).post(path).status_code == 409
     assert ran == ["ran"]
+
+
+@pytest.mark.parametrize("path,switch,name", PATHS)
+def test_through_the_real_app_an_operator_reaches_the_switch(client, isolated_app_database, monkeypatch, path, switch, name):
+    # A 409 is past the role and the session, on the real get_current_user, and sends nothing.
+    db = isolated_app_database
+    db.users.insert_one({"id": "op-1", "email": "op@example.test", "full_name": "Op", "role": "horse_owner", "platform_role": "super_admin",
+                         "email_verified": True, "account_status": "active", "role_status": "active"})
+    monkeypatch.setenv(switch, "true")
+    token = establish_privileged_session(db, "op-1")
+    assert client.post(path, headers={"Authorization": f"Bearer {token}"}).status_code == 409
+
+
+@pytest.mark.parametrize("path,switch,name", PATHS)
+def test_a_pass_says_who_ran_it(ran, monkeypatch, path, switch, name):
+    recorded = []
+
+    async def record(*, action, **kwargs):
+        recorded.append((action, kwargs["user"]["id"]))
+    monkeypatch.setattr(digests.audit, "record", record)
+    operator = {"id": "p", "role": "horse_owner", "platform_role": "platform_admin", "_privileged_session": proven_verdict()}
+    assert as_user(operator).post(path).status_code == 200
+    assert recorded and recorded[0][1] == "p" and recorded[0][0].endswith(".pass")
+

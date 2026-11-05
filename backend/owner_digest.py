@@ -500,36 +500,19 @@ def render_digest_text(payload: dict) -> str:
 # Sending
 # ---------------------------------------------------------------------------
 
-async def _without_email_off(db, resolution: dict) -> dict:
-    """The Email switch governs mail to that person (lead, 4 Nov 2026), so it's read here, once it's known who that is. A
-    minor's switch leaves their guardian's copy alone. A guardian with Email off gets no copy, and a 13 to 17 owner left
-    with no guardian copied is held, as one whose guardian can't be reached is."""
-    from core.minor_communication import AS_GUARDIAN_COPY
-    deliveries = resolution["deliveries"]
-    rows = await db.notification_preferences.find(
-        {"user_id": {"$in": [d["user_id"] for d in deliveries]}, "email_enabled": False}, {"_id": 0, "user_id": 1},
-    ).to_list(len(deliveries) or 1)
-    off = {row["user_id"] for row in rows}
-    if not off:
-        return resolution
-    kept = [d for d in deliveries if d["user_id"] not in off]
-    if any(d["as"] == AS_GUARDIAN_COPY for d in deliveries) and not any(d["as"] == AS_GUARDIAN_COPY for d in kept):
-        kept = []
-    return {**resolution, "deliveries": kept, "held": [*resolution["held"], *({"user_id": uid, "reason": "email_off"} for uid in sorted(off))]}
-
-
 async def _resolve_owner_email(db, owner_user_id: str, kind: str, *, recurring: bool = False) -> dict:
     """FD-2026-09-20-03: the digest is conversational content about the
     owner's horses, so it goes through the delivery chokepoint. A 13 to 17
     owner receives it with their guardians copied; an under-13 or
     unknown-age owner's guardians receive it in their place; a held owner
-    gets nothing on this channel and the reason is returned. ``recurring``:
-    a scheduled send, which the Email switch stops; "send me" is a request."""
+    gets nothing on this channel and the reason is returned. Each person's
+    Email switch governs mail to them. "Send me" is the owner's own request, so
+    it isn't a ``recurring`` send and only their switch steps aside."""
     from core.minor_communication import resolve_delivery_recipients
-    result = await resolve_delivery_recipients(
+    return await resolve_delivery_recipients(
         db, channel="email", recipient_user_ids=[owner_user_id],
-        source={"kind": kind, "id": owner_user_id}, template=None)
-    return await _without_email_off(db, result) if recurring else result
+        source={"kind": kind, "id": owner_user_id}, template=None,
+        honour_email_off=True, requested_by=None if recurring else owner_user_id)
 
 
 async def _send_to_all(mailer, deliveries, *, subject: str, html: str, text: str):

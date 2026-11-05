@@ -75,7 +75,7 @@ def test_send_me_owner_only():
         assert requests.post(f"{API}{p}", headers=owner_h, timeout=30).status_code == 200
 
 
-def test_admin_run_now_admin_only():
+def test_run_now_is_refused_to_barn_accounts():
     admin_h, groom_h = _h(ADMIN), _h(GROOM)
     for p in ADMIN_RUN_PATHS:
         assert requests.post(f"{API}{p}", headers=groom_h, timeout=30).status_code == 403

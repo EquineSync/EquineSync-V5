@@ -184,6 +184,42 @@ def test_one_guardian_with_email_off_leaves_the_other_copied():
     _scenario(check)
 
 
+@pytest.mark.parametrize("status,sent,held", [("minor_13_to_17", False, "held_guardian_undeliverable"),
+                                              ("under_13", False, "held_guardian_undeliverable")])
+def test_a_minors_send_me_doesnt_reach_a_guardian_who_turned_email_off(status, sent, held):
+    # The guardian asked for nothing, so their switch stands, and a 13 to 17 owner isn't mailed without them.
+    async def check(db, mailer, mails):
+        await family(db, status=status)
+        await email_off(db, "mum")
+        out = await D.send_digest_to_owner(db, mailer, "kid")
+        assert mails == [] and out["sent"] is sent and out["reason"] == held
+    _scenario(check)
+
+
+def test_a_minors_send_me_stands_over_their_own_switch():
+    async def check(db, mailer, mails):
+        await family(db)
+        await email_off(db, "kid")
+        await D.send_digest_to_owner(db, mailer, "kid")
+        assert {m["to"] for m in mails} == {"kid@example.test", "mum@example.test"}
+    _scenario(check)
+
+
+def test_the_delivery_record_says_what_really_happened():
+    # The record is written before the send, so the switch is read before it, not after.
+    async def check(db, mailer, mails):
+        await family(db)
+        await email_off(db, "mum")
+        out = await D._resolve_owner_email(db, "kid", "owner_digest", recurring=True)
+        assert out["deliveries"] == [] and out["policy"]["delivered_user_ids"] == []
+        assert out["policy"]["applied"][0]["outcome"] == "held_guardian_undeliverable"
+        await email_off(db, "kid")
+        await db.notification_preferences.delete_one({"user_id": "mum"})
+        out = await D._resolve_owner_email(db, "kid", "owner_digest", recurring=True)
+        assert [d["user_id"] for d in out["deliveries"]] == ["mum"] and {"user_id": "kid", "reason": "held_email_off"} in out["held"]
+    _scenario(check)
+
+
 def test_send_me_is_a_request_so_the_switch_doesnt_stop_it():
     async def check(db, mailer, mails):
         await db.users.insert_one(person("own", "horse_owner", minor_status="adult"))
