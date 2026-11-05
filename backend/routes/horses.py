@@ -16,7 +16,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Union
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
 from core.account_route_context import account_barn_filter
 from core import limited_trial
@@ -42,7 +42,7 @@ class HorseIn(BaseModel):
     breed: Optional[str] = None
     age: Optional[int] = None
     color: Optional[str] = None
-    height_hands: Optional[float] = None
+    height_hands: Optional[FiniteFloat] = None
     discipline: Optional[str] = None
     owner_id: Optional[str] = None
     rider_id: Optional[str] = None

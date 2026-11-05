@@ -33,7 +33,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 from core import audit
 from core import connect_webhook_ledger as ledger
@@ -163,7 +163,7 @@ class TrainerPackageIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
     trainer_proceeds_cents: Optional[int] = Field(None, gt=0)
-    price: Optional[float] = Field(None, gt=0)
+    price: Optional[FiniteFloat] = Field(None, gt=0)
     lesson_credits: int = Field(..., gt=0)
     # FF-14-R006 (founder, 31 Oct 2026): the trainer decides whether credits expire, and
     # what happens at expiry. Checked by core.package_terms.clean; absent means never.

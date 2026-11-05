@@ -52,7 +52,7 @@ from core import invoice_documents
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 
 from core.tenancy import barn_filter, find_barn_doc, stamp_barn
 from core.horse_scope import NOT_MERGED
@@ -132,7 +132,7 @@ class InvoiceActionBody(BaseModel):
 
 
 class RefundInvoiceBody(InvoiceActionBody):
-    amount: Optional[float] = Field(None, gt=0, description="Partial refund/credit amount; omit for the full total.")
+    amount: Optional[FiniteFloat] = Field(None, gt=0, description="Partial refund/credit amount; omit for the full total.")
 
 
 def _invoice_date(value: str) -> str:
@@ -169,7 +169,7 @@ class InvoiceIn(BaseModel):
     attachment_refs: List[InvoiceAttachmentRef] = Field(default_factory=list, max_length=20)
     # Accepted for backward-compatibility but IGNORED — the server computes the
     # authoritative total from the line items (Phase 9A).
-    total: Optional[float] = None
+    total: Optional[FiniteFloat] = None
     due_date: Optional[str] = None
     aging_basis_version: Optional[str] = Field(None, pattern=r"^[a-f0-9]{64}$")
     # Founder notes, 30 Sep 2026: an issue date beside the due date, defaulting
@@ -177,8 +177,8 @@ class InvoiceIn(BaseModel):
     issue_date: Optional[str] = None
     status: str = "open"  # open, paid, overdue, draft
     notes: Optional[str] = None
-    discount: float = Field(0.0, allow_inf_nan=False)   # absolute amount, clamped to 0..subtotal
-    tax_rate: float = Field(0.0, allow_inf_nan=False)   # percentage applied to (subtotal - discount)
+    discount: FiniteFloat = 0.0   # absolute amount, clamped to 0..subtotal
+    tax_rate: FiniteFloat = 0.0   # percentage applied to (subtotal - discount)
 
     @field_validator("due_date")
     @classmethod
@@ -227,7 +227,7 @@ class QuickItemIn(BaseModel):
     """A barn's reusable invoice line (board, a service) for the quick-add
     multi-select on the New invoice form."""
     description: str = Field(..., min_length=1, max_length=120)
-    unit_amount: float = Field(..., gt=0, allow_inf_nan=False)
+    unit_amount: FiniteFloat = Field(..., gt=0)
 
 
 class CatalogItemIn(BaseModel):
@@ -237,7 +237,7 @@ class CatalogItemIn(BaseModel):
     an owner or horse as a monthly charge; `per_occurrence` items are picked
     onto an invoice when they happen."""
     description: str = Field(..., min_length=1, max_length=120)
-    unit_amount: float = Field(..., gt=0, allow_inf_nan=False)
+    unit_amount: FiniteFloat = Field(..., gt=0)
     billing_kind: Literal["per_occurrence", "recurring"] = "per_occurrence"
     # "board" marks a board level (stall, pasture, dry lot): a monthly item a
     # horse is on one of at a time, changed by a board move (27 Sep 2026).
@@ -246,14 +246,14 @@ class CatalogItemIn(BaseModel):
 
 class CatalogItemUpdate(BaseModel):
     description: Optional[str] = Field(None, min_length=1, max_length=120)
-    unit_amount: Optional[float] = Field(None, gt=0)
+    unit_amount: Optional[FiniteFloat] = Field(None, gt=0)
     billing_kind: Optional[Literal["per_occurrence", "recurring"]] = None
     active: Optional[bool] = None
     category: Optional[Literal["board", "none"]] = None  # "none" clears it
 
 
 class InvoiceRefundIn(BaseModel):
-    amount: Optional[float] = None
+    amount: Optional[FiniteFloat] = None
     reason: Optional[str] = None
 
 
