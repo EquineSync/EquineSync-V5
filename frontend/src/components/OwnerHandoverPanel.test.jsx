@@ -89,6 +89,19 @@ test("asks before accepting, sends the decision once, then shows what is true no
   expect(screen.queryByTestId(`owner-handover-terms-${row.id}`)).toBeNull();
 });
 
+test("the page hears of a decision, and not of a refusal", async () => {
+  const onDecided = jest.fn();
+  serve();
+  api.post.mockRejectedValueOnce(refused(409, "Reload it and try again.")).mockResolvedValueOnce({ data: {} });
+  render(<MemoryRouter><OwnerHandoverPanel horseId={HORSE} onDecided={onDecided} /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId(`owner-handover-accept-${row.id}`));
+  fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
+  await screen.findByTestId("owner-handover-notice");
+  expect(onDecided).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId(`owner-handover-yes-${row.id}`));
+  await waitFor(() => expect(onDecided).toHaveBeenCalledTimes(1));
+});
+
 test("declining asks too, and says they can still be granted access", async () => {
   serve();
   api.post.mockResolvedValue({ data: {} });

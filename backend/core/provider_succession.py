@@ -400,12 +400,14 @@ async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: st
 
 
 async def _tell_other_owners(db, horse: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any], outcome: str) -> None:
-    """One decision stands for every owner (founder C98), so the others are told who made it."""
+    """One decision stands for every owner (founder C98), so the others are told who made it, in the summary: it's
+    all the bell shows."""
     name = user.get("full_name") or "A co-owner"
+    horse_name = horse.get("name") or "your horse"
     for owner_id in await hlg.other_owner_ids(db, horse, user.get("id")):
-        await _notify(db, owner_id, row, f"{name} {outcome} the handover for {horse.get('name') or 'your horse'}",
-                      f"The handover from {row.get('predecessor_name') or 'the previous provider'} to "
-                      f"{row.get('successor_name') or 'the new provider'} was {outcome}.",
+        await _notify(db, owner_id, row, f"{name} {outcome} the handover for {horse_name}",
+                      f"{name} {outcome} the handover from {row.get('predecessor_name') or 'the previous provider'} to "
+                      f"{row.get('successor_name') or 'the new provider'} for {horse_name}.",
                       event=f"provider_succession.{outcome}_by_owner", link=_owner_link(horse["id"]), link_label="Review")
 
 

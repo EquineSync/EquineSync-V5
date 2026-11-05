@@ -838,6 +838,7 @@ def test_handover_notices_open_the_horses_page_and_promise_only_whats_true(clien
     assert decide(client, OWNER, rid).status_code == 200
     told = _named(db, STRANGER, "provider_succession.accepted_by_owner")
     assert [(n["link"], n["link_label"]) for n in told] == [("/owner/horses/su-h1#provider-handover", "Review")]
+    assert OWNER.title() in told[0]["summary"] and "Bella" in told[0]["summary"]   # the bell shows only the summary
     assert _named(db, NEXT, "provider_succession.accepted")[0]["link"] == "/service-provider/horses"   # theirs stays
 
 

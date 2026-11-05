@@ -86,7 +86,7 @@ function HandoverRow({ item, busy, saving, notice, onDecide, onClear }) {
   );
 }
 
-export default function OwnerHandoverPanel({ horseId }) {
+export default function OwnerHandoverPanel({ horseId, onDecided }) {
   const [items, setItems] = useState(null);
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
@@ -123,6 +123,7 @@ export default function OwnerHandoverPanel({ horseId }) {
       await api.post(`/me/succession-requests/${encodeURIComponent(item.id)}/decision`, { decision }, requestConfig);
       if (!current()) return false;
       toast.success(decision === "accept" ? "Handover accepted." : "Handover declined.");
+      onDecided?.();
       await load();
       return true;
     } catch (error) {
