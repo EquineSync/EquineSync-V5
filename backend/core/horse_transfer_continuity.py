@@ -124,7 +124,7 @@ def review_version(transfer: Dict[str, Any], horse: Dict[str, Any], items: Itera
     return hashlib.sha256(json.dumps(basis, sort_keys=True, default=str).encode()).hexdigest()
 
 
-async def preview(db, user, transfer: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, Any]:
+async def preview(db, transfer: Dict[str, Any], horse: Dict[str, Any], *, labels: bool) -> Dict[str, Any]:
     items = await critical_items(db, horse)
     cross = _cross_barn(transfer)
     return {
@@ -134,7 +134,7 @@ async def preview(db, user, transfer: Dict[str, Any], horse: Dict[str, Any]) -> 
         "horse_stays_at_barn_id": horse.get("barn_id"),
         "physical_movement_required": cross,
         "destination_barn_id": transfer.get("destination_barn_id"),
-        "critical_items": _items_for(user, transfer, items),
+        "critical_items": items if labels else _without_labels(items),
         "reconciliation_required": cross or bool(items),
         "successor_access": "membership_at_current_barn" if cross else "same_barn",
     }
@@ -304,10 +304,15 @@ def may_see_care_labels(user, transfer: Dict[str, Any], acting: bool = False) ->
         _is_management_at(user, transfer.get(k)) for k in ("source_barn_id", "destination_barn_id"))
 
 
-def _items_for(user, transfer: Dict[str, Any], items: List[Dict[str, Any]], acting: bool = False) -> List[Dict[str, Any]]:
-    if may_see_care_labels(user, transfer, acting):
-        return items
+ACCEPTABLE = ("pending_acceptance", "barn_approved")   # the statuses a new owner can accept from
+
+
+def _without_labels(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [{"id": item["id"], "kind": item["kind"]} for item in items]
+
+
+def _items_for(user, transfer: Dict[str, Any], items: List[Dict[str, Any]], acting: bool = False) -> List[Dict[str, Any]]:
+    return items if may_see_care_labels(user, transfer, acting) else _without_labels(items)
 
 
 def project(user, transfer: Dict[str, Any], acting: bool = False) -> Optional[Dict[str, Any]]:

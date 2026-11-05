@@ -121,6 +121,62 @@ def test_turning_18_tells_the_new_adult_they_accept_now(client, isolated_app_dat
     assert set(told) == {"minor"} and told["minor"]["title"] == "You can accept the transfer of Adult's now"
 
 
+def _adult_case(db):
+    from core import adulthood
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"birthdate": "2008-01-01", "linked_user_id": "minor"}})
+    db.users.update_one({"id": "minor"}, {"$set": {"birthdate": "2008-01-01", "student_profile_id": "stu_minor"}})
+    db[adulthood.COLLECTION].insert_one({"id": "case_2", "student_profile_id": "stu_minor", "barn_id": BARN, "status": adulthood.SCHEDULED, "adult_on": "2026-01-01"})
+
+
+def test_the_adulthood_notice_comes_before_the_case_closes(client, isolated_app_database, monkeypatch):
+    """A retry reclaims a case still completing, and can't reach anything after it closes."""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import adulthood, hlc_notices
+    db = isolated_app_database
+    _seed(db, client)
+    _adult_case(db)
+    seen = []
+
+    async def noted(*_args, **_kwargs):
+        seen.append(db[adulthood.COLLECTION].find_one({"id": "case_2"})["status"])
+    monkeypatch.setattr(hlc_notices, "an_age_was_recorded", noted)
+
+    async def completes():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await adulthood.complete(mongo[db.name], "case_2")
+        finally:
+            mongo.close()
+    asyncio.run(completes())
+    assert seen == [adulthood.COMPLETING]
+    assert db[adulthood.COLLECTION].find_one({"id": "case_2"})["status"] == adulthood.COMPLETED
+
+
+def test_a_failed_notice_doesnt_hold_up_turning_18(client, isolated_app_database, monkeypatch):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import adulthood, hlc_notices
+    db = isolated_app_database
+    _seed(db, client)
+    _adult_case(db)
+
+    async def fails(*_args, **_kwargs):
+        raise RuntimeError("notices down")
+    monkeypatch.setattr(hlc_notices, "an_age_was_recorded", fails)
+
+    async def completes():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await adulthood.complete(mongo[db.name], "case_2")
+        finally:
+            mongo.close()
+    asyncio.run(completes())
+    assert db[adulthood.COLLECTION].find_one({"id": "case_2"})["status"] == adulthood.COMPLETED
+
+
 def test_a_stale_owner_gets_no_care_labels_from_the_continuity_preview(client, isolated_app_database, monkeypatch):
     from core import hlc_features
     monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.STAGED_TRANSFERS)
@@ -129,8 +185,41 @@ def test_a_stale_owner_gets_no_care_labels_from_the_continuity_preview(client, i
     assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
     row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
     assert client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("adult")).status_code == 200
-    db.horses.update_one({"id": "h_adult"}, {"$set": {"owner_id": "stranger"}})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"owner_id": "stranger"}})   # as a transfer management recorded would leave it
     assert client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("adult")).status_code == 404
+
+
+def test_a_parent_who_no_longer_owns_the_horse_accepts_without_its_care_labels(client, isolated_app_database, monkeypatch):
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.STAGED_TRANSFERS)
+    db = isolated_app_database
+    _seed(db, client)
+    db.horses.insert_one({"id": "h_parent", "barn_id": BARN, "name": "Parent's", "status": "active", "owner_id": "guardian"})
+    db.medications.insert_one({"id": "med_1", "horse_id": "h_parent", "barn_id": BARN, "name": "PRIVATE-MED"})
+    made = client.post("/api/horse-transfers", headers=_headers("guardian", "parent"), json={"horse_id": "h_parent", "new_owner_user_id": "minor"})
+    assert made.status_code in (200, 201), made.text
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_parent"})
+    url, headers = f"/api/horse-transfers/{row['id']}/continuity-preview", _headers("guardian", "parent")
+    assert "PRIVATE-MED" in client.get(url, headers=headers).text
+    db.horses.update_one({"id": "h_parent"}, {"$set": {"owner_id": "stranger"}})   # as a transfer management recorded would leave it
+    stale = client.get(url, headers=headers)
+    assert stale.status_code == 200 and "PRIVATE-MED" not in stale.text
+    assert stale.json()["critical_items"] == [{"id": "medication:med_1", "kind": "medication"}]
+
+
+def test_the_barn_waiting_notice_doesnt_count_as_told(client, isolated_app_database):
+    """It said the barn approves first. Their link ends, the barn approves, and they're linked again: they hear it then."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.update_one({"id": "minor"}, {"$set": {"barn_id": "barn_c103_b"}})
+    assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    link = db.guardian_links.find_one({"guardian_user_id": "guardian", "student_profile_id": "stu_minor"})
+    db.guardian_links.update_one({"id": link["id"]}, {"$set": {"status": "revoked"}})
+    assert client.post(f"/api/horse-transfers/{row['id']}/barn-approve", headers=_headers(*MANAGER), json={}).status_code == 200
+    assert "guardian" not in _told(db, "barn_approved_to")
+    _links(client, "stu_minor", "guardian")
+    assert _told(db, "can_accept")["guardian"]["summary"] == "You can accept it for them now, in Transfers."
 
 
 def test_staff_recording_a_riders_age_counts_too(client, isolated_app_database):
@@ -186,7 +275,7 @@ def test_someone_who_stopped_owning_the_horse_stops_seeing_the_transfer(client, 
     assert _transfer(client, "co", "h_both").status_code in (200, 201)
     row = db.horse_transfer_requests.find_one({"horse_id": "h_both"})
     assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers("co")).status_code == 200
-    db.horses.update_one({"id": "h_both"}, {"$set": {"owner_id": "buyer", "secondary_owner_ids": []}})
+    db.horses.update_one({"id": "h_both"}, {"$set": {"owner_id": "buyer", "secondary_owner_ids": []}})   # as a transfer management recorded would leave it
     for who in ("co", "adult"):
         assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers(who)).status_code == 404
         assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=_headers(who), json={}).status_code == 404
@@ -203,6 +292,25 @@ def test_the_owners_keep_a_finished_transfer(client, isolated_app_database):
     for who in ("adult", "co"):
         assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers(who)).status_code == 200
     assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers("stranger", "parent")).status_code == 404
+
+
+def test_the_owner_keeps_a_finished_row_from_before_the_list_was_kept(client, isolated_app_database):
+    """A legacy row: accepted before from_owner_people existed, so the row's own owner is all it can say."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.horse_transfer_requests.insert_one({"id": "t_old", "horse_id": "h_adult", "source_barn_id": BARN, "status": "accepted", "to_owner_user_id": "buyer",
+                                           "from_owner_user_id": "adult", "created_by_user_id": "adult", "categories": []})
+    assert client.get("/api/horse-transfers/t_old", headers=_headers("adult")).status_code == 200
+
+
+def test_a_cancel_gives_nothing_back_to_someone_who_had_stopped_owning(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"owner_id": "stranger"}})   # as a transfer management recorded would leave it
+    assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=_headers(*MANAGER), json={}).status_code == 200
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers("adult")).status_code == 404
 
 
 def test_the_owners_keep_a_canceled_transfer_too(client, isolated_app_database):
@@ -253,7 +361,7 @@ def test_the_refusal_names_the_fix_that_would_work(client, isolated_app_database
 
 
 def test_a_person_linked_by_a_rider_row_counts_when_the_profiles_age_is_recorded(client, isolated_app_database, monkeypatch):
-    """An account linked through a rider row on the profile: the age prompt writes to the profile, so the people behind it are read too."""
+    """``user_id`` on a rider is a legacy row, as above, and the age prompt writes to the profile, so the people behind it are read too."""
     monkeypatch.setenv(comms_features.ENV_VAR, comms_features.MINOR_SENDER_POLICY_SETUP)
     db = isolated_app_database
     _seed(db, client)

@@ -71,19 +71,21 @@ async def tell_who_can_now_accept(db, owner_ids: Iterable[Any]) -> None:
     """An open transfer to these people waits on someone who wasn't there to be told when it reached them: a guardian
     linked since, or a person whose age was recorded since. Asks what the accept itself asks, so nobody is told who can't,
     and nobody already told they can accept hears again. A failure is logged and never undoes what prompted it."""
-    from core import leasee_grants as owners
     ids = sorted({str(u) for u in owner_ids if u})
     if not ids:
         return
     try:
+        from core import horse_transfer_continuity as continuity
+        from core import leasee_grants as owners
         transfers = await db.horse_transfer_requests.find(
-            {"to_owner_user_id": {"$in": ids}, "status": {"$in": ["pending_acceptance", "barn_approved"]}}, {"_id": 0}).to_list(50)
+            {"to_owner_user_id": {"$in": ids}, "status": {"$in": list(continuity.ACCEPTABLE)}}, {"_id": 0}).to_list(50)
         for transfer in transfers:
             to, barn_id = transfer.get("to_owner_user_id"), transfer.get("source_barn_id")
             acting = [g for g in await owners.owner_guardians(db, [to], barn_id) if await owners.stands_for_owner(db, {"id": g}, to, barn_id)]
             alone = [to] if await owners.stands_for_owner(db, {"id": to}, to, barn_id) else []
             told = {n.get("user_id") for n in await db.notifications.find(
-                {"event_id": transfer.get("id"), "told_they_accept": True}, {"_id": 0, "user_id": 1}).to_list(50)}
+                {"user_id": {"$in": [*acting, *alone]}, "event_id": transfer.get("id"), "told_they_accept": True},
+                {"_id": 0, "user_id": 1}).to_list(50)}
             acting, alone = [g for g in acting if g not in told], [p for p in alone if p not in told]
             horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0, "name": 1}) or {}
             title, summary = CAN_NOW_ACCEPT
@@ -98,8 +100,8 @@ async def tell_who_can_now_accept(db, owner_ids: Iterable[Any]) -> None:
 
 
 async def a_guardian_was_linked(db, guardian_id: str) -> None:
-    from core.care_item_instructions import guardian_ward_ids
     try:
+        from core.care_item_instructions import guardian_ward_ids
         wards = await guardian_ward_ids(db, {"id": guardian_id})
     except Exception:  # noqa: BLE001 - the link stands
         logger.exception("horse transfer late notice failed for guardian %s", guardian_id)
@@ -109,12 +111,12 @@ async def a_guardian_was_linked(db, guardian_id: str) -> None:
 
 async def an_age_was_recorded(db, *, user_ids: Iterable[Any] = (), student_profile: Optional[Dict[str, Any]] = None) -> None:
     """The people that age is about, on a profile or an account: the same fields the age rules read."""
-    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
     people = [*user_ids]
     if student_profile:
-        people += [student_profile.get(field) for field in _STUDENT_USER_FIELDS]
         profile_id = student_profile.get("id")
         try:
+            from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
+            people += [student_profile.get(field) for field in _STUDENT_USER_FIELDS]
             people += [row["id"] for row in await db.users.find({"student_profile_id": profile_id}, {"_id": 0, "id": 1}).to_list(20)]
             for rider in await db.riders.find({"student_profile_id": profile_id}, {"_id": 0}).to_list(20):
                 people += [rider.get(field) for field in _RIDER_USER_FIELDS]

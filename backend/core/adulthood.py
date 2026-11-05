@@ -430,12 +430,15 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
     outcome = {"kept_link_ids": kept, "ended_link_ids": ended,
                "ended_restriction_ids": [r["id"] for r in restrictions], **settled_riders,
                "billing_responsibility_ids_for_review": [r["id"] for r in payer_rows]}
+    try:  # before the flip, as a retry can't reach anything after it; a transfer waiting on their guardian is theirs now
+        from core import hlc_notices
+        await hlc_notices.an_age_was_recorded(db, user_ids=riders)
+    except Exception:  # noqa: BLE001 - a notice never holds up a rider's adulthood
+        logger.exception("transfer notice failed for adulthood case %s", case["id"])
     await db[COLLECTION].update_one(
         {"id": case["id"], "status": COMPLETING},
         {"$set": {"status": COMPLETED, "completed_at": now, "outcome": outcome},
          "$push": {"history": {"action": "completed", "at": now, **outcome}}})
-    from core import hlc_notices  # read when used: a transfer waiting on their guardian is theirs to accept now
-    await hlc_notices.an_age_was_recorded(db, user_ids=riders)
     return outcome
 
 

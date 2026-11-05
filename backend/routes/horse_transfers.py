@@ -229,7 +229,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         uid = user.get("id")
         if transfer.get("status") in ACTIVE_TRANSFER_STATUSES:
             return uid in {transfer.get("from_owner_user_id"), transfer.get("created_by_user_id")} and await _owns_the_horse(user, transfer)
-        return uid in {transfer.get("from_owner_user_id"), *(transfer.get("from_owner_people") or [])}
+        recorded = transfer.get("from_owner_people")
+        return uid == transfer.get("from_owner_user_id") if recorded is None else uid in recorded
 
     async def _can_view_transfer(user: Dict[str, Any], transfer: Dict[str, Any]) -> bool:
         if user.get("id") == transfer.get("to_owner_user_id") or await _on_the_owners_side_of_it(user, transfer):
@@ -341,7 +342,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             return None
         title, summary = own if acts_alone else minor
         return await _notify(transfer, stage, [to], _titled(transfer, title), summary, actor, acting_guardians=acting,
-                             acting_text=guardian, tell_directly=[to] if acts_alone else [], told_they_accept=True)
+                             acting_text=guardian, tell_directly=[to] if acts_alone else [],
+                             told_they_accept=transfer.get("status") in continuity.ACCEPTABLE)   # not "the barn approves first"
 
     async def _why_nobody_can_accept(to: str, barn_id: Optional[str]) -> str:
         """The fix that would work: a known minor needs a guardian, and a guardian can't stand for an age nobody has recorded."""
@@ -523,15 +525,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if not hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
             raise HTTPException(404, "Transfer request not found.")
         transfer = await _load_transfer(transfer_id)
-        party = user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer) or (
-            continuity.may_see_care_labels(user, transfer)   # the row names them, and care labels are for who owns it now
-            and (user.get("id") != transfer.get("from_owner_user_id") or await _owns_the_horse(user, transfer)))
+        # The row names them, and care labels are for who owns the horse now.
+        labels = continuity.may_see_care_labels(user, transfer) and (
+            user.get("id") != transfer.get("from_owner_user_id") or await _owns_the_horse(user, transfer))
+        party = user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer) or labels
         if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES or not party:
             raise HTTPException(404, "Transfer request not found.")
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
         if not horse:
             raise HTTPException(404, "Transfer request not found.")
-        return await continuity.preview(db, user, transfer, horse)
+        return await continuity.preview(db, transfer, horse, labels=labels)
 
     @router.get("/{transfer_id}/export-preview")
     async def export_preview(
