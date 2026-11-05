@@ -25,6 +25,7 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
   const [asking, setAsking] = useState(false);
   const result = visit.result;
   const choice = visit.word_share;
+  useEffect(() => { if (!choice?.can_share) setAsking(false); }, [choice?.can_share]);   // no longer on offer
   const [tone, label] = STATE[visit.state] || ["neutral", visit.state];
   return (
     <li className="border-t border-equine-silver/10 pt-3 first:border-t-0 first:pt-0" data-testid={`owner-visit-${visit.id}`}>
@@ -48,13 +49,14 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
         </div>
       )}
       {choice?.shared && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
+      {choice?.on_hold && choice?.can_withdraw && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-on-hold-${visit.id}`}>You approved sharing on this visit. The barn isn't seeing it right now.</div>}
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-visits-notice">{notice}</p>}
       {choice?.can_share && !asking && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-visit-share-${visit.id}`}>Share with the barn</button>
       )}
       {choice?.can_share && asking && (
         <div className="mt-2 space-y-2" data-testid={`owner-visit-confirm-${visit.id}`}>
-          <p className="text-[13px] text-equine-ivory">Barn staff and this horse's care record will show what was done, what's still to do and the notes above. The provider is told, and you can stop sharing at any time.</p>
+          <p className="text-[13px] text-equine-ivory">{choice.care_record ? "Barn staff and this horse's care record" : "Barn staff"} will show what was done, what's still to do and the notes above. The provider is told, and you can stop sharing at any time.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onShare(horseId, visit)) setAsking(false); }} data-testid={`owner-visit-share-yes-${visit.id}`}>{saving ? "Saving..." : "Yes, share it"}</button>
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setAsking(false); onClear(); }}>Not now</button>
@@ -62,7 +64,7 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
         </div>
       )}
       {choice?.can_withdraw && (
-        <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => onStop(horseId, visit)} data-testid={`owner-visit-stop-${visit.id}`}>{saving ? "Saving..." : "Stop sharing"}</button>
+        <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => onStop(horseId, visit)} data-testid={`owner-visit-stop-${visit.id}`}>{saving && !asking ? "Saving..." : "Stop sharing"}</button>
       )}
     </li>
   );
@@ -72,6 +74,7 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
   const [items, setItems] = useState(null);
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
+  const [failed, setFailed] = useState(false);
   const attempts = useRef({});
   const panel = useRef(null);
   const { hash } = useLocation();
@@ -81,9 +84,11 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
     const current = capture();
     try {
       const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/provider-visits`, requestConfig);
-      if (current()) setItems(data?.items || []);
+      if (current()) { setItems(data?.items || []); setFailed(false); }
     } catch (error) {
-      if (current() && [403, 404].includes(error?.response?.status)) setItems(null);   // off, or not for this reader
+      if (!current()) return;
+      if ([403, 404].includes(error?.response?.status)) { setItems(null); setFailed(false); }   // off, or not for this reader
+      else setFailed(true);
     }
   }, [horseId, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
@@ -112,14 +117,25 @@ export default function OwnerProviderVisitsPanel({ horseId }) {
   };
   const base = (id, visit) => `/horses/${encodeURIComponent(id)}/provider-visits/${encodeURIComponent(visit.id)}/share-words`;
   const share = (id, visit) => {
-    // One id per result version: sending it again after a lost response is the same approval.
+    // One id per intended approval, until the server has answered it: sending it again after a lost response is the
+    // same approval. A later approval is a new one, and the server refuses an id whose share was withdrawn.
     const version = visit.result.version;
     const key = `${visit.id}:${version}`;
     attempts.current[key] = attempts.current[key] || newOperationId();
-    return act(visit, () => api.post(base(id, visit), { result_version: version, operation_id: attempts.current[key] }, requestConfig), "Shared with the barn.");
+    return act(visit, () => api.post(base(id, visit), { result_version: version, operation_id: attempts.current[key] }, requestConfig), "Shared with the barn.")
+      .then((saved) => { if (saved) delete attempts.current[key]; return saved; });
   };
-  const stop = (id, visit) => act(visit, () => api.post(`${base(id, visit)}/withdraw`, {}, requestConfig), "No longer shared with the barn.");
+  const stop = (id, visit) => act(visit, () => api.post(`${base(id, visit)}/withdraw`, {}, requestConfig), "Sharing stopped.");
 
+  // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
+  if (failed && !ready && hash === "#provider-visits") {
+    return (
+      <section id="provider-visits" data-testid="owner-provider-visits-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+        <p className="text-[13px] text-equine-ivory">Provider visits could not be loaded.</p>
+        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try again</button>
+      </section>
+    );
+  }
   if (!ready) return null;
   return (
     <section ref={panel} id="provider-visits" data-testid="owner-provider-visits" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">

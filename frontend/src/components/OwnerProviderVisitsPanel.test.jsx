@@ -28,7 +28,8 @@ const show = (entry = "/owner/horses/pvs-h1") => render(<MemoryRouter initialEnt
 const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 const SHARE = `${URL_READ}/${shareable.id}/share-words`;
 
-beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; });
+beforeEach(() => { jest.clearAllMocks(); api.post.mockReset(); mockCurrent = true; window.HTMLElement.prototype.scrollIntoView = jest.fn(); });
+afterEach(() => { delete window.HTMLElement.prototype.scrollIntoView; });
 
 test("stays away while the switch is off, on a refusal, on a blip, or with no visits", async () => {
   for (const failure of [refused(404), refused(403), new Error("Network Error")]) {
@@ -88,6 +89,63 @@ test("sharing sends the version on screen, once, then shows what is true now", a
   expect(screen.getByTestId(`owner-visit-stop-${shareable.id}`)).toBeInTheDocument();
 });
 
+test("sharing, stopping and sharing again is a new approval each time", async () => {
+  serve();
+  api.post.mockResolvedValue({ data: {} });
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-visit-share-${shareable.id}`));
+  serve(withChoice({ ...shareable.word_share, shared: true, can_share: false, can_withdraw: true }));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  fireEvent.click(await screen.findByTestId(`owner-visit-stop-${shareable.id}`).then((stop) => { serve(); return stop; }));
+  fireEvent.click(await screen.findByTestId(`owner-visit-share-${shareable.id}`));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[2][1].operation_id).not.toBe(api.post.mock.calls[0][1].operation_id);
+});
+
+test("the care record is promised only when the server says it applies", async () => {
+  serve(withChoice({ ...shareable.word_share, care_record: false }));
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-visit-share-${shareable.id}`));
+  const ask = screen.getByTestId(`owner-visit-confirm-${shareable.id}`);
+  expect(ask).toHaveTextContent("Barn staff will show");
+  expect(ask).not.toHaveTextContent("care record");
+});
+
+test("an approval the barn isn't seeing says so beside its Stop", async () => {
+  serve(withChoice({ shared: false, can_share: false, can_withdraw: true, on_hold: true, care_record: true }));
+  show();
+  expect(await screen.findByTestId(`owner-visit-on-hold-${shareable.id}`)).toHaveTextContent("The barn isn't seeing it right now.");
+  expect(screen.getByTestId(`owner-visit-stop-${shareable.id}`)).toBeInTheDocument();
+});
+
+test("a question closed by the offer ending stays closed when the offer comes back", async () => {
+  const other = { ...shareable, id: "pvs-other", word_share: { ...shareable.word_share, shared: true, can_share: false, can_withdraw: true } };
+  const both = (word_share) => ({ items: [{ ...shareable, word_share }, other] });
+  serve(both(shareable.word_share));
+  api.post.mockRejectedValueOnce(refused(409, "This share was withdrawn. Share again."));
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-visit-share-${shareable.id}`));
+  serve(both({ ...shareable.word_share, can_share: false }));
+  fireEvent.click(screen.getByTestId(`owner-visit-share-yes-${shareable.id}`));
+  await waitFor(() => expect(screen.queryByTestId(`owner-visit-confirm-${shareable.id}`)).toBeNull());
+  serve(both(shareable.word_share));   // another visit's Stop reloads the panel with the offer back
+  api.post.mockResolvedValueOnce({ data: {} });
+  fireEvent.click(screen.getByTestId("owner-visit-stop-pvs-other"));
+  expect(await screen.findByTestId(`owner-visit-share-${shareable.id}`)).toBeInTheDocument();
+  expect(screen.queryByTestId(`owner-visit-confirm-${shareable.id}`)).toBeNull();
+});
+
+test("a failed read says so where a notice's link lands, and can be tried again", async () => {
+  api.get.mockRejectedValueOnce(new Error("Network Error"));
+  show("/owner/horses/pvs-h1#provider-visits");
+  expect(await screen.findByTestId("owner-provider-visits-failed")).toHaveTextContent("could not be loaded");
+  serve();
+  fireEvent.click(screen.getByText("Try again"));
+  expect(await screen.findByTestId("owner-provider-visits")).toBeInTheDocument();
+  expect(screen.queryByTestId("owner-provider-visits-failed")).toBeNull();
+});
+
 test("a retry of the same approval reuses its id", async () => {
   serve();
   api.post.mockRejectedValue(new Error("Network Error"));
@@ -124,7 +182,7 @@ test("stopping sends to the withdraw route and shows what is true now", async ()
   serve(withChoice({ shared: false, can_share: true, can_withdraw: false }));
   fireEvent.click(stop);
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(`${SHARE}/withdraw`, {}, mockConfig));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("No longer shared with the barn."));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Sharing stopped."));
   expect(await screen.findByTestId(`owner-visit-share-${shareable.id}`)).toBeInTheDocument();
   expect(screen.queryByTestId(`owner-visit-shared-${shareable.id}`)).toBeNull();
 });
@@ -174,8 +232,7 @@ test("not now clears a refusal", async () => {
 });
 
 test("a notice's link lands on the panel", async () => {
-  const scroll = jest.fn();
-  window.HTMLElement.prototype.scrollIntoView = scroll;
+  const scroll = window.HTMLElement.prototype.scrollIntoView;
   serve();
   show("/owner/horses/pvs-h1#provider-visits");
   await screen.findByTestId("owner-provider-visits");

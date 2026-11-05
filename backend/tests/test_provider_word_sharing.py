@@ -391,11 +391,12 @@ def test_the_owner_is_told_when_the_words_change_and_can_approve_again(client, i
     assert notices[0]["link"] == "/owner/horses/ws-h1#provider-visits" and notices[0]["barn_id"] == BARN
     assert "Corrected" not in str(notices) and WORDS["notes"] not in str(notices)   # none of the provider's words
     assert "Bella" in notices[0]["summary"] and "Ws-Vet" in notices[0]["summary"]   # the bell shows only the summary
+    assert "approve it again" in notices[0]["summary"]
     assert told(db, VET) == [] and told(db, MANAGER) == []
     app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
     assert 'path="/owner/horses/:horseId"' in app                                   # the link is a real page
     item = next(i for i in visits(client, OWNER) if i["id"] == visit["id"])
-    assert item["word_share"] == {"shared": False, "can_share": True, "can_withdraw": False}   # and it can be done there
+    assert item["word_share"]["can_share"] is True and item["word_share"]["shared"] is False   # and it can be done there
 
 
 def test_the_owner_isnt_told_when_nothing_they_approved_changed(client, isolated_app_database, on):
@@ -460,15 +461,78 @@ def visits(client, uid, horse="ws-h1"):
 def test_the_owners_read_says_what_stands_and_what_they_can_do(client, isolated_app_database, on):
     seed(isolated_app_database)
     visit = plan(client)
-    assert visits(client, OWNER)[0]["word_share"] == {"shared": False, "can_share": False, "can_withdraw": False}   # no result
+    def choice():
+        out = dict(visits(client, OWNER)[0]["word_share"])
+        assert out.pop("care_record") is True
+        return out
+    nothing = {"shared": False, "can_share": False, "can_withdraw": False, "on_hold": False}
+    assert choice() == nothing                                            # no result yet
     v1 = result(client, visit)
-    assert visits(client, OWNER)[0]["word_share"] == {"shared": False, "can_share": True, "can_withdraw": False}
+    assert choice() == {**nothing, "can_share": True}
     assert share(client, OWNER, visit).status_code == 200
-    assert visits(client, OWNER)[0]["word_share"] == {"shared": True, "can_share": False, "can_withdraw": True}
+    assert choice() == {**nothing, "shared": True, "can_withdraw": True}
     assert withdraw(client, OWNER, visit).status_code == 200
-    assert visits(client, OWNER)[0]["word_share"] == {"shared": False, "can_share": True, "can_withdraw": False}
-    result(client, v1, outcome="partial", corrects_version=1)
-    assert visits(client, OWNER)[0]["word_share"]["can_share"] is False   # only a completed result can be shared
+    assert choice() == {**nothing, "can_share": True}
+    assert share(client, OWNER, visit, operation_id="second-approval").status_code == 200   # a new approval works
+    v2 = result(client, v1, outcome="partial", corrects_version=1)
+    assert choice() == {**nothing, "can_withdraw": True, "on_hold": True}   # kept, not showing, and it says so
+    result(client, v2, corrects_version=2)
+    assert choice() == {**nothing, "shared": True, "can_withdraw": True}    # the same words, completed again
+
+
+def test_the_care_record_is_promised_only_while_it_applies(client, isolated_app_database, on, monkeypatch):
+    seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,word_sharing")
+    assert visits(client, OWNER)[0]["word_share"]["care_record"] is False
+
+
+def test_another_deciders_unfinished_share_isnt_offered_again(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"secondary_owner_ids": [STRANGER]}})
+    visit = plan(client)
+    result(client, visit)
+    db.provider_visit_word_shares.insert_one({"id": "pvws_pending", "visit_id": visit["id"], "horse_id": "ws-h1", "result_version": 1,
+                                              "status": "pending", "holds": True, "barn_id": BARN, "approved_by": OWNER})
+    assert visits(client, STRANGER)[0]["word_share"]["can_share"] is False
+    assert visits(client, OWNER)[0]["word_share"]["can_share"] is True     # their own, to finish
+
+
+def test_a_correction_that_cant_be_shared_doesnt_promise_it_can(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    result(client, v1, outcome="partial", remaining_work="Coggins still to draw", corrects_version=1)
+    notices = told(db)
+    assert len(notices) == 1 and "approve" not in notices[0]["summary"] and "Review it" in notices[0]["summary"]
+    assert "Coggins" not in str(notices)
+
+
+def test_a_provider_who_co_owns_the_horse_isnt_asked_to_approve_their_own_correction(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"secondary_owner_ids": [VET]}})
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    result(client, v1, notes="Corrected", corrects_version=1)
+    assert len(told(db)) == 1 and told(db, VET) == []
+
+
+def test_the_notice_names_the_horses_barn_and_never_an_email(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    db.barns.insert_one({"id": "ws-barn-2", "name": "Moved Barn", "status": "active", "timezone": "America/Chicago"})
+    db.provider_visits.update_one({"id": visit["id"]}, {"$set": {"provider_name": "vet@example.invalid"}})
+    db.horses.update_one({"id": "ws-h1"}, {"$set": {"barn_id": "ws-barn-2"}})
+    db.horse_provider_assignments.update_one({"id": "ws-a-ws-h1"}, {"$set": {"barn_id": "ws-barn-2"}})   # they kept the horse
+    result(client, v1, notes="Corrected", corrects_version=1)
+    notice = told(db)[0]
+    assert notice["barn_id"] == "ws-barn-2"
+    assert "@" not in notice["summary"] and "@" not in notice["title"] and "Your provider" in notice["summary"]
 
 
 def test_a_result_with_no_words_offers_nothing_to_share(client, isolated_app_database, on):
@@ -483,7 +547,8 @@ def test_only_a_decider_is_offered_a_choice(client, isolated_app_database, on):
     visit = plan(client, "ws-h2")
     result(client, visit, "ws-h2")
     assert visits(client, GUARD, "ws-h2")[0]["word_share"]["can_share"] is True      # for the minor
-    assert visits(client, KID, "ws-h2")[0]["word_share"] == {"shared": False, "can_share": False, "can_withdraw": False}
+    minor = visits(client, KID, "ws-h2")[0]["word_share"]
+    assert (minor["shared"], minor["can_share"], minor["can_withdraw"]) == (False, False, False)
     assert "word_share" not in visits(client, MANAGER, "ws-h2")[0]                    # not the owner side
 
 
