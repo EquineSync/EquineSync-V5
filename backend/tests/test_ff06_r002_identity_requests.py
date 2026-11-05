@@ -344,7 +344,7 @@ def test_an_active_lessee_who_rides_keeps_the_answer_they_had(client, isolated_a
     assert client.get("/api/horse-ledger/h_comet/owner-service-requests", headers=rider).status_code == 404
 
 
-def test_a_rider_co_owner_reads_their_own_requests_never_the_primary_owners(client, isolated_app_database):
+def test_a_rider_co_owner_reads_every_owners_requests_but_not_the_note_on_another_owners(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
     db.horses.update_one({"id": "h_comet"}, {"$set": {"secondary_owner_ids": [RIDER]}})
@@ -354,9 +354,9 @@ def test_a_rider_co_owner_reads_their_own_requests_never_the_primary_owners(clie
     rider = _headers(RIDER, "rider")
     summary = client.get("/api/horse-ledger/h_comet/owner-summary", headers=rider)
     assert summary.status_code == 200, summary.text
-    assert "Private note" not in summary.text and "theirs" not in summary.text
+    assert "Private note" not in summary.text and "theirs" in summary.text
     listed = client.get("/api/horse-ledger/h_comet/owner-service-requests", headers=rider).text
-    assert "mine" in listed and "theirs" not in listed
+    assert "mine" in listed and "theirs" in listed and "Private note" not in listed   # founder C97
     assert client.get("/api/horse-ledger/h_comet", headers=rider).status_code == 200
     assert client.get("/api/horse-ledger/h_comet/care-plan-changes", headers=rider).status_code == 200
 

@@ -300,3 +300,14 @@ def test_a_provider_who_lost_the_grant_no_longer_lists_the_handoff_but_recipient
     assert [i["id"] for i in received(client, TRAINER, "trainer")] == [hid]
     dl = client.get(f"/api/me/document-handoffs/{hid}/documents/d-lab/download", headers=headers(TRAINER, "trainer"))
     assert dl.status_code == 200
+
+
+@pytest.mark.parametrize("field,value", [("primary_owner_id", OUTSIDER), ("owner_user_id", OUTSIDER),
+                                         ("secondary_owner_ids", [OUTSIDER]), ("owner_user_ids", [OUTSIDER])])
+def test_a_co_owner_receives_a_handoff_like_any_owner(client, isolated_app_database, enabled, field, value):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "pdh-horse"}, {"$set": {field: value}})
+    hid = handoff(client, recipient_user_ids=[OUTSIDER]).json()["id"]
+    assert [x["id"] for x in received(client, OUTSIDER, "horse_owner")] == [hid]
+    assert client.get(f"/api/me/document-handoffs/{hid}/documents/d-report/download",
+                      headers=headers(OUTSIDER, "horse_owner")).status_code == 200

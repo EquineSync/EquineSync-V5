@@ -608,6 +608,18 @@ def test_an_owner_can_discard_their_private_copy_after_the_output_was_removed():
     assert discarded.status_code == 200 and discarded.json()["discarded"], discarded.text
 
 
+@pytest.mark.parametrize("field,value", [("primary_owner_id", "owner"), ("owner_user_id", "owner"),
+                                         ("secondary_owner_ids", ["owner"]), ("owner_user_ids", ["owner"])])
+def test_a_co_owner_recovers_their_owner_request_draft(field, value):
+    c, db, _ = client(user={"id": "owner", "barn_id": "barn", "role": "horse_owner"})
+    db.horses.rows.append({"id": "horse", "barn_id": "barn", "owner_id": "someone-else", field: value})
+    opened = open_draft(c, "owner_request", subject_id="horse")
+    assert put(c, opened, encrypted(opened, {"request_type": "question", "preferred_contact": "app", "message": "Private"})).status_code == 200
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 200
+    db.horses.rows[0].pop(field)
+    assert c.get(f'/api/recovery-drafts/{opened["draft_id"]}').status_code == 404
+
+
 @pytest.mark.parametrize("field,value", [("lesson_id", "lesson_1"), ("start_fold", "earlier"), ("end_fold", "later")])
 def test_the_arena_form_saves_its_raw_fields_to_recovery(field, value):
     """FF-19-R005, R007: these are on the form but not the display registry, so a draft holding one failed to sync."""
