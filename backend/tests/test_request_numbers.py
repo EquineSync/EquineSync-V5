@@ -322,7 +322,7 @@ def test_real_text_reads_as_it_did(body, read):
     assert request_numbers.parse(body.encode()) == read
 
 
-def test_a_short_body_with_no_escape_isn_t_walked(small, monkeypatch):
+def test_a_body_with_no_escape_no_ref_and_few_brackets_isn_t_walked(small, monkeypatch):
     def walked(*_args):
         raise AssertionError("an ordinary body was walked")
 

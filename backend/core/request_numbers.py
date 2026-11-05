@@ -6,8 +6,8 @@ Bodies are parsed in one place, Starlette's Request.json, whether FastAPI reads 
 itself, so this is the one place to refuse. It answers 422 naming the field, in the shape FastAPI's own 422 has.
 
 Webhooks read the raw body and parse it themselves, so they never come through here: a provider's body, and the bytes a
-signature is checked over, stay exactly as sent. The parse is the same as before unless such a number is found, and a short
-body with no escape isn't walked. The body is read before sign-in, so a refusal stays under a few KB however the body is built: at
+signature is checked over, stay exactly as sent. The parse is the same as before unless such a number is found, and a body
+with no escape, no $ref and few brackets isn't walked. The body is read before sign-in, so a refusal stays under a few KB however the body is built: at
 most NAMED places, DEEPEST levels down, and LONGEST_KEY characters of a key, each sent as one plain byte. Past DEEPEST the
 refusal names the body. A body nested past the parser's own limit reads as broken JSON, so it's an answer and not a 500. So
 does a lone surrogate: nothing after the parser can encode one, so a string holding one failed a MongoDB read or write and any
