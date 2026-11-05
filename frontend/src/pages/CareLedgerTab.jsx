@@ -2025,16 +2025,35 @@ function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
   );
 }
 
-function HistorySection({ horseId }) {
+const HISTORY_PAGE = 50;
+
+export function HistorySection({ horseId }) {
   const [items, setItems] = useState(null);
   const [error, setError] = useState(null);
+  const [more, setMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    api.get(`/horse-ledger/${horseId}/history`, { params: { limit: 50 } })
-      .then((r) => { if (!cancelled) setItems(r.data.items || []); })
+    api.get(`/horse-ledger/${horseId}/history`, { params: { limit: HISTORY_PAGE } })
+      .then((r) => { if (!cancelled) { setItems(r.data.items || []); setMore((r.data.items || []).length >= HISTORY_PAGE); } })
       .catch((e) => { if (!cancelled) setError(e?.response?.data?.detail || "Could not load history."); });
     return () => { cancelled = true; };
   }, [horseId]);
+  // Daily checks fill a page in days; an older visit, and what an owner shared on it, stays reachable.
+  const showMore = async () => {
+    setLoadingMore(true); setMoreFailed(false);
+    try {
+      const r = await api.get(`/horse-ledger/${horseId}/history`, { params: { limit: HISTORY_PAGE, before: items[items.length - 1].ts } });
+      const older = r.data.items || [];
+      setItems((current) => [...current, ...older]);
+      setMore(older.length >= HISTORY_PAGE);
+    } catch {
+      setMoreFailed(true);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   return (
     <section
@@ -2059,7 +2078,7 @@ function HistorySection({ horseId }) {
             <li
               key={`${it.entry_type}-${it.id || idx}-${it.ts}`}
               data-testid={`history-entry-${it.entry_type}-${it.id || idx}`}
-              className="flex items-center gap-3 text-[12.5px] py-1 border-b border-equine-silver/5 last:border-b-0"
+              className={`flex items-center gap-3 text-[12.5px] py-1 border-b border-equine-silver/5 last:border-b-0${it.shared_words ? " flex-wrap" : ""}`}
             >
               <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 min-w-[80px]">
                 {it.entry_type === "daily_check" ? "Check"
@@ -2080,9 +2099,25 @@ function HistorySection({ horseId }) {
               <span className="ml-auto text-[11.5px] text-equine-platinum/55 shrink-0">
                 {fmtDateTime(it.ts)}
               </span>
+              {it.shared_words && (
+                <div className="basis-full space-y-0.5 pb-1 text-equine-ivory" data-testid={`history-shared-words-${it.id}`}>
+                  {it.shared_words.service_performed && <div className="break-words">{it.shared_words.service_performed}</div>}
+                  {it.shared_words.remaining_work && <div className="break-words">Still to do: {it.shared_words.remaining_work}</div>}
+                  {it.shared_words.notes && <div className="whitespace-pre-wrap break-words">{it.shared_words.notes}</div>}
+                  <div className="text-[11.5px] text-equine-inkMuted">Shared by {it.shared_words.acting_for_minor ? "the owner's guardian" : "the owner"}</div>
+                </div>
+              )}
             </li>
           ))}
         </ul>
+      )}
+      {more && (
+        <div className="mt-2 flex items-center gap-3 flex-wrap">
+          <button type="button" className="btn-secondary min-h-11" disabled={loadingMore} onClick={showMore} data-testid="history-show-more">
+            {loadingMore ? "Loading..." : "Show more"}
+          </button>
+          {moreFailed && <span className="text-[12.5px] text-equine-clay" role="status" data-testid="history-more-error">Could not load more history.</span>}
+        </div>
       )}
     </section>
   );

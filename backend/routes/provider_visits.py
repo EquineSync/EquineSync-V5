@@ -154,6 +154,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
             require_permission(user, HEALTH_READ)
         # What the provider typed is for the owner side and an active leasee (founder Q2, 31 Oct 2026): barn
         # management reads each result's structured rest, not the typed words (13:10Z; lead decision 31 Oct).
-        return {"items": await pv.for_horse(db, horse, owner=owner, provider_words=owner or lessee)}
+        items = await pv.for_horse(db, horse, owner=owner, provider_words=owner or lessee)
+        if owner:
+            from core import provider_word_sharing as ws   # imports core.provider_visits
+            await ws.owner_choices(db, user, horse, items)
+        return {"items": items}
 
     return router

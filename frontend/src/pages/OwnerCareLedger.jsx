@@ -30,6 +30,7 @@ import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizati
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
@@ -232,6 +233,9 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       </header>
 
       {!purpose && <>
+      {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
+          First here: panels below load later, and a notice's link must land on it, not where it was a moment before. */}
+      <OwnerProviderVisitsPanel horseId={horseId} />
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
       <section
