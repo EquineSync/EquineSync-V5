@@ -296,15 +296,18 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any], *, writing: b
     riders = await db.riders.find({"barn_id": barn_id, "user_id": user_id}, {"_id": 0, "id": 1}).to_list(50)
     rider_ids.update(r.get("id") for r in riders if r.get("id"))
     if _role(user) == "parent":
-        from core.minor_safety import guardian_link_stands
+        from core.care_item_instructions import guardian_stands_for_minor
         links = await db.guardian_links.find(
-            {"barn_id": barn_id, "guardian_user_id": user_id, "status": "active"}, {"_id": 0},
+            {"barn_id": barn_id, "guardian_user_id": user_id}, {"_id": 0, "student_profile_id": 1},
         ).to_list(100)
-        by_student = {link["student_profile_id"]: link for link in links if link.get("student_profile_id")}
-        if by_student:
-            students = await db.student_profiles.find({"barn_id": barn_id, "id": {"$in": sorted(by_student)}}, {"_id": 0}).to_list(100)
+        student_ids = sorted({link["student_profile_id"] for link in links if link.get("student_profile_id")})
+        if student_ids:
+            students = await db.student_profiles.find(
+                {"barn_id": barn_id, "id": {"$in": student_ids}}, {"_id": 0, "id": 1, "linked_user_id": 1, "rider_id": 1},
+            ).to_list(100)
             for s in students:
-                if not guardian_link_stands(by_student[s["id"]], student=s):   # lead, 1 Nov: only a fully valid link counts
+                # Lead, 1 Nov: every row is read, so a suspended or disputed one outweighs a clean duplicate.
+                if not await guardian_stands_for_minor(db, user_id, {"student_profile_id": s["id"]}):
                     continue
                 for key in ("linked_user_id", "rider_id"):
                     if s.get(key):

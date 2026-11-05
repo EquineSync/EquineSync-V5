@@ -294,6 +294,18 @@ def test_a_program_doesnt_bring_back_a_horse_the_owner_removed_someone_from(db):
         assert not ch.horse_in_scope(scope, "h_two") and not ch.task_in_scope(scope, {"linked_horse_ids": ["h_two"]})
 
 
+def test_a_task_on_a_removed_horse_and_another_stays_out(db):
+    # It can't be split, and reporting it would be reporting on the horse they were removed from.
+    from core import community_help as ch
+    community_world(db)
+    db.horses.insert_one(horse("h_two", "owner_id", "teen", removed_custodian_user_ids=["mum"]))
+    db.lessons.insert_one({"id": "l_two", "barn_id": BARN, "trainer_id": "coach", "horse_id": "h_two", "rider_id": "someone"})
+    db.community_help_members.insert_one({"id": "mb2", "barn_id": BARN, "user_id": "mum", "opted_in": True})
+    scope = scope_of("mum", "parent")
+    assert ch.task_in_scope(scope, {"linked_horse_ids": ["h_own"]})
+    assert not ch.task_in_scope(scope, {"linked_horse_ids": ["h_own", "h_two"]})
+
+
 def test_a_barn_wide_program_doesnt_bring_it_back_either(client, db):
     from core import community_help as ch
     community_world(db)
@@ -315,6 +327,15 @@ def test_a_guardian_link_that_doesnt_stand_gives_no_reach_through_a_ward_who_rid
     assert member_horses("mum", "parent") == {"h_ridden"}
     db.guardian_links.update_one({"id": "gl_csr"}, {"$set": {"expires_at": "2020-01-01T00:00:00+00:00"}})
     assert member_horses("mum", "parent") == set()
+
+
+@pytest.mark.parametrize("other,reach", [({"status": "suspended"}, False), ({"status": "active", "disputed": True}, False),
+                                         ({"status": "active", "expires_at": "2020-01-01T00:00:00+00:00"}, True)])
+def test_every_row_counts_when_a_guardian_has_two_links_to_one_ward(db, other, reach):
+    # Lead, 1 Nov: a suspended or disputed row outweighs a clean duplicate. A row that has lapsed doesn't.
+    db.horses.insert_one(horse("h_ridden", "owner_id", "first", rider_id="teen"))
+    db.guardian_links.insert_one({"id": "gl_two", "guardian_user_id": "mum", **{**LINK, **other}})
+    assert member_horses("mum", "parent") == ({"h_ridden"} if reach else set())
 
 
 def test_a_report_a_qualification_stops_is_refused_before_its_receipt(client, db, monkeypatch):
@@ -342,7 +363,7 @@ def test_a_report_a_qualification_stops_is_refused_before_its_receipt(client, db
     assert [t["id"] for t in board["tasks"]] == ["t_own"] and board["report_task_ids"] == []
 
 
-def test_an_adult_alerting_on_a_horse_gone_from_scope_isnt_told_to_ask_a_guardian(client, db):
+def test_a_horse_gone_from_scope_is_not_found_and_not_a_matter_for_a_guardian(client, db):
     community_world(db)
     db.horses.update_one({"id": "h_own"}, {"$set": {"rider_id": "teen"}})
     db.horses.insert_one(horse("h_gone", "owner_id", "first"))

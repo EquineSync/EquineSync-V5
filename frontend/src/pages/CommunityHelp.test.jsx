@@ -36,7 +36,7 @@ const settings = {
   can_manage_facility: false,
 };
 const board = {
-  scope: settings.scope,
+  scope: { ...settings.scope, opted_in: true },
   horses: { "horse-1": "Valencia" },
   alertable_horses: [{ id: "horse-1", name: "Valencia" }],
   tasks: [{ id: "t-1", title: "Morning feed · Valencia", category: "feed", routine_care_type: null,

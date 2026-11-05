@@ -523,7 +523,7 @@ const AlertComposer = ({ board, active, onChange }) => {
       <CareEditorStatus editor={editor} />
       {!active ? (
         <div className="text-[13px] text-equine-inkSoft" data-testid="community-help-alert-closed">
-          {["facility", "trainer"].includes(board.scope?.mode) ? "Your guardian or the barn sends alerts for your horse." : "Opt in to send alerts."}
+          {board.scope?.opted_in && board.scope?.mode !== "off" ? "Your guardian or the barn sends alerts for your horse." : "Opt in to send alerts."}
         </div>
       ) : (
         <div className="space-y-2">
