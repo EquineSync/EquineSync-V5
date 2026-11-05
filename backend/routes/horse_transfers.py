@@ -689,7 +689,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             owner_side = await _owners_to_tell(transfer)
             answers = {person: await _who_can_accept(person, transfer.get("source_barn_id")) for person in owner_side}
             acting = sorted({g for _alone, guardians in answers.values() for g in guardians})
-            tell_directly = [p for p in await owners.people_behind(db, [current_owner]) if p in answers and answers[p][0]]
+            if current_owner in answers and answers[current_owner][0]:
+                tell_directly = [current_owner]   # past the minor rules only for the owner who can act on it
         except Exception:  # noqa: BLE001 - as _notify: a notice never undoes the stage it reports
             logger.exception("horse transfer notice failed for %s", transfer_id)
         await _notify(updated, "barn_approved_from", owner_side,
