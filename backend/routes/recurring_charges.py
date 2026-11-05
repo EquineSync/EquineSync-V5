@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional
 
 from core.finance_editor_commands import stamp_creation, proven_update, assert_source_record
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
+from pydantic import BaseModel, FiniteFloat
 from pymongo.errors import DuplicateKeyError
 
 from core.tenancy import barn_filter, stamp_barn
@@ -81,8 +81,8 @@ class RecurringChargeIn(BaseModel):
     billing_policy_version: Optional[str] = None
     description: str
     items: List[LineItem]
-    discount: float = 0.0
-    tax_rate: float = 0.0
+    discount: FiniteFloat = 0.0
+    tax_rate: FiniteFloat = 0.0
     cadence: str = "monthly"
     day_of_month: int = 1
     start_date: str
@@ -93,8 +93,8 @@ class RecurringChargeIn(BaseModel):
 class RecurringChargeUpdate(BaseModel):
     description: Optional[str] = None
     items: Optional[List[LineItem]] = None
-    discount: Optional[float] = None
-    tax_rate: Optional[float] = None
+    discount: Optional[FiniteFloat] = None
+    tax_rate: Optional[FiniteFloat] = None
     cadence: Optional[str] = None
     day_of_month: Optional[int] = None
     start_date: Optional[str] = None

@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, FiniteFloat
 
 from core.provider_access import (
     grant_care_filter,
@@ -130,7 +130,7 @@ class VetRecordIn(BaseModel):
     vet_name: Optional[str] = None
     notes: Optional[str] = None
     document_url: Optional[str] = None
-    cost: Optional[float] = 0
+    cost: Optional[FiniteFloat] = 0
 
 
 class InjuryIn(BaseModel):
@@ -148,7 +148,7 @@ class WellnessIn(BaseModel):
     appetite: int = 5
     water_intake: int = 5
     energy: int = 5
-    body_condition: float = 5.0
+    body_condition: FiniteFloat = 5.0
     coat_quality: int = 5
     notes: Optional[str] = None
     status: str = "normal"

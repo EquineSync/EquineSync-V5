@@ -112,9 +112,9 @@ class LocationIn(BaseModel):
 class FeedTemplateIn(BaseModel):
     meal: str
     hay_type: Optional[str] = None
-    hay_lbs: Optional[float] = 0
+    hay_lbs: Optional[FiniteFloat] = 0
     grain_type: Optional[str] = None
-    grain_lbs: Optional[float] = 0
+    grain_lbs: Optional[FiniteFloat] = 0
     supplements: Optional[str] = None
     med_timing: Optional[str] = None
     instructions: Optional[str] = None
@@ -136,9 +136,9 @@ class InventoryIn(BaseModel):
             raise ValueError("Quantity must be a finite decimal number or left unknown")
         return quantity
 
-    reorder_at: Optional[float] = 0
+    reorder_at: Optional[FiniteFloat] = 0
     vendor: Optional[str] = None
-    cost_per_unit: Optional[float] = None  # unknown cost is not a zero cost
+    cost_per_unit: Optional[FiniteFloat] = None  # unknown cost is not a zero cost
     notes: Optional[str] = None
 
 

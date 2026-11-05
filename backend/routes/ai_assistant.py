@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
 from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
@@ -649,7 +649,7 @@ class CleanupRetryIn(BaseModel):
 class OfficialSaveItemIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=180)
     category: Optional[str] = Field(default=None, max_length=80)
-    quantity: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    quantity: Optional[FiniteFloat] = Field(default=None, ge=0)
     unit: Optional[str] = Field(default=None, max_length=40)
     storage_location: Optional[str] = Field(default=None, max_length=160)
     horse_or_barn_assignment: Optional[str] = Field(default=None, max_length=160)

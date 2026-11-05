@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from core.finance_editor_commands import stamp_creation, proven_update, assert_source_record
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from core import audit
 from core.billing_access import require_not_minor
@@ -145,9 +145,9 @@ class ConnectOnboardingIn(BaseModel):
 class LineItemIn(BaseModel):
     model_config = ConfigDict(extra="allow")
     description: Optional[str] = None
-    quantity: Optional[float] = None
-    unit_amount: Optional[float] = None
-    amount: Optional[float] = None
+    quantity: Optional[FiniteFloat] = None
+    unit_amount: Optional[FiniteFloat] = None
+    amount: Optional[FiniteFloat] = None
 
 
 class ProviderInvoiceCheckoutIn(BaseModel):
@@ -174,8 +174,8 @@ class ProviderInvoiceIn(BaseModel):
     visit_id: Optional[str] = Field(None, min_length=1, max_length=64)
     due_date: Optional[str] = None
     notes: Optional[str] = None
-    discount: float = 0.0
-    tax_rate: float = 0.0
+    discount: FiniteFloat = 0.0
+    tax_rate: FiniteFloat = 0.0
     payee: Optional[PayeeIn] = None
 
 
@@ -247,8 +247,8 @@ class RecurringIn(BaseModel):
     horse_id: str
     description: Optional[str] = Field(None, max_length=120)
     items: List[LineItemIn]
-    discount: float = 0
-    tax_rate: float = 0
+    discount: FiniteFloat = 0
+    tax_rate: FiniteFloat = 0
     cadence: Literal["monthly", "weekly"] = "monthly"
     day_of_month: int = Field(1, ge=1, le=28)
     weekday: Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] = "monday"
