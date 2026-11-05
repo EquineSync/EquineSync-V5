@@ -766,6 +766,8 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/operations/{operation_id}/reconcile": ("op_p01d_reconcile", {}),
     "/api/admin/subscriptions/email-pass": (None, {}),
     "/api/admin/care-reminders/run": (None, {}),
+    "/api/admin/digest/run-now": (None, {}),
+    "/api/admin/weekly-recap/run-now": (None, {}),
     "/api/admin/billing/kyc/reminders/run": (None, {}),
     "/api/admin/provider-invoices/run": (None, {}),
     "/api/admin/tenant-reset": (None, {"confirm": "RESET"}),
@@ -882,7 +884,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 44 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 46 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------

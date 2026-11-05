@@ -53,6 +53,8 @@ export default function OwnerDigestCard() {
           : "This week's recap is on its way.");
       } else if (r.data?.reason === "no_updates") {
         toast.message("Nothing new to share yet.");
+      } else if (String(r.data?.reason || "").startsWith("held_")) {
+        toast.message("This can't be sent right now.");   // nothing's on its way: a guardian's email may be off
       } else {
         toast.message("Queued.");
       }

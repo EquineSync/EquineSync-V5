@@ -110,23 +110,17 @@ def test_weekly_recap_send_me_owner_only_message():
     assert r.status_code == 200, r.text
 
 
-# ---------------- digest:admin — admin run-now ----------------
-def test_digest_run_now_admin_manager_message():
-    for creds in (GROOM, OWNER):
+# ---------------- run-now is a platform operator's (lead, 4 Nov 2026) ----------------
+def test_digest_run_now_is_refused_to_barn_accounts():
+    for creds in (GROOM, OWNER, ADMIN):
         r = requests.post(f"{API}/admin/digest/run-now", headers=_headers(creds), timeout=30)
         assert r.status_code == 403, r.text
-        assert _detail(r) == "Admin/Manager only"
-    r = requests.post(f"{API}/admin/digest/run-now", headers=_headers(ADMIN), timeout=30)
-    assert r.status_code == 200, r.text
 
 
-def test_weekly_recap_run_now_admin_manager_message():
-    for creds in (GROOM, OWNER):
+def test_weekly_recap_run_now_is_refused_to_barn_accounts():
+    for creds in (GROOM, OWNER, ADMIN):
         r = requests.post(f"{API}/admin/weekly-recap/run-now", headers=_headers(creds), timeout=30)
         assert r.status_code == 403, r.text
-        assert _detail(r) == "Admin/Manager only"
-    r = requests.post(f"{API}/admin/weekly-recap/run-now", headers=_headers(ADMIN), timeout=30)
-    assert r.status_code == 200, r.text
 
 
 # ---------------- barn:manage — require_setup_role delegation end-to-end ----------------
