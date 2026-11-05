@@ -167,6 +167,15 @@ test("a read that fails after an action says the page may be out of date", async
   await waitFor(() => expect(screen.queryByTestId("owner-visits-stale")).toBeNull());
 });
 
+test("the barn still seeing an earlier version says so, and Stop stays", async () => {
+  serve(withChoice({ shared: false, earlier_shown: true, can_share: false, can_withdraw: true, on_hold: false }));
+  show();
+  expect(await screen.findByTestId(`owner-visit-earlier-${shareable.id}`)).toHaveTextContent("The barn still sees the earlier version of these notes.");
+  expect(screen.getByTestId(`owner-visit-stop-${shareable.id}`)).toBeInTheDocument();
+  expect(screen.queryByTestId(`owner-visit-shared-${shareable.id}`)).toBeNull();
+  expect(screen.queryByTestId(`owner-visit-on-hold-${shareable.id}`)).toBeNull();
+});
+
 test("an approval the barn isn't seeing says so beside its Stop", async () => {
   serve(withChoice({ shared: false, can_share: false, can_withdraw: true, on_hold: true }));
   show();

@@ -464,7 +464,7 @@ def test_the_owners_read_says_what_stands_and_what_they_can_do(client, isolated_
     visit = plan(client)
     def choice():
         return visits(client, OWNER)[0]["word_share"]
-    nothing = {"shared": False, "can_share": False, "can_withdraw": False, "on_hold": False}
+    nothing = {"shared": False, "earlier_shown": False, "can_share": False, "can_withdraw": False, "on_hold": False}
     assert choice() == nothing                                            # no result yet
     v1 = result(client, visit)
     assert choice() == {**nothing, "can_share": True}
@@ -498,7 +498,34 @@ def test_shared_means_what_the_barns_ledger_holds_whatever_the_switches_say(clie
     monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,word_sharing")
     result(client, v1, notes="Changed while the ledger is off", corrects_version=1)
     choice = visits(client, OWNER)[0]["word_share"]
-    assert (choice["shared"], choice["on_hold"]) == (True, False)    # the ledger still shows the approved words
+    assert (choice["shared"], choice["earlier_shown"], choice["on_hold"]) == (False, True, False)   # not these words
+    assert choice["can_withdraw"] is True and choice["can_share"] is False
+    barn = client.get("/api/horse-ledger/ws-h1/history", headers=h(MANAGER)).json()["items"]
+    assert [row["shared_words"]["notes"] for row in barn if row["entry_type"] == "provider_visit"] == [WORDS["notes"]]
+
+
+def test_a_completed_visit_the_ledger_never_took_isnt_offered(client, isolated_app_database, on):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    result(client, visit)
+    assert visits(client, OWNER)[0]["word_share"]["can_share"] is True
+    db.horse_provider_visit_entries.delete_many({"visit_id": visit["id"]})   # done before the ledger was on
+    assert visits(client, OWNER)[0]["word_share"]["can_share"] is False
+
+
+def test_stopping_ends_every_approval_a_correction_never_reached(client, isolated_app_database, on, monkeypatch):
+    db = seed(isolated_app_database)
+    visit = plan(client)
+    v1 = result(client, visit)
+    assert share(client, OWNER, visit).status_code == 200
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure")   # the correction ends nothing
+    result(client, v1, notes="Corrected", corrects_version=1)
+    monkeypatch.setenv("PROVIDER_FEATURES", "provider_visits,service_closure,word_sharing")
+    assert share(client, OWNER, visit, version=2, operation_id="second-version").status_code == 200
+    assert withdraw(client, OWNER, visit).status_code == 200
+    choice = visits(client, OWNER)[0]["word_share"]
+    assert (choice["shared"], choice["on_hold"], choice["can_withdraw"], choice["can_share"]) == (False, False, False, True)
+    assert db.provider_visit_word_shares.count_documents({"visit_id": visit["id"], "holds": True}) == 0
 
 
 def test_a_share_that_never_reached_a_ledger_isnt_called_shared(client, isolated_app_database, on, monkeypatch):
@@ -599,6 +626,10 @@ def test_the_notice_names_the_horses_barn_and_never_an_email(client, isolated_ap
     notice = told(db)[0]
     assert notice["barn_id"] == "ws-barn-2"
     assert "@" not in notice["summary"] and "@" not in notice["title"] and "Your provider" in notice["summary"]
+    # Nothing is left to decide at a barn the visit wasn't at, and the words were never shared with this one.
+    assert "a previous barn" in notice["summary"] and "decide" not in notice["summary"]
+    choice = visits(client, OWNER)[0]["word_share"]
+    assert (choice["can_share"], choice["can_withdraw"]) == (False, False)
 
 
 def test_a_result_with_no_words_offers_nothing_to_share(client, isolated_app_database, on):

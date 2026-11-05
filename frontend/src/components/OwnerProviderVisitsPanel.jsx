@@ -49,6 +49,7 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
         </div>
       )}
       {choice?.shared && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-shared-${visit.id}`}>Shared with the barn.</div>}
+      {choice?.earlier_shown && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-earlier-${visit.id}`}>The barn still sees the earlier version of these notes.</div>}
       {choice?.on_hold && choice?.can_withdraw && <div className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`owner-visit-on-hold-${visit.id}`}>Sharing was approved on this visit, but the barn isn't seeing it right now.</div>}
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-visits-notice">{notice}</p>}
       {choice?.can_share && !asking && (

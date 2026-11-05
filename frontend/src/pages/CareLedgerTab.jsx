@@ -2025,16 +2025,35 @@ function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
   );
 }
 
+const HISTORY_PAGE = 50;
+
 export function HistorySection({ horseId }) {
   const [items, setItems] = useState(null);
   const [error, setError] = useState(null);
+  const [more, setMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    api.get(`/horse-ledger/${horseId}/history`, { params: { limit: 50 } })
-      .then((r) => { if (!cancelled) setItems(r.data.items || []); })
+    api.get(`/horse-ledger/${horseId}/history`, { params: { limit: HISTORY_PAGE } })
+      .then((r) => { if (!cancelled) { setItems(r.data.items || []); setMore((r.data.items || []).length >= HISTORY_PAGE); } })
       .catch((e) => { if (!cancelled) setError(e?.response?.data?.detail || "Could not load history."); });
     return () => { cancelled = true; };
   }, [horseId]);
+  // Daily checks fill a page in days; an older visit, and what an owner shared on it, stays reachable.
+  const showMore = async () => {
+    setLoadingMore(true); setMoreFailed(false);
+    try {
+      const r = await api.get(`/horse-ledger/${horseId}/history`, { params: { limit: HISTORY_PAGE, before: items[items.length - 1].ts } });
+      const older = r.data.items || [];
+      setItems((current) => [...current, ...older]);
+      setMore(older.length >= HISTORY_PAGE);
+    } catch {
+      setMoreFailed(true);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   return (
     <section
@@ -2091,6 +2110,14 @@ export function HistorySection({ horseId }) {
             </li>
           ))}
         </ul>
+      )}
+      {more && (
+        <div className="mt-2 flex items-center gap-3 flex-wrap">
+          <button type="button" className="btn-secondary min-h-11" disabled={loadingMore} onClick={showMore} data-testid="history-show-more">
+            {loadingMore ? "Loading..." : "Show more"}
+          </button>
+          {moreFailed && <span className="text-[12.5px] text-equine-clay" role="status" data-testid="history-more-error">Could not load more history.</span>}
+        </div>
       )}
     </section>
   );
