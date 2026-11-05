@@ -4,7 +4,8 @@ import { readFileSync } from "fs";
 import path from "path";
 import { StatusPill } from "./Primitives";
 
-const TONES = ["success", "warning", "critical", "info", "brass", "saddle", "neutral"];
+// Named per tone: a tone missing from the map falls back to neutral, which meets the contrast check too.
+const INKS = { success: "sageInk", warning: "amberInk", critical: "clay", info: "navyLift", brass: "navyLift", saddle: "lilacInk", neutral: "inkMuted" };
 const config = readFileSync(path.join(__dirname, "../../tailwind.config.js"), "utf8");
 const token = name => (config.match(new RegExp(`\\b${name}:\\s+'(#[0-9A-Fa-f]{6})'`)) || [])[1];
 const luminance = hex => {
@@ -13,13 +14,14 @@ const luminance = hex => {
 };
 const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
 
-test.each(TONES)("%s reads at 4.5:1 or better, whatever is behind it", tone => {
+test.each(Object.keys(INKS))("%s reads at 4.5:1 or better, whatever is behind it", tone => {
   render(<StatusPill tone={tone}>Planned</StatusPill>);
   const { className } = screen.getByText("Planned");
   // A solid token and no opacity: an unknown token or modifier emits no CSS and fails silently, which left six tones with no fill.
   const fill = className.match(/\bbg-equine-([A-Za-z]+)(\S*)/);
   const text = className.match(/\btext-equine-([A-Za-z]+)(\S*)/);
   expect([fill[2], text[2]]).toEqual(["", ""]);
+  expect(text[1]).toBe(INKS[tone]);
   expect(token(fill[1])).toBeDefined();
   expect(token(text[1])).toBeDefined();
   expect(contrast(token(text[1]), token(fill[1]))).toBeGreaterThanOrEqual(4.5);
