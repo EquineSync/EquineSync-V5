@@ -106,6 +106,21 @@ def test_a_query_value_past_the_parser_is_a_refusal_and_not_a_500(client, db):
     assert response.status_code == 422 and response.json()["detail"] == refusal_detail.TOO_LARGE
 
 
+@pytest.mark.parametrize("params", [{"min_days": 2 ** 63}, {"cooldown_hours": 2 ** 63}, {"min_days": -(2 ** 63)}, {"min_days": 10 ** 7}], ids=["days", "hours", "negative", "date-range"])
+def test_date_arithmetic_is_bounded_before_it_can_raise(client, db, params):
+    response = client.get("/api/reports/nudge-candidates", params=params, headers=_headers("e5_admin", "admin"))
+    assert response.status_code == 422, response.text
+
+
+def test_a_nudge_body_is_bounded_too(client, db):
+    response = client.post("/api/admin/send-nudges", content='{"min_days": "9223372036854775808"}', headers={**_headers("e5_admin", "admin"), "Content-Type": "application/json"})
+    assert response.status_code == 422, response.text
+
+
+def test_a_normal_nudge_list_still_reads(client, db):
+    assert client.get("/api/reports/nudge-candidates", params={"min_days": 3}, headers=_headers("e5_admin", "admin")).status_code == 200
+
+
 def test_bson_still_says_what_the_handler_looks_for():
     with pytest.raises(OverflowError) as caught:
         bson.encode({"a": 2 ** 63})

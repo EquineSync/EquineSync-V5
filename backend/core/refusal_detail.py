@@ -13,6 +13,7 @@ refusal wherever it comes from. Any other OverflowError is a real fault and stay
 """
 from __future__ import annotations
 
+import logging
 from itertools import islice
 from typing import Any, Dict, Iterable, List
 
@@ -20,14 +21,17 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
+from core.logging_config import request_method_var, request_path_var
 from core.request_numbers import DEEPEST, NAMED, TOO_LARGE_MESSAGE, plain_key
+
+logger = logging.getLogger("equinesync.refusal_detail")
 
 LONGEST_MESSAGE = 300
 SHORTEST_QUOTE = 4  # anything shorter turns up in ordinary words
 PLAIN_MESSAGE = "Review this value."
 PLAIN_DATE = "Enter a valid date or time."
 BSON_INT_LIMIT = "8-byte ints"
-TOO_LARGE = [{"type": "int_too_large", "loc": ["body"], "msg": TOO_LARGE_MESSAGE}]
+TOO_LARGE = [{"type": "int_too_large", "loc": ["request"], "msg": TOO_LARGE_MESSAGE}]
 
 
 def _place(part: Any) -> Any:
@@ -59,6 +63,9 @@ def too_large_to_store(error: BaseException) -> bool:
 async def _too_large(_request: Request, error: OverflowError) -> JSONResponse:
     if not too_large_to_store(error):
         raise error
+    # It may be a sum the app worked out from stored data and not what a person sent, so it's worth seeing. Never the value.
+    logger.warning("a write held a whole number MongoDB can't store; it was refused",
+                   extra={"method": request_method_var.get(), "path": request_path_var.get()})
     return JSONResponse({"detail": TOO_LARGE}, status_code=422)
 
 

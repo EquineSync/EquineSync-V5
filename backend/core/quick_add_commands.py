@@ -7,6 +7,8 @@ only a fingerprint and safe result identifiers. An unknown effect is held.
 A refusal before the claim, or from a step a handler proves writes nothing
 (``refusal_writes_nothing``), keeps FastAPI's standard body and adds
 ``code: quick_add_rejected`` beside ``detail``, so the client can release input.
+So does bson refusing a write it can't encode: that write never left this
+process, and every later write on these routes reuses values already stored.
 
 A router that declares a Quick Add route is built with
 ``route_class=QuickAddRoute``. Both guards travel with the route object, so they
@@ -59,7 +61,7 @@ async def refusal_writes_nothing():
     # Around a step the handler can prove writes nothing when it refuses: a pure check, or a transaction that aborts.
     # Its 4xx is then a clean refusal: the claim is released, so the form is told (REJECTED) and may try again, rather
     # than holding an attempt no receipt will ever complete. Everywhere else an error after the claim stays held, as it
-    # may follow an effect; so does a 5xx here, and anything once the record's insert began.
+    # may follow an effect; so does a 5xx here, and anything once the record's insert began, except bson's own refusal.
     try:yield
     except StarletteHTTPException as refusal:
         request=CURRENT_REQUEST.get()
