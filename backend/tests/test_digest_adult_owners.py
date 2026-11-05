@@ -143,8 +143,8 @@ async def family(db, *, status="minor_13_to_17", guardians=("mum",)):
     await db.task_events.insert_one(event("h_kid"))
 
 
-async def email_off(db, *uids):
-    await db.notification_preferences.insert_many([{"user_id": uid, "email_enabled": False} for uid in uids])
+async def email_off(db, *uids, switch="email_enabled"):
+    await db.notification_preferences.insert_many([{"user_id": uid, switch: False} for uid in uids])
 
 
 @pytest.mark.parametrize("off,reached", [
@@ -153,32 +153,35 @@ async def email_off(db, *uids):
     (("mum",), set()),                # no guardian copied, so the minor is held too
     (("kid", "mum"), set()),
 ])
+@pytest.mark.parametrize("switch", ["email_enabled", "digest_enabled"])
 @pytest.mark.parametrize("run", [D.run_daily_digest_pass, D.run_weekly_recap_pass])
-def test_a_minor_owner_and_their_guardian_each_have_their_own_switch(run, off, reached):
+def test_a_minor_owner_and_their_guardian_each_have_their_own_switch(run, switch, off, reached):
     async def check(db, mailer, mails):
         await family(db)
         if off:
-            await email_off(db, *off)
+            await email_off(db, *off, switch=switch)
         await run(db, mailer)
         assert {m["to"] for m in mails} == {f"{uid}@example.test" for uid in reached}
     _scenario(check)
 
 
 @pytest.mark.parametrize("off,reached", [((), {"mum"}), (("kid",), {"mum"}), (("mum",), set())])
-def test_an_under_13_owners_guardian_receives_it_in_their_place(off, reached):
+@pytest.mark.parametrize("switch", ["email_enabled", "digest_enabled"])
+def test_an_under_13_owners_guardian_receives_it_in_their_place(switch, off, reached):
     async def check(db, mailer, mails):
         await family(db, status="under_13")
         if off:
-            await email_off(db, *off)
+            await email_off(db, *off, switch=switch)
         await D.run_daily_digest_pass(db, mailer)
         assert {m["to"] for m in mails} == {f"{uid}@example.test" for uid in reached}
     _scenario(check)
 
 
-def test_one_guardian_with_email_off_leaves_the_other_copied():
+@pytest.mark.parametrize("switch", ["email_enabled", "digest_enabled"])
+def test_one_guardian_with_their_switch_off_leaves_the_other_copied(switch):
     async def check(db, mailer, mails):
         await family(db, guardians=("mum", "dad"))
-        await email_off(db, "mum")
+        await email_off(db, "mum", switch=switch)
         await D.run_daily_digest_pass(db, mailer)
         assert {m["to"] for m in mails} == {"kid@example.test", "dad@example.test"}
     _scenario(check)
@@ -196,10 +199,11 @@ def test_a_minors_send_me_doesnt_reach_a_guardian_who_turned_email_off(status, s
     _scenario(check)
 
 
-def test_a_minors_send_me_stands_over_their_own_switch():
+@pytest.mark.parametrize("switch", ["email_enabled", "digest_enabled"])
+def test_a_minors_send_me_stands_over_their_own_switch(switch):
     async def check(db, mailer, mails):
         await family(db)
-        await email_off(db, "kid")
+        await email_off(db, "kid", switch=switch)
         await D.send_digest_to_owner(db, mailer, "kid")
         assert {m["to"] for m in mails} == {"kid@example.test", "mum@example.test"}
     _scenario(check)
@@ -216,7 +220,26 @@ def test_the_delivery_record_says_what_really_happened():
         await email_off(db, "kid")
         await db.notification_preferences.delete_one({"user_id": "mum"})
         out = await D._resolve_owner_email(db, "kid", "owner_digest", recurring=True)
-        assert [d["user_id"] for d in out["deliveries"]] == ["mum"] and {"user_id": "kid", "reason": "held_email_off"} in out["held"]
+        assert [d["user_id"] for d in out["deliveries"]] == ["mum"] and {"user_id": "kid", "reason": "held_switched_off"} in out["held"]
+    _scenario(check)
+
+
+def test_a_guardian_who_paused_the_digest_isnt_copied_on_a_wards_send_me():
+    async def check(db, mailer, mails):
+        await family(db)
+        await email_off(db, "mum", switch="digest_enabled")
+        assert (await D.send_digest_to_owner(db, mailer, "kid"))["reason"] == "held_guardian_undeliverable" and mails == []
+    _scenario(check)
+
+
+def test_the_switch_stops_only_a_digest_not_other_mail_through_the_chokepoint():
+    from core.minor_communication import resolve_delivery_recipients
+
+    async def check(db, mailer, mails):
+        await family(db)
+        await email_off(db, "kid", switch="digest_enabled")
+        out = await resolve_delivery_recipients(db, channel="email", recipient_user_ids=["kid"], source={"kind": "other", "id": "kid"})
+        assert {d["user_id"] for d in out["deliveries"]} == {"kid", "mum"}
     _scenario(check)
 
 

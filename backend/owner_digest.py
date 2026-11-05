@@ -506,13 +506,15 @@ async def _resolve_owner_email(db, owner_user_id: str, kind: str, *, recurring: 
     owner receives it with their guardians copied; an under-13 or
     unknown-age owner's guardians receive it in their place; a held owner
     gets nothing on this channel and the reason is returned. Each person's
-    Email switch governs mail to them. "Send me" is the owner's own request, so
-    it isn't a ``recurring`` send and only their switch steps aside."""
+    Email and digest switches govern mail to them (lead, 4 Nov 2026), so an
+    owner's pause leaves their guardian's copy alone. "Send me" is the owner's
+    own request, so it isn't a ``recurring`` send and only their switches step
+    aside."""
     from core.minor_communication import resolve_delivery_recipients
     return await resolve_delivery_recipients(
         db, channel="email", recipient_user_ids=[owner_user_id],
         source={"kind": kind, "id": owner_user_id}, template=None,
-        honour_email_off=True, requested_by=None if recurring else owner_user_id)
+        off_switches=("email_enabled", "digest_enabled"), requested_by=None if recurring else owner_user_id)
 
 
 async def _send_to_all(mailer, deliveries, *, subject: str, html: str, text: str):
@@ -647,12 +649,6 @@ async def run_daily_digest_pass(db, mailer) -> dict:
     sent = 0
     skipped = 0
     for o in owners:
-        prefs = await db.notification_preferences.find_one(
-            {"user_id": o["id"]}, {"_id": 0},
-        )
-        if prefs and prefs.get("digest_enabled") is False:
-            skipped += 1
-            continue
         if await already_sent_today(db, o["id"], today_str):
             skipped += 1
             continue
@@ -907,12 +903,6 @@ async def run_weekly_recap_pass(db, mailer, now: Optional[datetime] = None) -> d
     sent = 0
     skipped = 0
     for o in owners:
-        prefs = await db.notification_preferences.find_one(
-            {"user_id": o["id"]}, {"_id": 0},
-        )
-        if prefs and prefs.get("digest_enabled") is False:
-            skipped += 1
-            continue
         if await already_sent_this_week(db, o["id"], week_key):
             skipped += 1
             continue
