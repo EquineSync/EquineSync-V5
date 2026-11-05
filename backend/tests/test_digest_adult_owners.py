@@ -244,7 +244,7 @@ def test_the_switches_stop_only_a_digest_not_other_mail_through_the_chokepoint(s
     _scenario(check)
 
 
-def test_a_paused_owner_misses_nothing_when_they_come_back():
+def test_a_held_send_writes_no_log_so_a_same_day_resume_still_sends():
     async def check(db, mailer, mails):
         await db.users.insert_one(person("own", "horse_owner", minor_status="adult"))
         await db.horses.insert_one(horse("h_own", "own"))

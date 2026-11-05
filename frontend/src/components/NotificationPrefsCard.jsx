@@ -116,9 +116,8 @@ function NotificationPrefsWorkspace() {
             <div>
               <div className="text-[13px] text-equine-ink">Morning digest</div>
               <div className="text-[11.5px] text-equine-inkMuted max-w-md">
-                {minorOwner ? "One calm email each morning summarising your horse's care, and a Sunday recap. Pause yours anytime. Your guardian keeps getting theirs."
-                  : isOwner ? "One calm email each morning summarising your horse's care, and a Sunday recap. Pause both anytime."
-                  : "If you own a horse or are a child's guardian, one calm email each morning summarising its care, and a Sunday recap. Pause both anytime. A child you're guardian for only gets theirs while you get yours."}
+                {minorOwner ? "The morning digest and Sunday recap about your horse. A pause covers only your own copy. It doesn't change your guardian's."
+                  : `${isOwner ? "One calm email each morning summarising your horse's care" : "If you own a horse, or a child you're guardian for does, one calm email each morning summarising its care"}, and a Sunday recap. Pause both anytime. If you're a child's guardian, a pause can also hold their copy when no other guardian is getting one.`}
               </div>
             </div>
           </div>
