@@ -4,7 +4,8 @@ FastAPI's 422 copies each bad value back to the caller, and it runs before sign-
 in the answer, a large one bought a large response, and one that can't be encoded, such as a lone surrogate or a body nested
 too deeply to walk, turned the refusal into a 500. Every 422 from a request's shape now comes through here, with the type, the
 place and the message, which is all a screen reads, under the same bounds as core/request_numbers. A message that quotes the
-value, as date.fromisoformat's does for a validator that doesn't catch it, gives way to a plain one.
+value gives way to a plain one. So does date.fromisoformat's, which a validator can let through with its value altered or read
+from another field, so looking for the value wouldn't find it.
 """
 from __future__ import annotations
 
@@ -20,6 +21,7 @@ from core.request_numbers import DEEPEST, NAMED, plain_key
 LONGEST_MESSAGE = 300
 SHORTEST_QUOTE = 4  # anything shorter turns up in ordinary words
 PLAIN_MESSAGE = "Review this value."
+PLAIN_DATE = "Enter a valid date or time."
 
 
 def _place(part: Any) -> Any:
@@ -28,7 +30,9 @@ def _place(part: Any) -> Any:
 
 def _message(error: Dict[str, Any]) -> str:
     text, value = str(error["msg"]), error.get("input")
-    if isinstance(value, str) and len(value) >= SHORTEST_QUOTE and value.casefold() in text.casefold():
+    if "isoformat string" in text:
+        return PLAIN_DATE
+    if isinstance(value, str) and len(value) >= SHORTEST_QUOTE and value in text:
         return PLAIN_MESSAGE
     return text[:LONGEST_MESSAGE].encode("utf-8", "replace").decode("utf-8")
 

@@ -250,11 +250,43 @@ def test_a_lone_surrogate_reads_as_broken_json(small, body):
     assert response.status_code == 422 and response.json()["detail"][0]["type"] == "json_invalid"
 
 
-def test_a_lone_surrogate_past_python_s_reach_is_still_found():
+def test_a_lone_surrogate_past_python_s_reach_is_still_found(monkeypatch):
+    monkeypatch.setattr(request_numbers, "DEEPEST_STORED", 10 ** 6)
     nested = "\ud800"
     for _ in range(20000):
         nested = [nested]
     assert request_numbers._cant_be_stored(nested)
+
+
+@pytest.mark.parametrize("wrap", [("[", "]"), ('{"a":', "}")], ids=["list", "dict"])
+def test_a_body_too_deep_to_store_reads_as_broken_json(wrap):
+    deep = request_numbers.DEEPEST_STORED + 1
+    with pytest.raises(ValueError):
+        request_numbers.parse((wrap[0] * deep + "1" + wrap[1] * deep).encode())
+    within = request_numbers.DEEPEST_STORED
+    assert request_numbers.parse((wrap[0] * within + "1" + wrap[1] * within).encode()) is not None
+
+
+def test_a_body_exactly_at_the_limit_is_walked_and_reads():
+    within = request_numbers.DEEPEST_STORED - 1
+    body = '{"b": [1], "a": ' + "[" * within + "1" + "]" * within + "}"  # enough brackets to be walked
+    assert request_numbers.parse(body.encode())["b"] == [1]
+
+
+def test_many_rows_aren_t_mistaken_for_depth():
+    body = json.dumps([{"a": [i]} for i in range(500)]).encode()
+    assert len(request_numbers.parse(body)) == 500
+
+
+@pytest.mark.parametrize("body", ['{"$ref": "x", "$id": 1}', '{"profile": {"notes": {"$ref": "x", "$id": 1}}}', '{"\\u0024ref": "x", "$id": 1}', '[{"$ref": 1}]'],
+                         ids=["bare", "nested", "escaped", "list"])
+def test_a_ref_key_reads_as_broken_json(body):
+    with pytest.raises(ValueError):
+        request_numbers.parse(body.encode())
+
+
+def test_text_that_only_mentions_a_ref_reads_as_it_did():
+    assert request_numbers.parse(b'{"note": "$ref", "$id": 1}') == {"note": "$ref", "$id": 1}
 
 
 @pytest.mark.parametrize("body", ['{"a\\u0000b": 1}', '{"x": [{"\\u0000": 1}]}'], ids=["key", "nested"])
@@ -291,7 +323,7 @@ def test_a_body_with_no_such_escape_isn_t_walked(small, monkeypatch):
         raise AssertionError("an ordinary body was walked")
 
     monkeypatch.setattr(request_numbers, "_cant_be_stored", walked)
-    assert small.post("/direct", content='{"a": ["\\u00e9", 1.5]}', headers=JSON_HEADERS).status_code == 200
+    assert small.post("/direct", content='{"a": ["caf\u00e9", 1.5]}'.encode(), headers=JSON_HEADERS).status_code == 200
 
 
 def test_a_key_sent_twice_still_gets_a_refusal_that_names_something(small):

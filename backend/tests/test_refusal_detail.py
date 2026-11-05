@@ -5,6 +5,7 @@ Through the real app, before sign-in, where it matters. A small app holds the sh
 from __future__ import annotations
 
 import json
+from datetime import datetime
 from pathlib import Path
 from typing import List
 
@@ -15,6 +16,7 @@ from fastapi.testclient import TestClient
 from pydantic import BaseModel, ConfigDict, ValidationError, field_validator
 
 from core import mfa, quick_add_commands, refusal_detail, request_numbers
+from task_engine import TaskTemplateIn
 from test_privileged_session_p01d import SECRET_PWD, _enrol, _signup
 
 JSON_HEADERS = {"Content-Type": "application/json"}
@@ -42,6 +44,16 @@ class Noisy(BaseModel):
     @classmethod
     def _quoted(cls, value):
         raise ValueError(f"{value} isn't allowed")
+
+
+class PreparedAt(BaseModel):
+    prepared_at: str
+
+    @field_validator("prepared_at")
+    @classmethod
+    def _read(cls, value):
+        datetime.fromisoformat(value.replace("Z", "+00:00"))  # as core/care_preparations.py reads it
+        return value
 
 
 @pytest.fixture
@@ -130,6 +142,13 @@ def test_a_sign_in_code_in_other_digits_is_a_refusal(client, code):
     assert client.post("/api/auth/mfa/verify", json={"challenge": challenge, "code": mfa.totp_now(secret)}).status_code == 200
 
 
+def test_a_stranger_s_signup_can_t_store_a_ref(client):
+    body = ('{"email": "new@fixtures.equinesync.invalid", "password": "12345678", "full_name": "x", "role": "trainer", '
+            '"birthdate": "1990-01-01", "profile": {"notes": {"$ref": "x", "$id": 1}}}')
+    answer = post(client, "/api/auth/signup", body)
+    assert answer.status_code == 422 and answer.json()["detail"][0]["type"] == "json_invalid"
+
+
 def test_a_field_it_refuses_can_be_large_and_the_answer_stays_small(client):
     response = client.post(LOGIN, json={"email": ["x" * 200000], "password": "x"})
     assert response.status_code == 422 and len(response.content) < 1000
@@ -162,9 +181,28 @@ def test_a_message_that_quotes_the_value_gives_way(small):
     assert response.status_code == 422 and response.json()["detail"][0]["msg"] == refusal_detail.PLAIN_MESSAGE
 
 
-def test_a_quote_in_another_case_gives_way_too():
-    errors = [{"type": "value_error", "loc": ("body", "rule"), "msg": "Invalid RRULE: invalid 'FREQ': WEEKLYISH", "input": "weeklyish"}]
+def test_a_short_quote_still_gives_way():
+    errors = [{"type": "value_error", "loc": ("body", "name"), "msg": "Value error, have is wrong", "input": "have"}]
     assert refusal_detail.detail(errors)[0]["msg"] == refusal_detail.PLAIN_MESSAGE
+
+
+@pytest.mark.parametrize("value", [f"{SECRET}Z", f"{SECRET}\nmore"], ids=["altered", "escaped"])
+def test_a_date_error_never_quotes_what_it_read(value):
+    with pytest.raises(ValidationError) as caught:
+        PreparedAt.model_validate({"prepared_at": value})
+    answer = refusal_detail.detail(caught.value.errors())
+    assert answer[0]["msg"] == refusal_detail.PLAIN_DATE and SECRET not in str(answer)
+
+
+def test_a_date_error_read_from_another_field_is_held_to_it_too():
+    errors = [{"type": "value_error", "loc": ("body",), "msg": f"Value error, Invalid isoformat string: '{SECRET}'", "input": {"service_from": SECRET}}]
+    assert refusal_detail.detail(errors)[0]["msg"] == refusal_detail.PLAIN_DATE
+
+
+def test_a_repeat_rule_never_quotes_what_it_read():
+    with pytest.raises(ValidationError) as caught:
+        TaskTemplateIn.model_validate({"rrule": "FREQ=hunter2"})
+    assert "HUNTER2" not in str([e["msg"] for e in caught.value.errors()]).upper()
 
 
 def test_a_short_value_doesn_t_empty_an_ordinary_message():

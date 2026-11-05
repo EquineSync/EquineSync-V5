@@ -12,8 +12,9 @@ most NAMED places, DEEPEST levels down, and LONGEST_KEY characters of a key, eac
 refusal names the body. A body nested past the parser's own limit reads as broken JSON, so it's an answer and not a 500. So
 does a lone surrogate: nothing after the parser can encode one, so a string holding one failed a MongoDB read or write and any
 response. A body is decoded strictly first, because json.loads on bytes lets a raw one through, and the escaped form is looked
-for after that. A real pair reads as one character, so it isn't one. A NUL in a key reads the same way, because MongoDB can't
-store it; in a value it can.
+for after that. A real pair reads as one character, so it isn't one. Three more shapes read the same way, because of what
+MongoDB does with them: a NUL in a key can't be stored, though in a value it can; a body nested past DEEPEST_STORED can't either;
+and a $ref key comes back as a DBRef object, so one stored by a stranger at signup would fail every list holding that row.
 """
 from __future__ import annotations
 
@@ -30,6 +31,7 @@ MESSAGE = "Input should be a finite number"
 NAMED = 10
 DEEPEST = 8
 LONGEST_KEY = 32
+DEEPEST_STORED = 90  # MongoDB stops at 100 levels, and a record wraps what it was sent
 LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 _NOT_FINITE = object()
 
@@ -52,19 +54,21 @@ def _places(value: Any, where: Tuple[Any, ...] = ()) -> Iterator[Tuple[Any, ...]
 
 
 def _cant_be_stored(data: Any) -> bool:
-    waiting = [data]  # not recursive: the parser reads far deeper than Python can walk on 3.12
+    waiting = [(data, 0)]  # not recursive: the parser reads far deeper than Python can walk on 3.12
     while waiting:
-        value = waiting.pop()
+        value, depth = waiting.pop()
+        if depth > DEEPEST_STORED:
+            return True
         if isinstance(value, str):
             if LONE_SURROGATE.search(value):
                 return True
         elif isinstance(value, dict):
-            if any("\x00" in key for key in value):
+            if "$ref" in value or any("\x00" in key for key in value):
                 return True
-            waiting.extend(value.keys())
-            waiting.extend(value.values())
+            waiting.extend((key, depth) for key in value)
+            waiting.extend((item, depth + 1) for item in value.values())
         elif isinstance(value, list):
-            waiting.extend(value)
+            waiting.extend((item, depth + 1) for item in value)
     return False
 
 
@@ -91,7 +95,7 @@ def parse(body: bytes) -> Any:
         # A key sent twice can overwrite the value that was found, so there may be no place left to name.
         places = list(islice(_places(data), NAMED)) or [()]
         raise HTTPException(422, [{"type": "finite_number", "loc": ["body", *where], "msg": MESSAGE} for where in places])
-    if ("\\ud" in text or "\\uD" in text or "\\u0000" in text) and _cant_be_stored(data):
+    if ("\\u" in text or "$ref" in text or text.count("[") + text.count("{") > DEEPEST_STORED) and _cant_be_stored(data):
         raise json.JSONDecodeError("Can't be stored", "", 0)
     return data
 
