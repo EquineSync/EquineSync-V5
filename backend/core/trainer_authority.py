@@ -28,6 +28,10 @@ ends, and a suspended owner's keeps running. A suspended guardian no longer spea
 counting until they are reinstated. Its row stays as it was unless someone else on the owner side grants the same
 thing afresh, which retires it (``_live_grant``).
 
+``health_review`` is the owner's direct path in the review chain (founder C90, 4 Nov 2026): an owner who is independently
+this trainer's client may let them review the horse's documents, without the barn owner's grant. It gives no authority
+here, so ``roster`` never reads it, and core/care_document_review.may_review is its only reader.
+
 The 25 Oct decision is about the granter. The other side is separate: when a barn ends a trainer's staff membership
 (core/staff_offboarding_apply; founder, Facilities session, 4 Nov 2026, received before 19:52:01Z: "Yes, add it"), the
 grants that trainer holds at that barn end for good and the owner is told, so a re-invite brings nothing back. Grants a
@@ -46,13 +50,14 @@ from core import facility_features
 
 FEATURE = "trainer_authority"
 GRANTS = "trainer_horse_grants"
-CARE_CHANGES, RECOMMEND = "care_changes", "recommend"
+CARE_CHANGES, RECOMMEND, HEALTH_REVIEW = "care_changes", "recommend", "health_review"
 KINDS = {
     CARE_CHANGES: "May change this horse's care and turnout",
     RECOMMEND: "May keep recommending care for this horse",
+    HEALTH_REVIEW: "May review this horse's health documents",
 }
 ADJUST, RECOMMENDING = "adjust", "recommend"
-ACCOUNT_ENDED = "account_ended"
+ACCOUNT_ENDED, REVIEW_LAPSED = "account_ended", "review_no_longer_stands"
 TRAINER_LEFT = "trainer_left_barn"
 # C72 Q2 (founder, open): the barn's plain trainer assignment on the horse record does not count yet.
 ASSIGNMENT_COUNTS = False
@@ -238,6 +243,65 @@ async def _current_trainer(db, barn_id: str, trainer_id: Any) -> Dict[str, Any]:
     return person
 
 
+async def _active_link(db, **match) -> Dict[str, Any] | None:
+    from core import trainer_clients
+    return await db[trainer_clients.LINKS].find_one({**match, "live": True, "state": trainer_clients.ACTIVE}, {"_id": 0})
+
+
+async def _review_link(db, barn_id: str, user: Dict[str, Any], horse: Dict[str, Any], trainer_id: str) -> Dict[str, Any]:
+    """The client link a direct review authorization is given under: the giver's own, so a co-owner who is not this
+    trainer's client cannot give it, and given by the health grant's rule for who acts."""
+    from core import care_health_review_grant as health
+    if not await health._gives_here(db, user, horse, barn_id):
+        raise HTTPException(403, "Only the horse's owner can do this.")
+    link = await _active_link(db, barn_id=barn_id, trainer_user_id=trainer_id, client_user_id=user.get("id"))
+    if not link:
+        raise HTTPException(422, "You can let a trainer review only if you are their client.")
+    return link
+
+
+async def _retire_review(db, row: Dict[str, Any]) -> None:
+    """On the row and on the dict passed in, as ``_standing`` does."""
+    ended = {**_ended_fields(), "lapsed": REVIEW_LAPSED}
+    await db[GRANTS].update_one({"id": row["id"], "active": True}, {"$set": ended})
+    row.update(ended)
+
+
+async def _review_stands(db, horse: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """A direct review authorization counts while the very link it was given under is active, so ending the link ends it
+    and a new link brings nothing back; while nothing has moved the horse or changed hands since, undone or not; and
+    while its giver can still give it. Membership isn't read: a suspended owner's keeps running, and ``_standing`` has
+    already seen to an ended one. A row that can never count again is retired here, because a live row holds the horse
+    back from a merge: its link has gone and ``end_review_for_link`` may not have reached it, or the stamps say it moved
+    or changed hands, which nothing clears. One whose giver can't act today stays: a guardian's link can recover."""
+    from core import care_health_review_grant as health
+    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION
+    if not await _active_link(db, id=row.get("client_link_id")):
+        await _retire_review(db, row)
+        return False
+    if health.changed_since(horse, row.get("granted_at")):
+        await _retire_review(db, row)
+        return False
+    granter = await db.users.find_one({"id": row.get("granted_by_user_id")}, PRINCIPAL_STATUS_PROJECTION)
+    return bool(granter) and await health._acts(db, granter, horse)
+
+
+async def end_review_for_link(db, link_id: str) -> None:
+    """The client link ended, so what was given under it ends on the row too: ``_review_stands`` has already stopped it
+    counting, and a live row would go on holding the horse back from a merge."""
+    await db[GRANTS].update_many({"client_link_id": link_id, "active": True},
+                                 {"$set": {**_ended_fields(), "lapsed": REVIEW_LAPSED}})
+
+
+async def may_review_directly(db, horse: Dict[str, Any], trainer_id: Any) -> bool:
+    """C90: this horse's owner, as this trainer's client, authorized them to review its documents."""
+    if not enabled():
+        return False
+    row = await db[GRANTS].find_one({"barn_id": horse.get("barn_id"), "horse_id": horse.get("id"), "trainer_user_id": trainer_id,
+                                     "kind": HEALTH_REVIEW, "active": True}, {"_id": 0})
+    return bool(row and await _standing(db, [row]) and await _review_stands(db, horse, row))
+
+
 def _view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "horse_id", "trainer_user_id", "trainer_name", "kind", "active",
                                      "granted_at", "granted_by_user_id", "revoked_at", "revoked_by_user_id", "lapsed")} | {
@@ -263,7 +327,9 @@ async def list_grants(db, barn_id: str, user: Dict[str, Any], horse_id: str) -> 
     await _standing(db, [r for r in rows if r.get("active")])
     out = []
     for r in rows:  # in_force: an active grant counts only while its granter still speaks for the horse
-        in_force = bool(r.get("active")) and await _owner_side(db, {"id": r.get("granted_by_user_id")}, horse, barn_id)
+        # Review is read first: it retires a dead row, and after a sale its giver no longer speaks for the horse.
+        stands = not (r.get("active") and r.get("kind") == HEALTH_REVIEW) or await _review_stands(db, horse, r)
+        in_force = stands and bool(r.get("active")) and await _owner_side(db, {"id": r.get("granted_by_user_id")}, horse, barn_id)
         out.append({**_view(r), "in_force": in_force})
     return out
 
@@ -273,17 +339,22 @@ async def grant(db, barn_id: str, user: Dict[str, Any], horse_id: str, body: Dic
     await _acting_owner_side(db, user, horse, barn_id)
     kind = body.get("kind")
     if kind not in KINDS:
-        raise HTTPException(422, "kind is care_changes or recommend.")
+        raise HTTPException(422, "kind is care_changes, recommend or health_review.")
     trainer = await _current_trainer(db, barn_id, body.get("trainer_user_id"))
     if trainer["id"] == user.get("id"):
         raise HTTPException(422, "A trainer who owns the horse needs no grant.")
+    link = await _review_link(db, barn_id, user, horse, trainer["id"]) if kind == HEALTH_REVIEW else None
     await ensure_indexes(db)
     live = await _live_grant(db, barn_id, horse, trainer["id"], kind)
+    if live and link and not await _review_stands(db, horse, live):  # given under an earlier link: a replay would count for nothing
+        await _retire_review(db, live)
+        live = None
     if live:
         return {**_view(live), "replayed": True}
     row = {"id": f"tag_{uuid.uuid4().hex}", "barn_id": barn_id, "horse_id": horse["id"], "trainer_user_id": trainer["id"],
            "trainer_name": trainer["name"], "kind": kind, "active": True, "granted_at": _now(),
-           "granted_by_user_id": user.get("id"), "revoked_at": None, "revoked_by_user_id": None}
+           "granted_by_user_id": user.get("id"), "revoked_at": None, "revoked_by_user_id": None,
+           **({"client_link_id": link["id"]} if link else {})}
     from pymongo.errors import DuplicateKeyError
     try:
         await db[GRANTS].insert_one(dict(row))

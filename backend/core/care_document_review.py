@@ -79,8 +79,9 @@ QUEUE_LIMIT = 200
 # Who reviews, in this one place (founder C90, restated 4 Nov 2026): a chain. The horse's owner grants the barn owner, and
 # admin stands as the barn owner here, as in FD-27. A trainer reviews a horse enrolled in their program, with no grant
 # (founder, 4 Nov). Grooms and working students do not review (C100). Managers and trainers also come in by the barn
-# owner's delegation, which reaches a horse only under its grant. Review is listing, opening and accepting, and nothing
-# wider (C90 Option A).
+# owner's delegation, which reaches a horse only under its grant. An owner who is a trainer's client may authorize that
+# trainer directly, with no barn owner's grant (core/trainer_authority.may_review_directly). Review is listing, opening
+# and accepting, and nothing wider (C90 Option A).
 BY_GRANT = frozenset({"barn_owner", "admin"})
 BY_ENROLMENT = frozenset({"trainer"})
 BY_DELEGATION = frozenset({"barn_manager", "trainer"})
@@ -104,7 +105,8 @@ async def may_review(db, user: Mapping[str, Any], horse: Mapping[str, Any]) -> b
         return False
     if await grants._own_right(db, user, horse) or await grants._acts(db, user, horse):
         return False
-    if role in BY_ENROLMENT and await trainer_authority.is_enrolled(db, barn_id, user.get("id"), horse.get("id")):
+    if role in BY_ENROLMENT and (await trainer_authority.is_enrolled(db, barn_id, user.get("id"), horse.get("id"))
+                                 or await trainer_authority.may_review_directly(db, horse, user.get("id"))):
         return True
     if role in BY_DELEGATION and not await delegation.stands(db, barn_id, user.get("id")):
         return False
