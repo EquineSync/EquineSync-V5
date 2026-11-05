@@ -154,8 +154,4 @@ def test_weekly_send_me_non_owner_forbidden():
 
 def test_weekly_admin_run_now(admin_h):
     r = requests.post(f"{API}/admin/weekly-recap/run-now", headers=admin_h, timeout=30)
-    assert r.status_code == 200
-    data = r.json()
-    assert data.get("kind") == "weekly"
-    assert "for_week" in data
-    assert "sent" in data and "skipped" in data
+    assert r.status_code == 403     # a pass reaches every barn, so it's a platform operator's

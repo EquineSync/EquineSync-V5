@@ -550,7 +550,8 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             # FF-07-R004: a lessee through the lease itself, not the horse's lessee_user_ids.
             from core.provider_lessee_reads import is_active_lessee
             lessee = await is_active_lessee(db, user, horse)
-            owner = lessee or user["id"] in [horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or [])]
+            from core.leasee_grants import is_owner_of
+            owner = lessee or is_owner_of(user, horse)
             # B7-5, as horse_ledger's owner request contract: a verified guardian through a link that stands.
             from core import care_item_instructions as cii
             guardian = lessee or (role == "parent" and await cii.guardian_of_minor_owner(db, user, horse, barn))

@@ -114,6 +114,10 @@ class _Cursor:
     def __init__(self, rows):
         self.rows = rows
 
+    def limit(self, count):
+        self.rows = self.rows[:count]
+        return self
+
     def sort(self, field, direction=1):
         self.rows.sort(key=lambda r: str(_get(r, field) or ""), reverse=direction < 0)
         return self
@@ -137,6 +141,9 @@ class _Coll:
         name = options.get("name", "_".join(f"{key}_{direction}" for key, direction in keys))
         self.indexes[name] = {"key": keys, **options}
         return name
+
+    async def count_documents(self, query):
+        return len(self.find(query).rows)
 
     def find(self, query=None, projection=None):
         return _Cursor([r for r in self.rows if _matches(r, query or {})])

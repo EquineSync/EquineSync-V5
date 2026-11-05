@@ -69,8 +69,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.permissions import require_permission
         from core.tenancy import resolve_barn_id
         require_permission(user, ops.STAFF_CAP)
-        doc = await db[ops.PURCHASERS].find_one({"barn_id": resolve_barn_id(user)}, {"_id": 0}) or {"user_ids": [], "version": 0}
-        return {"user_ids": doc.get("user_ids") or [], "version": doc.get("version", 0)}
+        barn_id = resolve_barn_id(user)
+        doc = await db[ops.PURCHASERS].find_one({"barn_id": barn_id}, {"_id": 0}) or {"user_ids": [], "version": 0}
+        ids = doc.get("user_ids") or []
+        return {"user_ids": ids, "version": doc.get("version", 0), "people": await ops.purchaser_people(db, user, barn_id, ids)}
 
     @router.put(f"{root}/purchasers")
     async def set_purchasers(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):

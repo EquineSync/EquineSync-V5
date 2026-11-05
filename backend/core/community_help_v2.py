@@ -207,7 +207,7 @@ async def reporter_still_eligible(db, barn_id: str, report: Dict[str, Any]) -> O
     reporter = await _reporter_in_barn(db, barn_id, reporter)
     if reporter is None:
         return "The member who reported this is no longer a member of this barn."
-    scope = await ch.resolve_member_scope(db, barn_id, reporter)
+    scope = await ch.resolve_member_scope(db, barn_id, reporter, writing=True)
     if not ch.scope_is_active(scope):
         return "The member who reported this has left community help."
     task = await db.tasks.find_one({"id": report.get("task_id"), "barn_id": barn_id}, {"_id": 0, "linked_horse_ids": 1})

@@ -345,9 +345,10 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
             {"barn_id": barn_id, "$or": id_or_email_clauses}, {"_id": 0}
         ).to_list(2000)
 
+    from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
     out["horses_owned_reference"] = (
         await db.horses.find(
-            {"barn_id": barn_id, "owner_user_id": uid}, {"_id": 0, "id": 1, "name": 1}
+            {"barn_id": barn_id, **owner_clause(uid)}, {"_id": 0, "id": 1, "name": 1}
         ).to_list(2000)
         if uid
         else []

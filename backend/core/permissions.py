@@ -38,7 +38,6 @@ CAPABILITIES: Dict[str, Set[str]] = {
     "service_request:approve": {"admin", "barn_manager", "trainer"},
     "service_request:decline": {"admin", "barn_manager", "trainer"},
     "digest:read_own": {"horse_owner"},
-    "digest:admin": {"admin", "barn_manager"},
     "admin:access": {"admin"},
     # Phase 4D — barn provisioning (founder/platform admin). The route ALSO
     # enforces caller-in-primary until a real superadmin role exists.
@@ -174,7 +173,6 @@ _DENY_MESSAGES: Dict[str, str] = {
     "service_request:approve": "Insufficient role to approve service requests",
     "service_request:decline": "Insufficient role to decline service requests",
     "digest:read_own": "Owner accounts only",
-    "digest:admin": "Admin/Manager only",
     "admin:access": "Admin only",
     "barn:create": "Admin access required to create barns",
     "audit:read": "Admin/Manager access required to view audit logs",

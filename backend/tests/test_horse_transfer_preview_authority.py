@@ -170,6 +170,14 @@ def test_preview_current_authority_permitted_and_owner_safe(preview_case, actor)
     assert case.db.rows == before
 
 
+@pytest.mark.parametrize("field,value", [("owner_user_id", "named"), ("owner_user_ids", ["named"])])
+def test_preview_admits_an_owner_named_in_any_field(preview_case, field, value):
+    case = preview_case
+    case.actor = {"id": "named", "role": "horse_owner", "barn_id": "source"}
+    case.horse[field] = value
+    assert case.preview()["identity_public"]["id"] == "preview-horse"
+
+
 @pytest.mark.parametrize("actor", [
     {"id": "recipient", "role": "horse_owner", "barn_id": "destination"},
     {"id": "recipient", "role": "horse_owner", "barn_id": "source"},

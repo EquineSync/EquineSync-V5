@@ -33,7 +33,7 @@ from core.tenancy import BARN_PROFILE_FIELDS, find_barn_doc, write_barn_profile
 from core import audit
 from core import onboarding_commands as commands
 from core import csv_import_receipts as csv_receipts
-from core.inventory_stock import confirmed_quantity, inventory_read_projection
+from core.inventory_stock import confirmed_quantity, inventory_view_for
 
 
 ONBOARDING_STEPS: List[Dict[str, Any]] = [
@@ -705,7 +705,7 @@ def build_router(*, db, get_current_user, require_setup_role, roles: List[str],
     async def list_inventory(user=Depends(get_current_user)):
         # Archived items keep their record and history but leave the list.
         items = await list_collection("inventory", barn_filter(user, {"archived_at": {"$exists": False}}))
-        return [inventory_read_projection(item) for item in items]
+        return [inventory_view_for(user, item) for item in items]
 
     @router.get("/inventory/capabilities")
     async def inventory_capabilities(user=Depends(get_current_user)):

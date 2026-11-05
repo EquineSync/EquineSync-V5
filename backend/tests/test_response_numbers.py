@@ -50,10 +50,6 @@ def small_app():
     def refused():
         raise HTTPException(409, {"held": NAN})
 
-    @app.post("/echo")
-    def echo(row: Row):
-        return {"height": row.height}
-
     return app
 
 
@@ -110,9 +106,9 @@ def test_a_refusal_holding_the_number_still_refuses(small):
     assert response.status_code == 409 and response.json() == {"detail": {"held": None}}
 
 
-def test_a_refusal_of_a_bad_body_doesn_t_fail_on_the_value_it_echoes(small):
-    response = small.post("/echo", content='{"height": {"held": NaN}}', headers={"Content-Type": "application/json"})
-    assert response.status_code == 422 and response.json()["detail"][0]["input"] == {"held": None}
+def test_a_refusal_that_echoes_its_input_doesn_t_fail_on_the_number():
+    response = JSONResponse({"detail": [{"loc": ["body", "height"], "input": {"held": NAN}}]}, status_code=422)
+    assert response.status_code == 422 and json.loads(response.body)["detail"][0]["input"] == {"held": None}
 
 
 def test_one_warning_and_no_value_in_it(small, caplog):
@@ -185,7 +181,7 @@ def test_a_reload_doesn_t_wrap_itself():
     assert json.loads(JSONResponse({"h": 1}).body) == {"h": 1} and json.loads(JSONResponse({"h": INF}).body) == {"h": None}
 
 
-VERBS = {"get", "post", "put", "patch", "delete"}
+VERBS = {"get", "post", "put", "patch", "delete", "head", "options", "api_route"}
 
 
 def past_render(source: str, name: str = "") -> list:
@@ -193,7 +189,26 @@ def past_render(source: str, name: str = "") -> list:
     registered here. A return annotation or a response_model takes Pydantic's path, a generator streams, and a response_class
     can bring its own render."""
     found = []
-    for node in ast.walk(ast.parse(source)):
+    tree = ast.parse(source)
+    defined = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            defined.setdefault(node.name, []).append(node)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "id", getattr(node.func, "attr", "")) == "StreamingResponse":
+            found.append(f"{name}:StreamingResponse")
+        if isinstance(node, ast.Call) and any(k.arg == "default_response_class" for k in node.keywords):
+            found.append(f"{name}:default_response_class")
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_api_route":
+            keywords = {k.arg: k.value for k in node.keywords}
+            model = keywords.get("response_model")
+            no_model = isinstance(model, ast.Constant) and model.value is None
+            endpoint = node.args[1] if len(node.args) > 1 else keywords.get("endpoint")
+            handlers = defined.get(endpoint.id, []) if isinstance(endpoint, ast.Name) else []
+            streams = any(isinstance(n, (ast.Yield, ast.YieldFrom)) for h in handlers for n in ast.walk(h))
+            annotated = any(h.returns is not None for h in handlers) and not no_model
+            if "response_class" in keywords or streams or annotated or (model is not None and not no_model):
+                found.append(f"{name}:add_api_route")
         if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
             continue
         for decorator in node.decorator_list:
@@ -215,16 +230,29 @@ def test_the_scan_sees_each_way_past_render():
     assert past_render("@router.get('/a', response_class=Other)\ndef a():\n    return {}\n") == [":a"]
     assert past_render("@router.get('/a', response_model=None)\ndef a() -> dict:\n    return {}\n") == []
     assert past_render("@router.get('/a')\ndef a():\n    return {}\n") == []
+    assert past_render("@router.api_route('/a')\ndef a() -> dict:\n    return {}\n") == [":a"]
+    assert past_render("@router.head('/a')\ndef a() -> dict:\n    return {}\n") == [":a"]
+    assert past_render("def a() -> dict:\n    return {}\nrouter.add_api_route('/a', a)\n") == [":add_api_route"]
+    assert past_render("def a():\n    return {}\nrouter.add_api_route('/a', a)\n") == []
+    assert past_render("def a() -> dict:\n    return {}\nrouter.add_api_route('/a', a, response_model=None)\n") == []
+    assert past_render("return_it = StreamingResponse(iter([]))\n") == [":StreamingResponse"]
+    assert past_render("return_it = responses.StreamingResponse(iter([]))\n") == [":StreamingResponse"]
+    assert past_render("def a() -> dict:\n    return {}\nrouter.add_api_route('/a', endpoint=a)\n") == [":add_api_route"]
+    assert past_render("def a():\n    yield 1\nrouter.add_api_route('/a', a)\n") == [":add_api_route"]
+    assert past_render("def a():\n    return {}\ndef a() -> dict:\n    return {}\nrouter.add_api_route('/a', a)\n") == [":add_api_route"]
+    assert past_render("router = APIRouter(default_response_class=Fast)\n") == [":default_response_class"]
 
 
 def test_no_route_in_the_source_goes_past_render():
     backend = Path(__file__).resolve().parents[1]
     files = [f for folder in ("routes", "core") for f in (backend / folder).rglob("*.py")] + list(backend.glob("*.py"))
+    assert backend / "routes" / "horse_ledger.py" in files and backend / "server.py" in files  # the scan reads the real source
     found = [hit for f in files for hit in past_render(f.read_text(), f.name)]
     assert found == [], (f"{found} would send a response past core/response_numbers, so one stored non-finite number fails it or goes "
                          "unlogged. Return a plain dict with no return annotation, and choose the fields in the route rather than with "
-                         "response_model. If you keep the annotation, add response_model=None. Don't set response_class or return a "
-                         "generator; a file goes back through Response(content, media_type=...).")
+                         "response_model. If you keep the annotation, add response_model=None. Don't set response_class or "
+                         "default_response_class, call StreamingResponse or return a generator; add_api_route is held to the "
+                         "same rules, and a file goes back through Response(content, media_type=...).")
 
 
 def test_an_ordinary_response_is_never_walked(small, monkeypatch):

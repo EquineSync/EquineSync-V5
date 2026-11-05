@@ -113,7 +113,7 @@ class NotificationPrefsIn(BaseModel):
     inbox_enabled: bool = True
     email_enabled: bool = True
     push_enabled: bool = False
-    digest_enabled: bool = True  # owner-only; ignored for non-owner accounts
+    digest_enabled: bool = True  # the digest and recap: anyone a horse's record names as an adult owner
     # event_type -> categories list ([] = none, ["*"] = all)
     inbox_rules: Optional[dict] = None
     email_rules: Optional[dict] = None

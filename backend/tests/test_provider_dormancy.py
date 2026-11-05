@@ -323,7 +323,7 @@ def guardianship(db):
     db.users.update_one({"id": KID}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "s_do"}})
     db.student_profiles.insert_one({"id": "s_do", "barn_id": BARN, "minor_status": "minor_13_to_17", "user_id": KID})
     db.guardian_links.insert_one({"id": "gl_do", "barn_id": BARN, "guardian_user_id": GUARD,
-                                  "student_profile_id": "s_do", "status": "active", "authority_scopes": ["COMMUNICATION"]})
+                                  "student_profile_id": "s_do", "status": "active", "authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]})
     db.riders.insert_one({"id": "r_do", "barn_id": BARN, "student_profile_id": "s_do", "account_user_id": PAYER,
                           "minor_status": "minor_13_to_17"})
 
@@ -378,13 +378,35 @@ def test_a_guardian_whose_link_does_not_stand_decides_nothing(client, isolated_a
     assert db.horse_access_grants.find_one({"id": "do-g3"})["status"] == "active"
 
 
+def test_a_guardian_on_a_link_narrowed_to_leave_out_access_ends_nothing(client, isolated_app_database, enabled):
+    # Lead, 4 Nov 2026: withdrawing follows giving. The link still stands, so they may still be told.
+    db = seed(isolated_app_database)
+    guardianship(db)
+    db.guardian_links.update_one({"id": "gl_do"}, {"$set": {"authority_scopes": ["COMMUNICATION"]}})
+    run(client)
+    assert client.get(MINE, headers=h(GUARD)).json()["items"] == []
+    assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
+    assert db.horse_access_grants.find_one({"id": "do-g3"})["status"] == "active"
+
+
+def test_a_guardian_the_owner_removed_ends_nothing(client, isolated_app_database, enabled):
+    # FD-27: ending access is an access decision, and a guardian isn't an owner, so the removal reaches them.
+    db = seed(isolated_app_database)
+    guardianship(db)
+    db.horses.update_many({}, {"$set": {"removed_custodian_user_ids": [GUARD]}})
+    run(client)
+    assert client.get(MINE, headers=h(GUARD)).json()["items"] == []
+    assert client.post(f"{MINE}/{VET}/revoke", headers=h(GUARD)).status_code == 404
+    assert db.horse_access_grants.find_one({"id": "do-g3"})["status"] == "active"
+
+
 def test_a_disputed_duplicate_link_row_leaves_the_guardian_no_say(client, isolated_app_database, enabled):
     """A clean row beside a disputed one does not make a decider (lead, 1 Nov 2026: fail closed per pair)."""
     db = seed(isolated_app_database)
     guardianship(db)
     db.guardian_links.insert_one({"id": "gl_do_2", "barn_id": BARN, "guardian_user_id": GUARD,
                                   "student_profile_id": "s_do", "status": "active", "disputed": True,
-                                  "authority_scopes": ["COMMUNICATION"]})
+                                  "authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]})
     run(client)
     assert db.notifications.count_documents({"user_id": GUARD}) == 0
     assert client.get(MINE, headers=h(GUARD)).json()["items"] == []

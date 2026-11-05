@@ -364,7 +364,7 @@ def test_the_email_names_the_horse_and_never_carries_the_updates_text(monkeypatc
         await _publish(as_)
         payload = await D.build_digest_for_owner(db, "lease1")
         html, text = D.render_digest_html(payload, "https://app.example"), D.render_digest_text(payload)
-        assert "Owner updates" in html and "New update about Halo" in html and "https://app.example/my-horses" in html
+        assert "Owner updates" in html and "New update about Halo" in html and "https://app.example/dashboard" in html
         assert "OWNER UPDATES" in text and "New update about Halo" in text
         assert "good session" not in html and "good session" not in text
     _scenario(check)

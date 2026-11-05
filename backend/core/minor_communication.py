@@ -857,6 +857,7 @@ HELD_MINOR_RULE = "held_minor_rule"                     # under 13 or unknown ag
 HELD_GUARDIAN_UNDELIVERABLE = "held_guardian_undeliverable"  # canon §27: nothing goes to the minor alone
 HELD_NO_ADDRESS = "held_no_address"
 HELD_DUPLICATE_ADDRESS = "held_duplicate_address"  # a different user already delivered at this address
+HELD_EMAIL_OFF = "held_email_off"                       # this person turned email off
 HELD_CONTACT_RESTRICTION = "guardian_contact_restriction"   # Requirement A, refused before delivery
 AS_RECIPIENT = "recipient"
 AS_GUARDIAN_COPY = "guardian_copy"
@@ -1005,10 +1006,17 @@ async def _address_for(db: Any, user_id: str, channel: str) -> Optional[str]:
     return str(number).strip() or None if number else None
 
 
+async def _email_off(db: Any, user_id: str) -> bool:
+    prefs_coll = getattr(db, "notification_preferences", None)
+    prefs = await _find_one(prefs_coll, {"user_id": user_id}, {"_id": 0, "email_enabled": 1}) if prefs_coll is not None else None
+    return bool(prefs) and prefs.get("email_enabled") is False
+
+
 async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_ids: Iterable[Any],
                                       source: Dict[str, Any], template: Optional[str] = None,
                                       actor_user: Optional[Dict[str, Any]] = None,
-                                      request: Any = None) -> Dict[str, Any]:
+                                      request: Any = None, honour_email_off: bool = False,
+                                      requested_by: Optional[str] = None) -> Dict[str, Any]:
     """Resolve who an email or SMS may go to, and where, before anything is
     handed to Resend or Twilio.
 
@@ -1017,6 +1025,12 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
     caller to send, ``held`` (user id and reason), and ``policy``, the
     record to store beside ``minor_recipient_policy``: it names ids, rules
     and counts, never an address or content.
+
+    ``honour_email_off``: a routine email, which a person's own Email switch
+    stops for them (lead, 4 Nov 2026). It's read per person, so a minor's switch
+    leaves their guardian's copy alone, and a guardian with it off isn't copied,
+    which holds a 13 to 17 recipient as an unreachable guardian does.
+    ``requested_by`` asked for this mail, so their own switch doesn't stop it.
     """
     from core import minor_contact_restrictions as mcr  # local: avoids an import cycle
     if channel not in DELIVERY_CHANNELS:
@@ -1054,6 +1068,8 @@ async def resolve_delivery_recipients(db: Any, *, channel: str, recipient_user_i
             reason = HELD_NO_ADDRESS
         elif address.lower() in seen_addresses:
             reason = HELD_DUPLICATE_ADDRESS
+        elif honour_email_off and channel == CHANNEL_EMAIL and user_id != requested_by and await _email_off(db, user_id):
+            reason = HELD_EMAIL_OFF
         if reason:
             if hold:
                 held.append({"user_id": user_id, "reason": reason})

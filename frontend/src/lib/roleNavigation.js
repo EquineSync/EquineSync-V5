@@ -401,6 +401,9 @@ export const getRoleNavigation = (user) => {
           : [...nav, { label: "Personal", items: [billsEntry] }];
       }
     }
+    if (user?.purchase_orders === true) {  // named as a purchaser here: the server sets it for this barn only
+      nav = [...nav, { label: "Purchasing", items: [item("/purchase-orders", "Purchase orders", "clipboard")] }];
+    }
     if (user?.billing_capabilities?.manage_responsibilities) {
       nav = [...nav, { label: "Billing setup", items: [item("/billing/responsibilities", "Billing responsibilities", "billing")] }];
     }

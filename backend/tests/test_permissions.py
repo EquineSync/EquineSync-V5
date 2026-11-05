@@ -72,7 +72,7 @@ def _assert_capability(capability, allowed_roles, message):
 
 def test_phase4c_capabilities_registered():
     for cap in ["service_request:approve", "service_request:decline",
-                "digest:read_own", "digest:admin", "admin:access"]:
+                "digest:read_own", "admin:access"]:
         assert cap in CAPABILITIES
 
 
@@ -90,10 +90,6 @@ def test_service_request_decline_capability():
 
 def test_digest_read_own_capability():
     _assert_capability("digest:read_own", ("horse_owner",), "Owner accounts only")
-
-
-def test_digest_admin_capability():
-    _assert_capability("digest:admin", ("admin", "barn_manager"), "Admin/Manager only")
 
 
 def test_admin_access_capability():

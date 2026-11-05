@@ -839,6 +839,65 @@ def _horse_owner_id(horse: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+async def owns_in_own_right(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Named on the horse, or one of the people on an owner record it names (FF-07-R001): not through a guardian link."""
+    return is_owner_of(user, horse) or await fd08._on_owner_record(db, user.get("id"), horse)
+
+
+async def removed_from_horse(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """FD-27 for a route that decides: on the removed list and no owner. ``is_removed_custodian`` is sync, so it can't
+    see an owner record, and someone on one is an owner."""
+    return is_removed_custodian(user, horse) and not await fd08._on_owner_record(db, user.get("id"), horse)
+
+
+async def decides_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Who may authorize or withdraw access on a horse: an owner, or a minor owner's guardian through a link that keeps
+    ``GUARDIAN_GRANT_AUTHORITY_SCOPE`` (founder C104; lead, 4 Nov 2026: withdrawing follows giving, and a narrowed link
+    is respected), never someone the owner removed. A guardian isn't an owner, so the FD-27 list still reaches them."""
+    return not await removed_from_horse(db, user, horse) and await acts_as_owner(db, user, horse)
+
+
+REMOVAL_RECUSAL = "You're part of this transfer of care, so another owner decides it."
+
+
+async def recused_from_removal(db, user: Dict[str, Any], horse: Dict[str, Any], row: Dict[str, Any],
+                               successor_id: Optional[str] = None) -> bool:
+    """A guardian who is the custodian leaving, or the one taking over, leaves the decision to someone else. An owner
+    in their own right decides their own horse."""
+    return user.get("id") in (row.get("target_user_id"), successor_id) and not await owns_in_own_right(db, user, horse)
+
+
+async def _whose_standing(db, decider: Dict[str, Any], horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Whose account a decision rests on: the decider's own, or for a guardian the minor they act for (founder C104)."""
+    from core import care_item_instructions as cii
+    uid, barn_id = decider.get("id"), horse.get("barn_id") or ""
+    if await owns_in_own_right(db, decider, horse):
+        return decider
+    for minor in (await cii._minor_owners(db, horse, barn_id))[0]:
+        if await cii.guardian_stands_for_minor(db, uid, minor, fd08.GUARDIAN_GRANT_AUTHORITY_SCOPE):
+            return await db.users.find_one({"id": minor.get("user_id")}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
+    return decider
+
+
+async def other_owner_ids(db, horse: Dict[str, Any], user_id: Optional[str]) -> List[str]:
+    """Everyone else who owns the horse. Any one of them decides (founder C98), so each is told. An owner record stands
+    for its own people, never a paying-account link (founder C27): a notice to the record's id reaches nobody."""
+    from core.provider_care_reminders import owner_user_ids
+    named = owner_user_ids(horse)
+    records = {row["id"]: row for row in await db.owners.find(
+        {"id": {"$in": named}}, {"_id": 0, "id": 1, **{field: 1 for field in fd08.RECORD_PEOPLE_FIELDS}}).to_list(len(named))} if named else {}
+    people: List[str] = []
+    for uid in named:
+        row = records.get(uid)
+        if row is None:
+            people.append(uid)
+            continue
+        for field in fd08.RECORD_PEOPLE_FIELDS:
+            value = row.get(field)
+            people.extend(value if isinstance(value, list) else [value])
+    return list(dict.fromkeys(uid for uid in people if uid and uid != user_id))
+
+
 async def horse_owner_user(db, horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     owner_id = _horse_owner_id(horse)
     if not owner_id:
@@ -899,7 +958,7 @@ async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any
                               target_role=target_role, reason=reason, successor=successor, standing=standing,
                               now=current)
     from core.access_editor_commands import final_insert
-    if not doc.get("owner_user_id") or doc["owner_user_id"] == initiator.get("id"):
+    if not await other_owner_ids(db, horse, initiator.get("id")):
         await final_insert(db, REMOVAL_COLLECTION, doc)
     else: await db[REMOVAL_COLLECTION].insert_one(dict(doc))
     await audit.record(
@@ -954,7 +1013,8 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
 
     def entry(p):
         return {"id": p.get("id"), "full_name": p.get("full_name"), "role": p.get("role")}
-    targets = [entry(p) for p in people if not is_removed_custodian(p, horse) and not is_owner_of(p, horse)
+    owners = set(await other_owner_ids(db, horse, None))
+    targets = [entry(p) for p in people if not is_removed_custodian(p, horse) and p.get("id") not in owners
                and custodian_role_of(p, horse)]
     successors = [entry(p) for p in people if not is_removed_custodian(p, horse) and p.get("barn_id") == horse.get("barn_id")]
     home = {e["id"] for e in successors}
@@ -964,7 +1024,7 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
         rows = await db.users.find({"id": {"$in": guests}}, projection).to_list(len(guests))
         found = [entry({**p, "role": "barn_manager"}) for p in rows if principal_is_current(p)]
         successors += found
-        targets += [e for e in found if e["id"] not in {t["id"] for t in targets} and not is_owner_of(e, horse)]
+        targets += [e for e in found if e["id"] not in {t["id"] for t in targets} and e["id"] not in owners]
     key = lambda e: (str(e.get("full_name") or ""), str(e.get("id")))
     return {"targets": sorted(targets, key=key), "successors": sorted(successors, key=key)}
 
@@ -1008,7 +1068,7 @@ async def removal_impact(db, *, row: Dict[str, Any], horse: Dict[str, Any]) -> D
 async def current_custody(db, row: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
     """The custody the request's target holds of this horse now. Someone who has come to own it holds none to remove."""
     target = await db.users.find_one({"id": row.get("target_user_id")}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
-    return await custody_here(db, target, horse) if target and not is_owner_of(target, horse) else None
+    return await custody_here(db, target, horse) if target and not await owns_in_own_right(db, target, horse) else None
 
 
 async def grants_to_end(db, *, row: Dict[str, Any], horse: Dict[str, Any], ids: Iterable[str]) -> List[Dict[str, Any]]:
@@ -1044,7 +1104,7 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     stay (the owner may revoke them separately). Nothing is deleted."""
     current = now or now_utc()
     standing = row.get("account_standing") if row.get("status") == REMOVAL_APPROVING else \
-        await owner_account_standing(db, owner, horse.get("barn_id"))
+        await owner_account_standing(db, await _whose_standing(db, owner, horse), horse.get("barn_id"))
     if row.get("status") != REMOVAL_APPROVING and standing.get("dependent_on_facility"):
         history = list(row.get("history") or []) + [_history("blocked", owner.get("id"), current,
                                                               basis=standing.get("basis"))]
@@ -1089,7 +1149,7 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
             "account_standing": standing, "ended_grant_ids": end_ids, "history": history, "updated_at": iso(current)})
         row = {**row, "status": REMOVAL_APPROVING, "history": history}
     removed = list(horse.get(REMOVED_FIELD) or [])
-    if row["target_user_id"] not in removed and not is_owner_of({"id": row["target_user_id"]}, horse):
+    if row["target_user_id"] not in removed and not await owns_in_own_right(db, {"id": row["target_user_id"]}, horse):
         removed.append(row["target_user_id"])   # someone who came to own the horse since the request stays off the list
     horse_set: Dict[str, Any] = {REMOVED_FIELD: removed}
     if row.get("target_role") == "trainer" and _role(successor) == "trainer":
@@ -1120,12 +1180,14 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     return await db[REMOVAL_COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
 
 
-async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reason: Optional[str], request=None,
-                         now: Optional[datetime] = None) -> Dict[str, Any]:
+async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reason: Optional[str], horse: Dict[str, Any],
+                         request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
     current = now or now_utc()
     history = list(row.get("history") or []) + [_history("cancelled", actor.get("id"), current, reason=reason)]
+    # As request_removal: while another owner is still to be told, the notice is the action's final proof.
+    final = None if await other_owner_ids(db, horse, actor.get("id")) else {"id": row["id"], "status": REMOVAL_CANCELLED}
     await _claim_removal(db, row, {"status": REMOVAL_CANCELLED, "cancelled_at": iso(current), "history": history,
-                                   "updated_at": iso(current)}, final_result={"id": row["id"], "status": REMOVAL_CANCELLED})
+                                   "updated_at": iso(current)}, final_result=final)
     await audit.record(
         action="custodian_removal.cancelled", user=actor, request=request, barn_id=row.get("barn_id"),
         resource_type="custodian_removal_request", resource_id=row["id"],

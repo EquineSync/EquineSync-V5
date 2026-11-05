@@ -134,7 +134,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if not ch.is_member_role(user):
             _deny(user, what, "Community help is for rider, owner, and guardian accounts", request)
         # B31 (founder, 27 Oct): an alert needs only opting in, admitted to a program or not.
-        scope = await _member_scope(user) if admitted_only else await ch.resolve_alert_scope(db, resolve_barn_id(user), user)
+        scope = await (ch.resolve_member_scope if admitted_only else ch.resolve_alert_scope)(db, resolve_barn_id(user), user, writing=True)
         if scope.get("mode") == "not_admitted":
             _deny(user, what, "This community help program admits members by invitation or request; you are not admitted yet", request)
         if scope["mode"] == "off":
@@ -422,6 +422,10 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         if programs.enabled():
             # FF-22-R007 / QR-080: tasks needing a qualification the member lacks are not offered.
             tasks = [t for t in tasks if programs.task_allowed(scope, t)]
+        # Founder C103: a minor owner reads a task on their own horse without being the one to report it.
+        report_scope = await ch.resolve_member_scope(db, barn_id, user, writing=True)
+        report_task_ids = [t["id"] for t in tasks if ch.task_in_scope(report_scope, t)
+                           and (not programs.enabled() or programs.task_allowed(report_scope, t))]
         if v2.enabled():
             tasks = [v2.trim_board_task(t, scope) for t in tasks]
         horse_ids = sorted({h for t in tasks for h in t.get("linked_horse_ids") or []})
@@ -432,11 +436,13 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
         scope_horses = []
         # B31 (founder, 27 Oct): alerts need only opting in, so they are offered from the scope
         # before admission narrows it; tasks above still need admission.
-        alert_scope = await ch.resolve_alert_scope(db, barn_id, user)
+        alert_scope = await ch.resolve_alert_scope(db, barn_id, user, writing=True)
         if ch.scope_is_active(alert_scope):
             q: Dict[str, Any] = {"barn_id": barn_id, **NOT_MERGED}
             if alert_scope.get("horse_ids") is not None:
                 q["id"] = {"$in": list(alert_scope["horse_ids"])}
+            elif alert_scope.get("fenced_horse_ids"):
+                q["id"] = {"$nin": alert_scope["fenced_horse_ids"]}
             scope_horses = await db.horses.find(q, {"_id": 0, "id": 1, "name": 1}).sort("name", 1).to_list(500)
         my_reports = await db[ch.REPORTS_COLLECTION].find(
             {"barn_id": barn_id, "reported_by_user_id": user["id"]}, {"_id": 0},
@@ -448,6 +454,7 @@ def build_router(*, db, get_current_user, analytics_track=None) -> APIRouter:
             "scope": {"mode": scope["mode"], "covered_by": scope.get("covered_by"),
                       "horse_ids": scope.get("horse_ids"), "opted_in": scope.get("opted_in")},
             "tasks": tasks,
+            "report_task_ids": report_task_ids,
             "horses": {h["id"]: h.get("name") for h in horses},
             "alertable_horses": [{"id": h["id"], "name": h.get("name")} for h in scope_horses],
             "can_alert": ch.scope_is_active(alert_scope),

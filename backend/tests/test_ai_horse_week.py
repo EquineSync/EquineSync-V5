@@ -212,15 +212,15 @@ def test_points_from_health_records_are_marked_and_nothing_changes(on):
     assert [db.training.rows, db.vet_records.rows, db.owner_updates.rows] == before
 
 
-def test_removed_custodians_and_owner_user_id_only_are_refused_as_the_ledger_does(on):
+def test_the_removed_list_never_fences_an_owner_and_a_name_off_the_owner_fields_is_refused(on):
     db, _, client = setup()
     db.horses.rows[0]["removed_custodian_user_ids"] = ["owner-a"]
     assert client.get(ROOT + "/context?subject=h1").status_code == 200   # FD-27: the list never fences an owner
     db.horses.rows[0].pop("removed_custodian_user_ids")
     db.horses.rows[0]["owner_id"] = "someone-else"
-    db.horses.rows[0]["owner_user_id"] = "owner-a"
+    db.horses.rows[0]["trainer_id"] = "owner-a"
     assert client.get(ROOT + "/context?subject=h1").status_code == 404
-    db.horses.rows[0]["secondary_owner_ids"] = ["owner-a"]
+    db.horses.rows[0]["owner_user_id"] = "owner-a"   # founder C91: any field naming an owner
     assert client.get(ROOT + "/context?subject=h1").status_code == 200
 
 

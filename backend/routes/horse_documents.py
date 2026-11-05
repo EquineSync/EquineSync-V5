@@ -16,6 +16,7 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel, Field
 
 from core import audit
+from core import care_document_review
 from core import horse_documents as hdocs
 
 
@@ -70,7 +71,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "can_revoke": viewer == hdocs.VIEWER_OWNER or staff_writer,
                 "can_correct": viewer in (hdocs.VIEWER_OWNER, hdocs.VIEWER_PROVIDER),
                 # FF-31-R010: present only while the export is switched on.
-                **({"can_export": True} if _media_export_on() and not review_only and viewer != hdocs.VIEWER_MINOR_OWNER else {})}
+                **({"can_export": True} if _media_export_on() and not review_only and viewer != hdocs.VIEWER_MINOR_OWNER else {}),
+                # FF-10-R007 slice 3: present only while document review is switched on.
+                **(await care_document_review.list_flags(db, user, horse, viewer))}
 
     def _media_export_on() -> bool:
         from core import media_export
@@ -98,7 +101,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horses/{horse_id}/documents/upload-intent", status_code=201)
     async def create_upload_intent(horse_id: str, body: UploadIntentIn, request: Request, user=Depends(get_current_user)):
         horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)
-        from core import care_document_review  # FF-10-R007 slice 3: source dates required, when on
+        # FF-10-R007 slice 3: source dates required, when on
         review_fields = care_document_review.upload_fields(body.issued_at, body.expires_at, body.expiry)
         result = await hdocs.create_upload_intent(
             db, user, horse, viewer, kind=body.kind, filename=body.filename, mime_type=body.mime_type,

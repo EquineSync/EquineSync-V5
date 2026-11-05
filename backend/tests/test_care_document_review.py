@@ -340,6 +340,16 @@ def test_a_non_string_expiry_is_ignored_off_and_refused_on(client, world, monkey
     assert intent(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES, expiry=0).status_code == 201   # not stated
 
 
+def test_the_list_says_whether_review_is_on_and_who_may_accept(client, world, monkeypatch):
+    hid = world["hid"]
+    off = client.get(f"/api/horses/{hid}/documents", headers=world["mgr"]).json()
+    assert "review_required" not in off and "can_review" not in off   # off: the response is what it was
+    monkeypatch.setenv(review.ENV, "1")
+    for who, may in (("mgr", True), ("owner", False), ("prov", False)):
+        listed = client.get(f"/api/horses/{hid}/documents", headers=world[who]).json()
+        assert listed["review_required"] is True and listed["can_review"] is may, who
+
+
 def test_who_reviews_vets_farriers_and_a_horses_own_staff_do_not(client, world, on):
     db, hid, owner = world["db"], world["hid"], world["owner"]
     doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
@@ -418,22 +428,24 @@ def test_accept_refuses_a_changed_or_unavailable_document_and_writes_nothing(cli
     db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"status": "uploaded"}})
     assert post("missing-1", document_id="hdoc_none") == 404
     # The write itself is over the row read: a row that moved after the checks is refused, not overwritten.
-    source = review.accept_source
-
-    async def stale(*args):
-        row = await source(*args)
-        return {**row, "title": "As it was read"}
+    async def stale(_db, *args):   # the row as the checks read it, before whatever just happened to it
+        row = await _db.horse_documents.find_one({"id": doc["id"]})
+        return {**row, "review": {"state": "awaiting"}, "title": "As it was read"}
     monkeypatch.setattr(review, "accept_source", stale)
 
     async def racing(as_, _db):
         horse = await _db.horses.find_one({"id": hid}, {"_id": 0})
         from routes.care_document_review import Accept
         body = Accept(document_id=read["id"], uploaded_at=read["uploaded_at"], sha256=read["sha256"])
-        with pytest.raises(HTTPException) as refused:
-            await review.accept(_db, mgr, horse, "facility", body, "race-0001")
-        return refused.value.status_code
-    assert run(db, racing) == 409
+        return await review.accept(_db, mgr, horse, "facility", body, "race-0001")
+    # Closed, not held: nothing was written, and the reply says what is true now.
+    assert run(db, racing) == {"id": doc["id"], "review": "changed", "written": False}
     assert db.horse_documents.find_one({"id": doc["id"]})["review"] == {"state": "awaiting"}
+    db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"review": {"state": "accepted", "reviewed_by_name": "Other"}}})
+    assert run(db, racing) == {"id": doc["id"], "review": "already_accepted", "written": False}   # the other reviewer
+    assert db.horse_documents.find_one({"id": doc["id"]})["review"]["reviewed_by_name"] == "Other"
+    assert db.audit_log.count_documents({"action": "horse.document.reviewed"}) == 0
+    assert "document_editor_effects" not in db.horse_documents.find_one({"id": doc["id"]})
 
 
 def test_a_lost_receipt_finishes_from_the_row_and_a_replay_repeats_nothing(client, world, on):
@@ -453,6 +465,74 @@ def test_a_lost_receipt_finishes_from_the_row_and_a_replay_repeats_nothing(clien
         return replay.status_code, receipt["state"], first["review"] == after["review"]
     assert run(db, steps) == (200, "completed", True)
     assert db.audit_log.count_documents({"action": "horse.document.reviewed", "resource_id": doc["id"]}) == 1
+
+
+def test_an_accept_leaves_nothing_pending_to_hold_the_document(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    mgr = actor_of(db, world, "mgr")
+
+    async def steps(as_, _db):
+        assert (await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc))).status_code == 200
+    run(db, steps)
+    effects = db.horse_documents.find_one({"id": doc["id"]})["document_editor_effects"]
+    assert [plan["state"] for plan in effects.values()] == ["complete"]
+
+
+def test_a_losing_accept_closes_its_receipt_through_the_route(client, world, on, monkeypatch):
+    """Another reviewer accepts after this command's check: the receipt completes, no audit row, nothing is held."""
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    mgr = actor_of(db, world, "mgr")
+    source = review.accept_source
+    calls = []
+
+    async def second_sees_it_accepted(_db, *args):
+        calls.append(1)
+        if len(calls) == 2:   # the check inside the write, after the command's own preflight
+            await _db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"review": {"state": "accepted", "reviewed_by_name": "Other"}}})
+        return await source(_db, *args)
+    monkeypatch.setattr(review, "accept_source", second_sees_it_accepted)
+
+    async def steps(as_, _db):
+        posted = await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc))
+        receipt = await as_(mgr, "get", ACCEPT + "/accept-0001")
+        replay = await as_(mgr, "post", ACCEPT, json=accept_body(hid, doc))
+        return posted.status_code, posted.json(), receipt.json()["state"], replay.json()["result"]
+    status, body, state, replay = run(db, steps)
+    assert status == 200 and body["state"] == "completed" and body["result"] == {"id": doc["id"], "review": "already_accepted"}
+    assert state == "completed" and replay == body["result"]
+    assert db.audit_log.count_documents({"action": "horse.document.reviewed"}) == 0
+    assert db.horse_documents.find_one({"id": doc["id"]})["review"]["reviewed_by_name"] == "Other"
+
+
+def test_a_closed_accept_says_nothing_of_a_document_on_another_horse(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    db.horse_documents.insert_one({"id": "hdoc_elsewhere", "horse_id": "h_elsewhere", "barn_id": "barn_other", "status": "uploaded",
+                                   "uploaded_at": doc["uploaded_at"], "review": {"state": "accepted"}})
+    from routes.care_document_review import Accept
+    body = Accept(document_id="hdoc_elsewhere", uploaded_at=doc["uploaded_at"], sha256=doc.get("sha256"))
+    mgr = actor_of(db, world, "mgr")
+
+    async def steps(as_, _db):
+        horse = await _db.horses.find_one({"id": hid}, {"_id": 0})
+        return await review.accept(_db, mgr, horse, "facility", body, "else-0001")
+    assert run(db, steps) == {"id": "hdoc_elsewhere", "written": False, "review": "changed"}
+
+
+def test_a_refusal_for_who_you_are_is_never_closed_as_a_race(client, world, on):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid, issued_at=ISSUED, expires_at=EXPIRES)
+    from routes.care_document_review import Accept
+    body = Accept(document_id=doc["id"], uploaded_at=doc["uploaded_at"], sha256=doc.get("sha256"))
+
+    async def steps(as_, _db):
+        horse = await _db.horses.find_one({"id": hid}, {"_id": 0})
+        with pytest.raises(HTTPException) as refused:
+            await review.accept(_db, actor_of(db, world, "owner"), horse, "owner", body, "who-0001")
+        return refused.value.status_code
+    assert run(db, steps) == 403
 
 
 # ---------------- the editor attach ----------------
