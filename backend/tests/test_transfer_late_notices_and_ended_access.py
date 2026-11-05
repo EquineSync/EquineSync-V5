@@ -44,16 +44,32 @@ def test_a_link_to_a_ward_of_unknown_age_tells_nobody_yet(client, isolated_app_d
     assert _told(db, "can_accept") == {}
 
 
-def test_a_transfer_waiting_on_the_barn_or_finished_tells_nobody(client, isolated_app_database):
+def test_a_transfer_is_told_of_only_once_the_barn_has_approved_it(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.update_one({"id": "minor"}, {"$set": {"barn_id": "barn_c103_b"}})   # another barn, so the barn approves first
+    assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    assert row["status"] == "owner_approved"
+    db.users.insert_many([_person(p, "parent", minor_status="adult") for p in ("second_parent", "third_parent", "fourth_parent")])
+    _links(client, "stu_minor", "second_parent")
+    assert _told(db, "can_accept") == {}
+    assert client.post(f"/api/horse-transfers/{row['id']}/barn-approve", headers=_headers(*MANAGER), json={}).status_code == 200
+    _links(client, "stu_minor", "third_parent")
+    assert set(_told(db, "can_accept")) == {"third_parent"}   # the second was told by the approval
+    assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=_headers("adult"), json={}).status_code == 200
+    _links(client, "stu_minor", "fourth_parent")
+    assert "fourth_parent" not in _told(db, "can_accept")
+
+
+def test_a_guardian_of_another_ward_isnt_told_again(client, isolated_app_database):
     db = isolated_app_database
     _seed(db, client)
     assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
-    db.horse_transfer_requests.update_one({"horse_id": "h_adult"}, {"$set": {"status": "owner_approved"}})
-    db.users.insert_one(_person("second_parent", "parent", minor_status="adult"))
-    _links(client, "stu_minor", "second_parent")
-    db.horse_transfer_requests.update_one({"horse_id": "h_adult"}, {"$set": {"status": "canceled"}})
-    db.users.insert_one(_person("third_parent", "parent", minor_status="adult"))
-    _links(client, "stu_minor", "third_parent")
+    db.users.insert_one(_person("sibling", minor_status="minor_13_to_17"))
+    db.student_profiles.insert_one({"id": "stu_sibling", "barn_id": BARN, "full_name": "Sibling", "birthdate": "2011-05-01", "minor_status": "minor_13_17",
+                                    "user_id": "sibling", "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    _links(client, "stu_sibling", "guardian")
     assert _told(db, "can_accept") == {}
 
 
@@ -71,7 +87,7 @@ def test_recording_a_wards_age_tells_their_guardian_who_can_then_accept(client, 
     assert accepted.status_code == 200, accepted.text
 
 
-def test_an_adult_age_tells_the_person_themselves(client, isolated_app_database, monkeypatch):
+def test_someone_already_told_isnt_told_again_when_their_age_is_recorded(client, isolated_app_database, monkeypatch):
     monkeypatch.setenv(comms_features.ENV_VAR, comms_features.MINOR_SENDER_POLICY_SETUP)
     db = isolated_app_database
     _seed(db, client)
@@ -79,11 +95,46 @@ def test_an_adult_age_tells_the_person_themselves(client, isolated_app_database,
     assert _transfer(client, "adult", "h_adult", to="kid").status_code in (200, 201)
     recorded = client.put("/api/me/ages-to-record/student_profile/stu_kid", headers=_headers("guardian", "parent"), json={"birthdate": "1990-05-01"})
     assert recorded.status_code == 200, recorded.text
+    assert _told(db, "can_accept") == {}   # they stood alone when it began, and heard then
+
+
+def test_turning_18_tells_the_new_adult_they_accept_now(client, isolated_app_database):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import adulthood
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult", to="minor").status_code in (200, 201)
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"birthdate": "2008-01-01", "linked_user_id": "minor"}})
+    db.users.update_one({"id": "minor"}, {"$set": {"birthdate": "2008-01-01", "student_profile_id": "stu_minor"}})   # as issue-login writes them
+    db[adulthood.COLLECTION].insert_one({"id": "case_1", "student_profile_id": "stu_minor", "barn_id": BARN, "status": adulthood.SCHEDULED, "adult_on": "2026-01-01"})
+
+    async def completes():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await adulthood.complete(mongo[db.name], "case_1")
+        finally:
+            mongo.close()
+    asyncio.run(completes())
     told = _told(db, "can_accept")
-    assert set(told) == {"kid"} and told["kid"]["title"] == "You can accept the transfer of Adult's now"
+    assert set(told) == {"minor"} and told["minor"]["title"] == "You can accept the transfer of Adult's now"
+
+
+def test_a_stale_owner_gets_no_care_labels_from_the_continuity_preview(client, isolated_app_database, monkeypatch):
+    from core import hlc_features
+    monkeypatch.setenv(hlc_features.ENV_VAR, hlc_features.STAGED_TRANSFERS)
+    db = isolated_app_database
+    _seed(db, client)
+    assert _transfer(client, "adult", "h_adult").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_adult"})
+    assert client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("adult")).status_code == 200
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"owner_id": "stranger"}})
+    assert client.get(f"/api/horse-transfers/{row['id']}/continuity-preview", headers=_headers("adult")).status_code == 404
 
 
 def test_staff_recording_a_riders_age_counts_too(client, isolated_app_database):
+    """``user_id`` on the rider is a legacy row: no route writes one now, but the age rules still read it."""
     db = isolated_app_database
     _seed(db, client)
     db.users.insert_one(_person("rode"))
@@ -154,6 +205,17 @@ def test_the_owners_keep_a_finished_transfer(client, isolated_app_database):
     assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers("stranger", "parent")).status_code == 404
 
 
+def test_the_owners_keep_a_canceled_transfer_too(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one(_person("co", minor_status="adult"))
+    db.horses.update_one({"id": "h_both"}, {"$set": {"secondary_owner_ids": ["co"]}})
+    assert _transfer(client, "co", "h_both").status_code in (200, 201)
+    row = db.horse_transfer_requests.find_one({"horse_id": "h_both"})
+    assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=_headers("co"), json={}).status_code == 200
+    assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers("co")).status_code == 200
+
+
 def _cancel_on_screen(client, horse, uid, role, transfer_id, request_id):
     from core.recovery_care_editors import SOURCE_VERSION
     headers = _headers(uid, role)
@@ -182,9 +244,25 @@ def test_the_refusal_names_the_fix_that_would_work(client, isolated_app_database
     _seed(db, client)
     db.student_profiles.insert_one({"id": "stu_said", "barn_id": BARN, "full_name": "Said", "minor_status": "unknown", "user_id": "said_unknown",
                                     "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
-    assert _transfer(client, "adult", "h_adult", to="said_unknown").json()["detail"].endswith("needs a verified guardian linked, or their age confirmed.")
     db.users.update_one({"id": "said_unknown"}, {"$set": {"student_profile_id": "stu_said"}})   # as issue-login writes it
-    _link(db, "stu_said", link_id="link_said")
+    assert _transfer(client, "adult", "h_adult", to="said_unknown").json()["detail"].endswith("age needs confirming first.")
+    _link(db, "stu_said", link_id="link_said")   # a guardian can't stand for an age nobody has recorded, so the fix is the same
     assert _transfer(client, "adult", "h_adult", to="said_unknown").json()["detail"].endswith("age needs confirming first.")
     db.users.insert_one(_person("known_kid", minor_status="minor_13_to_17"))
     assert _transfer(client, "adult", "h_adult", to="known_kid").json()["detail"] == "Nobody can accept this yet. This new owner needs a verified guardian linked."
+
+
+def test_a_person_linked_by_a_rider_row_counts_when_the_profiles_age_is_recorded(client, isolated_app_database, monkeypatch):
+    """An account linked through a rider row on the profile: the age prompt writes to the profile, so the people behind it are read too."""
+    monkeypatch.setenv(comms_features.ENV_VAR, comms_features.MINOR_SENDER_POLICY_SETUP)
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one(_person("via_rider"))
+    db.student_profiles.insert_one({"id": "stu_via", "barn_id": BARN, "full_name": "Via", "minor_status": "unknown",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    db.riders.insert_one({"id": "rider_via", "barn_id": BARN, "name": "Via", "user_id": "via_rider", "student_profile_id": "stu_via", "created_at": "2026-09-01T00:00:00+00:00"})
+    _link(db, "stu_via", link_id="link_via")
+    assert _transfer(client, "adult", "h_adult", to="via_rider").status_code in (200, 201)
+    recorded = client.put("/api/me/ages-to-record/student_profile/stu_via", headers=_headers("guardian", "parent"), json={"birthdate": "2011-05-01"})
+    assert recorded.status_code == 200, recorded.text
+    assert "guardian" in _told(db, "can_accept")

@@ -434,6 +434,8 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
         {"id": case["id"], "status": COMPLETING},
         {"$set": {"status": COMPLETED, "completed_at": now, "outcome": outcome},
          "$push": {"history": {"action": "completed", "at": now, **outcome}}})
+    from core import hlc_notices  # read when used: a transfer waiting on their guardian is theirs to accept now
+    await hlc_notices.an_age_was_recorded(db, user_ids=riders)
     return outcome
 
 

@@ -67,10 +67,10 @@ async def recipients(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
     return [u for u, _g in await routed(db, barn_id=barn_id, user_ids=user_ids, exclude=exclude)]
 
 
-async def tell_who_can_now_accept(db, owner_ids: Iterable[Any], *, only: Optional[Iterable[str]] = None) -> None:
+async def tell_who_can_now_accept(db, owner_ids: Iterable[Any]) -> None:
     """An open transfer to these people waits on someone who wasn't there to be told when it reached them: a guardian
     linked since, or a person whose age was recorded since. Asks what the accept itself asks, so nobody is told who can't,
-    and each person hears once. ``only`` narrows it to those people. A failure is logged and never undoes what prompted it."""
+    and nobody already told they can accept hears again. A failure is logged and never undoes what prompted it."""
     from core import leasee_grants as owners
     ids = sorted({str(u) for u in owner_ids if u})
     if not ids:
@@ -82,16 +82,16 @@ async def tell_who_can_now_accept(db, owner_ids: Iterable[Any], *, only: Optiona
             to, barn_id = transfer.get("to_owner_user_id"), transfer.get("source_barn_id")
             acting = [g for g in await owners.owner_guardians(db, [to], barn_id) if await owners.stands_for_owner(db, {"id": g}, to, barn_id)]
             alone = [to] if await owners.stands_for_owner(db, {"id": to}, to, barn_id) else []
-            if only is not None:
-                wanted = set(only)
-                acting, alone = [g for g in acting if g in wanted], [p for p in alone if p in wanted]
+            told = {n.get("user_id") for n in await db.notifications.find(
+                {"event_id": transfer.get("id"), "told_they_accept": True}, {"_id": 0, "user_id": 1}).to_list(50)}
+            acting, alone = [g for g in acting if g not in told], [p for p in alone if p not in told]
             horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0, "name": 1}) or {}
             title, summary = CAN_NOW_ACCEPT
             if alone:
-                await send_transfer_notice(db, transfer=transfer, stage="can_accept", user_ids=[], tell_directly=alone,
+                await send_transfer_notice(db, transfer=transfer, stage="can_accept", user_ids=[], tell_directly=alone, told_they_accept=True,
                                            title=title.format(name=horse.get("name") or "this horse"), summary=summary)
             if acting:
-                await send_transfer_notice(db, transfer=transfer, stage="can_accept", user_ids=[], tell_directly=acting,
+                await send_transfer_notice(db, transfer=transfer, stage="can_accept", user_ids=[], tell_directly=acting, told_they_accept=True,
                                            title=CAN_NOW_ACCEPT_FOR_THEM[0], summary=CAN_NOW_ACCEPT_FOR_THEM[1])
     except Exception:  # noqa: BLE001 - what prompted this stands
         logger.exception("horse transfer late notice failed for %s", ids)
@@ -104,17 +104,20 @@ async def a_guardian_was_linked(db, guardian_id: str) -> None:
     except Exception:  # noqa: BLE001 - the link stands
         logger.exception("horse transfer late notice failed for guardian %s", guardian_id)
         return
-    await tell_who_can_now_accept(db, wards, only=[guardian_id])
+    await tell_who_can_now_accept(db, wards)
 
 
 async def an_age_was_recorded(db, *, user_ids: Iterable[Any] = (), student_profile: Optional[Dict[str, Any]] = None) -> None:
     """The people that age is about, on a profile or an account: the same fields the age rules read."""
-    from core.minor_communication import _STUDENT_USER_FIELDS
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
     people = [*user_ids]
     if student_profile:
         people += [student_profile.get(field) for field in _STUDENT_USER_FIELDS]
+        profile_id = student_profile.get("id")
         try:
-            people += [row["id"] for row in await db.users.find({"student_profile_id": student_profile.get("id")}, {"_id": 0, "id": 1}).to_list(20)]
+            people += [row["id"] for row in await db.users.find({"student_profile_id": profile_id}, {"_id": 0, "id": 1}).to_list(20)]
+            for rider in await db.riders.find({"student_profile_id": profile_id}, {"_id": 0}).to_list(20):
+                people += [rider.get(field) for field in _RIDER_USER_FIELDS]
         except Exception:  # noqa: BLE001 - the age stands
             logger.exception("horse transfer late notice failed for profile %s", student_profile.get("id"))
     await tell_who_can_now_accept(db, people)
@@ -137,7 +140,7 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
                                barn_id: Optional[str] = None, occurred_at: Optional[str] = None,
                                acting_guardians: Optional[Iterable[str]] = None, acting_text: Tuple[str, str] = GUARDIAN_TEXT,
                                tell_directly: Iterable[Any] = (), link: Optional[str] = None,
-                               leave_out: Iterable[Any] = ()) -> Optional[List[str]]:
+                               leave_out: Iterable[Any] = (), told_they_accept: bool = False) -> Optional[List[str]]:
     """One inbox notice per recipient for this transfer stage, after the minor
     rules; repeating the stage adds nothing. ``user_ids`` and ``title`` may be
     awaitables (the lookups run inside the guard). A failure, the lookups
@@ -147,7 +150,8 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
     told has no link, as the page would show them nothing. ``tell_directly`` is someone who
     can act for themselves, told even where the minor rules would leave them out.
     ``link`` opens a page for a stage that doesn't normally have one. ``leave_out`` is someone this
-    stage isn't for, even as a guardian of someone it is."""
+    stage isn't for, even as a guardian of someone it is. ``told_they_accept`` marks the notice of each
+    person it tells they can accept, so tell_who_can_now_accept doesn't tell them again."""
     import inspect
     try:
         if inspect.isawaitable(user_ids):
@@ -168,6 +172,7 @@ async def send_transfer_notice(db, *, transfer: Dict[str, Any], stage: str, user
                 "summary": (acting_text if uid in (acting_guardians or ()) else GUARDIAN_TEXT)[1] if as_guardian else summary,
                 **({"link": link, "link_label": "Open transfers"} if link else {}),
                 **({"no_link": True} if as_guardian and acting_guardians is not None and uid not in acting_guardians else {}),
+                **({"told_they_accept": True} if told_they_accept and (uid in tell_directly or uid in (acting_guardians or ())) else {}),
                 "event_id": transfer.get("id"), "task_id": None, "subject_horse_ids": [transfer.get("horse_id")],
                 "occurred_at": stamp, "created_at": stamp, "read_at": None}}, upsert=True, already_routed=True)
         return [u for u, _g in people]

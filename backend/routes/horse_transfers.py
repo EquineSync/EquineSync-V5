@@ -341,15 +341,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             return None
         title, summary = own if acts_alone else minor
         return await _notify(transfer, stage, [to], _titled(transfer, title), summary, actor, acting_guardians=acting,
-                             acting_text=guardian, tell_directly=[to] if acts_alone else [])
+                             acting_text=guardian, tell_directly=[to] if acts_alone else [], told_they_accept=True)
 
     async def _why_nobody_can_accept(to: str, barn_id: Optional[str]) -> str:
-        """The fix that would work: a guardian who's linked needs the age, and a known minor needs a guardian."""
-        if await owners.owner_guardians(db, [to], barn_id):
-            return "Nobody can accept this yet. This new owner's age needs confirming first."
+        """The fix that would work: a known minor needs a guardian, and a guardian can't stand for an age nobody has recorded."""
         if await owners._known_minor(db, to, barn_id or ""):
             return "Nobody can accept this yet. This new owner needs a verified guardian linked."
-        return "Nobody can accept this yet. This new owner needs a verified guardian linked, or their age confirmed."
+        return "Nobody can accept this yet. This new owner's age needs confirming first."
 
     async def _what_a_transfer_needs(body: "TransferCreate", user: Dict[str, Any]) -> Tuple[List[str], Dict[str, Any], Dict[str, Any], List[str]]:
         """(the categories, the horse, the new owner, the guardians who can accept), or what stops it. It only reads, so the
@@ -525,8 +523,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if not hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
             raise HTTPException(404, "Transfer request not found.")
         transfer = await _load_transfer(transfer_id)
-        party = user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer) \
-            or continuity.may_see_care_labels(user, transfer)
+        party = user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer) or (
+            continuity.may_see_care_labels(user, transfer)   # the row names them, and care labels are for who owns it now
+            and (user.get("id") != transfer.get("from_owner_user_id") or await _owns_the_horse(user, transfer)))
         if transfer.get("status") not in ACTIVE_TRANSFER_STATUSES or not party:
             raise HTTPException(404, "Transfer request not found.")
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
@@ -621,7 +620,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     ):
         transfer = await _load_transfer(transfer_id)
         await _what_a_cancel_needs(transfer, user)
-        updates = {"status": "canceled", "canceled_at": _now_iso(), "updated_at": _now_iso()}
+        horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0})
+        updates = {"status": "canceled", "canceled_at": _now_iso(), "updated_at": _now_iso(),
+                   "from_owner_people": await _people_who_own(horse) if horse else []}
         result = await db[TRANSFER_REQUEST_COLLECTION].update_one(
             {"id": transfer_id, "status": {"$in": sorted(ACTIVE_TRANSFER_STATUSES)}},
             {"$set": updates},
