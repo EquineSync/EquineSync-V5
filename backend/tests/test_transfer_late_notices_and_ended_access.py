@@ -387,3 +387,18 @@ def test_a_person_linked_by_a_rider_row_counts_when_the_profiles_age_is_recorded
     recorded = client.put("/api/me/ages-to-record/student_profile/stu_via", headers=_headers("guardian", "parent"), json={"birthdate": "2011-05-01"})
     assert recorded.status_code == 200, recorded.text
     assert "guardian" in _told(db, "can_accept")
+
+
+def test_a_legacy_accepted_row_resends_its_notice_to_its_own_owner(client, isolated_app_database):
+    """A legacy shape: accepted once the acceptance notices existed but before from_owner_people did, so its
+    notices are still due with no people list kept. A resend falls back to the row's own owner. The row is
+    seeded as that shape (no route writes "due" without the list); the resend runs through the API, as the new
+    owner's retry, and tells from_owner_user_id -- the branch no fresh accept can reach."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.horse_transfer_requests.insert_one({"id": "t_legacy", "horse_id": "h_adult", "source_barn_id": BARN, "status": "accepted",
+                                           "to_owner_user_id": "buyer", "from_owner_user_id": "adult", "created_by_user_id": "adult",
+                                           "categories": [], "accepted_at": "2026-10-20T00:00:00+00:00", "acceptance_notices": "due"})
+    retry = client.post("/api/horse-transfers/t_legacy/accept", headers=_headers("buyer"), json={"request_id": "legacy-resend-0001"})
+    assert retry.status_code == 409   # already accepted; the retry only resends the notice still due
+    assert set(_told(db, "accepted")) == {"adult"}   # from_owner_people is absent, so the row's own owner is told
