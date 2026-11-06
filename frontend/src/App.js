@@ -118,6 +118,7 @@ import RiderDashboard from "./features/dashboards/RiderDashboard";
 import ServiceProviderDashboard from "./features/dashboards/ServiceProviderDashboard";
 import ProviderInvoices from "./pages/ProviderInvoices";
 import ProviderVisits from "./pages/ProviderVisits";
+import ProviderHorses from "./pages/ProviderHorses";
 
 // Admin Portal (Admin-1)
 import AdminLayout from "./pages/admin/AdminLayout";
@@ -389,6 +390,7 @@ function App() {
               <Route path="/service-provider/invoices" element={permit(<ProviderInvoices />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/visits" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/service-provider/visit-requests" element={permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
+              <Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />
               <Route path="/role-intake/:profile" element={<RoleIntake />} />
               <Route path="/role-home/:profile" element={<RoleHome />} />
               <Route path="/intake/facility-founder" element={<Navigate to="/role-intake/barn-owner" replace />} />

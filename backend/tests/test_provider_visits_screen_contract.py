@@ -181,6 +181,15 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     decided = client.post(f"/api/me/succession-requests/{accepted['id']}/decision", headers=h(OWNER), json={"decision": "accept"})
     assert decided.status_code == 200, decided.text
     captured["owner_handovers_decided"] = client.get("/api/me/succession-requests", headers=h(OWNER)).json()
+    mine = client.get("/api/service-provider/succession", headers=h(VET))    # what the departing provider's panel reads
+    assert mine.status_code == 200, mine.text
+    captured["provider_succession"] = mine.json()
+    assert mine.json()["items"] and {row["status"] for item in mine.json()["items"] for row in item["requests"]} >= {"pending", "accepted"}
+    records = client.get("/api/service-provider/succession/horses/pvs-h2/predecessor-records", headers=h(FREE))   # the successor's labelled read
+    assert records.status_code == 200, records.text
+    captured["predecessor_records"] = records.json()
+    assert records.json()["horse_id"] == "pvs-h2" and records.json()["handovers"]
+    assert any(handover["visits"] for handover in records.json()["handovers"])   # the predecessor's visits on this horse, labelled as theirs
     free_center = client.get("/api/service-provider/operating-center", headers=h(FREE))
     assert free_center.status_code == 200, free_center.text
     captured["free_capabilities"] = {"client_notes": free_center.json()["entitlements"]["capabilities"]["client_notes"]}
@@ -336,3 +345,5 @@ def test_the_notice_paths_are_mounted_on_the_page():
         assert f'<Route path="{path}" element={{permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)}} />' in app
     # Handover notices sent before they linked to the horse's page.
     assert '<Route path="/providers/succession-requests" element={<Navigate to="/my-horses" replace />} />' in app
+    # Where a handover's acceptance notice lands the successor (core/provider_succession.py _notify default link).
+    assert '<Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />' in app

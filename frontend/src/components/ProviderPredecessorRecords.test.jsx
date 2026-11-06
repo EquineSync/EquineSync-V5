@@ -1,0 +1,85 @@
+// FF-46-R009 part C (section C.3): the successor's labelled, read-only view of the predecessor's records on a horse
+// whose owner accepted the handover, against what the real route returns
+// (pages/__fixtures__/provider_visit_routes.json, kept true by backend/tests/test_provider_visits_screen_contract.py).
+import React from "react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import ProviderPredecessorRecords from "./ProviderPredecessorRecords";
+import routes from "../pages/__fixtures__/provider_visit_routes.json";
+import { api } from "../lib/api";
+
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
+let mockCurrent = true;
+const mockContext = { capture: () => () => mockCurrent, requestConfig: {} };
+jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
+
+const HORSE = routes.predecessor_records.horse_id;
+const handover = routes.predecessor_records.handovers[0];
+const refused = (status) => Object.assign(new Error(`Request failed with status code ${status}`), { response: { status } });
+const serve = (body = routes.predecessor_records) => api.get.mockResolvedValue({ data: body });
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; });
+
+test("stays away when off, not a provider, on a blip, or with no handover for the horse", async () => {
+  for (const failure of [refused(404), refused(403), new Error("Network Error")]) {
+    api.get.mockRejectedValueOnce(failure);
+    const { container, unmount } = render(<ProviderPredecessorRecords horseId={HORSE} />);
+    await waitFor(() => expect(api.get).toHaveBeenCalled());
+    await settle();
+    expect(container).toBeEmptyDOMElement();
+    unmount();
+  }
+  api.get.mockResolvedValueOnce({ data: { horse_id: HORSE, horse_name: "Comet", handovers: [] } });
+  const { container } = render(<ProviderPredecessorRecords horseId={HORSE} />);
+  await settle();
+  expect(container).toBeEmptyDOMElement();
+});
+
+test("reads the right route and shows the horse, the label, and the predecessor's visits", async () => {
+  serve();
+  render(<ProviderPredecessorRecords horseId={HORSE} />);
+  const section = await screen.findByTestId(`provider-predecessor-records-${HORSE}`);
+  expect(api.get.mock.calls[0][0]).toBe(`/service-provider/succession/horses/${HORSE}/predecessor-records`);
+  expect(section).toHaveTextContent(routes.predecessor_records.horse_name);
+  expect(section).toHaveTextContent(handover.label);
+  for (const visit of handover.visits) {
+    expect(screen.getByTestId(`provider-predecessor-visit-${visit.id}`)).toHaveTextContent(visit.service);
+  }
+});
+
+test("shows a recorded result, a visit note, and a document, as read-only detail", async () => {
+  const visit = { ...handover.visits[0], state: "unresolved", result: {
+    outcome: "partial", service_performed: "Spring vaccines", remaining_work: "Second dose",
+    notes: "Mild reaction, watched", performed_on: "2026-11-01", follow_up_due: "2026-12-01" } };
+  const note = { id: "pr-note-1", horse_id: HORSE, category: "vet", title: "Lameness note",
+    visit_date: "2026-10-30", follow_up_due: "2026-11-10", created_at: "2026-10-30T00:00:00+00:00" };
+  const doc = { id: "pr-doc-1", title: "Coggins result", filename: "coggins.pdf", kind: "lab_result",
+    provider_name: handover.predecessor_name, uploaded_at: "2026-10-29T12:00:00+00:00" };
+  serve({ ...routes.predecessor_records, handovers: [{ ...handover, visits: [visit], visit_notes: [note], documents: [doc] }] });
+  render(<ProviderPredecessorRecords horseId={HORSE} />);
+  const section = await screen.findByTestId(`provider-predecessor-records-${HORSE}`);
+  expect(section).toHaveTextContent("Partly done");
+  expect(section).toHaveTextContent("Spring vaccines");
+  expect(section).toHaveTextContent("Still to do: Second dose");
+  expect(section).toHaveTextContent("Mild reaction, watched");
+  expect(screen.getByTestId("provider-predecessor-note-pr-note-1")).toHaveTextContent("Lameness note");
+  const docRow = screen.getByTestId("provider-predecessor-doc-pr-doc-1");
+  expect(docRow).toHaveTextContent("Coggins result");
+  expect(docRow).toHaveTextContent("Lab result");
+});
+
+test("a handover with no shared records says so", async () => {
+  serve({ ...routes.predecessor_records, handovers: [{ ...handover, visits: [], visit_notes: [], documents: [] }] });
+  render(<ProviderPredecessorRecords horseId={HORSE} />);
+  expect(await screen.findByTestId("provider-predecessor-empty-0")).toHaveTextContent("No earlier records were shared");
+});
+
+test("a reply for a reader who has since changed is dropped", async () => {
+  let reply;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { reply = resolve; }));
+  const { container } = render(<ProviderPredecessorRecords horseId={HORSE} />);
+  await waitFor(() => expect(api.get).toHaveBeenCalled());
+  mockCurrent = false;
+  await act(async () => { reply({ data: routes.predecessor_records }); await settle(); });
+  expect(container).toBeEmptyDOMElement();
+});

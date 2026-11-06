@@ -940,6 +940,57 @@
       }
     ]
   },
+  "predecessor_records": {
+    "handovers": [
+      {
+        "accepted_at": "2026-11-06T08:42:14.916736+00:00",
+        "documents": [],
+        "handover_on": "2026-11-20",
+        "label": "Recorded by Pvs-Vet. Read-only: these stay theirs.",
+        "predecessor_name": "Pvs-Vet",
+        "visit_notes": [],
+        "visits": [
+          {
+            "barn_id": "pvs-barn",
+            "category": "vet",
+            "created_at": "2026-11-06T08:42:14.735047+00:00",
+            "horse_id": "pvs-h2",
+            "id": "pvisit_f8bfbd7d46e24f24bbba2182",
+            "provider_name": "Pvs-Vet",
+            "rescheduled": false,
+            "result": null,
+            "result_history": [],
+            "service": "One of two so far",
+            "state": "missed",
+            "timing": {
+              "day": "2026-11-04",
+              "mode": "day"
+            }
+          },
+          {
+            "barn_id": "pvs-barn",
+            "category": "vet",
+            "created_at": "2026-11-06T08:42:14.632979+00:00",
+            "horse_id": "pvs-h2",
+            "id": "pvisit_ed11e8269ec14d1aa56b7f06",
+            "provider_name": "Pvs-Vet",
+            "rescheduled": false,
+            "result": null,
+            "result_history": [],
+            "service": "Coggins draw",
+            "state": "planned",
+            "timing": {
+              "mode": "window",
+              "window_end": "2026-11-11T12:42:14.558250+00:00",
+              "window_start": "2026-11-11T08:42:14.558245+00:00"
+            }
+          }
+        ]
+      }
+    ],
+    "horse_id": "pvs-h2",
+    "horse_name": "Comet"
+  },
   "premium_refusal": {
     "detail": {
       "capability": "client_notes",
@@ -948,6 +999,84 @@
       "plan_code": "service_provider_free",
       "state": "locked"
     }
+  },
+  "provider_succession": {
+    "items": [
+      {
+        "created_at": "2026-11-06T08:42:14.850250+00:00",
+        "handover_on": "2026-11-20",
+        "id": "psu_d740762379dd4bb3bf26d901",
+        "note": "Retiring at the end of the month.",
+        "predecessor_name": "Pvs-Vet",
+        "predecessor_user_id": "pvs-vet",
+        "requests": [
+          {
+            "created_at": "2026-11-06T08:42:14.850250+00:00",
+            "decided_at": null,
+            "expires_at": "2026-12-20T00:00:00+00:00",
+            "grant_terms": {
+              "ends": null,
+              "hidden": [],
+              "redactions": []
+            },
+            "handover_on": "2026-11-20",
+            "horse_id": "pvs-h1",
+            "horse_name": "Bella",
+            "id": "psr_b0f5947181e3423789c438bc",
+            "note": "Retiring at the end of the month.",
+            "predecessor_name": "Pvs-Vet",
+            "premise": null,
+            "status": "pending",
+            "succession_id": "psu_d740762379dd4bb3bf26d901",
+            "successor_does_not_get": [
+              "The previous provider's invoices",
+              "Their payouts",
+              "Their disputes",
+              "Their messages"
+            ],
+            "successor_gets": [
+              "Access to this horse",
+              "The previous provider's records on this horse, labelled as theirs"
+            ],
+            "successor_name": "Pvs-Free"
+          },
+          {
+            "created_at": "2026-11-06T08:42:14.850250+00:00",
+            "decided_at": "2026-11-06T08:42:14.916736+00:00",
+            "expires_at": "2026-12-20T00:00:00+00:00",
+            "grant_terms": {
+              "ends": null,
+              "hidden": [],
+              "redactions": []
+            },
+            "handover_on": "2026-11-20",
+            "horse_id": "pvs-h2",
+            "horse_name": "Comet",
+            "id": "psr_8b4e075aa78f4481b4790198",
+            "note": "Retiring at the end of the month.",
+            "predecessor_name": "Pvs-Vet",
+            "premise": "predecessor_access",
+            "status": "accepted",
+            "succession_id": "psu_d740762379dd4bb3bf26d901",
+            "successor_does_not_get": [
+              "The previous provider's invoices",
+              "Their payouts",
+              "Their disputes",
+              "Their messages"
+            ],
+            "successor_gets": [
+              "Access to this horse",
+              "The previous provider's records on this horse, labelled as theirs"
+            ],
+            "successor_name": "Pvs-Free"
+          }
+        ],
+        "status": "open",
+        "successor_name": "Pvs-Free",
+        "successor_user_id": "pvs-free",
+        "version": 1
+      }
+    ]
   },
   "requests": {
     "items": [
