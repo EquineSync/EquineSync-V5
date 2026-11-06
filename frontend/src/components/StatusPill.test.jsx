@@ -1,6 +1,6 @@
 import React from "react";
 import { render, screen } from "@testing-library/react";
-import { readFileSync } from "fs";
+import { readFileSync, readdirSync, statSync } from "fs";
 import path from "path";
 import { StatusPill } from "./Primitives";
 
@@ -55,4 +55,37 @@ test("the older dot prop stays off the span, and test hooks still reach it", () 
   expect(screen.getByTestId("hook")).toBe(label());
   expect(label()).not.toHaveAttribute("dot");
   expect(label().querySelectorAll(".status-label-dot")).toHaveLength(1);
+});
+
+// The label's colour follows --ink, which is safe on every theme-following card. The only
+// unsafe spot is a label sitting over a photo (an unknown colour), which must opt in to the
+// Frost White backing with surface="photo". That opt-in is per call site, so this guards the
+// consumers: any StatusPill laid over an image must declare a surface, or it reads dark-on-
+// unknown and can fall below 4.5:1. A new photo badge that forgets surface fails here.
+const walkJsx = (dir) => readdirSync(dir).flatMap((name) => {
+  const p = path.join(dir, name);
+  if (statSync(p).isDirectory()) return name === "node_modules" ? [] : walkJsx(p);
+  return /\.jsx?$/.test(name) && !/\.test\.jsx?$/.test(name) ? [p] : [];
+});
+
+test("every StatusPill laid over a photo declares a surface, so none silently loses contrast", () => {
+  const root = path.join(__dirname, "..");
+  let overlaysSeen = 0;
+  const offenders = [];
+  for (const file of walkJsx(root)) {
+    const lines = readFileSync(file, "utf8").split("\n");
+    lines.forEach((line, i) => {
+      if (!/<StatusPill\b/.test(line)) return;
+      const wrapper = lines.slice(Math.max(0, i - 8), i + 1).join("\n"); // the absolute overlay box sits just above
+      const imageAbove = lines.slice(Math.max(0, i - 15), i + 1).join("\n"); // the image it covers
+      const overPhoto = /className="[^"]*\babsolute\b/.test(wrapper)
+        && /object-cover|<img\b|bg-gradient|backgroundImage|bg-\[url/.test(imageAbove);
+      if (!overPhoto) return;
+      overlaysSeen += 1;
+      const openingTag = lines.slice(i, i + 4).join("\n"); // surface= is an attribute of this pill
+      if (!/surface=/.test(openingTag)) offenders.push(`${path.relative(root, file)}:${i + 1}`);
+    });
+  }
+  expect(overlaysSeen).toBeGreaterThan(0); // the detector still finds the known photo badges, so an empty pass is not a silent no-op
+  expect(offenders).toEqual([]);
 });
