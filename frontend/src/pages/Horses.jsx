@@ -127,12 +127,12 @@ export default function Horses() {
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-equine-black via-equine-black/30 to-transparent" />
                 <div className="absolute top-3 right-3 flex flex-col items-end gap-1">
-                  <StatusPill tone={h.status === "active" ? "success" : h.status === "stall_rest" ? "critical" : "warning"}>
+                  <StatusPill surface="photo" tone={h.status === "active" ? "success" : h.status === "stall_rest" ? "critical" : "warning"}>
                     {(h.status || "active").replace('_', ' ')}
                   </StatusPill>
                   {/* Founder C66 (b): management only (other readers may not see owner fields). */}
                   {seesOwnerNeeded(user) && ownerNeeded(h) && (
-                    <span data-testid={`horse-owner-needed-${h.id}`}><StatusPill tone="warning">owner needed</StatusPill></span>
+                    <span data-testid={`horse-owner-needed-${h.id}`}><StatusPill surface="photo" tone="warning">owner needed</StatusPill></span>
                   )}
                 </div>
                 <div className="absolute bottom-3 left-4 right-4">

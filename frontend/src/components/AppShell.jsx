@@ -341,7 +341,7 @@ export default function AppShell() {
                             <div className="text-[14px] text-equine-ivory truncate">{result.title}</div>
                             <div className="text-[12px] text-equine-platinum/55 truncate">{result.subtitle}</div>
                           </div>
-                          <span className="pill bg-equine-soft text-equine-platinum/75 border-equine-graphite/50 shrink-0">
+                          <span className="pill bg-equine-soft text-equine-inkMuted border-equine-graphite/50 shrink-0">
                             {result.label}
                           </span>
                         </div>

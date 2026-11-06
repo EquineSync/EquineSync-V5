@@ -51,25 +51,19 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
   );
 };
 
-export const StatusPill = ({ tone = "info", children, dot = false, ...rest }) => {
-  // Each fill is solid, so a pill reads the same on a card, a tinted panel or a horse photo. StatusPill.test.jsx holds every pair to 4.5:1.
-  const map = {
-    success: "bg-equine-sageWash text-equine-sageInk border-equine-sage/30",
-    warning: "bg-equine-amberWash text-equine-amberInk border-equine-amber/30",
-    critical: "bg-equine-clayWash text-equine-clay border-equine-clay/30",
-    info: "bg-equine-icyWash text-equine-navyLift border-equine-icy/30",
-    brass: "bg-equine-icyWash text-equine-navyLift border-equine-icy/35",
-    saddle: "bg-equine-lilacWash text-equine-lilacInk border-equine-lavenderSoft/35",
-    neutral: "bg-equine-soft text-equine-inkMuted border-equine-graphite/40",
-  };
-  const known = map[tone] ? tone : "neutral";     // a tone not listed here reads as neutral, never as no styling
+export const StatusPill = ({ tone = "info", children, dot, surface, ...rest }) => {
+  // Plain words in one ink with a small brand-colour dot (founder, 5 Nov). The words carry the meaning; the dot only supports them.
+  // Every label has a dot now, so `dot` is taken out here only to keep it off the span.
+  // surface="photo" adds a Frost White backing, because no text colour is safe on an unknown image. surface="dark" is for a navy panel.
   const dotColor = {
-    success: "bg-equine-sage", warning: "bg-equine-amber", critical: "bg-equine-clay",
-    info: "bg-equine-icyLight", brass: "bg-equine-icyLight", saddle: "bg-equine-lavenderSoft", neutral: "bg-equine-platinum/50",
-  }[known];
+    success: "bg-[var(--es-success)]", warning: "bg-[var(--es-warning)]", critical: "bg-[var(--es-critical)]",
+    info: "bg-[var(--es-silver-blue)]", brass: "bg-[var(--status-navy-dot)]", saddle: "bg-[var(--es-lilac)]", neutral: "bg-[var(--es-disabled)]",
+  };
+  const known = dotColor[tone] ? tone : "neutral";     // a tone not listed here reads as neutral, never as no styling
+  const backing = { dark: " status-label-dark", photo: " status-label-photo" }[surface] || "";
   return (
-    <span className={`pill ${map[known]}`} {...rest}>
-      {dot && <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${dotColor}`} />}
+    <span className={`status-label${backing}`} data-tone={known} {...rest}>
+      <span className={`status-label-dot ${dotColor[known]}`} />
       {children}
     </span>
   );

@@ -69,6 +69,7 @@
     --sage:            var(--es-success);
     --amber:           var(--es-warning);
     --clay:            var(--es-critical);
+    --status-navy-dot: var(--es-slate);
 
     /* shadcn tokens (HSL) — light theme */
     --background:      210 13% 97%;
@@ -112,6 +113,7 @@
     --lavender:        var(--es-lavender);
     --silver:          var(--es-silver-blue);
     --champagne:       var(--es-lilac);
+    --status-navy-dot: var(--es-ice);
 
     --background:      232 14% 12%;
     --foreground:      252 22% 95%;
@@ -395,6 +397,22 @@
   .pill {
     @apply inline-flex items-center w-fit px-2.5 py-1 rounded-full border es-label;   /* w-fit: in a grid it would stretch to the cell */
     text-transform: none;
+  }
+
+  /* ============ Status labels: words and a dot, no fill (StatusPill) ============ */
+  .status-label {
+    @apply inline-flex items-center w-fit gap-1.5 es-label;
+    text-transform: none;
+    color: var(--ink);
+  }
+  .status-label-dot { @apply w-2 h-2 rounded-full shrink-0; }
+  /* A navy dot can't show on a navy panel, so Ice Blue stands in. */
+  .status-label-dark { --ink: var(--es-frost); --status-navy-dot: var(--es-ice); }
+  .status-label-photo {
+    padding: 1px 7px;
+    border-radius: 6px;     /* a fixed 6px: the theme's rounded-md is 12px, which is a pill at this height */
+    color: var(--es-text);
+    background: var(--es-frost);
   }
 
   /* ============ Editorial section divider ============ */
