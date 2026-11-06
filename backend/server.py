@@ -54,6 +54,7 @@ from core import response_numbers
 from core import refusal_detail
 from core import request_numbers
 from core.client_ip import ClientIpMiddleware
+from core.request_body_limit import RequestBodyLimitMiddleware
 
 from auth_security import (
     JWT_EXP_HOURS,
@@ -1445,6 +1446,11 @@ from core.quick_add_commands import install as install_quick_add_commands
 install_quick_add_commands(app, db=db, get_current_user=get_current_user, prefix="/api")
 
 # ---------------- Middleware ----------------
+# Added first, so it is the innermost ASGI middleware: CORS and
+# RequestContextMiddleware wrap it, so a 413 for an over-sized body still
+# carries CORS headers and an X-Request-ID. It still refuses before the handler
+# reads the body (core/request_body_limit.py); no outer middleware reads it.
+app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(
     CORSMiddleware,
     allow_credentials=True,
