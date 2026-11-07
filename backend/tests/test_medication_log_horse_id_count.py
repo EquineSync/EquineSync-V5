@@ -24,7 +24,10 @@ class Rows:
 
 class Db:
     horses = Rows([{"id": "h-a", "barn_id": "barn-a"}, {"id": "h-b", "barn_id": "barn-b"}, {"barn_id": "barn-a"},
-                   {"id": "h-moved", "barn_id": "barn-b"}])
+                   {"id": "h-moved", "barn_id": "barn-b"},
+                   {"id": "h-kept", "barn_id": "barn-c", "owner_id": "u-a"},
+                   {"id": "h-same", "barn_id": "barn-c", "owner_id": "u-a", "merged_into_horse_id": "h-kept"},
+                   {"id": "h-other", "barn_id": "barn-c", "owner_id": "u-b", "merged_into_horse_id": "h-kept"}])
     medications = Rows([
         {"id": "m-a", "barn_id": "barn-a", "horse_id": "h-a"},
         {"id": "m-b", "barn_id": "barn-b", "horse_id": "h-b"},
@@ -54,15 +57,16 @@ def test_each_log_counts_once_and_the_totals_add_up():
     barn = result["barns"]["barn-a"]
     assert barn == {"logs": 10, "already_stamped": 2, "would_stamp": 2, "medication_missing": 2,
                     "medication_other_barn": 1, "medication_no_horse": 1, "horse_missing": 1,
-                    "horse_in_other_barn": 1, "stamp_disagrees": 1}
+                    "horse_in_other_barn": 1, "stamp_disagrees": 1, "merges_across_owners": 0}
     assert sum(barn[key] for key in counter.OUTCOMES) == barn["logs"]
     assert result["barns"]["unknown"]["medication_other_barn"] == 2  # neither names a barn, so neither is the same one
     assert result["totals"]["logs"] == 12
+    assert result["barns"]["barn-c"]["merges_across_owners"] == 1
 
 
 def test_the_output_is_barn_ids_and_counts_only():
     text = json.dumps(counter.count(Db))
-    for value in ("h-a", "h-b", "m-a", "h-gone"):
+    for value in ("h-a", "h-b", "m-a", "h-gone", "u-a", "u-b"):
         assert value not in text
 
 
