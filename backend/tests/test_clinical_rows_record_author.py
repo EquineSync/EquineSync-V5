@@ -22,10 +22,11 @@ ROWS = [
 def test_a_new_clinical_row_records_who_entered_it(client, isolated_app_database, url, collection, body):
     db = isolated_app_database
     _seed(db, client)
+    db.users.update_one({"id": "manager"}, {"$set": {"full_name": "Mia Manager"}})
     made = client.post(url, headers=_headers("manager", "barn_manager"), json={"horse_id": "h_adult", **body})
     assert made.status_code == 200, made.text
     row = db[collection].find_one({"id": made.json()["id"]})
-    assert (row["created_by_user_id"], row["created_by_name"]) == ("manager", "manager")
+    assert (row["created_by_user_id"], row["created_by_name"]) == ("manager", "Mia Manager")
 
 
 def test_a_ledger_share_never_carries_who_entered_a_row(client, isolated_app_database):
@@ -45,4 +46,19 @@ def test_a_ledger_share_never_carries_who_entered_a_row(client, isolated_app_dat
     rows = [*shared["health"]["medications"], *shared["health"]["vet_records"], *shared["health"]["injuries"]]
     assert len(rows) == 3
     assert not any("created_by_user_id" in row or "created_by_name" in row for row in rows)
-    assert BARN
+
+
+def test_a_barn_reading_rows_another_barn_kept_doesnt_read_its_authors(client, isolated_app_database):
+    """A horse that moved: the old barn's rows stay with it, and the new barn reads them without who entered them."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.vet_records.insert_many([
+        {"id": "v_here", "barn_id": BARN, "horse_id": "h_adult", "title": "Here", "date": "2026-11-01",
+         "created_by_user_id": "manager", "created_by_name": "Mia Manager"},
+        {"id": "v_there", "barn_id": "barn_c103_b", "horse_id": "h_adult", "title": "There", "date": "2026-10-01",
+         "created_by_user_id": "someone_there", "created_by_name": "Sam Elsewhere"}])
+    page = client.get("/api/horse-ledger/h_adult", headers=_headers("manager", "barn_manager"))
+    assert page.status_code == 200, page.text
+    rows = {r["id"]: r for r in page.json()["health"]["vet_records_recent"]}
+    assert rows["v_here"]["created_by_name"] == "Mia Manager"
+    assert "created_by_name" not in rows["v_there"] and "Sam Elsewhere" not in page.text
