@@ -109,7 +109,7 @@ function ProviderWorkspace() {
       />
 
       {!data ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading provider work...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading provider work...</div></Card>
       ) : (
         <>
           <TrustWorkflowPanel roleKey="serviceProvider" testid="provider-north-star" />
@@ -338,7 +338,7 @@ export const ProviderReportsCard = ({ state }) => {
               </div>
             </div>
           ))}
-          {families.length === 0 && <div className="text-[13px] text-equine-inkSoft">Loading report families...</div>}
+          {families.length === 0 && <div className="text-[13px] text-equine-inkMuted">Loading report families...</div>}
         </div>
       )}
     </Card>
@@ -697,7 +697,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
             </div>
           </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
           {items.length === 0 ? (
-            <div className="text-[13px] text-equine-inkSoft">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
+            <div className="text-[13px] text-equine-inkMuted">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
           ) : (
             <div className="space-y-2">
               {items.map((doc) => (

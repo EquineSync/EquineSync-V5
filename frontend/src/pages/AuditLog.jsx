@@ -57,7 +57,7 @@ export default function AuditLog() {
 
       <Card hover={false} className="mb-6 p-4">
         <div className="flex items-center gap-3 overflow-x-auto scrollbar-luxe">
-          <ShieldCheck className="w-4 h-4 text-equine-inkSoft flex-shrink-0" />
+          <ShieldCheck className="w-4 h-4 text-equine-inkMuted flex-shrink-0" />
           {modules.map((key) => (
             <button
               key={key}
@@ -75,7 +75,7 @@ export default function AuditLog() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading audit log…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading audit log…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -88,7 +88,7 @@ export default function AuditLog() {
         <Empty>
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No audit events yet</div>
-          <div className="text-[13px] text-equine-platinum/60">Backlog changes will appear here after staff create, update, archive, sign, clock, or prepare records.</div>
+          <div className="text-[13px] text-equine-inkMuted">Backlog changes will appear here after staff create, update, archive, sign, clock, or prepare records.</div>
         </Empty>
       ) : (
         <Card hover={false} data-testid="audit-log-list">

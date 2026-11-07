@@ -260,7 +260,7 @@ export default function AdvancedReports() {
                   <div className="text-equine-ink font-medium">{family.label}</div>
                   {!family.readable && <StatusPill tone="warning">no readable sources</StatusPill>}
                 </div>
-                <div className="text-[12px] text-equine-inkSoft mb-3">{family.description}</div>
+                <div className="text-[12px] text-equine-inkMuted mb-3">{family.description}</div>
                 <div className="flex flex-wrap gap-2">
                   {FAMILY_FORMATS.map((format) => (
                     <button
@@ -282,7 +282,7 @@ export default function AdvancedReports() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading reports...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading reports...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -295,7 +295,7 @@ export default function AdvancedReports() {
         <Empty>
           <BarChart3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No report data yet</div>
-          <div className="text-[13px] text-equine-platinum/60">Seed or create records to populate reporting dashboards.</div>
+          <div className="text-[13px] text-equine-inkMuted">Seed or create records to populate reporting dashboards.</div>
         </Empty>
       ) : (
         <>
@@ -354,7 +354,7 @@ export default function AdvancedReports() {
                         data-testid={`custom-report-source-${module.key}`}
                       />
                       <span className="flex-1">{module.label}</span>
-                      <span className="text-[11px] text-equine-inkSoft">{module.group}</span>
+                      <span className="text-[11px] text-equine-inkMuted">{module.group}</span>
                     </label>
                   ))}
                 </div>
@@ -367,7 +367,7 @@ export default function AdvancedReports() {
                     <StatusPill tone="success">{definition.status.replace(/_/g, " ")}</StatusPill>
                   </div>
                   <div className="text-[12.5px] text-equine-inkMuted mb-2">{definition.collections.join(" - ")}</div>
-                  <div className="text-[12px] text-equine-inkSoft">Export manifests: {definition.export_formats.join(", ")}</div>
+                  <div className="text-[12px] text-equine-inkMuted">Export manifests: {definition.export_formats.join(", ")}</div>
                 </div>
               )}
 

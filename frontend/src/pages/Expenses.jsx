@@ -215,7 +215,7 @@ function ScopedExpenses() {
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-equine-inkSoft absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-equine-inkMuted absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -243,7 +243,7 @@ function ScopedExpenses() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading expenses…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading expenses…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -256,13 +256,13 @@ function ScopedExpenses() {
         <Empty>
           <Receipt strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No expenses tracked</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add your first feed, bedding, labor, vet, farrier, maintenance, or show expense.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add your first feed, bedding, labor, vet, farrier, maintenance, or show expense.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="expenses-empty-add">
             <Plus className="w-4 h-4" /> Add first expense
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">No expenses match this search.</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">No expenses match this search.</div></Card>
       ) : (
         <Card hover={false} data-testid="expenses-list">
           <div className="space-y-3">
@@ -285,7 +285,7 @@ function ScopedExpenses() {
                       <a href={data.receipt_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
                         Receipt <ExternalLink className="w-3 h-3" />
                       </a>
-                    ) : <span className="text-[12px] text-equine-inkSoft">No receipt</span>}
+                    ) : <span className="text-[12px] text-equine-inkMuted">No receipt</span>}
                     <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
                       Archive
                     </button>
