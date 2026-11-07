@@ -248,7 +248,7 @@ def test_a_new_owner_through_a_record_comes_off_the_removed_list(client, isolate
 
 @pytest.mark.parametrize("uid,role,horse", [("minor", "horse_owner", "h_minor"), ("guardian", "parent", "h_ward")])
 def test_a_refused_owner_request_never_claims_a_receipt(client, isolated_app_database, uid, role, horse):
-    """A minor named on the horse, and a minor who guards a co-owner, as the shared refusal runs before the claim."""
+    """A minor named on the horse, and a minor who guards a co-owner on a legacy record, as the shared refusal runs before the claim."""
     from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
     db = isolated_app_database
     _seed(db, client)
