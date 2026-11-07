@@ -153,7 +153,7 @@ export default function Reports() {
                   <div className="text-[12.5px] text-equine-silver space-y-0.5">
                     <div className="flex justify-between"><span>Sent</span><span className="text-equine-ink font-medium">{lastRun.sent}</span></div>
                     <div className="flex justify-between"><span>Skipped (cooldown / sandbox)</span><span className="text-equine-inkMuted">{lastRun.skipped}</span></div>
-                    {lastRun.errors > 0 && <div className="flex justify-between text-equine-clay"><span>Errors</span><span>{lastRun.errors}</span></div>}
+                    {lastRun.errors > 0 && <div className="flex justify-between font-medium text-equine-ink"><span className="inline-flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 text-equine-clay" aria-hidden="true" />Errors</span><span>{lastRun.errors}</span></div>}
                   </div>
                 </div>
               )}
