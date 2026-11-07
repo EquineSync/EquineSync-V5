@@ -1,7 +1,7 @@
 """A plan's trainer fields come from a verified trainer, never from what a request types.
 
-The legacy data.trainer_id decides who a plan's trainer is (training_plan_notes, the trainer's own plan list), and
-trainer_name is what an owner reads. Real app and MongoDB.
+With no verified trainer named, the legacy data.trainer_id says who holds a plan (training_plan_notes), it reaches the
+trainer's own plan list either way, and trainer_name is what an owner reads. Real app and MongoDB.
 """
 from __future__ import annotations
 
@@ -136,7 +136,17 @@ def test_a_legacy_holder_stamps_their_own_plan_and_shares_it(client, plans):
     ok(share(client, made, "trainer_2", "plan-legacy-own-share"))
 
 
-def test_a_legacy_id_under_a_named_trainer_gives_no_way_in(client, plans):
+def test_a_blank_trainer_doesn_t_hide_the_legacy_holder(client, plans):
+    made = ok(plan(client))
+    legacy(plans, made)
+    plans.training_plans.update_one({"id": made["id"]}, {"$set": {"data.trainer_user_id": ""}})  # as management's clearing leaves it
+    before = stored(plans, made)
+    assert take(client, made, goal="Softer").status_code == 403
+    assert archive(client, made, h("trainer_2")).status_code == 403
+    assert stored(plans, made) == before and not is_archived(plans, made)
+
+
+def test_a_legacy_id_under_a_named_trainer_can_t_change_the_plan(client, plans):
     made = ok(plan(client, trainer="trainer_br"))
     stamped(plans, made, "trainer_2")
     before = stored(plans, made)

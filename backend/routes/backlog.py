@@ -1841,8 +1841,8 @@ async def _normalize_training_plan_identity_data(
         if previous is not None and not previous.get("trainer_user_id") and previous.get("trainer_name"):
             normalized["trainer_name"] = previous["trainer_name"]
 
-    # The legacy trainer id decides who a plan's trainer is, so a request can't write one. It stays until management
-    # names a verified trainer, which replaces it.
+    # With no verified trainer named, the legacy id says who holds a plan, so a request can't write one. It stays until
+    # management names a verified trainer, which replaces it.
     normalized.pop("trainer_id", None)
     replaced = manages and trainer_user_id and trainer_user_id != holder
     if previous is not None and previous.get("trainer_id") and not replaced:
