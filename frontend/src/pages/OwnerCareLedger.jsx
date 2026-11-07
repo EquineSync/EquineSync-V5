@@ -243,7 +243,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <OwnerDormantProvidersPanel horseId={horseId} onEnded={() => setAccessRead((read) => read + 1)} />
       {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
           Above the panels that load later, and a notice's link must land on it, not where it was a moment before. Only
-          a handover row above it, rare and read at the same moment, can move that landing. */}
+          a handover or dormant-provider row above it, rare and read at the same moment, can move that landing. */}
       <OwnerProviderVisitsPanel horseId={horseId} />
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}

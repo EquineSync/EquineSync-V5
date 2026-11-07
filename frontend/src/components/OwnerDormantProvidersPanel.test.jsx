@@ -76,8 +76,8 @@ test("asks first, says what isn't changed, ends once, then reads again", async (
   fireEvent.click(await screen.findByTestId(`owner-dormant-end-${ID}`));
   expect(api.post).not.toHaveBeenCalled();
   const ask = screen.getByTestId(`owner-dormant-confirm-${ID}`);
-  expect(ask).toHaveTextContent("Access through a practice listing isn't changed.");
-  expect(ask).toHaveTextContent("You can grant them access again under Ledger access.");
+  expect(ask).toHaveTextContent("Access they have through a practice isn't changed.");
+  expect(ask).toHaveTextContent("You can give them ledger access again under Ledger access.");
   serve({ items: [] });
   fireEvent.click(screen.getByTestId(`owner-dormant-yes-${ID}`));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith(`${item.provider_name}'s own access has ended.`));

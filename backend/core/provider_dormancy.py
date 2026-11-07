@@ -354,7 +354,7 @@ async def _apply_effects(db, row: Dict[str, Any], now: datetime) -> int:
                                  for h in owned))
         await _notify(db, owner_id, row, f"{name} has been inactive for a year",
                       f"{name} has not used EquineSync for a year and still has access to {names}. You can end "
-                      f"their access in one step; until it is ended, nothing changes.",
+                      f"their own access in one step; until then, it stays.",
                       event="provider_dormancy.owner_notice",
                       # Their horse's page, which names every horse the one step ends.
                       link=f"/owner/horses/{min(h['id'] for h in owned)}#provider-dormant",
@@ -401,7 +401,7 @@ async def _owner_scope(db, user: Dict[str, Any], now: datetime, horse_id: Option
         return {}, {}
     by_id: Dict[str, Dict[str, Any]] = {}
     query: Dict[str, Any] = {"status": DORMANT}
-    if horse_id:
+    if horse_id is not None:   # an empty one is no horse, not every horse
         # Only the providers who hold this horse now, from the two sources _own_grants reads, not the horses
         # recorded when they went quiet: access given since counts too, and the check below stays live.
         held = await db[hlg.COLLECTION].distinct("grantee_user_id", {
@@ -431,7 +431,7 @@ async def _owner_scope(db, user: Dict[str, Any], now: datetime, horse_id: Option
                 by_id[horse["id"]] = horse
                 mine[horse["id"]] = grants[horse["id"]]
                 acting[horse["id"]] = deciders[uid]
-        if mine and (not horse_id or horse_id in mine):
+        if mine and (horse_id is None or horse_id in mine):
             scope[row["provider_user_id"]] = {"row": row, "grants": mine, "for": acting}
     return scope, by_id
 
