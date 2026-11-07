@@ -595,7 +595,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             doc.pop("client_write_id", None)
             doc.pop("queued_at", None)
         doc["status"] = _validate_med_log_status(doc.get("status"))
-        doc.update({"id": new_id(), "completed_by": user["id"], "completed_at": _iso(_now_utc())})
+        doc.update({"id": new_id(), "horse_id": med.get("horse_id"), "completed_by": user["id"],
+                    "completed_at": _iso(_now_utc())})
         if not is_provider_user(user):
             stamp_barn(user, doc)
         if conflict["state"] != "clear":
