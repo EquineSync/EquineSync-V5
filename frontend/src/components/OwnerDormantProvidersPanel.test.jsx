@@ -48,7 +48,7 @@ test("reads this horse's and names the provider and the horse", async () => {
   show();
   const row = await screen.findByTestId(`owner-dormant-${ID}`);
   expect(row).toHaveTextContent(`${item.provider_name} hasn't used EquineSync for a year and still has access to ${item.horses[0].horse_name}.`);
-  expect(row).toHaveTextContent("Their access stays unless it's ended.");
+  expect(row).not.toHaveTextContent("unless");   // a grant can lapse, or a co-owner end it: no promise either way
   expect(api.get.mock.calls[0][1].params).toEqual({ horse_id: HORSE });
 });
 

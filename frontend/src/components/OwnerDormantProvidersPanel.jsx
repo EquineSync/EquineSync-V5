@@ -21,7 +21,7 @@ function DormantRow({ item, busy, saving, notice, onEnd, onClear }) {
   const horses = listed(item.horses.map((horse) => horse.horse_name || "a horse"));
   return (
     <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-dormant-${item.provider_user_id}`}>
-      <p className="text-[13px] text-equine-ivory break-words">{name} hasn't used EquineSync for a year and still has access to {horses}. Their access stays unless it's ended.</p>
+      <p className="text-[13px] text-equine-ivory break-words">{name} hasn't used EquineSync for a year and still has access to {horses}.</p>
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-dormant-notice">{notice}</p>}
       {!asking && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-dormant-end-${item.provider_user_id}`}>End their own access</button>

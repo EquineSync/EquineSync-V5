@@ -279,7 +279,7 @@ def test_coming_back_ends_dormancy_and_the_listing_waits_for_review(client, isol
     assert client.get(MINE, headers=h(OWNER)).json()["items"] == []
 
 
-def test_the_welcome_back_notice_opens_a_real_page(client, isolated_app_database, enabled):
+def test_the_welcome_back_notice_links_to_the_dashboard(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     run(client)
     db.refresh_tokens.insert_one({"id": "rt9", "user_id": VET, "token_hash": "z", "created_at": ago(0)})
