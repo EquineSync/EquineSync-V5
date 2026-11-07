@@ -8,11 +8,13 @@ export default function useWorkspaceEditor(options) {
   const [baseVersion,setBaseVersion] = useState('');
   const [sourceError,setSourceError] = useState('');
   const [sourceReview,setSourceReview] = useState(null);
-  // After a completed action the version is read before the page's onSuccess reloads its rows, so the base is never
-  // newer than what is shown: a change landing between the two reads is refused as changed, never written over. If
-  // onSuccess fails, the rows may not have reloaded, so the editor stays off until the next version read succeeds.
+  // After a completed action the version is read before the page's onSuccess reloads its rows, so a change landing
+  // between the two reads is refused as changed, never written over. If onSuccess throws, the rows may not have
+  // reloaded, so the editor stays off until the next version read succeeds. A page that catches its own failed
+  // row read keeps its old rows under the fresh base, as its own load() already did before this.
   const editor = useRegisteredEditor({...options, baseVersion, setBaseVersion, onSuccess: async (...args) => { await loadSource();
-    try { await options.onSuccess?.(...args); } catch (failure) { setSourceError(SOURCE_UNCHECKED); throw failure; } }});
+    const scope = live.current.capture();
+    try { await options.onSuccess?.(...args); } catch (failure) { if (scope()) setSourceError(SOURCE_UNCHECKED); throw failure; } }});
   const live = useRef(editor); live.current = editor;
   const sourceSeq = useRef(0);  // only the newest version read sets the base: an older answer arriving last can't
   const loadSource = useCallback(async (review = false) => {

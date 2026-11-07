@@ -65,6 +65,7 @@ test('if the page fails after a completed action, its rows may be stale, so noth
   render(<FailingHarness/>);await waitFor(()=>expect(opts.editor.disabled).toBe(false));
   await act(async()=>{await opts.editor.execute('save',{});});
   expect(opts.editor.disabled).toBe(true);
+  expect(opts.editor.error).toMatch(/This action was recorded/);  // the failure still reaches the person
   await act(async()=>{await opts.editor.execute('save',{});});
   expect(api.post).toHaveBeenCalledTimes(1);
   await act(async()=>{await opts.editor.refreshSource();});  // the page reads again: the editor is back
