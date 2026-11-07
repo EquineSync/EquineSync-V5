@@ -160,7 +160,7 @@ import PurchaseOrders from "./pages/PurchaseOrders";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
-  if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-platinum/60">Loading…</div>;
+  if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-inkMuted">Loading…</div>;
   if (!user) return <LoginRedirect />;
   return children;
 };
@@ -195,7 +195,7 @@ const SetupProtected = ({ children }) => {
   if (!user) return <LoginRedirect />;
   if (state.loading) {
     return (
-      <div className="min-h-[40vh] flex items-center justify-center text-equine-platinum/60">
+      <div className="min-h-[40vh] flex items-center justify-center text-equine-inkMuted">
         Checking setup readiness…
       </div>
     );
