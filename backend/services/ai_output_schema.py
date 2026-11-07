@@ -2,8 +2,8 @@
 
 The extractor asks for JSON by showing an example object (``output_schema_hint``) rather
 than a formal schema. A model with ``strict_schema`` (services/ai_model_shapes), and the eval's
-structured arms, need a schema, so this builds one from that same example, changing nothing
-about which fields exist:
+structured arms, need a schema, so this builds one from that same example, with the fields it
+shows and ``review_questions`` at the root, which every draft may need:
 
 - every object lists all its keys as required, with ``additionalProperties: false``
   (both providers' strict modes require this);

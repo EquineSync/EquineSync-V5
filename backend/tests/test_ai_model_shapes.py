@@ -304,9 +304,24 @@ def test_the_model_may_name_the_certificate_loosely(given, kind):
     assert draft({"type": given})["care_evidence"]["certificate"]["type"] == kind
 
 
-@pytest.mark.parametrize("given", [["coggins"], {"a": 1}, 7, True])
-def test_a_certificate_type_that_is_not_text_is_no_certificate(given):
-    assert "certificate" not in draft({"type": given})["care_evidence"]
+@pytest.mark.parametrize("given", [["coggins"], {"a": 1}, 7, True, "coggins, health_certificate, or null if this document is neither",
+                                   "Not a Coggins or health certificate", "no coggins", "neither", "none", "", "n/a"])
+def test_only_a_plain_answer_counts_as_a_certificate(given):
+    result = draft({"type": given, "veterinarian_name": None, "veterinarian_name_clear": False}, "Two scoops each morning")
+    assert "certificate" not in result["care_evidence"] and VET_NAME_QUESTION not in result["review_questions"]
+
+
+@pytest.mark.parametrize("given", [None, "", "unknown", ["coggins"]])
+@pytest.mark.parametrize("words,kind", [("EQUINE INFECTIOUS ANEMIA LABORATORY TEST, VS Form 10-11", "coggins"), ("AGID negative", "coggins"),
+                                        ("Certificate of Veterinary Inspection", "health_certificate"), ("ICVI 44-120", "health_certificate")])
+def test_a_document_naming_itself_beats_the_models_neither(given, words, kind):
+    result = draft({"type": given, "veterinarian_name": None, "veterinarian_name_clear": False}, words)
+    assert result["care_evidence"]["certificate"]["type"] == kind and VET_NAME_QUESTION in result["review_questions"]
+
+
+def test_a_name_the_model_read_is_kept_when_the_document_names_itself():
+    certificate = draft({"type": None, "veterinarian_name": "Dr. Pell", "veterinarian_name_clear": True}, "ICVI 44-120")["care_evidence"]["certificate"]
+    assert certificate == {"type": "health_certificate", "veterinarian_name": "Dr. Pell", "veterinarian_name_clear": True}
 
 
 @pytest.mark.parametrize("words", ["ICVI 44-120", "Coggin test", "Coggin's test", "Health cert for Juniper", "VS Form 10-11 AGID negative",

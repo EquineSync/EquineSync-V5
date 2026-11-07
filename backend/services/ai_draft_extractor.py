@@ -279,25 +279,31 @@ def image_request_text(source_type: str, prompt: str) -> str:
 # not asked about, so a good read isn't a chore; anything less, or a certificate only the text gives away, is.
 VET_NAME_QUESTION = ("AI has trouble reading vet names on Coggins and health certificates. "
                      "What is the veterinarian's name on this one?")
-_CERTIFICATE_WORDS = {
-    "coggins": re.compile(r"\bcoggin'?s?\b|equine\s+infectious\s+an(a)?emia|\bEIA\b|\bAGID\b", re.IGNORECASE),
-    "health_certificate": re.compile(r"health\s+cert(ificate)?\b|certificate\s+of\s+(veterinary\s+inspection|health)|\bI?CVI\b", re.IGNORECASE),
-}
+# What a model may call one. Whole values only: read loosely, "Not a Coggins" or the example text would count as one.
+_CERTIFICATE_TYPES = {"coggins": "coggins", "coggins test": "coggins", "coggin test": "coggins", "eia": "coggins",
+                      "health certificate": "health_certificate", "health cert": "health_certificate", "cvi": "health_certificate",
+                      "icvi": "health_certificate", "certificate of veterinary inspection": "health_certificate"}
+# Words that name the document itself: these beat a model's "neither", since missing one means nobody is asked.
+_CERTIFICATE_DOCUMENT = {"coggins": re.compile(r"equine\s+infectious\s+an(a)?emia|\bAGID\b", re.IGNORECASE),
+                         "health_certificate": re.compile(r"certificate\s+of\s+veterinary\s+inspection|\bICVI\b", re.IGNORECASE)}
+# Words a note may only mention ("Coggins due in March"): these stand in only when the model gave no answer at all.
+_CERTIFICATE_MENTION = {"coggins": re.compile(r"\bcoggin'?s?\b|\bEIA\b", re.IGNORECASE),
+                        "health_certificate": re.compile(r"health\s+cert(ificate)?\b|certificate\s+of\s+health|\bCVI\b", re.IGNORECASE)}
 
 
-def _certificate_type(text: Any) -> Optional[str]:
-    words = text.replace("_", " ") if isinstance(text, str) else ""
-    return next((name for name, pattern in _CERTIFICATE_WORDS.items() if pattern.search(words)), None)
+def _found_in(text: str, patterns: Dict[str, Any]) -> Optional[str]:
+    return next((name for name, pattern in patterns.items() if pattern.search(text)), None)
 
 
 def _certificate(raw: Any, observations: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Which certificate this is, and whether its vet's name can be relied on. The model read the whole document, so its
-    answer stands, including "neither": a note can say "Coggins due in March". The words only stand in when it gave none."""
-    if isinstance(raw, dict) and "type" in raw:
-        kind = _certificate_type(raw["type"])
-    else:
-        raw = {}
-        kind = _certificate_type(" ".join(row["text"] for row in observations))
+    answer stands over a passing mention, but not over the document naming itself."""
+    answered = isinstance(raw, dict) and "type" in raw
+    raw = raw if isinstance(raw, dict) else {}
+    given = raw.get("type")
+    read = " ".join(row["text"] for row in observations)
+    kind = _CERTIFICATE_TYPES.get(" ".join(given.casefold().replace("_", " ").split())) if isinstance(given, str) else None
+    kind = kind or _found_in(read, _CERTIFICATE_DOCUMENT) or (None if answered else _found_in(read, _CERTIFICATE_MENTION))
     if not kind:
         return None
     name = raw.get("veterinarian_name")
