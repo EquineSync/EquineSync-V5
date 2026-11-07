@@ -96,15 +96,15 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
   const decline = (row) => send(`decline:${row.id}`, { decision: "decline", reason: (draft(row.id).reason || "").trim() }, row, "Declined.");
 
   if (locked || hidden) return null;
-  return <section className="bg-white border border-equine-cloud rounded-2xl p-6 mb-6" aria-label="Lesson requests" data-testid="lesson-request-queue">
+  return <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Lesson requests" data-testid="lesson-request-queue">
     <h2 className="font-display text-2xl mb-2">Lesson requests</h2>
     <p className="text-sm text-equine-inkMuted mb-4">A request isn't booked until you approve it here.</p>
-    {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mb-3 text-equine-ink" : "mb-3 text-equine-amber"}>{notice.text}</p>}
+    {notice && <p role={notice.ok ? "status" : "alert"} className={notice.ok ? "mb-3 text-equine-ink" : "mb-3 text-equine-clay font-medium"}>{notice.text}</p>}
     {failed ? <div role="alert">Lesson requests could not be loaded. <button className="underline" type="button" onClick={load}>Try again</button></div>
       : !rows ? <p role="status">Loading lesson requests…</p>
         : rows.length === 0 ? <p>No requests are waiting.</p>
           : <ul className="space-y-3">
-            {rows.map((row) => <li key={row.id} className="border border-equine-cloud rounded-xl p-4" data-testid={`lesson-request-${row.id}`}>
+            {rows.map((row) => <li key={row.id} className="border border-equine-hairline rounded-xl p-4" data-testid={`lesson-request-${row.id}`}>
               <p className="font-medium">{when(row.start_time)}</p>
               <p>{riderName(row.rider_id)} · {row.duration_min} minutes{row.trainer_name ? ` with ${row.trainer_name}` : ""}</p>
               {row.kind === "extra" && <p className="text-sm text-equine-inkMuted">An extra lesson, outside a published time.</p>}

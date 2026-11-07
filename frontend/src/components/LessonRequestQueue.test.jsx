@@ -171,6 +171,25 @@ test("an extra lesson and one outside the usual window say so", async () => {
   expect(screen.getByText(/outside the usual booking window/)).toBeInTheDocument();
 });
 
+test("every colour class it uses is one the theme defines, so each one emits CSS", () => {
+  const fs = jest.requireActual("fs");
+  const path = jest.requireActual("path");
+  const defined = new Set(Object.keys(jest.requireActual("../../tailwind.config.js").theme.extend.colors.equine));
+  const source = fs.readFileSync(path.join(__dirname, "LessonRequestQueue.jsx"), "utf8");
+  const used = [...source.matchAll(/(?:text|border|bg)-equine-([A-Za-z]+)/g)].map((match) => match[1]);
+  expect(used.length).toBeGreaterThan(0);
+  expect(used.filter((token) => !defined.has(token))).toEqual([]);
+});
+
+test("a refusal is in the readable colour, not amber", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { message: "No" } } } });
+  await showQueue();
+  await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveClass("text-equine-clay");
+  expect(alert).not.toHaveClass("text-equine-amber");
+});
+
 test("the time names its zone, wherever the screen is", async () => {
   await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");
