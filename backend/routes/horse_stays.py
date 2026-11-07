@@ -136,8 +136,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not leaving and await read_only_for(db, user):
             raise HTTPException(403, READ_ONLY_DETAIL)
 
-    async def _case(stay_id: str):
-        return await db[hs.COLLECTION].find_one({"id": stay_id}, {"_id": 0, "kind": 1, "departure_type": 1}) or {}
+    async def _case(user, stay_id: str):
+        from core.tenancy import resolve_barn_id
+        return await db[hs.COLLECTION].find_one({"id": stay_id, "barn_id": resolve_barn_id(user)},
+                                                {"_id": 0, "kind": 1, "departure_type": 1}) or {}
 
     @router.post("/horse-stays")
     async def create_stay(body: StayCreateIn, request: Request, user=Depends(get_current_user)):
@@ -190,7 +192,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horse-stays/{stay_id}/departure")
     async def record_departure(stay_id: str, body: DepartureIn, request: Request, user=Depends(get_current_user)):
         _on()
-        await _only_a_horse_leaving(user, await _case(stay_id))
+        await _only_a_horse_leaving(user, await _case(user, stay_id))
         stay = await hs.record_departure(
             db, user, stay_id, request_id=hs.request_id_of(body.request_id), actual_at=body.actual_at,
             location=body.location, departed_with=body.departed_with, belongings_sent=body.belongings_sent,
@@ -229,7 +231,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/horse-stays/{stay_id}/finish")
     async def finish_stay(stay_id: str, body: FinishIn, request: Request, user=Depends(get_current_user)):
         _on()
-        await _only_a_horse_leaving(user, await _case(stay_id))
+        case = await _case(user, stay_id)
+        # Cancelling any departure is allowed too: a show trip planned earlier would otherwise hold the horse, as a
+        # barn has one open departure per horse.
+        if not (body.outcome == "cancelled" and case.get("kind") == hs.DEPARTURE):
+            await _only_a_horse_leaving(user, case)
         stay = await hs.finish(db, user, stay_id, request_id=hs.request_id_of(body.request_id),
                                version=body.version, outcome=body.outcome, reason=body.reason)
         await _audit("horse_stay." + body.outcome, user, request, stay)

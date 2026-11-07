@@ -50,12 +50,18 @@ def test_an_arrival_stays_read_only(monkeypatch):
     _run(check, monkeypatch)
 
 
-def test_a_departure_planned_before_stays_narrow(monkeypatch):
+def test_a_show_trip_planned_before_can_be_cancelled_so_the_horse_can_leave(monkeypatch):
     async def check(as_user, db):
         trip = (await _plan(as_user, departure_type="temporary_absence")).json()
         await _past_due(monkeypatch, db)
-        assert _read_only(await as_user("groom").post(f"/api/horse-stays/{trip['id']}/departure",
+        url = f"/api/horse-stays/{trip['id']}"
+        assert _read_only(await as_user("groom").post(f"{url}/departure",
                                                       json={"request_id": "dep-000003", "actual_at": "2026-10-20T15:00:00Z"}))
+        assert _read_only(await as_user("mgr").post(f"{url}/finish", json={"request_id": "fin-000004", "version": trip["version"], "outcome": "closed"}))
+        cancelled = await as_user("mgr").post(f"{url}/finish", json={
+            "request_id": "fin-000005", "version": trip["version"], "outcome": "cancelled", "reason": "Sold instead"})
+        assert cancelled.status_code == 200, cancelled.text
+        assert (await _plan(as_user, rid="plan-00002")).status_code == 200
     _run(check, monkeypatch)
 
 
