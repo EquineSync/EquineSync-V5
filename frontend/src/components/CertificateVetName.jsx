@@ -24,7 +24,7 @@ export default function CertificateVetName({ job, earlierName = "" }) {
 
   if (!asksVetName(job)) return null;
   const testid = `certificate-vet-name-${job.id}`;
-  if (answer?.filed_document_id) return <p className="mb-4 text-[13px]" data-testid={testid}>Vet's name {saved} was added to the horse's documents, as you typed it.</p>;
+  if (job.certificate_filed_document_id) return <p className="mb-4 text-[13px]" data-testid={testid}>Vet's name {saved} was added to the horse's documents, as you typed it.</p>;
   const question = (job.draft_result.review_questions || []).find(isVetNameQuestion) || "What is the veterinarian's name on this certificate?";
   const save = async () => {
     setBusy(true); setError("");
@@ -43,6 +43,6 @@ export default function CertificateVetName({ job, earlierName = "" }) {
     <button type="button" className="btn-primary text-[12px] min-h-11 disabled:opacity-50" disabled={busy || !name.trim() || name.trim() === saved} onClick={save} data-testid={`${testid}-save`}>Save name</button>
     {error && <p role="alert" className="text-[12.5px] text-equine-clay">{error}</p>}
     {!saved && earlierName && name === earlierName && <p className="text-[12.5px]">This is the name you gave before. Save it to keep it with this draft.</p>}
-    {saved && <p role="status" className="text-[12.5px]">Saved as you typed it. It is not sent to AI. When you add this certificate to one of your horses' documents, the name is offered there for 30 days. If you can't add it, because a horse's owner or their provider does that, it stays on this draft.</p>}
+    {saved && <p role="status" className="text-[12.5px]">Saved as you typed it. It is not sent to AI. When you add this certificate to one of your horses' documents, the name is offered there for 30 days. If you can't add it, because a horse's owner or their provider does that, the name stays with this draft.</p>}
   </div>;
 }

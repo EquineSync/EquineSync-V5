@@ -39,7 +39,7 @@ test("a saved answer comes back with the draft, and unchanged text can't be save
 });
 
 test("a name on a horse's documents is shown, not offered for change", () => {
-  show(job(unread, { certificate_answer: { ...answered, filed_document_id: "hdoc_1" } }));
+  show(job(unread, { certificate_answer: answered, certificate_filed_document_id: "hdoc_1" }));
   expect(screen.getByTestId("certificate-vet-name-job1")).toHaveTextContent("Dr. Pell was added to the horse's documents, as you typed it.");
   expect(screen.queryByTestId("certificate-vet-name-job1-input")).toBeNull();
 });

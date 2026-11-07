@@ -66,7 +66,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       .catch(()=>{if(current())setTypedNames([]);});
   },[data,captureScope,scopedRequestConfig]);
   const offered=typedNames.filter(row=>row.job_id!==form.certificate_job_id&&(!correcting||CERTIFICATE_DOCUMENT_KIND[row.certificate_type]===correcting.kind));
-  const useTypedName=row=>setForm(value=>({...value,kind:CERTIFICATE_DOCUMENT_KIND[row.certificate_type]||value.kind,issuer:row.veterinarian_name,certificate_job_id:row.job_id}));
+  const pickTypedName=row=>setForm(value=>({...value,kind:CERTIFICATE_DOCUMENT_KIND[row.certificate_type]||value.kind,issuer:row.veterinarian_name,certificate_job_id:row.job_id}));
   const load = useCallback(() => {
     if (!horseId) return;
     const current=captureScope();
@@ -219,7 +219,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
 
       {data?.can_upload && offered.length>0 && <div className="mb-2 text-[12px] text-equine-platinum/80" data-testid={`${testid}-typed-names`}>
         <p>Vet's names you typed on AI drafts. Using one also sets the document type.</p>
-        {offered.map(row=><button type="button" key={row.job_id} onClick={()=>useTypedName(row)} className="btn-secondary text-[12px] min-h-11 mr-2 mt-1" data-testid={`${testid}-typed-name-${row.job_id}`}>{labels[CERTIFICATE_DOCUMENT_KIND[row.certificate_type]]||"Certificate"}: {row.veterinarian_name}, typed {fmtDate(row.typed_at)}</button>)}
+        {offered.map(row=><button type="button" key={row.job_id} onClick={()=>pickTypedName(row)} className="btn-secondary text-[12px] min-h-11 mr-2 mt-1" data-testid={`${testid}-typed-name-${row.job_id}`}>{labels[CERTIFICATE_DOCUMENT_KIND[row.certificate_type]]||"Certificate"}: {row.veterinarian_name}, typed {fmtDate(row.typed_at)}</button>)}
       </div>}
       {data?.can_upload && (
         <fieldset disabled={busy || uploadEditor.disabled}><form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-3 gap-2 mb-4" data-testid={`${testid}-form`}>
@@ -227,7 +227,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
             {(data.kinds || []).map((k) => <option key={k} value={k}>{labels[k] || k}</option>)}
           </select>
           <input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Title (optional)" className="input-luxe" data-testid={`${testid}-title`} />
-          <input value={form.issuer} onChange={(e) => setForm({ ...form, issuer: e.target.value })} placeholder="Issued by (lab or vet, optional)" className="input-luxe" data-testid={`${testid}-issuer`} />
+          <input value={form.issuer} onChange={(e) => setForm({ ...form, issuer: e.target.value, certificate_job_id: "" })} placeholder="Issued by (lab or vet, optional)" className="input-luxe" data-testid={`${testid}-issuer`} />
           <label className="text-[11px] text-equine-platinum/60">Issued{data?.review_required ? " (required)" : ""}<input type="date" required={Boolean(data?.review_required)} value={form.issued_at} onChange={(e) => setForm({ ...form, issued_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-issued`} /></label>
           <label className="text-[11px] text-equine-platinum/60">Expires<input type="date" disabled={Boolean(data?.review_required) && form.expiry === "unknown"} value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-expires`} />
           </label>

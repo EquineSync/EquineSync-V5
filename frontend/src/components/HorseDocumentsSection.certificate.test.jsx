@@ -57,6 +57,14 @@ test("a document with no name used sends no link", async () => {
   expect(await add()).not.toHaveProperty("certificate_job_id");
 });
 
+test("editing Issued by after using a name drops the link, and offers the name again", async () => {
+  show();
+  fireEvent.click(await screen.findByTestId("horse-documents-typed-name-j1"));
+  fireEvent.change(screen.getByTestId("horse-documents-issuer"), { target: { value: "Dr. Bell" } });
+  expect(screen.getByTestId("horse-documents-typed-name-j1")).toBeInTheDocument();
+  expect(await add()).not.toHaveProperty("certificate_job_id");
+});
+
 test("using another replaces the first, in plain sight", async () => {
   show();
   fireEvent.click(await screen.findByTestId("horse-documents-typed-name-j1"));

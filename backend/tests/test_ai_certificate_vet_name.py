@@ -165,7 +165,7 @@ def test_no_lane_can_read_the_answer():
 
 
 def test_no_lane_reads_who_issued_a_document():
-    """Every AI module, by the key or through the projection that holds it."""
+    """The core AI lanes, by the key or through the projection that holds it."""
     named = re.compile(r"""["']issuer["']|safe_document\(""")
     assert not [path.name for path in (BACKEND / "core").glob("ai_*.py") if named.search(path.read_text(encoding="utf-8"))]
 
@@ -210,11 +210,29 @@ def test_a_follow_up_offers_the_latest_answer_once():
     assert [row["job_id"] for row in _offers(db)] == ["newer"]
 
 
-@pytest.mark.parametrize("over", [{"answer": {"filed_document_id": "hdoc_1"}}, {"review_status": "rejected"}, {"deleted_at": "2026-11-07T00:00:00+00:00"}])
-def test_a_spent_rejected_or_removed_answer_is_not_offered(over):
+@pytest.mark.parametrize("over", [{"certificate_filed_document_id": "hdoc_1"}, {"deleted_at": "2026-11-07T00:00:00+00:00"}])
+def test_a_spent_or_removed_answer_is_not_offered(over):
     db = FakeDb()
     _answered(db, **over)
     assert _offers(db) == []
+
+
+def test_a_name_on_a_rejected_draft_is_still_offered():
+    db = FakeDb()
+    _answered(db, review_status="rejected")
+    assert [row["job_id"] for row in _offers(db)] == ["job_1"]
+
+
+def test_once_any_draft_of_a_certificate_is_filed_none_of_its_names_is_offered_or_taken():
+    db = FakeDb()
+    _answered(db, job_id="filed", certificate_filed_document_id="hdoc_1", typed_at=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
+    _answered(db, job_id="follow_up")
+    assert _offers(db) == []
+    db["ai_draft_jobs"].rows[1].pop("certificate_answer")
+    with TestClient(app_for(db, USER)) as client:
+        refused = _post(client, db["ai_draft_jobs"].rows[1])
+    assert refused.status_code == 409 and "Correct it there" in refused.text
+    assert "certificate_answer" not in db["ai_draft_jobs"].rows[1]
 
 
 def test_an_old_answer_stops_being_offered():
@@ -234,7 +252,7 @@ def test_at_most_five_are_offered_newest_first():
 
 def test_a_name_already_on_a_document_can_only_be_corrected_there():
     db = FakeDb()
-    _answered(db, answer={"filed_document_id": "hdoc_1"})
+    _answered(db, certificate_filed_document_id="hdoc_1")
     job = db["ai_draft_jobs"].rows[0]
     with TestClient(app_for(db, USER)) as client:
         assert _post(client, job).status_code == 409

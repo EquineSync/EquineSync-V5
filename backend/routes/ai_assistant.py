@@ -553,6 +553,7 @@ def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "provider_file_cleanup": cleanup_projection(doc),
         **({"capture_origin": doc["capture_origin"]} if doc.get("capture_origin") else {}),
         **({"certificate_answer": doc["certificate_answer"]} if doc.get("certificate_answer") else {}),
+        **({"certificate_filed_document_id": doc["certificate_filed_document_id"]} if doc.get("certificate_filed_document_id") else {}),
     }
 
 
@@ -1497,6 +1498,12 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             exc.headers = {**(exc.headers or {}), **PRIVATE_HEADERS}
             raise
 
+    async def _certificate_filed(job: Dict[str, Any]) -> bool:
+        """A document holds this certificate's typed name (core/document_editor_commands marks every draft of it)."""
+        from core.document_editor_commands import certificate_of
+        return bool(await db[AI_JOB_COLLECTION].find_one(
+            {**certificate_of(job), "certificate_filed_document_id": {"$exists": True}}, {"_id": 1}))
+
     @router.get("/certificate-answers")
     async def unused_certificate_answers(user=Depends(get_current_user)):
         """The vet's names this person typed on drafts and hasn't used, for the horse documents form to offer. Anyone may ask
@@ -1514,8 +1521,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         answers = []
         for job in latest.values():
             answer = job["certificate_answer"]
-            if (answer["typed_at"] < since or answer.get("filed_document_id") or job.get("review_status") == "rejected"
-                    or await _output_removed(job)):
+            # A rejected draft keeps its offer: rejecting the draft says nothing against the name typed on it.
+            if answer["typed_at"] < since or await _certificate_filed(job) or await _output_removed(job):
                 continue
             kind = job["draft_result"]["care_evidence"]["certificate"]["type"]
             answers.append({"job_id": job["id"], "veterinarian_name": answer["veterinarian_name"],
@@ -1623,8 +1630,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             raise HTTPException(409, "This draft did not ask for a veterinarian's name")
         if job.get("review_status") == "rejected":
             raise HTTPException(409, "This draft was rejected")
-        if (job.get("certificate_answer") or {}).get("filed_document_id"):
-            raise HTTPException(409, "This name is already on the horse's documents. Correct it there.")
+        if await _certificate_filed(job):
+            raise HTTPException(409, "This certificate's vet's name is already on the horse's documents. Correct it there.")
         answer = {"veterinarian_name": body.veterinarian_name, "entry": "typed", "typed_at": _now_iso()}
         written = await db[AI_JOB_COLLECTION].update_one(  # a rejection in between takes it, and nothing is kept
             {**query, "review_status": job.get("review_status")},
