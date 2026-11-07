@@ -11,7 +11,10 @@ Note: horse-profile CRUD was extracted to `routes/horses.py` in Phase 3C.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import logging
 from typing import Any, Dict, List, Optional
+
+from pymongo.errors import DuplicateKeyError
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -111,7 +114,13 @@ class MedLogIn(BaseModel):
     queued_at: Optional[str] = None
 
 
+logger = logging.getLogger(__name__)
 MED_LOG_NOTE_LIMIT = 5000
+# FF-10-R002: a log that took its dose without an override claims it here, so two people can't both commit one dose. A void
+# gives the claim back. Rows written before this carry none, and the overlap check still sees them.
+MED_OCCURRENCE_FIELD = "occurrence_key"
+MED_OCCURRENCE_INDEX = "medication_log_one_per_occurrence"
+_med_occurrence_index_ready: set = set()
 
 
 class MedLogPatchIn(BaseModel):
@@ -275,6 +284,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             barn_filter(user, {"id": existing["id"], "amended_at": existing.get("amended_at")}), op)
         if not done.matched_count:
             raise HTTPException(409, {"code": "medication_log_changed", "message": "This record just changed. Reload it and try again."})
+
+    async def _ensure_med_occurrence_index() -> None:
+        """Only claimed rows are indexed. As with task completions, a failure is logged and the dose is still recorded."""
+        key = id(db)
+        if key in _med_occurrence_index_ready:
+            return
+        try:
+            await db.medication_logs.create_index(MED_OCCURRENCE_FIELD, unique=True, name=MED_OCCURRENCE_INDEX,
+                                                  partialFilterExpression={MED_OCCURRENCE_FIELD: {"$type": "string"}})
+        except Exception:
+            logger.warning("care: could not ensure index %s; doses are unguarded", MED_OCCURRENCE_INDEX, exc_info=True)
+            return
+        _med_occurrence_index_ready.add(key)
+
+    def _med_occurrence(barn_id: Optional[str], medication_id: Optional[str], scheduled_time: Optional[str]) -> str:
+        return f"{barn_id}|{medication_id}|{scheduled_time}"
 
     def _med_log_field_paths(body: Dict) -> List[str]:
         return [f"medication_logs.{key}" for key in sorted(body.keys())]
@@ -574,7 +599,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             scheduled_time=body.scheduled_time,
             allow_override=body.allow_schedule_conflict,
         )
-        if conflict["requires_review"] and queued:
+        async def refuse_overlap(conflict: Dict):
+            if not queued:
+                raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
             # WS-D4: a queued note cannot answer a review prompt; hold it.
             overlaps = conflict.get("overlaps") or []
             match = await db.medication_logs.find_one(
@@ -587,8 +614,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 compare_keys=("status", "notes", "scheduled_time"), item_label=body.medication_id,
             )
             return JSONResponse(status_code=202, content=_fr.conflict_response(held))
+
         if conflict["requires_review"]:
-            raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
+            return await refuse_overlap(conflict)
         doc = body.model_dump()
         doc.pop("allow_schedule_conflict", None)
         if not queued:
@@ -602,12 +630,30 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if conflict["state"] != "clear":
             doc["schedule_conflict_state"] = conflict["state"]
             doc["schedule_conflict_details"] = conflict
+        else:
+            await _ensure_med_occurrence_index()
+            doc[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], body.medication_id, body.scheduled_time)
+        async def lost_the_dose():
+            """Someone took this dose between the overlap check and the write."""
+            if body.client_log_id:
+                row = await db.medication_logs.find_one(barn_filter(user, {"client_log_id": body.client_log_id}), {"_id": 0})
+                if row:
+                    _fr.require_replay_author(row, "completed_by", user)
+                    return clean(row)
+            held_by = await _classify_medication_log_conflict(
+                barn_id=med["barn_id"], medication_id=body.medication_id, scheduled_time=body.scheduled_time,
+                allow_override=False)
+            return await refuse_overlap({**held_by, "state": "review_required", "requires_review": True,
+                                         "reason": "medication_schedule_overlap"})
         # Phase 6B: opt-in idempotency. With a client_log_id, atomically upsert
         # keyed by (barn_id, client_log_id) so repeat submits return the first
         # log and never duplicate. Without it, behave exactly as before.
         if body.client_log_id:
             key = barn_filter(user, {"client_log_id": body.client_log_id})
-            await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)
+            try:
+                await db.medication_logs.update_one(key, {"$setOnInsert": doc}, upsert=True)
+            except DuplicateKeyError:
+                return await lost_the_dose()
             row = clean(await db.medication_logs.find_one(key, {"_id": 0}))
             if row.get("id") != doc["id"]:
                 # A concurrent request stored this key first; it answers only its author.
@@ -615,7 +661,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return row
         # No key: preserve the original shape — don't persist/return client_log_id: null.
         doc.pop("client_log_id", None)
-        await db.medication_logs.insert_one(doc)
+        try:
+            await db.medication_logs.insert_one(doc)
+        except DuplicateKeyError:
+            return await lost_the_dose()
         return clean(doc)
 
     @router.patch("/medication-logs/{log_id}")
@@ -644,13 +693,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if conflict["state"] != "clear":
                 updates["schedule_conflict_state"] = conflict["state"]
                 updates["schedule_conflict_details"] = conflict
+                unset[MED_OCCURRENCE_FIELD] = ""
             else:
                 unset["schedule_conflict_state"] = ""
                 unset["schedule_conflict_details"] = ""
+                updates[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], existing.get("medication_id"),
+                                                                incoming["scheduled_time"])
+                await _ensure_med_occurrence_index()
         if "status" in incoming:
             status = _validate_med_log_status(incoming["status"])
             _validate_med_log_transition(existing.get("status"), status)
             updates["status"] = status
+            if status == "voided":
+                updates.pop(MED_OCCURRENCE_FIELD, None)
+                unset[MED_OCCURRENCE_FIELD] = ""
         for key in ("scheduled_time", "notes"):
             if key in incoming:
                 updates[key] = incoming[key]
@@ -664,7 +720,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         op = {"$set": updates, "$push": {"corrections": correction}}
         if unset:
             op["$unset"] = unset
-        await _write_med_log_correction(user, existing, op)
+        try:
+            await _write_med_log_correction(user, existing, op)
+        except DuplicateKeyError:  # someone took that dose after the overlap check
+            raise HTTPException(409, {"code": "schedule_conflict_review_required", "state": "review_required",
+                                      "overlaps": [], "requires_review": True, "reason": "medication_schedule_overlap"})
         await _emit_med_log_audit(
             med,
             user,
@@ -693,7 +753,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "amended_by_user_id": user.get("id"),
         }
         correction = _med_log_correction(existing, user, action="voided", reason=reason, after={"status": "voided"})
-        await _write_med_log_correction(user, existing, {"$set": updates, "$push": {"corrections": correction}})
+        await _write_med_log_correction(user, existing, {"$set": updates, "$push": {"corrections": correction},
+                                                         "$unset": {MED_OCCURRENCE_FIELD: ""}})
         await _emit_med_log_audit(
             med,
             user,

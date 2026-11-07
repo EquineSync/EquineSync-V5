@@ -941,8 +941,9 @@ class TaskEngine:
         if canonical:
             return await _as_duplicate(canonical)
 
-        if honest and not stays_open:
-            # FF-09-R010: one closing completion per task, enforced by the index.
+        if (honest or task.get("category") == "medication") and not stays_open:
+            # FF-09-R010: one closing completion per task, enforced by the index. A dose takes it whatever the
+            # switch says (FF-10-R002): it is the one record two people must never both commit.
             await care_task_outcomes.ensure_claim_index(self.db)
             completion[care_task_outcomes.CLAIM_FIELD] = task_id
         try:
