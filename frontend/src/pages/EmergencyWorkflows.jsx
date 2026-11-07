@@ -6,7 +6,7 @@ import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 
 const WORKFLOW_STATUSES = ["open", "stabilizing", "resolved", "closed"];
-const STATUS_TONE = { open: "critical", stabilizing: "warning", resolved: "success", closed: "neutral" };
+const STATUS_TONE = { open: "urgent", stabilizing: "warning", resolved: "success", closed: "neutral" };
 
 const ADD_FIELDS = [
   { key: "horse_name", label: "Horse", required: true, placeholder: "Horse name" },
@@ -135,7 +135,7 @@ export default function EmergencyWorkflows() {
             <Card key={status} hover={false} className="p-4" data-testid={`emergency-workflows-${status}`}>
               <div className="flex items-center justify-between mb-3">
                 <div className="label-eyebrow capitalize">{labelFor(status)}</div>
-                <StatusPill tone={STATUS_TONE[status]}>{grouped[status].length}</StatusPill>
+                <StatusPill tone={grouped[status].length ? STATUS_TONE[status] : "neutral"}>{grouped[status].length}</StatusPill>
               </div>
               <div className="space-y-3">
                 {grouped[status].map((record) => {

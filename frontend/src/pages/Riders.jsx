@@ -66,7 +66,7 @@ export default function Riders() {
       {riders.length === 0 ? (
         <Empty>
           <div className="font-display text-2xl text-equine-ivory mb-1">No riders yet</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add your first rider to schedule lessons and track development goals.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add your first rider to schedule lessons and track development goals.</div>
           <button onClick={() => setAddOpen(true)} data-testid="riders-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first rider
           </button>
@@ -79,11 +79,11 @@ export default function Riders() {
                 <div className="font-display text-2xl text-equine-ivory">{r.full_name}</div>
                 {r.skill_level && <StatusPill tone="neutral">{r.skill_level}</StatusPill>}
               </div>
-              {r.goals && <div className="text-[13px] text-equine-silver/80 mt-1">Goal: {r.goals}</div>}
-              {r.emergency_contact && <div className="text-[12.5px] text-equine-platinum/60 mt-2">Emergency: {r.emergency_contact}</div>}
+              {r.goals && <div className="text-[13px] text-equine-ink mt-1">Goal: {r.goals}</div>}
+              {r.emergency_contact && <div className="text-[12.5px] text-equine-inkMuted mt-2">Emergency: {r.emergency_contact}</div>}
               {r.needs_age && (
                 <div className="mt-3 rounded-lg border border-equine-amber/40 bg-equine-amber/10 px-3 py-2.5" data-testid={`rider-needs-age-${r.id}`}>
-                  <div className="text-[12px] text-equine-platinum/85 mb-2">Age needed. Until it is recorded, no payment can be taken for this rider.</div>
+                  <div className="text-[12px] text-equine-inkMuted mb-2">Age needed. Until it is recorded, no payment can be taken for this rider.</div>
                   <div className="flex items-center gap-2">
                     <input type="text" inputMode="numeric" min="0" max="120" value={ageDraft[r.id] ?? ""} onChange={(e) => setAgeDraft({ ...ageDraft, [r.id]: e.target.value })} placeholder="Age" aria-label={`Age for ${r.full_name}`} className="w-24 bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]" data-testid={`rider-age-input-${r.id}`} />
                     <button type="button" disabled={editor.disabled} onClick={() => saveAge(r)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`rider-age-save-${r.id}`}>Save age</button>
@@ -91,7 +91,7 @@ export default function Riders() {
                 </div>
               )}
               {isAdult(r) && payers.length > 0 && (
-                <label className="block text-[11.5px] text-equine-platinum/60 mt-3">
+                <label className="block text-[11.5px] text-equine-inkMuted mt-3">
                   Paying account
                   <select disabled={editor.disabled} value={accountDraft[r.id] ?? r.account_user_id ?? ""} onChange={(e) => setAccountDraft(v => ({ ...v, [r.id]: e.target.value }))} className="block mt-1 w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]" data-testid={`rider-account-${r.id}`}>
                     <option value="">Not linked</option>

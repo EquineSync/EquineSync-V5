@@ -489,7 +489,7 @@ function StaffHome({ user }) {
         <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
           Staff Setup Intent{profile.preferred_name ? ` for ${profile.preferred_name}` : ""}
         </h1>
-        <p className="mt-3 max-w-2xl text-equine-platinum/70 text-[15px] leading-relaxed">
+        <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
           Share your availability, comfort areas, and support needs before task assignment, task completion, HorseOps records, or schedules are changed.
         </p>
       </header>
@@ -508,7 +508,7 @@ function StaffHome({ user }) {
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-platinum/60 text-[13px] py-10">Loading staff intake...</div>
+            <div className="text-equine-inkMuted text-[13px] py-10">Loading staff intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
@@ -567,7 +567,7 @@ function StaffHome({ user }) {
                         className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
-                            : "bg-white/[0.03] text-equine-platinum/75 border-white/10 hover:border-equine-icyLight/50"
+                            : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
                         }`}
                       >
                         {label}
@@ -650,7 +650,7 @@ function StaffHome({ user }) {
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">{body}</p>
+              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -733,7 +733,7 @@ function ManagerHome({ user }) {
         <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
           Manager Setup Intent{profile.preferred_name ? ` for ${profile.preferred_name}` : ""}
         </h1>
-        <p className="mt-3 max-w-2xl text-equine-platinum/70 text-[15px] leading-relaxed">
+        <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
           Share your operations focus before task ownership, staff coordination, HorseOps records, or facility setup changes begin.
         </p>
       </header>
@@ -752,7 +752,7 @@ function ManagerHome({ user }) {
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-platinum/60 text-[13px] py-10">Loading manager intake...</div>
+            <div className="text-equine-inkMuted text-[13px] py-10">Loading manager intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
@@ -797,7 +797,7 @@ function ManagerHome({ user }) {
                         className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
-                            : "bg-white/[0.03] text-equine-platinum/75 border-white/10 hover:border-equine-icyLight/50"
+                            : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
                         }`}
                       >
                         {label}
@@ -914,7 +914,7 @@ function ManagerHome({ user }) {
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">{body}</p>
+              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -1038,7 +1038,7 @@ function TrainerHome({ user }) {
         <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
           Trainer Workspace{profile.preferred_name ? ` for ${profile.preferred_name}` : ""}
         </h1>
-        <p className="mt-3 max-w-2xl text-equine-platinum/70 text-[15px] leading-relaxed">
+        <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
           Start with reviewed trainer intake, then work from assigned horses, lessons, plans, and training context as each connection is approved.
         </p>
       </header>
@@ -1066,7 +1066,7 @@ function TrainerHome({ user }) {
             ["Riders", counts.riders || 0],
           ].map(([label, value]) => (
             <div key={label} className="rounded-2xl bg-equine-card border border-equine-hairline p-4">
-              <div className="text-[10.5px] tracking-[0.2em] uppercase text-equine-platinum/60">{label}</div>
+              <div className="text-[10.5px] tracking-[0.2em] uppercase text-equine-inkMuted">{label}</div>
               <div className="mt-2 font-display text-3xl text-equine-ivory">{value}</div>
             </div>
           ))}
@@ -1085,7 +1085,7 @@ function TrainerHome({ user }) {
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-platinum/60 text-[13px] py-10">Loading trainer intake...</div>
+            <div className="text-equine-inkMuted text-[13px] py-10">Loading trainer intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
@@ -1144,7 +1144,7 @@ function TrainerHome({ user }) {
                         className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
-                            : "bg-white/[0.03] text-equine-platinum/75 border-white/10 hover:border-equine-icyLight/50"
+                            : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
                         }`}
                       >
                         {name}
@@ -1168,7 +1168,7 @@ function TrainerHome({ user }) {
                         className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
-                            : "bg-white/[0.03] text-equine-platinum/75 border-white/10 hover:border-equine-icyLight/50"
+                            : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
                         }`}
                       >
                         {label}
@@ -1297,7 +1297,7 @@ function TrainerHome({ user }) {
                 <Icon className="w-5 h-5 text-brand-lilac" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">{body}</p>
+              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -1381,7 +1381,7 @@ function BarnOwnerHome({ user }) {
         <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
           Facility Setup Intent{profile.facility_name ? ` for ${profile.facility_name}` : ""}
         </h1>
-        <p className="mt-3 max-w-2xl text-equine-platinum/70 text-[15px] leading-relaxed">
+        <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
           Share how your barn operates before the formal setup flow begins. This page does not create a facility, invite staff, add horses, start billing, or change memberships.
         </p>
       </header>
@@ -1400,7 +1400,7 @@ function BarnOwnerHome({ user }) {
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-platinum/60 text-[13px] py-10">Loading facility founder intake...</div>
+            <div className="text-equine-inkMuted text-[13px] py-10">Loading facility founder intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
@@ -1524,7 +1524,7 @@ function BarnOwnerHome({ user }) {
                         className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
-                            : "bg-white/[0.03] text-equine-platinum/75 border-white/10 hover:border-equine-icyLight/50"
+                            : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
                         }`}
                       >
                         {name}
@@ -1583,7 +1583,7 @@ function BarnOwnerHome({ user }) {
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">{body}</p>
+              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -1657,7 +1657,7 @@ function OwnerHome({ user }) {
         <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
           Horse Owner Setup{profile.primary_horse_name ? ` for ${profile.primary_horse_name}` : ""}
         </h1>
-        <p className="mt-3 max-w-2xl text-equine-platinum/70 text-[15px] leading-relaxed">
+        <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
           Start with your horse, your care goals, and your facility connection. Billing, memberships, and care visibility stay in their approved workflows.
         </p>
       </header>
@@ -1676,7 +1676,7 @@ function OwnerHome({ user }) {
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-platinum/60 text-[13px] py-10">Loading owner intake...</div>
+            <div className="text-equine-inkMuted text-[13px] py-10">Loading owner intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
@@ -1811,7 +1811,7 @@ function OwnerHome({ user }) {
               <Heart className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
             </div>
             <h2 className="font-display text-2xl text-equine-ivory">My Horse</h2>
-            <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">
+            <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">
               {profile.primary_horse_name || "Add your primary horse name to personalize this space."}
             </p>
             {facilityLinked ? (
@@ -1820,7 +1820,7 @@ function OwnerHome({ user }) {
                 Open owner portal
               </Link>
             ) : (
-              <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[12.5px] text-equine-platinum/65" data-testid="owner-facility-pending">
+              <div className="mt-4 rounded-xl border border-white/10 bg-white/[0.03] px-3 py-2 text-[12.5px] text-equine-inkMuted" data-testid="owner-facility-pending">
                 Facility connection is pending. Setup can continue without an active facility.
               </div>
             )}
@@ -1838,7 +1838,7 @@ function OwnerHome({ user }) {
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">{body}</p>
+              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -1918,7 +1918,7 @@ function RiderHome({ user }) {
         <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
           Welcome{profile.preferred_name ? `, ${profile.preferred_name}` : user?.full_name ? `, ${user.full_name}` : ""}
         </h1>
-        <p className="mt-3 max-w-2xl text-equine-platinum/70 text-[15px] leading-relaxed">
+        <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
           Build your rider profile, track goals, and keep messages close while lessons, schedule, and documents come online.
         </p>
       </header>
@@ -1937,7 +1937,7 @@ function RiderHome({ user }) {
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-platinum/60 text-[13px] py-10">Loading rider profile...</div>
+            <div className="text-equine-inkMuted text-[13px] py-10">Loading rider profile...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
@@ -1982,7 +1982,7 @@ function RiderHome({ user }) {
                         className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
-                            : "bg-white/[0.03] text-equine-platinum/75 border-white/10 hover:border-equine-icyLight/50"
+                            : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
                         }`}
                       >
                         {name}
@@ -2065,7 +2065,7 @@ function RiderHome({ user }) {
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">{body}</p>
+              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -2149,7 +2149,7 @@ function GuardianHome({ user }) {
         <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
           Minor Rider Intake{profile.minor_display_name ? ` for ${profile.minor_display_name}` : ""}
         </h1>
-        <p className="mt-3 max-w-2xl text-equine-platinum/70 text-[15px] leading-relaxed">
+        <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
           Share enough context for a safer first barn conversation. Formal consent, waivers, billing, and lesson enrollment stay separate.
         </p>
       </header>
@@ -2168,7 +2168,7 @@ function GuardianHome({ user }) {
 
           <RoleProfileRecoveryStatus editor={editor} saving={saving} />
           {loading ? (
-            <div className="text-equine-platinum/60 text-[13px] py-10">Loading guardian intake...</div>
+            <div className="text-equine-inkMuted text-[13px] py-10">Loading guardian intake...</div>
           ) : err ? (
             <div className="rounded-xl border border-equine-clay/40 bg-equine-clay/10 p-4 text-equine-clay text-[13px]">{err}</div>
           ) : (
@@ -2252,7 +2252,7 @@ function GuardianHome({ user }) {
                         className={`px-3 py-2 rounded-xl border text-[12.5px] transition ${
                           active
                             ? "bg-equine-icyLight text-equine-navy border-equine-icyLight"
-                            : "bg-white/[0.03] text-equine-platinum/75 border-white/10 hover:border-equine-icyLight/50"
+                            : "bg-white/[0.03] text-equine-inkMuted border-white/10 hover:border-equine-icyLight/50"
                         }`}
                       >
                         {name}
@@ -2318,8 +2318,8 @@ function GuardianHome({ user }) {
                 />
               </label>
 
-              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 text-[13px] text-equine-platinum/75 leading-relaxed" data-testid="guardian-consent-status">
-                Consent status: <span className="text-equine-icyLight">pending formal consent</span>. This intake does not replace signed waivers, legal guardian approval, or barn participation requirements.
+              <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 text-[13px] text-equine-inkMuted leading-relaxed" data-testid="guardian-consent-status">
+                Consent status: <span className="font-medium text-equine-ink">pending formal consent</span>. This intake does not replace signed waivers, legal guardian approval, or barn participation requirements.
               </div>
 
               <button
@@ -2351,7 +2351,7 @@ function GuardianHome({ user }) {
                 <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
               </div>
               <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">{body}</p>
+              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">{body}</p>
             </section>
           ))}
         </aside>
@@ -2387,7 +2387,7 @@ export default function RoleIntake({ forcedProfile }) {
         <h1 className="font-display text-4xl md:text-5xl text-equine-ivory">
           {config.title}
         </h1>
-        <p className="mt-3 max-w-2xl text-equine-platinum/70 text-[15px] leading-relaxed">
+        <p className="mt-3 max-w-2xl text-equine-inkMuted text-[15px] leading-relaxed">
           {config.subtitle}
         </p>
       </header>
@@ -2402,7 +2402,7 @@ export default function RoleIntake({ forcedProfile }) {
               <Icon className="w-5 h-5 text-equine-icyLight" strokeWidth={1.5} />
             </div>
             <h2 className="font-display text-2xl text-equine-ivory">{title}</h2>
-            <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">
+            <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">
               {body}
             </p>
           </section>

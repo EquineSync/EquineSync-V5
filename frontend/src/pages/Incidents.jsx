@@ -118,7 +118,7 @@ export default function Incidents() {
                 <div className="flex items-center gap-2 flex-wrap">
                   {i.status && i.status !== "open" && <StatusPill tone={i.status === "resolved" ? "success" : "critical"} data-testid={`incident-status-${i.id}`}>{i.status === "escalated" ? `escalated · ${String(i.escalation_level || "").replace(/_/g, " ")}` : i.status}</StatusPill>}
                   {i.preserved_at && <StatusPill tone="neutral">evidence preserved</StatusPill>}
-                  <StatusPill tone={i.severity === "severe" ? "critical" : i.severity === "moderate" ? "warning" : "neutral"}>
+                  <StatusPill tone={i.severity === "severe" ? (i.status === "resolved" ? "critical" : "urgent") : i.severity === "moderate" ? "warning" : "neutral"}>
                     {i.severity || "moderate"}
                   </StatusPill>
                 </div>
