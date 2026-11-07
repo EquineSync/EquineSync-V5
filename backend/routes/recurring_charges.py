@@ -17,6 +17,7 @@ from __future__ import annotations
 from core import invoice_aging, invoice_documents
 
 import calendar
+import logging
 import re
 from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -152,9 +153,40 @@ class BillingSettingsIn(BaseModel):
     auto_generate_monthly: bool
 
 
+logger = logging.getLogger(__name__)
+
 # Set by build_router so the daily loop in core/lifespan.py can run the same
 # code as the button without a second copy of the run.
 _AUTOMATION: Dict[str, Any] = {}
+
+
+async def _tell_managers_no_zone(db, barn: Dict[str, Any]) -> None:
+    """A barn on the automatic pass with no time zone hears it once. Its invoices can't show overdue status, even if a
+    zone is set later, and this pass has no review step where the screen's warning would be read.
+
+    The ids are stable, so a pass that stopped between the two writes can't tell anyone twice. A private workspace has
+    no clock to set, so it isn't told to set one.
+    """
+    barn_id = barn.get("id")
+    if (barn.get("billing_settings") or {}).get("zone_notice_at") or str(barn_id).startswith("acct_owner_"):
+        return
+    if (await invoice_aging.current_basis(db, barn_id)).get("status") != "unavailable":
+        return
+    from core import barn_members, in_app_notices  # call time: harnesses stub core modules
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    managers = await barn_members.member_ids(db, barn_id, BARN_MANAGEMENT_ROLES)
+    at = _iso(_now_utc())
+    for user_id in managers:
+        notice_id = f"barn-zone-missing-{barn_id}-{user_id}"
+        await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
+            "id": notice_id, "user_id": user_id, "barn_id": barn_id, "event_id": barn_id,
+            "event_type": "barn.zone_missing_for_invoices", "category": "billing",
+            "title": "Set your barn's time zone",
+            "summary": "This barn has no time zone set, so invoices issued now won't show overdue status, even if one is set later.",
+            "link": "/settings", "link_label": "Set the time zone", "task_id": None, "subject_horse_ids": [],
+            "occurred_at": at, "read_at": None, "created_at": at}}, upsert=True)
+    if managers:
+        await db.barns.update_one({"id": barn_id}, {"$set": {"billing_settings.zone_notice_at": at}})
 
 
 async def run_daily_recurring_automation(db, *, today: Optional[date] = None) -> Dict[str, Any]:
@@ -1051,15 +1083,18 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         for barn in barns:
             actor = {"id": "system:monthly-invoices", "role": "admin", "barn_id": barn.get("id"),
                      "email": "system@equine-sync.invalid", "full_name": "Automatic monthly invoices"}
+            try:  # first, so the barn hears before this pass's invoices; a notice never holds one
+                await _tell_managers_no_zone(db, barn)
+            except Exception:
+                logger.warning("monthly pass: no zone notice for a barn could not be sent", exc_info=True)
             try:
                 result = await _materialize(actor, None, period_key, due_by_day=today.day)
             except Exception:
                 out["errors"] += 1
                 continue
-            settings = {**(barn.get("billing_settings") or {}),
-                        "last_auto_run": {"at": _iso(_now_utc()), "period": period_key,
-                                          "generated_count": result["generated_count"]}}
-            await db.barns.update_one({"id": barn.get("id")}, {"$set": {"billing_settings": settings}})
+            run = {"at": _iso(_now_utc()), "period": period_key, "generated_count": result["generated_count"]}
+            # One field: this barn's row was read before the notice above, so writing it whole would lose that notice's mark.
+            await db.barns.update_one({"id": barn.get("id")}, {"$set": {"billing_settings.last_auto_run": run}})
             out["barns"] += 1
             out["generated"] += result["generated_count"]
         return out

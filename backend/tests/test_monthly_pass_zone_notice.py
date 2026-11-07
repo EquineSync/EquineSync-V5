@@ -1,0 +1,125 @@
+"""The automatic monthly pass tells a barn's managers it has no time zone, once, and never holds an invoice.
+
+An invoice issued with no zone can't show overdue status, even if a zone is set later, and this pass has no review step
+where the screen's warning would be read. Real app and MongoDB, run on the app's own loop.
+"""
+from __future__ import annotations
+
+from datetime import date
+from functools import partial
+
+import pytest
+
+import routes.recurring_charges as recurring
+from core import barn_members, in_app_notices
+from test_lesson_booking_requests import BARN, db  # noqa: F401 (shared fixtures)
+
+EVENT = "barn.zone_missing_for_invoices"
+DAY = date(2026, 3, 10)
+
+
+def run_pass(client):
+    return client.portal.call(partial(recurring.run_daily_recurring_automation, None, today=DAY))
+
+
+def notices(database):
+    return list(database.notifications.find({"event_type": EVENT}))
+
+
+def settings(database, barn=BARN):
+    return database.barns.find_one({"id": barn}).get("billing_settings") or {}
+
+
+@pytest.fixture
+def no_zone(db):  # noqa: F811
+    db.barns.update_one({"id": BARN}, {"$set": {"billing_settings": {"auto_generate_monthly": True}}, "$unset": {"timezone": ""}})
+    return db
+
+
+def test_the_managers_are_told_once_and_can_act_on_it(client, no_zone):
+    assert run_pass(client)["errors"] == 0
+    rows = notices(no_zone)
+    assert [r["user_id"] for r in rows] == ["manager_br"], "a manager of this barn, and nobody else on it"
+    row = rows[0]
+    assert (row["barn_id"], row["category"], row["link"], row["read_at"]) == (BARN, "billing", "/settings", None)
+    assert "time zone" in row["title"] and "overdue" in row["summary"]
+    run_pass(client)
+    assert len(notices(no_zone)) == 1
+
+
+def test_it_is_once_per_barn_so_a_manager_who_joins_later_isn_t_told_again(client, no_zone):
+    run_pass(client)
+    assert settings(no_zone).get("zone_notice_at")
+    no_zone.users.update_one({"id": "trainer_2"}, {"$set": {"role": "barn_manager"}})
+    run_pass(client)
+    assert [r["user_id"] for r in notices(no_zone)] == ["manager_br"]
+
+
+def test_a_pass_that_stopped_before_its_mark_tells_nobody_twice(client, no_zone):
+    run_pass(client)
+    no_zone.barns.update_one({"id": BARN}, {"$unset": {"billing_settings.zone_notice_at": ""}})
+    run_pass(client)
+    assert len(notices(no_zone)) == 1
+
+
+def test_the_pass_keeps_its_own_record_beside_the_notice(client, no_zone):
+    run_pass(client)
+    kept = settings(no_zone)
+    assert kept["auto_generate_monthly"] is True and kept["last_auto_run"]["period"] == "2026-03" and kept["zone_notice_at"]
+
+
+def test_a_barn_with_a_zone_hears_nothing(client, db):  # noqa: F811
+    db.barns.update_one({"id": BARN}, {"$set": {"billing_settings": {"auto_generate_monthly": True}}})
+    run_pass(client)
+    assert notices(db) == [] and "zone_notice_at" not in settings(db)
+
+
+def test_a_barn_that_didn_t_turn_the_pass_on_hears_nothing(client, db):  # noqa: F811
+    db.barns.update_one({"id": BARN}, {"$unset": {"timezone": ""}})
+    run_pass(client)
+    assert notices(db) == []
+
+
+def test_a_private_workspace_has_no_clock_to_set_and_hears_nothing(client, db):  # noqa: F811
+    barn = "acct_owner_someone"
+    db.barns.insert_one({"id": barn, "name": "Own", "status": "active", "billing_settings": {"auto_generate_monthly": True}})
+    db.users.update_one({"id": "manager_br"}, {"$set": {"barn_id": barn}})
+    run_pass(client)
+    assert notices(db) == [] and "zone_notice_at" not in settings(db, barn)
+
+
+def test_a_notice_that_can_t_be_sent_never_holds_the_pass_and_is_tried_again(client, no_zone, monkeypatch):
+    async def down(*args, **kwargs):
+        raise RuntimeError("no notices today")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(in_app_notices, "update_one", down)
+        result = run_pass(client)
+    assert (result["barns"], result["errors"]) == (1, 0)
+    assert settings(no_zone)["last_auto_run"]["period"] == "2026-03", "the invoices step ran"
+    assert notices(no_zone) == [] and "zone_notice_at" not in settings(no_zone)
+    run_pass(client)
+    assert len(notices(no_zone)) == 1
+
+
+def test_a_recipient_lookup_that_fails_never_holds_the_pass(client, no_zone, monkeypatch):
+    async def down(*args, **kwargs):
+        raise RuntimeError("no members today")
+
+    monkeypatch.setattr(barn_members, "member_ids", down)
+    assert run_pass(client)["barns"] == 1
+
+
+def test_a_barn_with_nobody_to_tell_is_tried_again_when_someone_arrives(client, no_zone):
+    no_zone.users.update_one({"id": "manager_br"}, {"$set": {"role": "trainer"}})
+    run_pass(client)
+    assert notices(no_zone) == [] and "zone_notice_at" not in settings(no_zone)
+    no_zone.users.update_one({"id": "manager_br"}, {"$set": {"role": "barn_manager"}})
+    run_pass(client)
+    assert [r["user_id"] for r in notices(no_zone)] == ["manager_br"]
+
+
+def test_the_notice_s_link_is_a_real_screen():
+    from pathlib import Path
+    app = (Path(__file__).resolve().parents[2] / "frontend/src/App.js").read_text()
+    assert '<Route path="/settings" element={permit(<Settings />' in app
