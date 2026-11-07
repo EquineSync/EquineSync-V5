@@ -11,13 +11,15 @@ import json
 import math
 import mimetypes
 import os
+import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional
 
 import httpx
 
 from services import ai_provider_calls as provider_calls
-from services.ai_usage_estimator import IMAGE_DETAIL
+from services.ai_model_shapes import shape_for
+from services.ai_output_schema import schema_for
 from services.ai_file_cleanup import AIFileCleanupStateError, AIFileCleanupConflict
 
 
@@ -270,6 +272,28 @@ def image_request_text(source_type: str, prompt: str) -> str:
     )
 
 
+# Founder, 6 Nov: AI reads vet names poorly on these, so tell the user and ask. A model that reads the name clearly is
+# not asked about, so a good read isn't a chore; anything less, or a certificate only the text gives away, is.
+VET_NAME_QUESTION = ("AI has trouble reading vet names on Coggins and health certificates. "
+                     "What is the veterinarian's name on this one?")
+_CERTIFICATE_WORDS = {"coggins": re.compile(r"\bcoggins\b|equine infectious an(a)?emia|\bEIA\b", re.IGNORECASE),
+                      "health_certificate": re.compile(r"health certificate|certificate of veterinary inspection|\bCVI\b", re.IGNORECASE)}
+
+
+def _certificate(raw: Any, observations: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Which certificate this is, by the model or by the words it read, and whether its vet's name can be relied on."""
+    raw = raw if isinstance(raw, dict) else {}
+    kind = raw.get("type") if raw.get("type") in _CERTIFICATE_WORDS else None
+    if not kind:
+        read = " ".join(row["text"] for row in observations)
+        kind = next((name for name, words in _CERTIFICATE_WORDS.items() if words.search(read)), None)
+    if not kind:
+        return None
+    name = raw.get("veterinarian_name")
+    name = name.strip()[:200] if isinstance(name, str) and name.strip() else None
+    return {"type": kind, "veterinarian_name": name, "veterinarian_name_clear": bool(name and raw.get("veterinarian_name_clear") is True)}
+
+
 def draft_system_instruction() -> str:
     return (
         "Return JSON only. This is EquineSync staging/draft extraction. "
@@ -291,6 +315,7 @@ def output_schema_hint(source_type: str) -> str:
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_evidence": {
             "observations": [{"text": "Exact visible text or cautious visual observation", "horse_text": None,
                 "uncertainties": ["Do not identify the horse or choose an instruction"]}],
+            "certificate": {"type": "coggins, health_certificate, or null if this is neither", "veterinarian_name": "As written, or null if it cannot be read", "veterinarian_name_clear": False},
             "selected_horse": None, "selected_dose": None, "care_performed": False}})
     if source_type == "shift_briefing":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "task_change", "assignment", "notification", "message_send"], "shift_briefing": {
@@ -625,6 +650,11 @@ def normalize_draft_payload(parsed: Dict[str, Any], *, source_type: str) -> Dict
                 "horse_text": row.get("horse_text")[:200] if isinstance(row.get("horse_text"), str) else None,
                 "uncertainties": texts(row.get("uncertainties"))} for row in observations[:30]
                 if isinstance(row, dict) and isinstance(row.get("text"), str) and row["text"].strip()]}
+            certificate = _certificate(raw.get("certificate"), shape["observations"])
+            if certificate:
+                shape["certificate"] = certificate
+                if not certificate["veterinarian_name_clear"] and VET_NAME_QUESTION not in parsed["review_questions"]:
+                    parsed["review_questions"].append(VET_NAME_QUESTION)
         else:
             items = raw.get("items")
             items = items if isinstance(items, list) else []
@@ -1139,9 +1169,24 @@ class OpenAIDraftExtractor:
     def __init__(self, *, api_key: Optional[str] = None, model: str = DEFAULT_MODEL):
         self.api_key = api_key or os.environ.get("OPENAI_API_KEY")
         self.model = model
+        self.shape = shape_for(model)
 
     def configured(self) -> bool:
-        return bool(self.api_key)
+        return bool(self.api_key) and self.shape is not None
+
+    def _request(self, source_type: str, content: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """The Responses request for this model (services/ai_model_shapes)."""
+        shape = self.shape
+        request: Dict[str, Any] = {"model": self.model, "store": False, "input": [{"role": "user", "content": content}],
+                                   "max_output_tokens": shape.max_output_tokens}
+        if shape.temperature is not None:
+            request["temperature"] = shape.temperature
+        if shape.reasoning_effort:
+            request["reasoning"] = {"effort": shape.reasoning_effort}
+        if shape.strict_schema:
+            request["text"] = {"format": {"type": "json_schema", "name": f"{source_type}_draft", "strict": True,
+                                          "schema": schema_for(output_schema_hint(source_type))}}
+        return request
 
     async def extract(
         self,
@@ -1258,23 +1303,14 @@ class OpenAIDraftExtractor:
         return normalize_draft_payload(parsed, source_type=source_type)
 
     async def _extract_text(self, *, source_type: str, prompt: str, text: str) -> Dict[str, Any]:
-        response = await self._responses({
-            "model": self.model,
-            "store": False,
-            "input": [{
-                "role": "user",
-                "content": [{
-                    "type": "input_text",
-                    "text": (
-                        f"{draft_system_instruction()}\nTask: {prompt}\n"
-                        f"Required JSON shape: {output_schema_hint(source_type)}\n"
-                        f"Source text:\n{text}"
-                    ),
-                }],
-            }],
-            "temperature": 0.1,
-            "max_output_tokens": 1800,
-        })
+        response = await self._responses(self._request(source_type, [{
+            "type": "input_text",
+            "text": (
+                f"{draft_system_instruction()}\nTask: {prompt}\n"
+                f"Required JSON shape: {output_schema_hint(source_type)}\n"
+                f"Source text:\n{text}"
+            ),
+        }]))
         return self._parse_output(response, source_type=source_type)
 
     async def _extract_image(
@@ -1286,22 +1322,10 @@ class OpenAIDraftExtractor:
         mime_type: str,
     ) -> Dict[str, Any]:
         image_url = f"data:{mime_type};base64,{base64.b64encode(file_bytes).decode('ascii')}"
-        response = await self._responses({
-            "model": self.model,
-            "store": False,
-            "input": [{
-                "role": "user",
-                "content": [
-                    {
-                        "type": "input_text",
-                        "text": image_request_text(source_type, prompt),
-                    },
-                    {"type": "input_image", "image_url": image_url, "detail": IMAGE_DETAIL},
-                ],
-            }],
-            "temperature": 0.1,
-            "max_output_tokens": 1800,
-        })
+        response = await self._responses(self._request(source_type, [
+            {"type": "input_text", "text": image_request_text(source_type, prompt)},
+            {"type": "input_image", "image_url": image_url, "detail": self.shape.image_detail},
+        ]))
         return self._parse_output(response, source_type=source_type)
 
     async def _extract_pdf(
@@ -1412,25 +1436,16 @@ class OpenAIDraftExtractor:
                 response = await _provider_post(
                     client, OPENAI_RESPONSES_URL, operation="responses", model=self.model,
                     headers={"Authorization": f"Bearer {self.api_key}"},
-                    json={
-                        "model": self.model,
-                        "store": False,
-                        "input": [{
-                            "role": "user",
-                            "content": [
-                                {"type": "input_file", "file_id": file_id},
-                                {
-                                    "type": "input_text",
-                                    "text": (
-                                        f"{draft_system_instruction()}\nTask: {prompt}\n"
-                                        f"Required JSON shape: {output_schema_hint(source_type)}"
-                                    ),
-                                },
-                            ],
-                        }],
-                        "temperature": 0.1,
-                        "max_output_tokens": 1800,
-                    },
+                    json=self._request(source_type, [
+                        {"type": "input_file", "file_id": file_id},
+                        {
+                            "type": "input_text",
+                            "text": (
+                                f"{draft_system_instruction()}\nTask: {prompt}\n"
+                                f"Required JSON shape: {output_schema_hint(source_type)}"
+                            ),
+                        },
+                    ]),
                 )
                 body = _provider_response_json(response)
                 provider_calls.annotate(provider_calls.last(), body)
@@ -1501,16 +1516,10 @@ class OpenAIDraftExtractor:
             ),
         }]
         content.extend(
-            {"type": "input_image", "image_url": url, "detail": "low"}
+            {"type": "input_image", "image_url": url, "detail": self.shape.image_detail}
             for url in page_image_urls
         )
-        response = await self._responses({
-            "model": self.model,
-            "store": False,
-            "input": [{"role": "user", "content": content}],
-            "temperature": 0.1,
-            "max_output_tokens": 1800,
-        })
+        response = await self._responses(self._request(source_type, content))
         return self._parse_output(response, source_type=source_type)
 
     def _with_fallback_metadata(
@@ -1566,3 +1575,12 @@ class OpenAIDraftExtractor:
             return "provider_response_unconfirmed"
         except Exception:
             return "transport_outcome_unknown"
+
+
+EXTRACTORS = {"openai": OpenAIDraftExtractor}
+
+
+def build_extractor(model: str = DEFAULT_MODEL):
+    """The extractor for the configured model. Unknown models get one that reads as not configured."""
+    shape = shape_for(model)
+    return EXTRACTORS.get(shape.provider if shape else "openai", OpenAIDraftExtractor)(model=model)

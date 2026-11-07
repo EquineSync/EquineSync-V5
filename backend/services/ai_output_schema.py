@@ -1,8 +1,9 @@
 """A strict JSON Schema derived from the example object the extractor already sends.
 
 The extractor asks for JSON by showing an example object (``output_schema_hint``) rather
-than a formal schema. The structured-output arms need a schema, so this builds one from that
-same example, changing nothing about which fields exist:
+than a formal schema. A model with ``strict_schema`` (services/ai_model_shapes), and the eval's
+structured arms, need a schema, so this builds one from that same example, changing nothing
+about which fields exist:
 
 - every object lists all its keys as required, with ``additionalProperties: false``
   (both providers' strict modes require this);
