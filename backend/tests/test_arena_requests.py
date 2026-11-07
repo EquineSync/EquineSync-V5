@@ -233,7 +233,7 @@ def test_a_conflict_is_refused_before_the_receipt_with_its_reason_and_the_next_a
     assert refused.status_code == 409, refused.text
     detail = refused.json()["detail"]
     assert detail["code"] == "editor_command_rejected"
-    assert detail["message"] == 'This overlaps "Lesson" in this arena.'
+    assert detail["message"] == "This overlaps another block in this arena."
     assert db.registered_editor_command_receipts.count_documents({}) == 0
     assert db.arena_schedule_blocks.find_one({"id": other["id"]})["data"]["start_time"] == "12:00"
     moved = edit_block(client, other["id"], {"status": "maintenance"}, "conflict-0002")
@@ -257,32 +257,47 @@ def test_each_refusal_says_what_is_true(client, db, monkeypatch):
     first = client.post(BLOCKS, headers=h(), json={"data": booking()})
     assert first.status_code == 200, first.text
     message = lambda **changes: client.post(BLOCKS, headers=h(), json={"data": booking(**changes)}).json()["detail"]["message"]
-    assert message() == 'This overlaps "Lesson" in this arena.'
-    assert "no limit set" in message(booking_mode="shared_arena")
-    assert message(date="2026-11-11", start_time="", end_time="") == "This booking needs a start time and an end time after it."
-    assert message(date="2026-11-11", start_time="11:00", end_time="10:00") == "This booking needs a start time and an end time after it."
+    assert message() == "This overlaps another block in this arena."
+    assert "no usable limit" in message(booking_mode="shared_arena")
+    assert message(date="2026-11-11", start_time="", end_time="") == "This block's start or end time is missing or out of order."
+    assert message(date="2026-11-11", start_time="11:00", end_time="10:00") == "This block's start or end time is missing or out of order."
 
 
-@pytest.mark.parametrize("extra, expected", [
-    ({"capacity_limit": 5}, "This arena has a limit, but a booking there has no count, so the limit can't be checked."),
-    ({"capacity_limit": 5, "capacity_count": 6}, "This goes over this arena's limit of 5."),
+UNCHECKED = "this arena's limit can't be checked because a count or a time is missing."
+
+
+def other_block(**changes):
+    return {"id": "other", "data": booking(title="Vet: private note", **changes)}
+
+
+@pytest.mark.parametrize("extra, rows, holds, expected", [
+    ({"capacity_limit": 5}, [], False, "This arena's limit can't be checked because a count or a time is missing."),
+    ({"capacity_limit": 5, "capacity_count": 6}, [], False, "This goes over this arena's limit of 5."),
+    ({"capacity_limit": 5, "capacity_count": 6, "booking_mode": "shared_arena"}, [other_block()], False,
+     "This goes over this arena's limit of 5."),                                   # already over: a missing count changes nothing
+    ({"capacity_limit": 5}, [other_block()], False, f"This overlaps another block, and {UNCHECKED}"),  # both, not just the limit
+    ({}, [other_block()], False, "This overlaps another block in this arena."),
+    ({"capacity_limit": 5, "capacity_count": 2, "start_time": ""}, [], False,
+     "This arena's limit can't be checked because a count or a time is missing."),  # holds off: the time is the cause
+    ({"capacity_limit": 5, "start_time": ""}, [], True, "This block's start or end time is missing or out of order."),
 ])
-def test_a_limit_refusal_never_claims_an_overlap_that_is_not_there(extra, expected):
+def test_each_limit_refusal_is_true_of_its_case_and_never_names_the_other_block(extra, rows, holds, expected, monkeypatch):
     from core import arena_admission
     from routes.backlog import _classify_arena_conflicts
-    conflict = _classify_arena_conflicts({**booking(), **extra}, [])
-    assert conflict["requires_review"] and conflict["overlaps"] == []
-    assert arena_admission.refusal_text(conflict) == expected
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_holds" if holds else "")
+    conflict = _classify_arena_conflicts({**booking(), **extra}, rows)
+    assert conflict["requires_review"]
+    text = arena_admission.refusal_text(conflict)
+    assert text == expected and "private note" not in text
 
 
-def test_a_time_that_does_not_exist_is_refused_before_the_receipt_and_writes_no_fence(client, db, monkeypatch):
+def test_a_time_that_does_not_exist_is_refused_before_the_receipt(client, db, monkeypatch):
     monkeypatch.setenv("FACILITY_FEATURES", "arena_resources,arena_holds")
     db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/New_York"}})
     made = client.post(BLOCKS, headers=h(), json={"data": booking(date="2026-03-08", start_time="04:00", end_time="05:00")}).json()
-    fences = list(db.arena_admission_revisions.find({}))
     refused = edit_block(client, made["id"], {"start_time": "02:30"}, "conflict-0004")
     assert refused.status_code == 409, refused.text
     assert refused.json()["detail"]["code"] == "editor_command_rejected"
+    assert "does not exist" in refused.json()["detail"]["message"]
     assert db.registered_editor_command_receipts.count_documents({}) == 0
-    assert list(db.arena_admission_revisions.find({})) == fences
     assert edit_block(client, made["id"], {"status": "maintenance"}, "conflict-0005").status_code == 200

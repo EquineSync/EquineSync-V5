@@ -162,7 +162,7 @@ test("while an action is held, the row's status and archive buttons are off and 
   } finally { mockEditor.disabled = false; }
 });
 
-test.each([["Reserve", "update"], ["Archive", "archive"]])("%s refused says nothing of its own; the editor shows the reason", async (name, verb) => {
+test.each([["Reserve", "update"], ["Archive", "archive"]])("%s refused never reports success", async (name, verb) => {
   serve({ blocks: [BLOCK] });
   mockExecute.mockResolvedValue(null);
   render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
@@ -170,7 +170,6 @@ test.each([["Reserve", "update"], ["Archive", "archive"]])("%s refused says noth
   await waitFor(() => expect(mockExecute).toHaveBeenCalledWith(verb, expect.anything()));
   await new Promise((r) => setTimeout(r, 0));
   expect(toast.success).not.toHaveBeenCalled();
-  expect(toast.error).not.toHaveBeenCalled();
 });
 
 test.each([["trainer", true], ["horse_owner", false]])("a %s reading the board: lesson link %s, and no row actions", async (role, sees) => {

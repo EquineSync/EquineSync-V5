@@ -75,21 +75,22 @@ def admission_query(barn_id, day, *, exclude_record_id=None, source_request_id=N
 
 
 def refusal_text(conflict):
-    """What the person reads. It says what is true and tells nobody to change times: a row on the board can't."""
+    """What the person reads. It says what is true and tells nobody to change times, because a row on the board can't.
+    It never names the other block: this text reaches people who see that block only as Unavailable."""
     reason, capacity = conflict.get('reason'), conflict.get('capacity') or {}
     overlaps = conflict.get('overlaps') or []
     if reason == 'times_unknown':
         if any(row.get('times_unknown') for row in overlaps):
-            return "Another booking in this arena that day has no usable times, so this one can't be checked."
-        return 'This booking needs a start time and an end time after it.'
+            return "Another block in this arena that day has no usable times, so this one can't be checked."
+        return "This block's start or end time is missing or out of order."
     if reason == 'capacity_not_configured':
-        return 'This overlaps another booking, and this arena has no limit set for sharing.'
+        return 'This overlaps another block, and this arena has no usable limit for sharing.'
+    if capacity.get('peak_count', 0) > capacity.get('limit', float('inf')):
+        return f"This goes over this arena's limit of {capacity['limit']}."
+    unchecked = "this arena's limit can't be checked because a count or a time is missing."
     if capacity.get('unknown_count'):
-        return "This arena has a limit, but a booking there has no count, so the limit can't be checked."
-    if capacity.get('requires_review'):
-        return f"This goes over this arena's limit of {capacity.get('limit')}."
-    title = next((row.get('title') for row in overlaps if row.get('title')), None)
-    return f'This overlaps "{title}" in this arena.' if title else 'This overlaps another booking in this arena or goes over its limit.'
+        return f'This overlaps another block, and {unchecked}' if overlaps else unchecked[0].upper() + unchecked[1:]
+    return 'This overlaps another block in this arena.' if overlaps else "This goes over this arena's limit."
 
 
 def refused(conflict):
