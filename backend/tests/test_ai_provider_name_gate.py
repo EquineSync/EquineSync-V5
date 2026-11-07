@@ -112,7 +112,7 @@ def test_json_someone_typed_gets_no_exemption(typed):
     db = FakeDb()
     db.riders.rows = [dict(row) for row in MINORS]
     words, _, _ = run(withheld_draft(db, USER, typed, None, None))
-    assert not re.search("Mia|Lowe", json.dumps(json.loads(words)))
+    assert not re.search("Mia|Lowe", words) and not re.search("Mia|Lowe", json.dumps(json.loads(words)))
 
 
 def test_a_lane_source_keeps_its_references_and_masks_the_rest():
@@ -196,7 +196,7 @@ def test_a_real_handoff_naming_a_young_rider_stays_out_of_the_shift_briefing(mon
     db.shift_handoff_reports.rows[0]["data"].update(summary="Mia Lowe left the gate open", open_items="Ring Katherine")
     db.tasks.rows[0]["title"] = "Call Mia's mother"
     assert "Mia Lowe" in json.dumps(client.get(briefing.ROOT + "/context").json())   # the manager's screen is unchanged
-    briefing.prepare(client)
+    briefing.prepare(client, supplied_details="Mia's mother rang")
     sent = extractor.calls[0]["text"]
     assert not re.search("Mia|Lowe|Katherine", sent)
     assert "left the gate open" in sent
@@ -245,18 +245,17 @@ def test_a_lanes_fixed_instructions_are_not_masked(monkeypatch):
     assert "Do not invent work" in extractor.calls[0]["prompt"]
 
 
-def test_the_equipment_lane_masks_what_it_sends_and_not_its_screen(monkeypatch):
+def test_the_equipment_lane_masks_what_it_sends_and_keeps_its_screen_and_read_back(monkeypatch):
     import test_ai_equipment_comparison as equipment
     monkeypatch.setenv("FACILITY_FEATURES", "equipment_comparison,tack_setups")
-    db, *_, extractor, client = equipment.setup()
+    db, _, extractor, client = equipment.setup()
     db.riders.rows = [dict(row) for row in MINORS]
-    item = next(row for row in db.equipment_items.rows if row.get("barn_id") == "barn")
-    item.setdefault("data", {})["notes"] = "Mia Lowe's saddle"
-    screen = client.get(equipment.ROOT + "/context", params={"horse_id": "h1"}).json()
-    equipment.prepare(client, need="Fit for Katherine")
-    sent = extractor.calls[0]["text"]
-    assert not re.search("Mia|Lowe|Katherine", sent)
-    assert "Mia Lowe" in json.dumps(screen) or "notes" not in json.dumps(screen)
+    db.equipment_items.rows[0]["data"]["notes"] = "Mia Lowe's saddle"
+    assert "Mia Lowe" in json.dumps(client.get(equipment.ROOT + "/context", params={"horse_id": "h1"}).json())
+    _, view = equipment.prepare(client, need="Fit for Katherine")
+    assert not re.search("Mia|Lowe|Katherine", extractor.calls[0]["text"])
+    assert view["source_current"] is True
+    assert [point["source_ids"] for point in view["comparison"]["points"]] == [["item:eq_jump", "item:eq_gp"]]
 
 
 def test_the_agreement_lane_keeps_the_word_will_and_reads_back(monkeypatch):
@@ -320,7 +319,7 @@ def test_the_follow_up_masks_the_earlier_answer_before_cutting_it():
     from routes import ai_assistant as route
     job = {"id": "j", "workflow_id": "w", "workflow_source_slot_id": "s", "source_type": "care_evidence", "status": "draft_ready",
            "source_id": "o", "source_sha256": "h", "user_id": "u", "barn_id": "barn",
-           "draft_result": {"review_summary": "x" * 10 + "\nMia took the bucket. " + "y " * 135 + "Katherine rode"}}
+           "draft_result": {"review_summary": "x" * 10 + "\nMia took the bucket. " + "y " * 146 + "Katherine rode"}}
 
     class One:
         def __init__(self, row):
@@ -338,3 +337,16 @@ def test_the_follow_up_masks_the_earlier_answer_before_cutting_it():
     body, turn = run(lane.prepare(db, {"user_id": "u", "barn_id": "barn", "id": "w"}, {"id": "s", "source_type": "care_evidence", "state": "ready"},
                                   {"clarification": "Add detail", "expected_output_version": route._output_version(job)}, None))
     assert not re.search("Mia|Kath", turn["context_excerpt"]) and not re.search("Mia|Kath", body.prompt)
+
+
+def test_a_briefing_naming_a_young_rider_still_reads_as_current_and_keeps_its_points(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "shift_briefing")
+    db, _, _, client = briefing.setup()
+    db.riders.rows = [dict(row) for row in MINORS]
+    db.shift_handoff_reports.rows[0]["data"]["summary"] = "Mia Lowe left the gate open"
+    _, view = briefing.prepare(client)
+    assert view["source_current"] is True
+    assert [point["source_ids"] for point in view["briefing"]["points"]] == [["handoff:h1", "task:t1"]]
+    assert [row["id"] for row in view["original"]["sources"]] == ["handoff:h1", "task:t1"]
+    assert "Mia" not in json.dumps(view["original"])
+

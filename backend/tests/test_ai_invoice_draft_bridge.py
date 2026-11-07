@@ -170,6 +170,19 @@ class BridgeTests(unittest.IsolatedAsyncioTestCase):
     def confirmation(self, row, *, ids=None, request_id='confirm_request_one'):
         return a.Confirm(request_id=request_id, expected_version=row['version'], units={u['id']:u['reviewed_version'] for u in row['units'] if not ids or u['id'] in ids}, confirm_unsent_drafts=True, issue_date='2026-10-17')
 
+    async def test_a_young_riders_name_is_masked_for_the_provider_and_the_binding_still_holds(self):
+        async def minors(db, reader):
+            return [{'id': 'r-mia', 'barn_id': 'barn', 'full_name': 'Mia Lowe'}]
+        self.db.training.rows[0]['description'] = 'Lesson for Mia Lowe'
+        with patch.object(a, 'barn_minor_names', minors):
+            row, _ = await self.prepared()
+        sent = self.generations[0]['source_text']
+        self.assertNotIn('Mia', sent)
+        self.assertNotIn('Lowe', sent)
+        self.assertIn('Lesson for the rider', sent)
+        self.assertEqual(len(row['units']), 1)                                  # refresh_generation found its own job
+        self.assertEqual(row['units'][0]['evidence']['label'], 'Lesson for Mia Lowe')  # the reviewer reads the record
+
     async def test_prepare_is_private_source_scoped_and_replay_never_regenerates(self):
         row, body = await self.prepared()
         self.assertEqual(len(row['units']), 1)
