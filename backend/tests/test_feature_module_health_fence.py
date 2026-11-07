@@ -345,6 +345,18 @@ def test_the_care_route_for_farrier_history_is_fenced_too(client, world):
     assert {"farrier-history-comet", "farrier-history-nobody", "engine_comet"} <= seen(people["other"])
 
 
+def test_an_owner_keeps_reading_a_visit_their_horse_shared_with_a_fenced_one(client, world):
+    db, _ = world
+    owner = _person(db, "module_owner", "horse_owner")
+    db.horses.update_one({"id": "h_comet"}, {"$push": {"removed_custodian_user_ids": "module_owner"}})
+    db.horses.update_one({"id": "h_dasher"}, {"$set": {"owner_id": "module_owner"}})
+    _record(db, "farrier_history", "shared_visit", None, horse_id="h_dasher", horse_ids=["h_dasher", "h_comet"],
+            date="2026-11-01")
+    response = client.get("/api/farrier-history", headers=owner)
+    assert response.status_code == 200, response.text
+    assert {row["id"] for row in response.json()} == {"shared_visit"}
+
+
 def test_a_visit_to_several_horses_is_fenced_by_any_of_them(client, world):
     db, people = world
     _record(db, "farrier_history", "visit", None, horse_id="h_dasher", horse_ids=["h_dasher", "h_comet"])
