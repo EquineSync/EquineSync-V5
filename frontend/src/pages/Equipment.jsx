@@ -94,7 +94,8 @@ export default function Equipment() {
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
-  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
+  const loadRef = useRef(null);  // a released action reads the version, then the rows, again
+  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",onRejected:()=>loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const {capture, requestConfig} = actionEditor;
   const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
   const savingId = actionEditor.busy ? "pending" : null;
@@ -117,6 +118,7 @@ export default function Equipment() {
     }
   }, [capture, requestConfig]);
 
+  loadRef.current = load;
   useEffect(() => { load(); }, [load]);
 
   const filtered = useMemo(() => {

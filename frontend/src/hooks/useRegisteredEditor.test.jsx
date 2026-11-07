@@ -16,7 +16,7 @@ function Harness({subject = "horse-a", record = "feeding"}) {
   return <><output data-testid="raw">{JSON.stringify(form)}</output><p>{editor.error}</p><p>{editor.pending ? "pending" : "clear"}</p><p>{editor.locked ? "locked" : "open"}</p><button onClick={() => editor.execute("save", form)}>Submit</button><button onClick={editor.check}>Check</button></>;
 }
 beforeEach(() => {
-  mockUser = { id: "manager", barn_id: "barn-a" }; done = jest.fn(); api.get.mockReset(); api.post.mockReset();
+  mockUser = { id: "manager", barn_id: "barn-a" }; done = jest.fn(); mockSetBase.mockReset(); mockRejected.mockReset(); api.get.mockReset(); api.post.mockReset();
   recovery = { preserve: jest.fn().mockResolvedValue(true), complete: jest.fn().mockResolvedValue(true), ready: true };
   useProtectedDraft.mockImplementation(value => { options = value; return recovery; });
 });
@@ -158,3 +158,32 @@ test("local preservation failure keeps a rejected attempt held until its receipt
   fireEvent.click(screen.getByText("Check payment")); await screen.findByText(/This payment was not recorded by this action/);
   expect(screen.getByText("payment clear")).toBeInTheDocument(); expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+function ModuleHarness({ adapter = "workspace_module" }) {
+  const [form, setForm] = useState({ target_id: "b1", data: { status: "maintenance" } });
+  const editor = useRegisteredEditor({ adapter, subjectId: "arena-schedule", form, setForm, emptyForm: {}, label: "Block", baseVersion: "v1", setBaseVersion: mockSetBase, onSuccess: done, onRejected: mockRejected });
+  return <><p>{editor.error}</p><p>{editor.pending ? "pending" : "clear"}</p><button onClick={() => editor.execute("update", form)}>Submit</button></>;
+}
+const mockSetBase = jest.fn();
+const mockRejected = jest.fn();
+const notSaved = (body, adapter = "workspace_module") => ({ state: "rejected", request_id: body.request_id, adapter, action: "update",
+  rejection_code: "module_action_not_applied", requires_source_review: true, message: "This overlaps another block in this arena." });
+test("a workspace action the server proves saved nothing is released with its reason; the base stays as read and the page reloads", async () => {
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: notSaved(body) }));
+  render(<ModuleHarness />);
+  fireEvent.click(screen.getByText("Submit"));
+  await screen.findByText("This overlaps another block in this arena.");
+  expect(screen.getByText("clear")).toBeInTheDocument();
+  expect(mockSetBase).not.toHaveBeenCalled();  // a stale base is refused before any claim, never moved past unseen rows
+  expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: "v1", pendingCreate: null }));
+  expect(mockRejected).toHaveBeenCalledTimes(1);
+  expect(done).not.toHaveBeenCalled();
+});
+test("the same receipt for another adapter is not trusted: the action stays held", async () => {
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: notSaved(body, "care_editor_profile") }));
+  render(<ModuleHarness adapter="care_editor_profile" />);
+  fireEvent.click(screen.getByText("Submit"));
+  await screen.findByText(/still awaiting a verified receipt/);
+  expect(screen.getByText("pending")).toBeInTheDocument();
+});
+
