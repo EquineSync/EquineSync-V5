@@ -73,7 +73,7 @@ export default function TrainerDashboard() {
       />
 
       {!data ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading trainer work...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading trainer work...</div></Card>
       ) : (
         <>
           <TrustWorkflowPanel roleKey="trainer" testid="trainer-north-star" />
