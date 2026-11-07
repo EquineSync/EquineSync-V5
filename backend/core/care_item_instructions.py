@@ -202,6 +202,7 @@ async def wards_waiting_on_an_age(db, user: Dict[str, Any], barn_id: str) -> Lis
     Names only, never the horse: this ward may be an adult. Empty with the switch off, as nothing is held back then."""
     from core import hlc_features, missing_ages, minor_safety
     from core.leasee_grants import _known_minor
+    from core.rider_access import is_live_record
     if not hlc_features.known_minors_only():
         return []
     waiting: Dict[str, Dict[str, Any]] = {}
@@ -217,6 +218,8 @@ async def wards_waiting_on_an_age(db, user: Dict[str, Any], barn_id: str) -> Lis
                     or not await guardian_stands_for_minor(db, user.get("id"), ward):
                 continue
             profile = await db[minor_safety.STUDENT_PROFILE_COLLECTION].find_one({"id": student_id}, {"_id": 0}) or {}
+            if not is_live_record(profile):
+                continue                            # an ended record says nothing, and a date saved on it wouldn't either
             waiting[student_id] = {"kind": missing_ages.KIND_STUDENT_PROFILE, "target_id": student_id, "relation": "guardian",
                                    "name": profile.get("display_name") or profile.get("full_name") or "Your rider",
                                    "can_add": missing_ages._missing(profile)}

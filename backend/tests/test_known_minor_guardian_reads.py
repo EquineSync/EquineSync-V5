@@ -145,6 +145,16 @@ def test_the_page_sends_them_to_the_barn_where_a_date_is_there_but_unreadable(cl
     assert _waiting(client)[0]["can_add"] is False
 
 
+def test_a_ward_whose_profile_ended_isnt_asked_about(client, isolated_app_database, monkeypatch):
+    """An ended record says nothing, so a date saved on it would change nothing, and the barn can't correct it either."""
+    db = isolated_app_database
+    _seed(db, client)
+    _ward_has_no_age(db)
+    _on(monkeypatch)
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"status": "archived"}})
+    assert _waiting(client) == []
+
+
 def test_a_co_owner_who_is_also_a_guardian_isnt_told_the_horse_is_missing(client, isolated_app_database, monkeypatch):
     db = isolated_app_database
     _seed(db, client)
