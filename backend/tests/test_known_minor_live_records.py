@@ -100,3 +100,17 @@ def test_a_live_riders_typed_age_counts_though_its_profile_ended(client, isolate
                                     "status": "archived", "created_at": "2026-09-01T00:00:00+00:00"})
     _rider(db, "grown", age=15, student_profile_id="stu_old", minor_status=None)
     assert _edit(client, horse, "grown").status_code == 403
+
+
+@pytest.mark.parametrize("fields,with_profile", [({"minor_status": "adult"}, True), ({"minor_status": None}, True), ({"minor_status": "adult"}, False)])
+def test_a_stale_typed_age_doesnt_refuse_an_adult(client, isolated_app_database, fields, with_profile):
+    """Legacy rows, as scripts/repair_adult_rider_rows.py finds them: the age went stale, and a live profile or the row's own
+    status is the better record."""
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _owner(db)
+    if with_profile:
+        _profile(db, "grown", minor_status="adult", birthdate="1990-01-01", user_id=None)
+    _rider(db, "grown", age=16, **({"student_profile_id": "stu_grown"} if with_profile else {}), **fields)
+    assert _edit(client, horse, "grown").status_code == 200
+

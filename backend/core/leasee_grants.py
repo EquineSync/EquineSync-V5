@@ -282,12 +282,16 @@ async def _known_minor(db, uid: str, barn_id: str) -> bool:
     if riders is not None:
         for field in mc._RIDER_USER_FIELDS:
             for rider in await riders.find({field: uid}, {"_id": 0}).to_list(20):
+                behind = None
                 if rider.get("student_profile_id"):   # judged on its own: an ended rider doesn't end the profile behind it
-                    rows.append(await db[mc.STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0}))
+                    behind = await db[mc.STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0})
+                    rows.append(behind)
                 if is_live_record(rider):
-                    typed = {"minor_status": minor_status_for_rider_fields(rider.get("age"), rider.get("birthdate"))}
-                    rows += [rider, typed, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id,
-                                                                            rider=rider)]
+                    rows += [rider, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id, rider=rider)]
+                    # A typed age speaks only where nothing better does: the ended profile that used to carry it is
+                    # gone, and a stale age beside a live profile or a recorded status mustn't refuse an adult.
+                    if not (behind and is_live_record(behind)) and not str(rider.get("minor_status") or "").strip():
+                        rows.append({"minor_status": minor_status_for_rider_fields(rider.get("age"), rider.get("birthdate"))})
     rows = [account, *[r for r in rows[1:] if r and is_live_record(r)]]
     if any(says_minor(r) for r in rows):
         return True
