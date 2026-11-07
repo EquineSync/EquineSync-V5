@@ -196,16 +196,14 @@ export default function ArenaSchedule() {
 
   const saveLesson = async (row) => {
     if (!canManage || !linking) return;
-    try {
-      const response = await actionEditor.execute("update", { target_id: row.id, data: blockData({ lesson_id: linking.lesson_id, status: row.status || "open" }) });
-      if (!response) return;
-      toast.success(linking.lesson_id ? "Lesson linked" : "Lesson removed");
-      setLinking(null);
-      load();
-    } catch (err) {
-      const detail = err?.response?.data?.detail;
-      toast.error(detail?.message || (typeof detail === "string" ? detail : "Could not change the lesson"));
-    }
+    // The editor shows its own refusal and returns nothing, so the choice stays open to try again. A block with no status
+    // sends none: it holds its time as it is, and an owner would otherwise read it as open.
+    const data = blockData({ lesson_id: linking.lesson_id, ...(row.status ? { status: row.status } : {}) });
+    const response = await actionEditor.execute("update", { target_id: row.id, data });
+    if (!response) return;
+    toast.success(linking.lesson_id ? "Lesson linked" : "Lesson removed");
+    setLinking(null);
+    load();
   };
 
   const archiveRecord = async (row) => {
@@ -361,7 +359,7 @@ export default function ArenaSchedule() {
                                   {linking.was && !lessons.some((o) => o.v === linking.was) && <option value={linking.was}>Current lesson</option>}
                                   {lessons.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
                                 </select>
-                                <button type="button" onClick={() => saveLesson(row)} disabled={savingId !== null || linking.lesson_id === linking.was} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
+                                <button type="button" onClick={() => saveLesson(row)} disabled={savingId !== null || actionEditor.disabled || linking.lesson_id === linking.was} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
                                 <button type="button" onClick={() => setLinking(null)} className="btn-secondary text-[12px] py-2 px-4">Cancel</button>
                               </span>
                             )}

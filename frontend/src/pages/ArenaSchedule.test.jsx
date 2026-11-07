@@ -8,7 +8,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1",
 const mockRecovery = { busy: false, capture: () => () => true, requestConfig: {}, refreshSource: async () => {} };  // stable: the page's effects depend on these
 jest.mock("../hooks/useOperationalRecovery", () => ({ __esModule: true, default: () => mockRecovery }));
 const mockExecute = jest.fn();
-const mockEditor = { busy: false, refreshSource: async () => {}, execute: (...args) => mockExecute(...args) };
+const mockEditor = { busy: false, disabled: false, refreshSource: async () => {}, execute: (...args) => mockExecute(...args) };
 jest.mock("../hooks/useWorkspaceEditor", () => ({ __esModule: true, default: () => mockEditor }));
 jest.mock("../components/onboarding/OperationalRecoveryStatus", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/CareEditorStatus", () => ({ __esModule: true, default: () => null }));
@@ -103,16 +103,40 @@ test("a linked lesson can be cleared, keeping the block's status", async () => {
   await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("update", { target_id: "b1", data: { lesson_id: "", status: "reserved" } }));
 });
 
-test("a refused lesson says why and leaves the choice open", async () => {
+test("a refused lesson claims nothing and leaves the choice open; the editor shows the reason", async () => {
   serve({ blocks: [BLOCK] });
-  mockExecute.mockRejectedValue({ response: { data: { detail: { code: "lesson_unavailable", message: "That lesson is not a current lesson in this barn." } } } });
+  mockExecute.mockResolvedValue(null);
   render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
   fireEvent.click(await screen.findByTestId("arena-row-link-lesson-b1"));
   await screen.findByRole("option", { name: /Riley · Ace/ });
   fireEvent.change(screen.getByTestId("arena-row-lesson-pick-b1"), { target: { value: "l1" } });
   fireEvent.click(screen.getByTestId("arena-row-lesson-save-b1"));
-  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("That lesson is not a current lesson in this barn."));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalled());
+  await new Promise((r) => setTimeout(r, 0));
+  expect(toast.success).not.toHaveBeenCalled();
   expect(screen.getByTestId("arena-row-lesson-pick-b1")).toBeInTheDocument();
+});
+
+test("while an earlier action is held, Save stays off, so nothing can claim a lesson it didn't save", async () => {
+  serve({ blocks: [BLOCK] });
+  mockEditor.disabled = true;
+  try {
+    render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+    fireEvent.click(await screen.findByTestId("arena-row-link-lesson-b1"));
+    await screen.findByRole("option", { name: /Riley · Ace/ });
+    fireEvent.change(screen.getByTestId("arena-row-lesson-pick-b1"), { target: { value: "l1" } });
+    expect(screen.getByTestId("arena-row-lesson-save-b1")).toBeDisabled();
+  } finally { mockEditor.disabled = false; }
+});
+
+test("a block with no status is sent none", async () => {
+  serve({ blocks: [{ id: "b1", data: { arena_name: "Indoor", title: "Lesson block", date: "2099-01-02", lesson_id: "l9" } }] });
+  mockExecute.mockResolvedValue({ ok: true });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("arena-row-link-lesson-b1"));
+  fireEvent.change(await screen.findByTestId("arena-row-lesson-pick-b1"), { target: { value: "" } });
+  fireEvent.click(screen.getByTestId("arena-row-lesson-save-b1"));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("update", { target_id: "b1", data: { lesson_id: "" } }));
 });
 
 test("with lesson links off, a block has no lesson control", async () => {
