@@ -5,10 +5,10 @@ import { readFileSync, readdirSync, statSync } from "fs";
 import path from "path";
 import { StatusPill } from "./Primitives";
 
-// Named per tone, so a tone dropped from the map can't pass on neutral's styling. Four tones carry an icon, the rest a dot.
+// Named per tone, so a tone dropped from the map can't pass on neutral's styling. Three tones carry an icon, the rest a dot.
 const TONES = {
-  urgent: "lucide-triangle-alert", warning: "lucide-clock", success: "lucide-check", critical: "lucide-ban",
-  info: null, brass: null, saddle: null, neutral: null,
+  urgent: "lucide-triangle-alert", warning: "lucide-circle-alert", success: "lucide-check",
+  critical: null, info: null, brass: null, saddle: null, neutral: null,
 };
 const css = readFileSync(path.join(__dirname, "../index.css"), "utf8");
 const brand = name => (css.match(new RegExp(`${name}:\\s+(#[0-9A-Fa-f]{6})`)) || [])[1];
@@ -31,7 +31,7 @@ test.each(Object.entries(TONES))("%s is a tinted pill with its own mark, and its
   expect(label().className).toBe("status-label");
   const mark = label().firstElementChild;
   expect(mark).toHaveAttribute("aria-hidden", "true");   // the words carry the meaning; the mark only supports them
-  if (icon) expect(mark.getAttribute("class")).toContain(icon);
+  if (icon) expect(mark).toHaveClass(icon, "status-label-icon");
   else expect(mark).toHaveClass("status-label-dot");
   const { tint, ink } = toneRule(tone);
   [tint, ink].forEach(hex => expect(hex).toBeDefined());   // a rule this can't read would paint nothing
@@ -56,10 +56,16 @@ test("the warning edge reads as a shape on every light surface", () => {
   for (const surface of SURFACES.slice(0, 3)) expect(contrast(edge, surface)).toBeGreaterThanOrEqual(3);
 });
 
-test("on a photo every label gets a Frost White ring, and on a navy panel the urgent one does", () => {
+test("on a photo every label gets a Frost White ring", () => {
   render(<StatusPill tone="success" surface="photo">Planned</StatusPill>);
   expect(label()).toHaveClass("status-label", "status-label-photo");
   expect(css).toMatch(/\.status-label-photo \{ --status-ring: 0 0 0 1px var\(--es-frost\); \}/);
+});
+
+test("on a navy panel the urgent label is marked for its Frost White ring", () => {
+  render(<StatusPill tone="urgent" surface="dark">Planned</StatusPill>);
+  expect(label()).toHaveClass("status-label", "status-label-dark");
+  expect(label()).toHaveAttribute("data-tone", "urgent");
 });
 
 test("on a navy panel every tinted label keeps its own pale fill, so it shows as a shape", () => {
@@ -176,7 +182,7 @@ test.each([
   ["a plain class", onPhoto('<div className="absolute top-3"><StatusPill tone="info">A</StatusPill></div>')],
   ["a template class", onPhoto('<div className={`absolute ${spot}`}><StatusPill tone="info">A</StatusPill></div>')],
   ["an inline position", onPhoto('<div style={{ position: "absolute" }}><StatusPill tone="info">A</StatusPill></div>')],
-  ["a surface with no backing", onPhoto('<div className="absolute"><StatusPill surface="dark" tone="info">A</StatusPill></div>')],
+  ["a surface other than photo", onPhoto('<div className="absolute"><StatusPill surface="dark" tone="info">A</StatusPill></div>')],
   ["a surface the guard can't read", onPhoto('<div className="absolute"><StatusPill surface={where} tone="info">A</StatusPill></div>')],
   ["a wrapper between the box and the pill", onPhoto('<div className="absolute"><span><StatusPill tone="info">A</StatusPill></span></div>')],
   ["an absolute image behind a pill in normal flow", '<div className="relative"><img className="absolute inset-0 object-cover" src="x" alt="" /><p><StatusPill tone="info">A</StatusPill></p></div>'],

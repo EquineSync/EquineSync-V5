@@ -1,5 +1,5 @@
 import React from "react";
-import { Ban, Check, Clock, TriangleAlert } from "lucide-react";
+import { Check, CircleAlert, TriangleAlert } from "lucide-react";
 import FeatureHomeTitle from "./FeatureHomeTitle";
 import BackLink from "./BackLink";
 
@@ -55,9 +55,10 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
 // The jewel ladder (founder, 7 Nov): every label is a tinted pill in its own deep ink, and only urgency adds weight.
 // `urgent` is the one solid label, for something a person must act on now. `warning` adds an amber edge. The colours
 // live in index.css, keyed on data-tone, and sit outside the brand colours by the founder's decision.
-// Four tones carry an icon so they read without colour. The others are categories that mean different things on
-// different screens, so a dot in their ink marks them rather than a picture that could mislead.
-const STATUS_ICONS = { urgent: TriangleAlert, warning: Clock, success: Check, critical: Ban };
+// Three tones carry an icon so they read without colour. The others mean different things on different screens
+// (critical is "expired" on one and "stall rest" on another), so a dot in their ink marks them rather than a picture
+// that could mislead.
+const STATUS_ICONS = { urgent: TriangleAlert, warning: CircleAlert, success: Check };
 const STATUS_TONES = ["urgent", "warning", "success", "critical", "info", "brass", "saddle", "neutral"];
 
 export const StatusPill = ({ tone = "info", children, dot, surface, ...rest }) => {

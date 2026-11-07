@@ -69,7 +69,6 @@
     --sage:            var(--es-success);
     --amber:           var(--es-warning);
     --clay:            var(--es-critical);
-    --status-navy-dot: var(--es-slate);
 
     /* shadcn tokens (HSL) — light theme */
     --background:      210 13% 97%;
@@ -113,7 +112,6 @@
     --lavender:        var(--es-lavender);
     --silver:          var(--es-silver-blue);
     --champagne:       var(--es-lilac);
-    --status-navy-dot: var(--es-ice);
 
     --background:      232 14% 12%;
     --foreground:      252 22% 95%;
@@ -407,7 +405,7 @@
     @apply inline-flex items-center w-fit gap-1.5 es-label;
     text-transform: none;
     padding: 1px 10px 1px 8px;
-    border-radius: 9999px;
+    border-radius: 12px;     /* round at one line (23px tall), and still a tidy shape if a long label wraps */
     color: var(--status-ink);
     background: var(--status-tint);
     box-shadow: var(--status-edge, 0 0 0 0 transparent), var(--status-ring, 0 0 0 0 transparent);
