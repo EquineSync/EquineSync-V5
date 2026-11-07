@@ -1,0 +1,137 @@
+"""FF-07-R001: someone on an owner record the horse names owns it, so its owner page and owner requests are theirs, whatever the
+account's role. A payer or linked account on that record isn't an owner (founder B7-5), and a minor there writes nothing (C103)."""
+from __future__ import annotations
+
+import asyncio
+import os
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from test_c103_minor_owner_writes import BARN, _headers, _person, _seed
+
+CARE_QUESTION = {"request_type": "question", "message": "Is she eating well?"}
+
+
+def _on_record(db, uid, role="horse_owner", field="user_id", **person):
+    if not db.users.find_one({"id": uid}):
+        db.users.insert_one({**_person(uid, role, minor_status="adult"), **person})
+    db.owners.insert_one({"id": f"rec_{uid}", "barn_id": BARN, "name": "Record", field: uid})
+    db.horses.insert_one({"id": f"h_{uid}", "barn_id": BARN, "name": f"{uid}'s horse", "status": "active", "owner_id": f"rec_{uid}"})
+    return f"h_{uid}"
+
+
+def _listed(client, uid, role="horse_owner"):
+    return {h["id"]: h for h in client.get("/api/owner/horses", headers=_headers(uid, role)).json()["items"]}
+
+
+def _ask(client, horse, uid, role="horse_owner", request_id="record-ask-0001"):
+    return client.post(f"/api/horse-ledger/{horse}/owner-service-requests", headers=_headers(uid, role), json={**CARE_QUESTION, "request_id": request_id})
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent", "rider"])
+def test_an_adult_on_an_owner_record_opens_their_horse_and_asks_the_barn(client, isolated_app_database, role):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "person", role)
+    listed = _listed(client, "person", role)
+    assert listed[horse]["owned"] is True
+    summary = client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=_headers("person", role))
+    assert summary.status_code == 200, summary.text
+    assert summary.json()["owner_writes_closed"] is False
+    assert summary.json()["transfer_closed"] is True   # no button that can't work
+    assert client.get(f"/api/horse-ledger/{horse}/care-plan-changes", headers=_headers("person", role)).status_code == 200
+    asked = _ask(client, horse, "person", role)
+    assert asked.status_code == 200, asked.text
+
+
+@pytest.mark.parametrize("record_is", ["an_adults", "a_minors"])
+def test_a_payer_on_an_owner_record_gains_nothing(client, isolated_app_database, record_is):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.insert_one(_person("payer", minor_status="adult"))
+    holder = "buyer" if record_is == "an_adults" else "minor"
+    db.owners.insert_one({"id": "rec_paid", "barn_id": BARN, "name": "Paid for", "user_id": holder, "account_user_id": "payer"})
+    db.horses.insert_one({"id": "h_paid", "barn_id": BARN, "name": "Paid for", "status": "active", "owner_id": "rec_paid"})
+    assert "h_paid" not in _listed(client, "payer")
+    headers = _headers("payer")
+    assert client.get("/api/horse-ledger/h_paid/owner-summary", headers=headers).status_code == 404
+    assert client.get("/api/horse-ledger/h_paid/care-plan-changes", headers=headers).status_code == 404
+    assert client.get("/api/horse-ledger/h_paid/owner-service-requests", headers=headers).status_code == 404
+    assert _ask(client, "h_paid", "payer").status_code == 404
+
+
+def test_someone_only_linked_as_the_account_gains_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "account_only", field="account_user_id")
+    assert horse not in _listed(client, "account_only")
+    assert client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=_headers("account_only")).status_code == 404
+
+
+@pytest.mark.parametrize("age", ["minor_13_to_17", "unknown"])
+def test_a_minor_on_an_owner_record_reads_and_writes_nothing(client, isolated_app_database, age):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "kid", minor_status=age)
+    assert horse in _listed(client, "kid")
+    summary = client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=_headers("kid")).json()
+    assert summary["owner_writes_closed"] is True and summary["transfer_closed"] is True
+    refused = _ask(client, horse, "kid")
+    assert refused.status_code == 403 and refused.json()["detail"] == "A minor can't do this as an owner. Ask your guardian or the barn."
+    assert db.service_requests.count_documents({"horse_id": horse}) == 0
+
+
+def test_owners_see_each_others_requests_through_a_record(client, isolated_app_database):
+    """Founder C97: requests sit under the person, so the record has to read as its people."""
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "person")
+    db.horses.update_one({"id": horse}, {"$set": {"secondary_owner_ids": ["adult"]}})
+    assert _ask(client, horse, "person").status_code == 200
+    seen = client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=_headers("adult")).json()["recent_owner_requests"]
+    assert len(seen) == 1
+
+
+def test_an_owner_on_the_removed_list_isnt_removed_through_a_record(client, isolated_app_database):
+    """FD-27 removes a custodian, and someone on an owner record is an owner."""
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "person")
+    db.horses.update_one({"id": horse}, {"$set": {"removed_custodian_user_ids": ["person"]}})
+    assert client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=_headers("person")).status_code == 200
+
+
+def test_the_list_stays_in_their_barn(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "person")
+    db.horses.update_one({"id": horse}, {"$set": {"barn_id": "barn_c103_b"}})
+    assert horse not in _listed(client, "person")
+    assert client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=_headers("person")).status_code == 404
+
+
+def test_a_barn_manager_on_a_record_keeps_the_staff_preview(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.owners.insert_one({"id": "rec_mgr", "barn_id": BARN, "name": "Manager", "user_id": "manager"})
+    db.horses.insert_one({"id": "h_mgr", "barn_id": BARN, "name": "Manager's", "status": "active", "owner_id": "rec_mgr"})
+    assert client.get("/api/horse-ledger/h_mgr/owner-summary", headers=_headers("manager", "barn_manager")).status_code == 200
+
+
+def test_a_payer_doesnt_make_a_minors_record_an_adults(client, isolated_app_database):
+    """Founder B7-5: naming a minor's record is refused even with an adult paying for it. An adult on the record stands."""
+    from core import leasee_grants as owners
+    db = isolated_app_database
+    _seed(db, client)
+    db.owners.insert_many([{"id": "rec_paid", "barn_id": BARN, "name": "Paid", "user_id": "minor", "account_user_id": "adult"},
+                           {"id": "rec_both", "barn_id": BARN, "name": "Both", "user_ids": ["minor", "adult"]}])
+
+    async def names(owner_id):
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await owners.names_a_minor(mongo[db.name], owner_id, BARN)
+        finally:
+            mongo.close()
+    assert asyncio.run(names("rec_paid")) is True
+    assert asyncio.run(names("rec_both")) is False

@@ -187,9 +187,9 @@ async def stands_for_owner(db, user: Dict[str, Any], owner_id: Optional[str], ba
 
 
 async def names_a_minor(db, owner_id: str, barn_id: Optional[str]) -> bool:
-    """This owner id is a known minor, or an owner record with nobody but minors on it: an adult on the record stands."""
-    from core.horse_owner_needed import _owner_people
-    people = sorted(await _owner_people(db, {"owner_id": owner_id}))
+    """This owner id is a known minor, or an owner record with nobody but minors on it: an adult on the record stands,
+    and an adult who only pays for it doesn't (founder B7-5)."""
+    people = await people_behind(db, [owner_id])
     return bool(people) and all([await known_minor(db, person, barn_id or "") for person in people])
 
 
@@ -315,6 +315,15 @@ async def _on_owner_record(db, uid: str, horse: Dict[str, Any]) -> bool:
     found = await db.owners.find_one({"id": {"$in": named}, "$or": [{f: uid} for f in RECORD_PEOPLE_FIELDS]},
                                      {"_id": 0, "id": 1})
     return bool(found)
+
+
+async def owner_record_clauses(db, uid: Optional[str]) -> List[Dict[str, Any]]:
+    """``_on_owner_record`` as a query on the horses collection, for a list that matches the page it opens."""
+    if not uid:
+        return []
+    records = await db.owners.find({"$or": [{f: uid} for f in RECORD_PEOPLE_FIELDS]}, {"_id": 0, "id": 1}).to_list(100)
+    ids = [r["id"] for r in records if r.get("id")]
+    return [{f: {"$in": ids}} for f in ("owner_id", "primary_owner_id", "secondary_owner_ids")] if ids else []
 
 
 async def acts_as_owner(db, user: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> bool:
