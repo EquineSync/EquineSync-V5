@@ -227,6 +227,7 @@ def test_redaction_is_identity_only_and_material_records_cannot_be_hidden():
     # The grantor previews exactly what the grantee sees; a stranger cannot.
     prev = _client(db, OWNER).get(f"/api/horses/h-bella/ledger-view?grant_id={g['id']}")
     assert prev.status_code == 200 and prev.json()["preview"] is True and "insurance" not in prev.json()["identity"]
+    assert "share_state" not in prev.json() and "share_state" not in body
     assert _client(db, BUYER).get(f"/api/horses/h-bella/ledger-view?grant_id={g['id']}").status_code == 404
     assert _client(db, FARRIER).get("/api/horses/h-bella/ledger-view").status_code == 404
 
@@ -300,6 +301,9 @@ def test_owner_ends_any_access_and_revocation_is_not_retroactive(_quiet_audit):
     assert _horse(db)["ledger_viewer_user_ids"] == []
     # Forward access ends; what the vet holds stays exactly as it was.
     assert _client(db, VET).get("/api/horses/h-bella/ledger-view").status_code == 404
+    # FF-07-R009: the owner can still preview what it showed, and the preview says it has ended.
+    ended = _client(db, OWNER).get(f"/api/horses/h-bella/ledger-view?grant_id={gid}")
+    assert ended.status_code == 200 and ended.json()["preview"] is True and ended.json()["share_state"] == "revoked"
     assert db.provider_visit_notes.rows[0]["note"] == "hoof abscess drained"
     assert db.provider_invoices.rows[0]["status"] == "due" and db.provider_invoices.rows[0]["amount_cents"] == 18000
     assert "provider_visit_notes" not in db.written and "provider_invoices" not in db.written

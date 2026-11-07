@@ -467,7 +467,7 @@ export default function HorseTransfers() {
         <div className="label-eyebrow">Horse passport</div>
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Pending transfers</FeatureHomeTitle></h1>
         {horseId && (
-          <p className="text-[13px] text-equine-platinum/75" data-testid="horse-transfers-filter">
+          <p className="text-[13px] text-equine-inkMuted" data-testid="horse-transfers-filter">
             For {items[0]?.horse_name || "one horse"} only. <Link to="/horse-transfers" className="underline">Show every transfer</Link>
           </p>
         )}
@@ -478,7 +478,7 @@ export default function HorseTransfers() {
     return (
       <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-transfers-page">
         {heading}
-        <div className="text-equine-platinum/75" role="alert" data-testid="horse-transfers-error">{error}</div>
+        <div className="text-equine-ink" role="alert" data-testid="horse-transfers-error">{error}</div>
       </div>
     );
   }
