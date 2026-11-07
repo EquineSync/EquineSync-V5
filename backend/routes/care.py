@@ -261,7 +261,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         ids = sorted({m["horse_id"] for m in meds if m.get("horse_id")})
         horses = await db.horses.find({"id": {"$in": ids}}, {"_id": 0}).to_list(len(ids) or 1)
         own = {h["id"] for h in horses if await ci.speaks_for_horse(db, user, h, h.get("barn_id") or "")}
-        return {m["id"] for m in meds if m.get("horse_id") in own}
+        return {m["id"] for m in meds if m.get("id") and m.get("horse_id") in own}
 
     def _med_log_note_fits(note: Optional[str], existing: Dict) -> None:
         """A correction stores a note twice, so a row can't grow without limit. A longer note already on the record can
