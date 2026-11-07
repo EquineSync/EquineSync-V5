@@ -139,6 +139,11 @@ def test_the_card_lists_who_manages_this_barn_by_the_read_path_rule(client, isol
     assert {p["user_id"] for p in listed.json()["people"]} == {"home_owner", "legacy_mgr", "guest_mgr"}
 
 
+def test_the_refusal_hints_name_the_page_the_card_is_on():
+    from core import minor_sender_policy as policy
+    assert policy.HINT_OWNER.endswith("in Settings.") and policy.HINT_STAFF_MANAGEMENT.endswith("in Settings.")
+
+
 def test_a_minor_reads_only_what_names_them(client, isolated_app_database):
     db = isolated_app_database
     _seed(db, client)
