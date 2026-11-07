@@ -338,6 +338,11 @@ export default function ArenaSchedule() {
                               ? <> · <Link to="/lessons" className="text-equine-lilac" data-testid={`arena-row-lesson-${row.id}`}>Lesson</Link></> : null}
                           </div>
                           {row.notes && <div className="text-[13px] text-equine-ink mt-1">{row.notes}</div>}
+                          {canManage && board?.lesson_links && LESSON_ROLES.includes(user?.role) && linking?.id !== row.id && (
+                            <button type="button" onClick={() => setLinking({ id: row.id, lesson_id: row.lesson_id || "", was: row.lesson_id || "" })} className="text-[12px] text-equine-inkMuted underline min-h-[44px]" data-testid={`arena-row-link-lesson-${row.id}`}>
+                              {row.lesson_id ? "Change lesson" : "Link a lesson"}
+                            </button>
+                          )}
                         </div>
                         {canManage && (
                           <div className="flex flex-wrap items-center gap-2 xl:justify-end">
@@ -347,26 +352,21 @@ export default function ArenaSchedule() {
                             <button type="button" onClick={() => setStatus(row, "lesson")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1" disabled={status === "lesson"}>
                               <CheckCircle2 className="w-3.5 h-3.5" /> Lesson
                             </button>
-                            {board?.lesson_links && LESSON_ROLES.includes(user?.role) && linking?.id !== row.id && (
-                              <button type="button" onClick={() => setLinking({ id: row.id, lesson_id: row.lesson_id || "", was: row.lesson_id || "" })} className="btn-secondary text-[12px] py-2 px-4" data-testid={`arena-row-link-lesson-${row.id}`}>
-                                {row.lesson_id ? "Change lesson" : "Link a lesson"}
-                              </button>
-                            )}
-                            {linking?.id === row.id && (
-                              <span className="inline-flex items-center gap-2 flex-wrap">
-                                <select aria-label="Lesson for this block" value={linking.lesson_id} onChange={(e) => setLinking({ ...linking, lesson_id: e.target.value })} className="bg-equine-soft border border-equine-graphite/60 rounded-lg px-2 py-2 text-[12px]" data-testid={`arena-row-lesson-pick-${row.id}`}>
-                                  <option value="">No lesson</option>
-                                  {linking.was && !lessons.some((o) => o.v === linking.was) && <option value={linking.was}>Current lesson</option>}
-                                  {lessons.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
-                                </select>
-                                <button type="button" onClick={() => saveLesson(row)} disabled={savingId !== null || actionEditor.disabled || linking.lesson_id === linking.was} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
-                                <button type="button" onClick={() => setLinking(null)} className="btn-secondary text-[12px] py-2 px-4">Cancel</button>
-                              </span>
-                            )}
                             <button type="button" onClick={() => archiveRecord(row)} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>
                           </div>
                         )}
                       </div>
+                      {canManage && linking?.id === row.id && (
+                        <div className="mt-3 flex items-center gap-2 flex-wrap">
+                          <select aria-label="Lesson for this block" value={linking.lesson_id} onChange={(e) => setLinking({ ...linking, lesson_id: e.target.value })} className="flex-1 min-w-[220px] bg-equine-soft border border-equine-graphite/60 rounded-lg px-2 py-2 text-[12px]" data-testid={`arena-row-lesson-pick-${row.id}`}>
+                            <option value="">No lesson</option>
+                            {linking.was && !lessons.some((o) => o.v === linking.was) && <option value={linking.was}>Current lesson</option>}
+                            {lessons.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
+                          </select>
+                          <button type="button" onClick={() => saveLesson(row)} disabled={savingId !== null || actionEditor.disabled || linking.lesson_id === linking.was} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
+                          <button type="button" onClick={() => setLinking(null)} className="btn-secondary text-[12px] py-2 px-4">Cancel</button>
+                        </div>
+                      )}
                     </div>
                   );
                 })}
