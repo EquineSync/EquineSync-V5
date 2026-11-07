@@ -48,7 +48,7 @@ test("reads this horse's and names the provider and the horse", async () => {
   show();
   const row = await screen.findByTestId(`owner-dormant-${ID}`);
   expect(row).toHaveTextContent(`${item.provider_name} hasn't used EquineSync for a year and still has access to ${item.horses[0].horse_name}.`);
-  expect(row).toHaveTextContent("Nothing changes unless you end it.");
+  expect(row).toHaveTextContent("Their access stays unless it's ended.");
   expect(api.get.mock.calls[0][1].params).toEqual({ horse_id: HORSE });
 });
 
@@ -137,6 +137,18 @@ test("a notice's link lands on the panel, and reads again from the same page", a
   fireEvent.click(screen.getByText("Bell"));
   await waitFor(() => expect(screen.queryByTestId("owner-dormant")).toBeNull());
   expect(api.get).toHaveBeenCalledTimes(2);
+});
+
+test("an earlier read that answers last doesn't overwrite the latest", async () => {
+  const Bell = () => { const go = useNavigate(); return <button type="button" onClick={() => go(LANDING)}>Bell</button>; };
+  let answerFirst;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { answerFirst = resolve; }));
+  api.get.mockResolvedValueOnce({ data: { items: [] } });
+  render(<MemoryRouter initialEntries={[LANDING]}><Bell /><OwnerDormantProvidersPanel horseId={HORSE} /></MemoryRouter>);
+  fireEvent.click(screen.getByText("Bell"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  await act(async () => { answerFirst({ data: routes.dormant_providers }); await settle(); });
+  expect(screen.queryByTestId("owner-dormant")).toBeNull();
 });
 
 test("a failed read says so where a notice's link lands, and can be tried again", async () => {

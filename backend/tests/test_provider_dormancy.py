@@ -176,10 +176,26 @@ def test_a_horse_the_provider_no_longer_holds_doesnt_show_them(client, isolated_
     assert [i["provider_user_id"] for i in client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h2"}).json()["items"]] == [VET]
 
 
-def test_a_minor_owner_isnt_shown_what_their_guardian_decides(client, isolated_app_database, enabled):
-    seed(isolated_app_database)
+def test_a_horse_the_provider_was_given_while_away_shows_them(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
     run(client)
-    assert client.get(MINE, headers=h(KID), params={"horse_id": "do-h3"}).json() == {"items": []}
+    db.horses.insert_one({"id": "do-h5", "barn_id": BARN, "name": "Zed", "owner_id": OWNER})
+    db.horse_provider_assignments.insert_one({"id": "do-a6", "horse_id": "do-h5", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active"})
+    [item] = client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h5"}).json()["items"]
+    assert item["provider_user_id"] == VET
+    assert [row["horse_name"] for row in item["horses"]] == ["Bella", "Duke", "Zed"]
+
+
+def test_on_a_minors_horse_page_the_guardian_decides_and_the_minor_sees_nothing(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    guardianship(db)
+    run(client)
+    [item] = client.get(MINE, headers=h(GUARD), params={"horse_id": "do-h3"}).json()["items"]
+    assert [(row["horse_id"], row["for_user_id"]) for row in item["horses"]] == [("do-h3", KID)]
+    assert client.get(MINE, headers=h(GUARD), params={"horse_id": "do-h1"}).json() == {"items": []}   # not theirs
+    for uid in (KID, PAYER):
+        assert client.get(MINE, headers=h(uid), params={"horse_id": "do-h3"}).json() == {"items": []}
 
 
 def test_the_notice_opens_the_first_horses_page(client, isolated_app_database, enabled):
@@ -195,7 +211,7 @@ def test_a_notice_sent_earlier_opens_the_horses_page_for_an_owner():
             "subject_horse_ids": ["do-h1", "do-h2"]}
     target = ("/owner/horses/do-h1#provider-dormant", "Review")
     assert link_for(sent, {"role": "horse_owner"}) == target and link_for(sent, {"role": "parent"}) == target
-    assert link_for(sent, {"role": "trainer"}) == ("/providers/dormant", "Review")      # that one reaches /my-horses
+    assert link_for(sent, {"role": "trainer"}) == ("/providers/dormant", "Review")      # left as sent: not a role that opens an owner's horse page
 
 
 def test_one_step_revoke_ends_the_providers_own_grants_on_the_owners_horses(client, isolated_app_database, enabled):
@@ -246,6 +262,8 @@ def test_the_welcome_back_notice_opens_a_real_page(client, isolated_app_database
     db.refresh_tokens.insert_one({"id": "rt9", "user_id": VET, "token_hash": "z", "created_at": ago(0)})
     run(client)
     assert db.notifications.find_one({"user_id": VET, "event_type": "provider_dormancy.ended"})["link"] == "/dashboard/service-provider"
+    # It says only what happened: no screen resubmits a listing yet.
+    assert "Submit" not in db.notifications.find_one({"user_id": VET, "event_type": "provider_dormancy.ended"})["summary"]
 
 
 def test_an_ended_account_ends_its_dormancy_without_a_welcome(client, isolated_app_database, enabled):

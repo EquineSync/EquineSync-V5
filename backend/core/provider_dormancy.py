@@ -101,7 +101,6 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index("dormant_key", unique=True, name="provider_dormancy_one_open",
                                       partialFilterExpression={"dormant_key": {"$type": "string"}})
     await db[COLLECTION].create_index([("status", 1), ("entered_at", 1)], name="provider_dormancy_by_status")
-    await db[COLLECTION].create_index([("horse_ids", 1), ("status", 1)], name="provider_dormancy_by_horse")   # the horse's page
     for collection, field in ACTIVITY[2:]:   # refresh_tokens and provider_visits are indexed by their owners
         await db[collection].create_index([(field, 1), ("created_at", -1)],
                                           name=f"provider_dormancy_{collection}_by_{field}")
@@ -385,8 +384,7 @@ async def _maybe_end(db, row: Dict[str, Any], now: datetime) -> bool:
                        resource_id=row["id"], metadata={"provider_user_id": row["provider_user_id"], "reason": reason})
     if reason == "activity" and row.get("listing_withdrawn"):
         await _notify(db, provider["id"], row, "Welcome back",
-                      "Your directory listing was withdrawn while your account was inactive. Submit it again "
-                      "and it is listed once a reviewer approves it.",
+                      "Your directory listing was withdrawn while your account was inactive.",
                       event="provider_dormancy.ended", link="/dashboard/service-provider", horse_ids=[])
     return True
 
@@ -401,8 +399,9 @@ async def _owner_scope(db, user: Dict[str, Any], now: datetime, horse_id: Option
     if not uid:
         return {}, {}
     by_id: Dict[str, Dict[str, Any]] = {}
-    query = {"status": DORMANT, **({"horse_ids": horse_id} if horse_id else {})}
-    rows = await db[COLLECTION].find(query, {"_id": 0}).to_list(5000)
+    # Every open row, not only those whose recorded horses include this one: access added since the
+    # provider went quiet counts too, and the grants below are read live.
+    rows = await db[COLLECTION].find({"status": DORMANT}, {"_id": 0}).to_list(5000)
     scope: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         # Live: a provider who is back (or whose account ended) is not offered as dormant, even before

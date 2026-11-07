@@ -21,7 +21,7 @@ function DormantRow({ item, busy, saving, notice, onEnd, onClear }) {
   const horses = listed(item.horses.map((horse) => horse.horse_name || "a horse"));
   return (
     <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-dormant-${item.provider_user_id}`}>
-      <p className="text-[13px] text-equine-ivory break-words">{name} hasn't used EquineSync for a year and still has access to {horses}. Nothing changes unless you end it.</p>
+      <p className="text-[13px] text-equine-ivory break-words">{name} hasn't used EquineSync for a year and still has access to {horses}. Their access stays unless it's ended.</p>
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-dormant-notice">{notice}</p>}
       {!asking && (
         <button type="button" className="btn-secondary mt-2" disabled={busy} onClick={() => setAsking(true)} data-testid={`owner-dormant-end-${item.provider_user_id}`}>End their access</button>
@@ -47,19 +47,22 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
   const [notice, setNotice] = useState(null);
   const [failed, setFailed] = useState(false);
   const panel = useRef(null);
+  const reads = useRef(0);   // only the latest read lands
   const { hash, key } = useLocation();
   const landing = hash === "#provider-dormant" ? key : null;   // each arrival, even from this same page, as the bell's is
   const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); });
 
   const load = useCallback(async () => {
     const current = capture();
+    const read = ++reads.current;
+    const latest = () => current() && read === reads.current;
     try {
       const { data } = await api.get("/me/dormant-providers", { ...requestConfig, params: { horse_id: horseId } });
-      if (!current()) return;
+      if (!latest()) return;
       setItems(data?.items || []);
       setFailed(false);
     } catch (error) {
-      if (!current()) return;
+      if (!latest()) return;
       if ([403, 404].includes(error?.response?.status)) { setItems(null); setFailed(false); }   // off, or not for this reader
       else setFailed(true);
     }
