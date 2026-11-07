@@ -10,7 +10,7 @@ import { api } from "../lib/api";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
 let mockCurrent = true;
-const mockContext = { capture: () => () => mockCurrent, requestConfig: {} };
+const mockContext = { capture: () => () => mockCurrent, requestConfig: {}, locked: false };
 jest.mock("../hooks/useOperationalRecovery", () => ({ useOperationalContext: () => mockContext }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "pvs-free", role: "farrier" } }) }));
 
@@ -28,27 +28,42 @@ const serve = (over = {}) => api.get.mockImplementation((url) => {
 });
 const show = () => render(<MemoryRouter><ProviderHorses /></MemoryRouter>);
 const recordsReads = () => api.get.mock.calls.filter(([url]) => url.includes("/predecessor-records"));
+const open = async (id) => fireEvent.click(await screen.findByTestId(`provider-horse-records-${id}`));
 
-beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; });
+beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; mockContext.locked = false; });
 
-test("names every shared horse, and shows earlier records under the one handed over", async () => {
+test("names every shared horse, and offers earlier records only on the one handed over", async () => {
   serve();
   show();
   expect(await screen.findByTestId(`provider-horse-${HANDED.id}`)).toHaveTextContent(HANDED.name);
   expect(screen.getByTestId(`provider-horse-${OTHER.id}`)).toHaveTextContent(OTHER.name);
+  await open(HANDED.id);
   expect(await screen.findByTestId(`provider-predecessor-records-${HANDED.id}`)).toBeInTheDocument();
-  expect(screen.queryByTestId(`provider-predecessor-records-${OTHER.id}`)).toBeNull();
+  expect(screen.queryByTestId(`provider-horse-records-${OTHER.id}`)).toBeNull();
 });
 
-test("asks for earlier records only on the horses handed over, however many are shared", async () => {
-  const many = Array.from({ length: 40 }, (_, n) => ({ id: `pvs-many-${n}`, name: `Horse ${n}` }));
-  serve({ [CENTER]: { ...routes.successor_center, shared_horses: [...routes.successor_center.shared_horses, ...many] } });
+test("reads no records until a horse is opened, however many were handed over", async () => {
+  const many = Array.from({ length: 200 }, (_, n) => ({ id: `pvs-many-${n}`, name: `Horse ${n}` }));
+  serve({ [CENTER]: { ...routes.successor_center, shared_horses: many }, [RECEIVED]: { horses: many } });
   show();
-  await screen.findByTestId(`provider-predecessor-records-${HANDED.id}`);
-  expect(recordsReads()).toHaveLength(1);
+  await screen.findByTestId("provider-horse-records-pvs-many-199");
+  expect(recordsReads()).toHaveLength(0);
+  api.get.mockClear();
+  fireEvent.click(screen.getByTestId("provider-horse-records-pvs-many-3"));
+  await waitFor(() => expect(recordsReads()).toHaveLength(1));
+  expect(recordsReads()[0][0]).toContain("pvs-many-3");
 });
 
-test("a horse handed over that the roster doesn't carry still shows", async () => {
+test("opened records can be hidden again", async () => {
+  serve();
+  show();
+  await open(HANDED.id);
+  await screen.findByTestId(`provider-predecessor-records-${HANDED.id}`);
+  fireEvent.click(screen.getByText("Hide earlier records"));
+  expect(screen.queryByTestId(`provider-predecessor-records-${HANDED.id}`)).toBeNull();
+});
+
+test("a horse handed over beyond the roster's limit still shows", async () => {
   serve({ [CENTER]: { ...routes.successor_center, shared_horses: [] } });
   show();
   expect(await screen.findByTestId(`provider-horse-${HANDED.id}`)).toHaveTextContent(HANDED.name);
@@ -62,6 +77,7 @@ test("a failed list of handovers keeps the horses, says so, and can be tried aga
   expect(screen.getByTestId(`provider-horse-${OTHER.id}`)).toHaveTextContent(OTHER.name);
   serve();
   fireEvent.click(screen.getByText("Try again"));
+  await open(HANDED.id);
   expect(await screen.findByTestId(`provider-predecessor-records-${HANDED.id}`)).toBeInTheDocument();
   expect(screen.queryByTestId("provider-horses-records-failed")).toBeNull();
 });
@@ -73,6 +89,7 @@ test("a failed read of one horse's records says so beside that horse, and the re
     return Promise.reject(refused(500));
   });
   show();
+  await open(HANDED.id);
   expect(await screen.findByTestId(`provider-predecessor-failed-${HANDED.id}`)).toBeInTheDocument();
   expect(screen.getByTestId(`provider-horse-${OTHER.id}`)).toHaveTextContent(OTHER.name);
 });
@@ -91,6 +108,13 @@ test("the switch going off between reads shows no failure", async () => {
   await screen.findByTestId(`provider-horse-${OTHER.id}`);
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
   expect(screen.queryByTestId("provider-horses-records-failed")).toBeNull();
+});
+
+test("a locked session says to sign in, not that it's loading", async () => {
+  mockContext.locked = true;
+  serve();
+  show();
+  expect(await screen.findByTestId("provider-horses-locked")).toHaveTextContent("Sign in again");
 });
 
 test("an empty roster says nothing is shared yet", async () => {

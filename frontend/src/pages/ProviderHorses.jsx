@@ -7,12 +7,30 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import ProviderPredecessorRecords from "../components/ProviderPredecessorRecords";
 
 // FF-46-R009 part C: where a handover's acceptance notice lands the successor (core/provider_succession.py links
-// here). It lists the horses shared with this provider and, under any an owner has handed over to them, the previous
-// provider's records on that horse, labelled as theirs and read-only. It asks for those records only on the horses
-// the server names as handed over. Grant-scoped by the API.
+// here). It lists the horses shared with this provider and, on any an owner has handed over to them, offers the previous
+// provider's records on that horse, labelled as theirs and read-only. Those load when opened: a successor to a whole
+// practice can hold hundreds, and each horse's read is a large one. Grant-scoped by the API.
 export default function ProviderHorses() {
   const { user } = useAuth();
   return <ProviderHorsesWorkspace key={JSON.stringify([user?.id, activeBarn.get(), user?.barn_id, user?.role])} />;
+}
+
+function HorseRow({ horse, handedOver }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li data-testid={`provider-horse-${horse.id}`}>
+      <Card hover={false}>
+        <div className="text-equine-ink font-display text-xl leading-tight">{horse.name || "A horse"}</div>
+        {context(horse) && <div className="text-[12.5px] text-equine-inkMuted mt-1">{context(horse)}</div>}
+        {handedOver && (
+          <button type="button" className="btn-secondary mt-3" aria-expanded={open} onClick={() => setOpen((now) => !now)} data-testid={`provider-horse-records-${horse.id}`}>
+            {open ? "Hide earlier records" : "Show earlier records"}
+          </button>
+        )}
+        {handedOver && open && <div className="mt-3"><ProviderPredecessorRecords horseId={horse.id} /></div>}
+      </Card>
+    </li>
+  );
 }
 
 const context = (horse) => [horse.status, horse.discipline, horse.breed].filter(Boolean).map((value) => String(value).replace(/_/g, " ")).join(" · ");
@@ -23,7 +41,7 @@ function ProviderHorsesWorkspace() {
   const [handovers, setHandovers] = useState(false);
   const [received, setReceived] = useState([]);
   const [receivedFailed, setReceivedFailed] = useState(false);
-  const { capture, requestConfig } = useOperationalContext(() => { setHorses(null); setError(null); setReceived([]); setReceivedFailed(false); });
+  const { capture, requestConfig, locked } = useOperationalContext(() => { setHorses(null); setError(null); setReceived([]); setReceivedFailed(false); });
 
   const loadReceived = useCallback(async () => {
     const current = capture();
@@ -53,6 +71,7 @@ function ProviderHorsesWorkspace() {
   }, [capture, requestConfig, loadReceived]);
   useEffect(() => { load(); }, [load]);
 
+  if (locked) return <div role="status" data-testid="provider-horses-locked">Sign in again to view your horses.</div>;
   const shared = new Set((horses || []).map((horse) => horse.id));
   const handedOver = new Set(received.map((horse) => horse.id));
   const rows = [...(horses || []), ...received.filter((horse) => !shared.has(horse.id))];   // the roster has a limit
@@ -62,7 +81,7 @@ function ProviderHorsesWorkspace() {
         eyebrow="Provider Home"
         title="Horse records"
         subtitle={handovers
-          ? "Horses shared with you. When an owner accepts a handover of their horse's care to you, the previous provider's records on that horse appear here, labelled as theirs."
+          ? "Horses shared with you. When an owner accepts a handover of their horse's care to you, you can open the previous provider's records on that horse here, labelled as theirs."
           : "Horses shared with you."}
       />
       {error ? (
@@ -91,15 +110,7 @@ function ProviderHorsesWorkspace() {
             </Card>
           ) : (
             <ul className="space-y-4" data-testid="provider-horses-list">
-              {rows.map((horse) => (
-                <li key={horse.id} data-testid={`provider-horse-${horse.id}`}>
-                  <Card hover={false}>
-                    <div className="text-equine-ink font-display text-xl leading-tight">{horse.name || "A horse"}</div>
-                    {context(horse) && <div className="text-[12.5px] text-equine-inkMuted mt-1">{context(horse)}</div>}
-                    {handedOver.has(horse.id) && <div className="mt-3"><ProviderPredecessorRecords horseId={horse.id} /></div>}
-                  </Card>
-                </li>
-              ))}
+              {rows.map((horse) => <HorseRow key={horse.id} horse={horse} handedOver={handedOver.has(horse.id)} />)}
             </ul>
           )}
         </div>

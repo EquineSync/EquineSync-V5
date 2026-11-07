@@ -650,6 +650,21 @@ def test_the_successor_is_told_which_horses_were_handed_over_only_once_accepted(
     assert client.get(url, headers=h(OWNER)).status_code == 403
 
 
+def test_a_horse_the_successor_no_longer_holds_leaves_the_received_list(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    handover(client)
+    assert decide(client, OWNER, requests_for(client, OWNER)[0]["id"]).status_code == 200
+    url = "/api/service-provider/succession/received"
+    assert [h["id"] for h in client.get(url, headers=h(NEXT)).json()["horses"]] == ["su-h1"]
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"name": "Bella Two"}})
+    assert client.get(url, headers=h(NEXT)).json()["horses"] == [{"id": "su-h1", "name": "Bella Two"}]   # today's name
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"lifecycle_state": "merged"}})
+    assert client.get(url, headers=h(NEXT)).json() == {"horses": []}
+    db.horses.update_one({"id": "su-h1"}, {"$unset": {"lifecycle_state": ""}})
+    db.horse_access_grants.update_many({"grantee_user_id": NEXT, "horse_id": "su-h1"}, {"$set": {"status": "revoked"}})
+    assert client.get(url, headers=h(NEXT)).json() == {"horses": []}             # the owner ended it
+
+
 def test_the_received_read_is_off_with_the_switch(client, isolated_app_database, monkeypatch):
     monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
     seed(isolated_app_database)

@@ -91,6 +91,19 @@ test("a transport message never shows", async () => {
   expect(api.get).toHaveBeenCalledTimes(1);   // nothing says the page is out of date
 });
 
+test("a cancelled handover doesn't say owners are deciding", async () => {
+  serve({ items: [{ ...item, status: "cancelled" }] });
+  render(<ProviderSuccessionPanel />);
+  expect(await screen.findByTestId("provider-succession")).not.toHaveTextContent("Each horse's owner decides");
+  serve();
+});
+
+test("an open handover says who decides", async () => {
+  serve();
+  render(<ProviderSuccessionPanel />);
+  expect(await screen.findByTestId("provider-succession")).toHaveTextContent("Each horse's owner decides");
+});
+
 test("a handover that asked nobody says only that", async () => {
   serve({ items: [{ ...item, requests: [] }] });
   render(<ProviderSuccessionPanel />);

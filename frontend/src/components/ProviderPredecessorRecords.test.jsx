@@ -20,19 +20,22 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; });
 
-test("stays away when off, not a provider, or with no handover for the horse", async () => {
+test("says none are available when off, not a provider, or the acceptance no longer reaches the horse", async () => {
   for (const failure of [refused(404), refused(403)]) {
     api.get.mockRejectedValueOnce(failure);
-    const { container, unmount } = render(<ProviderPredecessorRecords horseId={HORSE} />);
-    await waitFor(() => expect(api.get).toHaveBeenCalled());
-    await settle();
-    expect(container).toBeEmptyDOMElement();
+    const { unmount } = render(<ProviderPredecessorRecords horseId={HORSE} />);
+    expect(await screen.findByTestId(`provider-predecessor-none-${HORSE}`)).toHaveTextContent("No earlier records are available");
     unmount();
   }
-  api.get.mockResolvedValueOnce({ data: { horse_id: HORSE, horse_name: "Comet", handovers: [] } });
-  const { container } = render(<ProviderPredecessorRecords horseId={HORSE} />);
-  await settle();
-  expect(container).toBeEmptyDOMElement();
+  serve({ ...routes.predecessor_records, handovers: [] });
+  render(<ProviderPredecessorRecords horseId={HORSE} />);
+  expect(await screen.findByTestId(`provider-predecessor-none-${HORSE}`)).toBeInTheDocument();
+});
+
+test("says it's loading until the answer comes", async () => {
+  api.get.mockReturnValueOnce(new Promise(() => {}));
+  render(<ProviderPredecessorRecords horseId={HORSE} />);
+  expect(screen.getByTestId(`provider-predecessor-loading-${HORSE}`)).toBeInTheDocument();
 });
 
 test("a failed read says so and can be tried again, whatever the failure", async () => {
@@ -57,6 +60,16 @@ test("shows what the real route returns: a result, a note and a document, with n
   expect(screen.getByTestId(`provider-predecessor-note-${handover.visit_notes[0].id}`)).toHaveTextContent(handover.visit_notes[0].title);
   expect(screen.getByTestId(`provider-predecessor-doc-${handover.documents[0].id}`)).toHaveTextContent("Vet report");
   expect(handover.documents.map((doc) => doc.kind)).toEqual(["vet_report"]);
+});
+
+test("a document's day is the reader's own", async () => {
+  const local = jest.spyOn(Date.prototype, "toLocaleDateString").mockReturnValue("Nov 4, 2026");   // a reader west of UTC, on any machine
+  const doc = { id: "late", title: "Late upload", kind: "vet_report", uploaded_at: "2026-11-05T03:00:00+00:00" };
+  serve({ ...routes.predecessor_records, handovers: [{ ...handover, documents: [doc] }] });
+  render(<ProviderPredecessorRecords horseId={HORSE} />);
+  expect(await screen.findByTestId("provider-predecessor-doc-late")).toHaveTextContent("Nov 4, 2026");
+  expect(local.mock.calls.every(([, options]) => !options?.timeZone)).toBe(true);
+  local.mockRestore();
 });
 
 test("an invoice kind has no label of its own here", async () => {
@@ -111,5 +124,5 @@ test("a reply for a reader who has since changed is dropped", async () => {
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   mockCurrent = false;
   await act(async () => { reply({ data: routes.predecessor_records }); await settle(); });
-  expect(container).toBeEmptyDOMElement();
+  expect(container).not.toHaveTextContent(handover.label);
 });

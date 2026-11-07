@@ -64,7 +64,8 @@ from core import horse_ledger_grants as hlg
 from core import provider_features
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.leasee_grants import is_owner_of, owner_clause
-from core.provider_access import grant_redactions, is_provider_user, provider_grants, require_provider_horse_access
+from core.horse_scope import NOT_MERGED
+from core.provider_access import grant_horse_filter, grant_redactions, is_provider_user, provider_grants, require_provider_horse_access
 
 logger = logging.getLogger(__name__)
 
@@ -256,13 +257,20 @@ async def mine(db, user: Dict[str, Any]) -> Dict[str, Any]:
 
 
 async def received(db, user: Dict[str, Any]) -> Dict[str, Any]:
-    """The horses an owner has handed over to this provider, so their page asks for earlier records only on those.
-    Each horse's own read still checks that the acceptance holds."""
+    """The horses an owner has handed over to this provider and they still hold, so their page offers earlier records
+    only on those. An accepted request stays accepted after the owner ends the access, or the horse is merged, so what
+    they hold now is read as their roster reads it. Each horse's own read still checks that the acceptance holds."""
     if not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
     rows = await db[REQUESTS].find({"successor_user_id": user.get("id"), "status": ACCEPTED},
-                                   {"_id": 0, "horse_id": 1, "horse_name": 1}).sort("decided_at", -1).to_list(500)
-    return {"horses": [{"id": h, "name": n} for h, n in {r["horse_id"]: r.get("horse_name") for r in rows}.items()]}
+                                   {"_id": 0, "horse_id": 1}).sort("decided_at", -1).to_list(500)
+    ids = list(dict.fromkeys(row["horse_id"] for row in rows))
+    if not ids:
+        return {"horses": []}
+    held = await db.horses.find({"$and": [grant_horse_filter(await provider_grants(db, user)), NOT_MERGED, {"id": {"$in": ids}}]},
+                                {"_id": 0, "id": 1, "name": 1}).to_list(len(ids))
+    names = {horse["id"]: horse.get("name") for horse in held}
+    return {"horses": [{"id": horse_id, "name": names[horse_id]} for horse_id in ids if horse_id in names]}
 
 
 async def cancel(db, user: Dict[str, Any], succession_id: str) -> Dict[str, Any]:

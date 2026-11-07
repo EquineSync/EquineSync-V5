@@ -8,9 +8,9 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 // records on that horse — their visits, visit notes and document details — show here, labelled as theirs and
 // read-only. The server (GET /service-provider/succession/horses/{horseId}/predecessor-records) returns only what
 // the acceptance allows: this horse, this barn, never invoices, payouts, disputes or messages, and never who owns
-// the horse. 403/404 (the switch is off, the reader isn't a provider, or no accepted handover reaches them) shows
-// nothing; any other failure says so and can be tried again. The visit shape is the owner panel's read-only one, with
-// no share controls. The page names the horse.
+// the horse. It loads when a provider opens a horse's records. 403/404 (the switch is off, the reader isn't a provider,
+// or no accepted handover reaches them now) says none are available; any other failure says so and can be tried again.
+// The visit shape is the owner panel's read-only one, with no share controls. The page names the horse.
 const VISIT_STATE = {
   planned: ["info", "Planned"], missed: ["warning", "Missed"], completed: ["success", "Completed"],
   unresolved: ["warning", "Work remaining"], cancelled: ["neutral", "Cancelled"],
@@ -75,7 +75,7 @@ function Handover({ handover, index }) {
           {documents.map((doc) => (
             <li key={doc.id} className="text-[13px]" data-testid={`provider-predecessor-doc-${doc.id}`}>
               <span className="text-equine-ivory break-words">{doc.title || doc.filename}</span>
-              <span className="text-[12px] text-equine-inkMuted"> · {[DOCUMENT_KIND_LABEL[doc.kind] || doc.kind, doc.uploaded_at ? dayLabel(String(doc.uploaded_at).slice(0, 10)) : null].filter(Boolean).join(" · ")}</span>
+              <span className="text-[12px] text-equine-inkMuted"> · {[DOCUMENT_KIND_LABEL[doc.kind] || doc.kind, doc.uploaded_at ? new Date(doc.uploaded_at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" }) : null].filter(Boolean).join(" · ")}</span>
             </li>
           ))}
         </ul>
@@ -87,7 +87,8 @@ function Handover({ handover, index }) {
 export default function ProviderPredecessorRecords({ horseId }) {
   const [data, setData] = useState(null);
   const [failed, setFailed] = useState(false);
-  const { capture, requestConfig } = useOperationalContext(() => { setData(null); setFailed(false); });
+  const [gone, setGone] = useState(false);
+  const { capture, requestConfig } = useOperationalContext(() => { setData(null); setFailed(false); setGone(false); });
 
   const load = useCallback(async () => {
     const current = capture();
@@ -96,7 +97,7 @@ export default function ProviderPredecessorRecords({ horseId }) {
       if (current()) { setData(body); setFailed(false); }
     } catch (error) {
       if (!current()) return;
-      if ([403, 404].includes(error?.response?.status)) { setData(null); setFailed(false); }   // off, or the acceptance no longer reaches this horse
+      if ([403, 404].includes(error?.response?.status)) { setData(null); setFailed(false); setGone(true); }   // off, or the acceptance no longer reaches this horse
       else setFailed(true);
     }
   }, [horseId, capture, requestConfig]);
@@ -109,7 +110,10 @@ export default function ProviderPredecessorRecords({ horseId }) {
       </div>
     );
   }
-  if (!data || !(data.handovers || []).length) return null;
+  if (gone || (data && !(data.handovers || []).length)) {
+    return <p className="text-[13px] text-equine-inkMuted" data-testid={`provider-predecessor-none-${horseId}`}>No earlier records are available for this horse.</p>;
+  }
+  if (!data) return <p className="text-[13px] text-equine-inkMuted" data-testid={`provider-predecessor-loading-${horseId}`}>Loading earlier records...</p>;
   return (
     <section data-testid={`provider-predecessor-records-${horseId}`} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
       <div className="label-eyebrow mb-1">Earlier provider records</div>

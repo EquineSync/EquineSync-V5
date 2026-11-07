@@ -128,7 +128,7 @@ export default function ProviderSuccessionPanel() {
   return (
     <section data-testid="provider-succession" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-10">
       <div className="label-eyebrow mb-2">Your handover</div>
-      <p className="text-[12px] text-equine-inkMuted mb-3">Each horse's owner decides on their own horse's page. Nothing passes to the new provider until an owner accepts.</p>
+      {items.some((item) => item.status !== "cancelled") && <p className="text-[12px] text-equine-inkMuted mb-3">Each horse's owner decides on their own horse's page. Nothing passes to the new provider until an owner accepts.</p>}
       {failed && (
         <p className="mb-2 text-[13px] text-equine-clay" data-testid="provider-succession-stale">
           This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>

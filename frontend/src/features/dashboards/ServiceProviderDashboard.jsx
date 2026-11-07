@@ -116,7 +116,7 @@ function ProviderWorkspace() {
 
           <ProviderAccessPanel />
 
-          <ProviderSuccessionPanel />
+          {data?.handovers_enabled && <ProviderSuccessionPanel />}
 
           <ConnectStatusPanel surface="provider" testid="provider-connect-status" />
 
