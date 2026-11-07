@@ -506,7 +506,9 @@ def build_router(
                 if action == "create":
                     await preflight(parsed, user, context, base)
                     return await create_invite_with_link(parsed, request, user)
-                try:  # only reads; a refusal here (another manager withdrew it, the list changed) saved nothing
+                # Only reads; a refusal here (another manager withdrew it, the list changed) saved nothing. Its text is
+                # stored on the receipt and shown, so a refusal added here must be fixed text naming no one.
+                try:
                     await preflight(parsed, user, context, base)
                     # Bind the exact reviewed snapshot, not a newer target read.
                     snapshot = await workspace.invitation_source(db, user)

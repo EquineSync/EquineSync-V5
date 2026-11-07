@@ -89,6 +89,7 @@ test("a resend the server proves saved nothing frees the page, says why, and rea
   await userEvent.click(again);
   expect(await screen.findByText("Invitations changed. Review the current list before acting.")).toBeInTheDocument();
   await waitFor(() => expect(reads).toEqual(expect.arrayContaining(["/invites"])));
-  expect(reads.indexOf("/editor-sources/workspace_invite_action")).toBeLessThan(reads.indexOf("/invites"));
+  expect(reads.filter((u) => u === "/invites" || u.startsWith("/editor-sources/")))
+    .toEqual(["/editor-sources/workspace_invite_action", "/editor-sources/workspace_invite", "/invites"]);
   await waitFor(() => expect(screen.getByTestId("add-people-resend-inv1")).toBeEnabled());  // not held
 });

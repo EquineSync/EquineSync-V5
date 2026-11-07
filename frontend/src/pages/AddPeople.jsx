@@ -41,8 +41,9 @@ export default function AddPeople() {
     onLock: () => setInvites([]), onSuccess: async result => { toast.success(`Invitation prepared · email ${result.mail_status || "status unavailable"}`); await load(); } });
   const [actionForm, setActionForm] = useState({target_id:""});
   const actionEditor = useWorkspaceEditor({ adapter: "workspace_invite_action", form: actionForm, setForm: setActionForm, emptyForm: {target_id:""}, label: "Invitation action", onSuccess: async () => { await load(); await editor.refreshSource(); },
-    // Released (nothing was saved): read this editor's version, then the list, so the next action works from both.
-    onRejected: async () => { await actionEditor.refreshSource(); await load(); } });
+    // Released (nothing was saved), usually because the list changed: read both editors' versions, then the list, so
+    // the next action of either kind works from what is shown.
+    onRejected: async () => { await actionEditor.refreshSource(); await editor.refreshSource(); await load(); } });
   const busy = editor.busy || actionEditor.busy;
   const {capture, requestConfig} = editor;
 
