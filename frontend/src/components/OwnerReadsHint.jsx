@@ -53,7 +53,7 @@ export default function OwnerReadsHint({ horseId = null }) {
     return () => { live = false; };
   }, [horseId, user?.id, barnId]);
   return (
-    <span className="block text-[11px] text-equine-platinum/55 mt-1" data-testid="owner-reads-hint">
+    <span className="block text-[11px] text-equine-inkMuted mt-1" data-testid="owner-reads-hint">
       The horse's owner can read this.
       {canWriteStaffNote && (
         <> <a href={`/horses/${encodeURIComponent(horseId)}?tab=care#staff-notes`} className="underline text-equine-lilac"

@@ -189,7 +189,7 @@ function OwnerPortalWorkspace() {
             <div className="text-[13px] text-equine-inkMuted leading-relaxed mb-4">{arenaBoard.share.note}</div>
           )}
           {(arenaBoard.blocks || []).length === 0 ? (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">No arena blocks shared yet.</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No arena blocks shared yet.</div>
           ) : (
             <div className="space-y-3">
               {(arenaBoard.blocks || []).slice(0, 6).map((block) => (
@@ -254,12 +254,12 @@ function OwnerPortalWorkspace() {
         {activeHorseId ? (
           <><CuratedTimeline horseId={activeHorseId} />{!isOwner && <HorseIdentityEdit key={activeHorseId} horseId={activeHorseId} />}</>
         ) : (
-          <div className="text-equine-inkSoft text-[13px] py-8 text-center">
+          <div className="text-equine-inkMuted text-[13px] py-8 text-center">
             No horses linked yet.
           </div>
         )}
         {activeHorse && (
-          <div className="mt-6 pt-5 border-t border-equine-hairline text-[12px] text-equine-inkSoft text-center">
+          <div className="mt-6 pt-5 border-t border-equine-hairline text-[12px] text-equine-inkMuted text-center">
             Viewing care for <span className="text-equine-ink font-medium">{activeHorse.name}</span>
           </div>
         )}
@@ -350,7 +350,7 @@ function OwnerPortalWorkspace() {
         <Card className="lg:col-span-2">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent updates & requests</h2>{canDecide&&<><OperationalRecoveryStatus editor={decisionEditor}/>{decisionEditor.sourceError&&<p role="alert">{decisionEditor.sourceError}</p>}</>}
           {requests.length === 0 && (
-            <div className="text-[13px] text-equine-inkSoft py-6 text-center">
+            <div className="text-[13px] text-equine-inkMuted py-6 text-center">
               No requests yet.
             </div>
           )}
@@ -367,7 +367,7 @@ function OwnerPortalWorkspace() {
                   {requestDetails} · {fmtDate(s.created_at)}
                 </div>
                 {requestType === "arena_use" && (
-                  <div className="text-[12.5px] text-equine-inkSoft mt-1">
+                  <div className="text-[12.5px] text-equine-inkMuted mt-1">
                     {s.arena_name || "Arena"} · {s.requested_date || "Date TBD"} {s.requested_time || ""} · {DURATION_LABEL[s.rental_duration] || "Duration TBD"}
                   </div>
                 )}
@@ -378,7 +378,7 @@ function OwnerPortalWorkspace() {
                   </div>
                 )}
                 {s.status === "declined" && s.decline_reason && (
-                  <div className="text-[12.5px] text-equine-inkSoft mt-1 italic">
+                  <div className="text-[12.5px] text-equine-inkMuted mt-1 italic">
                     Note from the barn: {s.decline_reason}
                   </div>
                 )}
@@ -421,7 +421,7 @@ function OwnerPortalWorkspace() {
           onClick={(e) => { if (e.target === e.currentTarget) decisionEditor.guardLeave(()=>setDeclineVisible(false)); }}
         >
           <div className="bg-equine-card border border-equine-hairline rounded-2xl shadow-xl max-w-md w-full p-6">
-            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkSoft mb-1">Decline request</div>
+            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkMuted mb-1">Decline request</div>
             <h3 className="font-display text-xl text-equine-ink mb-1">
               {declineFor.horse_name || activeHorse?.name || "Horse"} · <span className="capitalize">{(declineFor.type || declineFor.request_type || "request").replace(/_/g, " ")}</span>
             </h3>
@@ -436,7 +436,7 @@ function OwnerPortalWorkspace() {
               rows={3}
               maxLength={500}
               placeholder="e.g. Farrier visit scheduled the same morning — we'll book this for next week."
-              className="w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-[13.5px] text-equine-ink placeholder:text-equine-inkSoft focus:outline-none focus:border-equine-navy"
+              className="w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-[13.5px] text-equine-ink placeholder:text-equine-inkMuted focus:outline-none focus:border-equine-navy"
             />
             <div className="flex justify-end gap-2 mt-4">
               <button
