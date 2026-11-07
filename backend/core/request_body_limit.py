@@ -39,8 +39,9 @@ the browser PUTs them to storage on a presigned URL. Both limits are
 env-overridable so ops can tune them without a code change.
 
 A provider's webhook is held to the default too. DocuSign Connect can be set in
-the DocuSign account to include documents, which would take its events past it;
-this app reads only the envelope's status, so that setting stays off.
+the DocuSign account to include documents, and this repo can't see that setting.
+This app reads only the envelope's status and needs no documents, so leave it
+off: an event over the limit gets a 413 here and its status doesn't update.
 
 A Quick Add form holds its input until the server says the attempt left nothing
 behind, so a 413 on one carries that marker. It's true every time: the body is
