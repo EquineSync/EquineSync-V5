@@ -5,7 +5,7 @@ import { StayCorrections } from "./HorseStays";
 import { api } from "../lib/api";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "mgr-1", role: "barn_manager" } }) }));
-jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (v) => String(v) }));
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (v) => String(v), fmtDateTime: (v) => `at ${v}` }));
 
 const ARRIVED = { actual_at: "2026-11-01T15:00:00Z", local_date: "2026-11-01", location: "Stall 7" };
 const stay = (extra = {}) => ({ id: "hst_1", kind: "arrival", version: 4, arrival: ARRIVED, can_correct: true, corrections: [], ...extra });
@@ -52,13 +52,32 @@ test("a stale record keeps the entry and offers the current one", async () => {
   expect(screen.getByTestId("horse-stay-correct-reason")).toHaveValue("Wrong stall");
 });
 
+test("after a reload, what the person didn't touch follows the new record, so another correction isn't undone", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { message: "This record changed." } } } })
+    .mockResolvedValueOnce({ data: stay({ version: 6 }) });
+  const { rerender } = render(<StayCorrections stay={stay()} userId="mgr-1" onSaved={jest.fn()} onReload={jest.fn()} />);
+  fireEvent.click(screen.getByTestId("horse-stay-correct-open"));
+  fireEvent.change(screen.getByTestId("horse-stay-correct-location"), { target: { value: "Stall 9" } });
+  fireEvent.change(screen.getByTestId("horse-stay-correct-reason"), { target: { value: "Wrong stall" } });
+  fireEvent.click(screen.getByTestId("horse-stay-correct-save"));
+  await screen.findByTestId("horse-stay-correct-reload");
+  // Someone else corrected the time meanwhile: version 5.
+  rerender(<StayCorrections stay={stay({ version: 5, arrival: { ...ARRIVED, actual_at: "2026-11-01T17:00:00Z" } })} userId="mgr-1"
+    onSaved={jest.fn()} onReload={jest.fn()} />);
+  fireEvent.click(screen.getByTestId("horse-stay-correct-save"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  const body = api.post.mock.calls[1][1];
+  expect(body).toMatchObject({ version: 5, location: "Stall 9", reason: "Wrong stall" });
+  expect(body).not.toHaveProperty("actual_at");
+});
+
 test("the record says it was corrected; who and why only where the server sends them", () => {
   const corrections = [{ at: "2026-11-02", by_name: "Mia", reason: "Wrong stall", previous: { actual_at: "2026-11-01T14:00:00Z", location: "Stall 3" } }];
   const { rerender } = render(<StayCorrections stay={stay({ corrections })} userId="mgr-1" onSaved={jest.fn()} onReload={jest.fn()} />);
-  expect(screen.getByTestId("horse-stay-correction-history")).toHaveTextContent("Corrected 2026-11-02 by Mia: it was recorded as 2026-11-01T14:00:00Z at Stall 3. Reason: Wrong stall");
+  expect(screen.getByTestId("horse-stay-correction-history")).toHaveTextContent("Corrected 2026-11-02 by Mia: it was recorded as at 2026-11-01T14:00:00Z at Stall 3. Reason: Wrong stall");
   rerender(<StayCorrections stay={stay({ can_correct: false, corrections: [{ at: "2026-11-02", previous: { actual_at: "2026-11-01T14:00:00Z", location: "Stall 3" } }] })}
     userId="tb-1" onSaved={jest.fn()} onReload={jest.fn()} />);
-  expect(screen.getByTestId("horse-stay-correction-history")).toHaveTextContent("Corrected 2026-11-02: it was recorded as 2026-11-01T14:00:00Z at Stall 3.");
+  expect(screen.getByTestId("horse-stay-correction-history")).toHaveTextContent("Corrected 2026-11-02: it was recorded as at 2026-11-01T14:00:00Z at Stall 3.");
   expect(screen.queryByTestId("horse-stay-correct-open")).toBeNull();
 });
 

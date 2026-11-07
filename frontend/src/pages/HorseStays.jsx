@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
-import { api, fmtDate } from "../lib/api";
+import { api, fmtDate, fmtDateTime } from "../lib/api";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
@@ -365,7 +365,10 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
   const event = stay[stay.kind];
   const noun = stay.kind === "departure" ? "departure" : "arrival";
   const key = `${userId}:${stay.id}:correct`;
-  const [draft, setDraft, discard] = usePrivateDraft(key, { actual_at: "", location: "", reason: "" }, "correction");
+  // The record is the base, keyed to its version: the draft holds only what the person typed, so a field they didn't touch
+  // follows the record after a reload, and a draft typed against an older version is set aside.
+  const base = { actual_at: event ? localInput(event.actual_at) : "", location: event?.location || "", reason: "" };
+  const [draft, setDraft, discard] = usePrivateDraft(key, base, stay.version);
   const [opened, setOpened] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(null);
@@ -373,18 +376,16 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
   const corrections = stay.corrections || [];
   if (!event || (!stay.can_correct && !corrections.length)) return null;
 
-  const start = () => {
-    setOpened(true);
-    if (!draft.actual_at && !draft.location) setDraft({ actual_at: localInput(event.actual_at), location: event.location || "" });
-  };
+  const start = () => setOpened(true);
   const save = async () => {
     const body = { version: stay.version, reason: draft.reason.trim() };
-    if (draft.actual_at) {
+    // Compared as the person sees it, so an untouched time never moves (an hour repeated when clocks go back included).
+    if (draft.actual_at !== base.actual_at) {
       const at = new Date(draft.actual_at);
       if (Number.isNaN(at.getTime())) { setError(`Enter when the horse ${noun === "arrival" ? "arrived" : "left"}.`); return; }
-      if (at.toISOString() !== new Date(event.actual_at).toISOString()) body.actual_at = at.toISOString();
+      body.actual_at = at.toISOString();
     }
-    if (draft.location.trim() !== (event.location || "")) body.location = draft.location.trim();
+    if (draft.location.trim() !== base.location) body.location = draft.location.trim();
     if (!("actual_at" in body) && !("location" in body)) { setError("Change the time or the place to correct it."); return; }
     setWorking(true);
     setError(null);
@@ -408,7 +409,7 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
         <ul className="space-y-1 text-equine-inkMuted" data-testid="horse-stay-correction-history">
           {corrections.map((c, i) => (
             <li key={`${c.at}-${i}`}>
-              Corrected {fmtDate(c.at)}{c.by_name ? ` by ${c.by_name}` : ""}: it was recorded as {fmtDate(c.previous?.actual_at)}
+              Corrected {fmtDate(c.at)}{c.by_name ? ` by ${c.by_name}` : ""}: it was recorded as {fmtDateTime(c.previous?.actual_at)}
               {c.previous?.location ? ` at ${c.previous.location}` : ""}.{c.reason ? ` Reason: ${c.reason}` : ""}
             </li>
           ))}
@@ -420,7 +421,7 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
       {stay.can_correct && opened ? (
         <fieldset className="rounded border border-equine-silver/20 p-3 space-y-2" data-testid="horse-stay-correct-form">
           <legend className="text-equine-ink">Correct the recorded {noun}</legend>
-          <p className="text-[12px] text-equine-inkMuted">The original stays in the record with your reason, and the people on the case are told.</p>
+          <p className="text-[12px] text-equine-inkMuted">The original stays in the record with your reason. The owner, management and care staff are told.</p>
           <input type="datetime-local" className={input} aria-label={noun === "arrival" ? "Arrived at" : "Left at"} value={draft.actual_at}
             data-testid="horse-stay-correct-at" onChange={(e) => setDraft({ actual_at: e.target.value })} />
           <input className={input} aria-label="Where" maxLength={200} value={draft.location} data-testid="horse-stay-correct-location"
