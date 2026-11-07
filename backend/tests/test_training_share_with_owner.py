@@ -119,6 +119,7 @@ class _FakeDB:
              "date": "2026-09-15", "cancelled": True, "status": "cancelled"},
         ])
         self.lesson_training_events = _Collection([])
+        self.owners = _Collection([])
         self.owner_updates = _Collection([
             {"id": "ou-1", "barn_id": "barn-1", "horse_id": "horse-1", "kind": "training",
              "body": "Narrative update from Owner Updates", "owner_facing": True},
