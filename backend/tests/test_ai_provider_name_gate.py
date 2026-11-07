@@ -398,4 +398,5 @@ def test_a_briefing_naming_a_young_rider_still_reads_as_current_and_keeps_its_po
 def test_a_stray_byte_costs_a_utf8_file_nothing_else():
     db = FakeDb()
     assert run(withheld_upload(db, USER, "caf\u00e9 ".encode("utf-8") + b"caf\xe9")).decode("utf-8") == "caf\u00e9 caf\u00e9"
+    assert run(withheld_upload(db, USER, b'\xef\xbb\xbf{"a": 1}')) == b'{"a": 1}'    # a mark would stop it reading as JSON
 
