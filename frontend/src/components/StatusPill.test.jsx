@@ -68,8 +68,10 @@ test("the older dot prop stays off the span, and test hooks still reach it", () 
 // - an image from a child component or a CSS class
 // - a box placed by a class from index.css, or by a className or style held in a variable
 // - fixed or sticky boxes, CSS grid stacking and negative margins
-// - an image further out than the pill's own positioned group, such as an in-flow image,
-//   then a full-size scrim, then a separate relative group holding the pill
+// - a full-size layer sized another way than FULL_SIZE below, such as size-full, width and
+//   height of 100%, inset-x-0 with inset-y-0, or inset written as a string
+// - an image further out than the pill's own positioned group, such as an in-flow image, then
+//   a full-size scrim, then a separate relative group holding an absolute box with the pill
 // - <svg> images and <canvas>
 // Those need a person looking, so a new photo badge should still declare its surface.
 const attributeText = (source, element, name) => {
@@ -85,6 +87,7 @@ const isJsx = node => node.type === "JSXElement" || node.type === "JSXFragment";
 const childNodes = node => Object.values(node).flat().filter(v => v && typeof v.type === "string");
 
 // A full-size absolute image, or a full-size box with one in it, fills its positioned parent.
+// object-cover isn't a size, but it nearly always means one, so a small avatar using it alarms.
 const FULL_SIZE = /\b(inset-0|h-full|object-cover)\b|inset:\s*0/;
 const filledByPhoto = (source, parent) => {
   const fills = (node) => {
