@@ -371,3 +371,51 @@ def test_a_rider_owner_has_the_care_plan_history_a_rider_who_doesnt_own_doesnt(c
         assert client.get(f"/api/horse-ledger/{path}", headers=rider).status_code == 200, path
     for path in ("h_comet/owner-summary", "h_comet", "h_comet/care-plan-changes", "h_comet/owner-service-requests"):
         assert client.get(f"/api/horse-ledger/{path}", headers=rider).status_code == 404, path
+
+
+def test_ff06_r007_each_notice_names_its_request(client, isolated_app_database):
+    """The person can name the request to the barn: asked for, then decided."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _admin(), {"breed": "Arabian"}))
+    asked = db.notifications.find_one({"user_id": OWNER, "event_type": "horse_identity.requested"})
+    assert asked["summary"].endswith(f"Request {rid}.")
+    assert client.post(f"{URL}/requests/{rid}/decline", json={"note": "He is a Morgan"}, headers=_owner()).status_code == 200
+    decided = db.notifications.find_one({"user_id": ADMIN, "event_type": "horse_identity.declined"})
+    assert decided["summary"] == f"The change to breed was declined. Request {rid}."
+
+
+def test_ff06_r007_withdrawing_tells_whoever_was_asked_to_decide(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _trainer(), {"age": 10}))
+    assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
+    told = db.notifications.find_one({"user_id": OWNER, "event_type": "horse_identity.withdrawn"})
+    assert told and told["link"] == "/owner/horses/h_comet" and "nothing to decide" in told["summary"] and rid in told["summary"]
+    assert not db.notifications.find_one({"user_id": TRAINER, "event_type": "horse_identity.withdrawn"})
+
+
+def test_ff06_r007_a_decline_and_its_history_land_together_or_not_at_all(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _admin(), {"breed": "Arabian"}))
+    db.horse_lifecycle_events.insert_one({"id": "clash", "horse_id": "h_comet", "event_type": "horse.identity_request_declined"})
+    db.horse_lifecycle_events.create_index([("horse_id", 1), ("event_type", 1)], unique=True, name="r007_history_clash")
+    try:
+        refused = client.post(f"{URL}/requests/{rid}/decline", json={"note": "No"}, headers=_owner())
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "identity_decline_retry"
+        assert db.horse_identity_requests.find_one({"id": rid})["status"] == "pending"
+        assert not db.notifications.find_one({"user_id": ADMIN, "event_type": "horse_identity.declined"})
+    finally:
+        db.horse_lifecycle_events.drop_index("r007_history_clash")
+    assert client.post(f"{URL}/requests/{rid}/decline", json={"note": "No"}, headers=_owner()).status_code == 200
+
+
+@pytest.mark.parametrize("owner,offered", [(OWNER, False), (None, True)])
+def test_ff06_r007_the_capability_table_says_management_corrects_only_with_no_owner(client, isolated_app_database, owner, offered):
+    db = isolated_app_database
+    _seed(db, owner=owner)
+    rows = {r["action"]: r for r in client.get("/api/horses/h_comet/identity-capabilities", headers=_admin()).json()["actions"]}
+    assert rows["identity_correction"]["available_to_you"] is offered
+    assert rows["identity_correction"]["who"] == "barn management, while no owner is on file"
+
