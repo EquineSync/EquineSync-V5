@@ -284,11 +284,16 @@ _CERTIFICATE_TYPES = {"coggins": "coggins", "coggins test": "coggins", "coggin t
                       "health certificate": "health_certificate", "health cert": "health_certificate", "cvi": "health_certificate",
                       "icvi": "health_certificate", "certificate of veterinary inspection": "health_certificate"}
 # Words that name the document itself: these beat a model's "neither", since missing one means nobody is asked.
-_CERTIFICATE_DOCUMENT = {"coggins": re.compile(r"equine\s+infectious\s+an(a)?emia|\bAGID\b", re.IGNORECASE),
-                         "health_certificate": re.compile(r"certificate\s+of\s+veterinary\s+inspection|\bICVI\b", re.IGNORECASE)}
+# A health certificate often lists its EIA test, so it is looked for first.
+_CERTIFICATE_DOCUMENT = {"health_certificate": re.compile(r"certificate\s+of\s+veterinary\s+inspection|\bICVI\b", re.IGNORECASE),
+                         "coggins": re.compile(r"equine\s+infectious\s+an(a)?emia|\bAGID\b|\bVS\s+Form\s+10-11\b|"
+                                               r"\bEIA\s+(lab|laboratory|test)\s+(test\s+)?(report|record)\b|\bcoggins\s+(test\s+)?(report|record|form)\b", re.IGNORECASE)}
 # Words a note may only mention ("Coggins due in March"): these stand in only when the model gave no answer at all.
 _CERTIFICATE_MENTION = {"coggins": re.compile(r"\bcoggin'?s?\b|\bEIA\b", re.IGNORECASE),
                         "health_certificate": re.compile(r"health\s+cert(ificate)?\b|certificate\s+of\s+health|\bCVI\b", re.IGNORECASE)}
+
+
+_CERTIFICATE_NEITHER = {"", "neither", "none", "null", "n/a", "no"}
 
 
 def _found_in(text: str, patterns: Dict[str, Any]) -> Optional[str]:
@@ -298,9 +303,9 @@ def _found_in(text: str, patterns: Dict[str, Any]) -> Optional[str]:
 def _certificate(raw: Any, observations: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
     """Which certificate this is, and whether its vet's name can be relied on. The model read the whole document, so its
     answer stands over a passing mention, but not over the document naming itself."""
-    answered = isinstance(raw, dict) and "type" in raw
     raw = raw if isinstance(raw, dict) else {}
     given = raw.get("type")
+    answered = "type" in raw and (given is None or (isinstance(given, str) and given.strip().casefold() in _CERTIFICATE_NEITHER))
     read = " ".join(row["text"] for row in observations)
     kind = _CERTIFICATE_TYPES.get(" ".join(given.casefold().replace("_", " ").split())) if isinstance(given, str) else None
     kind = kind or _found_in(read, _CERTIFICATE_DOCUMENT) or (None if answered else _found_in(read, _CERTIFICATE_MENTION))

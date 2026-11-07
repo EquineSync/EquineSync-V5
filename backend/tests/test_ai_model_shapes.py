@@ -319,6 +319,27 @@ def test_a_document_naming_itself_beats_the_models_neither(given, words, kind):
     assert result["care_evidence"]["certificate"]["type"] == kind and VET_NAME_QUESTION in result["review_questions"]
 
 
+@pytest.mark.parametrize("given,words,kind", [("Coggins report", "Coggins negative, Dr. P?ll", "coggins"), ("EIA/Coggins", "Coggins negative", "coggins"),
+                                               ("Coggins (EIA)", "Coggins negative", "coggins"), ("Official Health Certificate", "Health certificate for Juniper", "health_certificate"),
+                                               ("unknown", "Coggins negative", "coggins"), (["coggins"], "Coggins negative", "coggins")])
+def test_only_a_real_neither_stops_the_words_standing_in(given, words, kind):
+    result = draft({"type": given, "veterinarian_name": None, "veterinarian_name_clear": False}, words)
+    assert result["care_evidence"]["certificate"]["type"] == kind and VET_NAME_QUESTION in result["review_questions"]
+
+
+@pytest.mark.parametrize("words,kind", [("EIA LABORATORY TEST REPORT, Juniper", "coggins"), ("EIA Laboratory Report, accession 4471", "coggins"), ("Coggins Test Report, negative", "coggins"),
+                                        ("Coggins form for Juniper", "coggins"), ("VS Form 10-11, negative", "coggins"),
+                                        ("Certificate of Veterinary Inspection. EIA test: AGID negative", "health_certificate")])
+def test_a_certificates_own_title_counts_as_the_document(words, kind):
+    result = draft({"type": None, "veterinarian_name": None, "veterinarian_name_clear": False}, words)
+    assert result["care_evidence"]["certificate"]["type"] == kind
+
+
+@pytest.mark.parametrize("words", ["EIA test is due in March", "Coggins due in March", "Book the EIA test for Friday"])
+def test_a_title_phrase_does_not_catch_a_mention(words):
+    assert "certificate" not in draft({"type": None}, words)["care_evidence"]
+
+
 def test_a_name_the_model_read_is_kept_when_the_document_names_itself():
     certificate = draft({"type": None, "veterinarian_name": "Dr. Pell", "veterinarian_name_clear": True}, "ICVI 44-120")["care_evidence"]["certificate"]
     assert certificate == {"type": "health_certificate", "veterinarian_name": "Dr. Pell", "veterinarian_name_clear": True}
