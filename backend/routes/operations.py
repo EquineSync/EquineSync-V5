@@ -52,7 +52,7 @@ from core.minor_safety import (
     student_workflow_scope,
 )
 from core.permissions import require, require_capability
-from core.horse_scope import horse_read_filter
+from core.horse_scope import fenced_horse_ids, horse_read_filter
 from core.leasee_grants import asks_from_an_owner_record, is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
@@ -332,6 +332,14 @@ class IncidentIn(BaseModel):
     # was last seen" are what the vet and the search party need first.
     medication_error: Optional[Dict[str, Any]] = None
     loose_horse: Optional[Dict[str, Any]] = None
+    lesson_id: Optional[str] = None  # FF-41-R002: the session the incident interrupted
+
+
+class IncidentCareExceptionIn(BaseModel):
+    """FF-41-R002: the care an incident stopped, recorded as not done. There is deliberately no way to say it was done."""
+    task_id: str
+    reason: str = Field(..., max_length=500)
+    substitute_action: Optional[str] = Field(None, max_length=500)
 
 
 INCIDENT_ESCALATION_LEVELS = ("manager", "owner", "vet", "emergency_services")
@@ -2363,7 +2371,57 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "evidence": evidence,
             "emergency_contacts": await _emergency_contacts_for(user, row.get("horse_name")) if staff else [],
             "escalation_levels": list(INCIDENT_ESCALATION_LEVELS),
+            "safety_stops": await _lesson_stops(user, row),
         }
+
+    async def _lesson_stops(user: Dict[str, Any], incident: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The stops raised on the session this incident interrupted. The stop stays the lesson's own record."""
+        if not incident.get("lesson_id") or not barn_scope.is_barn_staff(user):
+            return []
+        return await db.safety_stops.find(barn_filter(user, {"lesson_id": incident["lesson_id"]}), {"_id": 0}).to_list(20)
+
+    @router.post("/incidents/{incident_id}/care-exceptions")
+    async def record_care_exception(incident_id: str, body: IncidentCareExceptionIn, request: Request,
+                                    user=Depends(get_current_user)):
+        """FF-41-R002: an incident stopped this task, so it closes as skipped with the reason, through the Task Engine and
+        under the caller's own authority. It can't record the care as done, and it changes no medication or turnout plan."""
+        from task_engine import SkipBody, TaskEngine, TERMINAL_TASK_STATUSES
+        barn_scope.require_barn_staff(user)
+        incident = await _incident_or_404(incident_id, user)
+        if incident.get("status") == "resolved":
+            raise HTTPException(409, "A resolved incident can't take a care exception; report a new one")
+        reason = body.reason.strip()
+        if not reason:
+            raise HTTPException(422, "A reason is required")
+        recorded = next((e for e in incident.get("care_exceptions") or [] if e.get("task_id") == body.task_id), None)
+        if recorded:  # a retry answers what it already recorded
+            return {**clean(incident), "care_exception": recorded, "duplicate": True}
+        task = await db.tasks.find_one(barn_filter(user, {"id": body.task_id}), {"_id": 0})
+        horse_ids = (task or {}).get("linked_horse_ids") or []
+        if not task or set(horse_ids) & set(await fenced_horse_ids(db, user)):
+            raise HTTPException(404, "Task not found")
+        if incident.get("horse_id") and incident["horse_id"] not in horse_ids:
+            raise HTTPException(409, "That task isn't for this incident's horse")
+        if task.get("category") in ("turnout_out", "turnout_in"):
+            raise HTTPException(409, "Record turnout on the turnout board, where the plan is checked")
+        if task.get("status") in TERMINAL_TASK_STATUSES:
+            raise HTTPException(409, "That task is already recorded")
+        substitute = (body.substitute_action or "").strip()
+        result = await TaskEngine(db).skip_task(body.task_id, SkipBody(
+            client_completion_id=f"incident-{incident_id}-{body.task_id}", reason=reason,
+            notes=f"Done instead: {substitute}" if substitute else None), user)
+        if result.get("duplicate_note_appended"):  # someone recorded the task first; theirs stands
+            raise HTTPException(409, "That task is already recorded")
+        exception = {"id": new_id(), "task_id": body.task_id, "completion_id": result["completion"]["id"],
+                     "category": task.get("category"), "outcome": "not_done", "reason": reason,
+                     "substitute_action": substitute or None, "by_user_id": user["id"],
+                     "by_name": user.get("full_name"), "at": _iso(_now_utc())}
+        await care_editor_commands.update_one(db, "incidents", barn_filter(user, {"id": incident_id}), {
+            "$push": {"care_exceptions": exception}, "$set": {"updated_at": exception["at"]}})
+        await audit.record(action="incident.care_exception", user=user, request=request, resource_type="incident",
+                           resource_id=incident_id, outcome="success", status_code=200,
+                           metadata={"task_id": body.task_id, "category": task.get("category")}, _db=db)
+        return {**clean(await _incident_or_404(incident_id, user)), "care_exception": exception}
 
     @router.post(
         "/incidents/{incident_id}/escalate",
@@ -2488,6 +2546,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             doc["horse_name"] = horse["name"] if horse else None
         else:
             doc["horse_name"] = None
+        if body.lesson_id and not await db.lessons.find_one(barn_filter(user, {"id": body.lesson_id}), {"_id": 1}):
+            raise HTTPException(404, "Lesson not found")
         doc.update({"id": new_id(),
                     "status": "open",
                     "reported_by": user["full_name"],
