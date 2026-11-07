@@ -4,7 +4,7 @@ import unicodedata
 
 import pytest
 
-from core.ai_minor_names import THE_RIDER, redactor, scrub
+from core.ai_minor_names import THE_RIDER, day, redactor, scrub, shorten
 
 RIDERS = [{"full_name": "José Ñúñez"}, {"full_name": "Søren Ålund", "preferred_name": "Sø"}, {"full_name": "Mia Lowe"}]
 
@@ -368,13 +368,13 @@ def test_a_name_followed_by_a_mark_that_folds_to_nothing_takes_the_mark():
 
 def test_the_end_alone_is_read_again_so_a_name_earlier_never_costs_the_text():
     washed = redactor([{"full_name": "Mia"}, {"full_name": "Rider J"}])
-    assert washed("Mia J rode well today and more words after that", 30) == "the rider J rode well today"
+    assert washed("Mia J rode well today and more words after that", 34) == "the the rider rode well today and"
 
 
 @pytest.mark.parametrize("riders,words,expected", [
     ([{"full_name": "\u82b1\u5b50"}], "with Coach\u82b1\u5b50 today", "with Coach the rider today"),
     ([{"full_name": "\u82b1\u5b50"}], "\u82b1\u5b50Coach", "the rider Coach"),
-    ([{"full_name": "\u82b1\u5b50"}], "\u82b1\u5b50" + "2", "the rider 2"),
+    ([{"full_name": "\u82b1\u5b50"}], "\u82b1\u5b50" + "2", "the rider2"),
     ([{"full_name": "\u82b1\u5b50"}, {"full_name": "\u592a\u90ce"}], "\u82b1\u5b50\u592a\u90ce", "the rider the rider"),
     ([{"full_name": "\u82b1\u5b50"}], "\u82b1\u5b50\u3055\u3093", "the rider\u3055\u3093"),    # no space owed in a no-space script
 ])
@@ -400,3 +400,46 @@ def test_a_limit_counts_the_withheld_text():
     assert clean("Mia rode well", 9) == THE_RIDER
     assert clean(7, 3) == 7 and clean(None, 3) is None
     assert redactor([])(7, 3) == 7 and redactor([])(None, 3) is None
+
+
+# ---- names the matcher used to miss (review of the scrub fix, 4 Nov) ----
+
+@pytest.mark.parametrize("riders,words,expected", [
+    (LOWE, "Mia2 rode", "the rider2 rode"),                           # a digit or "_" is not part of a word
+    (LOWE, "Mia_Lowe rode", "the rider_the rider rode"),
+    (LOWE, "M\u200bia rode", "the rider rode"),                        # invisible characters inside a name
+    (LOWE, "M\u00adia rode", "the rider rode"),
+    (LOWE, "M\u200dia rode", "the rider rode"),
+    (LOWE, "M\u2060ia rode", "the rider rode"),
+    (LOWE, "M\ufeffia rode", "the rider rode"),
+    ([{"full_name": "Sigurdur"}], "Sigur\u00f0ur rode", "the rider rode"),   # letters with no accent to strip
+    ([{"full_name": "Sigur\u00f0ur"}], "Sigurdur rode", "the rider rode"),
+    ([{"full_name": "Hanna"}], "\u0126anna rode", "the rider rode"),
+    ([{"full_name": "Dan"}], "\u00d0an rode", "the rider rode"),
+    ([{"full_name": "Noma"}], "\u014aoma rode", "the rider rode"),
+    ([{"full_name": "Strau\u00df"}], "STRAU\u1e9e rode", "the rider rode"),
+])
+def test_a_name_in_these_forms_is_withheld(riders, words, expected):
+    assert redactor(riders)(words, None) == expected
+
+
+@pytest.mark.parametrize("words", ["Miami rode", "Amia rode", "Mias rode", "Lowest bid", "Dianne"])
+def test_a_longer_word_holding_a_name_is_left_alone(words):
+    assert redactor(LOWE)(words, None) == words
+
+
+def test_a_name_glued_to_another_name_is_found_once_that_one_has_gone():
+    washed = redactor([{"full_name": "Mia"}, {"full_name": "\u82b1\u5b50Smith"}])
+    assert washed("\u82b1\u5b50SmithMia", None) == "the rider the rider"
+
+
+def test_shorten_keeps_whole_words_and_leaves_short_text_and_other_values_alone():
+    assert shorten("Hay first and then Katherine", 21) == "Hay first and then"
+    assert shorten("Hay", 21) == "Hay"
+    assert shorten(7, 2) == 7 and shorten(None, 2) is None
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("2026-03-10T08:00:00+00:00", "2026-03-10"), ("2026-03-10", "2026-03-10"), ("Christopher Lowe", ""), ("2026-03-101", ""), (None, ""), ("", "")])
+def test_day_is_the_date_at_the_start_of_a_field_and_nothing_else(value, expected):
+    assert day(value) == expected
