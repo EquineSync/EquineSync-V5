@@ -80,7 +80,7 @@ test("asks first, says what isn't changed, ends once, then reads again", async (
   expect(ask).toHaveTextContent("You can grant them access again under Ledger access.");
   serve({ items: [] });
   fireEvent.click(screen.getByTestId(`owner-dormant-yes-${ID}`));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(`${item.provider_name}'s access has ended.`));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(`${item.provider_name}'s own access has ended.`));
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post.mock.calls[0][0]).toBe(`/me/dormant-providers/${ID}/revoke`);
   expect(api.post.mock.calls[0][2]).toBe(mockConfig);
@@ -99,7 +99,7 @@ test("not now closes the question with nothing sent", async () => {
 
 test.each([
   [404, "No dormant provider holds access to a horse you own or are guardian for.", "No dormant provider holds access to a horse you own or are guardian for."],
-  [409, "Nothing was left to end; reload.", "Their access had already ended."],
+  [409, "Nothing was left to end; reload.", "Their own access had already ended."],
 ])("a provider who's back, or access someone else ended (%i), says so and reads again", async (status, detail, text) => {
   const onEnded = jest.fn();
   serve();

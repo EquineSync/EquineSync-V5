@@ -79,14 +79,14 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
     try {
       await api.post(`/me/dormant-providers/${encodeURIComponent(item.provider_user_id)}/revoke`, {}, requestConfig);
       if (!current()) return false;
-      toast.success(`${nameOf(item)}'s access has ended.`);
+      toast.success(`${nameOf(item)}'s own access has ended.`);
       onEnded?.();
       await load();
       return true;
     } catch (error) {
       if (!current()) return false;
       const text = error?.response?.status === 409   // the server's "reload" is done for them below
-        ? "Their access had already ended."
+        ? "Their own access had already ended."
         : refusal(error, "That could not be saved. Try again.");
       if ([403, 404, 409].includes(error?.response?.status)) {   // they're back, or someone else ended it first
         toast.error(text);

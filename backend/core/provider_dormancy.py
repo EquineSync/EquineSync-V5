@@ -101,6 +101,7 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index("dormant_key", unique=True, name="provider_dormancy_one_open",
                                       partialFilterExpression={"dormant_key": {"$type": "string"}})
     await db[COLLECTION].create_index([("status", 1), ("entered_at", 1)], name="provider_dormancy_by_status")
+    await db[COLLECTION].create_index([("provider_user_id", 1), ("status", 1)], name="provider_dormancy_by_provider")
     for collection, field in ACTIVITY[2:]:   # refresh_tokens and provider_visits are indexed by their owners
         await db[collection].create_index([(field, 1), ("created_at", -1)],
                                           name=f"provider_dormancy_{collection}_by_{field}")
@@ -237,12 +238,12 @@ deciders = _deciders
 
 
 async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str, *, event: str, link: str,
-                  horse_ids: List[str]) -> None:
+                  horse_ids: List[str], label: str = "Review") -> None:
     now = _now().isoformat()
     from core import in_app_notices  # C47: the one in-app notice writer (call time)
     await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": event,
-        "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Review",
+        "category": "providers", "title": title, "summary": summary, "link": link, "link_label": label,
         "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now})
 
 
@@ -385,7 +386,7 @@ async def _maybe_end(db, row: Dict[str, Any], now: datetime) -> bool:
     if reason == "activity" and row.get("listing_withdrawn"):
         await _notify(db, provider["id"], row, "Welcome back",
                       "Your directory listing was withdrawn while your account was inactive.",
-                      event="provider_dormancy.ended", link="/dashboard/service-provider", horse_ids=[])
+                      event="provider_dormancy.ended", link="/dashboard/service-provider", horse_ids=[], label="Open")
     return True
 
 
