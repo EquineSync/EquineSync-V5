@@ -62,11 +62,15 @@ test("the older dot prop stays off the span, and test hooks still reach it", () 
 // unsafe spot is a label over a photo, which must opt in to the Frost White backing with
 // surface="photo". This reads one file's JSX at a time. It finds a pill inside an absolutely
 // placed box whose positioned parent holds an image, and a pill inside a positioned parent
-// that an absolute image fills. Anything else counts as not over a photo, so it does not catch:
+// that a full-size absolute image fills. Anything else counts as not over a photo, so it does
+// not catch:
 // - a pill from a child component, a prop, a local const or helper, or an aliased import
 // - an image from a child component or a CSS class
 // - a box placed by a class from index.css, or by a className or style held in a variable
 // - fixed or sticky boxes, CSS grid stacking and negative margins
+// - an image further out than the pill's own positioned group, such as an in-flow image,
+//   then a full-size scrim, then a separate relative group holding the pill
+// - <svg> images and <canvas>
 // Those need a person looking, so a new photo badge should still declare its surface.
 const attributeText = (source, element, name) => {
   const attribute = element.openingElement?.attributes.find(a => a.name?.name === name);
@@ -80,12 +84,13 @@ const IMAGE = new RegExp(`${PHOTO.source}|bg-gradient`);
 const isJsx = node => node.type === "JSXElement" || node.type === "JSXFragment";
 const childNodes = node => Object.values(node).flat().filter(v => v && typeof v.type === "string");
 
-// An absolute image, or a box with one in it, fills the positioned parent it sits in.
+// A full-size absolute image, or a full-size box with one in it, fills its positioned parent.
+const FULL_SIZE = /\b(inset-0|h-full|object-cover)\b|inset:\s*0/;
 const filledByPhoto = (source, parent) => {
   const fills = (node) => {
     if (node !== parent && isJsx(node)) {
       const own = source.slice(node.start, node.end);
-      if (isOverlay(source, node)) return PHOTO.test(own) && (hasClass(source, node, "inset-0") || /^<(img|video|picture)\b/.test(own));
+      if (isOverlay(source, node)) return PHOTO.test(own) && FULL_SIZE.test(attributeText(source, node, "className") + attributeText(source, node, "style"));
       if (hasClass(source, node, "relative")) return false;
     }
     return childNodes(node).some(fills);
@@ -135,7 +140,7 @@ test("every StatusPill this scan can see over a photo declares surface=\"photo\"
       if (!pill.declared) offenders.push(`${path.relative(root, file)}:${pill.line}`);
     }
   }
-  expect(seen).toContain("pages/Horses.jsx"); // the detector still finds the known photo badges, so an empty pass is not a silent no-op
+  expect(seen.filter(file => file === "pages/Horses.jsx")).toHaveLength(2); // the detector still finds the known photo badges, so an empty pass is not a silent no-op
   expect(offenders).toEqual([]);
 }, 60000);
 
@@ -154,6 +159,10 @@ test.each([
   ["an absolute box in a positioned layer over an absolute image", '<div className="relative"><img className="absolute inset-0" src="x" alt="" /><div className="relative z-10"><div className="absolute top-2"><StatusPill tone="info">A</StatusPill></div></div></div>'],
   ["a fragment around the image", '<><img className="w-full" src="x" alt="" /><div className="absolute top-2"><StatusPill tone="info">A</StatusPill></div></>'],
   ["a filled root with no relative class", '<div><img className="absolute inset-0" src="x" alt="" /><p><StatusPill tone="info">A</StatusPill></p></div>'],
+  ["a full-size layer spelled out", '<div className="relative"><div className="absolute top-0 left-0 w-full h-full"><img src="x" alt="" /></div><StatusPill tone="info">A</StatusPill></div>'],
+  ["a full-size layer set inline", '<div className="relative"><div style={{ position: "absolute", inset: 0, backgroundImage: x }} /><StatusPill tone="info">A</StatusPill></div>'],
+  ["an absolute image sized by object-cover", '<div className="relative"><img className="absolute object-cover" src="x" alt="" /><StatusPill tone="info">A</StatusPill></div>'],
+  ["a picture", '<div className="relative"><picture className="absolute inset-0"><source srcSet="x" /></picture><StatusPill tone="info">A</StatusPill></div>'],
   ["a video", '<div className="relative"><video className="absolute inset-0" src="x" /><StatusPill tone="info">A</StatusPill></div>'],
   ["a background set inline", '<div className="relative"><div className="absolute top-2" style={{ background: `url(${x})` }}><StatusPill tone="info">A</StatusPill></div></div>'],
   ["a far-off image", `export const A = () => <div className="relative"><img src="x" alt="" />${"\n<p />".repeat(30)}<div className="absolute">${"\n<p />".repeat(30)}<StatusPill tone="info">A</StatusPill></div></div>;`],
@@ -169,6 +178,7 @@ test("a declared neighbour doesn't hide a pill that has no surface", () => {
 test.each([
   ["a pill beside the photo, not over it", onPhoto('<StatusPill tone="info">A</StatusPill>')],
   ["a box over a parent with no image", `export const A = () => <div><img src="x" alt="" /><div className="relative"><div className="absolute"><StatusPill tone="info">A</StatusPill></div></div></div>;`],
+  ["a small absolute image", '<div className="relative"><img className="absolute top-2 w-6 h-6" src="x" alt="" /><p><StatusPill tone="info">A</StatusPill></p></div>'],
   ["a small placed box with an image in it", '<div className="relative"><div className="absolute top-2"><img src="x" alt="" /></div><p><StatusPill tone="info">A</StatusPill></p></div>'],
   ["a scrim with no photo behind it", '<div className="relative"><div className="absolute inset-0 bg-gradient-to-t" /><p><StatusPill tone="info">A</StatusPill></p></div>'],
   ["a pill in a positioned card beside a filled one", '<div><div className="relative"><img className="absolute inset-0" src="x" alt="" /></div><div className="relative"><StatusPill tone="info">A</StatusPill></div></div>'],

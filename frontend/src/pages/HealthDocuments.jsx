@@ -162,7 +162,7 @@ export default function HealthDocuments() {
               <Card key={record.id} hover={false} data-testid={`health-document-card-${record.id}`}>
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
-                    <div className="font-display text-2xl text-equine-ink truncate">{data.horse_name}</div>
+                    <div className="font-display text-2xl text-equine-ink truncate" title={data.horse_name}>{data.horse_name}</div>
                     <div className="text-[12.5px] text-equine-inkMuted capitalize">{(data.document_type || "document").replace(/_/g, " ")}</div>
                   </div>
                   <span className="shrink-0"><StatusPill tone={expiry.tone}>{expiry.label}</StatusPill></span>

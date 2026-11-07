@@ -46,6 +46,7 @@ test.each([
   ["as_lent", true, "As lent · awaiting review", "warning"],
   ["damaged", true, "Damaged · awaiting review", "warning"],
   ["needs_review", true, "Needs review", "warning"],
+  ["needs_review", false, "Reviewed", "neutral"],
   ["damaged", false, "Damaged", "neutral"],
 ])("a %s return with review_needed %s says so in words", async (condition, review_needed, words, tone) => {
   api.get.mockImplementation(reply({ items: [], loans: [{ id: "l1", item_id: "eq1", item_name: "Spare bridle", holder: { name: "Rae" }, lender: { name: "Mo" },
