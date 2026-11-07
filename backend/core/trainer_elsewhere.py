@@ -60,7 +60,7 @@ async def _lessons(db, away: Away, trainer: str, barn_id: str, first_day: str, l
     if len(rows) > ROW_LIMIT:
         away.incomplete.add(trainer)
     for row in rows[:ROW_LIMIT]:
-        if row.get("cancelled") or row.get("status") == "cancelled" or row.get("completed"):
+        if row.get("cancelled") or row.get("status") in ("cancelled", "completed") or row.get("completed"):
             continue
         if (row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")) != trainer:
             continue

@@ -531,13 +531,16 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_ledger_audit.create_index(
                 [("actor_user_id", 1), ("ts", -1)]
             )
-            # core/trainer_elsewhere.py reads a trainer's lessons across barns on each offer and booking,
-            # so no barn_id leads these: one index for each way a lesson names its trainer.
-            for trainer_field in ("trainer_id", "trainer_user_id", "substitute_trainer_id"):
-                await db.lessons.create_index(
-                    [(trainer_field, 1), ("start_time", 1)],
-                    name=f"lessons_by_{trainer_field}_start",
-                )
+            # core/trainer_elsewhere.py reads a trainer's lessons and standing holds across barns on each offer and
+            # booking, so no barn_id leads these. Its own step: a failure costs only speed, so it's logged by name and
+            # never stops a boot, and it adds no wait of its own when the store can't be reached.
+            try:
+                for trainer_field in ("trainer_id", "trainer_user_id", "substitute_trainer_id"):
+                    await db.lessons.create_index([(trainer_field, 1), ("start_time", 1)], name=f"lessons_by_{trainer_field}_start")
+                await db.lesson_openings.create_index([("trainer_user_id", 1), ("status", 1)], name="lesson_openings_by_trainer")
+                await db.lesson_standing_commitments.create_index([("opening_id", 1), ("ends_on", 1)], name="lesson_commitments_by_opening_only")
+            except Exception:
+                logger.exception("trainer-elsewhere index creation failed; reads across barns stay correct, only slower")
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")

@@ -323,22 +323,26 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     return await _shown(db, await _opening(db, user, opening_id))
 
 
-async def _standing_elsewhere(db, opening: Dict[str, Any], starts_on: str) -> bool:
-    """Whether another barn already holds this trainer every week at this time, over the next 13 weeks of this hold. A
-    lesson there doesn't stop a standing hold, as one here doesn't: it clashes on one date, which the offer sees."""
+STANDING_WEEKS = 53  # a year of this hold's weeks, so a hold elsewhere starting later, or a clock change in either zone, is seen
+
+
+async def _standing_elsewhere(db, opening: Dict[str, Any], starts_on: str, session=None) -> bool:
+    """Whether another barn holds this trainer at this time in any week of this hold's next year, up to the opening's own
+    last date. A lesson there doesn't stop a standing hold, as one here doesn't: it clashes on one date, which the offer sees."""
     from core import barn_clock, trainer_elsewhere
     zone = await barn_clock.barn_zone(db, opening["barn_id"])
     hours, minutes = (int(part) for part in opening["start"].split(":"))
     on = date.fromisoformat(starts_on)
     on += timedelta(days=(opening["weekday"] - on.weekday()) % 7)
-    first = datetime.combine(on, time(hours, minutes), tzinfo=zone).astimezone(timezone.utc)
+    weeks = [on + timedelta(weeks=week) for week in range(STANDING_WEEKS)]
+    weeks = [day for day in weeks if not opening.get("valid_to") or day.isoformat() <= opening["valid_to"]]
+    if not weeks:
+        return False
+    starts = [datetime.combine(day, time(hours, minutes), tzinfo=zone).astimezone(timezone.utc) for day in weeks]
     away = await trainer_elsewhere.read(db, [opening["trainer_user_id"]], opening["barn_id"],
-                                        *trainer_elsewhere.days_around(first, first + timedelta(weeks=13)), lessons=False)
-    for week in range(13):
-        start = datetime.combine(on + timedelta(weeks=week), time(hours, minutes), tzinfo=zone).astimezone(timezone.utc)
-        if trainer_elsewhere.busy(away, opening["trainer_user_id"], start, start + timedelta(minutes=opening["duration_min"]), ()):
-            return True
-    return False
+                                        *trainer_elsewhere.days_around(starts[0], starts[-1]), session=session, lessons=False)
+    return any(trainer_elsewhere.busy(away, opening["trainer_user_id"], start, start + timedelta(minutes=opening["duration_min"]), ())
+               for start in starts)
 
 
 async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -361,8 +365,9 @@ async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, A
     today = await _barn_today(db, opening["barn_id"])
     if starts_on < today:
         raise HTTPException(422, "starts_on cannot be in the past.")
-    if await _standing_elsewhere(db, opening, starts_on):
-        raise te._changed("opening_taken", "That time is no longer open.")
+    from core import schedule_fences
+    trainer_fence = [("trainers", opening["trainer_user_id"])]  # shared by every barn, so a hold or booking elsewhere meets this one
+    await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
     now = te._now()
     row = {"id": te._new("lsc"), "barn_id": opening["barn_id"], "opening_id": opening["id"], "rider_id": rider_id, "version": 1,
            "status": "active", "starts_on": starts_on, "ends_on": None, "created_by_user_id": user.get("id"),
@@ -385,6 +390,9 @@ async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, A
         # Any commitment still holding a week from this start on keeps the opening taken.
         if any(not c.get("ends_on") or c["ends_on"] >= starts_on for c in await _holding(db, current, today, session=session)):
             raise te._changed("opening_taken", "Another rider holds weeks of this opening from that date.")
+        await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
+        if await _standing_elsewhere(db, current, starts_on, session=session):
+            raise te._changed("opening_taken", "That time is no longer open.")
         await _bump(db, current, user, session)
         await db[COMMITMENTS].insert_one(dict(row), session=session)
     from pymongo.errors import DuplicateKeyError

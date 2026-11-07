@@ -149,11 +149,11 @@ def test_a_reschedule_is_refused_the_same_way_wherever_the_clash_is(client, gues
     assert there.json()["detail"].keys() == here.json()["detail"].keys(), "the shape can't say which barn it was"
 
 
-def standing(database, *, barn=OTHER, trainer=GUEST, day=None, start="10:00", starts_on=None, ends_on=None):
+def standing(database, *, barn=OTHER, trainer=GUEST, day=None, start="10:00", starts_on=None, ends_on=None, zone="UTC", **opening):
     day = day or br.DAY3
-    database.barns.update_one({"id": barn}, {"$setOnInsert": {"name": "Other", "status": "active", "timezone": "UTC"}}, upsert=True)
+    database.barns.update_one({"id": barn}, {"$setOnInsert": {"name": "Other", "status": "active", "timezone": zone}}, upsert=True)
     database.lesson_openings.insert_one({"id": "o_there", "barn_id": barn, "trainer_user_id": trainer, "status": "active", "weekday": day.weekday(),
-                                         "start": start, "duration_min": 45, "valid_from": (br.TODAY - timedelta(days=30)).isoformat()})
+                                         "start": start, "duration_min": 45, "valid_from": (br.TODAY - timedelta(days=30)).isoformat(), **opening})
     database.lesson_standing_commitments.insert_one({"id": "c_there", "barn_id": barn, "opening_id": "o_there", "rider_id": "r_elsewhere", "status": "active",
                                                      "starts_on": starts_on or (br.TODAY - timedelta(days=7)).isoformat(), "ends_on": ends_on})
 
@@ -170,6 +170,23 @@ def test_a_standing_hold_that_doesn_t_reach_this_time_leaves_it_offered(client, 
     ok(publish(client))
     standing(guest, **{key: values.get(value, value) for key, value in kwargs.items()})
     assert br.DAY3.isoformat() in times(client)
+
+
+@pytest.mark.parametrize("opening", [{"status": "archived"}, {"valid_to": "PAST"}, {"valid_from": "FUTURE"}],
+                         ids=["archived", "opening-ended", "opening-not-begun"])
+def test_a_hold_on_an_opening_that_doesn_t_run_then_leaves_it_offered(client, guest, opening):
+    values = {"PAST": (br.TODAY - timedelta(days=1)).isoformat(), "FUTURE": (br.DAY3 + timedelta(days=60)).isoformat()}
+    ok(publish(client))
+    standing(guest, **{key: values.get(value, value) for key, value in opening.items()})
+    assert br.DAY3.isoformat() in times(client)
+
+
+def test_a_standing_hold_elsewhere_is_read_on_that_barn_s_clock(client, guest):
+    from zoneinfo import ZoneInfo
+    ok(publish(client))
+    local = datetime.fromisoformat(at_ten()).astimezone(ZoneInfo("America/New_York"))  # 10:00 UTC on the opening's day, in New York
+    standing(guest, zone="America/New_York", day=local.date(), start=local.strftime("%H:%M"))
+    assert br.DAY3.isoformat() not in times(client)
 
 
 def test_a_standing_hold_at_another_barn_refuses_a_request_and_an_approval(client, guest):
@@ -193,10 +210,46 @@ def test_a_trainer_can_t_be_held_every_week_at_two_barns(client, guest):
     assert OTHER not in refused.text
 
 
-def test_a_later_standing_hold_elsewhere_stops_a_new_one_too(client, guest):
+@pytest.mark.parametrize("weeks", [3, 40], ids=["soon", "months-later"])
+def test_a_later_standing_hold_elsewhere_stops_a_new_one_too(client, guest, weeks):
     opening = ok(publish(client))
-    standing(guest, starts_on=(br.DAY3 + timedelta(weeks=3)).isoformat())
+    standing(guest, starts_on=(br.DAY3 + timedelta(weeks=weeks)).isoformat())
     assert commit(client, opening).status_code == 409
+
+
+def test_a_hold_elsewhere_after_this_opening_ends_doesn_t_stop_it(client, guest):
+    opening = ok(client.post("/api/lesson-openings", headers=h("manager_br"), json={
+        "request_id": "tm-open-short", "trainer_user_id": GUEST, "weekday": br.WEEKDAY, "start": "10:00", "duration_min": 45,
+        "valid_from": br.TODAY.isoformat(), "valid_to": (br.DAY3 + timedelta(weeks=2)).isoformat(), "audience": {"kind": "all_riders"},
+        "notice_hours": 24, "horizon_days": 14}))
+    standing(guest, starts_on=(br.DAY3 + timedelta(weeks=5)).isoformat())
+    ok(commit(client, opening))
+
+
+def test_a_hold_here_waits_for_a_booking_going_through_at_another_barn(client, guest):
+    """A booking at the other barn holds the trainer's fence uncommitted. The hold here conflicts on it, retries after it
+    commits, and goes ahead (a single lesson doesn't stop a hold), so the two did meet on the fence."""
+    import threading
+    import time
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    opening = ok(publish(client))
+    fence = schedule_fences._key({"barn_id": OTHER}, "trainers", GUEST)
+    for name in ("lesson_subject_fences", "lesson_standing_commitments"):
+        if name not in guest.list_collection_names():
+            guest.create_collection(name)
+    guest.lesson_subject_fences.update_one({"_id": fence}, {"$setOnInsert": {"revision": 0}}, upsert=True)
+    result = {}
+    with guest.client.start_session() as session:
+        session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
+        guest.lesson_subject_fences.update_one({"_id": fence}, {"$inc": {"revision": 1}}, session=session)
+        worker = threading.Thread(target=lambda: result.update(answer=commit(client, opening)))
+        worker.start()
+        time.sleep(1.5)
+        assert worker.is_alive(), "waiting on the trainer's fence"
+        session.commit_transaction()
+    worker.join(30)
+    assert result["answer"].status_code == 200, result["answer"].text
 
 
 def test_a_single_lesson_elsewhere_doesn_t_stop_a_standing_hold(client, guest):
@@ -222,9 +275,10 @@ def test_a_barn_they_work_at_by_membership_keeps_them_busy(client, guest):
     assert br.DAY3.isoformat() not in times(client)
 
 
-def test_a_lesson_finished_early_elsewhere_frees_the_time(client, guest):
+@pytest.mark.parametrize("fields", [{"completed": True}, {"status": "completed"}], ids=["flag", "status"])
+def test_a_lesson_finished_early_elsewhere_frees_the_time(client, guest, fields):
     ok(publish(client))
-    elsewhere(guest, completed=True)
+    elsewhere(guest, **fields)
     assert br.DAY3.isoformat() in times(client)
 
 
@@ -306,7 +360,7 @@ def test_an_approval_waits_for_a_booking_going_through_at_another_barn(client, g
     assert guest.lessons.count_documents({"barn_id": br.BARN}) == 0
 
 
-def test_an_unreadable_read_past_the_bound_isn_t_clear(client, guest, monkeypatch):
+def test_a_read_cut_off_at_its_bound_isn_t_clear(client, guest, monkeypatch):
     from core import trainer_elsewhere
     monkeypatch.setattr(trainer_elsewhere, "ROW_LIMIT", 1)
     ok(publish(client))
