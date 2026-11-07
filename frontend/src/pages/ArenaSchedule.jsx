@@ -83,7 +83,8 @@ export default function ArenaSchedule() {
   const [lessons, setLessons] = useState([]);
   const [linking, setLinking] = useState(null);  // { id, lesson_id, was }: the block whose lesson is being changed
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
-  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
+  const loadRef = useRef(null);  // a released action reads the version, then the rows, again
+  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",onRejected:()=>loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const savingId = actionEditor.busy ? "pending" : null;
   const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
   // The status line sits above the board, out of view from a row further down, so the reason comes to the person too.
@@ -131,6 +132,7 @@ export default function ArenaSchedule() {
     }
   }, [canManage, capture, requestConfig]);
 
+  loadRef.current = load;
   useEffect(() => { load(); }, [load]);
   // Load the current source before recovery starts (it is enabled only once baseVersion and the board are
   // here), so the loaded note and title are its baseline, not an unsaved edit. A retained draft is restored
