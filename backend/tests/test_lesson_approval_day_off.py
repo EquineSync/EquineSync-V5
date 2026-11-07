@@ -25,8 +25,7 @@ def _days_off(client, row, dates, rid):
 def _refused(response):
     assert response.status_code == 409, response.text
     detail = response.json()["detail"]
-    assert (detail["code"], detail["message"]) == ("blackout", MESSAGE)
-    assert "Name " not in detail["message"]                              # names no one: not the trainer, not the rider
+    assert (detail["code"], detail["message"]) == ("blackout", MESSAGE)   # fixed words, naming no one
     return detail
 
 
