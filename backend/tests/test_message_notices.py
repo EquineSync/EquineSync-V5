@@ -365,11 +365,13 @@ async def queued(db, mid):
     return notices.event_id(mid)
 
 
-def held_by_a_drain(monkeypatch, fail=False):
+def held_by_a_drain(monkeypatch, test_db, fail=False):
     """Hold a drain pass inside its dispatch until released, as if the send
     lost the race for the event's claim."""
     started, release, real = asyncio.Event(), asyncio.Event(), N._dispatch_event
     async def held(db, event, mailer):
+        if db is not test_db:                               # the app's own dispatcher, in a full run
+            return await real(db, event, mailer)
         monkeypatch.setattr(N, "_dispatch_event", real)     # only this pass is held
         started.set()
         await release.wait()
@@ -383,9 +385,9 @@ def held_by_a_drain(monkeypatch, fail=False):
 def test_a_send_that_lost_the_claim_to_a_drain_returns_only_when_the_notice_exists(on_mongo, monkeypatch):
     async def scenario(db, inbox_lists):
         eid = await queued(db, "m-race")
-        started, release = held_by_a_drain(monkeypatch)
+        started, release = held_by_a_drain(monkeypatch, db)
         drain = asyncio.create_task(N.drain_once(db))
-        await started.wait()
+        await asyncio.wait_for(started.wait(), 10)
         send = asyncio.create_task(N.dispatch_now(db, eid))
         await asyncio.sleep(0.2)
         assert not send.done() and await bell(db, "owner") == []
@@ -399,9 +401,9 @@ def test_a_send_that_lost_the_claim_to_a_drain_returns_only_when_the_notice_exis
 def test_a_send_takes_over_when_the_drain_holding_its_event_fails(on_mongo, monkeypatch):
     async def scenario(db, inbox_lists):
         eid = await queued(db, "m-failed")
-        started, release = held_by_a_drain(monkeypatch, fail=True)
+        started, release = held_by_a_drain(monkeypatch, db, fail=True)
         drain = asyncio.create_task(N.drain_once(db))
-        await started.wait()
+        await asyncio.wait_for(started.wait(), 10)
         send = asyncio.create_task(N.dispatch_now(db, eid))
         await asyncio.sleep(0.1)
         release.set()

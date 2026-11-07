@@ -46,7 +46,7 @@ MAX_DISPATCH_ATTEMPTS = int(os.environ.get("NOTIFY_MAX_ATTEMPTS", "3"))
 CLAIM_LEASE_SECONDS = int(os.environ.get("NOTIFY_CLAIM_LEASE_SECONDS", "300"))
 # How long dispatch_now waits for a pass that holds its event. A dispatch takes
 # moments, so running out means that pass is stuck, and the lease frees the event.
-DISPATCH_WAIT_SECONDS = float(os.environ.get("NOTIFY_DISPATCH_WAIT_SECONDS", "5"))
+DISPATCH_WAIT_SECONDS = int(os.environ.get("NOTIFY_DISPATCH_WAIT_SECONDS", "5"))
 DISPATCH_WAIT_STEP_SECONDS = 0.05
 EXPO_PUSH_SEND_URL = "https://exp.host/--/api/v2/push/send"
 PUSH_TOKEN_COLLECTION = "push_device_tokens"

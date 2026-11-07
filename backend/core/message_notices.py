@@ -6,8 +6,9 @@ for composed messages) queues one dispatcher event keyed by the message, so a
 retried send adds nothing, and dispatches it before the send returns
 (notifications.dispatch_now): the notices exist when the sender gets their
 answer, never later, even when a background drain pass got to the event first,
-because the send waits for that pass. Only a pass stuck past the wait can make
-them late. The dispatcher delivers it to the inbox only, through the
+because the send waits for that pass. A pass stuck past the wait makes them
+late, and a failed dispatch leaves them to the drain's retries. The dispatcher
+delivers it to the inbox only, through the
 reader's own notification preferences (inbox_enabled); no email or push comes
 from it.
 
