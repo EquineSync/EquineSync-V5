@@ -53,7 +53,7 @@ from core.minor_safety import (
 )
 from core.permissions import require, require_capability
 from core.horse_scope import horse_read_filter
-from core.leasee_grants import is_owner_of
+from core.leasee_grants import asks_from_an_owner_record, is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit, barn_grants, barn_scope
@@ -2131,6 +2131,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 or uid in (horse.get("rider_user_ids") or [])
                 or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
                 or await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
+                or await asks_from_an_owner_record(db, user, horse)   # the same gate as authorize_horse, last as it can refuse
             )
             if not mine:
                 raise HTTPException(404, "Horse not found")

@@ -129,13 +129,46 @@ def test_a_payer_doesnt_make_a_minors_record_an_adults(client, isolated_app_data
     assert asyncio.run(names("rec_both")) is False
 
 
-def _portal_request(client, horse, uid, role, kind="grooming"):
+def _portal_request(client, horse, uid, role, kind="grooming", action="create_owner_request", **fields):
     """The Owner Portal's "Request a service", which goes through the editor command, not the owner page's POST."""
     headers = _headers(uid, role)
     source = client.get("/api/editor-sources/service_request_editor", headers=headers, params={"subject_id": BARN}).json()["source_version"]
-    return client.post("/api/editor-commands/service_request_editor/create_owner_request", headers=headers, json={
+    return client.post(f"/api/editor-commands/service_request_editor/{action}", headers=headers, json={
         "request_id": "record-portal-0001", "base_version": source, "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"},
-        "data": {"horse_id": horse, "type": kind, "details": "Please"}})
+        "data": {"horse_id": horse, "type": kind, "details": "Please", **fields}})
+
+
+ARENA = {"arena_name": "Indoor", "requested_date": "2026-12-30", "requested_time": "09:00", "rental_duration": "1_hour"}
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent"])
+def test_arena_use_from_the_portal_goes_through_for_someone_on_a_record(client, isolated_app_database, role):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "person", role)
+    asked = _portal_request(client, horse, "person", role, kind="arena_use", action="create", **ARENA)
+    assert asked.status_code == 200, asked.text
+    assert db.service_requests.count_documents({"horse_id": horse}) == 1
+
+
+def test_a_rider_on_a_record_requests_through_the_portal(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "person", "rider")
+    asked = _portal_request(client, horse, "person", "rider", kind="arena_use", action="create", **ARENA)
+    assert asked.status_code == 200, asked.text
+
+
+@pytest.mark.parametrize("action,kind,fields", [("create_owner_request", "grooming", {}), ("create", "arena_use", ARENA)])
+def test_a_minor_on_a_record_is_refused_before_the_receipt(client, isolated_app_database, action, kind, fields):
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "kid", minor_status="minor_13_to_17")
+    refused = _portal_request(client, horse, "kid", "horse_owner", kind=kind, action=action, **fields)
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == {"code": "editor_command_rejected", "message": "A minor can't do this as an owner. Ask your guardian or the barn."}
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
 
 
 @pytest.mark.parametrize("role", ["horse_owner", "parent"])
@@ -185,3 +218,27 @@ def test_a_recurring_order_can_name_a_horse_on_their_record_and_never_a_payers(c
     with pytest.raises(HTTPException) as refused:
         asyncio.run(named("account_only", paid))
     assert refused.value.status_code == 422
+
+
+def test_a_known_minor_who_guards_a_co_owner_writes_nothing(client, isolated_app_database):
+    """Guardian candidates aren't checked for age, so a 17-year-old can hold a link. It doesn't make them an adult here."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.update_one({"id": "guardian"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.owners.insert_one({"id": "rec_guardian", "barn_id": BARN, "name": "Guardian", "user_id": "guardian"})
+    db.horses.insert_one({"id": "h_ward", "barn_id": BARN, "name": "Ward's", "status": "active", "owner_id": "minor", "secondary_owner_ids": ["rec_guardian"]})
+    assert client.get("/api/horse-ledger/h_ward/owner-summary", headers=_headers("guardian", "parent")).json()["owner_writes_closed"] is True
+
+
+def test_a_new_owner_through_a_record_comes_off_the_removed_list(client, isolated_app_database):
+    """FD-27 never reaches an owner: the transfer names the record, and the list holds the person."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.owners.insert_one({"id": "rec_new", "barn_id": BARN, "name": "New", "user_id": "buyer"})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"removed_custodian_user_ids": ["buyer"]}})
+    done = client.post("/api/horses/h_adult/transfer", headers=_headers("manager", "barn_manager"),
+                       json={"to_owner_id": "rec_new", "transfer_status": "completed", "reason": "Sold"})
+    assert done.status_code in (200, 201), done.text
+    assert db.horses.find_one({"id": "h_adult"})["removed_custodian_user_ids"] == []
+    assert "h_adult" in _listed(client, "buyer")
+    assert client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("buyer")).status_code == 200

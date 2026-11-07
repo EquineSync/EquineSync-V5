@@ -317,6 +317,16 @@ async def _on_owner_record(db, uid: str, horse: Dict[str, Any]) -> bool:
     return bool(found)
 
 
+async def asks_from_an_owner_record(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """For a request gate that reads the horse's own fields: an adult on an owner record owns it too (FF-07-R001). A minor
+    there is refused here, with the reason, so an editor refuses before it claims a receipt (C103)."""
+    if not await _on_owner_record(db, user.get("id"), horse):
+        return False
+    if await known_minor(db, user.get("id"), horse.get("barn_id") or ""):
+        raise HTTPException(403, MINOR_OWNER_MESSAGE)
+    return True
+
+
 async def owner_record_clauses(db, uid: Optional[str]) -> List[Dict[str, Any]]:
     """``_on_owner_record`` as a query on the horses collection, for a list that matches the page it opens."""
     if not uid:

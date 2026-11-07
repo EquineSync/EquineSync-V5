@@ -2951,9 +2951,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return False
         if fd08.is_owner_of(user, horse):
             return not await fd08.may_write_as_owner(db, user, horse)
-        return await fd08._on_owner_record(db, user.get("id"), horse) \
-            and await fd08.known_minor(db, user.get("id"), horse.get("barn_id") or "") \
-            and not await _is_known_guardian_for(user, horse)   # as may_write_as_owner lets a guardian through
+        barn_id = horse.get("barn_id") or ""
+        if not await fd08._on_owner_record(db, user.get("id"), horse) or not await fd08.known_minor(db, user.get("id"), barn_id):
+            return False
+        # Someone of unknown age may be an adult, and a guardian acts for their ward. A known minor doesn't, for anyone.
+        return await fd08._known_minor(db, user.get("id"), barn_id) or not await _is_known_guardian_for(user, horse)
 
     async def _refuse_a_minor_owner(user, horse):
         if await _owner_writes_closed(user, horse):

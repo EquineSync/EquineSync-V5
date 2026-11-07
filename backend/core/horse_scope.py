@@ -63,10 +63,13 @@ def with_fence(query: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[st
 
 
 async def take_off_the_list(db, horse_id: Optional[str], user_id: Optional[str], *, session=None) -> None:
-    """The owner removed this person, and now they are the owner. Its own write, matched on the list: a move leaves the
-    field null, and ``$pull`` on null fails, which would refuse the transfer."""
-    if user_id:
-        await db.horses.update_one({"id": horse_id, REMOVED_FIELD: user_id}, {"$pull": {REMOVED_FIELD: user_id}},
+    """The owner removed this person, and now they are the owner, by account or through an owner record. Its own write,
+    matched on the list: a move leaves the field null, and ``$pull`` on null fails, which would refuse the transfer."""
+    if not user_id:
+        return
+    from core.leasee_grants import people_behind
+    for person in {user_id, *await people_behind(db, [user_id])}:
+        await db.horses.update_one({"id": horse_id, REMOVED_FIELD: person}, {"$pull": {REMOVED_FIELD: person}},
                                    **({"session": session} if session else {}))
 
 
