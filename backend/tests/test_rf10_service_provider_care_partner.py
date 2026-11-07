@@ -228,9 +228,12 @@ def test_a_provider_never_reads_who_at_the_barn_entered_a_record():
         row.update({"created_by_user_id": "staff-1", "created_by_name": "Sam Staff"})
     for row in db.medications.rows:
         row.update({"created_by_user_id": "staff-1", "created_by_name": "Sam Staff"})
+    db.injuries.rows.append({"id": "inj-own", "barn_id": "barn-1", "horse_id": "horse-1", "title": "Heel cut",
+                             "created_by_user_id": "staff-1", "created_by_name": "Sam Staff"})
     for url in ("/api/vet-records", "/api/medications", "/api/injuries"):
         response = client.get(url)
         assert response.status_code == 200, (url, response.text)
+        assert response.json(), url   # a row was read, so the check means something
         assert "Sam Staff" not in response.text and "staff-1" not in response.text, url
 
 
