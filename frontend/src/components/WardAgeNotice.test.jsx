@@ -30,7 +30,7 @@ test("it says why and takes the date, then reloads the page's horses", async () 
   api.put.mockResolvedValue({ data: {} });
   const onSaved = jest.fn();
   render(<WardAgeNotice onSaved={onSaved} />);
-  expect(await screen.findByTestId("ward-age-s1")).toHaveTextContent("Horses owned by Robin can't show here until Robin's date of birth is on file. Add it below, or ask your barn.");
+  expect(await screen.findByTestId("ward-age-s1")).toHaveTextContent("We need Robin's date of birth before you can act for them here. Until then, horses they own won't show on this page. Add it below, or ask your barn.");
   answers([]);
   fireEvent.change(screen.getByTestId("missing-age-input-s1"), { target: { value: "2012-03-01" } });
   fireEvent.click(screen.getByTestId("missing-age-save-s1"));

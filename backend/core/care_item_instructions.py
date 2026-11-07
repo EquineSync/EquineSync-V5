@@ -143,7 +143,7 @@ async def _wards_who_count(db, guarded: List[Dict[str, Any]], barn_id: str, *, k
     their own horse: ``known_only`` leaves them out, as HLC_FEATURES=known_minor_guardians does for every caller. Each
     age record is read on its own: one that says "unknown" never hides another that says minor."""
     from core import hlc_features
-    if not known_only and not hlc_features.enabled(hlc_features.KNOWN_MINOR_GUARDIANS):
+    if not known_only and not hlc_features.known_minors_only():
         return guarded
     from core.leasee_grants import _known_minor
     return [m for m in guarded if await _known_minor(db, m.get("user_id"), barn_id)]
@@ -202,10 +202,12 @@ async def wards_waiting_on_an_age(db, user: Dict[str, Any], barn_id: str) -> Lis
     Names only, never the horse: this ward may be an adult. Empty with the switch off, as nothing is held back then."""
     from core import hlc_features, missing_ages, minor_safety
     from core.leasee_grants import _known_minor
-    if not hlc_features.enabled(hlc_features.KNOWN_MINOR_GUARDIANS):
+    if not hlc_features.known_minors_only():
         return []
     waiting: Dict[str, Dict[str, Any]] = {}
     for horse in await _ward_horses(db, user, barn_id):
+        if await owner_side_basis(db, user, horse, barn_id):
+            continue                                # a co-owner has this horse in front of them already
         guarded, _records, _people = await _minor_owners(db, horse, barn_id)
         for ward in guarded:
             student_id = ward.get("student_profile_id")
@@ -333,11 +335,22 @@ async def _minor_owners(db, horse: Dict[str, Any], barn_id: str
     return [m for m in minors if m.get("user_id") in current], minor_records, person_of
 
 
+async def stopped_as_a_minor(db, user: Dict[str, Any], barn_id: str) -> bool:
+    """A minor's own account doesn't act for a horse: their guardian does. The message path's list holds someone of unknown
+    age too. With the switch on the rule is the one for owner writes (leasee_grants.known_minor), or a person with no age
+    at all, whose guardian link no longer counts, would have nobody to act for them."""
+    from core import hlc_features
+    from core.minor_communication import resolve_minor_recipients
+    if hlc_features.known_minors_only():
+        from core.leasee_grants import known_minor
+        return await known_minor(db, user["id"], barn_id)
+    return bool(await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]))
+
+
 async def _require_owner_side(db, user, horse, barn_id) -> None:
     if not await speaks_for_horse(db, user, horse, barn_id):
         raise HTTPException(403, "Only the horse's owner or guardian can do this")
-    from core.minor_communication import resolve_minor_recipients
-    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]):
+    if await stopped_as_a_minor(db, user, barn_id):
         raise HTTPException(403, "A minor's purchase is answered by their guardian")
 
 

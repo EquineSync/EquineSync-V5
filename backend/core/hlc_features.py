@@ -32,10 +32,16 @@ MERGE_MOVES_RECORDS = "merge_moves_records"
 # FF-05-R010: an explicit record of who has an operational setup step (core/setup_step_assignments.py, founder C86).
 SETUP_STEP_ASSIGNMENT = "setup_step_assignment"
 # Founder C103, read alignment: a guardian link counts only for a ward known to be a minor (core/care_item_instructions.py).
-# Not for real people until a parent can record the age and the Owner Portal says why a horse is missing.
+# Read through known_minors_only(), as a parent must have a way to record the age.
 KNOWN_MINOR_GUARDIANS = "known_minor_guardians"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
     return feature in {part.strip().lower() for part in raw.split(",") if part.strip()}
+
+
+def known_minors_only() -> bool:
+    """On only where a guardian can save the age (/me/ages-to-record), so this switch alone can't leave a parent stuck."""
+    from core import minor_sender_policy
+    return enabled(KNOWN_MINOR_GUARDIANS) and minor_sender_policy.setup_open()

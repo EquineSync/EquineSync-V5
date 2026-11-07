@@ -220,7 +220,15 @@ async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     ids = await without_terminated_principals(db, await _owner_people(db, horse))
     minors = await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "", user_ids=ids) if ids else []
     young = {m.get("user_id"): m for m in minors}
-    out: Dict[str, Optional[str]] = {i: None for i in ids if i not in young}
+    alone = [i for i in ids if i not in young]
+    from core import hlc_features
+    if hlc_features.known_minors_only():     # as the owner side reads it: one parent gets one answer
+        from core.care_item_instructions import _wards_who_count
+        from core.leasee_grants import known_minor
+        barn_id = horse.get("barn_id") or ""
+        alone = [i for i in ids if not await known_minor(db, i, barn_id)]
+        young = {m.get("user_id"): m for m in await _wards_who_count(db, minors, barn_id)}
+    out: Dict[str, Optional[str]] = {i: None for i in alone}
     # The message path's guardians have an active link only; a decider's link must also stand (not suspended,
     # disputed, expired, restricted or unscoped: lead, 1 Nov 2026), checked as Care's owner side checks it.
     from core.care_item_instructions import guardian_stands_for_minor  # read when used: harnesses stub core modules

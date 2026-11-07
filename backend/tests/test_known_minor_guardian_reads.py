@@ -7,14 +7,14 @@ import asyncio
 import os
 
 import pytest
+from fastapi import HTTPException
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import care_item_instructions as cii
-from core import trainer_clients
+from core import care_owner_requests, provider_dormancy, trainer_authority, trainer_clients
 from core.care_group_visits import _own_horse_ids
 from test_c103_minor_owner_writes import BARN, _headers, _seed
 
-SWITCH = {"HLC_FEATURES": "known_minor_guardians"}
 PARENT = {"id": "guardian", "role": "parent", "barn_id": BARN}
 
 
@@ -24,7 +24,8 @@ def _ward_has_no_age(db):
 
 
 def _on(monkeypatch):
-    monkeypatch.setenv("HLC_FEATURES", SWITCH["HLC_FEATURES"])
+    monkeypatch.setenv("HLC_FEATURES", "known_minor_guardians")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
 
 
 def _call(db, read):
@@ -124,14 +125,99 @@ def test_a_link_that_no_longer_stands_hears_nothing(client, isolated_app_databas
     assert _waiting(client) == []
 
 
-@pytest.mark.parametrize("opened,can_add", [(False, False), (True, True)])
-def test_the_page_offers_the_date_only_when_it_can_be_saved(client, isolated_app_database, monkeypatch, opened, can_add):
+def test_the_switch_does_nothing_where_a_parent_cant_save_the_age(client, isolated_app_database, monkeypatch):
+    """/me/ages-to-record is shut, so this switch alone can't leave a parent stuck."""
     db = isolated_app_database
     _seed(db, client)
     _ward_has_no_age(db)
     _on(monkeypatch)
-    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup" if opened else "")
-    assert _waiting(client)[0]["can_add"] is can_add
+    monkeypatch.setenv("COMMS_FEATURES", "")
+    assert "h_minor" in _portal(client) and _waiting(client) == []
+
+
+def test_the_page_sends_them_to_the_barn_where_a_date_is_there_but_unreadable(client, isolated_app_database, monkeypatch):
+    """A recorded age is never replaced from here, so the form would only refuse them."""
+    db = isolated_app_database
+    _seed(db, client)
+    _ward_has_no_age(db)
+    _on(monkeypatch)
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"birthdate": "not a date"}})
+    assert _waiting(client)[0]["can_add"] is False
+
+
+def test_a_co_owner_who_is_also_a_guardian_isnt_told_the_horse_is_missing(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    _ward_has_no_age(db)
+    _on(monkeypatch)
+    db.horses.update_one({"id": "h_minor"}, {"$set": {"secondary_owner_ids": ["guardian"]}})
+    db.horses.delete_one({"id": "h_both"})      # the ward's other horse, which is theirs to be told about
+    assert "h_minor" in _portal(client) and _waiting(client) == []
+
+
+def _acts(db, uid, role, horse_id, owner_barn=BARN):
+    person = {"id": uid, "role": role, "barn_id": BARN}
+    horse = db.horses.find_one({"id": horse_id}, {"_id": 0})
+
+    async def run(check, d):
+        try:
+            await check(d, person, horse, owner_barn)
+            return True
+        except HTTPException as refused:
+            assert refused.status_code == 403
+            return False
+    return [_call(db, lambda d, check=check: run(check, d))
+            for check in (cii._require_owner_side, care_owner_requests._owner_side, trainer_authority._acting_owner_side)]
+
+
+def _deciders(db, horse_id):
+    horse = db.horses.find_one({"id": horse_id}, {"_id": 0})
+    return _call(db, lambda d: provider_dormancy.deciders(d, horse))
+
+
+def test_a_ward_who_may_be_an_adult_answers_for_their_horse_until_the_date_says_otherwise(client, isolated_app_database, monkeypatch):
+    """The rule for owner writes: the account decides, and a profile of unknown age doesn't stop it."""
+    db = isolated_app_database
+    _seed(db, client)
+    _ward_has_no_age(db)
+    _on(monkeypatch)
+    assert _acts(db, "guardian", "parent", "h_minor") == [False] * 3
+    assert _acts(db, "minor", "horse_owner", "h_minor") == [True] * 3
+    assert _deciders(db, "h_minor") == {"minor": None}
+    db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"minor_status": "minor_13_to_17", "birthdate": "2012-03-01"}})
+    assert _acts(db, "guardian", "parent", "h_minor") == [True] * 3
+    assert _acts(db, "minor", "horse_owner", "h_minor") == [False] * 3
+    assert _deciders(db, "h_minor") == {"guardian": "minor"}
+
+
+def test_someone_with_no_age_at_all_answers_for_their_own_horse(client, isolated_app_database, monkeypatch):
+    """They act for themselves as they do on an owner write, with the switch on, and the message path's list stops them with it off."""
+    db = isolated_app_database
+    _seed(db, client)
+    assert _acts(db, "no_age", "rider", "h_no_age") == [False] * 3
+    _on(monkeypatch)
+    assert _acts(db, "no_age", "rider", "h_no_age") == [True] * 3
+    assert _deciders(db, "h_no_age") == {"no_age": None}
+
+
+def test_an_account_that_says_unknown_is_stopped_and_nobody_acts_until_the_date_is_saved(client, isolated_app_database, monkeypatch):
+    """The rule for owner writes: an explicit unknown fails closed. The notice is the way out, and the lead's to rule on."""
+    db = isolated_app_database
+    _seed(db, client)
+    _ward_has_no_age(db)
+    db.users.update_one({"id": "minor"}, {"$set": {"minor_status": "unknown", "student_profile_id": "stu_minor"}})
+    _on(monkeypatch)
+    assert _acts(db, "guardian", "parent", "h_minor") == [False] * 3
+    assert _acts(db, "minor", "horse_owner", "h_minor") == [False] * 3
+    assert _deciders(db, "h_minor") == {}
+    assert [ward["target_id"] for ward in _waiting(client)] == ["stu_minor"]
+
+
+def test_the_deciders_are_todays_with_the_switch_off(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    _ward_has_no_age(db)
+    assert _deciders(db, "h_minor") == {"guardian": "minor"}
 
 
 def _record(client, date):
@@ -143,7 +229,6 @@ def test_recording_the_date_brings_the_horse_back(client, isolated_app_database,
     _seed(db, client)
     _ward_has_no_age(db)
     _on(monkeypatch)
-    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
     assert "h_minor" not in _portal(client)
     saved = _record(client, "2012-03-01")
     assert saved.status_code == 200, saved.text
@@ -156,7 +241,6 @@ def test_an_under_13_date_cant_be_saved_here_and_the_page_keeps_saying_so(client
     _seed(db, client)
     _ward_has_no_age(db)
     _on(monkeypatch)
-    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
     refused = _record(client, "2020-03-01")
     assert refused.status_code == 422 and "Ask the barn" in refused.json()["detail"]
     assert "h_minor" not in _portal(client) and len(_waiting(client)) == 1

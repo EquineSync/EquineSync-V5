@@ -133,7 +133,7 @@ function OwnerPortalWorkspace() {
         title="Owner Portal"
         subtitle="Curated updates from the barn — medications, vet visits, farrier work, rehab and feeding — all in one calm stream."
       />
-      <WardAgeNotice onSaved={load} />
+      {usesOwnerSafeHorseList && <WardAgeNotice onSaved={load} />}
 
       {/* ───── Daily Digest (owner only) ───────────────────────────────── */}
       {isOwner && <OwnerDigestCard />}
