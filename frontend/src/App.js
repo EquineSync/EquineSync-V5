@@ -205,7 +205,7 @@ const SetupProtected = ({ children }) => {
   }
   if (state.error) {
     return (
-      <div data-testid="setup-readiness-error" className="max-w-3xl mx-auto rounded-2xl border border-equine-rose/30 bg-equine-rose/8 p-5 text-equine-ivory">
+      <div data-testid="setup-readiness-error" className="max-w-3xl mx-auto rounded-2xl border border-equine-clay/30 bg-equine-clay/10 p-5 text-equine-ivory">
         Setup readiness could not load. Please refresh and try again.
       </div>
     );

@@ -331,7 +331,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
             {row.successor_user_id ? ` · new authorized party: ${named(row.successor, row.successor_user_id)}` : ""}
           </div>
           {row.status === "blocked_account_standing" && row.account_standing?.remedy && (
-            <div className="text-[12px] text-equine-rose/80 mt-1" data-testid={`custodian-removal-remedy-${row.id}`}>{row.account_standing.remedy}</div>
+            <div className="text-[12px] text-equine-clay mt-1" data-testid={`custodian-removal-remedy-${row.id}`}>{row.account_standing.remedy}</div>
           )}
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
@@ -357,7 +357,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
         <div className="mt-3 space-y-2">
           {impact && (
             <div className={`text-[12.5px] ${muted} space-y-1`} data-testid="custodian-removal-impact">
-              {impact.stale && <div className="text-equine-rose/80" data-testid="custodian-removal-stale">{impact.stale_message}</div>}
+              {impact.stale && <div className="text-equine-clay" data-testid="custodian-removal-stale">{impact.stale_message}</div>}
               <div>{impact.effect}</div>
               {impact.trainer_handover && <div>{impact.trainer_handover}</div>}
               {impact.issued_grants?.length > 0 && (
