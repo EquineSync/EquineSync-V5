@@ -92,9 +92,8 @@ def _says_minor(row: Dict[str, Any]) -> bool:
 
 
 def _live(row: Dict[str, Any]) -> bool:
-    """An ended record says nothing about the person now, and no barn can correct it."""
     from core import rider_access
-    return not row.get("deleted_at") and not row.get("archived_at") and str(row.get("status") or "").strip().lower() not in rider_access._ENDED_PROFILE
+    return rider_access.is_live_record(row)
 
 
 async def _person_is_minor(db, user) -> bool:

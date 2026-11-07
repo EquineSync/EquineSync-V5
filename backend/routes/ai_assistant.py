@@ -30,12 +30,15 @@ from services.ai_draft_extractor import (
     AIProviderResultNotReady,
     AI_PROVIDER_FAILURE_CATEGORIES,
     AI_TEXT_MIME,
+    DEFAULT_MODEL,
+    build_extractor,
     normalize_source_type,
     private_ai_storage_key,
     validate_ai_source,
     image_request_text,
 )
 
+from services.ai_model_shapes import GPT_41_MINI, shape_for
 from services.ai_usage_estimator import estimate_image_usage, supports_image_estimate
 from services import ai_provider_calls
 from services.ai_file_cleanup import (
@@ -79,7 +82,7 @@ AI_OFFICIAL_SAVE_MIN_CONFIDENCE = 0.60
 AI_DEFAULT_DAILY_JOB_LIMIT = 50
 AI_DEFAULT_DAILY_ESTIMATED_TOKEN_LIMIT = 200_000
 AI_DEFAULT_DAILY_SOURCE_BYTE_LIMIT = 50 * 1024 * 1024
-AI_OUTPUT_TOKEN_BUDGET = 1800
+AI_OUTPUT_TOKEN_BUDGET = (shape_for(DEFAULT_MODEL) or GPT_41_MINI).max_output_tokens
 
 
 def _now_iso() -> str:
@@ -713,7 +716,7 @@ class OfficialSaveIn(BaseModel):
 
 def build_router(*, db, get_current_user, extractor=None, storage_client=None, audit_record=None, create_invoice=None) -> APIRouter:
     router = APIRouter(prefix="/ai/draft-jobs", tags=["ai-draft-jobs"])
-    extractor = extractor if extractor is not None else OpenAIDraftExtractor()
+    extractor = extractor if extractor is not None else build_extractor()
     storage_client = storage_client if storage_client is not None else AIStorageClient()
     audit_record = audit_record if audit_record is not None else _default_audit_record
 
@@ -1572,7 +1575,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             raise HTTPException(404, "AI draft job not found")
         if job.get("workflow_id"):
             raise HTTPException(409, {"code": "workflow_cleanup_required", "message": "This File is governed by its workflow cleanup journal."})
-        if not isinstance(extractor, OpenAIDraftExtractor) or not extractor.configured():
+        if not isinstance(extractor, OpenAIDraftExtractor) or not extractor.can_delete():
             raise HTTPException(503, "Provider cleanup is unavailable; existing state is retained")
         try:
             current = await JobFileCleanup(db, job).attempt(body.request_id, extractor.delete_remote_file)

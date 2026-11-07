@@ -179,7 +179,7 @@ def _db() -> _RichDB:
                                                "next_due_date": "2026-10-01", "notes": "6-week cycle"})
     db.medications.rows.append({"id": "med-1", "horse_id": "h-bella", "name": "Bute", "dosage": "1g", "frequency": "pm",
                                 "route": "oral", "prescribing_vet": "Vic", "staff_notes": "hide in applesauce"})
-    db.medication_logs.rows.append({"id": "ml-1", "horse_id": "h-bella", "created_at": "2026-09-09T18:00:00+00:00",
+    db.medication_logs.rows.append({"id": "ml-1", "horse_id": "h-bella", "barn_id": "barn-1", "created_at": "2026-09-09T18:00:00+00:00",
                                     "given_by": "groom-1"})
     db.vet_records.rows.append({"id": "vr-1", "horse_id": "h-bella", "title": "Lameness exam", "date": "2026-09-01",
                                 "vet_name": "Vic", "findings": "Grade 2/5 LF", "cost": 350})
