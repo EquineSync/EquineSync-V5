@@ -48,7 +48,7 @@ from core.account_memberships import principal_is_current
 from core.barn_clock import barn_zone
 from core.barn_scope import BARN_MANAGEMENT_ROLES
 from core.leasee_grants import is_assigned_trainer, is_owner_of
-from core.minor_communication import resolve_minor_recipients
+from core.care_item_instructions import stopped_as_a_minor
 from core.provider_access import is_provider_user, provider_grants
 from core.tenancy import resolve_barn_id
 
@@ -144,7 +144,7 @@ async def create(db, user, horse: Dict[str, Any], body: Dict[str, Any]) -> Dict[
     uid = user.get("id")
     if not is_owner_of(user, horse) or not await _current(db, uid):
         raise HTTPException(403, "The horse's owner makes a temporary request.")
-    if await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=[uid]):
+    if await stopped_as_a_minor(db, user, horse.get("barn_id")):
         raise HTTPException(403, "A minor's temporary request is made by a guardian, which is not built yet.")
     kind = body.get("kind")
     if kind not in KINDS:

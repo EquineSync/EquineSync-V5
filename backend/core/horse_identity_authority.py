@@ -46,10 +46,8 @@ def no_owner_on_file(horse: Dict[str, Any]) -> bool:
 async def standing(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> Optional[str]:
     """How this person may change the horse's identity directly, or None."""
     from core import care_item_instructions as cii
-    from core.minor_communication import resolve_minor_recipients
     if await cii.speaks_for_horse(db, user, horse, barn_id):
-        minor = await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]])
-        return None if minor else OWNER
+        return None if await cii.stopped_as_a_minor(db, user, barn_id) else OWNER
     if barn_scope.is_barn_management(user) and user.get("barn_id") == barn_id and no_owner_on_file(horse):
         return MANAGEMENT_FOR_NO_OWNER
     return None

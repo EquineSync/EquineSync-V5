@@ -14,7 +14,7 @@ function hiddenThisSession() {
   try { return sessionStorage.getItem(HIDE_KEY) === "1"; } catch { return false; }
 }
 
-function AgeRow({ item, onSaved }) {
+export function AgeRow({ item, onSaved }) {
   const [birthdate, setBirthdate] = useState("");
   const [saving, setSaving] = useState(false);
   const save = async (e) => {
@@ -70,19 +70,19 @@ export default function MissingAgesPrompt() {
 
   return (
     <div className="mx-5 lg:mx-10 mt-4 mb-2">
-      <div className="bg-brand-slate border-l-4 border-brand-lilac p-4 text-brand-disabled text-sm tracking-wide rounded-r-md" data-testid="missing-ages-prompt">
+      <div className="equine-card p-4 text-sm" data-testid="missing-ages-prompt">
         <div className="flex flex-wrap items-start gap-3">
           <div className="flex-1 min-w-[220px]">
-            <div className="font-medium text-white mb-0.5">{title}</div>
-            <div className="text-equine-platinum/85 text-[13px]">
+            <div className="font-medium text-equine-ink mb-0.5">{title}</div>
+            <div className="text-equine-ink text-[13px]">
               Without an age, a rider is treated as under 18: messages go to their guardian, or wait until one is linked.
               Record a date of birth so messages reach them the right way.
             </div>
           </div>
-          <button type="button" className="btn-ghost min-h-[44px]" onClick={() => setOpen(o => !o)} aria-expanded={open} data-testid="missing-ages-toggle">
+          <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setOpen(o => !o)} aria-expanded={open} data-testid="missing-ages-toggle">
             {open ? "Hide list" : "Record ages"}
           </button>
-          <button type="button" className="btn-ghost min-h-[44px]" onClick={hide} data-testid="missing-ages-later">Later</button>
+          <button type="button" className="btn-secondary min-h-[44px]" onClick={hide} data-testid="missing-ages-later">Later</button>
         </div>
         {open && (
           <div className="mt-3 space-y-2 max-h-72 overflow-y-auto" data-testid="missing-ages-list">

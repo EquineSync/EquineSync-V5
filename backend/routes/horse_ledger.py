@@ -2747,6 +2747,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # include_merged: the portal reads open requests on a merged profile until its records move (FF-06-R005).
         return await _list_owner_safe_horses(user, include_merged)
 
+    @router.get("/owner-portal/wards-waiting-on-an-age")
+    async def wards_waiting_on_an_age(user=Depends(get_current_user)):
+        """Why a guardian's list is short."""
+        from core import care_item_instructions as cii
+        return {"items": await cii.wards_waiting_on_an_age(db, user, resolve_barn_id(user))}
+
     def _owner_request_projection(row: Dict[str, Any]) -> Dict[str, Any]:
         """The owner's own request row, whole. FD-2026-09-09-28: the owner
         sees every item about their horse, the manager's note on the

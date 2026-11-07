@@ -57,7 +57,7 @@ from fastapi import HTTPException
 from core import provider_features
 from core import provider_visits as pv
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core.minor_communication import resolve_minor_recipients
+from core.care_item_instructions import stopped_as_a_minor
 from core.provider_access import grant_redactions, is_provider_user, provider_grants, require_provider_horse_access
 from core.tenancy import resolve_barn_id
 
@@ -149,7 +149,7 @@ async def is_owner_request(db, user: Dict[str, Any], horses: List[Dict[str, Any]
     are the full horse documents; ``barn_id`` is accepted for the caller's clarity and must be the horses' barn."""
     if not horses or (barn_id is not None and any(h.get("barn_id") != barn_id for h in horses)):
         return False
-    if await resolve_minor_recipients(db, barn_id=horses[0].get("barn_id") or "", user_ids=[user.get("id")]):
+    if await stopped_as_a_minor(db, user, horses[0].get("barn_id") or ""):
         return False
     for horse in horses:
         if not await _speaks(db, user, horse):
@@ -247,7 +247,7 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
     ends = await pv.timing_ends(db, timing, horses[0].get("barn_id"))
     if ends is not None and ends <= _now():
         raise HTTPException(422, "preferred_timing is in the past.")
-    if await resolve_minor_recipients(db, barn_id=horses[0].get("barn_id"), user_ids=[user["id"]]):
+    if await stopped_as_a_minor(db, user, horses[0].get("barn_id")):
         raise HTTPException(403, "A visit request comes from an adult owner or the barn's management.")
     try:
         respond_by = datetime.fromisoformat(body.get("respond_by")) if isinstance(body.get("respond_by"), str) else None
