@@ -32,8 +32,7 @@ def plan_holder(data: Dict[str, Any]) -> Any:
 
     A legacy id under a named trainer changes nothing here. Until #1142 a request could write
     one, so it can't be told from a forged claim, and the plan stays with the named trainer.
-    It still lists the plan for that id (the trainer's own plan list), which adds no reach:
-    a trainer can already read the barn's plans.
+    It still lists the plan for that id (the trainer's own plan list), for reading only.
     """
     return data.get("trainer_user_id") or data.get("trainer_id")
 
