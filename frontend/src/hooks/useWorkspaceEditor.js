@@ -6,7 +6,9 @@ export default function useWorkspaceEditor(options) {
   const [baseVersion,setBaseVersion] = useState('');
   const [sourceError,setSourceError] = useState('');
   const [sourceReview,setSourceReview] = useState(null);
-  const editor = useRegisteredEditor({...options, baseVersion, setBaseVersion, onSuccess: async (...args) => { await options.onSuccess?.(...args); await loadSource(); }});
+  // After a completed action the version is read before the page's onSuccess reloads its rows, so the base is never
+  // newer than what is shown: a change landing between the two reads is refused as changed, never written over.
+  const editor = useRegisteredEditor({...options, baseVersion, setBaseVersion, onSuccess: async (...args) => { await loadSource(); await options.onSuccess?.(...args); }});
   const live = useRef(editor); live.current = editor;
   const sourceSeq = useRef(0);  // only the newest version read sets the base: an older answer arriving last can't
   const loadSource = useCallback(async (review = false) => {
