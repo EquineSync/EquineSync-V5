@@ -51,10 +51,12 @@ export const paymentSettling = (inv) => inv?.status !== "paid" && (["pending_set
 
 // The server's aging still says past due for a disputed balance, but its overdue totals leave the disputed share out
 // (BPF-REQ-053) and both sides see neutral words (BPF-REQ-056). A partial dispute still leaves money owed, so it isn't this.
+// A held row has no remaining amount to compare, so a dispute on it reads as in dispute rather than as overdue.
 const whollyDisputed = (inv) => {
   const p = inv?.financial_projection || {};
-  return p.in_dispute === true && Number.isSafeInteger(p.disputed_amount_cents)
-    && Number.isSafeInteger(p.remaining_service_amount_cents) && p.disputed_amount_cents >= p.remaining_service_amount_cents;
+  if (p.in_dispute !== true) return false;
+  if (!Number.isSafeInteger(p.remaining_service_amount_cents)) return true;
+  return Number.isSafeInteger(p.disputed_amount_cents) && p.disputed_amount_cents >= p.remaining_service_amount_cents;
 };
 const zeroBalance = (inv) => inv?.financial_projection?.state === "zero_balance";
 

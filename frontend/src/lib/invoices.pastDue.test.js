@@ -20,13 +20,14 @@ test("legacy basis is qualified and paid/draft records are not reclassified",()=
 // Founder, 7 Nov: a past-due invoice that still needs someone is urgent; a settling transfer or a hold keeps it critical.
 test.each([
   ["past due with nothing in the way", "urgent", {}, false],
-  ["past due while a bank transfer settles", "critical", { payment_rail: "bank_transfer", settlement_status: "processing" }, false],
+  ["past due while a bank transfer settles", "critical", { payment_rail: "bank_transfer", settlement_status: "processing", financial_projection: { state: "pending_settlement", collection_hold: "Payment confirmation is pending; do not pay again." } }, false],
   ["past due with a hold the screen applies", "critical", {}, true],
 ])("%s is %s", (_, tone, extra, held) => {
   expect(pastDueTone({ ...row("past_due"), ...extra }, held)).toBe(tone);
 });
-test("a card payment is not a settling transfer", () => {
-  expect(paymentSettling({ status: "open", payment_rail: "card", settlement_status: "processing" })).toBe(false);
+test("a payment the server marks pending is settling whatever its rail, and a paid invoice never is", () => {
+  expect(paymentSettling({ status: "open", payment_rail: "card", settlement_status: "processing", financial_projection: { state: "pending_settlement" } })).toBe(true);
+  expect(paymentSettling({ status: "open", payment_rail: "card", financial_projection: { state: "payable" } })).toBe(false);
   expect(paymentSettling({ status: "paid", payment_rail: "bank_transfer", settlement_status: "processing" })).toBe(false);
 });
 test.each([
@@ -52,4 +53,9 @@ test.each([
 });
 test("an invoice that isn't past due has no past-due word", () => {
   expect(pastDueWord(row("current"))).toBe(null);
+});
+test("a dispute on a held row, which has no remaining amount, reads in dispute and stays critical", () => {
+  const held = { ...row("past_due"), financial_projection: { state: "review_required", remaining_service_amount_cents: null, collection_hold: "Issuer reconciliation is needed.", in_dispute: true, disputed_amount_cents: 4000 } };
+  expect(pastDueWord(held)).toBe("in dispute");
+  expect(pastDueTone(held)).toBe("critical");
 });

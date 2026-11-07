@@ -165,7 +165,9 @@ test.each([
   ["a past-due invoice whose transfer is settling stays critical", { ...pastDueRow, payment_rail: "bank_transfer", settlement_status: "processing",
     financial_projection: { ...projection, state: "pending_settlement", collectable: false, quote: null, collection_hold: "Payment confirmation is pending; do not pay again." } }, "awaiting bank transfer", "critical"],
   ["a past-due invoice held for review stays critical", { ...pastDueRow, financial_projection: { ...projection, state: "review_required", collectable: false, quote: null, collection_hold: "This balance needs review." } }, "Needs review", "critical"],
-  ["a past-due invoice with no valid projection reads Needs review, as on My Bills", { ...pastDueRow, financial_projection: null }, "Needs review", "critical"],
+  ["a past-due invoice whose projection doesn't validate reads Needs review, as on My Bills", { ...pastDueRow, financial_projection: { ...projection, invoice_id: "someone-else" } }, "Needs review", "critical"],
+  ["a zero-balance invoice stored as overdue reads open, as on My Bills", { ...pastDueRow, status: "overdue", financial_projection: { ...projection, state: "zero_balance", remaining_service_amount_cents: 0, collectable: false, quote: null } }, "open", "critical"],
+  ["an invoice stored as overdue that the server doesn't age past due reads open", { ...pastDueRow, status: "overdue", aging_projection: { ...aging, state: "current" } }, "open", "warning"],
   // Only a ledger row whose returned attempt matches its checkout has no hold (billing_projection.py), so the fixture is one.
   ["a past-due ledger invoice whose payment came back says it is overdue", { ...pastDueRow, settlement_status: "returned", financial_projection: { ...projection,
     payment_basis: "issuer_reviewed_allocation_ledger", issued_amount_cents: 10000, recorded_credit_cents: 0, recorded_payment_cents: 0, recorded_return_cents: 0 } }, "overdue · payment returned", "urgent"],
@@ -173,6 +175,6 @@ test.each([
 ])("%s", async (_, row, words, tone) => {
   show("barn", row, "");
   const label = (await screen.findByTestId("invoice-payment-inv-9")).querySelector(".status-label");
-  expect(label).toHaveTextContent(words);
+  expect(label.textContent.trim()).toBe(words);   // exact, so "overdue" can't pass on "overdue · payment returned"
   expect(label).toHaveAttribute("data-tone", tone);
 });
