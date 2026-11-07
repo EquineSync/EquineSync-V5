@@ -49,7 +49,8 @@ def test_a_ledger_share_never_carries_who_entered_a_row(client, isolated_app_dat
 
 
 def test_a_barn_reading_rows_another_barn_kept_doesnt_read_its_authors(client, isolated_app_database):
-    """A horse that moved: the old barn's rows stay with it, and the new barn reads them without who entered them."""
+    """A horse that moved: the old barn's rows stay with it. The new barn reads what the move carried (#1219), never the
+    old barn's rows, so neither the row nor who entered it reaches the new barn."""
     db = isolated_app_database
     _seed(db, client)
     db.vet_records.insert_many([
@@ -61,4 +62,4 @@ def test_a_barn_reading_rows_another_barn_kept_doesnt_read_its_authors(client, i
     assert page.status_code == 200, page.text
     rows = {r["id"]: r for r in page.json()["health"]["vet_records_recent"]}
     assert rows["v_here"]["created_by_name"] == "Mia Manager"
-    assert "created_by_name" not in rows["v_there"] and "Sam Elsewhere" not in page.text
+    assert "v_there" not in rows and "Sam Elsewhere" not in page.text
