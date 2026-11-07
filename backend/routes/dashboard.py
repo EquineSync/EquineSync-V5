@@ -213,7 +213,7 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         lessons = await db.lessons.find(lesson_q, {"_id": 0}).to_list(200)
         stall_rest = await db.horses.find({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]},
                                            **await fence_clause(db, user, "id", barn_id)},
-                                          {"_id": 0, "removed_custodian_user_ids": 0}).to_list(100)
+                                          {"_id": 0, "removed_custodian_user_ids": 0, "left_behind_removals": 0}).to_list(100)
         incidents = await db.incidents.find({"barn_id": barn_id, **horse_fence}, {"_id": 0}).sort("occurred_at", -1).to_list(5)
         return {
             "date": today_str,

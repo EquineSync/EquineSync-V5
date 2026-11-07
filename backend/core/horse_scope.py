@@ -66,11 +66,16 @@ def with_fence(query: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Dict[st
 
 
 async def take_off_the_list(db, horse_id: Optional[str], user_id: Optional[str], *, session=None) -> None:
-    """The owner removed this person, and now they are the owner. Its own write, matched on the list: a move leaves the
-    field null, and ``$pull`` on null fails, which would refuse the transfer."""
-    if user_id:
-        await db.horses.update_one({"id": horse_id, REMOVED_FIELD: user_id}, {"$pull": {REMOVED_FIELD: user_id}},
-                                   **({"session": session} if session else {}))
+    """The owner removed this person, and now they are the owner, in every barn the horse left them behind in. Its own
+    write, matched on the list: a move leaves the field null, and ``$pull`` on null fails, which would refuse the transfer."""
+    if not user_id:
+        return
+    options = {"session": session} if session else {}
+    await db.horses.update_one({"id": horse_id, REMOVED_FIELD: user_id}, {"$pull": {REMOVED_FIELD: user_id}}, **options)
+    row = await db.horses.find_one({"id": horse_id}, {"_id": 0, LEFT_BEHIND_FIELD: 1}, **options) or {}
+    behind = [entry for entry in row.get(LEFT_BEHIND_FIELD) or [] if entry.endswith(f"|{user_id}")]
+    if behind:
+        await db.horses.update_one({"id": horse_id}, {"$pull": {LEFT_BEHIND_FIELD: {"$in": behind}}}, **options)
 
 
 # FF-06-R005: a list a person picks a horse from leaves out a profile merged into another, so nothing new is recorded on

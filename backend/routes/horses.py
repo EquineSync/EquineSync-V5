@@ -22,7 +22,7 @@ from core.account_route_context import account_barn_filter
 from core import limited_trial
 from core.permissions import require, require_capability
 from core.provider_access import grant_horse_filter, is_provider_user, provider_grants, provider_horse_view
-from core.horse_scope import NOT_MERGED, account_horse_read_filter, horse_read_filter
+from core.horse_scope import LEFT_BEHIND_FIELD, NOT_MERGED, account_horse_read_filter, horse_read_filter
 from core import audit, barn_scope, hlc_features, horse_sharing
 from core.horse_ledger_grants import decides_as_owner
 from core.leasee_grants import is_owner_of, may_write_as_owner, refuse_a_minor, refuse_naming_a_minor, require_owner_write
@@ -204,6 +204,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
     async def _for_reader(user, rows):
         """FD-2026-10-02-43 item 7: staff and the horse's own people get the
         record; a fellow barn member gets what its owner chose to share."""
+        # Who an owner removed at another barn is that barn's business, and this list goes to every role on staff.
+        rows = [{k: v for k, v in row.items() if k != LEFT_BEHIND_FIELD} for row in rows]
         if barn_scope.is_barn_staff(user):
             return rows
         own = await barn_scope.own_horse_ids(db, user, user.get("barn_id"))

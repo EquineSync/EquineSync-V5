@@ -2,15 +2,19 @@
 starts clean at the new barn. Through the real move and care routes. The list is seeded by hand, as a custodian removal leaves it."""
 from __future__ import annotations
 
+import asyncio
+import os
 import uuid
 
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import provider_access
 from core.horse_ledger_grants import REMOVED_FIELD
-from core.horse_scope import LEFT_BEHIND_FIELD
+from core.horse_scope import LEFT_BEHIND_FIELD, take_off_the_list
 from routes import care as care_routes
+from routes import horses as horse_routes
 from test_horse_moves_fd49 import FACILITY, MGR_A, MGR_B, OLIVE, TR_A1, _client, _db, _horse, _quiet  # noqa: F401 (an autouse fixture)
 
 
@@ -53,7 +57,8 @@ def test_the_old_barn_keeps_its_records_for_everyone_else():
 
 
 def test_someone_on_the_list_starts_clean_at_the_new_barn():
-    """Nobody at the destination is left with a horse they can't see."""
+    """Nobody at the destination is left with a horse they can't see. Reached by someone who has since changed barns, or holds a
+    place in both."""
     db = _db()
     _horse(db)[REMOVED_FIELD] = [MGR_B["id"]]
     _moved(db)
@@ -69,6 +74,68 @@ def test_a_horse_that_comes_back_brings_the_removal_with_it():
     home = {"horse_id": "h-1", "destination_barn_id": "barn-a"}
     _moved(db, home, MGR_A)
     assert _horse(db)[REMOVED_FIELD] == [TR_A1["id"]] and _horse(db)[LEFT_BEHIND_FIELD] == []
+
+
+def _home(db, approver):
+    db.users.rows = [{**u, "barn_id": "barn-b"} if u["id"] == "olive" else u for u in db.users.rows]
+    _moved(db, {"horse_id": "h-1", "destination_barn_id": "barn-a"}, approver)
+
+
+def test_a_return_doesnt_put_an_owner_back_on_the_list():
+    """A fence never reaches an owner. Seeded: a transfer takes them off every list, so this is someone named on the horse some
+    other way while it was away."""
+    db = _db()
+    _horse(db)[REMOVED_FIELD] = [TR_A1["id"]]
+    _moved(db)
+    _horse(db)["secondary_owner_ids"] = [TR_A1["id"]]
+    _home(db, MGR_A)
+    assert not _horse(db)[REMOVED_FIELD] and _horse(db)[LEFT_BEHIND_FIELD] == []
+
+
+def test_the_trainer_taking_the_horse_back_can_see_it():
+    """They'd be its assigned trainer on a list that hides it from them."""
+    db = _db()
+    _horse(db)[REMOVED_FIELD] = [TR_A1["id"]]
+    _moved(db)
+    _home(db, TR_A1)
+    assert _horse(db)["trainer_id"] == TR_A1["id"] and not _horse(db)[REMOVED_FIELD]
+
+
+def test_a_transfer_to_them_ends_it_in_every_barn(isolated_app_database):
+    db = isolated_app_database
+    db.horses.insert_one({"id": "h-t", "barn_id": "barn-b", LEFT_BEHIND_FIELD: ["barn-a|tr", "barn-c|tr", "barn-c|someone"]})
+
+    async def run():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            await take_off_the_list(mongo[db.name], "h-t", "tr")
+        finally:
+            mongo.close()
+    asyncio.run(run())
+    assert db.horses.find_one({"id": "h-t"})[LEFT_BEHIND_FIELD] == ["barn-c|someone"]
+
+
+def _staff_list(db, user):
+    async def get_current_user():
+        return dict(user)
+
+    async def list_collection(coll, query=None, sort_field=None, limit=500):
+        return await db[coll].find(query or {}, {"_id": 0}).to_list(limit)
+
+    app = FastAPI()
+    app.include_router(horse_routes.build_router(db=db, get_current_user=get_current_user, list_collection=list_collection,
+                                                 clean=lambda doc: doc, new_id=lambda: str(uuid.uuid4())), prefix="/api")
+    return TestClient(app).get("/api/horses/h-1")
+
+
+def test_the_new_barns_staff_dont_read_who_was_removed():
+    """Every role on staff reads this row, and the removal is the old barn's business."""
+    db = _db()
+    _horse(db)[REMOVED_FIELD] = [TR_A1["id"]]
+    _moved(db)
+    response = _staff_list(db, MGR_B)
+    assert response.status_code == 200 and response.json()["id"] == "h-1"
+    assert LEFT_BEHIND_FIELD not in response.json() and TR_A1["id"] not in response.text
 
 
 def test_a_second_move_keeps_the_first_barns_fence():

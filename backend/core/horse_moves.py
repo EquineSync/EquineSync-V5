@@ -54,9 +54,12 @@ _CLEARED_ON_ARRIVAL = ("stall", "turnout_group", "turnout_schedule", "trainer_id
                        "removed_custodian_user_ids")
 
 
-def _removals_on_arrival(horse: Dict[str, Any], source: Optional[str], destination: Optional[str]) -> Dict[str, Any]:
+async def _removals_on_arrival(db, horse: Dict[str, Any], source: Optional[str], destination: Optional[str],
+                               taken_on_by: Optional[str]) -> Dict[str, Any]:
     """FD-27 with FD-49: someone the owner removed stays fenced from what the old barn kept, and starts clean at the new
-    one. A horse that comes back brings that barn's removals with it."""
+    one. A horse that comes back brings that barn's removals with it, except for someone who owns it now, as a fence never
+    reaches an owner, and the trainer taking it on, who would be assigned a horse they can't see."""
+    from core.horse_ledger_grants import owns_in_own_right
     from core.horse_scope import LEFT_BEHIND_FIELD, left_behind
     earlier = horse.get(LEFT_BEHIND_FIELD) or []
     coming_back = left_behind(destination, "")
@@ -65,7 +68,8 @@ def _removals_on_arrival(horse: Dict[str, Any], source: Optional[str], destinati
         return {}
     kept = [entry for entry in earlier if not entry.startswith(coming_back)]
     kept += [entry for entry in (left_behind(source, uid) for uid in removed) if entry not in kept]
-    back = [entry[len(coming_back):] for entry in earlier if entry.startswith(coming_back)]
+    back = [uid for uid in (entry[len(coming_back):] for entry in earlier if entry.startswith(coming_back))
+            if uid != taken_on_by and not await owns_in_own_right(db, {"id": uid}, horse)]
     return {LEFT_BEHIND_FIELD: kept, **({"removed_custodian_user_ids": back} if back else {})}
 
 
@@ -461,8 +465,9 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     # 2. The horse, its passport and its equipment go; barn details are cleared.
     horse_update: Dict[str, Any] = {"barn_id": destination, "moved_from_barn_id": source, "moved_at": now, "move_id": row["id"]}
     horse_update.update({field: None for field in _CLEARED_ON_ARRIVAL if field in horse})
-    horse_update.update(_removals_on_arrival(horse, source, destination))
-    if barn_scope.role_of(user) == "trainer":
+    taken_on_by = user.get("id") if barn_scope.role_of(user) == "trainer" else None
+    horse_update.update(await _removals_on_arrival(db, horse, source, destination, taken_on_by))
+    if taken_on_by:
         horse_update.update({"trainer_id": user.get("id"), "trainer_name": _name(user)})
     await te.update_one(db, "horses", {"id": horse["id"], **({"barn_id": source, "move_in_progress_id": row["id"]} if te.CURRENT.get() else {})}, {"$set": horse_update, "$unset": {"move_in_progress_id": ""}})
     from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
