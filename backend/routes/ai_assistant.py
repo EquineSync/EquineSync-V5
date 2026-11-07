@@ -1001,8 +1001,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(422, "A voice transcript is typed or dictated text")
             body = body.model_copy(update={"source_text": await redact_intake(db, user, body.source_text),
                                            "prompt": await redact_intake(db, user, body.prompt, INTAKE_PROMPT_MAX) if body.prompt else body.prompt})
-        from core.ai_minor_names import INTAKE_REDACTED, LANE_MASKED, withheld_draft, withheld_upload
-        if body.source_type not in LANE_MASKED | INTAKE_REDACTED:
+        from core.ai_minor_names import LANE_MASKED, withheld_draft, withheld_upload
+        if body.source_type not in LANE_MASKED:
             source_text, prompt, requested_output = await withheld_draft(db, user, body.source_text, body.prompt, body.requested_output)
             body = body.model_copy(update={"source_text": source_text, "prompt": prompt, "requested_output": requested_output})
         if body.capture_origin:

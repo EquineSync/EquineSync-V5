@@ -154,9 +154,10 @@ class Checklists:
         if body.photo_job_id:
             photo = await photo_evidence(self.db, actor, body.photo_job_id, body.photo_output_version)
         clean = redactor(await barn_minor_names(self.db, actor))
-        original = withheld_fields({'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': current['horse_name'], 'is_photo_identification': False},
-            'source_version': current['source_version'], 'sources': [available[key] for key in body.source_ids],
-            'photo': photo, 'supplied_details': body.supplied_details, 'supplied_details_author': 'Current reviewer; unverified additional source'}, clean)
+        original = {'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': clean(current['horse_name'], None), 'is_photo_identification': False},
+            'source_version': current['source_version'], 'sources': withheld_fields([available[key] for key in body.source_ids], clean),
+            'photo': withheld_fields(photo, clean), 'supplied_details': clean(body.supplied_details, None),
+            'supplied_details_author': 'Current reviewer; unverified additional source'}
         text = json.dumps(original, sort_keys=True, ensure_ascii=False)
         if len(text) > 16000:
             fail('Selected material is too large for one private proposal. Select fewer sources.', 422)

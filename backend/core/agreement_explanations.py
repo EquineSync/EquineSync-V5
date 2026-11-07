@@ -58,6 +58,9 @@ MANAGERS = barn_scope.BARN_MANAGEMENT_ROLES  # routes.document_signatures.DOCUME
 NOT_DECIDED = ("acceptance", "signature", "consent", "amendment", "waiver", "legal_advice", "legal_interpretation")
 BOUNDARY = {"review_aid": True, "legal_advice": False, "binding": False, "effects": []}
 MAX_SOURCE_CHARS = 15000  # the draft-job source_text limit is 16000
+# In lower case these are the document's words, whoever else has that name. A capitalised one is withheld.
+DOCUMENT_WORDS = frozenset("""will may shall must can bill case grant lease law mark note page pay rent rule sue term art hope
+rose grace joy dawn faith drew frank rich long young white black brown green best""".split())
 
 
 def enabled() -> bool:
@@ -169,8 +172,7 @@ class Explanations:
         if len(set(wanted)) != len(wanted) or any(key not in by_id for key in wanted):
             fail("Select paragraphs of this stored version.", 422)
         minors = await barn_minor_names(self.db, actor)
-        # A document's "will" and "may" are words, so here a name has to be capitalised. The reader's question is typed.
-        names, clean = redactor(minors, capitalised_only=True), redactor(minors)
+        names, clean = redactor(minors, ordinary=DOCUMENT_WORDS), redactor(minors)  # the reader's question is typed
         sent = [{"id": key, "text": names(by_id[key]["text"], None), "source_sha256": digest_text(by_id[key]["text"])} for key in wanted]
         original = {"schema": SCHEMA, "label": LABEL, "version": {**texts.reference(row), "document_type": row.get("document_type")},
                     "paragraphs": sent, "question": clean(body.question, None),

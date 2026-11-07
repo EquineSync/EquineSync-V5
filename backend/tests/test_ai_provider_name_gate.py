@@ -65,12 +65,6 @@ def test_the_stored_source_holds_what_was_sent_so_a_reread_cannot_find_the_name(
     assert "Mia" not in json.dumps(db["ai_draft_jobs"].rows, default=str)
 
 
-def test_the_wanted_output_is_masked_when_it_stands_in_for_the_prompt():
-    made, sent = direct("care_evidence", source_text="Hay first.", requested_output="Note what Mia Lowe did")
-    assert made.status_code == 201, made.text
-    assert sent.calls[0]["prompt"] == "Note what the rider did"
-
-
 @pytest.mark.parametrize("mime,raw", [("text/plain", b"Mia Lowe rode Juniper"), ("text/csv", b"rider,horse\nMia Lowe,Juniper\n"),
                                       ("application/json", b'{"note": "Hay first\\nMia rode"}'), ("text/markdown", b"# Mia Lowe")],
                          ids=["text", "csv", "json", "markdown"])
@@ -94,6 +88,24 @@ def test_an_uploaded_text_file_is_masked_and_the_stored_file_is_not(mime, raw):
     assert not re.search(b"Mia|Lowe", call["file_bytes"]) and b"rider" in call["file_bytes"]
     assert "Mia" not in call["prompt"]
     assert storage.objects[key] == raw
+
+
+@pytest.mark.parametrize("raw", ["Mia Lowe rode Juniper".encode("utf-16"), "Mia Lowe rode".encode("utf-32"), "Mia Lowe rode".encode("utf-16-le"),
+                                 "\ufeff{\"note\": \"Hay\\nMia rode\"}".encode("utf-8"), "Jos\u00e9 \u00d1\u00fa\u00f1ez rode".encode("cp1252"),
+                                 b'{"note":"Hay\\nMia rode"}\n{"note":"ok"}\n', b'"Hay\\nMia",x\n'],
+                         ids=["utf-16", "utf-32", "utf-16 with no mark", "utf-8 with a mark", "cp1252", "json lines", "csv cell"])
+def test_an_uploaded_text_file_is_read_in_its_own_encoding(raw):
+    db = FakeDb()
+    db.riders.rows = [dict(row) for row in MINORS] + [{"id": "r-j", "barn_id": "barn", "full_name": "Jos\u00e9 \u00d1\u00fa\u00f1ez", "age": 10}]
+    sent = run(withheld_upload(db, USER, raw)).decode("utf-8")
+    assert not re.search("Mia|Lowe|Jos", sent) and "the rider" in sent and "\x00" not in sent
+
+
+@pytest.mark.parametrize("source_type", ["care_evidence", "voice_transcript"])
+def test_the_wanted_output_is_masked_on_every_typed_path(source_type):
+    made, sent = direct(source_type, source_text="Hay first.", requested_output="Note what Mia Lowe did")
+    assert made.status_code == 201, made.text
+    assert sent.calls[0]["prompt"] == "Note what the rider did"
 
 
 def test_a_photo_is_sent_as_it_is():
@@ -217,7 +229,6 @@ def test_a_shift_change_section_is_masked_before_it_is_dumped():
     clean = redactor(MINORS)
     assert "Mia" not in _render({"notes": "Hay first\nMia rides at noon"}, clean)
     assert "Lowe" not in _render(["a\tLowe"], clean)
-    assert "Mia" not in _render({"a\nMia": "x"}, clean)
     assert _render("Mia rides", clean) == "the rider rides"
     assert _render(4, clean) == 4 and _render(None, clean) is None
 
@@ -267,7 +278,7 @@ def test_the_agreement_lane_keeps_the_word_will_and_reads_back(monkeypatch):
     monkeypatch.setenv("INPUT_RECOVERY_ACTIVE_KEY_ID", "k1")
     monkeypatch.setenv("INPUT_RECOVERY_KEYRING_JSON", json.dumps({"k1": base64.b64encode(bytes(range(32))).decode()}))
     monkeypatch.setenv("AI_FEATURES", "agreement_explanation")
-    words = "Will Lowe signs below.\n\nThe barn will end this agreement with 30 days notice."
+    words = "Will Lowe signs below.\n\nThe barn will end this agreement with 30 days notice.\n\nThe rider will lowe is a minor."
     row = {"id": "v1", "template_id": "t", "version": 1, "sha256": "a" * 64, "text": words, "document_type": "waiver"}
 
     async def stored(db, actor, version_id):
@@ -284,7 +295,7 @@ def test_the_agreement_lane_keeps_the_word_will_and_reads_back(monkeypatch):
 
         async def extract(self, **kwargs):
             self.calls.append(kwargs)
-            return normalize_draft_payload({"agreement_explanation": {"points": [{"paragraph_ids": ["p1", "p2"], "text": "t"}]}},
+            return normalize_draft_payload({"agreement_explanation": {"points": [{"paragraph_ids": ["p1", "p2", "p3"], "text": "t"}]}},
                                            source_type="agreement_explanation")
     db = day_plan.DB()
     user = {**USER, "email_verified": True}
@@ -298,9 +309,20 @@ def test_the_agreement_lane_keeps_the_word_will_and_reads_back(monkeypatch):
     sent = json.loads(Explainer.calls[0]["text"])
     assert sent["paragraphs"][0]["text"] == "the rider signs below."
     assert sent["paragraphs"][1]["text"].startswith("The barn will end")     # the word, not the rider
+    assert sent["paragraphs"][2]["text"] == "The rider the rider is a minor."
     assert "Will" not in sent["question"] and "Lowe" not in sent["question"]
     assert view.status_code == 200, view.text
     assert "Will Lowe signs below." in view.text                              # the stored words are quoted
+
+
+@pytest.mark.parametrize("name", ["Ann Horse", "Ann Care", "Job Lowe"])
+def test_a_rider_named_like_a_care_field_breaks_nothing(monkeypatch, name):
+    import test_ai_care_checklists as care
+    monkeypatch.setenv("AI_FEATURES", "care_checklists")
+    db, _, _, client = care.setup()
+    db.riders.rows = [{"id": "r", "barn_id": "barn", "full_name": name, "age": 11}]
+    _, view, _ = care.prepare(client)
+    assert view["original"]["schema"] and view["original"]["horse_context"]["id"]
 
 
 def test_a_care_review_shows_the_exact_record_while_it_is_current(monkeypatch):

@@ -11,6 +11,7 @@ each masks its own fields, because it knows which are ids and which it reads bac
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import unicodedata
@@ -74,6 +75,7 @@ _BEFORE = f"[^\\W_{_NO_SPACE_RANGES}]"
 # not, while "The Rider" or "bathe rider" may be a young rider's name and is read like any other text.
 _PLACEHOLDER = re.compile(f"(?<!{_EDGE}){re.escape(THE_RIDER)}(?!{_EDGE})")
 _ONE_WORD = THE_RIDER.replace(" ", "_")
+_ESCAPE = re.compile(r"\\[nrt]")
 _DAY = re.compile(r"\d{4}-\d{2}-\d{2}(?!\d)")
 _EDGE_CHAR = re.compile(_EDGE)
 # A word of a spaced script runs between spaces, or to a character of a script written without them.
@@ -208,9 +210,9 @@ def _written(out, words):
     out.append(words)
 
 
-def redactor(riders, *, capitalised_only=False):
-    """Replaces the names of riders not known to be adults in free text. ``capitalised_only`` is for formal documents,
-    where "will" or "may" is the word and not the rider.
+def redactor(riders, *, ordinary=frozenset()):
+    """Replaces the names of riders not known to be adults in free text. ``ordinary`` is for a formal document: these
+    words are left alone in lower case, where "will" or "may" is the word and not the rider.
 
     Whole names and their parts are matched case- and accent-insensitively. A piece in a script written
     without spaces matches inside a word (its particle follows directly); any other piece, and a
@@ -260,6 +262,8 @@ def redactor(riders, *, capitalised_only=False):
         forms = [_folded(value)]
         if any(unicodedata.category(c) == "Cf" for c in value):
             forms.append(_folded(value, keep_invisible=True))
+        if "\\" in value:  # an escape left in pasted text ("Hay\\nMia"): its letter is no part of the name after it
+            forms.append((_ESCAPE.sub("  ", forms[0][0]), forms[0][1]))
         spans = set()
         for folded, owners in forms:
             for pattern in patterns:
@@ -269,7 +273,7 @@ def redactor(riders, *, capitalised_only=False):
                         while end < len(value) and not plain(value[end]):
                             end += 1  # a mark written as its own character belongs to the name it follows
                         inside = bisect_right(starts, start) - 1
-                        if (inside < 0 or end > placeholders[inside][1]) and not (capitalised_only and value[start].islower()):
+                        if (inside < 0 or end > placeholders[inside][1]) and value[start:end] not in ordinary:
                             spans.add((start, end))
         return sorted(spans)
 
@@ -310,7 +314,7 @@ async def barn_minor_names(db, reader, max_riders=None):
     everyone = barn_filter(reader, {})
     if await db.riders.count_documents(everyone) > (max_riders or MAX_RIDERS):
         # Never a partial list: a name the check could not cover must not be sent.
-        fail("This barn has too many riders to check names safely. Use the lesson records directly.", 422)
+        fail("This barn has too many riders to check names safely. Enter the details by hand.", 422)
     riders = await db.riders.find(everyone, {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1,
                                              "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
                                              "age": 1, "birthdate": 1}).to_list((max_riders or MAX_RIDERS))
@@ -441,12 +445,12 @@ def _is_reference(key):
 
 
 def _leaves(value, clean, *, references=False, key=None):
-    """Every string in a parsed value, keys too. ``references`` leaves alone what a lane's server-built source cites
+    """Every string in a parsed value, keys too. ``references`` leaves alone a lane's server-built keys and what it cites
     back; nothing typed gets that, since a typed key can say anything."""
     if references and _is_reference(key):
         return value
-    if isinstance(value, dict):
-        return {clean(k, None): _leaves(v, clean, references=references, key=k) for k, v in value.items()}
+    if isinstance(value, dict):  # a lane's keys are its own field names, and it reads them back
+        return {(k if references else clean(k, None)): _leaves(v, clean, references=references, key=k) for k, v in value.items()}
     if isinstance(value, list):
         return [_leaves(v, clean, references=references, key=key) for v in value]
     return clean(value, None) if isinstance(value, str) else value
@@ -493,11 +497,26 @@ async def withheld_draft(db, reader, source_text, prompt, requested_output):
     return words, instructions, clean(requested_output, None) if requested_output else requested_output
 
 
+def _read_text(data):
+    """Text as it was written, since a name can only be found in the letters: a spreadsheet's "Unicode Text" is UTF-16,
+    with a NUL between them, and an older export is often cp1252."""
+    for mark, codec in ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
+                        (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+        if data.startswith(mark):
+            return data.decode(codec, errors="replace")
+    data = data.replace(b"\x00", b"")
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data.decode("cp1252", errors="replace")
+
+
 async def withheld_upload(db, reader, file_bytes):
-    """An uploaded text file as it may reach the provider, read as the extractor reads it. The stored file and its hash
-    stay as uploaded. It is not capped: the upload's own size limit has already run."""
+    """An uploaded text file as it may reach the provider, as UTF-8. The stored file and its hash stay as uploaded. It is
+    not capped: the upload's own size limit has already run. Off the event loop, since a file can be large."""
     clean = redactor(await barn_minor_names(db, reader))
-    return _withheld_text(file_bytes.decode("utf-8", errors="replace"), clean).encode("utf-8", errors="replace")
+    words = await asyncio.to_thread(_withheld_text, _read_text(file_bytes), clean)
+    return words.encode("utf-8", errors="replace")
 
 
 def scrub(value, clean, key=None):

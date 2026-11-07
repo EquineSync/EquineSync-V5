@@ -416,6 +416,8 @@ def test_a_limit_counts_the_withheld_text():
     (LOWE, "Coach\u200bMia rode", "Coach\u200bthe rider rode"),
     (LOWE, "Mia\u00adLowe rode", "the rider the rider rode"),
     (LOWE, "Mia2 and Mia12 rode", "the rider2 and the rider12 rode"),
+    (LOWE, "Notes: Hay\\nMia rides", "Notes: Hay\\n the rider rides"),        # an escape left in pasted text
+    (LOWE, '{"note":"Hay\\tMia"} trailing', '{"note":"Hay\\t the rider"} trailing'),
     ([{"full_name": "Sigurdur"}], "Sigur\u00f0ur rode", "the rider rode"),   # letters with no accent to strip
     ([{"full_name": "Sigur\u00f0ur"}], "Sigurdur rode", "the rider rode"),
     ([{"full_name": "Hanna"}], "\u0126anna rode", "the rider rode"),
@@ -444,9 +446,13 @@ def test_digits_beside_letters_are_not_a_name(riders, words):
     assert redactor(riders)(words, None) == words
 
 
-def test_capitalised_only_leaves_the_ordinary_word():
-    washed = redactor([{"full_name": "Will Lowe"}], capitalised_only=True)
-    assert washed("Will signs and the barn will end it", None) == "the rider signs and the barn will end it"
+@pytest.mark.parametrize("words,expected", [
+    ("Will signs and the barn will end it", "the rider signs and the barn will end it"),
+    ("The rider will lowe is a minor", "The rider the rider is a minor"),   # the whole name is a name
+    ("the barn may end it", "the barn may end it"),
+])
+def test_an_ordinary_word_stays_only_in_lower_case(words, expected):
+    assert redactor([{"full_name": "Will Lowe"}, {"full_name": "May Lowe"}], ordinary=frozenset({"will", "may"}))(words, None) == expected
 
 
 def test_a_name_glued_to_another_name_is_found_once_that_one_has_gone():
