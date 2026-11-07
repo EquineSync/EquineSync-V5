@@ -431,15 +431,19 @@ export default function HorseTransfers() {
   const [params] = useSearchParams();
   const horseId = params.get("horse_id");
 
+  const readEpoch = useRef(0);   // a reply for an earlier filter never overwrites the current one
   const refetch = () => {
+    const epoch = ++readEpoch.current;
     setLoading(true);
     setError(null);
     api.get("/horse-transfers/pending", horseId ? { params: { horse_id: horseId } } : undefined)
       .then((response) => {
+        if (epoch !== readEpoch.current) return;
         setItems(response.data?.items || []);
         setLoading(false);
       })
       .catch((e) => {
+        if (epoch !== readEpoch.current) return;
         setError(e?.response?.data?.detail || "Could not load transfers.");
         setLoading(false);
       });
