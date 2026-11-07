@@ -197,13 +197,18 @@ async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
     everyone = sorted(set().union(accounts, *own_of.values())) if own_of else []
     minors = {m.get("user_id") for m in await resolve_minor_recipients(
         db, barn_id=horse.get("barn_id") or "", user_ids=everyone)} if everyone else set()
+    stopped = minors
+    from core import hlc_features
+    if hlc_features.known_minors_only():     # an account holder as Care reads them
+        from core.leasee_grants import known_minor
+        stopped = {i for i in accounts if await known_minor(db, i, horse.get("barn_id") or "")}
     for rec in records:
         own = own_of[rec.get("id")]
         people.update(own)
         account = rec.get("account_user_id")
         # An adult's record, held by an adult account (Care's rule). A minor account holder has no say, and
         # neither do their guardians: Care's speaks_for_horse and _require_owner_side refuse both.
-        if not (own & minors) and isinstance(account, str) and account and account not in minors:
+        if not (own & minors) and isinstance(account, str) and account and account not in stopped:
             people.add(account)
     # Only accounts decide: an id that names neither an owner record nor a user is nobody's to be told.
     return sorted(await db.users.distinct("id", {"id": {"$in": sorted(people)}})) if people else []

@@ -11,7 +11,7 @@ from fastapi import HTTPException
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import care_item_instructions as cii
-from core import care_owner_requests, provider_dormancy, trainer_authority, trainer_clients
+from core import care_owner_requests, horse_identity_authority, provider_dormancy, provider_visit_requests, trainer_authority, trainer_clients, turnout_approvals
 from core.care_group_visits import _own_horse_ids
 from test_c103_minor_owner_writes import BARN, _headers, _seed
 
@@ -170,6 +170,17 @@ def _acts(db, uid, role, horse_id, owner_barn=BARN):
             for check in (cii._require_owner_side, care_owner_requests._owner_side, trainer_authority._acting_owner_side)]
 
 
+def _other_gates(db, uid, role, horse_id):
+    person = {"id": uid, "role": role, "barn_id": BARN}
+    horse = db.horses.find_one({"id": horse_id}, {"_id": 0})
+
+    async def read(d):
+        return [await turnout_approvals._acting_owner_side(d, person, horse, BARN),
+                await horse_identity_authority.standing(d, person, horse, BARN) == horse_identity_authority.OWNER,
+                await provider_visit_requests.is_owner_request(d, person, [horse], BARN)]
+    return _call(db, read)
+
+
 def _deciders(db, horse_id):
     horse = db.horses.find_one({"id": horse_id}, {"_id": 0})
     return _call(db, lambda d: provider_dormancy.deciders(d, horse))
@@ -183,6 +194,7 @@ def test_a_ward_who_may_be_an_adult_answers_for_their_horse_until_the_date_says_
     _on(monkeypatch)
     assert _acts(db, "guardian", "parent", "h_minor") == [False] * 3
     assert _acts(db, "minor", "horse_owner", "h_minor") == [True] * 3
+    assert _other_gates(db, "minor", "horse_owner", "h_minor") == [True] * 3
     assert _deciders(db, "h_minor") == {"minor": None}
     db.student_profiles.update_one({"id": "stu_minor"}, {"$set": {"minor_status": "minor_13_to_17", "birthdate": "2012-03-01"}})
     assert _acts(db, "guardian", "parent", "h_minor") == [True] * 3
@@ -211,6 +223,17 @@ def test_an_account_that_says_unknown_is_stopped_and_nobody_acts_until_the_date_
     assert _acts(db, "minor", "horse_owner", "h_minor") == [False] * 3
     assert _deciders(db, "h_minor") == {}
     assert [ward["target_id"] for ward in _waiting(client)] == ["stu_minor"]
+
+
+def test_an_account_holder_decides_as_care_reads_them(client, isolated_app_database, monkeypatch):
+    """An adult's owner record held by someone with no age on their account: a rider account the message path lists."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.owners.insert_one({"id": "rec_held", "barn_id": BARN, "name": "Held", "account_user_id": "no_age"})
+    db.horses.insert_one({"id": "h_held", "barn_id": BARN, "name": "Held", "status": "active", "owner_id": "rec_held"})
+    assert _deciders(db, "h_held") == {}
+    _on(monkeypatch)
+    assert _deciders(db, "h_held") == {"no_age": None}
 
 
 def test_the_deciders_are_todays_with_the_switch_off(client, isolated_app_database):

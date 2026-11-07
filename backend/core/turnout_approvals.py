@@ -78,8 +78,8 @@ async def _acting_owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], ba
     """The owner side acting for the horse: never a minor's own account (their guardian acts)."""
     if not await _speaks(db, user, horse, barn_id):
         return False
-    from core.minor_communication import resolve_minor_recipients
-    return not await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]])
+    from core.care_item_instructions import stopped_as_a_minor
+    return not await stopped_as_a_minor(db, user, barn_id)
 
 
 async def owner_side_recipients(db, barn_id: str, horse: Dict[str, Any]) -> List[str]:
@@ -244,8 +244,8 @@ async def chooses_authority_at_creation(db, user: Dict[str, Any], barn_id: str) 
     on the horse's page), and never barn management or a trainer on the owner's behalf."""
     if _role(user) != "horse_owner":
         return False
-    from core.minor_communication import resolve_minor_recipients
-    return not await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]])
+    from core.care_item_instructions import stopped_as_a_minor
+    return not await stopped_as_a_minor(db, user, barn_id)
 
 
 async def check_new_horse(db, user: Dict[str, Any], barn_id: str, doc: Dict[str, Any]) -> None:

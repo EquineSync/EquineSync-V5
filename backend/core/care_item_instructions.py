@@ -343,8 +343,8 @@ async def stopped_as_a_minor(db, user: Dict[str, Any], barn_id: str) -> bool:
     from core.minor_communication import resolve_minor_recipients
     if hlc_features.known_minors_only():
         from core.leasee_grants import known_minor
-        return await known_minor(db, user["id"], barn_id)
-    return bool(await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]))
+        return await known_minor(db, user.get("id"), barn_id)
+    return bool(await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user.get("id")]))
 
 
 async def _require_owner_side(db, user, horse, barn_id) -> None:
