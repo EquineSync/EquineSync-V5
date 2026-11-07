@@ -260,7 +260,7 @@ async def _known_minor(db, uid: str, barn_id: str) -> bool:
     ended record says nothing (the lead's Training ruling)."""
     from core import minor_communication as mc
     from core import minor_safety as ms
-    from core.rider_access import is_live_record
+    from core.rider_access import is_live_record, minor_status_for_rider_fields
     known = (ms.MINOR_STATUS_UNDER_13, ms.MINOR_STATUS_MINOR_13_TO_17)
 
     def says_minor(row: Optional[Dict[str, Any]]) -> bool:
@@ -282,9 +282,12 @@ async def _known_minor(db, uid: str, barn_id: str) -> bool:
     if riders is not None:
         for field in mc._RIDER_USER_FIELDS:
             for rider in await riders.find({field: uid}, {"_id": 0}).to_list(20):
+                if rider.get("student_profile_id"):   # judged on its own: an ended rider doesn't end the profile behind it
+                    rows.append(await db[mc.STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0}))
                 if is_live_record(rider):
-                    rows += [rider, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id,
-                                                                     rider=rider)]
+                    typed = {"minor_status": minor_status_for_rider_fields(rider.get("age"), rider.get("birthdate"))}
+                    rows += [rider, typed, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id,
+                                                                            rider=rider)]
     rows = [account, *[r for r in rows[1:] if r and is_live_record(r)]]
     if any(says_minor(r) for r in rows):
         return True

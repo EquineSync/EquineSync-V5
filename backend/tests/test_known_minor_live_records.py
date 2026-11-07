@@ -78,3 +78,25 @@ def test_a_live_record_beside_an_ended_one_still_decides(client, isolated_app_da
     _profile(db, "grown", status="archived")
     _rider(db, "grown")
     assert _edit(client, horse, "grown").status_code == 403
+
+
+def test_an_ended_rider_doesnt_end_the_live_profile_behind_it(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _owner(db, minor_status="adult")
+    db.student_profiles.insert_one({"id": "stu_behind", "barn_id": BARN, "full_name": "Behind", "minor_status": "minor_13_to_17",
+                                    "status": "lesson_ready", "created_at": "2026-09-01T00:00:00+00:00"})
+    _profile(db, "grown", status="archived", minor_status="unknown")   # what the resolver picks first
+    _rider(db, "grown", status="archived", student_profile_id="stu_behind", minor_status=None)
+    assert _edit(client, horse, "grown").status_code == 403
+
+
+def test_a_live_riders_typed_age_counts_though_its_profile_ended(client, isolated_app_database):
+    """A legacy row: today's rider routes store a status as well."""
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _owner(db)
+    db.student_profiles.insert_one({"id": "stu_old", "barn_id": BARN, "full_name": "Old", "minor_status": "minor_13_to_17",
+                                    "status": "archived", "created_at": "2026-09-01T00:00:00+00:00"})
+    _rider(db, "grown", age=15, student_profile_id="stu_old", minor_status=None)
+    assert _edit(client, horse, "grown").status_code == 403
