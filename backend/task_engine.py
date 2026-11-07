@@ -417,11 +417,11 @@ class TaskEngine:
         await self.db.farrier_history.create_index([("linked_task_id", 1)])
         from core import care_task_reassignment
         await care_task_reassignment.ensure_indexes(self.db)  # FF-21-R003 planned carries
-        # FF-09-R010: one closing completion per task. Built last, and only
-        # where the lane is on, so a switched-off environment boots unchanged.
+        # FF-09-R010, FF-10-R002: one closing completion per task and one log per dose. Built last, switch or no switch:
+        # a dose takes the claim either way. Both are partial, so rows that carry no claim can't fail the build.
         from core import care_task_outcomes
-        if care_task_outcomes.enabled():
-            await care_task_outcomes.ensure_claim_index(self.db, strict=True)
+        await care_task_outcomes.ensure_claim_index(self.db, strict=True)
+        await care_task_outcomes.ensure_med_occurrence_index(self.db, strict=True)
         # FF-21-R002: find a moved occurrence by where it began, without a scan.
         from core import care_recurrence
         if care_recurrence.enabled():

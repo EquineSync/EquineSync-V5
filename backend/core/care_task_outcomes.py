@@ -119,6 +119,32 @@ async def ensure_claim_index(db, *, strict: bool = False) -> None:
     _claim_index_ready.add(key)
 
 
+# FF-10-R002: a medication log that took its dose without an override claims it here, so two people can't both commit one
+# dose. A void gives the claim back. Rows written before this carry none, and the overlap check still sees them.
+MED_OCCURRENCE_FIELD = "occurrence_key"
+MED_OCCURRENCE_INDEX = "medication_log_one_per_occurrence"
+_med_occurrence_index_ready: set = set()
+
+
+async def ensure_med_occurrence_index(db, *, strict: bool = False) -> bool:
+    """Whether the partial unique index behind one log per dose stands. Built at startup (``strict``) and checked before a
+    claimed write. There a failure is logged and the caller writes no claim: the dose is still recorded, and an unindexed
+    key can't pile up duplicates that would stop the index ever building."""
+    key = id(db)
+    if key in _med_occurrence_index_ready:
+        return True
+    try:
+        await db.medication_logs.create_index(MED_OCCURRENCE_FIELD, unique=True, name=MED_OCCURRENCE_INDEX,
+                                              partialFilterExpression={MED_OCCURRENCE_FIELD: {"$type": "string"}})
+    except Exception:
+        if strict:
+            raise
+        _log.warning("care: could not ensure index %s; doses are unguarded", MED_OCCURRENCE_INDEX, exc_info=True)
+        return False
+    _med_occurrence_index_ready.add(key)
+    return True
+
+
 def is_claim_conflict(error) -> bool:
     """Whether a DuplicateKeyError came from the closing-claim index."""
     details = getattr(error, "details", None) or {}

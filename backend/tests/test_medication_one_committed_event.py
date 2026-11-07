@@ -36,7 +36,7 @@ def _person(db, uid: str, role: str):
 def world(app_database, monkeypatch):
     monkeypatch.delenv(outcomes.ENV, raising=False)
     outcomes._claim_index_ready.clear()
-    care._med_occurrence_index_ready.clear()
+    outcomes._med_occurrence_index_ready.clear()
     db = app_database
     db.barns.insert_one({"id": BARN, "name": "One Event Barn", "status": "active"})
     people = {"first": _person(db, "one_first", "barn_manager"), "second": _person(db, "one_second", "barn_manager")}
@@ -203,7 +203,24 @@ def test_two_tries_of_one_key_racing_to_insert_return_the_one_log(client, world,
     monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
     response = client.post("/api/medication-logs", headers=people["first"], json=_log_body(client_log_id="same-key"))
     assert response.status_code == 200, response.text
-    assert response.json()["id"] == "first_try"
+    assert response.json()["id"] == "first_try" and response.json()["duplicate"] is True
+
+
+def test_someone_else_s_key_on_a_lost_race_answers_only_its_author(client, world, monkeypatch):
+    db, people = world
+    real = AsyncIOMotorCollection.update_one
+
+    async def update_one(self, query, update, **kwargs):
+        if self.name == "medication_logs" and kwargs.get("upsert"):
+            db.medication_logs.insert_one({"id": "their_try", "barn_id": BARN, "medication_id": "med_one",
+                                           "scheduled_time": TIME, "status": "given", "completed_by": "one_second",
+                                           "completed_at": _iso(), "client_log_id": "same-key", "occurrence_key": KEY})
+            raise DuplicateKeyError("E11000 duplicate key: medication_log_one_per_occurrence")
+        return await real(self, query, update, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "update_one", update_one)
+    response = client.post("/api/medication-logs", headers=people["first"], json=_log_body(client_log_id="same-key"))
+    assert response.status_code == 409, response.text
+    assert "their_try" not in response.text
 
 
 def test_a_voided_log_frees_its_dose(client, world):
@@ -216,6 +233,56 @@ def test_a_voided_log_frees_its_dose(client, world):
     assert "occurrence_key" not in db.medication_logs.find_one({"id": first.json()["id"]})
     again = client.post("/api/medication-logs", headers=people["second"], json=_log_body())
     assert again.status_code == 200, again.text
+
+
+def test_voiding_through_a_correction_frees_the_dose(client, world):
+    db, people = world
+    first = client.post("/api/medication-logs", headers=people["first"], json=_log_body())
+    assert first.status_code == 200, first.text
+    voided = client.patch(f"/api/medication-logs/{first.json()['id']}", headers=people["first"],
+                          json={"status": "voided", "reason": "Wrong horse"})
+    assert voided.status_code == 200, voided.text
+    assert client.post("/api/medication-logs", headers=people["second"], json=_log_body()).status_code == 200
+
+
+def test_moving_a_voided_log_takes_no_dose(client, world):
+    db, people = world
+    first = client.post("/api/medication-logs", headers=people["first"],
+                        json=_log_body(scheduled_time="2026-11-06T08:00:00+00:00"))
+    assert first.status_code == 200, first.text
+    log_id = first.json()["id"]
+    assert client.post(f"/api/medication-logs/{log_id}/void", headers=people["first"],
+                       json={"reason": "Wrong horse"}).status_code == 200
+    moved = client.patch(f"/api/medication-logs/{log_id}", headers=people["first"],
+                         json={"scheduled_time": TIME, "reason": "Tidying the record"})
+    assert moved.status_code == 200, moved.text
+    assert "occurrence_key" not in db.medication_logs.find_one({"id": log_id})
+    assert client.post("/api/medication-logs", headers=people["second"], json=_log_body()).status_code == 200
+
+
+def test_an_override_on_a_correction_gives_up_the_old_dose(client, world):
+    db, people = world
+    other = "2026-11-06T08:00:00+00:00"
+    assert client.post("/api/medication-logs", headers=people["first"], json=_log_body()).status_code == 200
+    second = client.post("/api/medication-logs", headers=people["first"], json=_log_body(scheduled_time=other))
+    assert second.status_code == 200, second.text
+    moved = client.patch(f"/api/medication-logs/{second.json()['id']}", headers=people["first"],
+                         json={"scheduled_time": TIME, "allow_schedule_conflict": True, "reason": "Both were given"})
+    assert moved.status_code == 200, moved.text
+    assert "occurrence_key" not in db.medication_logs.find_one({"id": second.json()["id"]})
+    assert client.post("/api/medication-logs", headers=people["second"],
+                       json=_log_body(scheduled_time=other)).status_code == 200
+
+
+def test_with_no_index_a_log_is_recorded_without_a_claim(client, world, monkeypatch):
+    db, people = world
+
+    async def unavailable(*args, **kwargs):
+        return False
+    monkeypatch.setattr(outcomes, "ensure_med_occurrence_index", unavailable)
+    response = client.post("/api/medication-logs", headers=people["first"], json=_log_body())
+    assert response.status_code == 200, response.text
+    assert "occurrence_key" not in db.medication_logs.find_one({"id": response.json()["id"]})
 
 
 def test_moving_a_log_moves_its_claim_on_the_dose(client, world):

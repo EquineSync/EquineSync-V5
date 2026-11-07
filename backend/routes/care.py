@@ -11,7 +11,6 @@ Note: horse-profile CRUD was extracted to `routes/horses.py` in Phase 3C.
 from __future__ import annotations
 
 from datetime import datetime, timezone
-import logging
 from typing import Any, Dict, List, Optional
 
 from pymongo.errors import DuplicateKeyError
@@ -31,7 +30,8 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
 from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
-from core import audit, barn_scope, billing_access, health_module_fence, rider_access
+from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
+from core.care_task_outcomes import MED_OCCURRENCE_FIELD
 
 
 def _now_utc() -> datetime:
@@ -114,13 +114,7 @@ class MedLogIn(BaseModel):
     queued_at: Optional[str] = None
 
 
-logger = logging.getLogger(__name__)
 MED_LOG_NOTE_LIMIT = 5000
-# FF-10-R002: a log that took its dose without an override claims it here, so two people can't both commit one dose. A void
-# gives the claim back. Rows written before this carry none, and the overlap check still sees them.
-MED_OCCURRENCE_FIELD = "occurrence_key"
-MED_OCCURRENCE_INDEX = "medication_log_one_per_occurrence"
-_med_occurrence_index_ready: set = set()
 
 
 class MedLogPatchIn(BaseModel):
@@ -284,19 +278,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             barn_filter(user, {"id": existing["id"], "amended_at": existing.get("amended_at")}), op)
         if not done.matched_count:
             raise HTTPException(409, {"code": "medication_log_changed", "message": "This record just changed. Reload it and try again."})
-
-    async def _ensure_med_occurrence_index() -> None:
-        """Only claimed rows are indexed. As with task completions, a failure is logged and the dose is still recorded."""
-        key = id(db)
-        if key in _med_occurrence_index_ready:
-            return
-        try:
-            await db.medication_logs.create_index(MED_OCCURRENCE_FIELD, unique=True, name=MED_OCCURRENCE_INDEX,
-                                                  partialFilterExpression={MED_OCCURRENCE_FIELD: {"$type": "string"}})
-        except Exception:
-            logger.warning("care: could not ensure index %s; doses are unguarded", MED_OCCURRENCE_INDEX, exc_info=True)
-            return
-        _med_occurrence_index_ready.add(key)
 
     def _med_occurrence(barn_id: Optional[str], medication_id: Optional[str], scheduled_time: Optional[str]) -> str:
         return f"{barn_id}|{medication_id}|{scheduled_time}"
@@ -630,8 +611,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if conflict["state"] != "clear":
             doc["schedule_conflict_state"] = conflict["state"]
             doc["schedule_conflict_details"] = conflict
-        else:
-            await _ensure_med_occurrence_index()
+        elif await care_task_outcomes.ensure_med_occurrence_index(db):
             doc[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], body.medication_id, body.scheduled_time)
         async def lost_the_dose():
             """Someone took this dose between the overlap check and the write."""
@@ -639,7 +619,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 row = await db.medication_logs.find_one(barn_filter(user, {"client_log_id": body.client_log_id}), {"_id": 0})
                 if row:
                     _fr.require_replay_author(row, "completed_by", user)
-                    return clean(row)
+                    return {**clean(row), "duplicate": True}
             held_by = await _classify_medication_log_conflict(
                 barn_id=med["barn_id"], medication_id=body.medication_id, scheduled_time=body.scheduled_time,
                 allow_override=False)
@@ -697,16 +677,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             else:
                 unset["schedule_conflict_state"] = ""
                 unset["schedule_conflict_details"] = ""
-                updates[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], existing.get("medication_id"),
-                                                                incoming["scheduled_time"])
-                await _ensure_med_occurrence_index()
+                if await care_task_outcomes.ensure_med_occurrence_index(db):
+                    updates[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], existing.get("medication_id"),
+                                                                    incoming["scheduled_time"])
         if "status" in incoming:
             status = _validate_med_log_status(incoming["status"])
             _validate_med_log_transition(existing.get("status"), status)
             updates["status"] = status
-            if status == "voided":
-                updates.pop(MED_OCCURRENCE_FIELD, None)
-                unset[MED_OCCURRENCE_FIELD] = ""
+        if updates.get("status", existing.get("status")) == "voided":  # a voided log holds no dose, whatever else changed
+            updates.pop(MED_OCCURRENCE_FIELD, None)
+            unset[MED_OCCURRENCE_FIELD] = ""
         for key in ("scheduled_time", "notes"):
             if key in incoming:
                 updates[key] = incoming[key]
