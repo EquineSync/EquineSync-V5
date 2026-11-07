@@ -333,11 +333,13 @@ async def owner_writes_closed(db, user: Dict[str, Any], horse: Dict[str, Any]) -
     if is_owner_of(user, horse):
         return not await may_write_as_owner(db, user, horse)
     barn_id = horse.get("barn_id") or ""
-    if not await _on_owner_record(db, user.get("id"), horse) or not await known_minor(db, user.get("id"), barn_id):
+    on_record = await _on_owner_record(db, user.get("id"), horse)
+    guards = await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+    if not on_record and not guards:
         return False
-    # Someone of unknown age may be an adult, and a guardian acts for their ward. A known minor doesn't, for anyone.
+    # A known minor acts for nobody. Someone of unknown age may be an adult, and a guardian acts for their ward.
     return await _known_minor(db, user.get("id"), barn_id) \
-        or not await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+        or (on_record and not guards and await known_minor(db, user.get("id"), barn_id))
 
 
 async def asks_from_an_owner_record(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:

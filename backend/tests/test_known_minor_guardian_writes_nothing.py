@@ -10,7 +10,7 @@ import pytest
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import community_help
-from test_c103_minor_owner_writes import _headers, _person, _seed, _transfer
+from test_c103_minor_owner_writes import BARN, _headers, _person, _seed, _transfer
 
 
 def _guardian_of_the_minor(db, client, age):
@@ -80,3 +80,46 @@ def test_community_help_follows_the_same_rule(client, isolated_app_database, age
             mongo.close()
     assert ("h_minor" in asyncio.run(scope(False))) is reads
     assert ("h_minor" in asyncio.run(scope(True))) is writes
+
+
+def _ask_on_the_page(client, uid="young_parent", role="parent"):
+    return client.post("/api/horse-ledger/h_minor/owner-service-requests", headers=_headers(uid, role),
+                       json={"request_type": "question", "message": "Is she eating well?", "request_id": "young-ask-0001"})
+
+
+def _ask_on_the_portal(client, uid="young_parent", role="parent"):
+    headers = _headers(uid, role)
+    source = client.get("/api/editor-sources/service_request_editor", headers=headers, params={"subject_id": BARN}).json()["source_version"]
+    return client.post("/api/editor-commands/service_request_editor/create_owner_request", headers=headers, json={
+        "request_id": "young-portal-0001", "base_version": source, "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"},
+        "data": {"horse_id": "h_minor", "type": "grooming", "details": "Please"}})
+
+
+def _page(client, uid="young_parent", role="parent"):
+    return client.get("/api/horse-ledger/h_minor/owner-summary", headers=_headers(uid, role)).json()
+
+
+def test_a_known_minor_with_a_link_isnt_offered_an_owners_actions(client, isolated_app_database):
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    db = isolated_app_database
+    _seed(db, client)
+    _guardian_of_the_minor(db, client, "minor_13_to_17")
+    page = _page(client)
+    assert page["owner_writes_closed"] is True and page["transfer_closed"] is True
+    refused = _ask_on_the_page(client)
+    assert refused.status_code == 403 and refused.json()["detail"] == "A minor can't do this as an owner. Ask your guardian or the barn."
+    assert db.service_requests.count_documents({"horse_id": "h_minor"}) == 0
+    portal = _ask_on_the_portal(client)
+    assert portal.status_code == 403 and portal.json()["detail"]["code"] == "editor_command_rejected"
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
+
+
+@pytest.mark.parametrize("age", ["adult", "unknown", None])
+def test_a_guardian_who_may_be_an_adult_keeps_the_owners_actions(client, isolated_app_database, age):
+    db = isolated_app_database
+    _seed(db, client)
+    _guardian_of_the_minor(db, client, age)
+    page = _page(client)
+    assert page["owner_writes_closed"] is False and page["transfer_closed"] is False
+    assert _ask_on_the_page(client).status_code == 200
+    assert _ask_on_the_portal(client).status_code == 200
