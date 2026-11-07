@@ -362,7 +362,7 @@ async def _document_on_horse(db, horse: Dict[str, Any], document_id: str) -> Dic
 
 
 async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], document_id: str, *,
-                         sha256: Optional[str] = None, byte_size: Optional[int] = None, viewer: Optional[str] = None) -> Dict[str, Any]:
+                         sha256: Optional[str] = None, byte_size: Optional[int] = None) -> Dict[str, Any]:
     row = await _document_on_horse(db, horse, document_id)
     from core.document_editor_effects import ensure_idle
     ensure_idle(row)
@@ -376,10 +376,10 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
         return safe_document(row)
     if row.get("status") != STATUS_PENDING:
         raise HTTPException(409, "This upload is no longer pending")
-    if viewer == VIEWER_FACILITY:
-        # D-V11: a staff upload becomes a document only while staff filing is on. One already uploaded still finishes
+    if row.get("uploaded_by_role") == VIEWER_FACILITY:
+        # D-V11: a staff upload (by the role stored on the row, whoever calls) becomes a document only while staff filing is on. One already uploaded still finishes
         # what an earlier confirmation left undone (above), so turning the switch off strands nothing.
-        require_uploader(viewer, user)
+        require_uploader(VIEWER_FACILITY, user)
     if byte_size is not None and int(byte_size) != int(row.get("byte_size") or 0):
         raise HTTPException(409, "Uploaded size does not match the intent")
     # FF-31-R001 (COMMS_FEATURES=verified_uploads): the store, not the client, says what arrived.

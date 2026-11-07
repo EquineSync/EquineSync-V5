@@ -128,7 +128,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def confirm_upload(horse_id: str, document_id: str, body: ConfirmIn, request: Request, user=Depends(get_current_user)):
         horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)
         hdocs.refuse_minor_owner(viewer)
-        doc = await hdocs.confirm_upload(db, user, horse, document_id, sha256=body.sha256, byte_size=body.byte_size, viewer=viewer)
+        doc = await hdocs.confirm_upload(db, user, horse, document_id, sha256=body.sha256, byte_size=body.byte_size)
         await audit.record(
             action="horse.document.uploaded", user=user, request=request, barn_id=doc["barn_id"],
             resource_type="horse_document", resource_id=document_id,
