@@ -376,5 +376,7 @@ def test_the_notice_paths_are_mounted_on_the_page():
     # Handover notices sent before they linked to the horse's page.
     assert '<Route path="/providers/succession-requests" element={<Navigate to="/my-horses" replace />} />' in app
     assert '<Route path="/providers/dormant" element={<Navigate to="/my-horses" replace />} />' in app
+    # Where a dormant provider's welcome-back notice lands them.
+    assert '<Route path="/dashboard/service-provider" element={permit(<ServiceProviderDashboard />, ROLE_DASHBOARD_ROLES.serviceProvider)} />' in app
     # Where a handover's acceptance notice lands the successor (core/provider_succession.py _notify default link).
     assert '<Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />' in app

@@ -85,7 +85,9 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
       return true;
     } catch (error) {
       if (!current()) return false;
-      const text = refusal(error, "That could not be saved. Try again.");
+      const text = error?.response?.status === 409   // the server's "reload" is done for them below
+        ? "Their access had already ended."
+        : refusal(error, "That could not be saved. Try again.");
       if ([403, 404, 409].includes(error?.response?.status)) {   // they're back, or someone else ended it first
         toast.error(text);
         onEnded?.();

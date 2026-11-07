@@ -353,7 +353,7 @@ async def _apply_effects(db, row: Dict[str, Any], now: datetime) -> int:
                                  for h in owned))
         await _notify(db, owner_id, row, f"{name} has been inactive for a year",
                       f"{name} has not used EquineSync for a year and still has access to {names}. You can end "
-                      f"their access in one step. Nothing changes unless you do.",
+                      f"their access in one step; until it is ended, nothing changes.",
                       event="provider_dormancy.owner_notice",
                       # Their horse's page, which names every horse the one step ends.
                       link=f"/owner/horses/{min(h['id'] for h in owned)}#provider-dormant",
@@ -399,9 +399,17 @@ async def _owner_scope(db, user: Dict[str, Any], now: datetime, horse_id: Option
     if not uid:
         return {}, {}
     by_id: Dict[str, Dict[str, Any]] = {}
-    # Every open row, not only those whose recorded horses include this one: access added since the
-    # provider went quiet counts too, and the grants below are read live.
-    rows = await db[COLLECTION].find({"status": DORMANT}, {"_id": 0}).to_list(5000)
+    query: Dict[str, Any] = {"status": DORMANT}
+    if horse_id:
+        # Only the providers who hold this horse now, from the two sources _own_grants reads, not the horses
+        # recorded when they went quiet: access given since counts too, and the check below stays live.
+        held = await db[hlg.COLLECTION].distinct("grantee_user_id", {
+            "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_ACTIVE,
+            "horse_id": horse_id})
+        held += await db.horse_provider_assignments.distinct("provider_user_id",
+                                                             {"horse_id": horse_id, "status": "active"})
+        query["provider_user_id"] = {"$in": sorted({p for p in held if isinstance(p, str) and p})}
+    rows = await db[COLLECTION].find(query, {"_id": 0}).to_list(5000)
     scope: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         # Live: a provider who is back (or whose account ended) is not offered as dormant, even before

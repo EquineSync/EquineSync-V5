@@ -214,6 +214,12 @@ def test_a_notice_sent_earlier_opens_the_horses_page_for_an_owner():
     assert link_for(sent, {"role": "trainer"}) == ("/providers/dormant", "Review")      # left as sent: not a role that opens an owner's horse page
 
 
+def test_a_welcome_back_sent_earlier_opens_the_dashboard():
+    from core.notification_links import link_for
+    sent = {"event_type": "provider_dormancy.ended", "link": "/service-provider/listing", "link_label": "Review"}
+    assert link_for(sent, {"role": "veterinarian"}) == ("/dashboard/service-provider", "Review")
+
+
 def test_one_step_revoke_ends_the_providers_own_grants_on_the_owners_horses(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     run(client)

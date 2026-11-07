@@ -98,12 +98,12 @@ test("not now closes the question with nothing sent", async () => {
 });
 
 test.each([
-  [404, "No dormant provider holds access to a horse you own or are guardian for."],
-  [409, "Nothing was left to end; reload."],
-])("a provider who's back, or access someone else ended (%i), says so and reads again", async (status, text) => {
+  [404, "No dormant provider holds access to a horse you own or are guardian for.", "No dormant provider holds access to a horse you own or are guardian for."],
+  [409, "Nothing was left to end; reload.", "Their access had already ended."],
+])("a provider who's back, or access someone else ended (%i), says so and reads again", async (status, detail, text) => {
   const onEnded = jest.fn();
   serve();
-  api.post.mockRejectedValueOnce(refused(status, text));
+  api.post.mockRejectedValueOnce(refused(status, detail));
   show(onEnded);
   fireEvent.click(await screen.findByTestId(`owner-dormant-end-${ID}`));
   serve({ items: [] });
