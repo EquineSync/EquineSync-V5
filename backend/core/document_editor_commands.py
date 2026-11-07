@@ -50,7 +50,7 @@ def certificate_of(job):
     return {'source_id':job['source_id'],'user_id':job['user_id'],'barn_id':job['barn_id']} if job.get('source_id') else {'id':job['id']}
 
 async def attach_preflight(db,user,context,body):
-    horse,viewer=await docs.resolve_horse_for_reader(db,user,context['subject_id']);docs.require_uploader(viewer)
+    horse,viewer=await docs.resolve_horse_for_reader(db,user,context['subject_id']);docs.require_uploader(viewer,user)
     private,key,item=await manifest(db,user,body.private_draft_id,body.private_attachment_id)
     if private['adapter']!='document_editor_upload' or private.get('subject_id')!=horse['id'] or item['state']!='ready':fail(409,'document_source_invalid','Preserve the complete file in this horse document editor first.')
     metadata=json.loads(decrypt(key,private['draft_id'],item['attachment_id'],'manifest',item['manifest']))
@@ -63,6 +63,7 @@ async def attach_preflight(db,user,context,body):
     if body.supersedes_document_id:
         prior=await docs._document_on_horse(db,horse,body.supersedes_document_id)
         if prior.get('kind')!=body.kind or prior.get('status') not in {docs.STATUS_UPLOADED,docs.STATUS_DECLINED} or not body.correction_reason.strip():fail(409,'document_correction','Review the current document and explain its correction.')
+        docs.require_may_correct(viewer,prior,horse)
     return horse,viewer,private,item,metadata
 
 
@@ -79,7 +80,7 @@ def register(router,db,get_current_user):
              'filename':metadata['name'],'mime_type':metadata['type'],'byte_size':metadata['size'],
              'issued_at':docs._clean_date(body.issued_at or None,'issued_at'),'expires_at':docs._clean_date(body.expires_at or None,'expires_at'),
              **docs.issuer_fields(body.issuer),'uploaded_by_user_id':user['id'],'uploaded_by_role':viewer,
-             'uploaded_by_name':user.get('full_name'),'status':docs.STATUS_PENDING,'created_at':now(),'uploaded_at':None,
+             'uploaded_by_name':user.get('full_name'),**(await docs.uploader_fields(db,horse,viewer)),'status':docs.STATUS_PENDING,'created_at':now(),'uploaded_at':None,
              'storage_provider':'protected_recovery','private_draft_id':private['draft_id'],'private_attachment_id':item['attachment_id'],
              'supersedes_document_id':body.supersedes_document_id or None,'correction_reason':body.correction_reason.strip() or None,
              'recovery_request_id':request_id}
