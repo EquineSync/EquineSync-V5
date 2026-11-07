@@ -29,7 +29,7 @@ export default function LessonHorseChoices({ riders = [], horses = [] }) {
   const chosen = riders.some((rider) => rider.id === riderId) ? riderId : riders[0]?.id || "";
 
   // Reads the rider's list. ``settle`` decides what the form shows from the server's row; by default, the row itself.
-  const load = useCallback(async (id, settle = (row) => { setForm(formOf(row)); }) => {
+  const load = useCallback(async (id, settle = (row) => { setForm(formOf(row)); }, unread = null) => {
     if (!id) return;
     const current = capture();
     const turn = ++loads.current; // only the newest load may fill the form
@@ -46,6 +46,7 @@ export default function LessonHorseChoices({ riders = [], horses = [] }) {
       const status = error?.response?.status;
       if (status === 404 && error.response.data?.detail === "Rider not found") { setView(null); setForm(null); setGone(true); }
       else if (status === 403 || status === 404) setHidden(true); // not a trainer, or lessons or the option are off here
+      else if (unread) unread(); // the caller keeps what is on screen
       else { setView(null); setForm(null); setFailed(true); }
     }
   }, [capture, requestConfig]);
@@ -87,7 +88,7 @@ export default function LessonHorseChoices({ riders = [], horses = [] }) {
             setForm(formOf(row));
             setNotice({ ok: false, text: "This rider's lesson horses changed. Review them again." });
           }
-        });
+        }, () => setNotice({ ok: false, text: "We could not confirm that, or read the list back. Your changes are still here; save again." }));
       }
     } finally {
       if (current()) setBusy(false);

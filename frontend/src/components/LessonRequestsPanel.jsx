@@ -48,14 +48,22 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
       // A request on the list arrived, so an attempt with a lost reply is over: replaying its id would only return that
       // old row. A row from an earlier request can match too, which costs nothing for the same reason as above.
       requests.data.requests.forEach((row) => { delete attempts.current[`ask:${row.opening_id}:${row.date}:${row.rider_id}`]; });
-      setView({ times: times.data.times, zone: times.data.barn_timezone, note: requests.data.note, requests: requests.data.requests });
       const pairs = new Map();
       times.data.times.filter((time) => !time.standing_for_rider_id).forEach((time) => (time.for_rider_ids || [])
         .forEach((riderId) => pairs.set(choiceKey(time.opening_id, riderId), { opening_id: time.opening_id, rider_id: riderId })));
-      const read = await Promise.all([...pairs.entries()].map(([pair, params]) => api.get("/my-lessons/horse-choices", { ...requestConfig, params })
+      const readOne = ([pair, params]) => api.get("/my-lessons/horse-choices", { ...requestConfig, params })
         .then((reply) => [pair, reply?.data?.enabled === true && Array.isArray(reply.data.horses) ? { horses: reply.data.horses } : null])
-        .catch((error) => [pair, error?.response && error.response.status < 500 ? null : { failed: true }])));
-      if (latest()) setChoices(Object.fromEntries(read.filter(([, choice]) => choice)));
+        .catch((error) => [pair, error?.response && error.response.status < 500 ? null : { failed: true }, error?.response]);
+      // One read first: with the option switched off the server answers 404 "Not found" (an opening it won't show is
+      // "Opening not found"), and then no other pair is read.
+      const [first, ...rest] = [...pairs.entries()];
+      const firstRead = first ? await readOne(first) : null;
+      const off = firstRead?.[2]?.status === 404 && firstRead[2].data?.detail === "Not found";
+      const read = firstRead ? [firstRead, ...(off ? [] : await Promise.all(rest.map(readOne)))] : [];
+      if (!latest()) return;
+      // The times and their horses together, so no selector shows a list from an earlier load.
+      setChoices(Object.fromEntries(read.filter(([, choice]) => choice).map(([pair, choice]) => [pair, choice])));
+      setView({ times: times.data.times, zone: times.data.barn_timezone, note: requests.data.note, requests: requests.data.requests });
     } catch {
       if (latest()) { setView(null); setFailed(true); }
     }
@@ -64,7 +72,8 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
   const toggle = () => {
     const next = !open;
     setOpen(next);
-    if (next) { setNotice(null); load(); }
+    // Opening reads afresh and shows nothing from before meanwhile, so no time or horse list from an earlier load is offered.
+    if (next) { setNotice(null); setView(null); setChoices({}); load(); }
   };
 
   const send = async (attemptKey, post, done) => {
@@ -106,13 +115,10 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
     const listed = horsesFor(time, riderId);
     return held && !listed.some((horse) => horse.id === held.id) ? [...listed, held] : listed;
   };
-  // The horse on screen: while an attempt is open, the one it sends; otherwise the family's pick. A pick that left the
-  // list matches no option, so the selector reads "Let the trainer choose", and ask() sends no horse for it.
-  const horseFor = (time, riderId) => {
-    const held = heldHorse(time, riderId);
-    if (held !== undefined) return held?.id || TRAINER_CHOOSES;
-    return horsePicked[attemptOf(time, riderId)] || TRAINER_CHOOSES;
-  };
+  // The horse on screen: the family's pick. While an attempt is open the selector is disabled and the pick is the horse
+  // the attempt holds (a pick is cleared only when its request is sent). A pick that left the list matches no option,
+  // so the selector reads "Let the trainer choose", and ask() sends no horse for it.
+  const horseFor = (time, riderId) => horsePicked[attemptOf(time, riderId)] || TRAINER_CHOOSES;
 
   const ask = (time) => {
     const riderId = riderFor(time);
@@ -122,10 +128,11 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
       askHorse.current[attempt] = horsesFor(time, riderId).find((horse) => horse.id === picked) || null;
     }
     const horseId = askHorse.current[attempt]?.id;
+    const sent = (notice) => { setHorsePicked((rows) => Object.fromEntries(Object.entries(rows).filter(([pickKey]) => pickKey !== attempt))); return notice; };
     return send(attempt, (requestId) => api.post("/my-lessons/booking-requests", {
       request_id: requestId, kind: "opening", opening_id: time.opening_id, date: time.date, rider_id: riderId,
       ...(horseId ? { horse_id: horseId } : {}),
-    }, requestConfig), (row) => (row?.status && row.status !== "pending"
+    }, requestConfig), (row) => sent(row?.status && row.status !== "pending"
       ? { ok: false, text: "That request was already answered. Check your requests, then ask again if you still want this time." }
       : { ok: true, text: "Your request is with the trainer. It isn't booked until they confirm it." }));
   };
@@ -171,7 +178,7 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
                       </select>
                       <span className="block text-sm text-equine-inkMuted mt-1">The trainer confirms the horse when they confirm the lesson, and may choose another.</span>
                     </label>}
-                    {choices[choiceKey(time.opening_id, riderFor(time))]?.failed && <p className="text-sm text-equine-inkMuted mt-2">Lesson horses couldn't be loaded, so the trainer will choose one.</p>}
+                    {choices[choiceKey(time.opening_id, riderFor(time))]?.failed && !heldHorse(time, riderFor(time)) && <p className="text-sm text-equine-inkMuted mt-2">Lesson horses couldn't be loaded, so the trainer will choose one.</p>}
                     <button className="btn-primary mt-3" type="button" disabled={busy} onClick={() => ask(time)}>
                       {askable(time).length === 1 ? `Ask for this time for ${riderName(askable(time)[0])}` : "Ask for this time"}
                     </button>
@@ -192,7 +199,7 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
                 <p className="font-medium">{when(request.start_time, view.zone)}</p>
                 <p>{riderName(request.rider_id)}{request.trainer_name ? ` with ${request.trainer_name}` : ""}</p>
                 <p>{STATUS[request.status] || request.status}</p>
-                {request.horse_name && <p className="text-sm text-equine-inkMuted">You asked for {request.horse_name}.</p>}
+                {request.horse_name && <p className="text-sm text-equine-inkMuted">Horse asked for: {request.horse_name}</p>}
                 {request.outside_limits && request.status === "pending" && <p className="text-sm text-equine-inkMuted">This is outside the trainer's usual booking window, so it's theirs to decide.</p>}
                 {request.status === "declined" && request.decision_reason && <p className="text-sm text-equine-inkMuted">{request.decision_reason}</p>}
                 {request.status === "approved" && onBooked && <button className="underline text-sm mt-1" type="button" onClick={onBooked}>Show it in my schedule</button>}

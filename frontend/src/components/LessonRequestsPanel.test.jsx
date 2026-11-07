@@ -156,6 +156,8 @@ test.each([
   await user.click(button);
   expect(replies).toHaveLength(4);
   await act(async () => { replies[2].resolve({ data: { times } }); replies[3].resolve({ data: { requests: [] } }); });
+  await waitFor(() => expect(replies).toHaveLength(5));               // the newest load reads its time's lesson horses too
+  await act(async () => { replies[4].resolve({ data: { enabled: false, horses: [] } }); });
   expect(await screen.findByText("No lesson requests yet.")).toBeInTheDocument();
   await act(async () => { settle(replies[0]); settle(replies[1]); });
   expect(screen.getByText("No lesson requests yet.")).toBeInTheDocument();

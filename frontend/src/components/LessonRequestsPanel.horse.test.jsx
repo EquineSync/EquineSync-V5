@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import LessonRequestsPanel from "./LessonRequestsPanel";
 import { api } from "../lib/api";
@@ -206,7 +206,70 @@ test("a pick for one rider is not sent for another", async () => {
 test("a request names the horse the family asked for", async () => {
   requests = [{ id: "q1", version: 1, status: "pending", rider_id: "r1", start_time: open.start_time, trainer_name: "Tess", horse_id: "h2", horse_name: "Berry" }];
   await openPanel();
-  expect(screen.getByText("You asked for Berry.")).toBeInTheDocument();
+  expect(screen.getByText("Horse asked for: Berry")).toBeInTheDocument();   // true for whoever reads it, not only who asked
+});
+
+test("a held horse is not called the trainer's choice when the reopened read fails", async () => {
+  const user = await openPanel();
+  await user.selectOptions(await screen.findByRole("combobox", { name: /Select a lesson horse/ }), "h2");
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  await user.click(askAda());
+  await screen.findByRole("alert");
+  await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
+  choices = { "o1:r1": new Error("Network Error") };
+  await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
+  await screen.findByText("Your requests");
+  expect(screen.getByRole("combobox", { name: /Select a lesson horse/ })).toHaveValue("h2");
+  expect(screen.queryByText(/so the trainer will choose one/)).not.toBeInTheDocument();
+});
+
+test("the times wait for their horses, so no selector shows an earlier list", async () => {
+  const user = await openPanel();
+  await screen.findByRole("combobox", { name: /Select a lesson horse/ });
+  await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
+  let answer;
+  choices = { "o1:r1": { enabled: true, horses: [APPLE] } };
+  const served = api.get.getMockImplementation();
+  api.get.mockImplementation((url, config) => (url.includes("horse-choices")
+    ? new Promise((resolve) => { answer = () => resolve({ data: choices["o1:r1"] }); }) : served(url, config)));
+  await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
+  await waitFor(() => expect(answer).toBeDefined());
+  expect(screen.getByText("Loading lesson times…")).toBeInTheDocument();
+  expect(selector()).not.toBeInTheDocument();
+  await act(async () => { answer(); });
+  const select = await screen.findByRole("combobox", { name: /Select a lesson horse/ });
+  expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Let the trainer choose", "Apple"]);
+});
+
+test("a pick is cleared once its request is sent, so asking again starts with the trainer's choice", async () => {
+  const user = await openPanel();
+  await user.selectOptions(await screen.findByRole("combobox", { name: /Select a lesson horse/ }), "h2");
+  api.post.mockResolvedValue({ data: {} });
+  const waiting = { id: "q1", version: 1, status: "pending", rider_id: "r1", opening_id: "o1", date: open.date, start_time: open.start_time, trainer_name: "Tess", horse_id: "h2", horse_name: "Berry" };
+  requests = [waiting];
+  await user.click(askAda());
+  await screen.findByText("You've asked for this time.");
+  requests = [];
+  await user.click(screen.getByRole("button", { name: "Withdraw request" }));
+  await screen.findByText("Request withdrawn.");
+  expect(await screen.findByRole("combobox", { name: /Select a lesson horse/ })).toHaveValue("");
+});
+
+test("with the option switched off one read is made, not one per time and rider", async () => {
+  times = [open, both];
+  choices = { "o1:r1": { response: { status: 404, data: { detail: "Not found" } } } };
+  await openPanel();
+  expect(api.get.mock.calls.filter(([url]) => url === "/my-lessons/horse-choices")).toHaveLength(1);
+  expect(selector()).not.toBeInTheDocument();
+});
+
+test("an opening the rider can't ask about doesn't stop the other reads", async () => {
+  times = [open, both];
+  choices = { "o1:r1": { response: { status: 404, data: { detail: "Opening not found" } } }, "o2:r1": { enabled: true, horses: [APPLE] } };
+  await openPanel();
+  expect(api.get.mock.calls.filter(([url]) => url === "/my-lessons/horse-choices").map(([, config]) => config.params))
+    .toEqual([{ opening_id: "o1", rider_id: "r1" }, { opening_id: "o2", rider_id: "r1" }, { opening_id: "o2", rider_id: "r2" }]);
+  expect(screen.getAllByRole("combobox", { name: /Select a lesson horse/ })).toHaveLength(1);
 });
 
 test("a standing time reads no horses", async () => {

@@ -122,6 +122,26 @@ test("a lost reply that never landed keeps the edits, to save again with the sam
   expect(api.put.mock.calls[1][1]).toEqual(api.put.mock.calls[0][1]);
 });
 
+test("a lost reply whose read-back also fails keeps the edits and says so", async () => {
+  rows.r1 = row({ version: 1 });
+  const user = show();
+  await form();
+  await user.click(optIn());
+  await user.click(screen.getByRole("checkbox", { name: "Apple" }));
+  rows.r1 = new Error("Network Error");                            // the network is still down for the read-back
+  api.put.mockRejectedValueOnce(new Error("Network Error"));
+  await user.click(save());
+  expect(await screen.findByRole("alert")).toHaveTextContent("We could not confirm that, or read the list back. Your changes are still here; save again.");
+  expect(optIn()).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Apple" })).toBeChecked();
+  expect(save()).toBeEnabled();
+  rows.r1 = row({ version: 1 });
+  api.put.mockResolvedValue({ data: row({ enabled: true, horse_ids: ["h1"], horses: [{ id: "h1", name: "Apple" }], version: 2 }) });
+  await user.click(save());
+  await waitFor(() => expect(api.put).toHaveBeenCalledTimes(2));
+  expect(api.put.mock.calls[1][1]).toEqual(api.put.mock.calls[0][1]);   // the same version: a save that landed would be refused
+});
+
 test("a lost reply that did land is reported as saved", async () => {
   rows.r1 = row({ version: 1 });
   const user = show();
