@@ -106,7 +106,7 @@ def test_a_replay_of_the_refused_request_is_refused_again_and_writes_nothing(cli
         receipt = await as_(mgr, "get", ACCEPT + "/filer-accept-replay")
         return first.status_code, second.status_code, receipt.status_code, (receipt.json() if receipt.status_code == 200 else {}).get("state")
     first, second, receipt, state = run(db, steps)
-    assert (first, second) == (403, 403) and state != "completed", (receipt, state)
+    assert (first, second) == (403, 403) and receipt == 404, (receipt, state)   # refused in preflight: no receipt at all
     stored = db.horse_documents.find_one({"id": filed["id"]})
     assert stored["status"] == "uploaded" and stored["review"]["state"] == "awaiting"
     assert not stored.get("document_editor_effects"), "a refused request leaves nothing pending on the document"

@@ -7,7 +7,8 @@ With ``CARE_DOCUMENT_REVIEW_ENABLED`` on (lead rulings of 3 Nov 2026), on ``hors
   ``awaiting``.
 * ``GET /documents/review-queue`` lists the uploaded documents awaiting review on the barn's current horses, oldest
   first, for those ``may_review`` lets review that horse. A horse whose owner removed the reader, or that the reader
-  owns (an owner never reviews their own horse's document), is left out. Documents uploaded before the switch went on carry no review and are not queued.
+  owns (an owner never reviews their own horse's document), is left out, and so is any document the reader filed
+  (lead, 7 Nov 2026: whoever filed a document never accepts or declines it; horse_documents.refuse_filer_review). Documents uploaded before the switch went on carry no review and are not queued.
   They read "not reviewed", and staff may accept one from its row.
 * Accepting (the ``document_editor_review`` editor command, with a receipt) records who reviewed it, when, and the
   version accepted (its upload time and content hash), over the version read. It never changes ``status``, so every
