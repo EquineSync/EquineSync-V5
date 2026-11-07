@@ -386,6 +386,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if changed.matched_count != 1: raise HTTPException(409, "Rider identity changed; review the current record.")
         await audit.record(action="rider.age_recorded", user=user, resource_type="rider", resource_id=rider_id,
                            metadata={"minor_status": status, "account_unlinked": "account_user_id" in update})
+        from core import hlc_notices
+        from core.minor_communication import _RIDER_USER_FIELDS
+        await hlc_notices.an_age_was_recorded(db, user_ids=[rider.get(field) for field in _RIDER_USER_FIELDS])
         return {"id": rider_id, **update, "needs_age": False}
 
     @router.put("/riders/{rider_id}/account")

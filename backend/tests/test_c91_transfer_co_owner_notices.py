@@ -192,10 +192,11 @@ def test_the_guardian_of_a_co_owner_finds_it_from_another_barn(client, isolated_
 
 def test_an_earlier_sale_isnt_a_later_owners_to_read(client, isolated_app_database):
     db = isolated_app_database
-    _with_co_owner(db, client, "co")
+    _with_co_owner(db, client)
     assert _transfer(client, "adult", "h_both").status_code in (200, 201)
     row = _row(db)
     assert client.post(f"/api/horse-transfers/{row['id']}/cancel", headers=_headers("adult"), json={}).status_code == 200
+    db.horses.update_one({"id": "h_both"}, {"$set": {"secondary_owner_ids": ["co"]}})   # a co-owner since
     assert client.get(f"/api/horse-transfers/{row['id']}", headers=_headers("co")).status_code == 404
 
 

@@ -630,6 +630,8 @@ def build_router(
             resource_id=link["id"],
         )
         await _release_held_assessment_notices(db, user, barn_id, student_id, request)
+        from core import hlc_notices  # read when used: harnesses stub core modules
+        await hlc_notices.a_guardian_was_linked(db, link.get("guardian_user_id"))
         return link
 
     @router.post("/{student_id}/guardian-consents")
