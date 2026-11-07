@@ -455,6 +455,10 @@ def test_an_ordinary_word_stays_only_in_lower_case(words, expected):
     assert redactor([{"full_name": "Will Lowe"}, {"full_name": "May Lowe"}], ordinary=frozenset({"will", "may"}))(words, None) == expected
 
 
+def test_a_generator_of_riders_masks_like_a_list():
+    assert redactor(rider for rider in LOWE)("Mia rode", None) == "the rider rode"
+
+
 def test_a_rider_whose_whole_name_is_an_ordinary_word_is_still_that_rider():
     assert redactor([{"full_name": "Rose"}], ordinary=frozenset({"rose"}))("minor rose signs", None) == "minor the rider signs"
     assert redactor([{"full_name": "Rose Lowe"}], ordinary=frozenset({"rose"}))("the rose garden", None) == "the rose garden"

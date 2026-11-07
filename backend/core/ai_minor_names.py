@@ -222,6 +222,7 @@ def redactor(riders, *, ordinary=frozenset()):
     followed directly by a personal honorific is withheld with it (花ちゃん). Text is redacted
     before it is shortened, so a cut name cannot leave a fragment behind. The placeholder is left alone, so
     a name part such as "Rider" cannot catch it on a second pass; it reads the same either way."""
+    riders = list(riders)
     bounded, single, free, titled = set(), set(), set(), set()
     # A rider whose whole stored name is one of these words is still that rider.
     ordinary = ordinary - {plain(name.strip()).lower() for rider in riders for name in (rider.get("full_name"), rider.get("preferred_name"),
