@@ -12,10 +12,13 @@ from __future__ import annotations
 import asyncio
 
 import httpx
+import pytest
 from fastapi import FastAPI, Request
+from fastapi.routing import APIRoute
 from starlette.middleware.cors import CORSMiddleware
 
-from core import request_body_limit as rbl
+from core import quick_add_commands, request_body_limit as rbl
+from core.quick_add_commands import COLLECTION
 from core.request_body_limit import RequestBodyLimitMiddleware
 
 
@@ -122,7 +125,9 @@ def test_a_non_http_scope_passes_straight_through():
 
     mw = RequestBodyLimitMiddleware(dummy, default=10, overrides={})
     asyncio.run(mw({"type": "lifespan"}, None, None))
-    assert calls == ["lifespan"]
+    # A socket's upgrade has no body, so even a stray length is no reason to answer it with an http response.
+    asyncio.run(mw({"type": "websocket", "path": "/ws", "headers": [(b"content-length", b"500")]}, None, None))
+    assert calls == ["lifespan", "websocket"]
 
 
 # ---------- env-overridable limits ----------
@@ -146,6 +151,113 @@ def test_the_default_clears_the_largest_bounded_body():
     from core.input_recovery import MAX_BYTES
     assert rbl._DEFAULT_LIMIT > MAX_TEXT_BYTES
     assert rbl._DEFAULT_LIMIT > ((MAX_BYTES + 18) // 3) * 4
+
+
+def test_a_handler_s_own_except_can_t_swallow_the_abort():
+    app = FastAPI()
+
+    @app.post("/hides")
+    async def hides(request: Request):
+        try:
+            await request.body()
+        except Exception:
+            return {"swallowed": True}
+        return {"read": True}
+
+    wrapped = RequestBodyLimitMiddleware(app, default=100, overrides={})
+    assert asyncio.run(_post(wrapped, "/hides", _chunks(b"x" * 60, b"y" * 60))).status_code == 413
+
+
+# ---------- edges of the ASGI contract ----------
+
+def _run(app, *, headers=(), messages=()):
+    sent = []
+    waiting = list(messages)
+
+    async def receive():
+        return waiting.pop(0)
+
+    async def send(message):
+        sent.append(message)
+
+    scope = {"type": "http", "path": "/x", "headers": list(headers)}
+    asyncio.run(RequestBodyLimitMiddleware(app, default=100, overrides={})(scope, receive, send))
+    return sent
+
+
+def test_a_late_over_limit_read_never_sends_a_second_response_start():
+    async def answers_first(scope, receive, send):
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await receive()
+
+    sent = _run(answers_first, messages=[{"type": "http.request", "body": b"x" * 500, "more_body": False}])
+    assert [m["status"] for m in sent if m["type"] == "http.response.start"] == [200]
+
+
+@pytest.mark.parametrize("value", [b"not-a-number", b"", b"1" * 5000], ids=["word", "empty", "too-long-to-read"])
+def test_a_length_that_can_t_be_read_falls_back_to_the_tally(value):
+    async def reads(scope, receive, send):
+        await receive()
+        await send({"type": "http.response.start", "status": 200, "headers": []})
+        await send({"type": "http.response.body", "body": b""})
+
+    over = _run(reads, headers=[(b"content-length", value)], messages=[{"type": "http.request", "body": b"x" * 500, "more_body": False}])
+    assert over[0]["status"] == 413
+    under = _run(reads, headers=[(b"content-length", value)], messages=[{"type": "http.request", "body": b"x" * 50, "more_body": False}])
+    assert under[0]["status"] == 200
+
+
+# ---------- the real app ----------
+
+OVER_DEFAULT = b"x" * (rbl._DEFAULT_LIMIT + 1)
+
+
+def test_every_override_names_a_real_route():
+    import server
+    posts = {route.path for route in server.app.routes if isinstance(route, APIRoute) and "POST" in route.methods}
+    assert set(rbl.path_overrides()) <= posts, "a renamed route would fall to the default without a word"
+    assert {"/api/onboarding/csv-preview", "/api/onboarding/csv-commit"} == set(rbl.path_overrides())
+
+
+@pytest.mark.parametrize("path", ["/api/onboarding/csv-preview", "/api/onboarding/csv-commit"])
+def test_a_real_csv_route_takes_a_body_over_the_default(client, path):
+    response = client.post(path, content=OVER_DEFAULT, headers={"Content-Type": "application/json"})
+    assert response.status_code != 413, response.text
+
+
+def test_a_real_csv_route_still_has_a_ceiling(client):
+    body = b"x" * (8 * 1024 * 1024 + 1)
+    assert client.post("/api/onboarding/csv-preview", content=body, headers={"Content-Type": "application/json"}).status_code == 413
+
+
+def test_a_real_413_carries_cors_and_a_request_id(client):
+    response = client.post("/api/auth/login", content=OVER_DEFAULT, headers={"Content-Type": "application/json", "Origin": "https://app.example.test"})
+    assert response.status_code == 413
+    assert response.headers["access-control-allow-origin"] in ("*", "https://app.example.test")
+    assert response.headers["x-request-id"]
+    assert int(response.headers["content-length"]) == len(response.content)
+
+
+def _chunked():
+    yield b'{"name": "'
+    yield b"x" * rbl._DEFAULT_LIMIT
+    yield b'"}'
+
+
+@pytest.mark.parametrize("body", [OVER_DEFAULT, None], ids=["declared", "chunked"])
+def test_a_quick_add_413_lets_the_form_go_and_leaves_no_receipt(client, isolated_app_database, body):
+    from test_safeguarding_e5a import _headers, _seed
+    _seed(isolated_app_database)
+    headers = {**_headers("e5_mgr", "barn_manager"), "Content-Type": "application/json", "X-Editor-Request-ID": "quick-add-big-body-1"}
+    response = client.post("/api/horses", content=body if body is not None else _chunked(), headers=headers)
+    assert response.status_code == 413 and response.json() == {"detail": "Request body too large.", "code": quick_add_commands.REJECTED}
+    assert int(response.headers["content-length"]) == len(response.content)
+    assert isolated_app_database[COLLECTION].count_documents({}) == 0
+
+
+def test_an_ordinary_413_doesn_t_say_quick_add(client):
+    response = client.post("/api/auth/login", content=OVER_DEFAULT, headers={"Content-Type": "application/json"})
+    assert response.json() == {"detail": "Request body too large."}
 
 
 # ---------- wiring ----------

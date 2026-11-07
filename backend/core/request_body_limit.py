@@ -30,20 +30,28 @@ wrap it, so a 413 still carries the CORS headers a browser needs to read it and
 an ``X-Request-ID`` + completion log line. It still refuses before the handler
 reads the body, because none of the outer middlewares touch the request body.
 
-Per-path overrides (``PATH_OVERRIDES``) raise the ceiling only where a route
+Per-path overrides (``path_overrides``) raise the ceiling only where a route
 legitimately carries a large body. Today that is the two onboarding CSV import
 routes; every other route's own validation keeps its body well under the
 default (the largest bounded body is the ~400 KB DocuSign agreement text, then
-the ~350 KB input-recovery ciphertext). Both limits are env-overridable so ops
-can tune them without a code change.
+the ~350 KB input-recovery ciphertext). File uploads never come through the API:
+the browser PUTs them to storage on a presigned URL. Both limits are
+env-overridable so ops can tune them without a code change.
+
+A provider's webhook is held to the default too. DocuSign Connect can be set in
+the DocuSign account to include documents, which would take its events past it;
+this app reads only the envelope's status, so that setting stays off.
+
+A Quick Add form holds its input until the server says the attempt left nothing
+behind, so a 413 on one carries that marker. It's true every time: the body is
+read before the guard claims a receipt, so a refusal here is before any claim.
 """
 from __future__ import annotations
 
 import os
 
 # Default ceiling for a request body (bytes). 1 MiB clears the largest bounded
-# body (DocuSign agreement text, MAX_TEXT_BYTES = 400_000, plus its JSON
-# envelope) and every webhook event with wide margin.
+# body (DocuSign agreement text, MAX_TEXT_BYTES = 400_000, plus its JSON envelope).
 _DEFAULT_LIMIT = 1 * 1024 * 1024
 
 # The onboarding CSV import carries the whole file as a JSON string with no
@@ -81,15 +89,15 @@ def path_overrides() -> dict[str, int]:
 
 
 _413_BODY = b'{"detail":"Request body too large."}'
-_413_HEADERS = [
-    (b"content-type", b"application/json"),
-    (b"content-length", str(len(_413_BODY)).encode("latin-1")),
-]
+_413_QUICK_ADD_BODY = b'{"detail":"Request body too large.","code":"quick_add_rejected"}'  # quick_add_commands.REJECTED
 
 
-async def _send_413(send) -> None:
-    await send({"type": "http.response.start", "status": 413, "headers": list(_413_HEADERS)})
-    await send({"type": "http.response.body", "body": _413_BODY})
+async def _send_413(scope, send) -> None:
+    quick_add = any(key == b"x-editor-request-id" for key, _value in scope.get("headers", []))
+    body = _413_QUICK_ADD_BODY if quick_add else _413_BODY
+    headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode("latin-1"))]
+    await send({"type": "http.response.start", "status": 413, "headers": headers})
+    await send({"type": "http.response.body", "body": body})
 
 
 class _BodyTooLarge(BaseException):
@@ -126,7 +134,7 @@ class RequestBodyLimitMiddleware:
 
         declared = self._declared_length(scope)
         if declared is not None and declared > limit:
-            await _send_413(send)
+            await _send_413(scope, send)
             return
 
         total = 0
@@ -154,4 +162,4 @@ class RequestBodyLimitMiddleware:
             # already has (it responded before reading the whole body), the
             # oversized read is moot and we let the partial response stand.
             if not response_started:
-                await _send_413(send)
+                await _send_413(scope, send)
