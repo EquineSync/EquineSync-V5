@@ -94,7 +94,7 @@ function ProviderHorsesWorkspace() {
           </div>
         </Card>
       ) : !horses ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading shared horses...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading shared horses...</div></Card>
       ) : (
         <div className="space-y-4">
           {receivedFailed && (

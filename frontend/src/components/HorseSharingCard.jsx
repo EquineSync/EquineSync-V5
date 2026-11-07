@@ -47,7 +47,7 @@ function HorseSharingEditor({ horse, onSaved }) {
     <div className="space-y-2">{horse.groups.map(group => <label key={group.key} className="flex items-center gap-2.5 min-h-[44px]">
       <input type="checkbox" checked={!!groups[group.key]} disabled={minor || editor.busy || editor.locked || Boolean(editor.pending)} onChange={e => setGroups({ ...groups, [group.key]: e.target.checked })} data-testid={`horse-sharing-${horse.horse_id}-${group.key}`} />{group.label}
     </label>)}</div>
-    {minor ? <p className="text-[13px] text-equine-platinum/70 mt-3" data-testid="horse-sharing-minor">Ask your guardian or the barn to change these.</p>
+    {minor ? <p className="text-[13px] text-equine-inkMuted mt-3" data-testid="horse-sharing-minor">Ask your guardian or the barn to change these.</p>
       : <button type="button" className="btn-secondary mt-3" disabled={editor.disabled} onClick={save}>Save sharing choices</button>}
   </div>;
 }

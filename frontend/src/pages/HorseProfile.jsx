@@ -113,7 +113,7 @@ function HorseProfileBody({id,user}) {
   if (unavailable) return <div data-testid="horse-profile-page"><BackLink /><UnavailableState title="This horse isn't available to you" featureHome={{ to: "/horses", label: "Go to Horses" }} /></div>;
   if (!horse && loadFailed) return <div data-testid="horse-profile-page"><BackLink /><div role="status" className="mb-3">This horse could not be loaded.</div>
     <button type="button" className="btn-secondary min-h-[44px]" onClick={retry} data-testid="horse-retry">Try again</button></div>;
-  if (!horse) return <div role="status" className="text-equine-platinum/60" data-testid="horse-loading">Loading…</div>;
+  if (!horse) return <div role="status" className="text-equine-inkMuted" data-testid="horse-loading">Loading…</div>;
 
   return (
     <div data-testid="horse-profile-page">
@@ -178,7 +178,7 @@ function HorseProfileBody({id,user}) {
                 key={t}
                 onClick={() => chooseTab(t)}
                 data-testid={`tab-${t.toLowerCase()}`}
-                className={`px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-platinum/70 hover:bg-equine-soft hover:text-equine-ivory"}`}
+                className={`px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
               >{t}</button>
             ))}
           </div>
@@ -214,7 +214,7 @@ function HorseProfileBody({id,user}) {
       {tab === "Wellness" && <List items={wellness} failed={failedLists.wellness} onRetry={retry} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
       {tab === "Training" && <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />}
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
-      {tab === "Billing" && <Card hover={false}><p className="text-equine-platinum/60">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
+      {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>
         {["admin", "barn_manager"].includes(user?.role) && (
           <Link to={`/horse-transfers?horse_id=${encodeURIComponent(id)}`} className="inline-block mt-3 text-equine-lilac underline min-h-[44px] py-2"
@@ -243,7 +243,7 @@ const Row = ({ title, sub, right }) => (
   <div className="flex items-center justify-between py-4 hairline gap-4">
     <div className="flex-1 min-w-0">
       <div className="text-equine-ivory text-[14.5px]">{title}</div>
-      <div className="text-equine-platinum/60 text-[12.5px] mt-0.5 truncate">{sub}</div>
+      <div className="text-equine-inkMuted text-[12.5px] mt-0.5 truncate">{sub}</div>
     </div>
     <div className="text-equine-silver/80 text-[13px]">{right}</div>
   </div>
@@ -252,13 +252,13 @@ const Row = ({ title, sub, right }) => (
 // FF-01-R010: loading, a failed read and an empty list each say so; only a successful empty read says "No records yet".
 const ListBody = ({ items, failed, onRetry, render }) => {
   if (failed) return (
-    <div role="alert" className="text-equine-platinum/60 text-sm flex items-center gap-3 flex-wrap" data-testid="horse-list-failed">
+    <div role="alert" className="text-equine-inkMuted text-sm flex items-center gap-3 flex-wrap" data-testid="horse-list-failed">
       These records could not be loaded.
       <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry} data-testid="horse-list-retry">Try again</button>
     </div>
   );
-  if (items === undefined) return <div role="status" className="text-equine-platinum/60 text-sm" data-testid="horse-list-loading">Loading…</div>;
-  if (items.length === 0) return <div className="text-equine-platinum/60 text-sm">No records yet.</div>;
+  if (items === undefined) return <div role="status" className="text-equine-inkMuted text-sm" data-testid="horse-list-loading">Loading…</div>;
+  if (items.length === 0) return <div className="text-equine-inkMuted text-sm">No records yet.</div>;
   return items.map((it) => <div key={it.id}>{render(it)}</div>);
 };
 

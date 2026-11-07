@@ -84,7 +84,7 @@ export default function OwnerDocuments() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading documents...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading documents...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -97,7 +97,7 @@ export default function OwnerDocuments() {
         <Empty>
           <FileText strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No documents shared yet</div>
-          <div className="text-[13px] text-equine-platinum/60">Document requests and local acknowledgements will appear here when the barn shares them.</div>
+          <div className="text-[13px] text-equine-inkMuted">Document requests and local acknowledgements will appear here when the barn shares them.</div>
         </Empty>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-5" data-testid="owner-documents-list">

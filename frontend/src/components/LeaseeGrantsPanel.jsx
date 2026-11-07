@@ -133,7 +133,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
 
   const light = tone === "light";
   const text = light ? "text-equine-ink" : "text-equine-silver/90";
-  const muted = light ? "text-equine-inkMuted" : "text-equine-platinum/60";
+  const muted = light ? "text-equine-inkMuted" : "text-equine-inkMuted";
   const rowFrame = light
     ? "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4"
     : "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
