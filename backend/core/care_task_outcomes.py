@@ -293,8 +293,8 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         if row["after"][PROGRESS_FIELD]:
             change["$unset"] = {CLAIM_FIELD: ""}
         elif row["before"][PROGRESS_FIELD]:
-            await ensure_claim_index(db)
-            update[CLAIM_FIELD] = task_id
+            if await ensure_claim_index(db):
+                update[CLAIM_FIELD] = task_id
         try:
             moved = await db.task_completions.update_one(
                 {"id": row["completion_id"], "barn_id": barn_id, "outcome": row["before"]["outcome"],

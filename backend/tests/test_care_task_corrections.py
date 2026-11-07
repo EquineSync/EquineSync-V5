@@ -323,6 +323,19 @@ def test_a_partial_corrected_to_done_takes_the_claim(honest, monkeypatch):
     assert stored[outcomes.CLAIM_FIELD] == "task-feed" and stored[outcomes.PROGRESS_FIELD] is False
 
 
+def test_a_partial_corrected_to_done_takes_no_claim_without_the_index(honest, monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    pid = _complete(db, "task-feed", "groom-claim-p2", "partial", notes="Half")["completion"]["id"]
+
+    async def unavailable(*args, **kwargs):
+        return False
+    monkeypatch.setattr(outcomes, "ensure_claim_index", unavailable)
+    r = _correct(db, GROOM, "task-feed", pid, "done", reason="The rest was given")
+    assert r.status_code == 200, r.text
+    assert outcomes.CLAIM_FIELD not in next(c for c in db.task_completions.rows if c["id"] == pid)
+
+
 def test_a_correction_that_loses_the_claim_race_is_refused(honest, monkeypatch):
     """The index, not only the pre-check: another closer lands after it."""
     from pymongo.errors import DuplicateKeyError
