@@ -5,9 +5,9 @@ import { readFileSync, readdirSync, statSync } from "fs";
 import path from "path";
 import { StatusPill } from "./Primitives";
 
-// Named per tone, so a tone dropped from the map can't pass on neutral's styling. Three tones carry an icon, the rest a dot.
+// Named per tone, so a tone dropped from the map can't pass on neutral's styling. Only urgent carries an icon.
 const TONES = {
-  urgent: "lucide-triangle-alert", warning: "lucide-circle-alert", success: "lucide-check",
+  urgent: "lucide-triangle-alert", warning: null, success: null,
   critical: null, info: null, brass: null, saddle: null, neutral: null,
 };
 const css = readFileSync(path.join(__dirname, "../index.css"), "utf8");
@@ -25,7 +25,7 @@ const label = () => screen.getByText("Planned");
 // The surfaces a label sits on: a card, the tinted panel, Frost White and the navy panel.
 const SURFACES = ["#FFFFFF", "#EAE7F2", "#F7F8FA", "#2E3550"];
 
-test.each(Object.entries(TONES))("%s is a tinted pill with its own mark, and its words read at 4.5:1", (tone, icon) => {
+test.each(Object.entries(TONES))("%s is a tinted pill with its own mark, and its words read at 6.3:1", (tone, icon) => {
   render(<StatusPill tone={tone}>Planned</StatusPill>);
   expect(label()).toHaveAttribute("data-tone", tone);
   expect(label().className).toBe("status-label");
@@ -35,7 +35,15 @@ test.each(Object.entries(TONES))("%s is a tinted pill with its own mark, and its
   else expect(mark).toHaveClass("status-label-dot");
   const { tint, ink } = toneRule(tone);
   [tint, ink].forEach(hex => expect(hex).toBeDefined());   // a rule this can't read would paint nothing
-  expect(contrast(ink, tint)).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(ink, tint)).toBeGreaterThanOrEqual(6.3);   // the brand guide promises 6.3:1 or better
+});
+
+test("the label paints with its tone's colours, edge and ring, and the dot takes the ink", () => {
+  const block = (css.match(/\.status-label \{[^}]*\}/) || [""])[0];
+  expect(block).toMatch(/color: var\(--status-ink\);/);
+  expect(block).toMatch(/background: var\(--status-tint\);/);
+  expect(block).toMatch(/box-shadow: var\(--status-edge, 0 0 0 0 transparent\), var\(--status-ring, 0 0 0 0 transparent\);/);
+  expect(css).toMatch(/\.status-label-dot \{[^}]*background: currentColor;/);
 });
 
 test("each tone has its own colours, so two tones can't quietly share one", () => {
@@ -88,7 +96,7 @@ test("the older dot prop stays off the span, and test hooks still reach it", () 
   expect(label().querySelectorAll(".status-label-dot")).toHaveLength(1);
 });
 
-// Every label carries its own fill, but a pale patch of photo can match a tint, so a label
+// Every label carries its own fill, and a ring keeps its edge visible over the darker parts of a photo, so a label
 // over a photo opts in to the Frost White ring with surface="photo". This reads one file's JSX at a time. It finds a pill inside an absolutely
 // placed box whose positioned parent holds an image, and a pill inside a positioned parent
 // that a full-size absolute image fills. Anything else counts as not over a photo, so it does

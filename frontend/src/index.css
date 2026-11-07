@@ -422,7 +422,7 @@
   .status-label[data-tone="neutral"] { --status-tint: #ECEEF2; --status-ink: #4F5664; }
   /* The solid label is close to navy, so on a navy panel it gets a Frost White ring. */
   .status-label-dark[data-tone="urgent"] { --status-ring: 0 0 0 1px var(--es-frost); }
-  /* On a photo every label gets the ring, because a pale patch of the image can match a tint. */
+  /* On a photo every label gets the ring, so its edge shows over the darker parts of the image. */
   .status-label-photo { --status-ring: 0 0 0 1px var(--es-frost); }
 
   /* ============ Editorial section divider ============ */

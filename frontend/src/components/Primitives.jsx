@@ -1,5 +1,5 @@
 import React from "react";
-import { Check, CircleAlert, TriangleAlert } from "lucide-react";
+import { TriangleAlert } from "lucide-react";
 import FeatureHomeTitle from "./FeatureHomeTitle";
 import BackLink from "./BackLink";
 
@@ -55,15 +55,14 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
 // The jewel ladder (founder, 7 Nov): every label is a tinted pill in its own deep ink, and only urgency adds weight.
 // `urgent` is the one solid label, for something a person must act on now. `warning` adds an amber edge. The colours
 // live in index.css, keyed on data-tone, and sit outside the brand colours by the founder's decision.
-// Three tones carry an icon so they read without colour. The others mean different things on different screens
-// (critical is "expired" on one and "stall rest" on another), so a dot in their ink marks them rather than a picture
-// that could mislead.
-const STATUS_ICONS = { urgent: TriangleAlert, warning: CircleAlert, success: Check };
+// Only `urgent` carries an icon. The other tones mean different things on different screens (success is "done" on
+// one and "planned" on another), so a dot in their ink marks them rather than a picture that could contradict the words.
+const STATUS_ICONS = { urgent: TriangleAlert };
 const STATUS_TONES = ["urgent", "warning", "success", "critical", "info", "brass", "saddle", "neutral"];
 
 export const StatusPill = ({ tone = "info", children, dot, surface, ...rest }) => {
   // `dot` is still accepted from older callers and kept off the span. surface="dark" rings the solid label on a navy
-  // panel; surface="photo" rings every label, because a pale patch of photo can match a tint.
+  // panel; surface="photo" rings every label, so its edge shows over the darker parts of a photo.
   const known = STATUS_TONES.includes(tone) ? tone : "neutral";     // a tone not listed here reads as neutral, never as no styling
   const backing = { dark: " status-label-dark", photo: " status-label-photo" }[surface] || "";
   const Icon = STATUS_ICONS[known];

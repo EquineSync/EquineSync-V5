@@ -59,14 +59,14 @@ Visual language combines: elite stable aesthetics, refined modern SaaS design, u
 | Critical | `#B46A6A` | Muted oxblood — serious states and health warnings. Status labels use their own palette below |
 
 ### Status Labels (the jewel ladder)
-Approved by the founder on 7 Nov 2026 as a status palette outside the colours above. Every label is a tinted pill in its own deep ink, and only urgency adds weight: what a person must act on now is the one solid label, and what needs attention soon has an amber edge. The words always carry the meaning; icons and dots only support them.
+Approved by the founder on 7 Nov 2026 as a status palette outside the colours above. Every label is a tinted pill in its own deep ink, and only urgency adds weight: what a person must act on now is the one solid label, and what needs attention soon has an amber edge. The words always carry the meaning; the icon and dots only support them. Only the urgent label has an icon, because the other tones are used for different meanings on different screens.
 
 | Tone | Fill | Words | Mark | Use |
 |---|---|---|---|---|
 | Urgent | `#9E2B3A` (solid) | `#FFFFFF` | Warning triangle | Someone must act now: overdue, missed, vet called |
-| Warning | `#FCE9BF`, edge `#9A6B00` | `#6E4600` | Alert circle | Needs attention: pending, in review, low stock, a behaviour note |
+| Warning | `#FCE9BF`, edge `#9A6B00` | `#6E4600` | Dot | Needs attention: pending, in review, low stock, a behaviour note |
 | Critical | `#FADDE0` | `#8E2233` | Dot | Serious or negative without the urgent fill: expired, declined, stall rest |
-| Success | `#DDF2E7` | `#17603F` | Check | Done, current or switched on |
+| Success | `#DDF2E7` | `#17603F` | Dot | Done, current or switched on |
 | Info | `#E1E9FB` | `#274690` | Dot | Planned or informational |
 | Brass | `#E2E5F0` | `#2E3550` | Dot | Navy category label |
 | Saddle | `#ECE4F9` | `#5B3A9E` | Dot | Lilac category label, such as lessons |
