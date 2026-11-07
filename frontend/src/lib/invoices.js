@@ -43,12 +43,23 @@ export const dueDateAsLocalDay = (value) => {
 
 export const isPastDue = (inv) => invoiceAgingState(inv) === "past_due";
 
-// A bank transfer that is still settling is already paying the invoice, so nobody has anything to do yet.
-export const paymentSettling = (inv) => inv?.status !== "paid" && inv?.payment_rail === "bank_transfer" && inv?.settlement_status === "processing";
+// A payment already in flight is paying the invoice, so nobody has anything to do yet. The server marks it
+// pending_settlement (billing_projection.py); a processing bank transfer is the same case on rows without a projection.
+export const paymentSettling = (inv) => inv?.status !== "paid" && (inv?.financial_projection?.state === "pending_settlement"
+  || (inv?.payment_rail === "bank_transfer" && inv?.settlement_status === "processing"));
+
+// Nothing is left to collect: a zero balance, or a balance wholly in dispute, which the server keeps out of overdue
+// aging (BPF-REQ-053). A partial dispute still leaves money ageing, so it stays urgent.
+const nothingToCollect = (inv) => {
+  const p = inv?.financial_projection || {};
+  return p.state === "zero_balance" || (p.in_dispute === true && Number.isSafeInteger(p.disputed_amount_cents)
+    && Number.isSafeInteger(p.remaining_service_amount_cents) && p.disputed_amount_cents >= p.remaining_service_amount_cents);
+};
 
 // The solid urgent label (founder, 7 Nov) is for a past-due invoice that still needs someone. It follows the server's
-// aging, never the stored status alone, and stays the quieter critical while a transfer settles or a hold applies.
-export const pastDueTone = (inv, held = false) => (paymentSettling(inv) || held ? "critical" : "urgent");
+// aging, never the stored status alone, and stays the quieter critical while a payment settles, nothing is left to
+// collect, or the screen's own hold applies.
+export const pastDueTone = (inv, held = false) => (paymentSettling(inv) || nothingToCollect(inv) || held ? "critical" : "urgent");
 
 export const statusTone = (s) =>
   s === "paid" ? "success" : s === "overdue" ? "critical" : "info";

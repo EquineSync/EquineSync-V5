@@ -19,13 +19,21 @@ test("legacy basis is qualified and paid/draft records are not reclassified",()=
 
 // Founder, 7 Nov: a past-due invoice that still needs someone is urgent; a settling transfer or a hold keeps it critical.
 test.each([
-  ["past due with nothing in the way", {}, false, "urgent"],
-  ["past due while a bank transfer settles", { payment_rail: "bank_transfer", settlement_status: "processing" }, false, "critical"],
-  ["past due with a hold the screen applies", {}, true, "critical"],
-])("%s is %s", (_, extra, held, tone) => {
+  ["past due with nothing in the way", "urgent", {}, false],
+  ["past due while a bank transfer settles", "critical", { payment_rail: "bank_transfer", settlement_status: "processing" }, false],
+  ["past due with a hold the screen applies", "critical", {}, true],
+])("%s is %s", (_, tone, extra, held) => {
   expect(pastDueTone({ ...row("past_due"), ...extra }, held)).toBe(tone);
 });
 test("a card payment is not a settling transfer", () => {
   expect(paymentSettling({ status: "open", payment_rail: "card", settlement_status: "processing" })).toBe(false);
   expect(paymentSettling({ status: "paid", payment_rail: "bank_transfer", settlement_status: "processing" })).toBe(false);
+});
+test.each([
+  ["the server marks the payment pending settlement", "critical", { financial_projection: { state: "pending_settlement" } }],
+  ["the balance is zero", "critical", { financial_projection: { state: "zero_balance", remaining_service_amount_cents: 0 } }],
+  ["the whole balance is in dispute", "critical", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000 } }],
+  ["only part of the balance is in dispute", "urgent", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000 } }],
+])("a past-due invoice where %s is %s", (_, tone, extra) => {
+  expect(pastDueTone({ ...row("past_due"), ...extra })).toBe(tone);
 });

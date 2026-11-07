@@ -162,9 +162,11 @@ const projection = { version: "invoice-financial-projection-v1", invoice_id: "in
 const pastDueRow = { id: "inv-9", total: 100, status: "open", due_date: "2026-10-16", aging_projection: aging, financial_projection: projection };
 test.each([
   ["a past-due invoice stored as open reads overdue, urgent", pastDueRow, "overdue", "urgent"],
-  ["a past-due invoice whose transfer is settling stays critical", { ...pastDueRow, payment_rail: "bank_transfer", settlement_status: "processing" }, "awaiting bank transfer", "critical"],
+  ["a past-due invoice whose transfer is settling stays critical", { ...pastDueRow, payment_rail: "bank_transfer", settlement_status: "processing",
+    financial_projection: { ...projection, state: "pending_settlement", collectable: false, quote: null, collection_hold: "Payment confirmation is pending; do not pay again." } }, "Needs review", "critical"],
   ["a past-due invoice held for review stays critical", { ...pastDueRow, financial_projection: { ...projection, state: "review_required", collectable: false, quote: null, collection_hold: "This balance needs review." } }, "Needs review", "critical"],
-  ["a past-due invoice with no valid projection stays critical", { ...pastDueRow, financial_projection: null }, "overdue", "critical"],
+  ["a past-due invoice with no valid projection reads Needs review, as on My Bills", { ...pastDueRow, financial_projection: null }, "Needs review", "critical"],
+  ["a past-due invoice whose payment came back says it is overdue", { ...pastDueRow, settlement_status: "returned" }, "overdue · payment returned", "urgent"],
 ])("%s", async (_, row, words, tone) => {
   show("barn", row, "");
   const label = (await screen.findByTestId("invoice-payment-inv-9")).querySelector(".status-label");

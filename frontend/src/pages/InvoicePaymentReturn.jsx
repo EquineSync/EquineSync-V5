@@ -108,7 +108,7 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
                 <div className="text-equine-ink text-[16px]">{kind === "provider" ? (row.branding?.business_name || row.provider_name || "Provider") : "Barn"} invoice</div>
                 <div className="text-[12.5px] text-equine-inkMuted">{row.horse_name ? `${row.horse_name} · ` : ""}{row.due_date ? `Due ${row.due_date}` : ""}</div>
               </div>
-              <StatusPill tone={isPastDue(row) ? pastDueTone(row, !invoiceFinancialProjection(row) || Boolean(row.financial_projection?.collection_hold)) : TONE[row.status] || "neutral"}>{row.financial_projection?.collection_hold ? "Needs review" : processing ? "awaiting bank transfer" : returned ? "payment returned" : isPastDue(row) ? "overdue" : row.status}</StatusPill>
+              <StatusPill tone={isPastDue(row) ? pastDueTone(row, !invoiceFinancialProjection(row) || Boolean(row.financial_projection?.collection_hold)) : TONE[row.status] || "neutral"}>{row.financial_projection?.collection_hold ? "Needs review" : processing ? "awaiting bank transfer" : returned ? (isPastDue(row) ? "overdue · payment returned" : "payment returned") : isPastDue(row) ? (invoiceFinancialProjection(row) ? "overdue" : "Needs review") : row.status}</StatusPill>
             </div>
             {row.platform_service_fee_cents != null && !row.financial_projection?.collection_hold && (
               <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] mb-3 rounded-lg border border-equine-hairline px-3 py-2" data-testid="invoice-payment-receipt">
