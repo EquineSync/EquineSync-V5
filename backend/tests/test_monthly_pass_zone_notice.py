@@ -1,5 +1,7 @@
 """The automatic monthly pass tells a barn's managers it has no time zone, once, and never holds an invoice.
 
+Off unless TRAINING_FEATURES names zone_notice, because it messages real managers.
+
 An invoice issued with no zone can't show overdue status, even if a zone is set later, and this pass has no review step
 where the screen's warning would be read. Real app and MongoDB, run on the app's own loop.
 """
@@ -70,10 +72,23 @@ def test_the_managers_are_told_once_and_can_act_on_it(client, no_zone):
     assert len(notices(no_zone)) == 1
 
 
-def test_off_by_default_it_writes_nothing_and_turning_it_on_tells_the_barn(client, no_zone, monkeypatch):
+def test_off_it_reads_and_writes_nothing_and_turning_it_on_tells_the_barn(client, no_zone, monkeypatch):
+    real_basis, real_members, reads = invoice_aging.current_basis, barn_members.member_ids, []
+
+    async def basis(*args, **kwargs):
+        reads.append("basis")
+        return await real_basis(*args, **kwargs)
+
+    async def members(*args, **kwargs):
+        reads.append("members")
+        return await real_members(*args, **kwargs)
+
+    monkeypatch.setattr(invoice_aging, "current_basis", basis)
+    monkeypatch.setattr(barn_members, "member_ids", members)
     monkeypatch.delenv("TRAINING_FEATURES")
     assert run_pass(client)["barns"] == 1
     assert notices(no_zone) == [] and "zone_notice_at" not in settings(no_zone)
+    assert reads == ["basis"], "only the invoice run's own read: the notice asks nothing while off"
     monkeypatch.setenv("TRAINING_FEATURES", "lessons,practice")
     run_pass(client)
     assert notices(no_zone) == []

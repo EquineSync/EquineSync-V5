@@ -1,4 +1,4 @@
-"""Per-environment switches for Training group features.
+"""Per-environment switches for Training group features, and the billing notice Training built (``zone_notice``).
 
 Staging runs with ``APP_ENV=production`` (docs/PILOT_SUPPORT_RUNBOOK.md), so
 the environment name cannot tell staging from production. Each Training
