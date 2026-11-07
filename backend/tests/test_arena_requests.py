@@ -233,7 +233,7 @@ def test_a_conflict_is_refused_before_the_receipt_with_its_reason_and_the_next_a
     assert refused.status_code == 409, refused.text
     detail = refused.json()["detail"]
     assert detail["code"] == "editor_command_rejected"
-    assert "overlaps another booking" in detail["message"]
+    assert detail["message"] == 'This overlaps "Lesson" in this arena.'
     assert db.registered_editor_command_receipts.count_documents({}) == 0
     assert db.arena_schedule_blocks.find_one({"id": other["id"]})["data"]["start_time"] == "12:00"
     moved = edit_block(client, other["id"], {"status": "maintenance"}, "conflict-0002")
@@ -247,7 +247,7 @@ def test_a_row_status_is_refused_cleanly_beside_a_booking_with_unreadable_times(
     db.arena_schedule_blocks.insert_one({"id": "old_block", "barn_id": BARN, "data": booking(start_time="", end_time="")})
     refused = edit_block(client, made["id"], {"status": "maintenance"}, "conflict-0003")
     assert refused.status_code == 409, refused.text
-    assert "no readable times" in refused.json()["detail"]["message"]
+    assert "no usable times" in refused.json()["detail"]["message"]
     assert db.registered_editor_command_receipts.count_documents({}) == 0
     assert db.arena_schedule_blocks.find_one({"id": made["id"]})["data"]["status"] == "reserved"
 
@@ -256,9 +256,33 @@ def test_each_refusal_says_what_is_true(client, db, monkeypatch):
     monkeypatch.setenv("FACILITY_FEATURES", "arena_holds")
     first = client.post(BLOCKS, headers=h(), json={"data": booking()})
     assert first.status_code == 200, first.text
-    overlap = client.post(BLOCKS, headers=h(), json={"data": booking()})
-    assert overlap.status_code == 409 and "overlaps another booking in this arena" in overlap.json()["detail"]["message"]
-    shared = client.post(BLOCKS, headers=h(), json={"data": booking(booking_mode="shared_arena")})
-    assert shared.status_code == 409 and "no limit set" in shared.json()["detail"]["message"], shared.text
-    unreadable = client.post(BLOCKS, headers=h(), json={"data": booking(start_time="", end_time="")})
-    assert unreadable.status_code == 409 and "no readable times" in unreadable.json()["detail"]["message"], unreadable.text
+    message = lambda **changes: client.post(BLOCKS, headers=h(), json={"data": booking(**changes)}).json()["detail"]["message"]
+    assert message() == 'This overlaps "Lesson" in this arena.'
+    assert "no limit set" in message(booking_mode="shared_arena")
+    assert message(date="2026-11-11", start_time="", end_time="") == "This booking needs a start time and an end time after it."
+    assert message(date="2026-11-11", start_time="11:00", end_time="10:00") == "This booking needs a start time and an end time after it."
+
+
+@pytest.mark.parametrize("extra, expected", [
+    ({"capacity_limit": 5}, "This arena has a limit, but a booking there has no count, so the limit can't be checked."),
+    ({"capacity_limit": 5, "capacity_count": 6}, "This goes over this arena's limit of 5."),
+])
+def test_a_limit_refusal_never_claims_an_overlap_that_is_not_there(extra, expected):
+    from core import arena_admission
+    from routes.backlog import _classify_arena_conflicts
+    conflict = _classify_arena_conflicts({**booking(), **extra}, [])
+    assert conflict["requires_review"] and conflict["overlaps"] == []
+    assert arena_admission.refusal_text(conflict) == expected
+
+
+def test_a_time_that_does_not_exist_is_refused_before_the_receipt_and_writes_no_fence(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_resources,arena_holds")
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/New_York"}})
+    made = client.post(BLOCKS, headers=h(), json={"data": booking(date="2026-03-08", start_time="04:00", end_time="05:00")}).json()
+    fences = list(db.arena_admission_revisions.find({}))
+    refused = edit_block(client, made["id"], {"start_time": "02:30"}, "conflict-0004")
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["detail"]["code"] == "editor_command_rejected"
+    assert db.registered_editor_command_receipts.count_documents({}) == 0
+    assert list(db.arena_admission_revisions.find({})) == fences
+    assert edit_block(client, made["id"], {"status": "maintenance"}, "conflict-0005").status_code == 200

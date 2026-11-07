@@ -74,11 +74,26 @@ def admission_query(barn_id, day, *, exclude_record_id=None, source_request_id=N
     return query
 
 
-REFUSALS = {  # What the person reads. A row on the board can't change its times, so each must hold for a row action too.
-    'times_unknown': 'A booking in this arena that day has no readable times, so this one can\'t be checked.',
-    'capacity_not_configured': 'This overlaps another booking, and this arena has no limit set for sharing.',
-    None: 'This overlaps another booking in this arena or goes over its limit. Clear that booking or choose another time.',
-}
+def refusal_text(conflict):
+    """What the person reads. It says what is true and tells nobody to change times: a row on the board can't."""
+    reason, capacity = conflict.get('reason'), conflict.get('capacity') or {}
+    overlaps = conflict.get('overlaps') or []
+    if reason == 'times_unknown':
+        if any(row.get('times_unknown') for row in overlaps):
+            return "Another booking in this arena that day has no usable times, so this one can't be checked."
+        return 'This booking needs a start time and an end time after it.'
+    if reason == 'capacity_not_configured':
+        return 'This overlaps another booking, and this arena has no limit set for sharing.'
+    if capacity.get('unknown_count'):
+        return "This arena has a limit, but a booking there has no count, so the limit can't be checked."
+    if capacity.get('requires_review'):
+        return f"This goes over this arena's limit of {capacity.get('limit')}."
+    title = next((row.get('title') for row in overlaps if row.get('title')), None)
+    return f'This overlaps "{title}" in this arena.' if title else 'This overlaps another booking in this arena or goes over its limit.'
+
+
+def refused(conflict):
+    return HTTPException(409, {'code': 'calendar_conflict_review_required', 'message': refusal_text(conflict), **conflict})
 
 
 async def classify(db, barn_id, data, session, *, exclude_record_id=None, source_request_id=None, previous=None):
@@ -101,8 +116,7 @@ async def classify(db, barn_id, data, session, *, exclude_record_id=None, source
         rows = arena_resources.with_resource_limit(rows, data)
     conflict = _classify_arena_conflicts(data, rows, exclude_record_id=exclude_record_id)
     if conflict['requires_review']:
-        raise HTTPException(409, {'code': 'calendar_conflict_review_required',
-                                  'message': REFUSALS.get(conflict.get('reason'), REFUSALS[None]), **conflict})
+        raise refused(conflict)
     return {**data, 'conflict_state': conflict['state'], 'conflict_details': conflict}
 
 

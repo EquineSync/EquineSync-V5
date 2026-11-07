@@ -182,3 +182,14 @@ test.each([["trainer", true], ["horse_owner", false]])("a %s reading the board: 
   expect(screen.queryByTestId("arena-row-link-lesson-b1")).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Archive" })).not.toBeInTheDocument();
 });
+
+test("a refused row action's reason reaches the person, wherever the row is on the page", async () => {
+  serve({ blocks: [BLOCK] });
+  mockEditor.error = "This overlaps another booking.";
+  try {
+    render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+    await screen.findByRole("button", { name: "Archive" });
+    expect(toast.error).toHaveBeenCalledWith("This overlaps another booking.");
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  } finally { delete mockEditor.error; }
+});

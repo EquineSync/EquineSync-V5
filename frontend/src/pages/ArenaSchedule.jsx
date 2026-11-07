@@ -86,6 +86,8 @@ export default function ArenaSchedule() {
   const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const savingId = actionEditor.busy ? "pending" : null;
   const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
+  // The status line sits above the board, out of view from a row further down, so the reason comes to the person too.
+  useEffect(() => { if (actionEditor.error) toast.error(actionEditor.error); }, [actionEditor.error]);
 
   const [note, setNote] = useState("");
   const [baseVersion, setBaseVersion] = useState("");
