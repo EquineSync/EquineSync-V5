@@ -137,7 +137,7 @@ export default function Horses() {
                 </div>
                 <div className="absolute bottom-3 left-4 right-4">
                   <div className="font-display text-2xl text-equine-ivory leading-none">{h.name}</div>
-                  <div className="text-[12px] text-equine-inkMuted mt-1.5">
+                  <div className="text-[12px] text-equine-ink mt-1.5">
                     {[h.breed, h.age ? `${h.age}yrs` : null, h.height_hands ? `${h.height_hands}hh` : null]
                       .filter(Boolean).join(" · ")}
                   </div>

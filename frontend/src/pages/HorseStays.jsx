@@ -120,7 +120,7 @@ const SETTLED = ["done", "not_applicable", "skipped"];
 
 const ROLE_COPY = { owner: "Owner", management: "Management", care_staff: "Care staff", trainer: "Trainer" };
 
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
 const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-inkMuted";
 
 // Horse → Arrival & departure. Hidden where the feature is off.
