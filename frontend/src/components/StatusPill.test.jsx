@@ -46,6 +46,12 @@ test("the label paints with its tone's colours, edge and ring, and the dot takes
   expect(css).toMatch(/\.status-label-dot \{[^}]*background: currentColor;/);
 });
 
+test("each label rule appears once, so a later rule can't quietly override what these tests read", () => {
+  const selectors = ["\\.status-label \\{", "\\.status-label-dot \\{", "\\.status-label-dark\\[", "\\.status-label-photo \\{",
+    ...Object.keys(TONES).map(tone => `\\.status-label\\[data-tone="${tone}"\\]`)];
+  for (const selector of selectors) expect([selector, (css.match(new RegExp(selector, "g")) || []).length]).toEqual([selector, 1]);
+});
+
 test("each tone has its own colours, so two tones can't quietly share one", () => {
   const pairs = Object.keys(TONES).map(tone => Object.values(toneRule(tone)).join(" "));
   expect(new Set(pairs).size).toBe(pairs.length);

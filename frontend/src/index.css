@@ -400,7 +400,7 @@
   /* ============ Status labels: the jewel ladder (StatusPill, founder 7 Nov) ============ */
   /* Each tone is a tinted pill in its own deep ink. `urgent` is the one solid label and `warning` the one with an edge,
      so what needs a person stands out first. These colours sit outside the brand palette by the founder's decision;
-     StatusPill.test.jsx holds every pair to 4.5:1 and the warning edge to 3:1. */
+     StatusPill.test.jsx holds the words on every fill to 6.3:1, and the urgent fill and warning edge to 3:1. */
   .status-label {
     @apply inline-flex items-center w-fit gap-1.5 es-label;
     text-transform: none;

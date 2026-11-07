@@ -54,8 +54,8 @@ Visual language combines: elite stable aesthetics, refined modern SaaS design, u
 ### Status Colors
 | Name | Hex | Usage |
 |---|---|---|
-| Success | `#7FA98B` | Muted sage — completed tasks, confirmations, wellness |
-| Warning | `#D7B67A` | Warm warning state — attention-needed, upcoming care, moderate alerts |
+| Success | `#7FA98B` | Muted sage — completed tasks, confirmations, wellness. Status labels use their own palette below |
+| Warning | `#D7B67A` | Warm warning state — attention-needed, upcoming care, moderate alerts. Status labels use their own palette below |
 | Critical | `#B46A6A` | Muted oxblood — serious states and health warnings. Status labels use their own palette below |
 
 ### Status Labels (the jewel ladder)
