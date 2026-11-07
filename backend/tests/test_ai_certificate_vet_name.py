@@ -210,7 +210,7 @@ def test_a_follow_up_offers_the_latest_answer_once():
     assert [row["job_id"] for row in _offers(db)] == ["newer"]
 
 
-@pytest.mark.parametrize("over", [{"certificate_filed_document_id": "hdoc_1"}, {"deleted_at": "2026-11-07T00:00:00+00:00"}])
+@pytest.mark.parametrize("over", [{"certificate_filed": {"document_id": "hdoc_1", "veterinarian_name": NAME}}, {"deleted_at": "2026-11-07T00:00:00+00:00"}])
 def test_a_spent_or_removed_answer_is_not_offered(over):
     db = FakeDb()
     _answered(db, **over)
@@ -225,7 +225,7 @@ def test_a_name_on_a_rejected_draft_is_still_offered():
 
 def test_once_any_draft_of_a_certificate_is_filed_none_of_its_names_is_offered_or_taken():
     db = FakeDb()
-    _answered(db, job_id="filed", certificate_filed_document_id="hdoc_1", typed_at=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
+    _answered(db, job_id="filed", certificate_filed={"document_id": "hdoc_1", "veterinarian_name": NAME}, typed_at=(datetime.now(timezone.utc) - timedelta(hours=1)).isoformat())
     _answered(db, job_id="follow_up")
     assert _offers(db) == []
     db["ai_draft_jobs"].rows[1].pop("certificate_answer")
@@ -252,7 +252,7 @@ def test_at_most_five_are_offered_newest_first():
 
 def test_a_name_already_on_a_document_can_only_be_corrected_there():
     db = FakeDb()
-    _answered(db, certificate_filed_document_id="hdoc_1")
+    _answered(db, certificate_filed={"document_id": "hdoc_1", "veterinarian_name": NAME})
     job = db["ai_draft_jobs"].rows[0]
     with TestClient(app_for(db, USER)) as client:
         assert _post(client, job).status_code == 409

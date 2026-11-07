@@ -42,7 +42,7 @@ async def typed_name_draft(db,user,body):
     job=await db.ai_draft_jobs.find_one({'id':body.certificate_job_id,'user_id':user['id'],'source_type':'care_evidence'},{'_id':0,'id':1,'user_id':1,'barn_id':1,'source_id':1,'certificate_answer':1})
     answer=(job or {}).get('certificate_answer') or {}
     if not answer or ' '.join(body.issuer.split())!=answer.get('veterinarian_name'):return None
-    if await db.ai_draft_jobs.find_one({**certificate_of(job),'certificate_filed_document_id':{'$exists':True}},{'_id':1}):return None
+    if await db.ai_draft_jobs.find_one({**certificate_of(job),'certificate_filed':{'$exists':True}},{'_id':1}):return None
     return job
 
 def certificate_of(job):
@@ -88,7 +88,8 @@ def register(router,db,get_current_user):
         await effects.prepare_attachment(db,user,horse,row,metadata['sha256'])
         try:await db[docs.COLLECTION].insert_one(row)
         except DuplicateKeyError:pass
-        if typed_draft:await db.ai_draft_jobs.update_many(certificate_of(typed_draft),{'$set':{'certificate_filed_document_id':identity}})
+        if typed_draft:   # the first document to use a certificate's name keeps it; each draft says which name that was
+            await db.ai_draft_jobs.update_many({**certificate_of(typed_draft),'certificate_filed':{'$exists':False}},{'$set':{'certificate_filed':{'document_id':identity,'veterinarian_name':typed_draft['certificate_answer']['veterinarian_name']}}})
         persisted=await db[docs.COLLECTION].find_one({'id':identity})
         result=await effects.repair(db,docs.COLLECTION,persisted,effects.effect_id(user,'attach',request_id))
         await record_audit(db,user,request,horse,result,'uploaded')

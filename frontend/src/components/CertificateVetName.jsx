@@ -24,7 +24,7 @@ export default function CertificateVetName({ job, earlierName = "" }) {
 
   if (!asksVetName(job)) return null;
   const testid = `certificate-vet-name-${job.id}`;
-  if (job.certificate_filed_document_id) return <p className="mb-4 text-[13px]" data-testid={testid}>Vet's name {saved} was added to the horse's documents, as you typed it.</p>;
+  if (job.certificate_filed) return <p className="mb-4 text-[13px]" data-testid={testid}>This certificate's vet's name, {job.certificate_filed.veterinarian_name}, is on the horse's documents as you typed it. Correct it there.</p>;
   const question = (job.draft_result.review_questions || []).find(isVetNameQuestion) || "What is the veterinarian's name on this certificate?";
   const save = async () => {
     setBusy(true); setError("");

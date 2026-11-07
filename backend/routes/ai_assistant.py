@@ -553,7 +553,7 @@ def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "provider_file_cleanup": cleanup_projection(doc),
         **({"capture_origin": doc["capture_origin"]} if doc.get("capture_origin") else {}),
         **({"certificate_answer": doc["certificate_answer"]} if doc.get("certificate_answer") else {}),
-        **({"certificate_filed_document_id": doc["certificate_filed_document_id"]} if doc.get("certificate_filed_document_id") else {}),
+        **({"certificate_filed": doc["certificate_filed"]} if doc.get("certificate_filed") else {}),
     }
 
 
@@ -1502,7 +1502,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         """A document holds this certificate's typed name (core/document_editor_commands marks every draft of it)."""
         from core.document_editor_commands import certificate_of
         return bool(await db[AI_JOB_COLLECTION].find_one(
-            {**certificate_of(job), "certificate_filed_document_id": {"$exists": True}}, {"_id": 1}))
+            {**certificate_of(job), "certificate_filed": {"$exists": True}}, {"_id": 1}))
 
     @router.get("/certificate-answers")
     async def unused_certificate_answers(user=Depends(get_current_user)):

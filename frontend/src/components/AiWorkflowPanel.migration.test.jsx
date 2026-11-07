@@ -109,3 +109,11 @@ test("no vet's name asked for, no such line", async () => {
   await open();
   expect(screen.queryByText(/put the vet's name in the box above/)).not.toBeInTheDocument();
 });
+
+test("once the certificate's name is on the horse's documents, the box and its warning give way to which name it was", async () => {
+  const unread = { care_evidence: { observations: [], certificate: { type: "coggins", veterinarian_name: null, veterinarian_name_clear: false } }, review_questions: [] };
+  current = workflow({ sources: [source({ job: { ...job, id: "job3", draft_result: unread, certificate_filed: { document_id: "hdoc_1", veterinarian_name: "Dr. Pell" } } })] });
+  await open();
+  expect(screen.getByTestId("certificate-vet-name-job3")).toHaveTextContent("Dr. Pell, is on the horse's documents");
+  expect(screen.queryByText(/put the vet's name in the box above/)).not.toBeInTheDocument();
+});

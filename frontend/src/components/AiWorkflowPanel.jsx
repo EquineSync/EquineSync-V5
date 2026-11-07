@@ -429,7 +429,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           <MigrationSourceReview job={source.job} earlierVetName={[...(source.conversation || [])].reverse().map(turn => turn.job?.certificate_answer?.veterinarian_name).find(Boolean)} />
           {source.capabilities?.can_clarify && <fieldset disabled={!recovery.ready || Boolean(generating)} className="space-y-2">
             <label className="block">Clarification for {source.label}<textarea className={input} maxLength={400} value={local.clarification || ""} onChange={event => changeSource(source, { clarification: event.target.value })} /></label>
-            {asksVetName(source.job) && <p>A clarification goes to AI, so put the vet's name in the box above, not here.</p>}
+            {asksVetName(source.job) && !source.job.certificate_filed && <p>A clarification goes to AI, so put the vet's name in the box above, not here.</p>}
             <p>A follow-up uses the same supplied source and a bounded excerpt of the previous response. It may use AI allowance; it does not apply care instructions. At most three extraction attempts are available for this source.</p>
             <button className={button} disabled={!local.clarification?.trim() || local.clarification.length > 400 || !source.job?.output_version} onClick={() => command("clarify", { source_slot_id: source.id, expected_source_version: source.version, expected_output_version: source.job.output_version, clarification: local.clarification }, `generate:${source.id}`)}>Ask follow-up for {source.label}</button>
           </fieldset>}
