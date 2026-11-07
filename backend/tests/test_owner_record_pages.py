@@ -43,6 +43,7 @@ def test_an_adult_on_an_owner_record_opens_their_horse_and_asks_the_barn(client,
     assert client.get(f"/api/horse-ledger/{horse}/care-plan-changes", headers=_headers("person", role)).status_code == 200
     asked = _ask(client, horse, "person", role)
     assert asked.status_code == 200, asked.text
+    assert len(client.get(f"/api/horse-ledger/{horse}/owner-service-requests", headers=_headers("person", role)).json()["items"]) == 1
 
 
 @pytest.mark.parametrize("record_is", ["an_adults", "a_minors"])
@@ -93,15 +94,6 @@ def test_owners_see_each_others_requests_through_a_record(client, isolated_app_d
     assert len(seen) == 1
 
 
-def test_an_owner_on_the_removed_list_isnt_removed_through_a_record(client, isolated_app_database):
-    """FD-27 removes a custodian, and someone on an owner record is an owner."""
-    db = isolated_app_database
-    _seed(db, client)
-    horse = _on_record(db, "person")
-    db.horses.update_one({"id": horse}, {"$set": {"removed_custodian_user_ids": ["person"]}})
-    assert client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=_headers("person")).status_code == 200
-
-
 def test_the_list_stays_in_their_barn(client, isolated_app_database):
     db = isolated_app_database
     _seed(db, client)
@@ -135,3 +127,61 @@ def test_a_payer_doesnt_make_a_minors_record_an_adults(client, isolated_app_data
             mongo.close()
     assert asyncio.run(names("rec_paid")) is True
     assert asyncio.run(names("rec_both")) is False
+
+
+def _portal_request(client, horse, uid, role, kind="grooming"):
+    """The Owner Portal's "Request a service", which goes through the editor command, not the owner page's POST."""
+    headers = _headers(uid, role)
+    source = client.get("/api/editor-sources/service_request_editor", headers=headers, params={"subject_id": BARN}).json()["source_version"]
+    return client.post("/api/editor-commands/service_request_editor/create_owner_request", headers=headers, json={
+        "request_id": "record-portal-0001", "base_version": source, "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"},
+        "data": {"horse_id": horse, "type": kind, "details": "Please"}})
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "parent"])
+def test_the_portals_request_works_for_the_horse_it_lists(client, isolated_app_database, role):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "person", role)
+    assert horse in {h["id"] for h in client.get("/api/owner-portal/horses", headers=_headers("person", role)).json()["items"]}
+    asked = _portal_request(client, horse, "person", role)
+    assert asked.status_code == 200, asked.text
+
+
+def test_a_payer_cant_use_the_portals_request(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "account_only", field="account_user_id")
+    assert _portal_request(client, horse, "account_only", "horse_owner").status_code == 404
+
+
+def test_a_guardian_of_unknown_age_on_a_record_still_asks_the_barn(client, isolated_app_database):
+    """Their own age doesn't stop them acting for their ward, as may_write_as_owner has it."""
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.update_one({"id": "guardian"}, {"$set": {"minor_status": "unknown"}})
+    db.owners.insert_one({"id": "rec_guardian", "barn_id": BARN, "name": "Guardian", "user_id": "guardian"})
+    db.horses.insert_one({"id": "h_ward", "barn_id": BARN, "name": "Ward's", "status": "active", "owner_id": "minor", "secondary_owner_ids": ["rec_guardian"]})
+    summary = client.get("/api/horse-ledger/h_ward/owner-summary", headers=_headers("guardian", "parent")).json()
+    assert summary["owner_writes_closed"] is False
+    assert _ask(client, "h_ward", "guardian", "parent").status_code == 200
+
+
+def test_a_recurring_order_can_name_a_horse_on_their_record_and_never_a_payers(client, isolated_app_database):
+    from core import consumable_recommendations as orders
+    from fastapi import HTTPException
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _on_record(db, "person")
+    paid = _on_record(db, "account_only", field="account_user_id")
+
+    async def named(uid, horse_id):
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await orders._owned_horse(mongo[db.name], {"id": uid}, horse_id)
+        finally:
+            mongo.close()
+    assert asyncio.run(named("person", horse))["id"] == horse
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(named("account_only", paid))
+    assert refused.value.status_code == 422

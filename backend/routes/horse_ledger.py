@@ -57,7 +57,7 @@ from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
 from core import leasee_grants as fd08  # FF-07-R004: lessee reads go through the lease
-from core.horse_ledger_grants import is_removed_custodian, owns_in_own_right, removed_from_horse
+from core.horse_ledger_grants import is_removed_custodian, owns_in_own_right
 from core.horse_scope import NOT_MERGED
 from core.provider_lessee_reads import is_active_lessee
 from routes.admin_portal._helpers import _redact_stripe_in_string
@@ -2602,7 +2602,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         behind = await fd08.people_behind(db, owners)   # requests sit under the person, not the owner record that names them
         people = {*owners, *behind, *await fd08.owner_guardians(db, sorted({*owners, *behind}), horse.get("barn_id"))}
         role = (user.get("role") or "").strip().lower()
-        if role not in {"horse_owner", "parent"} and not _rider_owner(user, horse) and not await _rider_guardian(user, horse):
+        if role not in {"horse_owner", "parent", "rider"} or (
+                role == "rider" and not await owns_in_own_right(db, user, horse) and not await _rider_guardian(user, horse)):
             return sorted(people)   # the staff preview
         if is_removed_custodian(user, horse):
             return [user["id"]]   # FD-27: a removed guardian keeps what they wrote and reads nobody else's
@@ -2703,7 +2704,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Not found.")
         # The staff owner-preview is a horse read too. It cannot restore
         # access that the owner ended through the FD-27 custodian removal.
-        if await removed_from_horse(db, user, horse):
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
         if role in {"horse_owner", "parent"} or (role == "rider" and await owns_in_own_right(db, user, horse)) \
@@ -2939,7 +2940,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if (user.get("role") or "").strip().lower() not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner/guardian-only.")
         horse = await _load_horse_for_owner_or_404(horse_id, user)   # a rider only for a horse they own
-        if await removed_from_horse(db, user, horse):
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Not found.")
         return horse
 
@@ -2951,7 +2952,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if fd08.is_owner_of(user, horse):
             return not await fd08.may_write_as_owner(db, user, horse)
         return await fd08._on_owner_record(db, user.get("id"), horse) \
-            and await fd08.known_minor(db, user.get("id"), horse.get("barn_id") or "")
+            and await fd08.known_minor(db, user.get("id"), horse.get("barn_id") or "") \
+            and not await _is_known_guardian_for(user, horse)   # as may_write_as_owner lets a guardian through
 
     async def _refuse_a_minor_owner(user, horse):
         if await _owner_writes_closed(user, horse):
@@ -3067,7 +3069,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "source": "owner_care_ledger",
         }
         owner_response = False
-        if role in {"horse_owner", "parent"} or _rider_owner(user, horse) or await _rider_guardian(user, horse):
+        if role in {"horse_owner", "parent"} or (role == "rider" and await owns_in_own_right(db, user, horse)) \
+                or await _rider_guardian(user, horse):
             if not await _can_use_owner_request_contract(user, horse):
                 raise HTTPException(404, "Not found.")
             q["owner_user_id"] = {"$in": await _request_owner_ids(user, horse)}

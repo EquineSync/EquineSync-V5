@@ -6,7 +6,6 @@ from core.editor_commands import register_editor_command,version
 from core import recovery_notifications as recovery,barn_scope
 from core.tenancy import barn_filter,resolve_barn_id
 from core.horse_scope import horse_read_filter
-from core.leasee_grants import is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 active_command=ContextVar('service_editor_command',default=None)
 class ServiceForm(BaseModel):
@@ -33,7 +32,8 @@ async def authorize_horse(db,user,horse_id):
     # FF-07-R004: a lessee through the lease itself, as routes/operations create_sr.
     # B7-5: a minor owner's verified guardian through a link that stands, never the horse record's guardian fields.
     from core import care_item_instructions as cii
-    if not horse or (not barn_scope.is_barn_staff(user) and not (is_owner_of(user,horse) or horse.get('rider_user_id')==uid or uid in horse.get('rider_user_ids',[]) or await is_active_lessee(db,user,horse) or await cii.guardian_of_minor_owner(db,user,horse,horse.get('barn_id') or ''))):raise HTTPException(404,'Horse not found')
+    from core.horse_ledger_grants import owns_in_own_right  # FF-07-R001: someone on an owner record owns it; never a payer
+    if not horse or (not barn_scope.is_barn_staff(user) and not (await owns_in_own_right(db,user,horse) or horse.get('rider_user_id')==uid or uid in horse.get('rider_user_ids',[]) or await is_active_lessee(db,user,horse) or await cii.guardian_of_minor_owner(db,user,horse,horse.get('barn_id') or ''))):raise HTTPException(404,'Horse not found')
     return horse
 async def verify_source(db,user,base):
     if version(await request_source(db,user))!=base:raise HTTPException(409,'The service request list changed. Review it before submitting.')

@@ -469,9 +469,9 @@ async def _owned_horse(db, user: Dict[str, Any], horse_id: Any) -> Optional[Dict
         return None
     if not isinstance(horse_id, str) or not horse_id.strip():
         raise HTTPException(422, "horse_id is a horse id or null.")
-    from core.horse_documents import owner_user_ids
+    from core.horse_ledger_grants import owns_in_own_right
     horse = await db.horses.find_one({"id": horse_id, "archived_at": {"$exists": False}}, {"_id": 0})
-    if not horse or user.get("id") not in owner_user_ids(horse):
+    if not horse or not await owns_in_own_right(db, user, horse):
         raise HTTPException(422, "A recurring order can name only a horse you own.")
     return {"id": horse["id"], "name": horse.get("name")}
 
