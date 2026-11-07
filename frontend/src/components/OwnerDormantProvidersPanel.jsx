@@ -46,13 +46,14 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
   const [acting, setActing] = useState(null);
   const [notice, setNotice] = useState(null);
   const [failed, setFailed] = useState(false);
+  const [failedFor, setFailedFor] = useState(null);   // the arrival the failed read was made for
   const panel = useRef(null);
   const reads = useRef(0);   // only the latest read lands
   const { hash, key } = useLocation();
   const landing = hash === "#provider-dormant" ? key : null;   // each arrival, even from this same page, as the bell's is
   const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); });
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (arrival = null) => {
     const current = capture();
     const read = ++reads.current;
     const latest = () => current() && read === reads.current;
@@ -64,13 +65,13 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
     } catch (error) {
       if (!latest()) return;
       if ([403, 404].includes(error?.response?.status)) { setItems(null); setFailed(false); }   // off, or not for this reader
-      else setFailed(true);
+      else { setFailed(true); setFailedFor(arrival); }
     }
   }, [horseId, capture, requestConfig]);
-  useEffect(() => { load(); }, [load, landing]);
+  useEffect(() => { load(landing); }, [load, landing]);
 
   const ready = Boolean(items?.length);
-  const failedLanding = failed && !ready && landing !== null;
+  const failedLanding = failed && !ready && landing !== null && failedFor === landing;
   useEffect(() => {
     if ((ready || failedLanding) && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" });
   }, [ready, failedLanding, landing]);
@@ -84,7 +85,7 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
       if (!current()) return false;
       toast.success(`${nameOf(item)}'s own access has ended.`);
       onEnded?.();
-      await load();
+      await load(landing);
       return true;
     } catch (error) {
       if (!current()) return false;
@@ -93,9 +94,9 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
       if ([403, 404, 409].includes(error?.response?.status)) {
         toast.error("That had already changed, so nothing was ended.");
         onEnded?.();
-        await load();
+        await load(landing);
       } else {
-        setNotice({ id: item.provider_user_id, text: refusal(error, "That could not be saved. Try again.") });
+        setNotice({ id: item.provider_user_id, text: refusal(error, "That couldn't be confirmed. Try again.") });
       }
       return false;
     } finally {
@@ -108,7 +109,7 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
     return (
       <section ref={panel} id="provider-dormant" data-testid="owner-dormant-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
         <p className="text-[13px] text-equine-ivory">This couldn't be loaded.</p>
-        <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try again</button>
+        <button type="button" className="btn-secondary mt-2" onClick={() => load(landing)}>Try again</button>
       </section>
     );
   }
@@ -118,7 +119,7 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
       <div className="label-eyebrow mb-2">Inactive provider</div>
       {failed && (
         <p className="mb-2 text-[13px] text-equine-clay" data-testid="owner-dormant-stale">
-          This may be out of date. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+          This may be out of date. <button type="button" className="underline" onClick={() => load(landing)}>Try again</button>
         </p>
       )}
       <ul className="space-y-3">

@@ -50,6 +50,34 @@ test("reads this horse's and names the provider and the horse", async () => {
   expect(row).toHaveTextContent(`${item.provider_name} hasn't used EquineSync for a year and still has access to ${item.horses[0].horse_name}.`);
   expect(row).not.toHaveTextContent("unless");   // a grant can lapse, or a co-owner end it: no promise either way
   expect(api.get.mock.calls[0][1].params).toEqual({ horse_id: HORSE });
+  expect(window.HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled();   // not a notice's arrival
+});
+
+test("the server's own refusal shows beside the row", async () => {
+  serve();
+  api.post.mockRejectedValueOnce(refused(429, "Too many requests. Try again in a minute."));
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-dormant-end-${ID}`));
+  fireEvent.click(screen.getByTestId(`owner-dormant-yes-${ID}`));
+  expect(await screen.findByTestId("owner-dormant-notice")).toHaveTextContent("Too many requests. Try again in a minute.");
+  expect(toast.error).not.toHaveBeenCalled();
+});
+
+test("an earlier read's failure isn't shown on a notice's arrival while its own read runs", async () => {
+  const Bell = () => { const go = useNavigate(); return <button type="button" onClick={() => go(LANDING)}>Bell</button>; };
+  api.get.mockRejectedValueOnce(new Error("Network Error"));
+  let answer;
+  api.get.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  render(<MemoryRouter initialEntries={[`/owner/horses/${HORSE}`]}><Bell /><OwnerDormantProvidersPanel horseId={HORSE} /></MemoryRouter>);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(1));
+  await act(async () => { await settle(); });
+  fireEvent.click(screen.getByText("Bell"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(screen.queryByTestId("owner-dormant-failed")).toBeNull();
+  expect(window.HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled();
+  await act(async () => { answer({ data: { items: [] } }); await settle(); });
+  expect(screen.queryByTestId("owner-dormant-failed")).toBeNull();
+  expect(window.HTMLElement.prototype.scrollIntoView).not.toHaveBeenCalled();
 });
 
 test("names every horse the one step ends, here and when asking", async () => {
@@ -123,7 +151,7 @@ test("a failure keeps the question open, says so beside it, and tells the page n
   show(onEnded);
   fireEvent.click(await screen.findByTestId(`owner-dormant-end-${ID}`));
   fireEvent.click(screen.getByTestId(`owner-dormant-yes-${ID}`));
-  expect(await screen.findByTestId("owner-dormant-notice")).toHaveTextContent("That could not be saved. Try again.");
+  expect(await screen.findByTestId("owner-dormant-notice")).toHaveTextContent("That couldn't be confirmed. Try again.");
   expect(screen.getByTestId(`owner-dormant-confirm-${ID}`)).toBeInTheDocument();
   expect(onEnded).not.toHaveBeenCalled();
   expect(api.get).toHaveBeenCalledTimes(1);
