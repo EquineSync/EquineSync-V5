@@ -198,7 +198,13 @@ test("a released row action reloads the board, so the version is read again befo
   serve({ blocks: [BLOCK] });
   render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
   await screen.findByRole("button", { name: "Archive" });
-  const reads = api.get.mock.calls.filter(([url]) => url === "/feature-modules/arena-schedule").length;
-  await act(async () => { await mockEditorOptions.onRejected(); });
-  expect(api.get.mock.calls.filter(([url]) => url === "/feature-modules/arena-schedule").length).toBe(reads + 1);
+  const order = [];
+  const refresh = mockEditor.refreshSource;
+  mockEditor.refreshSource = async () => { order.push("version"); };
+  const rows = api.get.getMockImplementation();
+  api.get.mockImplementation((url, ...rest) => { if (url === "/feature-modules/arena-schedule") order.push("rows"); return rows(url, ...rest); });
+  try {
+    await act(async () => { await mockEditorOptions.onRejected(); });
+    expect(order).toEqual(["version", "rows"]);
+  } finally { mockEditor.refreshSource = refresh; }
 });
