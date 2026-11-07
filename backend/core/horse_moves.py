@@ -52,6 +52,23 @@ OPEN_STATUSES = ("awaiting_owner", "awaiting_destination", "awaiting_new_trainer
 # arrives somewhere new.
 _CLEARED_ON_ARRIVAL = ("stall", "turnout_group", "turnout_schedule", "trainer_id", "trainer_user_id", "trainer_name", "rider_id", "rider_name",
                        "removed_custodian_user_ids")
+
+
+def _removals_on_arrival(horse: Dict[str, Any], source: Optional[str], destination: Optional[str]) -> Dict[str, Any]:
+    """FD-27 with FD-49: someone the owner removed stays fenced from what the old barn kept, and starts clean at the new
+    one. A horse that comes back brings that barn's removals with it."""
+    from core.horse_scope import LEFT_BEHIND_FIELD, left_behind
+    earlier = horse.get(LEFT_BEHIND_FIELD) or []
+    coming_back = left_behind(destination, "")
+    removed = horse.get("removed_custodian_user_ids") or []
+    if not earlier and not removed:
+        return {}
+    kept = [entry for entry in earlier if not entry.startswith(coming_back)]
+    kept += [entry for entry in (left_behind(source, uid) for uid in removed) if entry not in kept]
+    back = [entry[len(coming_back):] for entry in earlier if entry.startswith(coming_back)]
+    return {LEFT_BEHIND_FIELD: kept, **({"removed_custodian_user_ids": back} if back else {})}
+
+
 # What travels in each health record. Anything not named here stays behind.
 CARRIED_FIELDS: Dict[str, tuple] = {
     "medications": ("name", "dosage", "route", "frequency", "start_date", "end_date", "prescribing_vet", "notes", "times"),
@@ -444,6 +461,7 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     # 2. The horse, its passport and its equipment go; barn details are cleared.
     horse_update: Dict[str, Any] = {"barn_id": destination, "moved_from_barn_id": source, "moved_at": now, "move_id": row["id"]}
     horse_update.update({field: None for field in _CLEARED_ON_ARRIVAL if field in horse})
+    horse_update.update(_removals_on_arrival(horse, source, destination))
     if barn_scope.role_of(user) == "trainer":
         horse_update.update({"trainer_id": user.get("id"), "trainer_name": _name(user)})
     await te.update_one(db, "horses", {"id": horse["id"], **({"barn_id": source, "move_in_progress_id": row["id"]} if te.CURRENT.get() else {})}, {"$set": horse_update, "$unset": {"move_in_progress_id": ""}})

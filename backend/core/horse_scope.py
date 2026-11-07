@@ -43,6 +43,9 @@ from core.tenancy import barn_filter, resolve_barn_id
 
 HORSE_NOT_FOUND = "Horse not found"
 
+# Who stays fenced from what a barn kept when a horse left it: "barn|person". The removal itself is cleared on arrival.
+LEFT_BEHIND_FIELD = "left_behind_removals"
+
 
 def removed_custodian_exclusion(user: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """The ``horses`` clause that hides a horse from a custodian its owner removed, never from one of its owners
@@ -87,14 +90,21 @@ async def account_horse_read_filter(
     return with_fence(await account_barn_filter(db, user, account_id=account_id, extra=extra), user)
 
 
+def left_behind(barn_id: Optional[str], user_id: Optional[str]) -> str:
+    """One entry of ``LEFT_BEHIND_FIELD``: this person stays fenced from what this barn kept when the horse moved on."""
+    return f"{barn_id}|{user_id}"
+
+
 async def fenced_horse_ids(db, user: Optional[Dict[str, Any]], barn_id: Optional[str] = None) -> List[str]:
     """Ids of the horses in the caller's barn (or ``barn_id``, the facility a read resolved) whose owner removed the
-    caller. A horse the caller owns is never one of them."""
+    caller, and of horses that have left it with that removal standing, whose rows stayed behind there (FD-27 with
+    FD-49). A horse the caller owns is never one of them."""
     user_id = (user or {}).get("id")
     if not user_id:
         return []
+    barn = barn_id or resolve_barn_id(user)
     rows = await db.horses.find(
-        {"barn_id": barn_id or resolve_barn_id(user), REMOVED_FIELD: user_id},
+        {"$or": [{"barn_id": barn, REMOVED_FIELD: user_id}, {LEFT_BEHIND_FIELD: left_behind(barn, user_id)}]},
         {"_id": 0, "id": 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
     ).to_list(1000)
     return [row["id"] for row in rows if row.get("id") and not is_owner_of(user, row)]

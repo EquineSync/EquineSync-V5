@@ -115,6 +115,7 @@ async def ensure_indexes(db) -> None:
     from pymongo.errors import OperationFailure
     try:
         await db.horses.create_index([("barn_id", 1), ("owner_id", 1)], name="cgv_horses_barn_owner")
+        await db.horses.create_index("left_behind_removals", name="horses_left_behind_removals", sparse=True)   # every fenced read
     except OperationFailure as exc:
         if exc.code not in (85, 86):
             raise

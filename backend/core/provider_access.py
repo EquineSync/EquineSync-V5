@@ -177,7 +177,7 @@ def redact_for_grants(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Di
 # Internal checks still read them from the stored row; only the response a
 # provider receives drops them. FF-06-R010: who last edited the horse's details
 # (a staff user id) and that edit's request id are the barn's too.
-BARN_ACCESS_FIELDS = ("lessee_user_ids", "ledger_viewer_user_ids", "removed_custodian_user_ids", "member_sharing",
+BARN_ACCESS_FIELDS = ("lessee_user_ids", "ledger_viewer_user_ids", "removed_custodian_user_ids", "left_behind_removals", "member_sharing",
                       "profile_updated_by", "profile_last_request_id")
 
 
