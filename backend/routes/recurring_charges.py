@@ -16,6 +16,7 @@ from __future__ import annotations
 
 from core import invoice_aging, invoice_documents
 
+import asyncio
 import calendar
 import logging
 import re
@@ -154,6 +155,7 @@ class BillingSettingsIn(BaseModel):
 
 
 logger = logging.getLogger(__name__)
+_ZONE_NOTICE_SECONDS = 30
 
 # Set by build_router so the daily loop in core/lifespan.py can run the same
 # code as the button without a second copy of the run.
@@ -176,16 +178,18 @@ async def _tell_managers_no_zone(db, barn: Dict[str, Any]) -> None:
     from core.barn_scope import BARN_MANAGEMENT_ROLES
     managers = await barn_members.member_ids(db, barn_id, BARN_MANAGEMENT_ROLES)
     at = _iso(_now_utc())
+    told = 0
     for user_id in managers:
         notice_id = f"barn-zone-missing-{barn_id}-{user_id}"
-        await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
+        written = await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
             "id": notice_id, "user_id": user_id, "barn_id": barn_id, "event_id": barn_id,
             "event_type": "barn.zone_missing_for_invoices", "category": "billing",
             "title": "Set your barn's time zone",
             "summary": "This barn has no time zone set, so invoices issued now won't show overdue status, even if one is set later.",
             "link": "/settings", "link_label": "Set the time zone", "task_id": None, "subject_horse_ids": [],
             "occurred_at": at, "read_at": None, "created_at": at}}, upsert=True)
-    if managers:
+        told += in_app_notices.outcome(written) != in_app_notices.HELD
+    if told:  # a barn nobody could be told is tried again on the next pass
         await db.barns.update_one({"id": barn_id}, {"$set": {"billing_settings.zone_notice_at": at}})
 
 
@@ -1074,6 +1078,13 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         )
         return _settings_view({"billing_settings": settings})
 
+    async def _zone_notice(barn: Dict[str, Any]) -> None:
+        """After the barn's invoices and time-limited, so it can't hold those or the next barn's."""
+        try:
+            await asyncio.wait_for(_tell_managers_no_zone(db, barn), _ZONE_NOTICE_SECONDS)
+        except Exception:
+            logger.warning("monthly pass: no zone notice for a barn could not be sent", exc_info=True)
+
     async def _automatic_pass(today: date) -> Dict[str, Any]:
         """One pass over the barns that turned the option on. Each barn's run
         is the same code as its button, limited to charges due by today."""
@@ -1083,20 +1094,19 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         for barn in barns:
             actor = {"id": "system:monthly-invoices", "role": "admin", "barn_id": barn.get("id"),
                      "email": "system@equine-sync.invalid", "full_name": "Automatic monthly invoices"}
-            try:  # first, so the barn hears before this pass's invoices; a notice never holds one
-                await _tell_managers_no_zone(db, barn)
-            except Exception:
-                logger.warning("monthly pass: no zone notice for a barn could not be sent", exc_info=True)
             try:
                 result = await _materialize(actor, None, period_key, due_by_day=today.day)
             except Exception:
                 out["errors"] += 1
+                await _zone_notice(barn)
                 continue
-            run = {"at": _iso(_now_utc()), "period": period_key, "generated_count": result["generated_count"]}
-            # One field: this barn's row was read before the notice above, so writing it whole would lose that notice's mark.
-            await db.barns.update_one({"id": barn.get("id")}, {"$set": {"billing_settings.last_auto_run": run}})
+            settings = {**(barn.get("billing_settings") or {}),
+                        "last_auto_run": {"at": _iso(_now_utc()), "period": period_key,
+                                          "generated_count": result["generated_count"]}}
+            await db.barns.update_one({"id": barn.get("id")}, {"$set": {"billing_settings": settings}})
             out["barns"] += 1
             out["generated"] += result["generated_count"]
+            await _zone_notice(barn)
         return out
 
     _AUTOMATION["pass"] = _automatic_pass

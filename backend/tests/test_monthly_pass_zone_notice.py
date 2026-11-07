@@ -5,13 +5,16 @@ where the screen's warning would be read. Real app and MongoDB, run on the app's
 """
 from __future__ import annotations
 
+import asyncio
+import time
 from datetime import date
 from functools import partial
 
 import pytest
+from fastapi import HTTPException
 
 import routes.recurring_charges as recurring
-from core import barn_members, in_app_notices
+from core import barn_members, in_app_notices, invoice_aging
 from test_lesson_booking_requests import BARN, db  # noqa: F401 (shared fixtures)
 
 EVENT = "barn.zone_missing_for_invoices"
@@ -30,6 +33,21 @@ def settings(database, barn=BARN):
     return database.barns.find_one({"id": barn}).get("billing_settings") or {}
 
 
+@pytest.fixture(autouse=True)
+def real_pass(client):
+    """Whichever test built the router last owns the pass, and some build it on a fake store. This one is the app's."""
+    import server
+    kept = dict(recurring._AUTOMATION)
+    recurring.build_router(db=server.db, get_current_user=server.get_current_user, clean=server.clean, new_id=server.new_id)
+    yield
+    recurring._AUTOMATION.update(kept)
+
+
+def manager(database, user_id, role, barn=BARN):
+    database.users.insert_one({"id": user_id, "email": f"{user_id}@example.test", "full_name": user_id, "role": role, "barn_id": barn,
+                               "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+
+
 @pytest.fixture
 def no_zone(db):  # noqa: F811
     db.barns.update_one({"id": BARN}, {"$set": {"billing_settings": {"auto_generate_monthly": True}}, "$unset": {"timezone": ""}})
@@ -45,6 +63,23 @@ def test_the_managers_are_told_once_and_can_act_on_it(client, no_zone):
     assert "time zone" in row["title"] and "overdue" in row["summary"]
     run_pass(client)
     assert len(notices(no_zone)) == 1
+
+
+def test_everyone_who_can_set_the_zone_is_told(client, no_zone):
+    manager(no_zone, "the_admin", "admin")
+    manager(no_zone, "the_owner", "barn_owner")
+    run_pass(client)
+    assert sorted(r["user_id"] for r in notices(no_zone)) == ["manager_br", "the_admin", "the_owner"]
+
+
+def test_a_manager_here_by_membership_is_told_and_the_notice_names_the_barn(client, no_zone):
+    no_zone.barns.insert_one({"id": "barn_home", "name": "Home", "status": "active"})
+    manager(no_zone, "away_mgr", "trainer", barn="barn_home")
+    no_zone.account_memberships.insert_one({"id": "m_away", "user_id": "away_mgr", "barn_id": BARN, "role": "barn_manager",
+                                            "membership_status": "active", "account_type": "facility", "source": "invitation"})
+    run_pass(client)
+    row = next(r for r in notices(no_zone) if r["user_id"] == "away_mgr")
+    assert row["title"].startswith("BR: ")
 
 
 def test_it_is_once_per_barn_so_a_manager_who_joins_later_isn_t_told_again(client, no_zone):
@@ -100,6 +135,66 @@ def test_a_notice_that_can_t_be_sent_never_holds_the_pass_and_is_tried_again(cli
     assert notices(no_zone) == [] and "zone_notice_at" not in settings(no_zone)
     run_pass(client)
     assert len(notices(no_zone)) == 1
+
+
+def test_the_invoices_run_before_the_notice(client, no_zone, monkeypatch):
+    seen = []
+    real = barn_members.member_ids
+
+    async def watching(*args, **kwargs):
+        seen.append(settings(no_zone).get("last_auto_run"))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(barn_members, "member_ids", watching)
+    run_pass(client)
+    assert seen and seen[0]["period"] == "2026-03"
+
+
+def test_a_stuck_lookup_can_t_hold_the_pass(client, no_zone, monkeypatch):
+    async def stuck(*args, **kwargs):
+        await asyncio.sleep(3)
+        return []
+
+    monkeypatch.setattr(barn_members, "member_ids", stuck)
+    monkeypatch.setattr(recurring, "_ZONE_NOTICE_SECONDS", 0.05)
+    started = time.monotonic()
+    assert run_pass(client)["barns"] == 1
+    assert time.monotonic() - started < 2
+
+
+def test_a_barn_whose_run_failed_still_hears(client, no_zone, monkeypatch):
+    real, calls = invoice_aging.current_basis, []
+
+    async def fails_once(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise RuntimeError("the run stops here")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(invoice_aging, "current_basis", fails_once)
+    assert run_pass(client)["errors"] == 1
+    assert len(notices(no_zone)) == 1
+
+
+def test_a_store_that_can_t_answer_about_the_zone_doesn_t_stop_the_pass(client, no_zone, monkeypatch):
+    async def down(*args, **kwargs):
+        raise HTTPException(503, "The facility timezone could not be checked.")
+
+    monkeypatch.setattr(invoice_aging, "current_basis", down)
+    assert run_pass(client)["errors"] == 1
+    assert notices(no_zone) == []
+
+
+def test_a_notice_held_for_everyone_doesn_t_mark_the_barn_told(client, no_zone, monkeypatch):
+    class Held:
+        held = True
+
+    async def held(*args, **kwargs):
+        return Held()
+
+    monkeypatch.setattr(in_app_notices, "update_one", held)
+    run_pass(client)
+    assert "zone_notice_at" not in settings(no_zone)
 
 
 def test_a_recipient_lookup_that_fails_never_holds_the_pass(client, no_zone, monkeypatch):
