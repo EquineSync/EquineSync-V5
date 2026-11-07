@@ -57,7 +57,11 @@ test("cancelling asks first, sends once, then shows what is true now", async () 
   render(<ProviderSuccessionPanel />);
   fireEvent.click(await screen.findByTestId(`provider-succession-cancel-${item.id}`));
   expect(api.post).not.toHaveBeenCalled();
-  expect(screen.getByTestId(`provider-succession-confirm-${item.id}`)).toBeInTheDocument();
+  const pending = item.requests.filter((request) => request.status === "pending").length;
+  const ask = screen.getByTestId(`provider-succession-confirm-${item.id}`);
+  expect(ask).toHaveTextContent(`${pending} request${pending === 1 ? "" : "s"} still waiting will close and can't be accepted.`);
+  expect(ask).toHaveTextContent("Owners see it as no longer open.");
+  expect(ask).not.toHaveTextContent("will no longer see");
   api.get.mockResolvedValueOnce({ data: withItem({ status: "cancelled" }) });   // the reload after cancelling
   fireEvent.click(screen.getByTestId(`provider-succession-cancel-yes-${item.id}`));
   await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Handover cancelled."));
@@ -85,6 +89,14 @@ test("a transport message never shows", async () => {
   fireEvent.click(screen.getByTestId(`provider-succession-cancel-yes-${item.id}`));
   expect(await screen.findByTestId("provider-succession-notice")).toHaveTextContent("That could not be saved. Try again.");
   expect(api.get).toHaveBeenCalledTimes(1);   // nothing says the page is out of date
+});
+
+test("a handover that asked nobody says only that", async () => {
+  serve({ items: [{ ...item, requests: [] }] });
+  render(<ProviderSuccessionPanel />);
+  const none = await screen.findByTestId(`provider-succession-none-${item.id}`);
+  expect(none).toHaveTextContent("No owners were asked about this handover.");
+  expect(none).not.toHaveTextContent("grants");
 });
 
 test("keep it closes the question with nothing sent", async () => {

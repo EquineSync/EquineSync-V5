@@ -2,7 +2,7 @@
 // whose owner accepted the handover, against what the real route returns
 // (pages/__fixtures__/provider_visit_routes.json, kept true by backend/tests/test_provider_visits_screen_contract.py).
 import React from "react";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import ProviderPredecessorRecords from "./ProviderPredecessorRecords";
 import routes from "../pages/__fixtures__/provider_visit_routes.json";
 import { api } from "../lib/api";
@@ -20,8 +20,8 @@ const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
 
 beforeEach(() => { jest.clearAllMocks(); mockCurrent = true; });
 
-test("stays away when off, not a provider, on a blip, or with no handover for the horse", async () => {
-  for (const failure of [refused(404), refused(403), new Error("Network Error")]) {
+test("stays away when off, not a provider, or with no handover for the horse", async () => {
+  for (const failure of [refused(404), refused(403)]) {
     api.get.mockRejectedValueOnce(failure);
     const { container, unmount } = render(<ProviderPredecessorRecords horseId={HORSE} />);
     await waitFor(() => expect(api.get).toHaveBeenCalled());
@@ -35,12 +35,42 @@ test("stays away when off, not a provider, on a blip, or with no handover for th
   expect(container).toBeEmptyDOMElement();
 });
 
-test("reads the right route and shows the horse, the label, and the predecessor's visits", async () => {
+test("a failed read says so and can be tried again, whatever the failure", async () => {
+  for (const failure of [refused(500), new Error("Network Error")]) {
+    api.get.mockReset();
+    api.get.mockRejectedValueOnce(failure);
+    const { unmount } = render(<ProviderPredecessorRecords horseId={HORSE} />);
+    expect(await screen.findByTestId(`provider-predecessor-failed-${HORSE}`)).toHaveTextContent("could not be loaded");
+    serve();
+    fireEvent.click(screen.getByText("Try again"));
+    expect(await screen.findByTestId(`provider-predecessor-records-${HORSE}`)).toBeInTheDocument();
+    expect(screen.queryByTestId(`provider-predecessor-failed-${HORSE}`)).toBeNull();
+    unmount();
+  }
+});
+
+test("shows what the real route returns: a result, a note and a document, with no invoice among them", async () => {
+  serve();
+  render(<ProviderPredecessorRecords horseId={HORSE} />);
+  const visit = handover.visits.find((row) => row.result);
+  expect(await screen.findByTestId(`provider-predecessor-visit-${visit.id}`)).toHaveTextContent(visit.result.notes);
+  expect(screen.getByTestId(`provider-predecessor-note-${handover.visit_notes[0].id}`)).toHaveTextContent(handover.visit_notes[0].title);
+  expect(screen.getByTestId(`provider-predecessor-doc-${handover.documents[0].id}`)).toHaveTextContent("Vet report");
+  expect(handover.documents.map((doc) => doc.kind)).toEqual(["vet_report"]);
+});
+
+test("an invoice kind has no label of its own here", async () => {
+  const stray = { id: "stray", title: "Stray", kind: "invoice_attachment" };
+  serve({ ...routes.predecessor_records, handovers: [{ ...handover, documents: [stray] }] });
+  render(<ProviderPredecessorRecords horseId={HORSE} />);
+  expect(await screen.findByTestId("provider-predecessor-doc-stray")).not.toHaveTextContent("Invoice attachment");
+});
+
+test("reads the right route and shows the label and the predecessor's visits", async () => {
   serve();
   render(<ProviderPredecessorRecords horseId={HORSE} />);
   const section = await screen.findByTestId(`provider-predecessor-records-${HORSE}`);
   expect(api.get.mock.calls[0][0]).toBe(`/service-provider/succession/horses/${HORSE}/predecessor-records`);
-  expect(section).toHaveTextContent(routes.predecessor_records.horse_name);
   expect(section).toHaveTextContent(handover.label);
   for (const visit of handover.visits) {
     expect(screen.getByTestId(`provider-predecessor-visit-${visit.id}`)).toHaveTextContent(visit.service);

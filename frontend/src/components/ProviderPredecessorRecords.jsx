@@ -9,14 +9,15 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 // read-only. The server (GET /service-provider/succession/horses/{horseId}/predecessor-records) returns only what
 // the acceptance allows: this horse, this barn, never invoices, payouts, disputes or messages, and never who owns
 // the horse. 403/404 (the switch is off, the reader isn't a provider, or no accepted handover reaches them) shows
-// nothing. The visit shape is the owner panel's read-only one, with no share controls.
+// nothing; any other failure says so and can be tried again. The visit shape is the owner panel's read-only one, with
+// no share controls. The page names the horse.
 const VISIT_STATE = {
   planned: ["info", "Planned"], missed: ["warning", "Missed"], completed: ["success", "Completed"],
   unresolved: ["warning", "Work remaining"], cancelled: ["neutral", "Cancelled"],
 };
 const DOCUMENT_KIND_LABEL = {
   vet_report: "Vet report", farrier_report: "Farrier report", lab_result: "Lab result",
-  treatment_plan: "Treatment plan", invoice_attachment: "Invoice attachment", other: "Other",
+  treatment_plan: "Treatment plan", other: "Other",
 };
 
 function Result({ result }) {
@@ -85,24 +86,33 @@ function Handover({ handover, index }) {
 
 export default function ProviderPredecessorRecords({ horseId }) {
   const [data, setData] = useState(null);
-  const { capture, requestConfig } = useOperationalContext(() => setData(null));
+  const [failed, setFailed] = useState(false);
+  const { capture, requestConfig } = useOperationalContext(() => { setData(null); setFailed(false); });
 
   const load = useCallback(async () => {
     const current = capture();
     try {
       const { data: body } = await api.get(`/service-provider/succession/horses/${encodeURIComponent(horseId)}/predecessor-records`, requestConfig);
-      if (current()) setData(body);
+      if (current()) { setData(body); setFailed(false); }
     } catch (error) {
-      if (current()) setData(null);   // off, not a provider, or no accepted handover reaches this horse
+      if (!current()) return;
+      if ([403, 404].includes(error?.response?.status)) { setData(null); setFailed(false); }   // off, or the acceptance no longer reaches this horse
+      else setFailed(true);
     }
   }, [horseId, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
 
+  if (failed && !data) {
+    return (
+      <div className="text-[13px] text-equine-clay" role="status" data-testid={`provider-predecessor-failed-${horseId}`}>
+        Earlier provider records could not be loaded. <button type="button" className="underline" onClick={() => load()}>Try again</button>
+      </div>
+    );
+  }
   if (!data || !(data.handovers || []).length) return null;
   return (
     <section data-testid={`provider-predecessor-records-${horseId}`} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
       <div className="label-eyebrow mb-1">Earlier provider records</div>
-      {data.horse_name && <div className="text-equine-ivory font-display text-xl leading-tight mb-2">{data.horse_name}</div>}
       <div className="space-y-3">
         {data.handovers.map((handover, index) => <Handover key={index} handover={handover} index={index} />)}
       </div>

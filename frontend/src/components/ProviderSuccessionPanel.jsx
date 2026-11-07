@@ -50,7 +50,7 @@ function HandoverCard({ item, busy, saving, notice, onCancel, onClear }) {
           })}
         </ul>
       ) : (
-        <p className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`provider-succession-none-${item.id}`}>No owners were asked: you held no horse grants to hand over.</p>
+        <p className="mt-2 text-[12px] text-equine-inkMuted" data-testid={`provider-succession-none-${item.id}`}>No owners were asked about this handover.</p>
       )}
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="provider-succession-notice">{notice}</p>}
       {open && !asking && (
@@ -60,7 +60,7 @@ function HandoverCard({ item, busy, saving, notice, onCancel, onClear }) {
         <div className="mt-2 space-y-2" data-testid={`provider-succession-confirm-${item.id}`}>
           <p className="text-[13px] text-equine-ivory">
             {pending > 0
-              ? `${pending} owner${pending === 1 ? "" : "s"} still deciding will no longer see this. Owners who have already accepted keep what they accepted.`
+              ? `${pending} request${pending === 1 ? "" : "s"} still waiting will close and can't be accepted. Owners see it as no longer open. Owners who have already accepted keep what they accepted.`
               : "Owners who have already accepted keep what they accepted. This closes the handover."}
           </p>
           <div className="flex gap-2 flex-wrap">

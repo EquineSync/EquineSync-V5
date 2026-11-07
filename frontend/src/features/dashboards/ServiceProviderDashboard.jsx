@@ -95,9 +95,11 @@ function ProviderWorkspace() {
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
             <LastSyncedBadge at={lastSyncedAt} onRefresh={load} refreshing={refreshing} verb="Updated" tone="secondary" />
-            <Link to="/service-provider/horses" className="btn-secondary inline-flex items-center gap-2" data-testid="provider-horses-link">
-              Horse records
-            </Link>
+            {data?.handovers_enabled && (
+              <Link to="/service-provider/horses" className="btn-secondary inline-flex items-center gap-2" data-testid="provider-horses-link">
+                Horse records
+              </Link>
+            )}
             <Link to="/service-provider/invoices" className="btn-primary inline-flex items-center gap-2" data-testid="provider-invoices-link">
               Invoices
             </Link>

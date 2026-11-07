@@ -334,7 +334,7 @@ def test_on_the_date_the_predecessors_own_grants_end_and_owners_can_still_accept
     assert a2["status"] == "revoked" and a2["succession_id"] == sid
     row = db.provider_successions.find_one({"id": sid})
     assert row["status"] == "handed_over" and row["ended_horse_ids"] == ["su-h1", "su-h2"]
-    assert db.notifications.find_one({"user_id": VET, "event_type": "provider_succession.handed_over"})
+    assert db.notifications.find_one({"user_id": VET, "event_type": "provider_succession.handed_over"})["link"] == "/dashboard/service-provider"
     assert client.post(f"{START}/{sid}/cancel", headers=h(VET)).status_code == 409
     rid = requests_for(client, OWNER)[0]["id"]
     got = decide(client, OWNER, rid)
@@ -604,7 +604,9 @@ def _predecessor_records(db):
         {"id": "d-archived", "provider_user_id": VET, "horse_id": "su-h1", "barn_id": BARN, "status": "uploaded",
          "archived_at": "2026-05-01T00:00:00+00:00", "title": "Old"},
         {"id": "d-duke", "provider_user_id": VET, "horse_id": "su-h2", "barn_id": BARN, "status": "uploaded",
-         "title": "Duke"}])
+         "title": "Duke"},
+        {"id": "d-invoice", "provider_user_id": VET, "horse_id": "su-h1", "barn_id": BARN, "status": "uploaded",
+         "kind": "invoice_attachment", "title": "Invoice 1042", "created_at": "2026-04-05T00:00:00+00:00"}])
 
 
 def _accepted(client, db):
@@ -633,6 +635,33 @@ def test_the_successor_reads_the_predecessors_records_on_an_accepted_horse_label
     assert "Jane" not in str(one) and "Emma" not in str(one)                  # the free-text body never leaves
     assert [d["id"] for d in one["documents"]] == ["d-live"]
     assert "storage_key" not in one["documents"][0] and "provider_user_id" not in one["documents"][0]
+    assert "Invoice 1042" not in str(one)                                      # owners were told invoices stay theirs
+
+
+def test_the_successor_is_told_which_horses_were_handed_over_only_once_accepted(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    _predecessor_records(db)
+    handover(client)
+    url = "/api/service-provider/succession/received"
+    assert client.get(url, headers=h(NEXT)).json() == {"horses": []}             # asked isn't accepted
+    assert decide(client, OWNER, requests_for(client, OWNER)[0]["id"]).status_code == 200
+    assert client.get(url, headers=h(NEXT)).json() == {"horses": [{"id": "su-h1", "name": "Bella"}]}
+    assert client.get(url, headers=h(VET)).json() == {"horses": []}              # the departing provider took over nothing
+    assert client.get(url, headers=h(OWNER)).status_code == 403
+
+
+def test_the_received_read_is_off_with_the_switch(client, isolated_app_database, monkeypatch):
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    seed(isolated_app_database)
+    assert client.get("/api/service-provider/succession/received", headers=h(NEXT)).status_code == 404
+
+
+def test_the_operating_center_says_whether_handovers_are_on(client, isolated_app_database, monkeypatch):
+    seed(isolated_app_database)
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession")
+    assert client.get("/api/service-provider/operating-center", headers=h(VET)).json()["handovers_enabled"] is True
+    monkeypatch.delenv("PROVIDER_FEATURES", raising=False)
+    assert client.get("/api/service-provider/operating-center", headers=h(VET)).json()["handovers_enabled"] is False
 
 
 def test_a_horse_whose_owner_did_not_accept_shows_nothing(client, isolated_app_database, enabled):
