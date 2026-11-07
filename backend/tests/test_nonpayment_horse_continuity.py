@@ -51,3 +51,30 @@ def test_a_barn_thats_paid_up_is_unchanged(client, isolated_app_database, monkey
     _seed(isolated_app_database, client)
     monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
     assert client.patch("/api/horses/h_minor", headers=_headers("guardian", "parent"), json={"breed": "Arab"}).status_code == 200
+
+
+def _open_draft(client, adapter, uid="guardian", role="parent"):
+    return client.post("/api/recovery-drafts/open", headers=_headers(uid, role), json={
+        "adapter": adapter, "subject_id": "h_minor", "source_version": "v1"})
+
+
+def test_the_owner_page_can_save_a_transfer_draft(client, read_only):
+    """The page opens a private draft before it sends the transfer. The draft's own checks still apply."""
+    assert not _read_only_refusal(_open_draft(client, "care_editor_transfer"))
+    assert client.post("/api/recovery-drafts/dispositions", headers=_headers("guardian", "parent"), json={"draft_ids": []}).status_code == 200
+
+
+@pytest.mark.parametrize("adapter", ["care_editor_passport", "service_request_editor"])
+def test_any_other_draft_stays_read_only(client, read_only, adapter):
+    assert _read_only_refusal(_open_draft(client, adapter))
+
+
+def test_saving_or_discarding_another_editors_draft_stays_read_only(client, read_only):
+    draft = "00000000-0000-4000-8000-000000000001"
+    read_only.private_input_recovery.insert_one({"draft_id": draft, "user_id": "guardian", "barn_id": BARN,
+                                                 "adapter": "care_editor_passport", "state": "active", "revision": 1})
+    assert _read_only_refusal(client.put(f"/api/recovery-drafts/{draft}", headers=_headers("guardian", "parent"), json={
+        "expected_revision": 1, "write_id": "write-0001", "nonce_b64": "A" * 16, "ciphertext_b64": "B" * 24}))
+    assert _read_only_refusal(client.delete(f"/api/recovery-drafts/{draft}", headers=_headers("guardian", "parent"),
+                                            params={"expected_revision": 1}))
+

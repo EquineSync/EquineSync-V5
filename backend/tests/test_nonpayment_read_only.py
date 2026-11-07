@@ -195,7 +195,8 @@ def test_a_horse_is_still_sold_and_its_departure_recorded_while_read_only(monkey
     """FF-07-R007 (lead 7 Nov; the founder confirms before the switch goes on): only the barn's nonpayment stops refusing."""
     from core.tenancy import HORSE_CONTINUITY_WHILE_READ_ONLY
     monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
-    assert HORSE_CONTINUITY_WHILE_READ_ONLY == {("POST", path) for path in CONTINUITY}
+    assert HORSE_CONTINUITY_WHILE_READ_ONLY == {("POST", path) for path in CONTINUITY} | {
+        ("POST", "/api/recovery-drafts/open"), ("PUT", "/api/recovery-drafts/{draft_id}"), ("DELETE", "/api/recovery-drafts/{draft_id}")}
     client = _horse_routes({**STAFF, "role": role})
     for path in CONTINUITY:
         assert client.post(_url(path)).status_code == 200, path

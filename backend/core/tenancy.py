@@ -185,6 +185,7 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/notifications/digest/preview"),
     ("POST", "/api/notifications/weekly-recap/preview"),
     ("POST", "/api/inbox/gmail/search"),
+    ("POST", "/api/recovery-drafts/dispositions"),    # receipts for drafts already discarded: a find, nothing written
     # Customers keep paying the barn's and trainers' invoices (founder, C45, 2 Nov).
     ("POST", "/api/invoices/{invoice_id}/checkout"),
     ("POST", "/api/billing/trainer-invoices/{invoice_id}/checkout"),
@@ -208,11 +209,19 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel"),
     ("POST", "/api/horse-stays/{stay_id}/departure"),
     ("POST", "/api/horse-stays/{stay_id}/finish"),
+    # The owner's page saves a private draft before it starts a transfer. routes/input_recovery.py opens these for the
+    # transfer editor's drafts only, as the gate can't see which editor a draft belongs to.
+    ("POST", "/api/recovery-drafts/open"),
+    ("PUT", "/api/recovery-drafts/{draft_id}"),
+    ("DELETE", "/api/recovery-drafts/{draft_id}"),
 })
 
 # The continuity group above, which the founder is still to confirm (FF-07-R007).
 HORSE_CONTINUITY_WHILE_READ_ONLY = frozenset(path for path in ALLOWED_WHILE_READ_ONLY
-                                             if path[1].startswith(("/api/horse-transfers", "/api/horse-stays")))
+                                             if path[1].startswith(("/api/horse-transfers", "/api/horse-stays"))
+                                             or path in {("POST", "/api/recovery-drafts/open"),
+                                                         ("PUT", "/api/recovery-drafts/{draft_id}"),
+                                                         ("DELETE", "/api/recovery-drafts/{draft_id}")})
 READ_ONLY_DETAIL = ("This barn is read-only until the subscription payment is made. "
                     "Viewing and exporting records still work.")
 
