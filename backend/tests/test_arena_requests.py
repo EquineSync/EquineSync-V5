@@ -191,12 +191,16 @@ def test_a_refused_lesson_on_the_form_releases_its_input_and_a_good_one_saves(cl
     assert (stored["lesson_id"], stored["lesson_start"], stored["status"]) == ("les_form", "2026-12-01T10:00:00+00:00", "lesson")
 
 
-def change_lesson(client, block_id, lesson_id, rid):
+def edit_block(client, block_id, data, rid):
     version = client.get("/api/editor-sources/workspace_module", params={"subject_id": "arena-schedule"}, headers=h()).json()["source_version"]
     return client.post("/api/editor-commands/workspace_module/update", headers=h(), json={
         "request_id": rid, "base_version": version,
         "context": {"subject_id": "arena-schedule", "record_id": None, "source_version": "everyday-editor:v1"},
-        "data": {"target_id": block_id, "data": {"lesson_id": lesson_id}}})
+        "data": {"target_id": block_id, "data": data}})
+
+
+def change_lesson(client, block_id, lesson_id, rid):
+    return edit_block(client, block_id, {"lesson_id": lesson_id}, rid)
 
 
 def test_the_editor_links_a_lesson_to_an_existing_block_and_clears_it(client, db, on):
@@ -220,3 +224,41 @@ def test_a_lesson_refused_by_the_editor_holds_no_receipt_and_changes_nothing(cli
     assert change_lesson(client, made["id"], "lesson_other", "link-lesson-0004").status_code == 422  # another barn's
     assert change_lesson(client, made["id"], "lesson_1", "link-lesson-0005").status_code == 200       # the form isn't stuck
 
+
+def test_a_conflict_is_refused_before_the_receipt_with_its_reason_and_the_next_action_works(client, db):
+    # classify's refusals used to come after the claim: the editor held the attempt, so every later row action replayed it.
+    client.post(BLOCKS, headers=h(), json={"data": booking()})
+    other = client.post(BLOCKS, headers=h(), json={"data": booking(start_time="12:00", end_time="13:00")}).json()
+    refused = edit_block(client, other["id"], {"start_time": "10:00", "end_time": "11:00"}, "conflict-0001")
+    assert refused.status_code == 409, refused.text
+    detail = refused.json()["detail"]
+    assert detail["code"] == "editor_command_rejected"
+    assert "overlaps another booking" in detail["message"]
+    assert db.registered_editor_command_receipts.count_documents({}) == 0
+    assert db.arena_schedule_blocks.find_one({"id": other["id"]})["data"]["start_time"] == "12:00"
+    moved = edit_block(client, other["id"], {"status": "maintenance"}, "conflict-0002")
+    assert moved.status_code == 200, moved.text
+
+
+def test_a_row_status_is_refused_cleanly_beside_a_booking_with_unreadable_times(client, db, monkeypatch):
+    # The way a row action meets this today: a row can't change its times, but the day can hold an old untimed block.
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_holds")
+    made = client.post(BLOCKS, headers=h(), json={"data": booking()}).json()
+    db.arena_schedule_blocks.insert_one({"id": "old_block", "barn_id": BARN, "data": booking(start_time="", end_time="")})
+    refused = edit_block(client, made["id"], {"status": "maintenance"}, "conflict-0003")
+    assert refused.status_code == 409, refused.text
+    assert "no readable times" in refused.json()["detail"]["message"]
+    assert db.registered_editor_command_receipts.count_documents({}) == 0
+    assert db.arena_schedule_blocks.find_one({"id": made["id"]})["data"]["status"] == "reserved"
+
+
+def test_each_refusal_says_what_is_true(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "arena_holds")
+    first = client.post(BLOCKS, headers=h(), json={"data": booking()})
+    assert first.status_code == 200, first.text
+    overlap = client.post(BLOCKS, headers=h(), json={"data": booking()})
+    assert overlap.status_code == 409 and "overlaps another booking in this arena" in overlap.json()["detail"]["message"]
+    shared = client.post(BLOCKS, headers=h(), json={"data": booking(booking_mode="shared_arena")})
+    assert shared.status_code == 409 and "no limit set" in shared.json()["detail"]["message"], shared.text
+    unreadable = client.post(BLOCKS, headers=h(), json={"data": booking(start_time="", end_time="")})
+    assert unreadable.status_code == 409 and "no readable times" in unreadable.json()["detail"]["message"], unreadable.text

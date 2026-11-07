@@ -182,16 +182,15 @@ export default function ArenaSchedule() {
     }
   };
 
+  // The editor shows its own refusal and returns nothing. With an action held it would replay that one, so the row's
+  // buttons stay off until it settles, or the page would report this click as done.
+  const rowActionsOff = savingId !== null || actionEditor.disabled;
   const setStatus = async (row, status) => {
-    if (!canManage) return;
-    try {
-      const response = await actionEditor.execute("update",{target_id:row.id,data:{status}});
-      if(!response)return;
-      toast.success("Arena block updated");
-      load();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not update arena block");
-    }
+    if (!canManage || rowActionsOff) return;
+    const response = await actionEditor.execute("update",{target_id:row.id,data:{status}});
+    if(!response)return;
+    toast.success("Arena block updated");
+    load();
   };
 
   const saveLesson = async (row) => {
@@ -207,14 +206,11 @@ export default function ArenaSchedule() {
   };
 
   const archiveRecord = async (row) => {
-    try {
-      const response = await actionEditor.execute("archive",{target_id:row.id,data:{}});
-      if(!response)return;
-      toast.success("Archived");
-      load();
-    } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not archive arena block");
-    }
+    if (rowActionsOff) return;
+    const response = await actionEditor.execute("archive",{target_id:row.id,data:{}});
+    if(!response)return;
+    toast.success("Archived");
+    load();
   };
 
   return (
@@ -346,13 +342,13 @@ export default function ArenaSchedule() {
                         </div>
                         {canManage && (
                           <div className="flex flex-wrap items-center gap-2 xl:justify-end">
-                            <button type="button" onClick={() => setStatus(row, "open")} className="btn-secondary text-[12px] py-2 px-4" disabled={status === "open"}>Open</button>
-                            <button type="button" onClick={() => setStatus(row, "reserved")} className="btn-secondary text-[12px] py-2 px-4" disabled={status === "reserved"}>Reserve</button>
-                            <button type="button" onClick={() => setStatus(row, "maintenance")} className="btn-secondary text-[12px] py-2 px-4" disabled={status === "maintenance"}>Maintenance</button>
-                            <button type="button" onClick={() => setStatus(row, "lesson")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1" disabled={status === "lesson"}>
+                            <button type="button" onClick={() => setStatus(row, "open")} className="btn-secondary text-[12px] py-2 px-4" disabled={rowActionsOff || status === "open"}>Open</button>
+                            <button type="button" onClick={() => setStatus(row, "reserved")} className="btn-secondary text-[12px] py-2 px-4" disabled={rowActionsOff || status === "reserved"}>Reserve</button>
+                            <button type="button" onClick={() => setStatus(row, "maintenance")} className="btn-secondary text-[12px] py-2 px-4" disabled={rowActionsOff || status === "maintenance"}>Maintenance</button>
+                            <button type="button" onClick={() => setStatus(row, "lesson")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1" disabled={rowActionsOff || status === "lesson"}>
                               <CheckCircle2 className="w-3.5 h-3.5" /> Lesson
                             </button>
-                            <button type="button" onClick={() => archiveRecord(row)} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>
+                            <button type="button" onClick={() => archiveRecord(row)} disabled={rowActionsOff} className="text-[12px] text-equine-clay hover:text-equine-ink px-2 disabled:opacity-50">Archive</button>
                           </div>
                         )}
                       </div>
@@ -363,7 +359,7 @@ export default function ArenaSchedule() {
                             {linking.was && !lessons.some((o) => o.v === linking.was) && <option value={linking.was}>Current lesson</option>}
                             {lessons.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
                           </select>
-                          <button type="button" onClick={() => saveLesson(row)} disabled={savingId !== null || actionEditor.disabled || linking.lesson_id === linking.was} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
+                          <button type="button" onClick={() => saveLesson(row)} disabled={rowActionsOff || linking.lesson_id === linking.was} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
                           <button type="button" onClick={() => setLinking(null)} className="btn-secondary text-[12px] py-2 px-4">Cancel</button>
                         </div>
                       )}

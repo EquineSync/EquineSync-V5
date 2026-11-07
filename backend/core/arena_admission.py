@@ -74,6 +74,13 @@ def admission_query(barn_id, day, *, exclude_record_id=None, source_request_id=N
     return query
 
 
+REFUSALS = {  # What the person reads. A row on the board can't change its times, so each must hold for a row action too.
+    'times_unknown': 'A booking in this arena that day has no readable times, so this one can\'t be checked.',
+    'capacity_not_configured': 'This overlaps another booking, and this arena has no limit set for sharing.',
+    None: 'This overlaps another booking in this arena or goes over its limit. Clear that booking or choose another time.',
+}
+
+
 async def classify(db, barn_id, data, session, *, exclude_record_id=None, source_request_id=None, previous=None):
     from routes.backlog import _classify_arena_conflicts
     query = admission_query(barn_id, data.get('date'), exclude_record_id=exclude_record_id,
@@ -94,7 +101,8 @@ async def classify(db, barn_id, data, session, *, exclude_record_id=None, source
         rows = arena_resources.with_resource_limit(rows, data)
     conflict = _classify_arena_conflicts(data, rows, exclude_record_id=exclude_record_id)
     if conflict['requires_review']:
-        raise HTTPException(409, {'code': 'calendar_conflict_review_required', **conflict})
+        raise HTTPException(409, {'code': 'calendar_conflict_review_required',
+                                  'message': REFUSALS.get(conflict.get('reason'), REFUSALS[None]), **conflict})
     return {**data, 'conflict_state': conflict['state'], 'conflict_details': conflict}
 
 
