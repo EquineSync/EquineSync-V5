@@ -152,3 +152,17 @@ test("a projection whose discount does not add up is not offered for payment", a
   await screen.findByTestId("owner-invoice-good");
   expect(screen.queryByTestId("owner-balance")?.textContent || "").not.toContain("$624.75");
 });
+
+// Founder, 7 Nov: My Bills follows the server's aging. A past-due invoice stored as open reads "overdue" in the solid
+// urgent label; a held one reads "Needs review" and stays critical.
+const pastDueAging = { version: "facility-invoice-aging-v1", basis: "issuance_snapshot", issuer_timezone: "America/Chicago", due_date: "2026-10-14", state: "past_due" };
+test("a past-due invoice stored as open reads overdue and is urgent, and a held one is not", async () => {
+  show([{ ...payable, aging_projection: pastDueAging }, { ...payable, id: "held", aging_projection: pastDueAging, financial_projection: { ...payable.financial_projection, invoice_id: "held",
+    state: "review_required", collectable: false, quote: null, collection_hold: "Issuer reconciliation is needed." } }]);
+  const urgent = (await screen.findByTestId("owner-invoice-good")).querySelector(".status-label");
+  expect(urgent).toHaveTextContent("overdue");
+  expect(urgent).toHaveAttribute("data-tone", "urgent");
+  const held = screen.getByTestId("owner-invoice-held").querySelector(".status-label");
+  expect(held).toHaveTextContent("Needs review");
+  expect(held).toHaveAttribute("data-tone", "critical");
+});

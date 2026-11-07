@@ -153,3 +153,21 @@ test("F-26-6: a paid invoice opened without ?paid=1 still reads as paid", async 
   expect(screen.getByText("Paid — thank you.")).toBeInTheDocument();
   expect(screen.queryByText("This payment was not completed.")).toBeNull();
 });
+
+// Founder, 7 Nov: the solid urgent label follows the server's aging, says "overdue", and stays critical while a
+// bank transfer settles or the balance is held, because the payer has nothing left to do there.
+const aging = { version: "facility-invoice-aging-v1", basis: "issuance_snapshot", issuer_timezone: "America/Chicago", due_date: "2026-10-16", state: "past_due" };
+const projection = { version: "invoice-financial-projection-v1", invoice_id: "inv-9", issuer_kind: "facility", issuer_id: "primary", remaining_service_amount_cents: 10000, state: "payable", currency: "USD", collectable: true,
+  quote: { proceeds_cents: 10000, buyer_price_cents: 10500, platform_service_fee_cents: 500 } };
+const pastDueRow = { id: "inv-9", total: 100, status: "open", due_date: "2026-10-16", aging_projection: aging, financial_projection: projection };
+test.each([
+  ["a past-due invoice stored as open reads overdue, urgent", pastDueRow, "overdue", "urgent"],
+  ["a past-due invoice whose transfer is settling stays critical", { ...pastDueRow, payment_rail: "bank_transfer", settlement_status: "processing" }, "awaiting bank transfer", "critical"],
+  ["a past-due invoice held for review stays critical", { ...pastDueRow, financial_projection: { ...projection, state: "review_required", collectable: false, quote: null, collection_hold: "This balance needs review." } }, "Needs review", "critical"],
+  ["a past-due invoice with no valid projection stays critical", { ...pastDueRow, financial_projection: null }, "overdue", "critical"],
+])("%s", async (_, row, words, tone) => {
+  show("barn", row, "");
+  const label = (await screen.findByTestId("invoice-payment-inv-9")).querySelector(".status-label");
+  expect(label).toHaveTextContent(words);
+  expect(label).toHaveAttribute("data-tone", tone);
+});

@@ -14,7 +14,7 @@ import { ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { InvoiceLineItems } from "../components/InvoiceLineItems";
 import { InvoiceBreakdown } from "../components/InvoiceBreakdown";
-import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoices";
+import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone } from "../lib/invoices";
 import ConnectStatusPanel from "../components/ConnectStatusPanel";
 import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
@@ -88,6 +88,11 @@ const showInvoiceSendOutcome = (invoice, ownerName) => {
 // viewed" / "Paid" rather than the raw status word.
 export const deliveryLabel = (inv) => {
   const state = inv.delivery_state || inv.status;
+  const label = deliveryStateLabel(inv, state);
+  // A past-due invoice says so first, whatever its delivery state, so the urgent label's words carry its meaning.
+  return isPastDue(inv) && state !== "overdue" ? `Overdue · ${label.charAt(0).toLowerCase()}${label.slice(1)}` : label;
+};
+const deliveryStateLabel = (inv, state) => {
   if (state === "draft") return "Draft";
   if (state === "sent") return "Sent, not viewed";
   if (state === "viewed") return "Sent and viewed";
@@ -99,11 +104,13 @@ export const deliveryLabel = (inv) => {
   if (state === "notification_unknown") return "Issued; notice status unknown";
   return state || "—";
 };
-const deliveryTone = (inv) => {
+// Staff act on a held balance, so on this screen only a settling transfer keeps a past-due invoice from urgent.
+export const deliveryTone = (inv) => {
   const state = inv.delivery_state || inv.status;
   if (state === "draft") return "brass";
+  if (isPastDue(inv)) return pastDueTone(inv);
   if (state === "viewed") return "info";
-  return statusTone(isPastDue(inv) ? "overdue" : inv.status === "overdue" ? "open" : inv.status);
+  return statusTone(inv.status === "overdue" ? "open" : inv.status);
 };
 
 function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }) {

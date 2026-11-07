@@ -43,5 +43,12 @@ export const dueDateAsLocalDay = (value) => {
 
 export const isPastDue = (inv) => invoiceAgingState(inv) === "past_due";
 
+// A bank transfer that is still settling is already paying the invoice, so nobody has anything to do yet.
+export const paymentSettling = (inv) => inv?.status !== "paid" && inv?.payment_rail === "bank_transfer" && inv?.settlement_status === "processing";
+
+// The solid urgent label (founder, 7 Nov) is for a past-due invoice that still needs someone. It follows the server's
+// aging, never the stored status alone, and stays the quieter critical while a transfer settles or a hold applies.
+export const pastDueTone = (inv, held = false) => (paymentSettling(inv) || held ? "critical" : "urgent");
+
 export const statusTone = (s) =>
   s === "paid" ? "success" : s === "overdue" ? "critical" : "info";
