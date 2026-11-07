@@ -6,6 +6,7 @@ import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import ScheduleChangeProposalPanel from "../components/ScheduleChangeProposalPanel";
 import LessonRequestQueue from "../components/LessonRequestQueue";
+import LessonOpeningsEditor from "../components/LessonOpeningsEditor";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -190,6 +191,8 @@ function LessonsWorkspace() {
       <ScheduleChangeProposalPanel lessons={lessons} onLessonsChanged={load} />
 
       <LessonRequestQueue riders={riders} horses={horses} onBooked={load} />
+
+      <LessonOpeningsEditor riders={riders} staff={staff} user={user} />
 
       {isTrainer && <TrainerPackagesPanel className="mb-6" purchaseRefreshVersion={purchaseRefreshVersion} />}
 
