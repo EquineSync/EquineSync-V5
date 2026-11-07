@@ -83,8 +83,11 @@ export default function ArenaSchedule() {
   const [lessons, setLessons] = useState([]);
   const [linking, setLinking] = useState(null);  // { id, lesson_id, was }: the block whose lesson is being changed
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
-  const loadRef = useRef(null);  // a released action reads the version, then the rows, again
-  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",onRejected:()=>loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
+  // A released action, accepted reviewed values and a restored draft with nothing held each read the version, then
+  // the rows, again. Only the newest load sets them, so an older response can't show rows the base is newer than.
+  const loadRef = useRef(null);
+  const loadSeq = useRef(0);
+  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",onRejected:()=>loadRef.current?.(),onReviewAccepted:()=>loadRef.current?.(),onRestore:(saved)=>{if(!saved?.pendingCreate)loadRef.current?.();},form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const savingId = actionEditor.busy ? "pending" : null;
   const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
   // The status line sits above the board, out of view from a row further down, so the reason comes to the person too.
@@ -110,7 +113,9 @@ export default function ArenaSchedule() {
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
-    const current = capture();
+    const seq = ++loadSeq.current;
+    const page = capture();
+    const current = () => page() && seq === loadSeq.current;
     try {
       // Row actions are checked against the version of the list shown: a block added elsewhere on this page must
       // not leave them refused as "the module changed" (found on staging, 31 Oct). The version is read before the

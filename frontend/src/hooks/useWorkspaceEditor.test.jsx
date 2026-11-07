@@ -7,8 +7,8 @@ import {api} from '../lib/api';
 jest.mock('../context/AuthContext',()=>({useAuth:()=>({user:{id:'actor',barn_id:'barn'}})}));
 jest.mock('../lib/api',()=>({activeBarn:{get:()=>null},api:{get:jest.fn(),post:jest.fn()}}));
 jest.mock('./useProtectedDraft',()=>({__esModule:true,default:jest.fn()}));
-let opts;
-function Harness(){const [form,setForm]=useState({name:'private change'});const e=useWorkspaceEditor({adapter:'admin_facility_editor',subjectId:'facility',form,setForm});return <><p>{form.name}</p><CareEditorStatus editor={e}/><button onClick={()=>e.execute('edit',form)}>Save</button></>;}
+let opts; const accepted=jest.fn();  // the page reloads its rows once reviewed values are accepted
+function Harness(){const [form,setForm]=useState({name:'private change'});const e=useWorkspaceEditor({adapter:'admin_facility_editor',subjectId:'facility',form,setForm,onReviewAccepted:()=>accepted()});return <><p>{form.name}</p><CareEditorStatus editor={e}/><button onClick={()=>e.execute('edit',form)}>Save</button></>;}
 test('a stale source requires viewing and accepting the exact current values without changing private input',async()=>{
   useProtectedDraft.mockImplementation(o=>{opts=o;return {ready:true,status:'ready',preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true)};});
   api.get.mockResolvedValue({data:{source_version:'original'}});
@@ -21,6 +21,7 @@ test('a stale source requires viewing and accepting the exact current values wit
   await screen.findByText('other persons saved change');expect(screen.getByText('my retained input')).toBeInTheDocument();
   expect(api.post.mock.calls[0][1].base_version).toBe('old');expect(api.post).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByRole('button',{name:'Use these reviewed values as the starting version'}));
+  expect(accepted).toHaveBeenCalledTimes(1);
   fireEvent.click(screen.getByText('Save'));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].base_version).toBe('reviewed');expect(api.post.mock.calls[1][1].data).toEqual({name:'my retained input'});
 });

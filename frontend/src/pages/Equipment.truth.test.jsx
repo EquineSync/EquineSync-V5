@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 import Equipment from "./Equipment";
 import { api } from "../lib/api";
@@ -8,7 +8,9 @@ jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }))
 jest.mock("../components/QuickAddSheet", () => (props) => <div data-testid="quick-add" data-initial={JSON.stringify(props.initialValues)} />);
 jest.mock("../components/CareEditorStatus", () => () => null);
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1", role: "barn_manager", barn_id: "b" } }) }));
-jest.mock("../hooks/useWorkspaceEditor", () => () => ({ capture: () => () => true, requestConfig: undefined, busy: false, locked: false, disabled: false, execute: jest.fn() }));
+let mockEqOptions = null;
+const mockEqCapture = () => () => true;  // stable: a new capture each render would rerun load forever
+jest.mock("../hooks/useWorkspaceEditor", () => (options) => { mockEqOptions = options; return { capture: mockEqCapture, requestConfig: undefined, busy: false, locked: false, disabled: false, execute: jest.fn() }; });
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
 
 test("an item with no recorded condition is not counted or shown as good", async () => {
@@ -76,3 +78,17 @@ test("a capability that cannot be read keeps its line (FF-25-R011)", async () =>
   await waitFor(() => expect(screen.getByTestId("equipment-unavailable")).not.toHaveTextContent("Tack setups"));
   expect(screen.getByTestId("equipment-unavailable")).toHaveTextContent("Loans, check-out and returns");
 });
+
+test("a released action, accepted review values and a restored draft with nothing held each reload the list", async () => {
+  api.get.mockResolvedValue({ data: { records: [{ id: "e2", data: { name: "Bridle", category: "tack", condition: "good" } }] } });
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  await screen.findByTestId("equipment-condition-e2");
+  const reads = () => api.get.mock.calls.filter(([url]) => url === "/feature-modules/equipment").length;
+  const before = reads();
+  await act(async () => { await mockEqOptions.onRejected(); });
+  await act(async () => { await mockEqOptions.onReviewAccepted(); });
+  await act(async () => { await mockEqOptions.onRestore({ baseVersion: "old", pendingCreate: null }); });
+  await act(async () => { await mockEqOptions.onRestore({ baseVersion: "old", pendingCreate: { request_id: "held-1", action: "update", state: "pending" } }); });
+  expect(reads()).toBe(before + 3);
+});
+

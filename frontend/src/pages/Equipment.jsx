@@ -94,14 +94,19 @@ export default function Equipment() {
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
-  const loadRef = useRef(null);  // a released action reads the version, then the rows, again
-  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",onRejected:()=>loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
+  // A released action, accepted reviewed values and a restored draft with nothing held each read the version, then
+  // the rows, again. Only the newest load sets them, so an older response can't show rows the base is newer than.
+  const loadRef = useRef(null);
+  const loadSeq = useRef(0);
+  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",onRejected:()=>loadRef.current?.(),onReviewAccepted:()=>loadRef.current?.(),onRestore:(saved)=>{if(!saved?.pendingCreate)loadRef.current?.();},form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const {capture, requestConfig} = actionEditor;
   const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
   const savingId = actionEditor.busy ? "pending" : null;
 
   const load = useCallback(async () => {
-    const current = capture();
+    const seq = ++loadSeq.current;
+    const page = capture();
+    const current = () => page() && seq === loadSeq.current;
     setLoading(true);
     setError(null);
     try {
