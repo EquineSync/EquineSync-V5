@@ -125,7 +125,7 @@ export function RefundDueSheet({ purchase, accountCredit, balanceCurrent = true,
               <div>Buyer receives <span className="text-equine-ivory">{centsToMoney(plan.refund_cents)}</span>. Comes out of your proceeds: {centsToMoney(plan.proceeds_refunded_cents)}.</div>
               <div className="mt-1">{plan.disclosure}</div>
             </div>}
-            {cashError && <div className="text-equine-amber" role="alert">{cashError}</div>}
+            {cashError && <div className="text-equine-clay" role="alert">{cashError}</div>}
             <button type="button" disabled={busy || !plan || !balanceCurrent} onClick={confirmCash} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-due-cash-submit-${purchase.id}`}>{busy ? "Working…" : "Confirm cash refund"}</button>
           </div>
         )}
@@ -134,7 +134,7 @@ export function RefundDueSheet({ purchase, accountCredit, balanceCurrent = true,
             <div className="text-equine-ivory">As account credit: {plural(due.creditCredits, "lesson credit")}</div>
             {accountCredit === "on" && <>
               <div>The buyer's account credit with you goes up. No money moves now, and no fee applies when they spend it.</div>
-              {creditError && <div className="text-equine-amber" role="alert" data-testid={`trainer-package-due-credit-error-${purchase.id}`}>{creditError}</div>}
+              {creditError && <div className="text-equine-clay" role="alert" data-testid={`trainer-package-due-credit-error-${purchase.id}`}>{creditError}</div>}
               <button type="button" disabled={busy || !balanceCurrent} onClick={confirmCredit} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-due-credit-submit-${purchase.id}`}>{busy ? "Working…" : "Confirm as account credit"}</button>
             </>}
             {accountCredit !== "on" && <div role="status" data-testid={`trainer-package-due-credit-unavailable-${purchase.id}`}>

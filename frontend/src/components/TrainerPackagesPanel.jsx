@@ -219,7 +219,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
                   </div>
                 )}
                 {purchasesCurrent && refundDue(s).held && (
-                  <div className="text-[12px] mt-1 text-equine-amber flex flex-wrap items-center gap-2" data-testid={`trainer-package-sale-due-${s.id}`}>
+                  <div className="text-[12px] mt-1 text-equine-clay flex flex-wrap items-center gap-2" data-testid={`trainer-package-sale-due-${s.id}`}>
                     <span>Expired credits to return: {[refundDue(s).cashCredits > 0 && `${refundDue(s).cashCredits} as cash`, refundDue(s).creditCredits > 0 && `${refundDue(s).creditCredits} as account credit`].filter(Boolean).join(", ")}. Waiting for your confirmation.</span>
                     {s.financial_projection?.hold
                       ? <span data-testid={`trainer-package-due-hold-${s.id}`}>This purchase needs review before its refund can be confirmed.</span>
@@ -258,7 +258,7 @@ function ExpiryFields({ form, setForm, input, available, loading }) {
   const set = (patch) => setForm({ ...form, ...patch });
   const id = useId();
   const radio = (name, value, label, checked, onChange, testId) => (
-    <label className="inline-flex items-center gap-2 text-[13px] text-equine-silver/85 mr-4">
+    <label className="inline-flex items-center gap-2 text-[13px] text-equine-ink mr-4">
       <input type="radio" name={`${id}-${name}`} value={value} checked={checked} onChange={onChange} data-testid={testId} /> {label}
     </label>
   );
@@ -266,7 +266,7 @@ function ExpiryFields({ form, setForm, input, available, loading }) {
   return (
     <fieldset className="md:col-span-4 rounded-lg border border-equine-graphite/50 px-3 py-2.5 space-y-2" data-testid="trainer-package-expiry">
       <legend className="sr-only">Credit expiry</legend>
-      {!available && !loading && <p role="status" className="text-[12.5px] text-equine-amber" data-testid="trainer-package-expiry-unavailable">Expiring credits are not available right now. Untick the box to publish credits that never expire.</p>}
+      {!available && !loading && <p role="status" className="text-[12.5px] text-equine-clay" data-testid="trainer-package-expiry-unavailable">Expiring credits are not available right now. Untick the box to publish credits that never expire.</p>}
       <label className="inline-flex items-center gap-2 text-[13px] text-equine-ivory">
         <input type="checkbox" checked={form.expires} onChange={(e) => set({ expires: e.target.checked })} data-testid="trainer-package-expires" />
         Lesson credits expire
@@ -354,7 +354,7 @@ function RefundSheet({ purchase, balanceCurrent = true, onDone, onCancel }) {
           <div className="mt-1">{plan.disclosure}</div>
         </div>
       )}
-      {error && <div className="text-[12.5px] text-equine-amber" role="alert">{error}</div>}
+      {error && <div className="text-[12.5px] text-equine-clay" role="alert">{error}</div>}
       <div className="flex gap-2">
         <button type="button" disabled={busy || !plan || !balanceCurrent} onClick={submit} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-refund-submit-${purchase.id}`}>{busy ? "Refunding…" : "Issue refund"}</button>
         <button type="button" onClick={() => editor.guardLeave(onCancel)} className="btn-secondary text-[12px] !py-2 !px-3">Cancel</button>

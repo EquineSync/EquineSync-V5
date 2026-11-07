@@ -140,7 +140,7 @@ function TrainingWorkspace() {
                 {fmtDate(t.date)}{t.trainer_name ? ` · ${t.trainer_name}` : ""}
                 {t.rating ? ` · ${t.rating}/10` : ""}
               </div>
-              {t.exercises && <div className="text-equine-silver/80 text-[14px]">{t.exercises}</div>}
+              {t.exercises && <div className="text-equine-ink text-[14px]">{t.exercises}</div>}
               {t.notes && <div className="text-[13px] text-equine-inkMuted mt-1.5">Notes: {t.notes}</div>}
               {t.homework && <div className="text-[12.5px] text-equine-lilac mt-1.5">Homework: {t.homework}</div>}
               {!inactive && (
