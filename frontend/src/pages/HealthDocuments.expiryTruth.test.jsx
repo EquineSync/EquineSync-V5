@@ -76,7 +76,9 @@ test.each([
 test.each([
   ["2026-10-18T12:00:00Z", "expired", "critical"],
   ["2026-10-20T12:00:00Z", "expires today", "warning"],
-  ["2026-10-30T12:00:00Z", "expiring soon · 10d left", "warning"],
+  ["2026-10-30T12:00:00Z", "expires soon · 10d left", "warning"],
+  ["2026-11-19T12:00:00Z", "expires soon · 30d left", "warning"],
+  ["2026-11-20T12:00:00Z", "current · 31d left", "success"],
   ["2026-11-29T12:00:00Z", "current · 40d left", "success"],
 ])("usable expiry %s preserves its countdown, tone and date formatting", async (expiresAt, label, tone) => {
   api.get.mockResolvedValueOnce(response(record("dated", { expires_at: expiresAt })));
@@ -93,7 +95,7 @@ test("date-only expiry keeps the existing UTC countdown and local calendar forma
   render(<HealthDocuments />);
   await screen.findByTestId("health-document-card-calendar");
   const view = within(card("calendar"));
-  expect(view.getByText("expiring soon · 10d left")).toHaveAttribute("data-tone", "warning");
+  expect(view.getByText("expires soon · 10d left")).toHaveAttribute("data-tone", "warning");
   expect(view.getByText("Expires Oct 30, 2026")).toBeInTheDocument();
 });
 
@@ -134,7 +136,7 @@ test("failed refresh hides prior expiry and a later successful read shows the co
   expect(screen.queryByText("No documents tracked")).not.toBeInTheDocument();
   refresh();
   await act(async () => { recoveredRead.resolve(response(record("corrected", { expires_at: "2026-10-30T12:00:00Z" }))); });
-  expect(within(card("corrected")).getByText("expiring soon · 10d left")).toHaveAttribute("data-tone", "warning");
+  expect(within(card("corrected")).getByText("expires soon · 10d left")).toHaveAttribute("data-tone", "warning");
   expect(within(card("corrected")).getByText(`Expires ${fmtDate("2026-10-30T12:00:00Z")}`)).toBeInTheDocument();
   expect(screen.queryByText("Expiration unknown")).not.toBeInTheDocument();
   expect(api.get).toHaveBeenCalledTimes(3);

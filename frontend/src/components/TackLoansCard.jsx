@@ -222,7 +222,7 @@ export default function TackLoansCard({ className = "mb-6" }) {
                 {loan.expected_return_at && <span className="text-equine-inkMuted">· expected back {fmtDate(loan.expected_return_at)}</span>}
                 {loan.state === "out" ? <StatusPill tone="info">Out</StatusPill> : (
                   <StatusPill tone={loan.review_needed ? "warning" : "neutral"}>
-                    Returned {fmtDate(loan.return?.returned_at)} · {CONDITION[loan.return?.condition] || loan.return?.condition}
+                    Returned {fmtDate(loan.return?.returned_at)} · {CONDITION[loan.return?.condition] || loan.return?.condition}{loan.review_needed && loan.return?.condition !== "needs_review" ? " · awaiting review" : ""}
                   </StatusPill>
                 )}
                 {loan.may_record_return && (

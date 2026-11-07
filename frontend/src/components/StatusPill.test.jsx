@@ -60,37 +60,58 @@ test("the older dot prop stays off the span, and test hooks still reach it", () 
 
 // The label's colour follows --ink, which is safe on every theme-following card. The only
 // unsafe spot is a label over a photo, which must opt in to the Frost White backing with
-// surface="photo". This reads the JSX of one file at a time, so it catches a pill inside an
-// absolutely placed box when that box's positioned parent holds an image.
-// It does not catch: a pill rendered by a child component or passed in as a prop, an image
-// drawn by a child component or from a CSS class, or a box placed by a class from index.css.
+// surface="photo". This reads one file's JSX at a time. It finds a pill inside an absolutely
+// placed box whose positioned parent holds an image, and a pill inside a positioned parent
+// that an absolute image fills. Anything else counts as not over a photo, so it does not catch:
+// - a pill from a child component, a prop, a local const or helper, or an aliased import
+// - an image from a child component or a CSS class
+// - a box placed by a class from index.css, or by a className or style held in a variable
+// - fixed or sticky boxes, CSS grid stacking and negative margins
 // Those need a person looking, so a new photo badge should still declare its surface.
-const hasClass = (source, element, name) => {
-  const attribute = element.openingElement.attributes.find(a => a.name?.name === "className");
-  return !!attribute && new RegExp(`\\b${name}\\b`).test(source.slice(attribute.start, attribute.end));
+const attributeText = (source, element, name) => {
+  const attribute = element.openingElement?.attributes.find(a => a.name?.name === name);
+  return attribute ? source.slice(attribute.start, attribute.end) : "";
 };
+const hasClass = (source, element, name) => new RegExp(`\\b${name}\\b`).test(attributeText(source, element, "className"));
 const isOverlay = (source, element) => hasClass(source, element, "absolute")
-  || /position:\s*["']absolute/.test(source.slice(element.openingElement.start, element.openingElement.end));
-const IMAGE = /<img\b|object-cover|backgroundImage|bg-gradient|bg-\[url/;
-const elementChildren = node => Object.values(node).flat().filter(v => v && typeof v.type === "string");
+  || /position:\s*["']absolute/.test(attributeText(source, element, "style"));
+const PHOTO = /<img\b|<picture\b|<video\b|object-cover|backgroundImage|bg-\[url|url\(/;
+const IMAGE = new RegExp(`${PHOTO.source}|bg-gradient`);
+const isJsx = node => node.type === "JSXElement" || node.type === "JSXFragment";
+const childNodes = node => Object.values(node).flat().filter(v => v && typeof v.type === "string");
+
+// An absolute image, or a box with one in it, fills the positioned parent it sits in.
+const filledByPhoto = (source, parent) => {
+  const fills = (node) => {
+    if (node !== parent && isJsx(node)) {
+      const own = source.slice(node.start, node.end);
+      if (isOverlay(source, node)) return PHOTO.test(own) && (hasClass(source, node, "inset-0") || /^<(img|video|picture)\b/.test(own));
+      if (hasClass(source, node, "relative")) return false;
+    }
+    return childNodes(node).some(fills);
+  };
+  return fills(parent);
+};
+
+const overPhoto = (source, chain) => {
+  if (chain.some((e, i) => (i === 0 || hasClass(source, e, "relative")) && filledByPhoto(source, e))) return true;
+  const overlay = [...chain].reverse().findIndex(e => isOverlay(source, e));
+  if (overlay < 0) return false;
+  // An absolute box sits over the nearest positioned parent, so the image is looked for up to there.
+  const above = chain.slice(0, chain.length - overlay).reverse();
+  const parent = above.slice(1).find(e => hasClass(source, e, "relative")) || above[above.length - 1];
+  return IMAGE.test(source.slice(parent.start, parent.end));
+};
 
 const photoPills = (source) => {
   const found = [];
   const visit = (node, ancestors) => {
-    const chain = node.type === "JSXElement" ? [...ancestors, node] : ancestors;
-    if (node.type === "JSXElement" && node.openingElement.name.name === "StatusPill") {
-      const overlay = [...chain].reverse().findIndex(e => isOverlay(source, e));
-      if (overlay >= 0) {
-        // An absolute box sits over the nearest positioned parent, so the image is looked for up to there.
-        const above = chain.slice(0, chain.length - overlay).reverse();
-        const box = above.slice(1).find(e => hasClass(source, e, "relative")) || above[above.length - 1];
-        if (IMAGE.test(source.slice(box.start, box.end))) {
-          const surface = node.openingElement.attributes.find(a => a.name?.name === "surface");
-          found.push({ line: node.loc.start.line, declared: surface?.value?.value === "photo" });
-        }
-      }
+    const chain = isJsx(node) ? [...ancestors, node] : ancestors;
+    if (node.type === "JSXElement" && node.openingElement.name.name === "StatusPill" && overPhoto(source, chain)) {
+      const surface = node.openingElement.attributes.find(a => a.name?.name === "surface");
+      found.push({ line: node.loc.start.line, declared: surface?.value?.value === "photo" });
     }
-    elementChildren(node).forEach(child => visit(child, chain));
+    childNodes(node).forEach(child => visit(child, chain));
   };
   visit(parse(source, { sourceType: "module", plugins: ["jsx"] }), []);
   return found;
@@ -102,7 +123,7 @@ const walkJsx = (dir) => readdirSync(dir).flatMap((name) => {
   return /\.jsx?$/.test(name) && !/\.test\.jsx?$/.test(name) ? [p] : [];
 });
 
-test("every StatusPill laid over a photo declares surface=\"photo\", so none silently loses contrast", () => {
+test("every StatusPill this scan can see over a photo declares surface=\"photo\"", () => {
   const root = path.join(__dirname, "..");
   const seen = [];
   const offenders = [];
@@ -127,6 +148,13 @@ test.each([
   ["a surface with no backing", onPhoto('<div className="absolute"><StatusPill surface="dark" tone="info">A</StatusPill></div>')],
   ["a surface the guard can't read", onPhoto('<div className="absolute"><StatusPill surface={where} tone="info">A</StatusPill></div>')],
   ["a wrapper between the box and the pill", onPhoto('<div className="absolute"><span><StatusPill tone="info">A</StatusPill></span></div>')],
+  ["an absolute image behind a pill in normal flow", '<div className="relative"><img className="absolute inset-0 object-cover" src="x" alt="" /><p><StatusPill tone="info">A</StatusPill></p></div>'],
+  ["an image layer behind a pill in normal flow", '<div className="relative"><div className="absolute inset-0"><img src="x" alt="" /></div><StatusPill tone="info">A</StatusPill></div>'],
+  ["a positioned layer over an absolute image", '<div className="relative"><img className="absolute inset-0" src="x" alt="" /><div className="relative z-10"><StatusPill tone="info">A</StatusPill></div></div>'],
+  ["an absolute box in a positioned layer over an absolute image", '<div className="relative"><img className="absolute inset-0" src="x" alt="" /><div className="relative z-10"><div className="absolute top-2"><StatusPill tone="info">A</StatusPill></div></div></div>'],
+  ["a fragment around the image", '<><img className="w-full" src="x" alt="" /><div className="absolute top-2"><StatusPill tone="info">A</StatusPill></div></>'],
+  ["a video", '<div className="relative"><video className="absolute inset-0" src="x" /><StatusPill tone="info">A</StatusPill></div>'],
+  ["a background set inline", '<div className="relative"><div className="absolute top-2" style={{ background: `url(${x})` }}><StatusPill tone="info">A</StatusPill></div></div>'],
   ["a far-off image", `export const A = () => <div className="relative"><img src="x" alt="" />${"\n<p />".repeat(30)}<div className="absolute">${"\n<p />".repeat(30)}<StatusPill tone="info">A</StatusPill></div></div>;`],
 ])("the guard catches a photo pill written with %s", (_, source) => {
   expect(photoPills(source)).toEqual([expect.objectContaining({ declared: false })]);
@@ -140,6 +168,9 @@ test("a declared neighbour doesn't hide a pill that has no surface", () => {
 test.each([
   ["a pill beside the photo, not over it", onPhoto('<StatusPill tone="info">A</StatusPill>')],
   ["a box over a parent with no image", `export const A = () => <div><img src="x" alt="" /><div className="relative"><div className="absolute"><StatusPill tone="info">A</StatusPill></div></div></div>;`],
+  ["a small placed box with an image in it", '<div className="relative"><div className="absolute top-2"><img src="x" alt="" /></div><p><StatusPill tone="info">A</StatusPill></p></div>'],
+  ["a scrim with no photo behind it", '<div className="relative"><div className="absolute inset-0 bg-gradient-to-t" /><p><StatusPill tone="info">A</StatusPill></p></div>'],
+  ["a pill in a positioned card beside a filled one", '<div><div className="relative"><img className="absolute inset-0" src="x" alt="" /></div><div className="relative"><StatusPill tone="info">A</StatusPill></div></div>'],
 ])("the guard leaves alone %s", (_, source) => {
   expect(photoPills(source)).toEqual([]);
 });
