@@ -79,10 +79,10 @@ export default function MissingAgesPrompt() {
               Record a date of birth so messages reach them the right way.
             </div>
           </div>
-          <button type="button" className="btn-ghost min-h-[44px]" onClick={() => setOpen(o => !o)} aria-expanded={open} data-testid="missing-ages-toggle">
+          <button type="button" className="btn-secondary min-h-[44px]" onClick={() => setOpen(o => !o)} aria-expanded={open} data-testid="missing-ages-toggle">
             {open ? "Hide list" : "Record ages"}
           </button>
-          <button type="button" className="btn-ghost min-h-[44px]" onClick={hide} data-testid="missing-ages-later">Later</button>
+          <button type="button" className="btn-secondary min-h-[44px]" onClick={hide} data-testid="missing-ages-later">Later</button>
         </div>
         {open && (
           <div className="mt-3 space-y-2 max-h-72 overflow-y-auto" data-testid="missing-ages-list">
