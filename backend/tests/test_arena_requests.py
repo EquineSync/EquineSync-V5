@@ -189,3 +189,34 @@ def test_a_refused_lesson_on_the_form_releases_its_input_and_a_good_one_saves(cl
     assert saved.status_code == 200, saved.text
     stored = db.arena_schedule_blocks.find_one({})["data"]
     assert (stored["lesson_id"], stored["lesson_start"], stored["status"]) == ("les_form", "2026-12-01T10:00:00+00:00", "lesson")
+
+
+def change_lesson(client, block_id, lesson_id, rid):
+    version = client.get("/api/editor-sources/workspace_module", params={"subject_id": "arena-schedule"}, headers=h()).json()["source_version"]
+    return client.post("/api/editor-commands/workspace_module/update", headers=h(), json={
+        "request_id": rid, "base_version": version,
+        "context": {"subject_id": "arena-schedule", "record_id": None, "source_version": "everyday-editor:v1"},
+        "data": {"target_id": block_id, "data": {"lesson_id": lesson_id}}})
+
+
+def test_the_editor_links_a_lesson_to_an_existing_block_and_clears_it(client, db, on):
+    made = client.post(BLOCKS, headers=h(), json={"data": booking()}).json()
+    linked = change_lesson(client, made["id"], "lesson_1", "link-lesson-0001")
+    assert linked.status_code == 200, linked.text
+    stored = db.arena_schedule_blocks.find_one({"id": made["id"]})["data"]
+    assert (stored["lesson_id"], stored["lesson_start"]) == ("lesson_1", "2026-11-10T10:00:00+00:00")
+    cleared = change_lesson(client, made["id"], "", "link-lesson-0002")
+    assert cleared.status_code == 200, cleared.text
+    stored = db.arena_schedule_blocks.find_one({"id": made["id"]})["data"]
+    assert "lesson_id" not in stored and "lesson_start" not in stored
+
+
+def test_a_lesson_refused_by_the_editor_holds_no_receipt_and_changes_nothing(client, db, on):
+    made = client.post(BLOCKS, headers=h(), json={"data": booking()}).json()
+    refused = change_lesson(client, made["id"], "lesson_gone", "link-lesson-0003")
+    assert refused.status_code == 422, refused.text
+    assert db.registered_editor_command_receipts.count_documents({}) == 0
+    assert "lesson_id" not in db.arena_schedule_blocks.find_one({"id": made["id"]})["data"]
+    assert change_lesson(client, made["id"], "lesson_other", "link-lesson-0004").status_code == 422  # another barn's
+    assert change_lesson(client, made["id"], "lesson_1", "link-lesson-0005").status_code == 200       # the form isn't stuck
+

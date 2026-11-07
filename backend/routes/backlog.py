@@ -268,6 +268,7 @@ MODULES: Dict[str, Dict[str, Any]] = {
             {"key": "horse_name", "label": "Horse", "type": TEXT},
             {"key": "owner_name", "label": "Owner", "type": TEXT},
             {"key": "notes", "label": "Notes", "type": TEXTAREA},
+            {"key": "lesson_id", "label": "Lesson", "type": TEXT},  # FF-19-R005: core/arena_requests checks it
         ],
         ["Owner-visible arena availability", "Rental duration tracking", "Approved request booking"],
     ),
@@ -3668,6 +3669,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 allowed = {field["key"] for field in mod["fields"]}
                 if set(parsed.data) - allowed: raise HTTPException(422, "This editor cannot change those fields.")
                 _validate_record(mod, {**target.get("data", {}), **parsed.data})
+                if context["subject_id"] == "arena-schedule" and "lesson_id" in parsed.data:
+                    from core import arena_requests  # FF-19-R005: it only reads, so a refusal holds no receipt
+                    if arena_requests.enabled():
+                        await arena_requests.link_lesson(db, target["barn_id"], {**target.get("data", {}), **parsed.data},
+                                                         previous=target.get("data") or {})
                 if stalls:  # FF-18-R006 refusals come before the receipt is claimed
                     await facility_locations.check_assignment(db, target["barn_id"], {**target.get("data", {}), **parsed.data}, existing=target)
             elif stalls:

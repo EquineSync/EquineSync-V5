@@ -103,7 +103,8 @@ _MODULES = {'arena-schedule': {'fields': ['arena_name',
                                'visibility',
                                'horse_name',
                                'owner_name',
-                               'notes'],
+                               'notes',
+                               'lesson_id'],
                     'write_permission': 'barn:manage'},
  'competitions': {'fields': ['show_name', 'horse_name', 'rider_name', 'start_date', 'entry_status', 'results'],
                   'write_permission': 'training:write'},
@@ -198,7 +199,7 @@ for _adapter, _module in QUICK_MODULE_ADAPTERS.items():
 FORM_FIELDS["quick_add_handoff_reports"].update({"outgoing_staff_user_id", "incoming_staff_user_id", "priority", "status"})
 FORM_FIELDS["quick_add_staff_scheduling"].add("staff_user_id")
 FORM_FIELDS["quick_add_time_clock"].add("staff_user_id")
-FORM_FIELDS["quick_add_arena_schedule"].update({"lesson_id", "start_fold", "end_fold"})
+FORM_FIELDS["quick_add_arena_schedule"].update({"start_fold", "end_fold"})
 FORM_FIELDS["quick_add_training_plans"].update({"horse_id", "trainer_user_id"})
 FORM_FIELDS.update({
     "quick_add_inventory": {"category", "name", "quantity", "unit", "reorder_at", "vendor", "cost_per_unit", "notes"},
