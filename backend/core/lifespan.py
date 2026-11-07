@@ -670,8 +670,12 @@ def register_lifecycle(app, *, send_nudges):
                 try:
                     from core import horse_moves
                     if not legacy_checked:   # once per boot: sales from before #1219 (a count unless the setting is on)
-                        await horse_moves.mark_legacy_sale_arrivals(db, mark=horse_moves.legacy_sale_carry_on())
-                        legacy_checked = True
+                        legacy_checked = True     # tried once either way; a failure here never stops the sweep below
+                        try:
+                            await horse_moves.mark_legacy_sale_arrivals(db, mark=horse_moves.legacy_sale_carry_on())
+                        except Exception:
+                            logger.exception("Legacy sale carry marker failed")
+                            runtime_state.mark_job_failure("sale_arrival_sweep")
                     arrival_counts = await horse_moves.sweep_sale_arrivals(db)
                     if arrival_counts["failed"] or arrival_counts["stalled"]:   # stalled: an acceptance to look at
                         runtime_state.mark_job_failure("sale_arrival_sweep")

@@ -483,15 +483,16 @@ async def sweep_sale_arrivals(db, *, limit: int = 50, settle_minutes: int = 2) -
     for row in rows:
         now = datetime.now(timezone.utc).isoformat()
         source = row.get("arrived_from_barn_id")
-        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1})
+        horse = await db.horses.find_one({"id": row.get("horse_id")},
+                                         {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1, "ownership_transfer_last_at": 1})
         if not horse or not source:
             logger.warning("Sale %s: no horse or source barn to carry from; arrival closed", row["id"])
             await _close_arrival(db, row["id"], "closed", now)
             counts["closed"] += 1
             continue
-        if horse.get("ownership_transfer_last_id") != row["id"] and not await db[SALE_REQUESTS].find_one(
-                {"horse_id": row["horse_id"], "status": "accepted", "id": {"$ne": row["id"]},
-                 "accepted_at": {"$gt": row.get("accepted_at") or ""}}, {"_id": 0, "id": 1}):
+        # The acceptance stamps the horse with this sale's id and time; a later ownership change of any kind (another
+        # sale, a management transfer) stamps a later time. Neither means the acceptance never rewrote the horse.
+        if horse.get("ownership_transfer_last_id") != row["id"] and (horse.get("ownership_transfer_last_at") or "") < (row.get("accepted_at") or ""):
             logger.warning("Sale %s: accepted but its horse was never rewritten; arrival held for review", row["id"])
             await _close_arrival(db, row["id"], "stalled", now)
             counts["stalled"] += 1
@@ -531,15 +532,23 @@ async def mark_legacy_sale_arrivals(db, *, mark: bool, limit: int = 5000) -> Dic
     still at the destination with this as its latest transfer. A sale already marked or arrived is never touched."""
     rows = await db[SALE_REQUESTS].find(
         {"status": "accepted", "arrival": {"$exists": False}, "continuity": {"$exists": False},
-         "source_barn_id": {"$nin": [None, ""]}, "destination_barn_id": {"$nin": [None, ""]}},
-        {"_id": 0, "id": 1, "horse_id": 1, "source_barn_id": 1, "destination_barn_id": 1}).to_list(limit)
-    eligible = []
+         "source_barn_id": {"$nin": [None, ""]}, "destination_barn_id": {"$nin": [None, ""]},
+         "$expr": {"$ne": ["$source_barn_id", "$destination_barn_id"]}},
+        {"_id": 0, "id": 1, "horse_id": 1, "source_barn_id": 1, "destination_barn_id": 1, "created_at": 1, "accepted_at": 1}
+    ).sort("accepted_at", 1).to_list(limit)
+    eligible, moved_during_sale = [], []
     for row in rows:
-        if row["source_barn_id"] == row["destination_barn_id"]:
-            continue
         horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1})
-        if horse and horse.get("ownership_transfer_last_id") == row["id"] and horse.get("barn_id") == row["destination_barn_id"]:
-            eligible.append(row)
+        if not (horse and horse.get("ownership_transfer_last_id") == row.get("id") and horse.get("barn_id") == row["destination_barn_id"]):
+            continue
+        # A facility move while the sale was open changed the barn the horse left from, which this old row can't tell:
+        # reported for a person, never carried from the wrong barn.
+        if row.get("created_at") and row.get("accepted_at") and await db[COLLECTION].find_one(
+                {"horse_id": row["horse_id"], "kind": KIND_FACILITY, "status": "completed",
+                 "completed_at": {"$gte": row["created_at"], "$lte": row["accepted_at"]}}, {"_id": 0, "id": 1}):
+            moved_during_sale.append(row["id"])
+            continue
+        eligible.append(row)
     marked: List[str] = []
     if mark:
         now = datetime.now(timezone.utc).isoformat()
@@ -553,7 +562,10 @@ async def mark_legacy_sale_arrivals(db, *, mark: bool, limit: int = 5000) -> Dic
     else:
         logger.info("Legacy sale carry is off (%s): %d sale(s) would be marked; nothing changed",
                     LEGACY_SALE_CARRY_ENV, len(eligible))
-    return {"eligible": len(eligible), "marked": marked}
+    if moved_during_sale:
+        logger.warning("Legacy sale carry: %d sale(s) left for a person (the horse moved barns while the sale was open): %s",
+                       len(moved_during_sale), ", ".join(moved_during_sale))
+    return {"eligible": len(eligible), "marked": marked, "moved_during_sale": moved_during_sale}
 
 
 async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:

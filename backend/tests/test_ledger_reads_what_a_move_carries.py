@@ -186,7 +186,8 @@ def test_an_acceptance_that_never_rewrote_its_horse_is_held_not_closed(client, i
     _seed(db, client)
     tid, _ = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0010")
     _settled(db, tid)
-    db.horses.update_one({"id": "h_adult"}, {"$set": {"ownership_transfer_last_id": "an_earlier_transfer"}})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"ownership_transfer_last_id": "an_earlier_transfer",
+                                                      "ownership_transfer_last_at": "2025-06-01T00:00:00+00:00"}})
     assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 0, "closed": 0, "stalled": 1, "failed": 0}
     assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "stalled"
     assert _motor(db, horse_moves.sweep_sale_arrivals)["stalled"] == 0          # held once, not rescanned
@@ -200,9 +201,41 @@ def test_a_horse_sold_on_again_still_gets_the_first_sales_history(client, isolat
     _settled(db, tid)
     db.horse_transfer_requests.insert_one({"id": "t_later", "horse_id": "h_adult", "status": "accepted",
                                            "accepted_at": "2026-06-01T00:00:00+00:00", "arrival": "none"})
-    db.horses.update_one({"id": "h_adult"}, {"$set": {"ownership_transfer_last_id": "t_later", "barn_id": "barn_third"}})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"ownership_transfer_last_id": "t_later", "barn_id": "barn_third",
+                                                      "ownership_transfer_last_at": "2026-06-01T00:00:00+00:00"}})
     assert _motor(db, horse_moves.sweep_sale_arrivals)["arrived"] == 1
     assert db.vet_records.find_one({"horse_id": "h_adult", "barn_id": "barn_third", "carried_from_transfer_id": tid})
+
+
+def test_a_management_transfer_after_the_sale_isnt_a_stalled_acceptance(client, isolated_app_database, monkeypatch):
+    """routes/horses.py's management transfer stamps the horse with an id from another collection, at a later time."""
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db, client)
+    tid, _ = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0012")
+    _settled(db, tid)
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"ownership_transfer_last_id": "htr_management",
+                                                      "ownership_transfer_last_at": "2026-06-01T00:00:00+00:00"}})
+    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 1, "closed": 0, "stalled": 0, "failed": 0}
+    assert db.vet_records.find_one({"horse_id": "h_adult", "barn_id": OLD, "carried_from_transfer_id": tid})
+
+
+def test_a_claim_is_stamped_when_it_is_taken_not_with_the_callers_time(client, isolated_app_database, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db, client)
+    tid, _ = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0013")
+    seen = {}
+    real = horse_moves.carry_health_history
+
+    async def look(m, *args, **kwargs):
+        seen["claimed_at"] = (await m.horse_transfer_requests.find_one({"id": tid}))["arrival_claimed_at"]
+        return await real(m, *args, **kwargs)
+    monkeypatch.setattr(horse_moves, "carry_health_history", look)
+    an_hour_ago = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    assert _motor(db, lambda m: horse_moves.arrive_after_sale(m, tid, "h_adult", BARN, OLD, an_hour_ago)) is True
+    assert seen["claimed_at"] > an_hour_ago   # a long sweep's later claims never start out stale
 
 
 def test_the_arrival_runs_after_the_audit_row_and_the_hold():
@@ -313,19 +346,23 @@ def test_the_legacy_marker_marks_only_old_cross_barn_sales_still_where_they_were
     _old_sale(db, "t_none", arrival="none")                                 # accepted after #1219 within one barn
     _old_sale(db, "t_pending", status="pending_acceptance")                 # not accepted
     _old_sale(db, "t_staged", continuity={"stages": {}})                     # staged: its move carries
+    _old_sale(db, "t_no_dest", destination=None, horse_barn=None)            # no destination recorded
+    _old_sale(db, "t_move_mid", created_at="2026-09-01T00:00:00+00:00")       # moved barns while the sale was open
+    db.horse_move_requests.insert_one({"id": "mv_mid", "horse_id": "h_t_move_mid", "kind": "facility", "status": "completed",
+                                       "completed_at": "2026-09-15T00:00:00+00:00"})
     off = _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=False))
-    assert off == {"eligible": 1, "marked": []}
+    assert off == {"eligible": 1, "marked": [], "moved_during_sale": ["t_move_mid"]}
     assert "arrival" not in db.horse_transfer_requests.find_one({"id": "t_old"})   # off changes nothing
     on = _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=True))
-    assert on == {"eligible": 1, "marked": ["t_old"]}
+    assert on == {"eligible": 1, "marked": ["t_old"], "moved_during_sale": ["t_move_mid"]}
     row = db.horse_transfer_requests.find_one({"id": "t_old"})
     assert row["arrival"] == "due" and row["arrived_from_barn_id"] == "barn_src" and row["legacy_carry_marked_at"]
-    for tid in ("t_moved_on", "t_resold", "t_same", "t_pending", "t_staged"):
+    for tid in ("t_moved_on", "t_resold", "t_same", "t_pending", "t_staged", "t_no_dest", "t_move_mid"):
         assert "arrival" not in db.horse_transfer_requests.find_one({"id": tid}), tid
     assert db.horse_transfer_requests.find_one({"id": "t_arrived"})["arrival"] == "done"
     assert db.horse_transfer_requests.find_one({"id": "t_none"})["arrival"] == "none"
     again = _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=True))
-    assert again == {"eligible": 0, "marked": []}                             # a second run marks nothing
+    assert again["eligible"] == 0 and again["marked"] == []                  # a second run marks nothing
 
 
 def test_a_marked_old_sale_is_carried_once_by_the_sweep(client, isolated_app_database):
