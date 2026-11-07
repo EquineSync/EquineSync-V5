@@ -133,6 +133,7 @@ def test_a_lane_source_keeps_its_references_and_masks_the_rest():
     masked = withheld_fields(row, clean)
     assert masked["values"]["notes"] == "Hay first\nthe rider rides at noon"
     assert {key: masked[key] for key in ("id", "subject", "source_key", "horse_id")} == {"id": "Mia", "subject": "Mia", "source_key": "Mia:1", "horse_id": "Mia"}
+    assert withheld_fields({"Mia": "Mia"}, clean) == {"Mia": "the rider"}     # a lane's keys are its own field names
 
 
 def test_scrub_leaves_a_record_id_in_any_reference_field():
@@ -323,6 +324,24 @@ def test_a_rider_named_like_a_care_field_breaks_nothing(monkeypatch, name):
     db.riders.rows = [{"id": "r", "barn_id": "barn", "full_name": name, "age": 11}]
     _, view, _ = care.prepare(client)
     assert view["original"]["schema"] and view["original"]["horse_context"]["id"]
+
+
+def test_the_care_lane_masks_the_horse_the_details_and_the_photo(monkeypatch):
+    import test_ai_care_checklists as care
+    from routes.ai_assistant import _output_version
+    monkeypatch.setenv("AI_FEATURES", "care_checklists")
+    db, user, extractor, client = care.setup()
+    db.riders.rows = [dict(row) for row in MINORS]
+    db.horses.rows[0]["name"] = "Mia's Cedar"
+    photo = {"id": "photojob", "user_id": user["id"], "barn_id": "barn", "source_id": "photo", "source_sha256": "a" * 64, "source_type": "care_evidence",
+             "status": "draft_ready", "draft_result": {"care_evidence": {"observations": [{"text": "Lowe wrote: 2 scoops"}]}}}
+    db.ai_draft_jobs.rows = [photo]
+    db.ai_draft_sources.rows = [{"id": "photo", "user_id": user["id"], "barn_id": "barn", "source_type": "care_evidence", "sha256": "a" * 64,
+                                 "status": "uploaded", "mime_type": "image/jpeg"}]
+    care.prepare(client, photo_job_id="photojob", photo_output_version=_output_version(photo), supplied_details="Katherine feeds him")
+    sent = extractor.calls[0]["text"]
+    assert not re.search("Mia|Lowe|Katherine", sent)
+    assert "2 scoops" in sent and "feeds him" in sent
 
 
 def test_a_care_review_shows_the_exact_record_while_it_is_current(monkeypatch):
