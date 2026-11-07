@@ -130,7 +130,7 @@ def test_every_direct_read_of_the_list_is_on_the_owner_rule_or_an_audience_liste
     """A new refusal must use is_removed_custodian. These choose who to tell or assign, or keep the list itself."""
     audiences = {"core/broadcast_audiences.py", "core/care_instruction_reviews.py", "core/care_lifecycle.py",
                  "core/care_owner_requests.py", "core/care_rehab_limits.py", "core/horse_documents.py",
-                 "core/horse_ledger_grants.py", "core/horse_ownership_transfers.py", "core/horse_relationships.py",
+                 "core/horse_ledger_grants.py", "core/horse_moves.py", "core/horse_ownership_transfers.py", "core/horse_relationships.py",
                  "core/horse_scope.py", "core/message_recipients.py", "routes/horse_ledger_grants.py"}
     backend = Path(__file__).resolve().parents[1]
     reads = re.compile(r"""(?:\.get\(|\[)\s*(?:["']removed_custodian_user_ids["']|(?:\w+\.)?REMOVED_FIELD)"""

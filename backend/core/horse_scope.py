@@ -103,11 +103,10 @@ async def fenced_horse_ids(db, user: Optional[Dict[str, Any]], barn_id: Optional
     if not user_id:
         return []
     barn = barn_id or resolve_barn_id(user)
-    rows = await db.horses.find(
-        {"$or": [{"barn_id": barn, REMOVED_FIELD: user_id}, {LEFT_BEHIND_FIELD: left_behind(barn, user_id)}]},
-        {"_id": 0, "id": 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
-    ).to_list(1000)
-    return [row["id"] for row in rows if row.get("id") and not is_owner_of(user, row)]
+    fields = {"_id": 0, "id": 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}}
+    rows = await db.horses.find({"barn_id": barn, REMOVED_FIELD: user_id}, fields).to_list(1000)
+    rows += await db.horses.find({LEFT_BEHIND_FIELD: left_behind(barn, user_id)}, fields).to_list(1000)
+    return list(dict.fromkeys(row["id"] for row in rows if row.get("id") and not is_owner_of(user, row)))
 
 
 async def fence_clause(db, user: Optional[Dict[str, Any]], field: str, barn_id: Optional[str] = None) -> Dict[str, Any]:
