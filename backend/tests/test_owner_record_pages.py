@@ -80,7 +80,7 @@ def test_a_minor_on_an_owner_record_reads_and_writes_nothing(client, isolated_ap
     summary = client.get(f"/api/horse-ledger/{horse}/owner-summary", headers=_headers("kid")).json()
     assert summary["owner_writes_closed"] is True and summary["transfer_closed"] is True
     refused = _ask(client, horse, "kid")
-    assert refused.status_code == 403 and refused.json()["detail"] == "A minor can't do this as an owner. Ask your guardian or the barn."
+    assert refused.status_code == 403 and refused.json()["detail"] == "A minor can't do this as an owner. Ask your guardian or the barn. If the age on file is wrong, ask the barn to correct it."
     assert db.service_requests.count_documents({"horse_id": horse}) == 0
 
 
@@ -169,7 +169,7 @@ def test_a_minor_on_a_record_is_refused_before_the_receipt(client, isolated_app_
     horse = _on_record(db, "kid", minor_status="minor_13_to_17")
     refused = _portal_request(client, horse, "kid", "horse_owner", kind=kind, action=action, **fields)
     assert refused.status_code == 403
-    assert refused.json()["detail"] == {"code": "editor_command_rejected", "message": "A minor can't do this as an owner. Ask your guardian or the barn."}
+    assert refused.json()["detail"] == {"code": "editor_command_rejected", "message": "A minor can't do this as an owner. Ask your guardian or the barn. If the age on file is wrong, ask the barn to correct it."}
     assert db[COMMAND_RECEIPTS].count_documents({}) == 0
 
 
@@ -257,5 +257,5 @@ def test_a_refused_owner_request_never_claims_a_receipt(client, isolated_app_dat
     db.horses.insert_one({"id": "h_ward", "barn_id": BARN, "name": "Ward's", "status": "active", "owner_id": "minor", "secondary_owner_ids": ["rec_guardian"]})
     refused = _portal_request(client, horse, uid, role)
     assert refused.status_code == 403
-    assert refused.json()["detail"]["message"] == "A minor can't do this as an owner. Ask your guardian or the barn."
+    assert refused.json()["detail"]["message"] == "A minor can't do this as an owner. Ask your guardian or the barn. If the age on file is wrong, ask the barn to correct it."
     assert db[COMMAND_RECEIPTS].count_documents({}) == 0

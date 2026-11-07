@@ -6,6 +6,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import LessonPreparation from "../components/LessonPreparation";
 import PracticeList from "../components/PracticeList";
 import LessonRequestsPanel from "../components/LessonRequestsPanel";
+import LessonCancel from "../components/LessonCancel";
 import { barnTime } from "../lib/barnTime";
 import { purchaseExpiry } from "../lib/packageExpiry";
 
@@ -61,6 +62,8 @@ function MyLessonsWorkspace() {
                   {lesson.trainer_name && <p>Trainer: {lesson.trainer_name}</p>}
                   {lesson.horse_name && <p>Horse: {lesson.horse_name}</p>}
                   {lesson.location_name && <p>Location: {lesson.location_name}</p>}
+                  {data.cancellable_rider_ids && lesson.outcome?.attendance === "late_cancel" && <p>Late cancel</p>}
+                  {data.cancellable_rider_ids?.includes(rider.id) && <LessonCancel lesson={lesson} requestConfig={requestConfig} onChanged={() => setAttempt((value) => value + 1)} />}
                   <LessonPreparation lessonId={lesson.id} zone={data.barn_timezone} />
                 </li>)}
               </ul>}

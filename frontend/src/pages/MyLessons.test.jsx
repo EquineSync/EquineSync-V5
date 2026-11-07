@@ -33,6 +33,38 @@ test.each(["rider", "parent", "horse_owner"])("%s normal navigation reaches actu
   expect(api.get).toHaveBeenCalledWith("/my-lessons", { _expectedUser: "minor", _expectedBarn: "barn-a" });
 });
 
+test("Cancel lesson shows only for a rider the server says this person may cancel for", async () => {
+  mockUser = { id: "adult", barn_id: "barn-a", role: "parent", minor_status: "adult" };
+  const future = new Date(Date.now() + 72 * 60 * 60 * 1000).toISOString();
+  const lessons = [{ id: "lesson", rider_id: "rider", start_time: future, status: "scheduled" }];
+  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["rider"] } });
+  const { unmount } = render(view());
+  expect(await screen.findByRole("button", { name: "Cancel lesson" })).toBeInTheDocument();
+  unmount();
+  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: ["someone else"] } });
+  const other = render(view());
+  await screen.findByRole("heading", { name: "My rider" });
+  expect(screen.queryByRole("button", { name: "Cancel lesson" })).not.toBeInTheDocument();
+  other.unmount();
+  api.get.mockResolvedValue({ data: { ...data, lessons } });
+  const off = render(view());
+  await screen.findByRole("heading", { name: "My rider" });
+  expect(screen.queryByRole("button", { name: "Cancel lesson" })).not.toBeInTheDocument();
+  off.unmount();
+});
+
+test("a late cancel reads as one on the schedule, and the page is as it was while the switch is off", async () => {
+  const lessons = [{ id: "lesson", rider_id: "rider", start_time: "2026-01-02T15:00:00+00:00", status: "cancelled", outcome: { attendance: "late_cancel" } }];
+  api.get.mockResolvedValue({ data: { ...data, lessons, cancellable_rider_ids: [] } });
+  const { unmount } = render(view());
+  expect(await screen.findByText("Late cancel")).toBeInTheDocument();
+  unmount();
+  api.get.mockResolvedValue({ data: { ...data, lessons } });
+  render(view());
+  await screen.findByRole("heading", { name: "My rider" });
+  expect(screen.queryByText("Late cancel")).not.toBeInTheDocument();
+});
+
 test("Find a lesson time shows only when the server says this person may ask", async () => {
   mockUser = { id: "adult", barn_id: "barn-a", role: "parent", minor_status: "adult" };
   api.get.mockResolvedValue({ data: { ...data, lesson_requests_available: true } });

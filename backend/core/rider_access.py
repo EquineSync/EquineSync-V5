@@ -42,6 +42,11 @@ def rider_is_adult(rider: Dict[str, Any]) -> bool:
 _ENDED_PROFILE = frozenset({"deleted", "archived", "inactive"})
 
 
+def is_live_record(row: Dict[str, Any]) -> bool:
+    """An ended record says nothing about the person now, and no barn can correct it (the lead's Training ruling)."""
+    return not row.get("deleted_at") and not row.get("archived_at") and str(row.get("status") or "").strip().lower() not in _ENDED_PROFILE
+
+
 async def adult_on_every_record(db, rider: Dict[str, Any]) -> bool:
     """Whether a rider may be reached through a paying account link.
 
