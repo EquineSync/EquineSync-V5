@@ -200,7 +200,22 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
     ("POST", "/api/staff-portal/time-clock/clock-in"),
     ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
+    # Horse continuity (FF-07-R007; lead 7 Nov, the founder confirms before the switch goes on anywhere): a horse is
+    # still sold and its departure still recorded. Each route keeps its own check of who may act; this only stops the
+    # barn's nonpayment refusing it. The editor routes are the same create and cancel, as the owner's page sends them.
+    ("POST", "/api/horse-transfers"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create"),
+    ("POST", "/api/horse-transfers/{transfer_id}/barn-approve"),
+    ("POST", "/api/horse-transfers/{transfer_id}/accept"),
+    ("POST", "/api/horse-transfers/{transfer_id}/cancel"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel"),
+    ("POST", "/api/horse-stays/{stay_id}/departure"),
+    ("POST", "/api/horse-stays/{stay_id}/finish"),
 })
+
+# The continuity group above, which the founder is still to confirm (FF-07-R007).
+HORSE_CONTINUITY_WHILE_READ_ONLY = frozenset(path for path in ALLOWED_WHILE_READ_ONLY
+                                             if path[1].startswith(("/api/horse-transfers", "/api/horse-stays")))
 
 
 def _allowed_while_read_only(request) -> bool:
