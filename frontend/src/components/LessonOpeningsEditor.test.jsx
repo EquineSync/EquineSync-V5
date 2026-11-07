@@ -274,6 +274,7 @@ test("a form opened before someone else's change keeps the version it read and s
   expect(await within(item).findByText("This opening has changed since you opened it. Cancel and open it again.")).toBeInTheDocument();
   const form = within(item).getByRole("form", { name: "Change opening lop_1" });
   fireEvent.change(within(form).getByLabelText("Offer each time up to this many days ahead"), { target: { value: "21" } });
+  await waitFor(() => expect(within(form).getByRole("button", { name: "Save changes" })).toBeEnabled());
   await userEvent.click(within(form).getByRole("button", { name: "Save changes" }));
   await waitFor(() => expect(api.patch).toHaveBeenCalledTimes(1));
   expect(api.patch.mock.calls[0][1]).toEqual({ request_id: expect.any(String), version: 4, horizon_days: 21 });
@@ -289,6 +290,19 @@ test("while a change form is open, the row's days off wait, so the person's own 
   await userEvent.click(within(item).getByRole("button", { name: "Cancel" }));
   expect(within(item).getByRole("button", { name: "Add day off" })).toBeEnabled();
   expect(within(item).getByRole("button", { name: "Remove day off Dec 1, 2026" })).toBeEnabled();
+});
+
+test("Change waits while a day off is being sent, so its form opens on the row as it is after", async () => {
+  let answer;
+  api.patch.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+  await show();
+  const item = await screen.findByTestId("lesson-opening-lop_1");
+  fireEvent.change(within(item).getByLabelText("New day off"), { target: { value: "2026-11-24" } });
+  await userEvent.click(within(item).getByRole("button", { name: "Add day off" }));
+  expect(within(item).getByRole("button", { name: "Change" })).toBeDisabled();
+  answer({ data: {} });
+  await screen.findByText("Day off added.");
+  await waitFor(() => expect(within(item).getByRole("button", { name: "Change" })).toBeEnabled());
 });
 
 test("Cancel waits while a change is being sent", async () => {

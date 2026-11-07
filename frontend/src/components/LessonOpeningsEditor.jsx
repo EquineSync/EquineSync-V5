@@ -213,7 +213,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                 <button className="btn-secondary mt-3 ml-2" type="button" disabled={busy} onClick={() => stopEditing(row.id)}>Cancel</button>
               </form>
                 : <div className="mt-3">
-                  <button className="btn-secondary" type="button" onClick={() => setEditing((all) => ({ ...all, [row.id]: { base: row, form: fromRow(row) } }))}>Change</button>
+                  <button className="btn-secondary" type="button" disabled={busy} onClick={() => setEditing((all) => ({ ...all, [row.id]: { base: row, form: fromRow(row) } }))}>Change</button>
                   {archiving === row.id ? <span className="ml-2">Families will no longer see it, and its days off stop applying.
                     <button className="btn-primary ml-2" type="button" disabled={busy} onClick={() => archive(row)}>Archive it</button>
                     <button className="btn-secondary ml-2" type="button" onClick={() => setArchiving(null)}>Keep it</button></span>
