@@ -27,9 +27,10 @@ class LessonCompletionNotApplied(HTTPException):
 
 
 class ModuleActionNotApplied(HTTPException):
-    """Server-only witness for a workspace_module refusal raised before the action's write began, or from inside its
-    aborted transaction. The caller proves the order (routes/backlog.register_module_action); the receipt then says
-    nothing was saved, so one refusal no longer holds every later action on the page."""
+    """Server-only witness for a workspace action refused before its write began (or, for a module, from inside its
+    aborted transaction). The caller proves the order: routes/backlog.register_module_action and, for an invitation's
+    resend or withdrawal, routes/invites.register_invite_action. The receipt then says nothing was saved, so one refusal
+    no longer holds every later action on the page."""
     def __init__(self, proof, detail):
         super().__init__(409, detail)
         self.proof = proof
@@ -59,6 +60,7 @@ class CommandNotApplied(Exception):
 
 _NOT_APPLIED_CODE = "command_not_applied"
 MODULE_NOT_APPLIED_CODE = "module_action_not_applied"
+RELEASED_WORKSPACE_ADAPTERS = frozenset({"workspace_module", "workspace_invite_action"})
 MODULE_NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Review the current records before another."
 _NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
 _NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Submit it again."
@@ -213,7 +215,7 @@ def receipt_view(row, *, not_applied_validated=False):
         out.update(rejection_code="lesson_completion_not_applied", requires_source_review=True,
                    message=row.get("rejection_message") or "Completion not recorded. Review the current lesson before another action.")
     elif (row["state"] == "rejected" and row.get("rejection_code") == MODULE_NOT_APPLIED_CODE
-          and row.get("adapter") == "workspace_module"):
+          and row.get("adapter") in RELEASED_WORKSPACE_ADAPTERS):
         out.update(rejection_code=MODULE_NOT_APPLIED_CODE, requires_source_review=True,
                    message=row.get("rejection_message") or MODULE_NOT_APPLIED_MESSAGE)
     else:
@@ -1102,7 +1104,7 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
                 raise HTTPException(409, "The rejection acknowledgement is unconfirmed. Check the saved action.")
             return receipt_view(saved)
         except ModuleActionNotApplied as error:
-            if protected_receipt_handler is not None or adapter != "workspace_module":
+            if protected_receipt_handler is not None or adapter not in RELEASED_WORKSPACE_ADAPTERS:
                 raise _held() from error
             expected = {"actor_id": user["id"], "barn_id": key["barn_id"], "request_id": body.request_id, "action": action,
                         "subject_id": context.get("subject_id"), "target_id": (body.data or {}).get("target_id"),

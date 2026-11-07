@@ -70,3 +70,26 @@ test("a trainer, who can open this page, gets no link to Staff", async () => {
   await waitFor(()=>expect(screen.getByTestId("add-people-name")).toBeEnabled());
   expect(screen.queryByTestId("add-people-staff-link")).not.toBeInTheDocument();
 });
+
+test("a resend the server proves saved nothing frees the page, says why, and reads the version before the list", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id: "barn" };
+  const pending = { id: "inv1", email: "owner@example.com", full_name: "Owner", role: "horse_owner", status: "pending" };
+  const reads = [];
+  api.get.mockImplementation(async (url) => {
+    reads.push(url);
+    return { data: url.startsWith("/editor-sources/") ? { source_version: "v1" } : [pending] };
+  });
+  api.post.mockImplementation(async (url, b) => ({ data: { state: "rejected", request_id: b.request_id, adapter: "workspace_invite_action",
+    action: "resend", rejection_code: "module_action_not_applied", requires_source_review: true,
+    message: "Invitations changed. Review the current list before acting." } }));
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  const again = await screen.findByTestId("add-people-resend-inv1");
+  await waitFor(() => expect(again).toBeEnabled());
+  reads.length = 0;
+  await userEvent.click(again);
+  expect(await screen.findByText("Invitations changed. Review the current list before acting.")).toBeInTheDocument();
+  await waitFor(() => expect(reads).toEqual(expect.arrayContaining(["/invites"])));
+  expect(reads.filter((u) => u === "/invites" || u.startsWith("/editor-sources/")))
+    .toEqual(["/editor-sources/workspace_invite_action", "/editor-sources/workspace_invite", "/invites"]);
+  await waitFor(() => expect(screen.getByTestId("add-people-resend-inv1")).toBeEnabled());  // not held
+});
