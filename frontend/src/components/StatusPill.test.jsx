@@ -153,6 +153,7 @@ test.each([
   ["a positioned layer over an absolute image", '<div className="relative"><img className="absolute inset-0" src="x" alt="" /><div className="relative z-10"><StatusPill tone="info">A</StatusPill></div></div>'],
   ["an absolute box in a positioned layer over an absolute image", '<div className="relative"><img className="absolute inset-0" src="x" alt="" /><div className="relative z-10"><div className="absolute top-2"><StatusPill tone="info">A</StatusPill></div></div></div>'],
   ["a fragment around the image", '<><img className="w-full" src="x" alt="" /><div className="absolute top-2"><StatusPill tone="info">A</StatusPill></div></>'],
+  ["a filled root with no relative class", '<div><img className="absolute inset-0" src="x" alt="" /><p><StatusPill tone="info">A</StatusPill></p></div>'],
   ["a video", '<div className="relative"><video className="absolute inset-0" src="x" /><StatusPill tone="info">A</StatusPill></div>'],
   ["a background set inline", '<div className="relative"><div className="absolute top-2" style={{ background: `url(${x})` }}><StatusPill tone="info">A</StatusPill></div></div>'],
   ["a far-off image", `export const A = () => <div className="relative"><img src="x" alt="" />${"\n<p />".repeat(30)}<div className="absolute">${"\n<p />".repeat(30)}<StatusPill tone="info">A</StatusPill></div></div>;`],
