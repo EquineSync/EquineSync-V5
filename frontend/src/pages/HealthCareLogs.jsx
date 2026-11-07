@@ -39,17 +39,17 @@ const STATUS_TONE = {
   scheduled: "info",
   complete: "success",
   administered: "success",
-  missed: "critical",
+  missed: "urgent",
   held: "warning",
   follow_up: "warning",
   open: "info",
   monitoring: "warning",
-  vet_called: "critical",
+  vet_called: "urgent",
   resolved: "success",
   watch: "info",
   mild: "warning",
   moderate: "warning",
-  urgent: "critical",
+  urgent: "urgent",
 };
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");

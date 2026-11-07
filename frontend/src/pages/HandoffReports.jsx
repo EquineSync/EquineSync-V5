@@ -11,7 +11,7 @@ import { useAuth } from "../context/AuthContext";
 
 const STATUSES = ["draft", "submitted", "reviewed"];
 const STATUS_TONE = { draft: "neutral", submitted: "warning", reviewed: "success" };
-const PRIORITY_TONE = { low: "neutral", normal: "info", high: "critical" };
+const PRIORITY_TONE = { low: "neutral", normal: "info", high: "urgent" };
 
 const today = () => new Date().toISOString().slice(0, 10);
 const labelFor = (value) => String(value || "").replace(/_/g, " ");

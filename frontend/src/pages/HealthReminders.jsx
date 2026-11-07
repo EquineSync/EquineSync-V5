@@ -6,7 +6,7 @@ import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 
 const STATUSES = ["expired", "due", "scheduled", "complete"];
-const STATUS_TONE = { expired: "critical", due: "warning", scheduled: "info", complete: "success" };
+const STATUS_TONE = { expired: "urgent", due: "warning", scheduled: "info", complete: "success" };
 
 const ADD_FIELDS = [
   { key: "horse_name", label: "Horse", required: true, placeholder: "Horse name" },
@@ -125,7 +125,7 @@ export default function HealthReminders() {
             <Card key={status} hover={false} className="p-4" data-testid={`health-reminders-${status}`}>
               <div className="flex items-center justify-between mb-3">
                 <div className="label-eyebrow capitalize">{status}</div>
-                <StatusPill tone={STATUS_TONE[status]}>{grouped[status].length}</StatusPill>
+                <StatusPill tone={grouped[status].length ? STATUS_TONE[status] : "neutral"}>{grouped[status].length}</StatusPill>
               </div>
               <div className="space-y-3">
                 {grouped[status].map((record) => {

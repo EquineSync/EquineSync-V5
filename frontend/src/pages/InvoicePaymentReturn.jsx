@@ -16,7 +16,7 @@ import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 
 const cents = (c) => `$${(Number(c || 0) / 100).toFixed(2)}`;
-const TONE = { paid: "success", open: "warning", overdue: "warning", refunded: "neutral", partially_refunded: "neutral", void: "neutral" };
+const TONE = { paid: "success", open: "warning", overdue: "urgent", refunded: "neutral", partially_refunded: "neutral", void: "neutral" };
 
 // F-26-6: the headline follows the invoice's own state, never the query string alone.
 export function headline(row, paid) {

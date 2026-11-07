@@ -9,7 +9,7 @@ import { canManageWaitlist, canReadWaitlist } from "../lib/operationalResources"
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const STATUSES = ["new", "contacted", "offered", "scheduled", "closed"];
-const PRIORITY_TONE = { high: "critical", normal: "info", low: "neutral" };
+const PRIORITY_TONE = { high: "urgent", normal: "info", low: "neutral" };
 
 const ADD_FIELDS = [
   { key: "client_name", label: "Client", required: true, placeholder: "Client name", full: true },
