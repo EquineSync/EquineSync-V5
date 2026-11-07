@@ -150,11 +150,7 @@ def make_require_active_facility(db, get_current_user):
             if ((barn.get("dunning_read_only") or barn.get("dunning_restricted")) and not horse_owner
                     and request is not None and request.method not in ("GET", "HEAD", "OPTIONS")
                     and not _allowed_while_read_only(request)):
-                raise HTTPException(
-                    status_code=403,
-                    detail="This barn is read-only until the subscription payment is made. "
-                           "Viewing and exporting records still work.",
-                )
+                raise HTTPException(status_code=403, detail=READ_ONLY_DETAIL)
             return user
         if barn.get("dunning_restricted") and not horse_owner:
             raise HTTPException(
@@ -204,6 +200,7 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     # still sold and its departure still recorded. Each route keeps its own check of who may act; this only stops the
     # barn's nonpayment refusing it. The editor routes are the same create and cancel, as the owner's page sends them.
     ("POST", "/api/horse-transfers"),
+    ("POST", "/api/horse-stays"),
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create"),
     ("POST", "/api/horse-transfers/{transfer_id}/barn-approve"),
     ("POST", "/api/horse-transfers/{transfer_id}/accept"),
@@ -216,6 +213,22 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
 # The continuity group above, which the founder is still to confirm (FF-07-R007).
 HORSE_CONTINUITY_WHILE_READ_ONLY = frozenset(path for path in ALLOWED_WHILE_READ_ONLY
                                              if path[1].startswith(("/api/horse-transfers", "/api/horse-stays")))
+READ_ONLY_DETAIL = ("This barn is read-only until the subscription payment is made. "
+                    "Viewing and exporting records still work.")
+
+
+async def read_only_for(db, user: Dict[str, Any]) -> bool:
+    """The read-only gate's answer for this person, for a route the gate lets through but whose handler must narrow it:
+    the switch is on, their barn is past due, and they're neither a horse owner nor a platform admin in session."""
+    from core.dunning import read_only_enabled
+    from core.permissions import PLATFORM_ROLES, platform_role
+    if not read_only_enabled() or (user.get("role") or "").strip().lower() == "horse_owner":
+        return False
+    if platform_role(user) in PLATFORM_ROLES and _privileged_ok(user):
+        return False
+    barn_id = user.get("barn_id") or resolve_barn_id(user)
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1, "dunning_restricted": 1}) if barn_id else None
+    return bool(barn and (barn.get("dunning_read_only") or barn.get("dunning_restricted")))
 
 
 def _allowed_while_read_only(request) -> bool:

@@ -163,11 +163,11 @@ def test_payments_and_safety_actions_stay_open_while_read_only(monkeypatch):
     assert client.delete("/api/invoices/i1/checkout").status_code == 403
 
 
-CONTINUITY = ("/api/horse-transfers", "/api/horse-transfers/editor-commands/care_editor_transfer/create",
+CONTINUITY = ("/api/horse-transfers", "/api/horse-stays", "/api/horse-transfers/editor-commands/care_editor_transfer/create",
               "/api/horse-transfers/{transfer_id}/barn-approve", "/api/horse-transfers/{transfer_id}/accept",
               "/api/horse-transfers/{transfer_id}/cancel", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel",
               "/api/horse-stays/{stay_id}/departure", "/api/horse-stays/{stay_id}/finish")
-STILL_READ_ONLY = ("/api/horse-stays", "/api/horse-stays/{stay_id}/arrival", "/api/horse-stays/{stay_id}/plan",
+STILL_READ_ONLY = ("/api/horse-stays/{stay_id}/arrival", "/api/horse-stays/{stay_id}/plan",
                    "/api/horse-stays/{stay_id}/corrections", "/api/horse-stays/{stay_id}/items/{key}",
                    "/api/horse-transfers/{transfer_id}/start-move", "/api/horse-transfers/{transfer_id}/successor-access",
                    "/api/horse-transfers/{transfer_id}/reconcile")
