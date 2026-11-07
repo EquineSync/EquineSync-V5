@@ -403,7 +403,7 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
           <Link
             to="/horse-transfers"
             data-testid="horse-passport-transfer-pending-link"
-            className="min-h-11 inline-flex items-center justify-center text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded"
+            className="min-h-11 inline-flex items-center justify-center text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded"
           >
             Pending
           </Link>
@@ -507,7 +507,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
             disabled={saving || editor.disabled}
             aria-label="Close"
             data-testid="horse-passport-transfer-close"
-            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-silver hover:bg-equine-silver/10 disabled:opacity-40"
+            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 disabled:opacity-40"
           >
             ×
           </button>
@@ -599,7 +599,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
               onClick={cancelTransfer}
               disabled={saving || editor.disabled}
               data-testid="horse-passport-transfer-cancel"
-              className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-silver disabled:opacity-40"
+              className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink disabled:opacity-40"
             >
               Cancel Request
             </button>
@@ -693,7 +693,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
             disabled={saving || locked || !recovery.ready}
             aria-label="Close"
             data-testid="owner-request-drawer-close"
-            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-silver hover:bg-equine-silver/10 disabled:opacity-40"
+            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 disabled:opacity-40"
           >
             ×
           </button>
@@ -756,7 +756,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
             onClick={close}
             disabled={saving || locked || !recovery.ready}
             data-testid="owner-request-cancel"
-            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-silver"
+            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink"
           >
             Cancel
           </button>

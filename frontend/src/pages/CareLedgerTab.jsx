@@ -88,7 +88,7 @@ const EditButton = ({ section, onClick }) => (
     type="button"
     onClick={onClick}
     data-testid={`horse-ledger-edit-${section}`}
-    className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver border border-equine-silver/15 px-2.5 py-1 rounded transition-colors"
+    className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-2.5 py-1 rounded transition-colors"
   >
     Edit
   </button>
@@ -160,7 +160,7 @@ export function LedgerHadNote({ field, value, onDismiss }) {
       <span className="block text-equine-inkMuted">Kept from before the horse record held this field. It clears when the field's value changes, or when you dismiss it.</span>
       {onDismiss && (
         <button type="button" disabled={busy} onClick={dismiss} data-testid={`ledger-had-dismiss-${field}`}
-                className="mt-1 min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-inkMuted hover:text-equine-silver disabled:opacity-40">
+                className="mt-1 min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-inkMuted hover:text-equine-ink disabled:opacity-40">
           Dismiss note
         </button>
       )}
@@ -230,7 +230,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
             disabled={saving}
             aria-label="Close"
             data-testid="horse-ledger-drawer-close"
-            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-silver hover:bg-equine-silver/10 disabled:opacity-40"
+            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 disabled:opacity-40"
           >
             ×
           </button>
@@ -258,7 +258,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
             onClick={onClose}
             disabled={saving}
             data-testid="horse-ledger-drawer-cancel"
-            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-silver"
+            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink"
           >
             Cancel
           </button>
@@ -356,7 +356,7 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
             type="button"
             onClick={() => onPreset(preset.rows)}
             data-testid={`${testid}-preset-${preset.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-            className="min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-inkMuted hover:text-equine-silver border border-equine-silver/15 px-3 py-2 rounded"
+            className="min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2 rounded"
           >
             {preset.label}
           </button>
@@ -552,7 +552,7 @@ export default function CareLedgerTab({ horseId }) {
               type="button"
               onClick={() => openDrawer("visibility_policy")}
               data-testid="horse-ledger-edit-visibility_policy"
-              className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver border border-equine-silver/15 px-3 py-1.5 rounded"
+              className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
             >
               Owner visibility
             </button>
@@ -560,7 +560,7 @@ export default function CareLedgerTab({ horseId }) {
               type="button"
               onClick={() => openDrawer("visibility_template")}
               data-testid="horse-ledger-edit-visibility_template"
-              className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver border border-equine-silver/15 px-3 py-1.5 rounded"
+              className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
             >
               Barn template
             </button>
@@ -648,7 +648,7 @@ export default function CareLedgerTab({ horseId }) {
                     type="button"
                     onClick={() => openDrawer("equipment_edit", { equipment: eq })}
                     data-testid={`horse-ledger-equipment-edit-${eq.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Edit
                   </button>
@@ -678,7 +678,7 @@ export default function CareLedgerTab({ horseId }) {
                     type="button"
                     onClick={() => openDrawer("assignment_edit", { assignment: sp })}
                     data-testid={`horse-ledger-assignment-edit-${sp.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Edit
                   </button>
@@ -692,7 +692,7 @@ export default function CareLedgerTab({ horseId }) {
             type="button"
             onClick={() => openDrawer("assignment_new")}
             data-testid="horse-ledger-assignment-new"
-            className="mt-3 text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver"
+            className="mt-3 text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
           >
             + Assign provider to horse
           </button>
@@ -1529,7 +1529,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
               data-testid={`daily-check-quick-${a.type}`}
               className={`min-h-11 text-[11px] tracking-[0.18em] uppercase border px-3 py-2.5 rounded transition-colors ${
                 disabled
-                  ? "border-equine-silver/10 bg-equine-silver/0 text-equine-inkMuted cursor-not-allowed"
+                  ? "border-equine-silver/10 bg-equine-silver/0 text-equine-inkMuted opacity-40 cursor-not-allowed"
                   : "border-equine-silver/25 bg-equine-silver/5 text-equine-silver/90 hover:bg-equine-silver/10"
               }`}
             >
@@ -1541,7 +1541,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
           type="button"
           onClick={() => onAddCheck("general")}
           data-testid="daily-check-quick-general"
-          className="min-h-11 text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver border border-equine-silver/15 px-3 py-2.5 rounded transition-colors"
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2.5 rounded transition-colors"
         >
           + Note
         </button>
@@ -1589,7 +1589,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                   type="button"
                   onClick={() => onAmend(c)}
                   data-testid={`daily-check-amend-${c.id}`}
-                  className="self-start sm:self-auto min-h-11 px-3 text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver border border-equine-silver/10 rounded"
+                  className="self-start sm:self-auto min-h-11 px-3 text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/10 rounded"
                 >
                   Amend
                 </button>
@@ -1939,7 +1939,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                     type="button"
                     onClick={() => transition(a.id, { status: "acknowledged" })}
                     data-testid={`alert-ack-${a.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Ack
                   </button>
@@ -1949,7 +1949,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                     type="button"
                     onClick={() => setDrawer({ alert: a, mode: "close" })}
                     data-testid={`alert-close-${a.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Close
                   </button>
@@ -1958,7 +1958,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                     type="button"
                     onClick={() => transition(a.id, { status: "open" })}
                     data-testid={`alert-reopen-${a.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Reopen
                   </button>
