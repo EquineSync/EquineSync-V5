@@ -1,7 +1,7 @@
 // FF-07-R009: the Transfers page has a way home and back, keeps them when a read fails, and narrows to one horse
 // when the horse's page links here.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, fmtDate: (s) => s }));
@@ -9,9 +9,9 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "mgr-
 import { api } from "../lib/api";
 import HorseTransfers from "./HorseTransfers";
 
-const mount = () => render(<MemoryRouter initialEntries={["/horse-transfers"]}><HorseTransfers /></MemoryRouter>);
+const mount = (path = "/horse-transfers") => render(<MemoryRouter initialEntries={[path]}><HorseTransfers /></MemoryRouter>);
 
-afterEach(() => { window.history.replaceState(null, "", "/"); jest.clearAllMocks(); });
+afterEach(() => { jest.clearAllMocks(); });
 
 test("a failed read keeps the heading, a link to the feature's home and the reason", async () => {
   api.get.mockImplementation((url) => url === "/horse-transfers/pending"
@@ -24,13 +24,16 @@ test("a failed read keeps the heading, a link to the feature's home and the reas
 });
 
 test("opened for one horse, it asks for that horse's transfers and says so, with a way to see them all", async () => {
-  window.history.replaceState(null, "", "/horse-transfers?horse_id=h1");
   api.get.mockImplementation((url) => url === "/horse-transfers/pending"
     ? Promise.resolve({ data: { items: [{ id: "t1", horse_id: "h1", horse_name: "Bella", status: "pending_acceptance" }] } })
     : Promise.resolve({ data: {} }));
-  mount();
+  mount("/horse-transfers?horse_id=h1");
   expect(await screen.findByTestId("horse-transfers-filter")).toHaveTextContent("For Bella only. Show every transfer");
   expect(api.get).toHaveBeenCalledWith("/horse-transfers/pending", { params: { horse_id: "h1" } });
+  // "Show every transfer" stays in the app and asks again, unfiltered.
+  fireEvent.click(screen.getByText("Show every transfer"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/horse-transfers/pending", undefined));
+  expect(screen.queryByTestId("horse-transfers-filter")).toBeNull();
 });
 
 test("opened from the menu, it asks for every transfer", async () => {

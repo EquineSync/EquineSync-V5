@@ -76,6 +76,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
+  const [failed, setFailed] = useState(false);   // a read that failed for another reason, where the page asked to be told
   const [showForm, setShowForm] = useState(false);
   const [form, setFormState] = useState(EMPTY_GRANT);
   // The review is never part of the saved draft: it holds the horse's records.
@@ -114,15 +115,24 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
   const read = editor.read;
   const load = useCallback(() => {
     return read(`/horses/${horseId}/ledger-access`)
-      .then((r) => { setData(r.data); setForbidden(false); })
+      .then((r) => { setData(r.data); setForbidden(false); setFailed(false); })
       .catch((e) => {
         if (e?.response?.status === 403 || e?.response?.status === 404) setForbidden(true);
+        else if (showUnavailable) setFailed(true);
         else toast.error(e?.response?.data?.detail || "Could not load ledger access.");
       });
-  }, [horseId, read]);
+  }, [horseId, read, showUnavailable]);
 
   useEffect(() => { load(); }, [load]);
 
+  if (failed && showUnavailable && !data) {
+    return (
+      <p className="text-[13px] text-equine-platinum/75" data-testid="horse-ledger-access-failed">
+        This horse&apos;s ledger access couldn&apos;t be loaded.{" "}
+        <button type="button" className="underline min-h-[44px]" onClick={() => { setFailed(false); load(); }}>Try again</button>
+      </p>
+    );
+  }
   if (forbidden && showUnavailable) {
     return <p className="text-[13px] text-equine-platinum/75" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
   }

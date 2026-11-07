@@ -456,6 +456,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     @router.get("/pending")
     async def pending_transfers(horse_id: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-07-R009: ``horse_id`` narrows the list to one horse, as its page links here. It never widens what's shown."""
         uid = user.get("id")
         role = _role(user)
         clauses: List[Dict[str, Any]] = [
@@ -481,11 +482,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         open_states = [{"status": {"$in": sorted(ACTIVE_TRANSFER_STATUSES)}},
                        {"status": "accepted", "continuity.state": continuity.HELD}]
         rows = await db[TRANSFER_REQUEST_COLLECTION].find(
-            {"$and": [{"$or": open_states}, {"$or": clauses}]},
+            {"$and": [{"$or": open_states}, {"$or": clauses}, *([{"horse_id": horse_id}] if horse_id else [])]},
             {"_id": 0},
         ).sort("created_at", -1).to_list(100)
-        # FF-07-R009: one horse's transfers, as its page links here. It narrows what this person may already see.
-        rows = [r for r in rows if (not horse_id or r.get("horse_id") == horse_id) and await _can_view_transfer(user, r)]
+        rows = [r for r in rows if await _can_view_transfer(user, r)]
         horses = await db.horses.find({"id": {"$in": [r.get("horse_id") for r in rows]}}, {"_id": 0, "id": 1, "name": 1}).to_list(len(rows))
         names = {h["id"]: h.get("name") for h in horses}
         return {"items": [{**await _view(user, await continuity.sync_physical(db, r)),

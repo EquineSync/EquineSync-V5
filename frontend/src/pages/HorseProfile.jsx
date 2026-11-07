@@ -72,8 +72,8 @@ function HorseProfileBody({id,user}) {
   const retry = () => setAttempt((n) => n + 1);  // reads only: a retry never repeats a write
   const [tab, setTab] = useState("Overview");
   // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
+  // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
   const chooseTab = (t) => {
-    setTab(t);
     const next = new URLSearchParams(query);
     if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
     setQuery(next, { replace: true });

@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import TransferContinuity, { errorText, useAttemptId } from "../components/TransferContinuity";
+import { Link, useSearchParams } from "react-router-dom";
 import BackLink from "../components/BackLink";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 
@@ -426,8 +427,9 @@ export default function HorseTransfers() {
   const [error, setError] = useState(null);
   const canBarnApprove = ["admin", "barn_manager"].includes((user?.role || "").toLowerCase());
   const [staged, setStaged] = useState(null);
-  // FF-07-R009: the horse's page links here for that horse only. Read from the address so the page works outside a router.
-  const horseId = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("horse_id");
+  // FF-07-R009: the horse's page links here for that horse only.
+  const [params] = useSearchParams();
+  const horseId = params.get("horse_id");
 
   const refetch = () => {
     setLoading(true);
@@ -444,11 +446,12 @@ export default function HorseTransfers() {
   };
 
   useEffect(() => {
-    refetch();
     api.get("/horse-transfers/capabilities")
       .then((response) => setStaged(Boolean(response.data?.staged_continuity?.available)))
       .catch(() => setStaged(null));
   }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { refetch(); }, [horseId]);
 
   if (loading) {
     return <div className="p-6 text-equine-platinum/55" data-testid="horse-transfers-loading">Loading…</div>;
@@ -461,7 +464,7 @@ export default function HorseTransfers() {
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Pending transfers</FeatureHomeTitle></h1>
         {horseId && (
           <p className="text-[13px] text-equine-platinum/75" data-testid="horse-transfers-filter">
-            For {items[0]?.horse_name || "one horse"} only. <a href="/horse-transfers" className="underline">Show every transfer</a>
+            For {items[0]?.horse_name || "one horse"} only. <Link to="/horse-transfers" className="underline">Show every transfer</Link>
           </p>
         )}
       </header>
