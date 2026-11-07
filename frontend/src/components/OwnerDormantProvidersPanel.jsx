@@ -51,7 +51,7 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
   const reads = useRef(0);   // only the latest read lands
   const { hash, key } = useLocation();
   const landing = hash === "#provider-dormant" ? key : null;   // each arrival, even from this same page, as the bell's is
-  const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); });
+  const { capture, requestConfig } = useOperationalContext(() => { setItems(null); setNotice(null); setFailed(false); setFailedFor(null); });
 
   const load = useCallback(async (arrival = null) => {
     const current = capture();
@@ -89,10 +89,10 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
       return true;
     } catch (error) {
       if (!current()) return false;
-      // They're back, someone else ended it, it lapsed, or the feature went off: the server's sentence can speak of
-      // every provider, so say only what is true of this one, then read again.
+      // They're back, someone else ended it, it lapsed, the feature went off, or an earlier unconfirmed tap went
+      // through: the server's sentence can speak of every provider, so say only what is true of this one, then read again.
       if ([403, 404, 409].includes(error?.response?.status)) {
-        toast.error("That had already changed, so nothing was ended.");
+        toast.error("That had already changed.");
         onEnded?.();
         await load(landing);
       } else {

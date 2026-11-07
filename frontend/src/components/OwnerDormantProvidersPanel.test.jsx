@@ -129,8 +129,8 @@ test.each([
   [403, "Not found"],
   [404, "No dormant provider holds access to a horse you own or are guardian for."],
   [409, "Nothing was left to end; reload."],
-])("a refusal (%i) says only that nothing was ended, whatever the server's sentence, and reads again", async (status, detail) => {
-  const text = "That had already changed, so nothing was ended.";
+])("a refusal (%i) says only that it had already changed, whatever the server's sentence, and reads again", async (status, detail) => {
+  const text = "That had already changed.";
   const onEnded = jest.fn();
   serve();
   api.post.mockRejectedValueOnce(refused(status, detail));
