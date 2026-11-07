@@ -242,3 +242,75 @@ def test_the_ai_week_reads_what_the_new_barn_holds(client, isolated_app_database
     found = _motor(db, lambda m: ai_horse_week.sources(m, reader, "h_adult"))
     ids = {row["id"] for row in found["sources"]}
     assert "medication:med_copy" in ids and "medication:med_old" not in ids
+
+
+# --- sales accepted before #1219 (HLC_LEGACY_SALE_CARRY) -----------------------------------------------------------
+
+def _old_sale(db, tid, *, horse_barn="barn_dest", last=None, source="barn_src", destination="barn_dest", **extra):
+    db.horses.insert_one({"id": f"h_{tid}", "name": tid, "barn_id": horse_barn, "ownership_transfer_last_id": last or tid})
+    db.horse_transfer_requests.insert_one({"id": tid, "horse_id": f"h_{tid}", "status": "accepted", "source_barn_id": source,
+                                           "destination_barn_id": destination, "accepted_at": "2026-10-01T00:00:00+00:00", **extra})
+    db.vet_records.insert_one({"id": f"vet_{tid}", "barn_id": source, "horse_id": f"h_{tid}", "title": "Spring vaccines",
+                               "date": "2026-04-01", "cost": 420})
+
+
+def test_the_legacy_marker_marks_only_old_cross_barn_sales_still_where_they_were_sold(client, isolated_app_database):
+    from core import horse_moves
+    db = isolated_app_database
+    _old_sale(db, "t_old")                                                  # qualifies
+    _old_sale(db, "t_moved_on", horse_barn="barn_later")                     # the horse has moved on since
+    _old_sale(db, "t_resold", last="t_later")                               # sold on again
+    _old_sale(db, "t_same", source="barn_dest", destination="barn_dest")     # no barn change
+    _old_sale(db, "t_arrived", arrival="done", arrived_from_barn_id="barn_src")  # already arrived
+    _old_sale(db, "t_none", arrival="none")                                 # accepted after #1219 within one barn
+    _old_sale(db, "t_pending", status="pending_acceptance")                 # not accepted
+    _old_sale(db, "t_staged", continuity={"stages": {}})                     # staged: its move carries
+    off = _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=False))
+    assert off == {"eligible": 1, "marked": []}
+    assert "arrival" not in db.horse_transfer_requests.find_one({"id": "t_old"})   # off changes nothing
+    on = _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=True))
+    assert on == {"eligible": 1, "marked": ["t_old"]}
+    row = db.horse_transfer_requests.find_one({"id": "t_old"})
+    assert row["arrival"] == "due" and row["arrived_from_barn_id"] == "barn_src" and row["legacy_carry_marked_at"]
+    for tid in ("t_moved_on", "t_resold", "t_same", "t_pending", "t_staged"):
+        assert "arrival" not in db.horse_transfer_requests.find_one({"id": tid}), tid
+    assert db.horse_transfer_requests.find_one({"id": "t_arrived"})["arrival"] == "done"
+    assert db.horse_transfer_requests.find_one({"id": "t_none"})["arrival"] == "none"
+    again = _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=True))
+    assert again == {"eligible": 0, "marked": []}                             # a second run marks nothing
+
+
+def test_a_marked_old_sale_is_carried_once_by_the_sweep(client, isolated_app_database):
+    from core import horse_moves
+    db = isolated_app_database
+    _old_sale(db, "t_old")
+    _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=True))
+    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 1, "superseded": 0, "failed": 0}
+    copies = list(db.vet_records.find({"horse_id": "h_t_old", "barn_id": "barn_dest"}))
+    assert len(copies) == 1 and "cost" not in copies[0] and copies[0]["carried_from_transfer_id"] == "t_old"
+    assert db.vet_records.find_one({"id": "vet_t_old"})["barn_id"] == "barn_src"   # the original stays
+    _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=True))
+    assert _motor(db, horse_moves.sweep_sale_arrivals)["arrived"] == 0
+    assert db.vet_records.count_documents({"horse_id": "h_t_old", "barn_id": "barn_dest"}) == 1
+
+
+def test_a_sale_within_one_barn_is_recorded_as_nothing_to_carry(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    sale = client.post("/api/horse-transfers", headers=_headers("adult"), json={"horse_id": "h_adult", "new_owner_user_id": "buyer"})
+    assert sale.status_code in (200, 201), sale.text
+    tid = sale.json()["id"]
+    row = db.horse_transfer_requests.find_one({"id": tid})
+    if row.get("requires_barn_approval"):
+        assert client.post(f"/api/horse-transfers/{tid}/barn-approve", headers=_headers("manager", "barn_manager"),
+                           json={"reason": "Sold"}).status_code == 200
+    accepted = client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0008"})
+    assert accepted.status_code == 200, accepted.text
+    assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "none"
+
+
+def test_the_legacy_setting_starts_off():
+    from core import horse_moves
+    assert horse_moves.legacy_sale_carry_on({}) is False
+    assert horse_moves.legacy_sale_carry_on({"HLC_LEGACY_SALE_CARRY": "true"}) is True
+    assert horse_moves.legacy_sale_carry_on({"HLC_LEGACY_SALE_CARRY": "0"}) is False

@@ -664,10 +664,14 @@ def register_lifecycle(app, *, send_nudges):
         # A sale to another barn whose history copy failed is finished with nobody watching (an accepted transfer
         # has no Accept to press again).
         async def _sale_arrival_sweep_loop():
+            legacy_checked = False
             while True:
                 await asyncio.sleep(120)
                 try:
                     from core import horse_moves
+                    if not legacy_checked:   # once per boot: sales from before #1219 (a count unless the setting is on)
+                        await horse_moves.mark_legacy_sale_arrivals(db, mark=horse_moves.legacy_sale_carry_on())
+                        legacy_checked = True
                     arrival_counts = await horse_moves.sweep_sale_arrivals(db)
                     if arrival_counts["failed"]:
                         runtime_state.mark_job_failure("sale_arrival_sweep")

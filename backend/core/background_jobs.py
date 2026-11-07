@@ -113,7 +113,8 @@ JOBS: Tuple[JobSpec, ...] = (
             "Care domain owner", (DATA_WRITE, OUTBOUND_MESSAGE), "every minute"),
     JobSpec("sale_arrival_sweep", "_sale_arrival_sweep_loop", "DISABLE_SALE_ARRIVAL_SWEEP", True,
             "Finishes carrying a sold horse's health history and equipment to its new barn when the acceptance's "
-            "own copy failed, and closes an arrival whose horse has since gone elsewhere.",
+            "own copy failed, and closes an arrival whose horse has since gone elsewhere. Once per boot it counts sales "
+            "to another barn from before #1219, and marks them for carrying only when HLC_LEGACY_SALE_CARRY is on.",
             "Care domain owner", (DATA_WRITE,), "every 2 minutes"),
     JobSpec("facility_authority_notice", "_c73_owner_notice_loop", "DISABLE_C73_OWNER_NOTICE", True,
             "Tells each horse's owner side once that the barn holds standing care authority over turnout time "

@@ -28,6 +28,7 @@ agrees. Nothing is copied: the old trainer keeps their own session notes.
 from __future__ import annotations
 
 import logging
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
@@ -492,6 +493,46 @@ async def sweep_sale_arrivals(db, *, limit: int = 50, settle_minutes: int = 2) -
             logger.exception("Sale %s: carrying the horse's history to its new barn failed; the next sweep retries", row["id"])
             counts["failed"] += 1
     return counts
+
+
+LEGACY_SALE_CARRY_ENV = "HLC_LEGACY_SALE_CARRY"
+
+
+def legacy_sale_carry_on(env: Optional[Dict[str, str]] = None) -> bool:
+    return (os.environ if env is None else env).get(LEGACY_SALE_CARRY_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+async def mark_legacy_sale_arrivals(db, *, mark: bool, limit: int = 5000) -> Dict[str, Any]:
+    """Sales to another barn accepted before #1219 moved only the equipment: the history stayed with the old barn,
+    which the new barn no longer reads. With ``mark`` (HLC_LEGACY_SALE_CARRY on) each such sale is marked due once,
+    and the sale-arrival sweep carries its history over; without it, a read-only count. A sale qualifies while it's
+    accepted, wasn't staged (a staged sale's move carries), has a different source and destination, and its horse is
+    still at the destination with this as its latest transfer. A sale already marked or arrived is never touched."""
+    rows = await db[SALE_REQUESTS].find(
+        {"status": "accepted", "arrival": {"$exists": False}, "continuity": {"$exists": False},
+         "source_barn_id": {"$nin": [None, ""]}, "destination_barn_id": {"$nin": [None, ""]}},
+        {"_id": 0, "id": 1, "horse_id": 1, "source_barn_id": 1, "destination_barn_id": 1}).to_list(limit)
+    eligible = []
+    for row in rows:
+        if row["source_barn_id"] == row["destination_barn_id"]:
+            continue
+        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1})
+        if horse and horse.get("ownership_transfer_last_id") == row["id"] and horse.get("barn_id") == row["destination_barn_id"]:
+            eligible.append(row)
+    marked: List[str] = []
+    if mark:
+        now = datetime.now(timezone.utc).isoformat()
+        for row in eligible:
+            done = await db[SALE_REQUESTS].update_one(
+                {"id": row["id"], "arrival": {"$exists": False}},
+                {"$set": {"arrival": "due", "arrived_from_barn_id": row["source_barn_id"], "legacy_carry_marked_at": now}})
+            if done.modified_count:
+                marked.append(row["id"])
+        logger.info("Legacy sale carry: %d sale(s) marked for the arrival sweep: %s", len(marked), ", ".join(marked) or "none")
+    else:
+        logger.info("Legacy sale carry is off (%s): %d sale(s) would be marked; nothing changed",
+                    LEGACY_SALE_CARRY_ENV, len(eligible))
+    return {"eligible": len(eligible), "marked": marked}
 
 
 async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:

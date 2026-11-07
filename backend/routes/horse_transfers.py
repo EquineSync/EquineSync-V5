@@ -780,7 +780,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "archive_id": archive_id,
                 "from_owner_people": previous_owners,  # the acceptance rewrites the horse, and a retry still tells them
                 "arrived_from_barn_id": arrived_from,   # a retry finishes carrying the horse's history from here
-                **({"arrival": "due"} if arrived_from else {}),
+                "arrival": "due" if arrived_from else "none",   # "none": no barn change, nothing to carry
                 "acceptance_notices": "due",  # FF-07-R008: cleared once they are sent
             }},
         )
