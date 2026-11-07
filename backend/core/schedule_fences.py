@@ -4,7 +4,7 @@ A booking (a lesson today; a lessee's planned ride later, FF-07-R002 slice R) ru
 bump the subjects' fences, re-check active safety stops, read overlaps, refuse what the caller refuses, insert.
 
 * **Fences.** One small document per subject in ``lesson_subject_fences``, ``_id`` ``"<barn>:<collection>:<id>"``
-  with collection ``riders``, ``horses`` or ``trainers``. A booking and a safety stop on a subject both bump it
+  with collection ``riders`` or ``horses``, or ``"person:trainers:<id>"`` for a trainer at any barn. A booking and a safety stop on a subject both bump it
   inside their transactions, so two of them conflict and the later one retries and sees the other: snapshot reads
   alone never conflict, and two bookings insert different documents. Seed with :func:`prepare_subject_fences`
   outside the transaction (nothing can be created inside one), bump with :func:`bump_subject_fences` inside it.
@@ -41,6 +41,8 @@ def lesson_subjects(doc: Dict[str, Any]) -> Subjects:
 
 
 def _key(user: Dict[str, Any], collection: str, subject_id: str) -> str:
+    if collection == "trainers":  # a person teaches at more than one barn, so two barns' bookings for them must meet here
+        return f"person:{collection}:{subject_id}"
     return f"{resolve_barn_id(user)}:{collection}:{subject_id}"
 
 
@@ -106,12 +108,32 @@ async def lesson_overlaps(db, user: Dict[str, Any], doc: Dict[str, Any], session
     if span is None:
         return unknown
     result = await participant_availability.assess(db, user, doc, span, session=session, explain=True)
+    elsewhere = await _trainer_elsewhere(db, user, doc, span, session)
     out = []
     for subject, entry in result["view"]["subjects"].items():
         if subject not in present:  # a booking with no horse (or no trainer) has none to warn about
             continue
-        if entry["state"] == participant_availability.CONFLICT:
-            out.append({"subject": subject, "state": entry["state"], "with": entry.get("with", [])})
-        elif entry["state"] == participant_availability.UNKNOWN:
-            out.append({"subject": subject, "state": entry["state"]})
+        state = entry["state"]
+        if subject == "trainer" and state != participant_availability.CONFLICT:
+            state = elsewhere or state
+        if state == participant_availability.CONFLICT:
+            out.append({"subject": subject, "state": state, "with": entry.get("with") or ["lesson"]})
+        elif state == participant_availability.UNKNOWN:
+            out.append({"subject": subject, "state": state})
     return out
+
+
+async def _trainer_elsewhere(db, user: Dict[str, Any], doc: Dict[str, Any], span: Dict[str, Any], session) -> Optional[str]:
+    """The state another barn gives the booking's trainer in its span: a clash, unknown (never clear, never a refusal, as
+    here) or None. Reported as any trainer clash: a lesson, and nothing more."""
+    from core import schedule_participant_availability as participant_availability
+    from core import trainer_elsewhere
+    trainer = participant_availability.effective_participants(doc).get("trainer")
+    if not trainer:
+        return None
+    start = datetime.fromisoformat(span["start_at"])
+    end = start + timedelta(minutes=span["minutes"])
+    away = await trainer_elsewhere.read(db, [trainer], resolve_barn_id(user), *trainer_elsewhere.days_around(start, end), session=session)
+    if away.clashes(trainer, start, end):
+        return participant_availability.CONFLICT
+    return participant_availability.UNKNOWN if trainer_elsewhere.busy(away, trainer, start, end, {span["date"], span["end_date"]}) else None

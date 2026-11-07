@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from core import schedule_fences
 from core.auth import create_token
 from core.lesson_openings import COMMITMENTS
 
@@ -415,7 +416,7 @@ def test_an_approval_waits_on_the_trainers_fence_and_sees_the_lesson_booked_mean
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
     req = ok(ask(client, opening))
-    fence = f"{BARN}:trainers:trainer_br"
+    fence = schedule_fences._key({"barn_id": BARN}, "trainers", "trainer_br")
     for name in ("lessons", "safety_stops", "lesson_subject_fences"):
         if name not in db.list_collection_names():
             db.create_collection(name)

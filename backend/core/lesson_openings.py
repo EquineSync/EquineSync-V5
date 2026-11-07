@@ -484,6 +484,8 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
         # Filed under every barn-local day it touches, so an overlap across midnight is still seen.
         for local_day in {start.astimezone(zone).date(), (span[1] - timedelta(microseconds=1)).astimezone(zone).date()}:
             busy.setdefault((teacher, local_day.isoformat()), []).append(span)
+    from core import trainer_elsewhere  # a trainer teaching at another barn is busy here too; it names nothing of that barn
+    away = await trainer_elsewhere.read(db, trainer_ids, barn_id, *trainer_elsewhere.days_around(now, window_end))
     times = []
     for opening in openings:
         earliest = now + timedelta(hours=opening.get("notice_hours") or 0)
@@ -509,7 +511,8 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
                         times.append({**entry, "standing_for_rider_id": own[0], "for_rider_ids": own})
                 elif (audience and earliest <= start <= latest and not holders and (opening["trainer_user_id"], iso) not in blocked
                       and not any(s < end and start < e for key in {iso, last_iso}
-                                  for s, e in busy.get((opening["trainer_user_id"], key), []))):
+                                  for s, e in busy.get((opening["trainer_user_id"], key), []))
+                      and not trainer_elsewhere.busy(away, opening["trainer_user_id"], start, end, {iso, last_iso})):
                     times.append({**entry, "standing_for_rider_id": None, "for_rider_ids": audience})
             day += timedelta(days=7)
     times.sort(key=lambda t: (t["start_time"], t["opening_id"]))
@@ -552,6 +555,10 @@ async def occurrence(db, opening: Dict[str, Any], day: str) -> Dict[str, Any]:
             continue
         length = lesson.get("duration_min") if type(lesson.get("duration_min")) is int and lesson["duration_min"] > 0 else 60
         busy = busy or (at < end and start < at + timedelta(minutes=length))
+    from core import trainer_elsewhere  # a trainer teaching at another barn is busy here too; it names nothing of that barn
+    away = await trainer_elsewhere.read(db, [opening["trainer_user_id"]], opening["barn_id"], *trainer_elsewhere.days_around(start, end))
+    days = {day, (end - timedelta(microseconds=1)).astimezone(zone).date().isoformat()}
+    busy = busy or trainer_elsewhere.busy(away, opening["trainer_user_id"], start, end, days)
     blackout = day in (await trainer_blackouts(db, opening["barn_id"], [opening["trainer_user_id"]])).get(opening["trainer_user_id"], set())
     return {"runs": runs, "blackout": blackout, "start": start, "end": end,
             "holders": holders, "trainer_busy": busy, "zone": zone}
