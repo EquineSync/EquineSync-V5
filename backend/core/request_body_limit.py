@@ -32,10 +32,11 @@ reads the body, because none of the outer middlewares touch the request body.
 
 Per-path overrides (``path_overrides``) raise the ceiling only where a route
 legitimately carries a large body. Today that is the two onboarding CSV import
-routes; every other route's own validation keeps its body well under the
-default (the largest bounded body is the ~400 KB DocuSign agreement text, then
-the ~350 KB input-recovery ciphertext). File uploads never come through the API:
-the browser PUTs them to storage on a presigned URL. Both limits are
+routes. The largest other bounded bodies are the ~400 KB DocuSign agreement text
+and the ~350 KB input-recovery ciphertext, and a field with no bound of its own,
+like a horse's name, has this cap as its bound. Files stay under the default: the
+browser PUTs a stored file to storage on a presigned URL, and a private recovery
+attachment comes through the API 256 KiB at a time. Both limits are
 env-overridable so ops can tune them without a code change.
 
 A provider's webhook is held to the default too. DocuSign Connect can be set in

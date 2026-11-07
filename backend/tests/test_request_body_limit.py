@@ -10,6 +10,7 @@ it streams and aborted the moment it crosses the limit.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -149,8 +150,10 @@ def test_the_default_clears_the_largest_bounded_body():
     # bounded body; the input-recovery ciphertext (MAX_BYTES = 256 KiB) is next.
     from core.docusign_envelopes import MAX_TEXT_BYTES
     from core.input_recovery import MAX_BYTES
+    from core.recovery_attachments import CHUNK_BYTES
     assert rbl._DEFAULT_LIMIT > MAX_TEXT_BYTES
     assert rbl._DEFAULT_LIMIT > ((MAX_BYTES + 18) // 3) * 4
+    assert rbl._DEFAULT_LIMIT > ((CHUNK_BYTES + 18) // 3) * 4, "a private attachment comes through the API a chunk at a time"
 
 
 def test_a_handler_s_own_except_can_t_swallow_the_abort():
@@ -194,17 +197,69 @@ def test_a_late_over_limit_read_never_sends_a_second_response_start():
     assert [m["status"] for m in sent if m["type"] == "http.response.start"] == [200]
 
 
-@pytest.mark.parametrize("value", [b"not-a-number", b"", b"1" * 5000], ids=["word", "empty", "too-long-to-read"])
-def test_a_length_that_can_t_be_read_falls_back_to_the_tally(value):
-    async def reads(scope, receive, send):
-        await receive()
-        await send({"type": "http.response.start", "status": 200, "headers": []})
-        await send({"type": "http.response.body", "body": b""})
+async def _reads(scope, receive, send):
+    while (await receive()).get("more_body"):
+        pass
+    await send({"type": "http.response.start", "status": 200, "headers": []})
+    await send({"type": "http.response.body", "body": b""})
 
-    over = _run(reads, headers=[(b"content-length", value)], messages=[{"type": "http.request", "body": b"x" * 500, "more_body": False}])
+
+@pytest.mark.parametrize("value", [b"not-a-number", b"", b"1" * 5000, b"-1"], ids=["word", "empty", "too-long-to-read", "negative"])
+def test_a_length_that_can_t_be_read_falls_back_to_the_tally(value):
+    over = _run(_reads, headers=[(b"content-length", value)], messages=[{"type": "http.request", "body": b"x" * 500, "more_body": False}])
     assert over[0]["status"] == 413
-    under = _run(reads, headers=[(b"content-length", value)], messages=[{"type": "http.request", "body": b"x" * 50, "more_body": False}])
+    under = _run(_reads, headers=[(b"content-length", value)], messages=[{"type": "http.request", "body": b"x" * 50, "more_body": False}])
     assert under[0]["status"] == 200
+
+
+@pytest.mark.parametrize("lengths", [(b"50", b"500"), (b"500", b"50")], ids=["small-first", "large-first"])
+def test_a_second_length_header_doesn_t_let_a_big_body_through(lengths):
+    headers = [(b"content-length", length) for length in lengths]
+    sent = _run(_reads, headers=headers, messages=[{"type": "http.request", "body": b"x" * 500, "more_body": False}])
+    assert sent[0]["status"] == 413
+
+
+def test_a_tally_413_after_several_chunks_carries_the_quick_add_marker():
+    parts = [{"type": "http.request", "body": b"x" * 60, "more_body": True}, {"type": "http.request", "body": b"y" * 60, "more_body": False}]
+    sent = _run(_reads, headers=[(b"x-editor-request-id", b"quick-add-1")], messages=parts)
+    assert sent[0]["status"] == 413 and b'"code":"quick_add_rejected"' in sent[1]["body"]
+
+
+def test_the_quick_add_guard_reads_the_body_before_it_claims(monkeypatch):
+    # This is what makes the marker true: an abort at the read leaves no receipt to reconcile.
+    claims = []
+
+    class Receipts:
+        async def find_one(self, *args, **kwargs):
+            return None
+
+        async def insert_one(self, row):
+            claims.append(row)
+
+    class FakeRequest:
+        headers = {"X-Editor-Request-ID": "quick-add-1"}
+        scope = {}
+        app = SimpleNamespace(state=SimpleNamespace(quick_add_db={COLLECTION: Receipts()}))
+
+        async def json(self):
+            raise rbl._BodyTooLarge()
+
+    async def never(**kwargs):
+        raise AssertionError("the endpoint ran")
+
+    async def allowed(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(quick_add_commands.input_recovery, "authorize", allowed)
+    monkeypatch.setattr(quick_add_commands, "adapter_for", lambda path, module_key: "quick_add_test")
+    guard = quick_add_commands._endpoint_guard(never, "/horses")
+    token = quick_add_commands.CURRENT_REQUEST.set(FakeRequest())
+    try:
+        with pytest.raises(rbl._BodyTooLarge):
+            asyncio.run(guard(user={"id": "u1", "barn_id": "b1"}))
+    finally:
+        quick_add_commands.CURRENT_REQUEST.reset(token)
+    assert claims == []
 
 
 # ---------- the real app ----------
@@ -238,18 +293,17 @@ def test_a_real_413_carries_cors_and_a_request_id(client):
     assert int(response.headers["content-length"]) == len(response.content)
 
 
-def _chunked():
+def _no_declared_length():
+    # TestClient joins these into one message; test_a_tally_413_after_several_chunks_carries_the_quick_add_marker sends several.
     yield b'{"name": "'
     yield b"x" * rbl._DEFAULT_LIMIT
     yield b'"}'
 
 
-@pytest.mark.parametrize("body", [OVER_DEFAULT, None], ids=["declared", "chunked"])
+@pytest.mark.parametrize("body", [OVER_DEFAULT, None], ids=["declared", "no-declared-length"])
 def test_a_quick_add_413_lets_the_form_go_and_leaves_no_receipt(client, isolated_app_database, body):
-    from test_safeguarding_e5a import _headers, _seed
-    _seed(isolated_app_database)
-    headers = {**_headers("e5_mgr", "barn_manager"), "Content-Type": "application/json", "X-Editor-Request-ID": "quick-add-big-body-1"}
-    response = client.post("/api/horses", content=body if body is not None else _chunked(), headers=headers)
+    headers = {"Content-Type": "application/json", "X-Editor-Request-ID": "quick-add-big-body-1"}
+    response = client.post("/api/horses", content=body if body is not None else _no_declared_length(), headers=headers)
     assert response.status_code == 413 and response.json() == {"detail": "Request body too large.", "code": quick_add_commands.REJECTED}
     assert int(response.headers["content-length"]) == len(response.content)
     assert isolated_app_database[COLLECTION].count_documents({}) == 0
