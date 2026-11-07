@@ -1802,24 +1802,22 @@ async def _normalize_training_plan_identity_data(
         normalized["horse_name"] = horse.get("name") or horse["id"]
 
     trainer_user_id = normalized.get("trainer_user_id")
-    from core.training_plan_notes import MANAGEMENT_ROLES, plan_trainers
+    from core.training_plan_notes import MANAGEMENT_ROLES, plan_holder
     role = (user.get("role") or "").strip().lower()
     manages = role in MANAGEMENT_ROLES  # anyone else with training:write holds it by delegation
     holder = (previous or {}).get("trainer_user_id")
-    holders = plan_trainers(previous or {})
     # A plan another trainer holds isn't taken by naming yourself or clearing them: may_set would then read the new name as
-    # its only trainer, and the holder's private notes could reach owners. Moving a plan is management's. A legacy id holds
-    # a plan too, and comes first: an edit carries the stored id, so a legacy holder would otherwise be refused their own plan.
+    # its only trainer, and the holder's private notes could reach owners. Moving a plan is management's.
     if role == "trainer":
-        if holders and user.get("id") not in holders:
-            raise HTTPException(403, "This plan belongs to another trainer. Barn management can move it.")
-        if trainer_user_id and trainer_user_id not in (user.get("id"), holder):
+        if trainer_user_id and trainer_user_id != user.get("id"):
             raise HTTPException(403, "Trainer can only assign their own trainer id")
+        if plan_holder(previous or {}) not in (None, "", user.get("id")):
+            raise HTTPException(403, "This plan belongs to another trainer. Barn management can move it.")
         trainer_user_id = user.get("id")
         normalized["trainer_user_id"] = trainer_user_id
     elif not manages and previous is None:
         from core.training_programs import _delegated_trainers  # call time: harnesses stub core modules
-        if trainer_user_id not in await _delegated_trainers(db, user):
+        if not isinstance(trainer_user_id, str) or trainer_user_id not in await _delegated_trainers(db, user):
             raise HTTPException(403, "A plan can only be created for a trainer who delegated to you.")
     elif not manages and (trainer_user_id or None) != (holder or None):
         raise HTTPException(403, "Barn management can move this plan.")
@@ -1979,14 +1977,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(user, body.data)
         data = await _normalize_staff_identity_data(db, user, module_key, body.data, creating=True)
-        data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():  # it only reads, so a Quick Add claim isn't left held
+            data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
         data = _normalize_group_message_data(module_key, data)
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
-        from core.quick_add_commands import refusal_writes_nothing
         async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
             _require_finite_numbers(mod, data)
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.

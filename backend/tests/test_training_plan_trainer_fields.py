@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import pytest
 
+from core.quick_add_commands import COLLECTION
 from test_lesson_booking_requests import BARN, ROLES, db, h, ok  # noqa: F401 (shared fixtures)
 from test_training_member_checks import PLANS, as_guest, end, guest, GUEST, not_current, plan, plans, edit  # noqa: F401 (shared fixtures)
 
@@ -113,7 +114,7 @@ def legacy(database, record, trainer="trainer_br"):
 
 
 def stamped(database, record, legacy_trainer):
-    """A row a trainer stamped before this rule: their id over another trainer's legacy id."""
+    """A row from before these rules, when a request could write the legacy id: it can't be told from a forged claim."""
     database.training_plans.update_one({"id": record["id"]}, {"$set": {"data.trainer_id": legacy_trainer}})
 
 
@@ -135,14 +136,18 @@ def test_a_legacy_holder_stamps_their_own_plan_and_shares_it(client, plans):
     ok(share(client, made, "trainer_2", "plan-legacy-own-share"))
 
 
-def test_a_legacy_holder_isn_t_locked_out_of_a_plan_another_trainer_stamped(client, plans):
+def test_a_legacy_id_under_a_named_trainer_gives_no_way_in(client, plans):
     made = ok(plan(client, trainer="trainer_br"))
     stamped(plans, made, "trainer_2")
-    assert ok(take(client, made, goal="Softer"))["data"]["trainer_user_id"] == "trainer_2"
-    ok(share(client, made, "trainer_2", "plan-stamped-back-share"))
+    before = stored(plans, made)
+    assert take(client, made, goal="Softer").status_code == 403
+    assert take(client, made, trainer_user_id="trainer_2").status_code == 403
+    assert share(client, made, "trainer_2", "plan-legacy-under-share").status_code == 403
+    assert archive(client, made, h("trainer_2")).status_code == 403
+    assert stored(plans, made) == before and not is_archived(plans, made)
 
 
-def test_the_trainer_who_stamped_a_plan_keeps_editing_it_and_a_third_trainer_can_t(client, plans):
+def test_the_named_trainer_keeps_editing_a_plan_with_a_legacy_id_under_it_and_a_third_trainer_can_t(client, plans):
     made = ok(plan(client, trainer="trainer_br"))
     stamped(plans, made, "trainer_2")
     url = f"{PLANS}/{made['id']}"
@@ -185,11 +190,27 @@ def test_a_trainer_archives_their_own_plan_and_one_nobody_holds(client, plans):
     assert is_archived(plans, unheld)
 
 
-def test_a_legacy_holder_archives_a_plan_another_trainer_stamped(client, plans):
-    made = ok(plan(client, trainer="trainer_br"))
-    stamped(plans, made, "trainer_2")
+def test_a_legacy_holder_archives_their_plan(client, plans):
+    made = ok(plan(client))
+    legacy(plans, made, "trainer_2")
     ok(archive(client, made, h("trainer_2")))
     assert is_archived(plans, made)
+
+
+def test_the_named_trainer_archives_a_plan_with_a_legacy_id_under_it(client, plans):
+    made = ok(plan(client, trainer="trainer_br"))
+    stamped(plans, made, "trainer_2")
+    ok(archive(client, made, h("trainer_br")))
+    assert is_archived(plans, made)
+
+
+def test_a_refused_plan_lets_a_quick_add_form_go(client, plans):
+    headers = {**h("trainer_2"), "X-Editor-Request-ID": "plan-refused-quick-add"}
+    body = {"data": {"horse_id": "h_plan", "trainer_user_id": "trainer_br", "title": "Plan", "goal": "Steady"}}
+    refused = client.post(PLANS, headers=headers, json=body)
+    assert refused.status_code == 403 and refused.json()["code"] == "quick_add_rejected"
+    assert plans[COLLECTION].count_documents({}) == 0
+    assert client.post(PLANS, headers=headers, json=body).status_code == 403  # released, so a retry isn't told it is pending
 
 
 def test_management_archives_any_plan(client, plans):
@@ -285,16 +306,27 @@ def test_a_delegate_can_t_create_a_plan_in_their_own_name(client, delegate):
     assert plan(client, trainer=DELEGATE, headers=h(DELEGATE)).status_code == 403
 
 
+def test_a_trainer_id_that_isn_t_text_is_a_refusal_for_a_delegate(client, delegate):
+    assert plan(client, trainer=["trainer_2"], headers=h(DELEGATE)).status_code == 403
+
+
 def test_a_delegate_archives_only_the_plan_of_a_trainer_who_delegated(client, delegate):
     theirs = ok(plan(client, trainer="trainer_2"))
     other = ok(plan(client, trainer="trainer_br"))
     unheld = ok(plan(client))
     delegate.training_plans.update_one({"id": unheld["id"]}, {"$unset": {"data.trainer_user_id": "", "data.trainer_name": ""}})
-    for record in (other, unheld):
+    listed = ok(plan(client, trainer="trainer_br"))
+    stamped(delegate, listed, "trainer_2")  # a legacy id under a named trainer holds nothing for a delegate either
+    odd = ok(plan(client))
+    delegate.training_plans.update_one({"id": odd["id"]}, {"$set": {"data.trainer_user_id": ["trainer_2"]}})
+    for record in (other, unheld, listed, odd):
         assert archive(client, record, h(DELEGATE)).status_code == 403
         assert not is_archived(delegate, record)
     ok(archive(client, theirs, h(DELEGATE)))
     assert is_archived(delegate, theirs)
+    legacy_held = ok(plan(client))
+    legacy(delegate, legacy_held, "trainer_2")
+    ok(archive(client, legacy_held, h(DELEGATE)))
 
 
 def test_management_clearing_then_naming_replaces_a_legacy_id(client, plans):
