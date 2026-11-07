@@ -340,7 +340,10 @@ def test_the_legacy_marker_marks_only_old_cross_barn_sales_still_where_they_were
     db = isolated_app_database
     _old_sale(db, "t_old")                                                  # qualifies
     _old_sale(db, "t_moved_on", horse_barn="barn_later")                     # the horse has moved on since
-    _old_sale(db, "t_resold", last="t_later")                               # sold on again
+    _old_sale(db, "t_resold", last="t_later", horse_barn="barn_far")       # sold on again, to another barn
+    _old_sale(db, "t_mgmt", last="htr_management")                          # an owner change since, still at the barn
+    db.horses.update_one({"id": "h_t_mgmt"}, {"$set": {"ownership_transfer_last_at": "2026-10-20T00:00:00+00:00"}})
+    _old_sale(db, "t_unstamped", last="an_earlier_transfer")                # never rewritten: no later owner change
     _old_sale(db, "t_same", source="barn_dest", destination="barn_dest")     # no barn change
     _old_sale(db, "t_arrived", arrival="done", arrived_from_barn_id="barn_src")  # already arrived
     _old_sale(db, "t_none", arrival="none")                                 # accepted after #1219 within one barn
@@ -351,13 +354,13 @@ def test_the_legacy_marker_marks_only_old_cross_barn_sales_still_where_they_were
     db.horse_move_requests.insert_one({"id": "mv_mid", "horse_id": "h_t_move_mid", "kind": "facility", "status": "completed",
                                        "completed_at": "2026-09-15T00:00:00+00:00"})
     off = _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=False))
-    assert off == {"eligible": 1, "marked": [], "moved_during_sale": ["t_move_mid"]}
+    assert off == {"eligible": 2, "marked": [], "moved_during_sale": ["t_move_mid"]}
     assert "arrival" not in db.horse_transfer_requests.find_one({"id": "t_old"})   # off changes nothing
     on = _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=True))
-    assert on == {"eligible": 1, "marked": ["t_old"], "moved_during_sale": ["t_move_mid"]}
+    assert on["eligible"] == 2 and sorted(on["marked"]) == ["t_mgmt", "t_old"] and on["moved_during_sale"] == ["t_move_mid"]
     row = db.horse_transfer_requests.find_one({"id": "t_old"})
     assert row["arrival"] == "due" and row["arrived_from_barn_id"] == "barn_src" and row["legacy_carry_marked_at"]
-    for tid in ("t_moved_on", "t_resold", "t_same", "t_pending", "t_staged", "t_no_dest", "t_move_mid"):
+    for tid in ("t_moved_on", "t_resold", "t_unstamped", "t_same", "t_pending", "t_staged", "t_no_dest", "t_move_mid"):
         assert "arrival" not in db.horse_transfer_requests.find_one({"id": tid}), tid
     assert db.horse_transfer_requests.find_one({"id": "t_arrived"})["arrival"] == "done"
     assert db.horse_transfer_requests.find_one({"id": "t_none"})["arrival"] == "none"

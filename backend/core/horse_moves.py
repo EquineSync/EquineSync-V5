@@ -469,7 +469,7 @@ async def sweep_sale_arrivals(db, *, limit: int = 50, settle_minutes: int = 2) -
     has no Accept button). The history and equipment go from the barn the horse was sold from to the barn it is in
     now, so a horse moved or sold on meanwhile still gets them (a copy is never made twice: carry_health_history
     skips what that barn already holds); a horse back at that barn needs nothing. An acceptance that never rewrote
-    its horse (no later sale either) is held as stalled and reported, never closed quietly. A just-accepted transfer
+    its horse (no later owner change of any kind) is held as stalled and reported, never closed quietly. A just-accepted transfer
     is left a moment, so the sweep never reads a horse the acceptance hasn't rewritten yet."""
     now_dt = datetime.now(timezone.utc)
     stale = (now_dt - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
@@ -538,8 +538,13 @@ async def mark_legacy_sale_arrivals(db, *, mark: bool, limit: int = 5000) -> Dic
     ).sort("accepted_at", 1).to_list(limit)
     eligible, moved_during_sale = [], []
     for row in rows:
-        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1})
-        if not (horse and horse.get("ownership_transfer_last_id") == row.get("id") and horse.get("barn_id") == row["destination_barn_id"]):
+        horse = await db.horses.find_one({"id": row.get("horse_id")},
+                                         {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1, "ownership_transfer_last_at": 1})
+        # Still at the barn it was sold to. A later owner change there (a resale, a management transfer) stamps a
+        # later time and leaves the history this sale should have carried, as in the sweep.
+        rewrote = horse and (horse.get("ownership_transfer_last_id") == row.get("id")
+                             or (horse.get("ownership_transfer_last_at") or "") >= (row.get("accepted_at") or "~"))
+        if not (rewrote and horse.get("barn_id") == row["destination_barn_id"]):
             continue
         # A facility move while the sale was open changed the barn the horse left from, which this old row can't tell:
         # reported for a person, never carried from the wrong barn.

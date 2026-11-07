@@ -672,7 +672,9 @@ def register_lifecycle(app, *, send_nudges):
                     if not legacy_checked:   # once per boot: sales from before #1219 (a count unless the setting is on)
                         legacy_checked = True     # tried once either way; a failure here never stops the sweep below
                         try:
-                            await horse_moves.mark_legacy_sale_arrivals(db, mark=horse_moves.legacy_sale_carry_on())
+                            legacy = await horse_moves.mark_legacy_sale_arrivals(db, mark=horse_moves.legacy_sale_carry_on())
+                            if legacy["moved_during_sale"]:   # left for a person: shown on /api/health/ready, not only logged
+                                runtime_state.mark_job_failure("sale_arrival_sweep")
                         except Exception:
                             logger.exception("Legacy sale carry marker failed")
                             runtime_state.mark_job_failure("sale_arrival_sweep")
