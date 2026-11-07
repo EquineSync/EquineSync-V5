@@ -59,7 +59,7 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
       </div>
 
       {items === null && (
-        <div className="py-10 text-center text-equine-inkSoft text-[13px]" data-testid="owner-updates-loading">
+        <div className="py-10 text-center text-equine-inkMuted text-[13px]" data-testid="owner-updates-loading">
           Gathering recent updates…
         </div>
       )}
@@ -79,7 +79,7 @@ export default function OwnerUpdatesFeed({ horses = [] }) {
           {groupByDay(items).map(({ date, items: dayItems }) => (
             <section key={date.toISOString()}>
               <div className="flex items-center gap-3 mb-3">
-                <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft font-semibold">
+                <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted font-semibold">
                   {fmtDate(date.toISOString())}
                 </div>
                 <div className="flex-1 h-px bg-equine-hairline" />

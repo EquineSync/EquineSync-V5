@@ -105,7 +105,7 @@ export default function HealthDocuments() {
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-equine-inkSoft absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-equine-inkMuted absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -133,7 +133,7 @@ export default function HealthDocuments() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading documents…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading documents…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -146,13 +146,13 @@ export default function HealthDocuments() {
         <Empty>
           <FileText strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No documents tracked</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add the first Coggins, vaccine, insurance, or vet document reference.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add the first Coggins, vaccine, insurance, or vet document reference.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="health-documents-empty-add">
             <Plus className="w-4 h-4" /> Add first document
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">No documents match this search.</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">No documents match this search.</div></Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((record) => {
@@ -182,7 +182,7 @@ export default function HealthDocuments() {
                     <a href={data.document_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
                       Open document <ExternalLink className="w-3 h-3" />
                     </a>
-                  ) : <span className="text-[12px] text-equine-inkSoft">No file URL</span>}
+                  ) : <span className="text-[12px] text-equine-inkMuted">No file URL</span>}
                   <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>

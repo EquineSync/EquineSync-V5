@@ -49,8 +49,13 @@ def capability_table(user: Dict[str, Any], horse: Dict[str, Any], *, owner: bool
     manage = has_capability(user, "barn:manage") and user.get("barn_id") == horse.get("barn_id")
     staged = hlc_features.enabled(hlc_features.STAGED_TRANSFERS)
     facts = hlc_features.enabled(life.FEATURE)
+    from core.horse_identity_authority import no_owner_on_file
+    identity_owner_decides = hlc_features.enabled(hlc_features.IDENTITY_AUTHORITY)
     rows = [
-        _row("identity_correction", "POST /horses/{id}/corrections", "barn management", True, manage, None),
+        # FF-06-R007: with the owner deciding identity, management corrects it only while no owner is on file.
+        _row("identity_correction", "POST /horses/{id}/corrections",
+             "barn management, while no owner is on file" if identity_owner_decides else "barn management", True,
+             manage and (not identity_owner_decides or no_owner_on_file(horse)), None),
         _row("passport", "POST /horses/{id}/passport", "barn management", True, manage, None),
         _row("duplicate_merge", "POST /horses/{id}/merge", "barn management", True, manage, None),
         _row("ownership_transfer", "POST /horse-transfers", "current owner", True, owner, None),
