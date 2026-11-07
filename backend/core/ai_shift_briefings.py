@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.ai_minor_names import shorten
 from core.ai_workflows import current_actor
 from core.permissions import require_permission
 from core.tenancy import resolve_barn_id
@@ -68,7 +69,7 @@ async def current_briefing_actor(db, user):
 
 
 def _text(value, limit=2000):
-    return value[:limit] if isinstance(value, str) else value if isinstance(value, (int, float, bool)) or value is None else None
+    return shorten(value, limit) if isinstance(value, str) else value if isinstance(value, (int, float, bool)) or value is None else None
 
 
 async def context(db, user):

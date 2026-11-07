@@ -4,11 +4,13 @@ No name of any rider in the barn who is not known to be an adult
 (``training_event_guardians.adult_rider_ids``) is sent to the AI provider: whole
 names and their parts become "the rider", matched case- and accent-insensitively,
 before any text is shortened. The names are found in an accent-folded copy but replaced in
-the original, so the rest of the text keeps its accents and scripts. Used by every summary and
-draft that may read text naming riders.
+the original, so the rest of the text keeps its accents and scripts. Every draft passes
+``withheld_draft`` in the one route that reaches the provider (founder B21; lead, 4 Nov 2026), so a new
+lane is covered without asking. An uploaded file is sent as it is: only its instructions can be withheld.
 """
 from __future__ import annotations
 
+import json
 import re
 import unicodedata
 from bisect import bisect_right
@@ -25,13 +27,19 @@ INTAKE_MAX = 16000  # DraftJobCreateIn.source_text: the redacted text must still
 INTAKE_PROMPT_MAX = 1200  # DraftJobCreateIn.prompt: the redacted instructions must still fit
 
 # Letters that do not decompose into a base letter plus an accent.
-_FOLD = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE",
-                       "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "Th", "ı": "i"})
+_FOLD = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "ẞ": "SS", "æ": "ae", "Æ": "AE",
+                       "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "Th", "ı": "i", "ð": "d", "Ð": "D", "ħ": "h", "Ħ": "H",
+                       "ŋ": "n", "Ŋ": "N", "ŧ": "t", "Ŧ": "T"})
+
+
+def _kept(char: str) -> bool:
+    return not unicodedata.combining(char) and unicodedata.category(char) != "Cf"
 
 
 def plain(value: str) -> str:
-    """Accents removed, so "José" or "Søren" in a note matches a stored "Jose" or "Soren" and the reverse."""
-    return "".join(c for c in unicodedata.normalize("NFKD", value.translate(_FOLD)) if not unicodedata.combining(c))
+    """Accents and invisible characters removed, so "José", "Søren" or "M\u200bia" in a note matches a stored "Jose",
+    "Soren" or "Mia" and the reverse."""
+    return "".join(c for c in unicodedata.normalize("NFKD", value.translate(_FOLD)) if _kept(c))
 
 
 # Scripts written without spaces between words (Thai, Lao, Myanmar, Hangul, Khmer, Kana and halfwidth
@@ -53,13 +61,14 @@ _RUNS = re.compile("[\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020
 # Between the parts of a name: spaces, hyphens, apostrophes, dots, commas, brackets, quotes and the
 # interpuncts (・ ･ · ‧ 、 「」『』). Split before and after folding, so a look-alike (´, ＇, －) separates too.
 _SEPARATORS = r"[\s\-'\u2019.,()\[\]\"\u201c\u201d\u00b7\u2027\u30fb\uff65\u3001\u300c-\u300f]+"
-# The edge a spaced-script name needs: a word character of a spaced script. Text in a no-space script is
-# not such an edge, so "Miaさん" or "Lowe先生" still withholds the name.
-_EDGE = f"[^\\W{_NO_SPACE_RANGES}]"
+# The edge a spaced-script name needs: a letter of a spaced script. Text in a no-space script is not such an
+# edge, so "Miaさん" or "Lowe先生" still withholds the name, and neither is a digit or "_" ("Mia2", "Mia_Lowe").
+_EDGE = f"[^\\W\\d_{_NO_SPACE_RANGES}]"
 # The placeholder standing as its own words, exactly as written here: "the rider" says nothing a replacement would
 # not, while "The Rider" or "bathe rider" may be a young rider's name and is read like any other text.
 _PLACEHOLDER = re.compile(f"(?<!{_EDGE}){re.escape(THE_RIDER)}(?!{_EDGE})")
 _ONE_WORD = THE_RIDER.replace(" ", "_")
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}(?!\d)")
 _EDGE_CHAR = re.compile(_EDGE)
 # A word of a spaced script runs between spaces, or to a character of a script written without them.
 _LAST_STOP = re.compile(f"[\\s{_NO_SPACE_RANGES}][^\\s{_NO_SPACE_RANGES}]*\\Z")
@@ -127,7 +136,7 @@ def _folded(value: str):
     chars, owners = [], []
     for i, c in enumerate(value):
         for ch in unicodedata.normalize("NFKD", c.translate(_FOLD)):
-            if not unicodedata.combining(ch):
+            if _kept(ch):
                 chars.append(ch)
                 owners.append(i)
     return "".join(chars), owners
@@ -163,6 +172,19 @@ def _shortened(value, limit, names=lambda _: ()):
         at = min(ending)
         held = next((match for match in _PLACEHOLDER.finditer(cut) if match.start() < at < match.end()), None)
         cut = cut[:held.end() if held else at].rstrip()
+
+
+def shorten(value, limit):
+    """A cap for text that is not masked yet, such as a field a staff screen also shows: no word is cut, so whatever
+    masking finds later is still whole."""
+    return _shortened(value, limit)
+
+
+def day(value) -> str:
+    """The date at the start of a stored date or time, for a label. Nothing else from the field: cutting free text
+    to ten characters would leave part of a name that masking could not find."""
+    found = _DAY.match(str(value or ""))
+    return found.group(0) if found else ""
 
 
 def _written(out, words):
@@ -241,6 +263,12 @@ def redactor(riders):
         accents and scripts (an owner's "leçon" is sent as written, not "lecon")."""
         if not isinstance(value, str):
             return text(value, limit)
+        words = replaced(value)
+        if words != value:
+            words = replaced(words)  # a name glued to another one has an edge only once that one has gone
+        return _shortened(words, limit, names)
+
+    def replaced(value):
         out, at = [], 0
         for start, end in names(value):
             if start < at:
@@ -252,7 +280,7 @@ def redactor(riders):
             _written(out, THE_RIDER)
             at = end
         _written(out, value[at:])
-        return _shortened("".join(out), limit, names)
+        return "".join(out)
     return clean
 
 
@@ -391,6 +419,47 @@ async def redact_intake(db, reader, value, limit=INTAKE_MAX):
     if len(words) > limit:
         raise HTTPException(422, {"code": "intake_too_long", "message": "This text is too long once young riders' names are withheld. Shorten it."})
     return words
+
+
+def _is_reference(key):
+    return isinstance(key, str) and (key in ("id", "kind", "ids") or key.endswith(("_id", "_ids", "_key", "sha256", "_version")))
+
+
+def _leaves(value, clean, key=None):
+    """Every string in a parsed draft source, keys too, except the references a draft cites back."""
+    if _is_reference(key):
+        return value
+    if isinstance(value, dict):
+        return {clean(k, None): _leaves(v, clean, k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_leaves(v, clean, key) for v in value]
+    return clean(value, None) if isinstance(value, str) else value
+
+
+def _withheld_source(text, clean):
+    """A lane's JSON is masked inside its strings: on the dumped text an escaped newline would hide the name after it
+    ("\\nMia"). Text with nothing to withhold is kept byte for byte, so its hash does not move."""
+    if not isinstance(text, str) or not text:
+        return text
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if not isinstance(parsed, (dict, list)):
+        return clean(text, None)
+    masked = _leaves(parsed, clean)
+    return text if masked == parsed else json.dumps(masked, sort_keys=True, ensure_ascii=False)
+
+
+async def withheld_draft(db, reader, source_text, prompt):
+    """(source_text, prompt) as they may reach the provider, for every draft and before anything is hashed. Refused,
+    not shortened, if "the rider" pushes the text past its field's limit."""
+    from fastapi import HTTPException
+    clean = redactor(await barn_minor_names(db, reader))
+    words, instructions = _withheld_source(source_text, clean), clean(prompt, None) if prompt else prompt
+    if (isinstance(words, str) and len(words) > INTAKE_MAX) or (isinstance(instructions, str) and len(instructions) > INTAKE_PROMPT_MAX):
+        raise HTTPException(422, {"code": "intake_too_long", "message": "This text is too long once young riders' names are withheld. Shorten it."})
+    return words, instructions
 
 
 def scrub(value, clean, key=None):
