@@ -115,6 +115,9 @@ def test_a_refused_care_exception_leaves_the_editor_free(client, db, change, sta
     db.tasks.update_one({"id": "t_ie"}, {"$set": change})
     refused = command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-refused")
     assert refused.status_code == status, refused.text[:300]
+    # Refused before the claim: no receipt is left pending, so the form isn't held waiting on an outcome.
+    from core.editor_commands import COLLECTION
+    assert db[COLLECTION].count_documents({"request_id": "ie-refused", "state": "pending"}) == 0
     db.tasks.update_one({"id": "t_ie"}, {"$set": {"status": "scheduled", "linked_horse_ids": ["h_ie"], "category": "medication",
                                                    "barn_id": BARN}})
     assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-after").status_code == 200
@@ -123,4 +126,6 @@ def test_a_refused_care_exception_leaves_the_editor_free(client, db, change, sta
 def test_a_blank_reason_is_refused_before_the_claim(client, db):
     _dose(db)
     assert command(client, "mgr_ie", "care_exception", {**EXCEPTION, "reason": "  "}, "ie-blank").status_code == 422
+    from core.editor_commands import COLLECTION
+    assert db[COLLECTION].count_documents({"request_id": "ie-blank", "state": "pending"}) == 0
     assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-after-blank").status_code == 200
