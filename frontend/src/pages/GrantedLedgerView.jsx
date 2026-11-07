@@ -23,26 +23,41 @@ const LISTS = [
   ["Equipment", (v) => v.equipment, "equipment"],
   ["Service providers", (v) => v.service_providers, "service_providers"],
 ];
-const TITLE_FIELDS = ["name", "title", "item_name", "provider_name", "alert_type", "check_type", "service_type", "type", "category", "kind"];
+const TITLE_FIELDS = ["name", "title", "label", "item_name", "provider_name", "alert_type", "check_type", "service_type", "type", "category", "kind"];
 const DATE_FIELDS = ["date", "checked_at", "last_seen_at", "first_seen_at", "created_at", "start_date", "occurred_at",
   "last_service_date"];
-const DETAIL_FIELDS = ["severity", "dosage", "frequency", "description", "notes", "summary", "status", "vet_name", "farrier_name"];
+const DETAIL_FIELDS = ["severity", "brand", "size", "dosage", "frequency", "description", "notes", "summary", "status", "vet_name", "farrier_name"];
+// A wellness check's scores, which have no title of their own.
+const SCORE_FIELDS = ["appetite", "water_intake", "energy", "coat_quality"];
 const first = (row, fields) => fields.map((f) => row?.[f]).find((value) => typeof value === "string" && value.trim());
 // A stored code ("owner_identity", "hoof_check") reads as words.
 const words = (text) => (/^[a-z][a-z0-9_]*$/.test(text) ? (text.charAt(0).toUpperCase() + text.slice(1)).replace(/_/g, " ") : text);
+// Each field keeps its name, and a switch reads as its name when on and is left out when off.
 const describe = (value) => {
-  if (value == null || value === "") return "";
+  if (value == null || value === "" || value === false) return "";
+  if (value === true) return "Yes";
   if (typeof value !== "object") return words(String(value));
   if (Array.isArray(value)) return value.map(describe).filter(Boolean).join(", ");
-  return Object.values(value).map(describe).filter(Boolean).join(" · ");
+  return Object.entries(value).map(([key, inner]) => {
+    if (inner === true) return words(key);
+    const text = describe(inner);
+    return text ? `${words(key)}: ${text}` : "";
+  }).filter(Boolean).join(" · ");
+};
+const SHARE_STATE_COPY = {
+  revoked: "This share has ended, so the person you shared it with no longer sees it. This is what it showed.",
+  expired: "This share has expired, so the person you shared it with no longer sees it. This is what it showed.",
+  pending: "This share hasn't started yet, so nobody sees it until the person accepts. This is what they'll see.",
+  not_listed: "The horse isn't listed now, so this buyer's share is paused until it is. This is what they'll see.",
 };
 
 function Row({ row }) {
   const title = words(first(row, TITLE_FIELDS) || "Record");
   const when = first(row, DATE_FIELDS);
   const due = typeof row?.next_due_date === "string" && row.next_due_date ? `next due ${fmtDate(row.next_due_date)}` : null;
+  const scores = SCORE_FIELDS.filter((f) => typeof row?.[f] === "number").map((f) => `${words(f)} ${row[f]}`);
   const details = [...DETAIL_FIELDS.filter((f) => typeof row?.[f] === "string" && row[f].trim() && words(row[f]) !== title)
-    .map((f) => words(row[f])), ...(due ? [due] : [])];
+    .map((f) => words(row[f])), ...scores, ...(due ? [due] : [])];
   return (
     <li className="py-2 border-b border-equine-hairline last:border-0">
       <div className="text-equine-ink">{title}{when ? <span className="text-equine-inkMuted"> · {fmtDate(when)}</span> : null}</div>
@@ -106,8 +121,7 @@ export default function GrantedLedgerView() {
         <h1 className="text-3xl font-serif text-equine-ink">{name}</h1>
         {view?.preview && (
           <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">
-            {view.share_ended ? "This share has ended, so the person you shared it with no longer sees it. This is what it shows."
-              : "This is what the person you shared it with sees."}
+            {SHARE_STATE_COPY[view.share_state] || "This is what the person you shared it with sees."}
           </p>
         )}
         {view?.generated_at && <p className="text-[13px] text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
@@ -136,7 +150,7 @@ export default function GrantedLedgerView() {
             {Array.isArray(rows) && rows.length ? <ul>{rows.map((row, i) => <Row key={row?.id || i} row={row} />)}</ul> : NONE}
             {section?.truncated && (
               <p className="text-[13px] text-equine-inkMuted mt-2" data-testid={`${testidOf(label)}-truncated`}>
-                Showing the latest {section.shown}. Older records aren&apos;t included here.
+                Showing {section.shown} records. More are recorded than this share shows.
               </p>
             )}
           </Section>

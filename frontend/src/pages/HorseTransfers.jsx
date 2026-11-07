@@ -458,7 +458,7 @@ export default function HorseTransfers() {
   useEffect(() => { refetch(); }, [horseId]);
 
   if (loading) {
-    return <div className="p-6 text-equine-inkMuted" data-testid="horse-transfers-loading">Loading…</div>;
+    return <div className="p-6 text-equine-platinum/55" data-testid="horse-transfers-loading">Loading…</div>;
   }
   const heading = (
     <>

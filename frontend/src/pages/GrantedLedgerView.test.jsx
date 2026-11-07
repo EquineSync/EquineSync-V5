@@ -14,7 +14,8 @@ const mount = (path = "/horses/h1/ledger-view?grant_id=g1") => render(
 
 const VIEW = { horse_id: "h1", preview: false, identity: { name: "Bella" }, generated_at: "2026-11-07",
   material_records_notice: "Information material to a buyer cannot be hidden.", redactions_applied: ["owner_identity", "billing_identity"],
-  care_profile: { handling_behavior: { notes: "bites when girthed" } },
+  care_profile: { handling_behavior: { notes: "bites when girthed", farrier_behavior: "calm" },
+    stall_bedding: { stall_number: "12", banked_bedding_required: true, dust_sensitivity: false } },
   health: { medications: [{ id: "m1", name: "Bute", dosage: "1 g", frequency: "daily" }], vet_records: [], allergies: ["penicillin"] },
   farrier_history: [{ id: "f1", service_type: "Trim", date: "2026-10-01" }],
   daily_checks: Array.from({ length: 20 }, (_, i) => ({ id: `dc${i}`, check_type: "hoof_check", status: "ok", checked_at: "2026-11-01" })),
@@ -30,12 +31,14 @@ test("it reads the share signed in, through the app, and shows each section it w
   expect(screen.getByTestId("ledger-view-farrier-history")).toHaveTextContent("Trim · 2026-10-01");
   // Every material section is shown, an empty one says so, as the no-hide rule says they're always part of a share.
   expect(screen.getByTestId("ledger-view-vet-records")).toHaveTextContent("None recorded.");
-  expect(screen.getByTestId("ledger-view-care-profile")).toHaveTextContent("Handling behavior: bites when girthed");
+  expect(screen.getByTestId("ledger-view-care-profile")).toHaveTextContent("Handling behavior: Notes: bites when girthed · Farrier behavior: Calm");
+  expect(screen.getByTestId("ledger-view-care-profile")).toHaveTextContent("Stall bedding: Stall number: 12 · Banked bedding required");
+  expect(screen.getByTestId("ledger-view-care-profile")).not.toHaveTextContent("Dust sensitivity");
   expect(screen.getByTestId("ledger-view-allergies")).toHaveTextContent("Penicillin");
   expect(screen.getByTestId("ledger-view-notice")).toHaveTextContent("Hidden in this share: Owner identity, Billing and insurance identity.");
   expect(screen.getByTestId("ledger-view-open-alerts")).toHaveTextContent("Missed medication · 2026-11-06High · Open");
   expect(screen.getByTestId("ledger-view-daily-checks")).toHaveTextContent("Hoof check");
-  expect(screen.getByTestId("ledger-view-daily-checks-truncated")).toHaveTextContent("Showing the latest 20. Older records aren't included here.");
+  expect(screen.getByTestId("ledger-view-daily-checks-truncated")).toHaveTextContent("Showing 20 records. More are recorded than this share shows.");
   expect(screen.queryByTestId("ledger-view-open-alerts-truncated")).toBeNull();
   expect(screen.queryByTestId("ledger-view-preview")).toBeNull();
 });
@@ -47,10 +50,19 @@ test("a preview says it's what the recipient sees", async () => {
   expect(screen.getByTestId("ledger-view-notice")).toHaveTextContent("Nothing is hidden in this share.");
 });
 
-test("a preview of a share that has ended says the recipient no longer sees it", async () => {
-  api.get.mockResolvedValue({ data: { ...VIEW, preview: true, share_ended: true } });
+test.each([["revoked", "This share has ended"], ["expired", "This share has expired"], ["pending", "hasn't started yet"],
+  ["not_listed", "paused until it is"]])("a preview says why the recipient doesn't see it now (%s)", async (state, words) => {
+  api.get.mockResolvedValue({ data: { ...VIEW, preview: true, share_state: state } });
   mount();
-  expect(await screen.findByTestId("ledger-view-preview")).toHaveTextContent("This share has ended");
+  expect(await screen.findByTestId("ledger-view-preview")).toHaveTextContent(words);
+});
+
+test("equipment and wellness rows say what they are", async () => {
+  api.get.mockResolvedValue({ data: { ...VIEW, equipment: [{ id: "e1", category: "saddle", label: "Jumping saddle", brand: "CWD", size: "17" }],
+    health: { ...VIEW.health, wellness: [{ id: "w1", created_at: "2026-11-01", appetite: 4, energy: 5 }] } } });
+  mount();
+  expect(await screen.findByTestId("ledger-view-equipment")).toHaveTextContent("Jumping saddleCWD · 17");
+  expect(screen.getByTestId("ledger-view-wellness-checks")).toHaveTextContent("Appetite 4 · Energy 5");
 });
 
 test("a share that ended or isn't theirs shows the safe unavailable state, with no records", async () => {
