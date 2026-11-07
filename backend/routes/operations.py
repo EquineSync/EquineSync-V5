@@ -335,6 +335,9 @@ class IncidentIn(BaseModel):
     lesson_id: Optional[str] = None  # FF-41-R002: the session the incident interrupted
 
 
+SUBSTITUTE_PREFIX = "Done instead: "
+
+
 class IncidentCareExceptionIn(BaseModel):
     """FF-41-R002: the care an incident stopped, recorded as not done. There is deliberately no way to say it was done."""
     task_id: str
@@ -2305,10 +2308,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.get("/incidents")
     async def list_incidents(user=Depends(get_current_user)):
-        rows = await list_collection("incidents", barn_filter(user, await _incident_reader_clause(user)), sort_field="occurred_at")
-        if barn_scope.is_barn_staff(user):
-            return rows
-        return [{k: v for k, v in row.items() if k != "care_exceptions"} for row in rows]  # the detail read decides
+        return await list_collection("incidents", barn_filter(user, await _incident_reader_clause(user)), sort_field="occurred_at")
 
     # ---- G1 WS-E incidents and welfare (ES-FEAT-INCIDENT-004, -005, -011, -012, -013) ----
 
@@ -2370,23 +2370,35 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         staff = barn_scope.is_barn_staff(user)
         evidence = await db.incident_evidence.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort("recorded_at", 1).to_list(500) if staff else []
         return {
-            **clean(await _incident_for_reader(row, user)),
+            **clean(row),
+            "care_exceptions": await _care_exceptions_for_reader(row, user),
             "evidence": evidence,
             "emergency_contacts": await _emergency_contacts_for(user, row.get("horse_name")) if staff else [],
             "escalation_levels": list(INCIDENT_ESCALATION_LEVELS),
             "safety_stops": await _lesson_stops(user, row),
         }
 
-    async def _incident_for_reader(row: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
-        """What an incident interrupted is care on a horse: staff and its owner side read it, as they read that care.
-        Someone who reported an incident on another family's horse doesn't."""
-        if barn_scope.is_barn_staff(user) or "care_exceptions" not in row:
-            return row
-        from core.care_item_instructions import speaks_for_horse
-        horse = await db.horses.find_one(barn_filter(user, {"id": row.get("horse_id")}), {"_id": 0}) if row.get("horse_id") else None
-        if horse and await speaks_for_horse(db, user, horse, resolve_barn_id(user)):
-            return row
-        return {k: v for k, v in row.items() if k != "care_exceptions"}
+    async def _care_exceptions(incident_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """What the incident stopped. They live in their own collection, not on the incident row, because everyone who
+        reads that row isn't someone who reads this care. ``stands`` is false once the task's record has moved on."""
+        rows = await db.incident_care_exceptions.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort(
+            "at", 1).to_list(200)
+        live = await db.task_completions.find(barn_filter(user, {
+            "id": {"$in": [row["completion_id"] for row in rows]}, "voided": {"$ne": True},
+            "outcome": {"$in": ["skipped", "refused"]}}), {"_id": 0, "id": 1}).to_list(200)
+        standing = {row["id"] for row in live}
+        return [{**row, "stands": row["completion_id"] in standing} for row in rows]
+
+    async def _care_exceptions_for_reader(incident: Dict[str, Any], user: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Staff and the horse's owner side read them, as they read that care. Someone who reported an incident on another
+        family's horse doesn't."""
+        if not barn_scope.is_barn_staff(user):
+            from core.care_item_instructions import speaks_for_horse
+            horse_id = incident.get("horse_id")
+            horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0}) if horse_id else None
+            if not horse or not await speaks_for_horse(db, user, horse, resolve_barn_id(user)):
+                return []
+        return await _care_exceptions(incident["id"], user)
 
     async def _lesson_stops(user: Dict[str, Any], incident: Dict[str, Any]) -> List[Dict[str, Any]]:
         """The stops raised on the session this incident interrupted. The stop stays the lesson's own record."""
@@ -2419,37 +2431,40 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         tries = await db.task_completions.find(barn_filter(user, {
             "task_id": body.task_id, "client_completion_id": {"$regex": f"^{re.escape(prefix)}"}}), {"_id": 0}).to_list(50)
         completion = next((row for row in tries if not row.get("voided")), None)
-        entries = incident.get("care_exceptions") or []
-        recorded = next((e for e in entries if completion and e.get("completion_id") == completion["id"]), None)
-        if recorded:
-            return {**clean(incident), "care_exception": recorded, "duplicate": True}
+        if completion:
+            recorded = await db.incident_care_exceptions.find_one({"_id": completion["id"]}, {"_id": 0})
+            if recorded:
+                return {**clean(incident), "care_exceptions": await _care_exceptions(incident_id, user),
+                        "care_exception": recorded, "duplicate": True}
+            if completion.get("outcome") not in ("skipped", "refused"):  # corrected since, so it no longer says not done
+                raise HTTPException(409, "That task is already recorded")
         if incident.get("status") == "resolved":
             raise HTTPException(409, "A resolved incident can't take a care exception; report a new one")
-        substitute = (body.substitute_action or "").strip()
         if not completion:
             if task.get("status") in TERMINAL_TASK_STATUSES:
                 raise HTTPException(409, "That task is already recorded")
+            substitute = (body.substitute_action or "").strip()
             result = await TaskEngine(db).skip_task(body.task_id, SkipBody(
                 client_completion_id=f"{prefix}{len(tries)}", reason=reason,
-                notes=f"Done instead: {substitute}" if substitute else None), user)
+                notes=f"{SUBSTITUTE_PREFIX}{substitute}" if substitute else None), user)
             if result.get("duplicate_note_appended"):  # someone recorded the task first; theirs stands
                 raise HTTPException(409, "That task is already recorded")
             completion = result["completion"]
-        exception = {"id": new_id(), "task_id": body.task_id, "completion_id": completion["id"],
-                     "category": task.get("category"), "outcome": "not_done",
+        notes = completion.get("notes") or ""
+        exception = {"id": new_id(), "barn_id": resolve_barn_id(user), "incident_id": incident_id, "task_id": body.task_id,
+                     "completion_id": completion["id"], "category": task.get("category"), "outcome": "not_done",
                      "reason": (completion.get("payload_actual") or {}).get("reason") or reason,
-                     "substitute_action": substitute or None, "by_user_id": completion.get("completed_by_user_id"),
-                     "at": completion.get("completed_at") or _iso(_now_utc())}
-        written = await care_editor_commands.update_one(
-            db, "incidents", barn_filter(user, {"id": incident_id, "care_exceptions.completion_id": {"$ne": completion["id"]}}),
-            {"$push": {"care_exceptions": exception}, "$set": {"updated_at": _iso(_now_utc())}})
-        if written.modified_count:
+                     "substitute_action": notes.removeprefix(SUBSTITUTE_PREFIX) if notes.startswith(SUBSTITUTE_PREFIX) else None,
+                     "by_user_id": completion.get("completed_by_user_id"), "at": completion.get("completed_at") or _iso(_now_utc())}
+        written = await db.incident_care_exceptions.update_one(  # keyed on the completion, so a double submit writes one
+            {"_id": completion["id"]}, {"$setOnInsert": exception}, upsert=True)
+        if written.upserted_id is not None:
             await audit.record(action="incident.care_exception", user=user, request=request, resource_type="incident",
                                resource_id=incident_id, outcome="success", status_code=200,
                                metadata={"task_id": body.task_id, "category": task.get("category")}, _db=db)
-        current = await _incident_or_404(incident_id, user)
-        return {**clean(current), "care_exception": next(
-            e for e in current["care_exceptions"] if e["completion_id"] == completion["id"])}
+        rows = await _care_exceptions(incident_id, user)
+        return {**clean(incident), "care_exceptions": rows,
+                "care_exception": next(row for row in rows if row["completion_id"] == completion["id"])}
 
     @router.post(
         "/incidents/{incident_id}/escalate",
