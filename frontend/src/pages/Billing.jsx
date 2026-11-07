@@ -14,7 +14,7 @@ import { ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { InvoiceLineItems } from "../components/InvoiceLineItems";
 import { InvoiceBreakdown } from "../components/InvoiceBreakdown";
-import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone } from "../lib/invoices";
+import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone, pastDueWord } from "../lib/invoices";
 import ConnectStatusPanel from "../components/ConnectStatusPanel";
 import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
@@ -89,8 +89,12 @@ const showInvoiceSendOutcome = (invoice, ownerName) => {
 export const deliveryLabel = (inv) => {
   const state = inv.delivery_state || inv.status;
   const label = deliveryStateLabel(inv, state);
-  // A past-due invoice says so first, whatever its delivery state, so the urgent label's words carry its meaning.
-  return isPastDue(inv) && state !== "overdue" ? `Overdue · ${label.charAt(0).toLowerCase()}${label.slice(1)}` : label;
+  // A past-due invoice says so first ("Overdue", or "In dispute" when the whole balance is disputed), whatever its
+  // delivery state, so the label's words carry its meaning.
+  const word = pastDueWord(inv);
+  if (!word) return label;
+  const head = `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+  return state === "overdue" ? head : `${head} · ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
 };
 const deliveryStateLabel = (inv, state) => {
   if (state === "draft") return "Draft";
@@ -104,7 +108,8 @@ const deliveryStateLabel = (inv, state) => {
   if (state === "notification_unknown") return "Issued; notice status unknown";
   return state || "—";
 };
-// Staff act on a held balance, so on this screen only a settling transfer keeps a past-due invoice from urgent.
+// Staff act on a held balance, so here a hold doesn't keep a past-due invoice from urgent; a payment in flight, a zero
+// balance or a wholly disputed one still does (pastDueTone).
 export const deliveryTone = (inv) => {
   const state = inv.delivery_state || inv.status;
   if (state === "draft") return "brass";

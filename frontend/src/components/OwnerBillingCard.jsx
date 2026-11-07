@@ -5,7 +5,7 @@ import { Card, StatusPill } from "./Primitives";
 import { Wallet, ChevronDown, CreditCard } from "lucide-react";
 import { InvoiceLineItems } from "./InvoiceLineItems";
 import { InvoiceBreakdown } from "./InvoiceBreakdown";
-import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone } from "../lib/invoices";
+import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone, pastDueWord } from "../lib/invoices";
 import { useAuth } from "../context/AuthContext";
 import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
 import PaymentRailChooser, { availablePaymentRails } from "./PaymentRailChooser";
@@ -111,7 +111,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
             Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
           </div>
         </div>
-        <StatusPill tone={pastDue ? pastDueTone(inv, Boolean(hold)) : statusTone(inv.status === "overdue" ? "open" : inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : pastDue ? "overdue" : inv.status === "overdue" ? "open" : inv.status}</StatusPill>
+        <StatusPill tone={pastDue ? pastDueTone(inv, Boolean(hold)) : statusTone(inv.status === "overdue" ? "open" : inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status)}</StatusPill>
       </button>
       {hold && <p className="pb-2 pl-7 text-[12.5px] text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
       {payable && !awaitingSettlement && !paying && (

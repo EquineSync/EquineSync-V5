@@ -1,4 +1,4 @@
-import { isPastDue, pastDueTone, paymentSettling } from "./invoices";
+import { isPastDue, pastDueTone, pastDueWord, paymentSettling } from "./invoices";
 import { invoiceAgingText } from "./invoiceAging";
 
 const row = state => ({status:"open",due_date:"2026-10-16",aging_projection:{version:"facility-invoice-aging-v1",basis:"issuance_snapshot",issuer_timezone:"America/Chicago",due_date:"2026-10-16",as_of_date:"2026-10-16",state}});
@@ -36,4 +36,20 @@ test.each([
   ["only part of the balance is in dispute", "urgent", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000 } }],
 ])("a past-due invoice where %s is %s", (_, tone, extra) => {
   expect(pastDueTone({ ...row("past_due"), ...extra })).toBe(tone);
+});
+test.each([
+  ["a payment still being confirmed", "critical", { financial_projection: { state: "pending_confirmation" } }],
+])("a past-due invoice with %s is %s", (_, tone, extra) => {
+  expect(pastDueTone({ ...row("past_due"), ...extra })).toBe(tone);
+});
+test.each([
+  ["owes money", "overdue", {}],
+  ["is wholly in dispute", "in dispute", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000 } }],
+  ["is only partly in dispute", "overdue", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000 } }],
+  ["has a zero balance", null, { financial_projection: { state: "zero_balance", remaining_service_amount_cents: 0 } }],
+])("a past-due invoice that %s reads %p", (_, word, extra) => {
+  expect(pastDueWord({ ...row("past_due"), ...extra })).toBe(word);
+});
+test("an invoice that isn't past due has no past-due word", () => {
+  expect(pastDueWord(row("current"))).toBe(null);
 });

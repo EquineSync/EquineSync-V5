@@ -1,5 +1,6 @@
 // Founder, 7 Nov: on the barn's Billing screen a past-due invoice says "Overdue" first and is the solid urgent
-// label, whatever its delivery state, unless a bank transfer is already settling it.
+// label, whatever its delivery state. Staff act on a held balance, so a hold doesn't stop urgent; a payment in
+// flight, a zero balance or a wholly disputed balance does.
 import { deliveryLabel, deliveryTone } from "./Billing";
 
 const aging = { version: "facility-invoice-aging-v1", basis: "issuance_snapshot", issuer_timezone: "America/Chicago", due_date: "2026-10-16", state: "past_due" };
@@ -24,4 +25,20 @@ test("an invoice that isn't past due keeps its delivery words and tone", () => {
   expect(deliveryLabel(current)).toBe("Sent and viewed");
   expect(deliveryTone(current)).toBe("info");
   expect(deliveryTone({ status: "draft" })).toBe("brass");
+});
+
+test("a past-due invoice held for review is still urgent for staff, who act on the hold", () => {
+  const held = pastDue({ financial_projection: { state: "review_required", collectable: false, quote: null, collection_hold: "Issuer reconciliation is needed." } });
+  expect(deliveryTone(held)).toBe("urgent");
+  expect(deliveryLabel(held)).toBe("Overdue · open, not sent");
+});
+
+test("a past-due invoice whose payment is still being confirmed stays critical", () => {
+  expect(deliveryTone(pastDue({ financial_projection: { state: "pending_confirmation" } }))).toBe("critical");
+});
+
+test("a wholly disputed past-due invoice says In dispute and stays critical", () => {
+  const disputed = pastDue({ delivery_state: "viewed", financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000 } });
+  expect(deliveryLabel(disputed)).toBe("In dispute · sent and viewed");
+  expect(deliveryTone(disputed)).toBe("critical");
 });
