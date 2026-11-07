@@ -14,7 +14,7 @@ const FeedRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
   return (
     <div data-testid={`feed-row-${task.id}`} className="py-3 hairline">
       <div className="flex items-center gap-3">
-        <Clock className="w-3.5 h-3.5 text-equine-inkSoft flex-shrink-0" />
+        <Clock className="w-3.5 h-3.5 text-equine-inkMuted flex-shrink-0" />
         <div className="font-mono text-[13px] text-equine-inkMuted w-16 flex-shrink-0">
           {fmtTime(task.scheduled_at)}
         </div>
@@ -89,7 +89,7 @@ export default function Feed() {
       />
 
       {loading && tasks.length === 0 ? (
-        <div className="py-16 text-center text-equine-inkSoft text-[13px]">Loading today's rations…</div>
+        <div className="py-16 text-center text-equine-inkMuted text-[13px]">Loading today's rations…</div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {groups.map((g) => (
@@ -99,7 +99,7 @@ export default function Feed() {
                 <UtensilsCrossed strokeWidth={1.4} className="w-5 h-5 text-equine-lilac" />
               </div>
               {g.items.length === 0 ? (
-                <div className="text-[12.5px] text-equine-inkSoft italic py-3">No meals scheduled.</div>
+                <div className="text-[12.5px] text-equine-inkMuted italic py-3">No meals scheduled.</div>
               ) : (
                 g.items.map((t) => (
                   <FeedRow

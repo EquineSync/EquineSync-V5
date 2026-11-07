@@ -164,7 +164,7 @@ export default function HealthCareLogs() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading health care logs...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading health care logs...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -306,7 +306,7 @@ const LogCard = ({ title, subtitle, meta, status, notes, onPrimary, primaryLabel
       </div>
       <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
     </div>
-    <div className="text-[12px] text-equine-inkSoft">{meta}</div>
+    <div className="text-[12px] text-equine-inkMuted">{meta}</div>
     {notes && <div className="text-[13px] text-equine-inkMuted mt-2">{notes}</div>}
     <div className="hairline mt-3 pt-3 flex items-center gap-2">
       <button type="button" onClick={onPrimary} className="btn-primary text-[12px] py-2 px-4">{primaryLabel}</button>
