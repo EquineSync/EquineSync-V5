@@ -42,7 +42,8 @@ CAPABILITY = "document_uploads"
 COLLECTION = "provider_documents"
 STORAGE_KIND = "document"  # storage.ALLOWED_MIME / MAX_BYTES: pdf, jpeg, png up to 20 MB
 
-DOCUMENT_KINDS = ("vet_report", "farrier_report", "lab_result", "treatment_plan", "invoice_attachment", "other")
+INVOICE_KIND = "invoice_attachment"
+DOCUMENT_KINDS = ("vet_report", "farrier_report", "lab_result", "treatment_plan", INVOICE_KIND, "other")
 
 STATUS_PENDING = "upload_pending"
 STATUS_UPLOADED = "uploaded"

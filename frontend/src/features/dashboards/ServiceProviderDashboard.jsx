@@ -7,6 +7,7 @@ import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../compon
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
+import ProviderSuccessionPanel from "../../components/ProviderSuccessionPanel";
 import ProviderCredentialsCard from "./ProviderCredentialsCard";
 import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
@@ -94,6 +95,11 @@ function ProviderWorkspace() {
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
             <LastSyncedBadge at={lastSyncedAt} onRefresh={load} refreshing={refreshing} verb="Updated" tone="secondary" />
+            {data?.handovers_enabled && (
+              <Link to="/service-provider/horses" className="btn-secondary inline-flex items-center gap-2" data-testid="provider-horses-link">
+                Horse records
+              </Link>
+            )}
             <Link to="/service-provider/invoices" className="btn-primary inline-flex items-center gap-2" data-testid="provider-invoices-link">
               Invoices
             </Link>
@@ -109,6 +115,8 @@ function ProviderWorkspace() {
           <TrustWorkflowPanel roleKey="serviceProvider" testid="provider-north-star" />
 
           <ProviderAccessPanel />
+
+          {data?.handovers_enabled && <ProviderSuccessionPanel />}
 
           <ConnectStatusPanel surface="provider" testid="provider-connect-status" />
 

@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
 from core import audit
+from core import provider_features
 from core import provider_reports as pr
 from core import report_exports as rx
 from core import report_selection as selection
@@ -141,6 +142,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "role": user.get("role"),
             },
             "entitlements": entitlements,
+            "handovers_enabled": provider_features.enabled("succession"),   # so the screens offer what's really there
             "counts": {
                 "active_grants": len(grants),
                 "shared_horses": len(horses),

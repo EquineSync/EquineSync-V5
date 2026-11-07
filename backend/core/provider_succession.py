@@ -64,7 +64,8 @@ from core import horse_ledger_grants as hlg
 from core import provider_features
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.leasee_grants import is_owner_of, owner_clause
-from core.provider_access import grant_redactions, is_provider_user, provider_grants, require_provider_horse_access
+from core.horse_scope import NOT_MERGED
+from core.provider_access import grant_horse_filter, grant_redactions, is_provider_user, provider_grants, require_provider_horse_access
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +116,7 @@ async def ensure_indexes(db) -> None:
     await db[SUCCESSIONS].create_index("open_key", unique=True, name="provider_successions_one_open",
                                        partialFilterExpression={"open_key": {"$type": "string"}})
     await db[REQUESTS].create_index("id", unique=True, name="provider_succession_requests_id")
+    await db[REQUESTS].create_index([("successor_user_id", 1), ("status", 1)], name="provider_succession_requests_by_successor")
     await db[REQUESTS].create_index([("succession_id", 1), ("horse_id", 1)], unique=True,
                                     name="provider_succession_requests_one_per_horse")
     await db[REQUESTS].create_index([("horse_id", 1), ("created_at", -1)], name="provider_succession_requests_by_horse")   # the horse's page
@@ -252,6 +254,23 @@ async def mine(db, user: Dict[str, Any]) -> Dict[str, Any]:
         reqs = await db[REQUESTS].find({"succession_id": row["id"]}, {"_id": 0}).to_list(1000)
         out.append({**row, "requests": [_request_view(r) for r in reqs]})
     return {"items": out}
+
+
+async def received(db, user: Dict[str, Any]) -> Dict[str, Any]:
+    """The horses an owner has handed over to this provider and they still hold, so their page offers earlier records
+    only on those. An accepted request stays accepted after the owner ends the access, or the horse is merged, so what
+    they hold now is read as their roster reads it. Each horse's own read still checks that the acceptance holds."""
+    if not is_provider_user(user):
+        raise HTTPException(403, "Service provider account required")
+    rows = await db[REQUESTS].find({"successor_user_id": user.get("id"), "status": ACCEPTED},
+                                   {"_id": 0, "horse_id": 1}).sort("decided_at", -1).to_list(500)
+    ids = list(dict.fromkeys(row["horse_id"] for row in rows))
+    if not ids:
+        return {"horses": []}
+    held = await db.horses.find({"$and": [grant_horse_filter(await provider_grants(db, user)), NOT_MERGED, {"id": {"$in": ids}}]},
+                                {"_id": 0, "id": 1, "name": 1}).to_list(len(ids))
+    names = {horse["id"]: horse.get("name") for horse in held}
+    return {"horses": [{"id": horse_id, "name": names[horse_id]} for horse_id in ids if horse_id in names]}
 
 
 async def cancel(db, user: Dict[str, Any], succession_id: str) -> Dict[str, Any]:
@@ -589,7 +608,8 @@ async def _hand_over(db, row: Dict[str, Any], current: datetime) -> int:
     await _notify(db, pid, {"succession_id": row["id"], "horse_id": None}, "Your handover took effect",
                   f"Grants naming you on {len(horses)} horse(s) ended on {row['handover_on']} (access through a "
                   f"practice listing is not changed); owners can still accept "
-                  f"{row.get('successor_name') or 'your successor'}.", event="provider_succession.handed_over")
+                  f"{row.get('successor_name') or 'your successor'}.", event="provider_succession.handed_over",
+                  link="/dashboard/service-provider")   # their handover panel is there
     return ended
 
 
@@ -635,6 +655,7 @@ async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[s
                                                    {"_id": 0}).sort("created_at", -1).to_list(200)
         docs = await db[pdocs.COLLECTION].find(
             {"provider_user_id": pid, "horse_id": horse_id, **barn, "status": pdocs.STATUS_UPLOADED,
+             "kind": {"$ne": pdocs.INVOICE_KIND},   # owners accept on the terms that invoices stay the predecessor's (P3b)
              "archived_at": {"$exists": False}}, {"_id": 0}).sort("created_at", -1).to_list(200)
         handovers.append({
             "predecessor_name": name, "handover_on": req.get("handover_on"), "accepted_at": req.get("decided_at"),

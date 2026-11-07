@@ -170,6 +170,16 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     assert ledger.status_code == 200, ledger.text
     captured["ledger_history"] = ledger.json()
     assert any((row.get("shared_words") or {}).get("notes") == "Sound at the trot." for row in ledger.json()["items"])
+    earlier = plan(client, "Comet's check", {"mode": "day", "day": later(days=-4)[:10]}, ("pvs-h2",))   # what the successor will read
+    assert client.post(f"/api/service-provider/visits/{earlier['id']}/results", headers=h(VET), json={
+        "horse_id": "pvs-h2", "outcome": "completed", "service_performed": "Teeth checked", "notes": "All fine.",
+        "expected_revision": earlier["revision"]}).status_code == 200
+    db.provider_visit_notes.insert_one({"id": "pvs-note", "provider_user_id": VET, "horse_id": "pvs-h2", "barn_id": BARN, "category": "exam",
+                                        "title": "Hoof check", "visit_date": later(days=-4)[:10], "created_at": later(days=-4)})
+    db.provider_documents.insert_many([
+        {"id": f"pvs-doc-{kind}", "provider_user_id": VET, "horse_id": "pvs-h2", "barn_id": BARN, "status": "uploaded", "kind": kind,
+         "title": title, "filename": f"{kind}.pdf", "uploaded_at": later(days=-4), "created_at": later(days=-4)}
+        for kind, title in (("vet_report", "Exam report"), ("invoice_attachment", "Invoice 1042"))])
     started = client.post("/api/service-provider/succession", headers=h(VET), json={
         "successor_user_id": FREE, "handover_on": later(days=14)[:10], "note": "Retiring at the end of the month."})
     assert started.status_code == 201, started.text
@@ -181,9 +191,28 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     decided = client.post(f"/api/me/succession-requests/{accepted['id']}/decision", headers=h(OWNER), json={"decision": "accept"})
     assert decided.status_code == 200, decided.text
     captured["owner_handovers_decided"] = client.get("/api/me/succession-requests", headers=h(OWNER)).json()
+    mine = client.get("/api/service-provider/succession", headers=h(VET))    # what the departing provider's panel reads
+    assert mine.status_code == 200, mine.text
+    captured["provider_succession"] = mine.json()
+    assert mine.json()["items"] and {row["status"] for item in mine.json()["items"] for row in item["requests"]} >= {"pending", "accepted"}
+    records = client.get("/api/service-provider/succession/horses/pvs-h2/predecessor-records", headers=h(FREE))   # the successor's labelled read
+    assert records.status_code == 200, records.text
+    captured["predecessor_records"] = records.json()
+    assert records.json()["horse_id"] == "pvs-h2" and records.json()["handovers"]
+    assert any(handover["visits"] for handover in records.json()["handovers"])   # the predecessor's visits on this horse, labelled as theirs
+    [record] = records.json()["handovers"]
+    assert any(visit["result"] for visit in record["visits"]) and record["visit_notes"]
+    assert [doc["kind"] for doc in record["documents"]] == ["vet_report"]      # owners were told invoices stay the predecessor's
+    handed = client.get("/api/service-provider/succession/received", headers=h(FREE))   # which horses the successor's page reads
+    assert handed.status_code == 200, handed.text
+    captured["received"] = handed.json()
+    assert handed.json()["horses"] == [{"id": "pvs-h2", "name": "Comet"}]
     free_center = client.get("/api/service-provider/operating-center", headers=h(FREE))
     assert free_center.status_code == 200, free_center.text
     captured["free_capabilities"] = {"client_notes": free_center.json()["entitlements"]["capabilities"]["client_notes"]}
+    captured["successor_center"] = {"handovers_enabled": free_center.json()["handovers_enabled"],
+                                    "shared_horses": [{"id": row["id"], "name": row["name"]} for row in free_center.json()["shared_horses"]]}
+    assert captured["successor_center"]["handovers_enabled"] is True
     assert captured["free_capabilities"] == {"client_notes": "locked"}
 
     if os.environ.get("UPDATE_PROVIDER_VISITS_FIXTURE"):
@@ -336,3 +365,5 @@ def test_the_notice_paths_are_mounted_on_the_page():
         assert f'<Route path="{path}" element={{permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)}} />' in app
     # Handover notices sent before they linked to the horse's page.
     assert '<Route path="/providers/succession-requests" element={<Navigate to="/my-horses" replace />} />' in app
+    # Where a handover's acceptance notice lands the successor (core/provider_succession.py _notify default link).
+    assert '<Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />' in app
