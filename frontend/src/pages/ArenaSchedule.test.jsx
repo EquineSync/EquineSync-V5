@@ -4,7 +4,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1", role: "barn_manager" } }) }));
+const mockUser = { id: "m1", role: "barn_manager" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 const mockRecovery = { busy: false, capture: () => () => true, requestConfig: {}, refreshSource: async () => {} };  // stable: the page's effects depend on these
 jest.mock("../hooks/useOperationalRecovery", () => ({ __esModule: true, default: () => mockRecovery }));
 const mockExecute = jest.fn();
@@ -22,10 +23,10 @@ import ArenaSchedule, { blockData, lessonOptions } from "./ArenaSchedule";
 const NOW = new Date("2026-11-04T12:00:00Z");
 const lesson = (id, start_time, extra) => ({ id, start_time, ...extra });
 
-const serve = ({ links = true, lessons = [lesson("l1", "2099-01-02T10:00:00Z", { rider_name: "Riley", horse_name: "Ace" })], blocks = [] } = {}) =>
+const serve = ({ links = true, lessons = [lesson("l1", "2099-01-02T10:00:00Z", { rider_name: "Riley", horse_name: "Ace" })], blocks = [], shared = [] } = {}) =>
   api.get.mockImplementation((url) => {
     if (url === "/lessons") return lessons ? Promise.resolve({ data: lessons }) : Promise.reject(new Error("offline"));
-    if (url === "/arena-schedule-share") return Promise.resolve({ data: { share: {}, blocks: [], ...(links ? { lesson_links: true } : {}) } });
+    if (url === "/arena-schedule-share") return Promise.resolve({ data: { share: {}, blocks: shared, ...(links ? { lesson_links: true } : {}) } });
     return Promise.resolve({ data: { records: blocks } });
   });
 const openSheet = async () => {
@@ -35,7 +36,7 @@ const openSheet = async () => {
 
 const BLOCK = { id: "b1", data: { arena_name: "Indoor", title: "Lesson block", date: "2099-01-02", status: "open" } };
 
-beforeEach(() => { jest.resetAllMocks(); });
+beforeEach(() => { jest.resetAllMocks(); mockUser.role = "barn_manager"; });
 
 test("only lessons still to come are offered, soonest first, never a cancelled one", () => {
   const rows = [lesson("later", "2026-11-06T10:00:00Z"), lesson("soon", "2026-11-05T10:00:00Z", { rider_name: "Riley" }),
@@ -146,3 +147,48 @@ test("with lesson links off, a block has no lesson control", async () => {
   expect(screen.queryByTestId("arena-row-link-lesson-b1")).not.toBeInTheDocument();
 });
 
+test("while an action is held, the row's status and archive buttons are off and send nothing", async () => {
+  serve({ blocks: [BLOCK] });
+  mockEditor.disabled = true;
+  try {
+    render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+    const archive = await screen.findByRole("button", { name: "Archive" });
+    const reserved = screen.getByRole("button", { name: "Reserve" });
+    [archive, reserved, screen.getByRole("button", { name: "Maintenance" }), screen.getByRole("button", { name: /Lesson/ })]
+      .forEach((button) => expect(button).toBeDisabled());
+    fireEvent.click(archive);
+    fireEvent.click(reserved);
+    expect(mockExecute).not.toHaveBeenCalled();
+  } finally { mockEditor.disabled = false; }
+});
+
+test.each([["Reserve", "update"], ["Archive", "archive"]])("%s refused never reports success", async (name, verb) => {
+  serve({ blocks: [BLOCK] });
+  mockExecute.mockResolvedValue(null);
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  fireEvent.click(await screen.findByRole("button", { name }));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalledWith(verb, expect.anything()));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+test.each([["trainer", true], ["horse_owner", false]])("a %s reading the board: lesson link %s, and no row actions", async (role, sees) => {
+  mockUser.role = role;
+  serve({ shared: [{ id: "b1", ...BLOCK.data, lesson_id: "l1" }] });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await screen.findByText("Lesson block");
+  expect(screen.queryAllByTestId("arena-row-lesson-b1")).toHaveLength(sees ? 1 : 0);
+  expect(screen.queryByTestId("arena-row-link-lesson-b1")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Archive" })).not.toBeInTheDocument();
+});
+
+test("a refused row action's reason reaches the person, wherever the row is on the page", async () => {
+  serve({ blocks: [BLOCK] });
+  mockEditor.error = "This overlaps another booking.";
+  try {
+    render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+    await screen.findByRole("button", { name: "Archive" });
+    expect(toast.error).toHaveBeenCalledWith("This overlaps another booking.");
+    expect(toast.error).toHaveBeenCalledTimes(1);
+  } finally { delete mockEditor.error; }
+});

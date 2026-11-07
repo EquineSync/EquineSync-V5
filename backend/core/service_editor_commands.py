@@ -138,7 +138,7 @@ async def check_arena_availability(db,barn_id,data):
     rows=await db.arena_schedule_blocks.find({'barn_id':barn_id,'archived_at':{'$exists':False},'data.date':data['date'],'data.source_request_id':{'$ne':data['source_request_id']}},{'_id':0}).to_list(10001)
     if len(rows)>10000:raise HTTPException(409,'Arena inventory requires review')
     conflict=_classify_arena_conflicts(data,rows)
-    if conflict['requires_review']:raise HTTPException(409,{'code':'calendar_conflict_review_required',**conflict})
+    if conflict['requires_review']:raise arena_admission.refused(conflict)
     return {**data,'conflict_state':conflict['state'],'conflict_details':conflict}
 
 async def repair_arena_projection(db,user,row):

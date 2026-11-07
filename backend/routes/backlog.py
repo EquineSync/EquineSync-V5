@@ -3669,11 +3669,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 allowed = {field["key"] for field in mod["fields"]}
                 if set(parsed.data) - allowed: raise HTTPException(422, "This editor cannot change those fields.")
                 _validate_record(mod, {**target.get("data", {}), **parsed.data})
-                if context["subject_id"] == "arena-schedule" and "lesson_id" in parsed.data:
-                    from core import arena_requests  # FF-19-R005: it only reads, so a refusal holds no receipt
-                    if arena_requests.enabled():
-                        await arena_requests.link_lesson(db, target["barn_id"], {**target.get("data", {}), **parsed.data},
-                                                         previous=target.get("data") or {})
+                if context["subject_id"] == "arena-schedule":
+                    # The save's own checks, which only read: their refusals come before the receipt is claimed, with
+                    # their reason, instead of holding every action on the page. The save still checks in its transaction.
+                    from core import arena_admission
+                    await arena_admission.classify(db, target["barn_id"], {**target.get("data", {}), **parsed.data}, None,
+                                                   exclude_record_id=target["id"], previous=target.get("data") or {})
                 if stalls:  # FF-18-R006 refusals come before the receipt is claimed
                     await facility_locations.check_assignment(db, target["barn_id"], {**target.get("data", {}), **parsed.data}, existing=target)
             elif stalls:
