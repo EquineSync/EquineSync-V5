@@ -208,3 +208,46 @@ test("a released row action reloads the board, so the version is read again befo
     expect(order).toEqual(["version", "rows"]);
   } finally { mockEditor.refreshSource = refresh; }
 });
+
+const rowsReads = () => api.get.mock.calls.filter(([url]) => url === "/feature-modules/arena-schedule").length;
+
+test("accepting reviewed values reloads the board, so the rows match the version", async () => {
+  serve({ blocks: [BLOCK] });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await screen.findByRole("button", { name: "Archive" });
+  const before = rowsReads();
+  await act(async () => { await mockEditorOptions.onReviewAccepted(); });
+  expect(rowsReads()).toBe(before + 1);
+});
+
+test("a restored draft with nothing held reloads the board; one still holding an action does not", async () => {
+  serve({ blocks: [BLOCK] });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await screen.findByRole("button", { name: "Archive" });
+  const before = rowsReads();
+  await act(async () => { mockEditorOptions.onRestore({ baseVersion: "old", pendingCreate: { request_id: "held-1", action: "update", state: "pending" } }); });
+  expect(rowsReads()).toBe(before);
+  await act(async () => { await mockEditorOptions.onRestore({ baseVersion: "old", pendingCreate: null }); });
+  expect(rowsReads()).toBe(before + 1);
+});
+
+test("an older load answering last never replaces the newer rows", async () => {
+  serve({ blocks: [BLOCK] });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await screen.findByText("Lesson block");
+  const late = [];
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url, ...rest) => (url === "/feature-modules/arena-schedule"
+    ? new Promise((resolve) => late.push(resolve)) : base(url, ...rest)));
+  let first;
+  await act(async () => { first = mockEditorOptions.onRejected(); });
+  let second;
+  await act(async () => { second = mockEditorOptions.onRejected(); });
+  await waitFor(() => expect(late).toHaveLength(2));
+  const row = (title) => ({ data: { records: [{ id: "b1", data: { ...BLOCK.data, title } }] } });
+  await act(async () => { late[1](row("Newer title")); await second; });
+  await act(async () => { late[0](row("Older title")); await first; });
+  expect(screen.getByText("Newer title")).toBeInTheDocument();
+  expect(screen.queryByText("Older title")).not.toBeInTheDocument();
+});
+

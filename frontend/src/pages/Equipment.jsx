@@ -94,14 +94,21 @@ export default function Equipment() {
   const [category, setCategory] = useState("all");
   const [query, setQuery] = useState("");
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
-  const loadRef = useRef(null);  // a released action reads the version, then the rows, again
-  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",onRejected:()=>loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
+  // A released action, accepted reviewed values and a restored draft with nothing held each read the version, then
+  // the rows, again. Only the newest load sets the rows, and only the newest version read sets the base
+  // (useWorkspaceEditor), so an older answer arriving last can't undo a newer one. Not covered: after a completed
+  // action the hook reads the version once more, after this load, so the base can be newer than the rows shown.
+  const loadRef = useRef(null);
+  const loadSeq = useRef(0);
+  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"equipment",onRejected:()=>loadRef.current?.(),onReviewAccepted:()=>loadRef.current?.(),onRestore:(saved)=>saved?.pendingCreate?undefined:loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const {capture, requestConfig} = actionEditor;
   const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
   const savingId = actionEditor.busy ? "pending" : null;
 
   const load = useCallback(async () => {
-    const current = capture();
+    const seq = ++loadSeq.current;
+    const page = capture();
+    const current = () => page() && seq === loadSeq.current;
     setLoading(true);
     setError(null);
     try {
