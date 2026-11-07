@@ -265,6 +265,51 @@ def test_a_hold_here_waits_for_a_booking_going_through_at_another_barn(client, g
     assert result["answer"].status_code == 200, result["answer"].text
 
 
+def test_a_hold_here_on_another_opening_isn_t_read_as_elsewhere(client, guest):
+    """Two openings here for one trainer at one time can both be held, as on main: that's this barn's own schedule."""
+    first, second = ok(publish(client)), ok(publish(client, rid="tm-open-twin"))
+    ok(commit(client, first))
+    ok(commit(client, second, rider="r_b", rid="commit-2"))
+
+
+def test_this_barn_s_lessons_never_fill_the_bound(client, guest, monkeypatch):
+    from core import trainer_elsewhere
+    monkeypatch.setattr(trainer_elsewhere, "ROW_LIMIT", 1)
+    ok(publish(client))
+    for number in (1, 2):
+        guest.lessons.insert_one({"id": f"l_here_{number}", "barn_id": br.BARN, "trainer_id": GUEST, "rider_id": "r_b",
+                                  "start_time": f"{br.DAY3.isoformat()}T1{number + 4}:00:00+00:00", "duration_min": 45})
+    assert br.DAY3.isoformat() in times(client), "a trainer busy here at other hours still has this time"
+
+
+def change(client, opening, rid="change-1", **fields):
+    return client.patch(f"/api/lesson-openings/{opening['id']}", headers=h("manager_br"),
+                        json={"request_id": rid, "version": opening["version"], **fields})
+
+
+def short_opening(client, weeks=2):
+    return ok(client.post("/api/lesson-openings", headers=h("manager_br"), json={
+        "request_id": f"tm-open-{weeks}", "trainer_user_id": GUEST, "weekday": br.WEEKDAY, "start": "10:00", "duration_min": 45,
+        "valid_from": br.TODAY.isoformat(), "valid_to": (br.DAY3 + timedelta(weeks=weeks)).isoformat(), "audience": {"kind": "all_riders"},
+        "notice_hours": 24, "horizon_days": 14}))
+
+
+@pytest.mark.parametrize("valid_to", [None, "LATER"], ids=["no-end", "later-end"])
+def test_lengthening_a_held_opening_meets_a_hold_elsewhere(client, guest, valid_to):
+    opening = short_opening(client)
+    ok(commit(client, opening))
+    standing(guest, starts_on=(br.DAY3 + timedelta(weeks=5)).isoformat())
+    held = ok(client.get("/api/lesson-openings", headers=h("manager_br")))["openings"][0]
+    refused = change(client, held, valid_to=(br.DAY3 + timedelta(weeks=20)).isoformat() if valid_to else None)
+    assert refused.status_code == 409 and code(refused) == "opening_taken"
+
+
+def test_lengthening_an_opening_nobody_holds_needs_no_check(client, guest):
+    opening = short_opening(client)
+    standing(guest, starts_on=(br.DAY3 + timedelta(weeks=5)).isoformat())
+    ok(change(client, opening, valid_to=None))
+
+
 def test_a_single_lesson_elsewhere_doesn_t_stop_a_standing_hold(client, guest):
     opening = ok(publish(client))
     elsewhere(guest)

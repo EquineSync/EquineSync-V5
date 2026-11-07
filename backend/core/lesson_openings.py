@@ -300,12 +300,22 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     if merged.get("valid_to") and merged["valid_to"] < merged["valid_from"]:
         raise HTTPException(422, "valid_to cannot be before valid_from.")
     today = await _barn_today(db, row["barn_id"])
+    # A later end, or none, lengthens every hold on the opening, so it meets the trainer's shared fence as a new hold does.
+    lengthens = "valid_to" in sets and (not sets["valid_to"] or (row.get("valid_to") and sets["valid_to"] > row["valid_to"]))
+    from core import schedule_fences
+    trainer_fence = [("trainers", row["trainer_user_id"])]
+    if lengthens:
+        await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
 
     async def run(session):
         current = await _opening(db, user, opening_id, session=session)
         if current["version"] != row["version"]:
             raise te._changed("opening_changed", "This opening changed. Review it again.")
         holding = await _holding(db, current, today, session=session)
+        if holding and lengthens:
+            await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
+            if await _standing_elsewhere(db, merged, max(today, row.get("valid_to") or today), session=session):
+                raise te._changed("opening_taken", "That time is no longer open.")
         if holding:
             refused = (any(k in sets for k in FIXED) or sets.get("status") == "archived"
                        or any(not _includes(merged["audience"], c["rider_id"]) for c in holding)

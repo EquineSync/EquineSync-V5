@@ -54,15 +54,14 @@ async def _works_there(db, away: Away, barn_id: Any, trainer: str) -> bool:
 
 async def _lessons(db, away: Away, trainer: str, barn_id: str, first_day: str, last_day: str, session) -> None:
     from core.lesson_openings import _instant  # call time: lesson_openings reads this module
-    # This barn's rows are dropped below, not in the query: hand-built test stores answer the plain operators only.
-    query = {"deleted_at": {"$exists": False}, "start_time": {"$gte": first_day, "$lt": last_day},
+    # $nin, not $ne: hand-built test stores answer the plain operators only. In the query, so this barn's own lessons
+    # never count toward the bound.
+    query = {"barn_id": {"$nin": [barn_id]}, "deleted_at": {"$exists": False}, "start_time": {"$gte": first_day, "$lt": last_day},
              "$or": [{key: trainer} for key in ("trainer_id", "trainer_user_id", "substitute_trainer_id")]}
     rows = await db.lessons.find(query, _LESSON_FIELDS, session=session).sort("start_time", 1).to_list(ROW_LIMIT + 1)
     if len(rows) > ROW_LIMIT:
         away.incomplete.add(trainer)
     for row in rows[:ROW_LIMIT]:
-        if row.get("barn_id") == barn_id:  # this barn's own read already has these
-            continue
         if row.get("cancelled") or row.get("status") in ("cancelled", "completed") or row.get("completed"):
             continue
         if (row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")) != trainer:
@@ -79,10 +78,11 @@ async def _lessons(db, away: Away, trainer: str, barn_id: str, first_day: str, l
 
 async def _standing(db, away: Away, trainer: str, barn_id: str, first_day: str, last_day: str, session) -> None:
     from core.lesson_openings import COMMITMENTS, OPENINGS, _holds
-    found = await db[OPENINGS].find({"status": "active", "trainer_user_id": trainer}, {"_id": 0}, session=session).to_list(ROW_LIMIT + 1)
+    found = await db[OPENINGS].find({"barn_id": {"$nin": [barn_id]}, "status": "active", "trainer_user_id": trainer}, {"_id": 0},
+                                    session=session).to_list(ROW_LIMIT + 1)
     if len(found) > ROW_LIMIT:
         away.incomplete.add(trainer)
-    openings = {row["id"]: row for row in found[:ROW_LIMIT] if row.get("barn_id") != barn_id}
+    openings = {row["id"]: row for row in found[:ROW_LIMIT]}
     if not openings:
         return
     held = await db[COMMITMENTS].find({"opening_id": {"$in": sorted(openings)}, "starts_on": {"$lt": last_day},

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
@@ -31,6 +32,7 @@ from zoneinfo import ZoneInfo
 from core import barn_clock
 from core.tenancy import barn_filter, find_barn_doc, resolve_barn_id
 
+logger = logging.getLogger(__name__)
 CLEAR, CONFLICT, UNKNOWN = "no_recorded_conflict", "recorded_conflict", "unknown"
 NOT_APPLICABLE = "not_applicable"  # a lesson without a horse has no horse to check
 SUBJECTS = ("trainer", "horse", "rider")
@@ -209,6 +211,7 @@ async def _elsewhere(db, actor: Dict[str, Any], trainer: Optional[str], proposed
         from pymongo.errors import PyMongoError
         if session is not None and isinstance(error, PyMongoError):
             raise  # inside a booking's transaction: it retries or is not confirmed, as assess does
+        logger.exception("the trainer's lessons at other barns could not be read; the trainer is unknown")
         return UNKNOWN
     if away.clashes(trainer, start, end):
         return CONFLICT
