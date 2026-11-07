@@ -13,6 +13,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Optional
 
+from pydantic import FiniteFloat
+
 
 @dataclass(frozen=True)
 class ImageRule:
@@ -28,7 +30,7 @@ class ModelShape:
     max_output_tokens: int  # reasoning counts against it
     image_detail: str
     image_rule: ImageRule
-    temperature: Optional[float] = None
+    temperature: Optional[FiniteFloat] = None
     reasoning_effort: Optional[str] = None
     strict_schema: bool = False
 

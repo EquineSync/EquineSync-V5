@@ -1,14 +1,15 @@
 """A plan's trainer fields come from a verified trainer, never from what a request types.
 
-The legacy data.trainer_id decides who a plan's trainer is (training_plan_notes, the trainer's own plan list), and
-trainer_name is what an owner reads. Real app and MongoDB.
+With no verified trainer named, the legacy data.trainer_id says who holds a plan (training_plan_notes), it reaches the
+trainer's own plan list either way, and trainer_name is what an owner reads. Real app and MongoDB.
 """
 from __future__ import annotations
 
 import pytest
 
+from core.quick_add_commands import COLLECTION
 from test_lesson_booking_requests import BARN, ROLES, db, h, ok  # noqa: F401 (shared fixtures)
-from test_training_member_checks import end, guest, GUEST, not_current, plan, plans, edit  # noqa: F401 (shared fixtures)
+from test_training_member_checks import PLANS, as_guest, end, guest, GUEST, not_current, plan, plans, edit  # noqa: F401 (shared fixtures)
 
 
 def stored(database, record):
@@ -108,12 +109,124 @@ def test_management_moves_a_plan(client, plans):
     ok(share(client, made, "trainer_2", "plan-moved-share"))
 
 
-def test_a_trainer_stamping_a_legacy_plan_leaves_the_legacy_trainer_in_place(client, plans):
+def legacy(database, record, trainer="trainer_br"):
+    database.training_plans.update_one({"id": record["id"]}, {"$unset": {"data.trainer_user_id": ""}, "$set": {"data.trainer_id": trainer}})
+
+
+def stamped(database, record, legacy_trainer):
+    """A row from before these rules, when a request could write the legacy id: it can't be told from a forged claim."""
+    database.training_plans.update_one({"id": record["id"]}, {"$set": {"data.trainer_id": legacy_trainer}})
+
+
+def test_a_trainer_can_t_stamp_a_plan_a_legacy_trainer_holds(client, plans):
     made = ok(plan(client))
-    plans.training_plans.update_one({"id": made["id"]}, {"$unset": {"data.trainer_user_id": ""}, "$set": {"data.trainer_id": "trainer_br"}})
-    data = ok(take(client, made, goal="Softer"))["data"]
-    assert (data["trainer_user_id"], data["trainer_id"]) == ("trainer_2", "trainer_br")
+    legacy(plans, made)
+    before = stored(plans, made)
+    refused = take(client, made, goal="Softer")
+    assert refused.status_code == 403 and "another trainer" in refused.json()["detail"]
+    assert stored(plans, made) == before
     assert share(client, made, "trainer_2", "plan-stamp-share").status_code == 403
+
+
+def test_a_legacy_holder_stamps_their_own_plan_and_shares_it(client, plans):
+    made = ok(plan(client))
+    legacy(plans, made, "trainer_2")
+    data = ok(take(client, made, goal="Softer"))["data"]
+    assert (data["trainer_user_id"], data["trainer_id"]) == ("trainer_2", "trainer_2")
+    ok(share(client, made, "trainer_2", "plan-legacy-own-share"))
+
+
+def test_a_blank_trainer_doesn_t_hide_the_legacy_holder(client, plans):
+    made = ok(plan(client))
+    legacy(plans, made)
+    plans.training_plans.update_one({"id": made["id"]}, {"$set": {"data.trainer_user_id": ""}})  # as management's clearing leaves it
+    before = stored(plans, made)
+    assert take(client, made, goal="Softer").status_code == 403
+    assert archive(client, made, h("trainer_2")).status_code == 403
+    assert stored(plans, made) == before and not is_archived(plans, made)
+
+
+def test_a_legacy_id_under_a_named_trainer_can_t_change_the_plan(client, plans):
+    made = ok(plan(client, trainer="trainer_br"))
+    stamped(plans, made, "trainer_2")
+    before = stored(plans, made)
+    assert take(client, made, goal="Softer").status_code == 403
+    assert take(client, made, trainer_user_id="trainer_2").status_code == 403
+    assert share(client, made, "trainer_2", "plan-legacy-under-share").status_code == 403
+    assert archive(client, made, h("trainer_2")).status_code == 403
+    assert stored(plans, made) == before and not is_archived(plans, made)
+
+
+def test_the_named_trainer_keeps_editing_a_plan_with_a_legacy_id_under_it_and_a_third_trainer_can_t(client, plans):
+    made = ok(plan(client, trainer="trainer_br"))
+    stamped(plans, made, "trainer_2")
+    url = f"{PLANS}/{made['id']}"
+    assert ok(client.patch(url, headers=h("trainer_br"), json={"data": {"goal": "Softer"}}))["data"]["trainer_user_id"] == "trainer_br"
+    assert client.patch(url, headers=as_guest(), json={"data": {"goal": "Softer still"}}).status_code == 403
+    assert stored(plans, made)["goal"] == "Softer"
+
+
+def test_management_moving_a_stamped_plan_ends_the_legacy_claim(client, plans):
+    made = ok(plan(client, trainer="trainer_br"))
+    stamped(plans, made, "trainer_2")
+    assert "trainer_id" not in ok(edit(client, made, trainer_user_id=GUEST))["data"]
+    assert take(client, made, goal="Softer").status_code == 403
+
+
+def archive(client, record, headers):
+    return client.delete(f"{PLANS}/{record['id']}", headers=headers)
+
+
+def is_archived(database, record):
+    return bool(database.training_plans.find_one({"id": record["id"]}).get("archived_at"))
+
+
+@pytest.mark.parametrize("seed", [lambda d, r: None, legacy], ids=["named", "legacy"])
+def test_a_trainer_can_t_archive_a_plan_another_trainer_holds(client, plans, seed):
+    made = ok(plan(client, trainer="trainer_br"))
+    seed(plans, made)
+    refused = archive(client, made, h("trainer_2"))
+    assert refused.status_code == 403 and "another trainer" in refused.json()["detail"]
+    assert not is_archived(plans, made)
+
+
+def test_a_trainer_archives_their_own_plan_and_one_nobody_holds(client, plans):
+    own = ok(plan(client, trainer="trainer_2"))
+    ok(archive(client, own, h("trainer_2")))
+    assert is_archived(plans, own)
+    unheld = ok(plan(client))
+    plans.training_plans.update_one({"id": unheld["id"]}, {"$unset": {"data.trainer_user_id": "", "data.trainer_name": ""}})
+    ok(archive(client, unheld, h("trainer_2")))
+    assert is_archived(plans, unheld)
+
+
+def test_a_legacy_holder_archives_their_plan(client, plans):
+    made = ok(plan(client))
+    legacy(plans, made, "trainer_2")
+    ok(archive(client, made, h("trainer_2")))
+    assert is_archived(plans, made)
+
+
+def test_the_named_trainer_archives_a_plan_with_a_legacy_id_under_it(client, plans):
+    made = ok(plan(client, trainer="trainer_br"))
+    stamped(plans, made, "trainer_2")
+    ok(archive(client, made, h("trainer_br")))
+    assert is_archived(plans, made)
+
+
+def test_a_refused_plan_lets_a_quick_add_form_go(client, plans):
+    headers = {**h("trainer_2"), "X-Editor-Request-ID": "plan-refused-quick-add"}
+    body = {"data": {"horse_id": "h_plan", "trainer_user_id": "trainer_br", "title": "Plan", "goal": "Steady"}}
+    refused = client.post(PLANS, headers=headers, json=body)
+    assert refused.status_code == 403 and refused.json()["code"] == "quick_add_rejected"
+    assert plans[COLLECTION].count_documents({}) == 0
+    assert client.post(PLANS, headers=headers, json=body).status_code == 403  # released, so a retry isn't told it is pending
+
+
+def test_management_archives_any_plan(client, plans):
+    made = ok(plan(client, trainer="trainer_br"))
+    ok(archive(client, made, h("manager_br")))
+    assert is_archived(plans, made)
 
 
 def test_management_naming_a_trainer_replaces_a_legacy_id_and_the_new_trainer_can_share(client, plans):
@@ -189,6 +302,41 @@ def test_a_delegate_can_t_replace_a_legacy_id(client, delegate):
     delegate.training_plans.update_one({"id": made["id"]}, {"$unset": {"data.trainer_user_id": ""}, "$set": {"data.trainer_id": "trainer_br"}})
     assert as_delegate(client, made, trainer_user_id="trainer_2").status_code == 403
     assert stored(delegate, made)["trainer_id"] == "trainer_br"
+
+
+def test_a_delegate_creates_a_plan_only_for_a_trainer_who_delegated(client, delegate):
+    assert ok(plan(client, trainer="trainer_2", headers=h(DELEGATE)))["data"]["trainer_user_id"] == "trainer_2"
+    before = delegate.training_plans.count_documents({})
+    refused = plan(client, trainer="trainer_br", headers=h(DELEGATE))
+    assert refused.status_code == 403 and "delegated" in refused.json()["detail"]
+    assert delegate.training_plans.count_documents({}) == before
+
+
+def test_a_delegate_can_t_create_a_plan_in_their_own_name(client, delegate):
+    assert plan(client, trainer=DELEGATE, headers=h(DELEGATE)).status_code == 403
+
+
+def test_a_trainer_id_that_isn_t_text_is_a_refusal_for_a_delegate(client, delegate):
+    assert plan(client, trainer=["trainer_2"], headers=h(DELEGATE)).status_code == 403
+
+
+def test_a_delegate_archives_only_the_plan_of_a_trainer_who_delegated(client, delegate):
+    theirs = ok(plan(client, trainer="trainer_2"))
+    other = ok(plan(client, trainer="trainer_br"))
+    unheld = ok(plan(client))
+    delegate.training_plans.update_one({"id": unheld["id"]}, {"$unset": {"data.trainer_user_id": "", "data.trainer_name": ""}})
+    listed = ok(plan(client, trainer="trainer_br"))
+    stamped(delegate, listed, "trainer_2")  # a legacy id under a named trainer holds nothing for a delegate either
+    odd = ok(plan(client))
+    delegate.training_plans.update_one({"id": odd["id"]}, {"$set": {"data.trainer_user_id": ["trainer_2"]}})
+    for record in (other, unheld, listed, odd):
+        assert archive(client, record, h(DELEGATE)).status_code == 403
+        assert not is_archived(delegate, record)
+    ok(archive(client, theirs, h(DELEGATE)))
+    assert is_archived(delegate, theirs)
+    legacy_held = ok(plan(client))
+    legacy(delegate, legacy_held, "trainer_2")
+    ok(archive(client, legacy_held, h(DELEGATE)))
 
 
 def test_management_clearing_then_naming_replaces_a_legacy_id(client, plans):

@@ -76,6 +76,14 @@ test("C103: a minor owner reads the horse and is offered neither owner action", 
   expect(screen.getByTestId('horse-passport-transfer-pending-link')).toBeInTheDocument();
 });
 
+test("someone on an owner record asks the barn and isn't offered a transfer they can't start", async () => {
+  api.get.mockResolvedValue({ data: { ...fixture(), transfer_closed: true } });
+  show(); await screen.findByText('Synthetic feed');
+  expect(screen.getByTestId('owner-request-ask-button')).toBeInTheDocument();
+  expect(screen.queryByTestId('horse-passport-transfer-start')).not.toBeInTheDocument();
+  expect(screen.getByTestId('horse-passport-transfer-pending-link')).toBeInTheDocument();
+});
+
 test("an adult owner keeps both", async () => {
   api.get.mockResolvedValue({ data: fixture() });
   show(); await screen.findByText('Synthetic feed');
