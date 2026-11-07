@@ -101,7 +101,7 @@ const deliveryStateLabel = (inv, state) => {
   if (state === "sent") return "Sent, not viewed";
   if (state === "viewed") return "Sent and viewed";
   if (state === "paid") return "Paid";
-  if (state === "overdue") return pastDueWord(inv) === "overdue" ? "Overdue" : "Open";   // a zero balance owes nothing
+  if (state === "overdue") return "Open";   // a past-due one says Overdue or In dispute in deliveryLabel; a zero balance owes nothing
   if (state === "open") return "Open, not sent";
   if (state === "notification_pending") return "Issued; notices pending confirmation";
   if (state === "notification_failed") return "Issued; notices failed";

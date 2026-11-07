@@ -64,9 +64,9 @@ const zeroBalance = (inv) => inv?.financial_projection?.state === "zero_balance"
 // nothing), otherwise "overdue". Null when the server's aging doesn't say past due.
 export const pastDueWord = (inv) => (!isPastDue(inv) || zeroBalance(inv) ? null : whollyDisputed(inv) ? "in dispute" : "overdue");
 
-// The solid urgent label (founder, 7 Nov) is for a past-due invoice that still needs someone. It follows the server's
-// aging, never the stored status alone, and stays the quieter critical while a payment settles, nothing is left to
-// collect, or the screen's own hold applies.
+// The solid urgent label (founder, 7 Nov) is for a past-due invoice that still needs someone. Callers gate on
+// isPastDue first, which follows the server's aging rather than the stored status; this then keeps the quieter
+// critical while a payment settles, nothing is left to collect, or the screen's own hold applies.
 export const pastDueTone = (inv, held = false) => (paymentSettling(inv) || zeroBalance(inv) || whollyDisputed(inv) || held ? "critical" : "urgent");
 
 export const statusTone = (s) =>
