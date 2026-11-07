@@ -25,7 +25,7 @@ from core.provider_access import (
     require_provider_horse_access,
 )
 from core.schedule_conflict import classify_schedule_conflict
-from core.horse_scope import care_read_filter, horse_read_filter
+from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
 from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, rider_access
@@ -262,7 +262,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 raise HTTPException(404, "Medication not found")
             return med
         med = await db.medications.find_one(barn_filter(user, {"id": medication_id}), {"_id": 0, "id": 1, "horse_id": 1, "barn_id": 1})
-        if not med:
+        if not med or med.get("horse_id") in await fenced_horse_ids(db, user, med.get("barn_id")):  # FD-27: no forward access
             raise HTTPException(404, "Medication not found")
         return med
 
@@ -472,6 +472,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # horse_id filter on the other care lists). A foreign/unknown id simply
         # returns an empty array (barn_filter scopes it) — no 404, no leak.
         extra = {"medication_id": medication_id} if medication_id else {}
+        # FD-27: a log row carries no horse id, so the fence reaches it through its medication.
+        fenced = await fenced_horse_ids(db, user)
+        if fenced:
+            fenced_meds = [m["id"] for m in await db.medications.find(
+                barn_filter(user, {"horse_id": {"$in": fenced}}), {"_id": 0, "id": 1}).to_list(None)]
+            if medication_id in fenced_meds:
+                return []
+            extra.setdefault("medication_id", {"$nin": fenced_meds})
         return await list_collection(
             "medication_logs", await care_read_filter(db, user, extra), sort_field="scheduled_time"
         )
