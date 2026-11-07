@@ -3,7 +3,7 @@
 // the owner or a granted provider, read by the owner, the facility's staff and
 // the granted provider, removed by the owner only, never Premium-gated. The
 // API says what the viewer may do; this component only renders it.
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useState } from "react";
 import { toast } from "sonner";
 import { FileText, Download, Link as LinkIcon, Trash2 } from "lucide-react";
 import { api, fmtDate, activeBarn } from "../lib/api";
@@ -47,37 +47,33 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");});
   const files=usePrivateAttachments({adapter:"document_editor_upload",subjectId:horseId,sourceVersion:"everyday-editor:v1",enabled:Boolean(data?.can_upload)});
   const {expiry,...plainForm}=form;   // "expiry" goes only where review is on and it is stated: elsewhere it is refused, and a blank one would mark the form edited
-  const uploadValue={...plainForm,...(data?.review_required&&expiry?{expiry}:{}),supersedes_document_id:correcting?.id||"",correction_reason:correctionReason};
+  // A correction keeps the document's kind, whatever the form last held (the server refuses any other).
+  const uploadValue={...plainForm,...(correcting?{kind:correcting.kind}:{}),...(data?.review_required&&expiry?{expiry}:{}),supersedes_document_id:correcting?.id||"",correction_reason:correctionReason};
   const setUploadValue=value=>{setForm({kind:value.kind||"coggins_eia",title:value.title||"",issued_at:value.issued_at||"",expires_at:value.expires_at||"",issuer:value.issuer||"",expiry:value.expiry||""});setCorrecting(value.supersedes_document_id?{id:value.supersedes_document_id,kind:value.kind}:null);setCorrectionReason(value.correction_reason||"");};
   const uploadEditor=useRegisteredEditor({adapter:"document_editor_upload",subjectId:horseId,form:uploadValue,setForm:setUploadValue,emptyForm:{kind:"coggins_eia",title:"",issued_at:"",expires_at:"",issuer:"",supersedes_document_id:"",correction_reason:""},enabled:Boolean(data?.can_upload),label:"Horse document",onSuccess:()=>{setFile(null);files.clearDisplay();load();}});
   const requestEditor=useRegisteredEditor({adapter:"document_editor_request",subjectId:horseId,form:{kind:askKind,note:askNote,due_date:askDue},setForm:value=>{setAskKind(value.kind||"coggins_eia");setAskNote(value.note||"");setAskDue(value.due_date||"");},emptyForm:{kind:"coggins_eia",note:"",due_date:""},enabled:Boolean(data?.can_request),label:"Document request",onSuccess:()=>load()});
   const reasonEditor=useRegisteredEditor({adapter:"document_editor_reason",subjectId:horseId,form:{reason,action:reasonFor?.action||"",document_id:reasonFor?.id||""},setForm:value=>{setReason(value.reason||"");setReasonFor(value.document_id?{id:value.document_id,action:value.action}:null);},emptyForm:{reason:"",action:"",document_id:""},enabled:Boolean(data?.can_decline||data?.can_revoke||data?.can_request),label:"Document reason",onSuccess:()=>load()});
 
   const {capture: captureScope, requestConfig: scopedRequestConfig}=scope;
-  // From an AI draft that asked for the vet's name: what the user typed there fills the form, as their own entry to change.
-  // After recovery has opened, so it is an edit to whatever was restored, and the link is used up so a reload can't repeat it.
-  const certificateJob=useRef(new URLSearchParams(window.location.search).get("certificate_job"));
+  // From an AI draft that asked for the vet's name: offered, never applied. The form may hold a restored draft, a correction
+  // or another certificate, so the person says which document the name belongs to. Nothing changes until they do.
+  const [certificateJob]=useState(()=>new URLSearchParams(window.location.search).get("certificate_job"));
+  const [fromDraft,setFromDraft]=useState(null);
   const canUpload=Boolean(data?.can_upload);
-  const {ready:recoveryReady,restored:recoveryRestored}=uploadEditor.recovery;
   useEffect(()=>{
-    const id=certificateJob.current;
-    if(!id||!canUpload||!recoveryReady)return;
-    certificateJob.current=null;
-    const link=new URL(window.location.href);link.searchParams.delete("certificate_job");
-    window.history.replaceState(window.history.state,"",link);
+    if(!certificateJob||!canUpload)return;
     const current=captureScope();
     const notRead=()=>{if(current())toast.error("The vet's name from that draft could not be loaded. Type it here.");};
-    api.get(`/ai/draft-jobs/${encodeURIComponent(id)}`,scopedRequestConfig)
+    api.get(`/ai/draft-jobs/${encodeURIComponent(certificateJob)}`,scopedRequestConfig)
       .then(({data:read})=>{
         const name=read?.job?.certificate_answer?.veterinarian_name;
         if(!name)return notRead();
-        if(!current())return undefined;
-        const kind=recoveryRestored?null:CERTIFICATE_DOCUMENT_KIND[read.job.draft_result?.care_evidence?.certificate?.type];
-        setForm(value=>({...value,kind:kind||value.kind,issuer:value.issuer||name}));
+        if(current())setFromDraft({name,kind:CERTIFICATE_DOCUMENT_KIND[read.job.draft_result?.care_evidence?.certificate?.type]});
         return undefined;
       })
       .catch(notRead);
-  },[canUpload,recoveryReady,recoveryRestored,captureScope,scopedRequestConfig]);
+  },[certificateJob,canUpload,captureScope,scopedRequestConfig]);
+  const useFromDraft=()=>{setForm(value=>({...value,kind:fromDraft.kind||value.kind,issuer:fromDraft.name}));setFromDraft(null);};
   const load = useCallback(() => {
     if (!horseId) return;
     const current=captureScope();
@@ -220,6 +216,11 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
         </form></fieldset>
       )}
 
+      {certificateJob && data && !data.can_upload && <p className="mb-2 text-[12px] text-equine-platinum/70" data-testid={`${testid}-from-draft-refused`}>Only the horse's owner, or a provider for them, can add a document here. The vet's name stays on your AI draft.</p>}
+      {fromDraft && <div className="mb-2 text-[12px] text-equine-platinum/80" data-testid={`${testid}-from-draft`}>
+        <p>Vet's name you typed on your AI draft: {fromDraft.name}</p>
+        {correcting ? <p>Finish or cancel this correction first.</p> : <button type="button" onClick={useFromDraft} className="btn-secondary text-[12px] min-h-11" data-testid={`${testid}-from-draft-use`}>Use it for this document</button>}
+      </div>}
       {correcting && (
         <div className="mb-2 text-[12px] text-equine-lilac" data-testid={`${testid}-correcting`}>
           Correcting {correcting.title || labels[correcting.kind] || correcting.kind}: the new file replaces it; the previous one stays as history.

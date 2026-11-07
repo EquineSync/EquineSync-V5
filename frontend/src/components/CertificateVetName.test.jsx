@@ -98,6 +98,14 @@ describe("a private workflow's follow-up", () => {
     expect(api.post).toHaveBeenCalledWith("/ai/draft-jobs/job2/certificate-vet-name", { expected_output_version: "b".repeat(64), veterinarian_name: "Dr. Pell" });
   });
 
+  test("an earlier response keeps its saved name reachable, even if the newer draft stops asking", async () => {
+    render(<MemoryRouter><MigrationSourceReview job={first} previous /></MemoryRouter>);
+    expect(screen.getByText("Vet's name you gave: Dr. Pell")).toBeInTheDocument();
+    expect(screen.queryByTestId("certificate-vet-name-input-job1")).toBeNull();
+    fireEvent.change(await screen.findByTestId("certificate-vet-name-horse-job1"), { target: { value: "h/1" } });
+    expect(screen.getByTestId("certificate-vet-name-link-job1")).toHaveAttribute("href", expect.stringContaining("certificate_job=job1"));
+  });
+
   test("the question sits with its box, not in the list, and an earlier response shows no box", () => {
     const { rerender } = render(panel(next));
     expect(screen.queryByText("Questions to resolve")).toBeNull();

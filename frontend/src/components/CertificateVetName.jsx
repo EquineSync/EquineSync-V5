@@ -27,7 +27,8 @@ const saveError = (err) => {
   return err?.response?.status === 422 ? "Check the name and try again." : "The name was not saved. Try again.";
 };
 
-export default function CertificateVetName({ job, earlierName = "" }) {
+// readOnly: an earlier response in a private workflow. Its saved name can still go to the horse, even if the newer draft stops asking.
+export default function CertificateVetName({ job, earlierName = "", readOnly = false }) {
   const user = useAuth()?.user;
   const asked = asksVetName(job);
   const [saved, setSaved] = useState(job?.certificate_answer?.veterinarian_name || "");
@@ -59,10 +60,12 @@ export default function CertificateVetName({ job, earlierName = "" }) {
   };
 
   return <div className="mb-4 rounded-lg border border-equine-icy/25 bg-equine-icy/5 p-3 space-y-2" data-testid={`certificate-vet-name-${job.id}`}>
-    <label className="block text-[13px]">{question}
-      <input className="input-luxe mt-1 w-full" maxLength={160} value={name} onChange={(event) => setName(event.target.value)} data-testid={`certificate-vet-name-input-${job.id}`} />
-    </label>
-    <button type="button" className="btn-primary text-[12px] min-h-11 disabled:opacity-50" disabled={busy || !name.trim() || name.trim() === saved} onClick={save} data-testid={`certificate-vet-name-save-${job.id}`}>Save name</button>
+    {readOnly ? <p className="text-[13px]">Vet's name you gave: {saved}</p> : <>
+      <label className="block text-[13px]">{question}
+        <input className="input-luxe mt-1 w-full" maxLength={160} value={name} onChange={(event) => setName(event.target.value)} data-testid={`certificate-vet-name-input-${job.id}`} />
+      </label>
+      <button type="button" className="btn-primary text-[12px] min-h-11 disabled:opacity-50" disabled={busy || !name.trim() || name.trim() === saved} onClick={save} data-testid={`certificate-vet-name-save-${job.id}`}>Save name</button>
+    </>}
     {error && <p role="alert" className="text-[12.5px] text-equine-clay">{error}</p>}
     {!saved && earlierName && <p className="text-[12.5px]">This is the name you gave before. Save it to keep it with this draft.</p>}
     {saved && <p role="status" className="text-[12.5px]">Saved as you typed it. It is not sent to AI.</p>}
@@ -75,7 +78,7 @@ export default function CertificateVetName({ job, earlierName = "" }) {
         </select>
       </label>
       {horseId && <Link className="underline" to={documentsLink(role, horseId, job.id)} data-testid={`certificate-vet-name-link-${job.id}`}>Open the horse's documents</Link>}
-      <p className="text-[12.5px]">You'll choose the file again there. The name is filled in for you.</p>
+      <p className="text-[12.5px]">You'll choose the file again there, and can use the name with one tap.</p>
     </div>}
   </div>;
 }

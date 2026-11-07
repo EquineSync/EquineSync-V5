@@ -133,7 +133,7 @@ def test_a_rejection_between_read_and_write_keeps_nothing():
 
 
 def test_a_follow_up_prompt_never_holds_the_answer():
-    """The one lane that re-reads a job for the model: it takes named parts of draft_result, and the answer is not one."""
+    """A follow-up re-reads the last job for the model: it takes named parts of draft_result, and the answer is not one."""
     from core.ai_migration_followup import prepare
     from routes import ai_assistant
 
@@ -154,8 +154,8 @@ def test_a_follow_up_prompt_never_holds_the_answer():
 
 
 def test_no_lane_can_read_the_answer():
-    """Read in one place, the route that shows it to its author. A lane naming the field fails here, and so does one that
-    turns a whole job into text."""
+    """The field is named in one file, the route's, which projects it for its author. This catches a module naming the field,
+    and an AI module turning a job into text under the names used today. It can't prove more than that."""
     files = [path for folder in ("core", "services", "routes") for path in (BACKEND / folder).rglob("*.py")] + list(BACKEND.glob("*.py"))
     readers = sorted(str(path.relative_to(BACKEND)) for path in files if "certificate_answer" in path.read_text(encoding="utf-8"))
     assert readers == ["routes/ai_assistant.py"]
@@ -164,8 +164,9 @@ def test_no_lane_can_read_the_answer():
 
 
 def test_no_lane_reads_who_issued_a_document():
-    readers = sorted(path.name for path in (BACKEND / "core").glob("ai_*.py") if re.search(r"""get\(["']issuer["']\)""", path.read_text(encoding="utf-8")))
-    assert readers == []
+    """Every AI module, by the key or through the projection that holds it."""
+    named = re.compile(r"""["']issuer["']|safe_document\(""")
+    assert not [path.name for path in (BACKEND / "core").glob("ai_*.py") if named.search(path.read_text(encoding="utf-8"))]
 
 
 def test_the_page_finds_the_question_the_server_asks():

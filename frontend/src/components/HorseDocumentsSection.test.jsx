@@ -80,40 +80,6 @@ test("the form says which file Add will use, since the file picker clears itself
   expect(screen.queryByRole("button",{name:"Use this file"})).toBeNull();
 });
 
-describe("arriving from an AI draft that asked for the vet's name", () => {
-  const job = { job: { certificate_answer: { veterinarian_name: "Dr. Pell" }, draft_result: { care_evidence: { certificate: { type: "health_certificate" } } } } };
-  afterEach(() => window.history.pushState({}, "", "/"));
-
-  test("the form takes the typed name and the certificate's kind, once", async () => {
-    window.history.pushState({}, "", "/owner/horses/h1?certificate_job=job%2F1");
-    api.get.mockReset();
-    api.get.mockImplementation((url) => Promise.resolve(url.startsWith("/ai/") ? { data: job } : listing()));
-    render(<HorseDocumentsSection horseId="h1" />);
-    await waitFor(() => expect(screen.getByTestId("horse-documents-issuer")).toHaveValue("Dr. Pell"));
-    expect(screen.getByTestId("horse-documents-kind")).toHaveValue("cvi");
-    expect(api.get.mock.calls.filter(([url]) => url === "/ai/draft-jobs/job%2F1")).toHaveLength(1);
-  });
-
-  test("someone who can't add a document never reads the draft", async () => {
-    window.history.pushState({}, "", "/owner/horses/h1?certificate_job=job1");
-    api.get.mockReset();
-    api.get.mockResolvedValue(listing({ viewer: "facility", can_upload: false, can_archive: false }));
-    render(<HorseDocumentsSection horseId="h1" />);
-    await screen.findByTestId("horse-documents-row-hdoc_1");
-    expect(api.get.mock.calls.some(([url]) => url.startsWith("/ai/"))).toBe(false);
-  });
-
-  test("a draft that can't be read leaves the form to type in, and says so", async () => {
-    const { toast } = require("sonner");
-    window.history.pushState({}, "", "/owner/horses/h1?certificate_job=job1");
-    api.get.mockReset();
-    api.get.mockImplementation((url) => (url.startsWith("/ai/") ? Promise.reject(new Error("gone")) : Promise.resolve(listing())));
-    render(<HorseDocumentsSection horseId="h1" />);
-    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("Type it here")));
-    expect(screen.getByTestId("horse-documents-issuer")).toHaveValue("");
-  });
-});
-
 test("a typed issuer says so on the row", async () => {
   api.get.mockReset();
   api.get.mockResolvedValue(listing({ items: [{ ...doc, issuer: "Dr. Pell", issuer_entry: "typed" }] }));
