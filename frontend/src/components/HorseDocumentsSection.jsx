@@ -55,22 +55,29 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
 
   const {capture: captureScope, requestConfig: scopedRequestConfig}=scope;
   // From an AI draft that asked for the vet's name: what the user typed there fills the form, as their own entry to change.
+  // After recovery has opened, so it is an edit to whatever was restored, and the link is used up so a reload can't repeat it.
   const certificateJob=useRef(new URLSearchParams(window.location.search).get("certificate_job"));
   const canUpload=Boolean(data?.can_upload);
+  const {ready:recoveryReady,restored:recoveryRestored}=uploadEditor.recovery;
   useEffect(()=>{
     const id=certificateJob.current;
-    if(!id||!canUpload)return;
+    if(!id||!canUpload||!recoveryReady)return;
     certificateJob.current=null;
+    const link=new URL(window.location.href);link.searchParams.delete("certificate_job");
+    window.history.replaceState(window.history.state,"",link);
     const current=captureScope();
+    const notRead=()=>{if(current())toast.error("The vet's name from that draft could not be loaded. Type it here.");};
     api.get(`/ai/draft-jobs/${encodeURIComponent(id)}`,scopedRequestConfig)
       .then(({data:read})=>{
         const name=read?.job?.certificate_answer?.veterinarian_name;
-        if(!current()||!name)return;
-        const kind=CERTIFICATE_DOCUMENT_KIND[read.job.draft_result?.care_evidence?.certificate?.type];
+        if(!name)return notRead();
+        if(!current())return undefined;
+        const kind=recoveryRestored?null:CERTIFICATE_DOCUMENT_KIND[read.job.draft_result?.care_evidence?.certificate?.type];
         setForm(value=>({...value,kind:kind||value.kind,issuer:value.issuer||name}));
+        return undefined;
       })
-      .catch(()=>{if(current())toast.error("The vet's name from that draft could not be loaded. Type it here.");});
-  },[canUpload,captureScope,scopedRequestConfig]);
+      .catch(notRead);
+  },[canUpload,recoveryReady,recoveryRestored,captureScope,scopedRequestConfig]);
   const load = useCallback(() => {
     if (!horseId) return;
     const current=captureScope();

@@ -9,6 +9,7 @@ import { normalizeStaffDirectory, staffNameById } from "../lib/staffDirectory";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import MigrationSourceReview from "./onboarding/MigrationSourceReview";
+import { asksVetName } from "./CertificateVetName";
 import BarnWalkCarePanel from "./BarnWalkCarePanel";
 
 const TYPES = [["care_evidence", "Care instructions — photo, CSV or text"], ["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
@@ -425,9 +426,10 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
             {turn.job ? <MigrationSourceReview job={turn.job} previous /> : <p>The earlier response is unavailable.</p>}
             <p>Your clarification: {turn.clarification}</p><details><summary>Context excerpt used for this follow-up</summary><p className="break-words">{turn.context_excerpt}</p></details>
           </details>)}
-          <MigrationSourceReview job={source.job} />
+          <MigrationSourceReview job={source.job} earlierVetName={[...(source.conversation || [])].reverse().map(turn => turn.job?.certificate_answer?.veterinarian_name).find(Boolean)} />
           {source.capabilities?.can_clarify && <fieldset disabled={!recovery.ready || Boolean(generating)} className="space-y-2">
             <label className="block">Clarification for {source.label}<textarea className={input} maxLength={400} value={local.clarification || ""} onChange={event => changeSource(source, { clarification: event.target.value })} /></label>
+            {asksVetName(source.job) && <p>A clarification goes to AI, so put the vet's name in the box above, not here.</p>}
             <p>A follow-up uses the same supplied source and a bounded excerpt of the previous response. It may use AI allowance; it does not apply care instructions. At most three extraction attempts are available for this source.</p>
             <button className={button} disabled={!local.clarification?.trim() || local.clarification.length > 400 || !source.job?.output_version} onClick={() => command("clarify", { source_slot_id: source.id, expected_source_version: source.version, expected_output_version: source.job.output_version, clarification: local.clarification }, `generate:${source.id}`)}>Ask follow-up for {source.label}</button>
           </fieldset>}

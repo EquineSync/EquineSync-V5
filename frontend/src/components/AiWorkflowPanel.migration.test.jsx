@@ -95,3 +95,17 @@ test("privacy seal removes source conversation and ignores a late response", asy
   const body = api.post.mock.calls[0][1]; act(() => mockRecovery.onLock()); await act(async () => resolve(result(body, workflow())));
   expect(screen.getByText(/private workflow is locked/)).toBeInTheDocument(); expect(screen.queryByText("Valencia, grain, 1")).not.toBeInTheDocument();
 });
+
+test("when the vet's name is asked for, the clarification box says it goes to AI, and an earlier answer is offered on the new draft", async () => {
+  const unread = { care_evidence: { observations: [], certificate: { type: "coggins", veterinarian_name: null, veterinarian_name_clear: false } }, review_questions: [] };
+  const earlier = { id: "job0", output_version: "c".repeat(64), status: "draft_ready", draft_result: unread, certificate_answer: { veterinarian_name: "Dr. Pell", entry: "typed" } };
+  current = workflow({ sources: [source({ job: { ...job, id: "job2", draft_result: unread }, conversation: [{ job_id: "job0", job: earlier, clarification: "Which horse?", context_excerpt: "" }] })] });
+  await open();
+  expect(screen.getByText(/put the vet's name in the box above/)).toBeInTheDocument();
+  expect(screen.getByTestId("certificate-vet-name-input-job2")).toHaveValue("Dr. Pell");
+});
+
+test("no vet's name asked for, no such line", async () => {
+  await open();
+  expect(screen.queryByText(/put the vet's name in the box above/)).not.toBeInTheDocument();
+});

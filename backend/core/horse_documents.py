@@ -138,6 +138,7 @@ def safe_document(row: Dict[str, Any]) -> Dict[str, Any]:
     """Every response uses this projection: never the storage key or URLs."""
     out = {field: row.get(field) for field in SAFE_FIELDS}
     out["kind_label"] = KIND_LABELS.get(row.get("kind"), row.get("kind"))
+    out["issuer_entry"] = row.get("issuer_entry") or ("typed" if row.get("issuer") else None)   # always so, older rows too
     from core import care_document_review  # FF-10-R007 slice 3: the review and a stated unknown expiry, when on
     if care_document_review.enabled():
         out.update(care_document_review.projected(row))

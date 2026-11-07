@@ -1,8 +1,10 @@
 """The founder's vet-name question (6 Nov) gets a saved answer: typed, kept beside the draft, and never sent to a model."""
 from __future__ import annotations
 
+import asyncio
 import json
 import pathlib
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -43,7 +45,7 @@ def test_the_answer_is_saved_beside_the_draft_and_marked_typed():
     assert NAME not in str(row["draft_result"])
     assert _output_version(row) == before, "the answer must not make the reviewed draft stale"
     assert audits[-1]["action"] == "ai.draft_job.certificate_vet_name"
-    assert NAME not in str(audits[-1]["metadata"]) and audits[-1]["metadata"]["veterinarian_name_present"] is True
+    assert audits[-1]["metadata"] == {"veterinarian_name_present": True, "official_records_written": False}
 
 
 def test_typing_it_again_replaces_it():
@@ -100,11 +102,77 @@ def test_a_rider_cannot_answer():
         assert _post(client, job).status_code == 403
 
 
-def test_no_model_bound_code_can_read_the_answer():
-    """The answer is read in one place, the route that shows it to its author. A lane reaching for it fails here."""
-    readers = sorted(str(path.relative_to(BACKEND)) for folder in ("core", "services", "routes")
-                     for path in (BACKEND / folder).rglob("*.py") if "certificate_answer" in path.read_text(encoding="utf-8"))
+def test_a_removed_draft_takes_no_answer_and_shows_none():
+    db = FakeDb()
+    job = _job(db, deleted_at="2026-11-07T00:00:00+00:00")
+    with TestClient(app_for(db, USER)) as client:
+        assert _post(client, job).status_code == 404
+    db = FakeDb()
+    job = _job(db, source_id="src_1", certificate_answer={"veterinarian_name": NAME, "entry": "typed"})
+    db["ai_draft_sources"].rows.append({"id": "src_1", "barn_id": "barn_1", "user_id": "u_1", "status": "deleted"})
+    with TestClient(app_for(db, USER)) as client:
+        assert _post(client, job).status_code == 404
+        assert client.get("/api/ai/draft-jobs/job_1").status_code == 404
+        assert NAME not in client.get("/api/ai/draft-jobs").text
+
+
+def test_a_rejection_between_read_and_write_keeps_nothing():
+    db = FakeDb()
+    job = _job(db)
+    rows = db["ai_draft_jobs"]
+    original = rows.update_one
+
+    async def rejected_first(query, update, **kwargs):
+        rows.rows[0]["review_status"] = "rejected"
+        return await original(query, update, **kwargs)
+
+    rows.update_one = rejected_first
+    with TestClient(app_for(db, USER)) as client:
+        assert _post(client, job).status_code == 409
+    assert "certificate_answer" not in rows.rows[0]
+
+
+def test_a_follow_up_prompt_never_holds_the_answer():
+    """The one lane that re-reads a job for the model: it takes named parts of draft_result, and the answer is not one."""
+    from core.ai_migration_followup import prepare
+    from routes import ai_assistant
+
+    class Db(FakeDb):
+        def __getattr__(self, name):
+            return self[name]
+
+    db = Db()
+    job = _job(db, workflow_id="wf_1", workflow_source_slot_id="slot_1", source_id="src_1", source_sha256="a" * 64,
+               certificate_answer={"veterinarian_name": NAME, "entry": "typed"})
+    db["ai_draft_sources"].rows.append({"id": "src_1", "barn_id": "barn_1", "user_id": "u_1", "source_type": "care_evidence",
+                                        "status": "uploaded", "sha256": "a" * 64})
+    body, turn = asyncio.run(prepare(db, {"id": "wf_1", "user_id": "u_1", "barn_id": "barn_1"},
+                                     {"id": "slot_1", "job_id": "job_1", "source_type": "care_evidence", "state": "ready"},
+                                     {"clarification": "Which horse?", "expected_output_version": ai_assistant._output_version(job)}, None))
+    assert "Which horse?" in body.prompt
+    assert NAME not in body.prompt and NAME not in str(turn)
+
+
+def test_no_lane_can_read_the_answer():
+    """Read in one place, the route that shows it to its author. A lane naming the field fails here, and so does one that
+    turns a whole job into text."""
+    files = [path for folder in ("core", "services", "routes") for path in (BACKEND / folder).rglob("*.py")] + list(BACKEND.glob("*.py"))
+    readers = sorted(str(path.relative_to(BACKEND)) for path in files if "certificate_answer" in path.read_text(encoding="utf-8"))
     assert readers == ["routes/ai_assistant.py"]
+    whole_job = re.compile(r"(?:json\.dumps|str)\(\s*(?:job|_job_projection\()")
+    assert not [str(path.relative_to(BACKEND)) for path in files if path.name.startswith("ai_") and whole_job.search(path.read_text(encoding="utf-8"))]
+
+
+def test_no_lane_reads_who_issued_a_document():
+    readers = sorted(path.name for path in (BACKEND / "core").glob("ai_*.py") if re.search(r"""get\(["']issuer["']\)""", path.read_text(encoding="utf-8")))
+    assert readers == []
+
+
+def test_the_page_finds_the_question_the_server_asks():
+    from services.ai_draft_extractor import VET_NAME_QUESTION
+    source = (BACKEND.parent / "frontend/src/components/CertificateVetName.jsx").read_text(encoding="utf-8")
+    prefix = re.search(r'text\.startsWith\("([^"]+)"\)', source).group(1)
+    assert VET_NAME_QUESTION.startswith(prefix)
 
 
 def test_a_document_says_its_issuer_was_typed_only_when_there_is_one():
@@ -115,6 +183,7 @@ def test_a_document_says_its_issuer_was_typed_only_when_there_is_one():
     assert "issuer_entry" in SAFE_FIELDS
 
 
-def test_both_ways_of_adding_a_document_use_the_one_rule():
-    for module in ("core/horse_documents.py", "core/document_editor_commands.py"):
-        assert "issuer_fields(" in (BACKEND / module).read_text(encoding="utf-8"), module
+def test_an_older_document_reads_as_typed_too():
+    from core.horse_documents import safe_document
+    assert safe_document({"id": "d", "issuer": "State Lab"})["issuer_entry"] == "typed"
+    assert safe_document({"id": "d"})["issuer_entry"] is None

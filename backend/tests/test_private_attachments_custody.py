@@ -171,8 +171,10 @@ def test_document_attach_is_byte_bound_reconciles_lost_receipt_and_sharing_revok
         monkeypatch.setattr(routes.audit,'record',AsyncMock())
         opened,attachment,path,_,_=await setup_file(c,'document_editor_upload','horse',source='everyday-editor:v1')
         body={'request_id':'attach-request','base_version':'new','context':{'subject_id':'horse','source_version':'everyday-editor:v1'},'data':{'kind':'coggins_eia','private_draft_id':opened['draft_id'],'private_attachment_id':attachment}}
+        body['data']['issuer']=' Dr. Pell '
         result=await c.post('/api/editor-commands/document_editor_upload/attach',json=body);assert result.status_code==200,result.text
         docid=result.json()['result']['id'];assert result.json()['state']=='completed'
+        filed=await db.horse_documents.find_one({'id':docid});assert (filed['issuer'],filed['issuer_entry'])==('Dr. Pell','typed')
         assert (await c.get(f'/api/horses/horse/documents/{docid}/download')).content==b'%PDF private original file'
         key=identity(actor,'document_editor_upload','attach','attach-request')
         await db.registered_editor_command_receipts.update_one(key,{'$set':{'state':'pending'},'$unset':{'result':''}})

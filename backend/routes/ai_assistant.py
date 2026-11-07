@@ -1597,13 +1597,18 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if job.get("review_status") == "rejected":
             raise HTTPException(409, "This draft was rejected")
         answer = {"veterinarian_name": body.veterinarian_name, "entry": "typed", "typed_at": _now_iso()}
-        await db[AI_JOB_COLLECTION].update_one(query, {"$set": {"certificate_answer": answer, "updated_at": answer["typed_at"]}})
+        written = await db[AI_JOB_COLLECTION].update_one(  # a rejection in between takes it, and nothing is kept
+            {**query, "review_status": job.get("review_status")},
+            {"$set": {"certificate_answer": answer, "updated_at": answer["typed_at"]}})
+        if written.matched_count != 1:
+            raise HTTPException(409, "This draft changed. Reload it and try again.")
         job.update(certificate_answer=answer, updated_at=answer["typed_at"])
         try:
             await audit_record(
                 action="ai.draft_job.certificate_vet_name", user=user, request=request,
                 resource_type="ai_draft_job", resource_id=job_id, status_code=200,
-                metadata={**_private_text_metadata("veterinarian_name", body.veterinarian_name), "official_records_written": False},
+                # No hash: a vet's name is a short list to guess from, and this log is kept for years.
+                metadata={"veterinarian_name_present": True, "official_records_written": False},
             )
         except Exception as exc:
             logger.warning("AI auxiliary audit unavailable (%s)", type(exc).__name__)
