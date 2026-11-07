@@ -770,7 +770,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not started.tzinfo:  # a naive time is the barn's wall clock
             from core import barn_clock
             started = started.replace(tzinfo=await barn_clock.barn_zone(db, lesson["barn_id"]))
-        if started > now and attendance != "late_cancel":
+        # A family's late cancel can be cleared at once: "not recorded" claims nothing about a lesson that won't happen.
+        if started > now and attendance != "late_cancel" and not (lesson.get("cancel_late") is True and attendance == "not_recorded"):
             raise te._changed("not_yet", "This lesson has not started yet, so nothing actual is known.")
         current = {"actual_horse_id": lesson.get("actual_horse_id"), "attendance": lesson.get("attendance")} if is_correction else None
         if is_correction and {"actual_horse_id": actual_horse_id, "attendance": attendance} == current:
@@ -1012,7 +1013,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "cancel_request": op_identity.stamp(op, user) or None,
             "updated_at": now,
         }
-        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update(lesson_notices.with_owed({"$set": updates}, "cancelled", lesson_id, user["id"])))
+        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in op_identity.CANCEL_FENCE}}, proven_update(lesson_notices.with_owed({"$set": updates}, "cancelled", lesson_id, user["id"])))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
