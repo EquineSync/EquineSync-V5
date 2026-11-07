@@ -1,6 +1,6 @@
 // FF-19-R005: the booking form can say which lesson a block is for. The board's lesson link had no way in on a screen.
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -10,7 +10,8 @@ const mockRecovery = { busy: false, capture: () => () => true, requestConfig: {}
 jest.mock("../hooks/useOperationalRecovery", () => ({ __esModule: true, default: () => mockRecovery }));
 const mockExecute = jest.fn();
 const mockEditor = { busy: false, disabled: false, refreshSource: async () => {}, execute: (...args) => mockExecute(...args) };
-jest.mock("../hooks/useWorkspaceEditor", () => ({ __esModule: true, default: () => mockEditor }));
+let mockEditorOptions = null;
+jest.mock("../hooks/useWorkspaceEditor", () => ({ __esModule: true, default: (options) => { mockEditorOptions = options; return mockEditor; } }));
 jest.mock("../components/onboarding/OperationalRecoveryStatus", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/CareEditorStatus", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/ArenaResourcesCard", () => ({ __esModule: true, default: () => null }));
@@ -191,4 +192,13 @@ test("a refused row action's reason reaches the person, wherever the row is on t
     expect(toast.error).toHaveBeenCalledWith("This overlaps another booking.");
     expect(toast.error).toHaveBeenCalledTimes(1);
   } finally { delete mockEditor.error; }
+});
+
+test("a released row action reloads the board, so the version is read again before the rows", async () => {
+  serve({ blocks: [BLOCK] });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await screen.findByRole("button", { name: "Archive" });
+  const reads = api.get.mock.calls.filter(([url]) => url === "/feature-modules/arena-schedule").length;
+  await act(async () => { await mockEditorOptions.onRejected(); });
+  expect(api.get.mock.calls.filter(([url]) => url === "/feature-modules/arena-schedule").length).toBe(reads + 1);
 });

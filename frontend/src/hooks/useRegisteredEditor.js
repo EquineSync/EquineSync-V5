@@ -184,13 +184,14 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
     }
     if (receipt.state === "rejected" && adapter === "workspace_module"
         && receipt.rejection_code === "module_action_not_applied" && receipt.requires_source_review === true) {
-      // An empty base makes the workspace editor read the current records again, now and after a reload; a
-      // review-required base would leave a restored page with every action off and nothing offering the review.
+      // The base stays the version the person last read: a stale one is refused before any claim, never written over.
+      // The page's onRejected reads the version and then its rows again, so the two stay together. A review-required
+      // base would leave a page restored after a reload with every action off and nothing offering the review.
       const exactAttempt = () => current() && pendingRef.current === attempt && attemptGeneration.current === generation;
       if (!exactAttempt()) return null;
-      await recovery.preserve(value(null, ""));
+      await recovery.preserve(value(null));
       if (!exactAttempt()) return null;
-      assignPending(null); setBaseVersion?.(""); onRejected?.();
+      assignPending(null); onRejected?.();
       setError(receipt.message || "Nothing was saved by this action. Review the current records before another.");
       return null;
     }
