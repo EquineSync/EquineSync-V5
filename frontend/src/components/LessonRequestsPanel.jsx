@@ -27,7 +27,7 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
   // Only a reply naming horses offers a choice; the switch off, or anything else, leaves the horse to the trainer.
   const [choices, setChoices] = useState({});
   const [horsePicked, setHorsePicked] = useState({});
-  const askHorse = useRef({}); // the horse an open attempt sends, so a retry sends the same body
+  const askHorse = useRef({}); // the horse ({id, name} or null) an open attempt sends, so a retry sends the same body
   // One id per attempt, kept until the server answers, so a retry after a lost reply replays it. If the page reloads
   // the id goes, and the server's one-waiting-request rule still stops a second request.
   const attempts = useRef({});
@@ -53,8 +53,7 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
       times.data.times.filter((time) => !time.standing_for_rider_id).forEach((time) => (time.for_rider_ids || [])
         .forEach((riderId) => pairs.set(choiceKey(time.opening_id, riderId), { opening_id: time.opening_id, rider_id: riderId })));
       const read = await Promise.all([...pairs.entries()].map(([pair, params]) => api.get("/my-lessons/horse-choices", { ...requestConfig, params })
-        .then((reply) => [pair, reply?.data?.enabled === true && Array.isArray(reply.data.horses) && reply.data.horses.length > 0
-          ? { horses: reply.data.horses } : null])
+        .then((reply) => [pair, reply?.data?.enabled === true && Array.isArray(reply.data.horses) ? { horses: reply.data.horses } : null])
         .catch((error) => [pair, error?.response && error.response.status < 500 ? null : { failed: true }])));
       if (latest()) setChoices(Object.fromEntries(read.filter(([, choice]) => choice)));
     } catch {
@@ -96,19 +95,33 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
   const riderFor = (time) => (askable(time).includes(chosen[key(time)]) ? chosen[key(time)] : askable(time)[0]);
   const horsesFor = (time, riderId) => choices[choiceKey(time.opening_id, riderId)]?.horses || [];
   const attemptOf = (time, riderId) => `ask:${key(time)}:${riderId}`;
-  // The horse on screen: while an attempt is open, the one it sends; otherwise the family's pick, if still on the list.
-  const horseFor = (time, riderId) => {
+  // While an attempt is open, the horse it sends (or null for none); otherwise undefined.
+  const heldHorse = (time, riderId) => {
     const attempt = attemptOf(time, riderId);
-    if (attempts.current[attempt]) return askHorse.current[attempt] ?? TRAINER_CHOOSES;
-    const picked = horsePicked[attempt];
-    return horsesFor(time, riderId).some((horse) => horse.id === picked) ? picked : TRAINER_CHOOSES;
+    return attempts.current[attempt] ? askHorse.current[attempt] ?? null : undefined;
+  };
+  // What the selector offers: the list, and a held horse that has since left it, so the screen shows what a retry sends.
+  const optionsFor = (time, riderId) => {
+    const held = heldHorse(time, riderId);
+    const listed = horsesFor(time, riderId);
+    return held && !listed.some((horse) => horse.id === held.id) ? [...listed, held] : listed;
+  };
+  // The horse on screen: while an attempt is open, the one it sends; otherwise the family's pick. A pick that left the
+  // list matches no option, so the selector reads "Let the trainer choose", and ask() sends no horse for it.
+  const horseFor = (time, riderId) => {
+    const held = heldHorse(time, riderId);
+    if (held !== undefined) return held?.id || TRAINER_CHOOSES;
+    return horsePicked[attemptOf(time, riderId)] || TRAINER_CHOOSES;
   };
 
   const ask = (time) => {
     const riderId = riderFor(time);
     const attempt = attemptOf(time, riderId);
-    if (!attempts.current[attempt]) askHorse.current[attempt] = horseFor(time, riderId);
-    const horseId = askHorse.current[attempt];
+    if (!attempts.current[attempt]) {
+      const picked = horseFor(time, riderId);
+      askHorse.current[attempt] = horsesFor(time, riderId).find((horse) => horse.id === picked) || null;
+    }
+    const horseId = askHorse.current[attempt]?.id;
     return send(attempt, (requestId) => api.post("/my-lessons/booking-requests", {
       request_id: requestId, kind: "opening", opening_id: time.opening_id, date: time.date, rider_id: riderId,
       ...(horseId ? { horse_id: horseId } : {}),
@@ -149,12 +162,12 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
                         {askable(time).map((id) => <option key={id} value={id}>{riderName(id)}</option>)}
                       </select>
                     </label>}
-                    {horsesFor(time, riderFor(time)).length > 0 && <label className="block mt-2">
+                    {optionsFor(time, riderFor(time)).length > 0 && <label className="block mt-2">
                       <span className="text-sm text-equine-inkMuted">Select a lesson horse</span>
                       <select className="block mt-1" value={horseFor(time, riderFor(time))} disabled={busy || Boolean(attempts.current[attemptOf(time, riderFor(time))])}
                         onChange={(event) => { const picked = event.target.value; const attempt = attemptOf(time, riderFor(time)); setHorsePicked((rows) => ({ ...rows, [attempt]: picked })); }}>
                         <option value={TRAINER_CHOOSES}>Let the trainer choose</option>
-                        {horsesFor(time, riderFor(time)).map((horse) => <option key={horse.id} value={horse.id}>{horse.name}</option>)}
+                        {optionsFor(time, riderFor(time)).map((horse) => <option key={horse.id} value={horse.id}>{horse.name}</option>)}
                       </select>
                       <span className="block text-sm text-equine-inkMuted mt-1">The trainer confirms the horse when they confirm the lesson, and may choose another.</span>
                     </label>}

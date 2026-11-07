@@ -174,7 +174,10 @@ def test_the_trainer_is_named_one_way_only(client, db, opening):
     both = client.get("/api/my-lessons/horse-choices", headers=h(),
                       params={"rider_id": "r_a", "trainer_user_id": "trainer_br", "opening_id": opening["id"]})
     neither = client.get("/api/my-lessons/horse-choices", headers=h(), params={"rider_id": "r_a"})
-    assert both.status_code == 422 and neither.status_code == 422, (both.text, neither.text)
+    for response in (both, neither):
+        assert response.status_code == 422 and response.json()["detail"] == "Name the trainer one way: trainer_user_id or opening_id.", response.text
+    empty = client.get("/api/my-lessons/horse-choices", headers=h(), params={"rider_id": "r_a", "trainer_user_id": ""})
+    assert empty.status_code == 422 and empty.json()["detail"] == "trainer_user_id is required.", empty.text
 
 
 @pytest.mark.parametrize("case", ["archived", "not_for_this_rider", "trainer_left", "unknown", "other_barn"])

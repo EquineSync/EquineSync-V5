@@ -1,5 +1,5 @@
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import LessonHorseChoices from "./LessonHorseChoices";
 import { api } from "../lib/api";
@@ -164,9 +164,27 @@ test("choosing another rider loads their list, and the form waits while saving",
   await user.click(save());
   expect(screen.getByRole("combobox", { name: "Rider" })).toBeDisabled();
   expect(screen.getByRole("checkbox", { name: "Clover" })).toBeDisabled();
+  expect(api.put.mock.calls[0][0]).toBe("/lesson-horse-choices/r2");
   expect(api.put.mock.calls[0][1].version).toBe(7);
   answer({ data: row({ rider_id: "r2", enabled: true, horse_ids: ["h3", "h1"], horses: [], version: 8 }) });
   expect(await screen.findByRole("status")).toHaveTextContent("Saved. Bea's family can select from 2 horses.");
+});
+
+test("a slow read for an earlier rider never fills the form for the one chosen since", async () => {
+  let late;
+  api.get.mockImplementation((url) => (url.endsWith("/r1")
+    ? new Promise((resolve) => { late = resolve; })
+    : Promise.resolve({ data: row({ rider_id: "r2", enabled: true, horse_ids: ["h3"], horses: [{ id: "h3", name: "Clover" }], version: 7 }) })));
+  const user = show();
+  await screen.findByText("Loading lesson horses…");
+  await user.selectOptions(screen.getByRole("combobox", { name: "Rider" }), "r2");
+  await form("Bea");
+  await act(async () => {
+    late({ data: row({ rider_id: "r1", enabled: true, horse_ids: ["h1"], horses: [{ id: "h1", name: "Apple" }], version: 2 }) });
+  });
+  expect(screen.getByRole("form", { name: "Lesson horses for Bea" })).toBeInTheDocument();
+  expect(screen.getByRole("checkbox", { name: "Clover" })).toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "Apple" })).not.toBeChecked();
 });
 
 test("an approved horse the trainer's horse list lacks is still shown and can be removed", async () => {

@@ -120,7 +120,7 @@ async def family_read(db, user, rider_id: Any, trainer_user_id: Any, opening_id:
     rider = await lbr._asker(db, user, rider_id)
     barn_id = resolve_barn_id(user)
     if (trainer_user_id is None) == (opening_id is None):
-        raise HTTPException(422, "Name the trainer by trainer_user_id or opening_id, not both.")
+        raise HTTPException(422, "Name the trainer one way: trainer_user_id or opening_id.")
     if opening_id is not None:
         from core import lesson_openings as lo
         opening = await lo._opening(db, user, opening_id)
