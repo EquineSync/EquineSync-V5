@@ -12,6 +12,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from core import care_editor_commands, recovery_care_editors
+from core.ai_minor_names import barn_minor_names, redactor, withheld_fields
 from core.ai_workflows import current_actor
 from core.tenancy import resolve_barn_id
 
@@ -152,9 +153,11 @@ class Checklists:
             fail('Select an exact photo extraction version.', 422)
         if body.photo_job_id:
             photo = await photo_evidence(self.db, actor, body.photo_job_id, body.photo_output_version)
-        original = {'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': current['horse_name'], 'is_photo_identification': False},
-            'source_version': current['source_version'], 'sources': [available[key] for key in body.source_ids],
-            'photo': photo, 'supplied_details': body.supplied_details, 'supplied_details_author': 'Current reviewer; unverified additional source'}
+        clean = redactor(await barn_minor_names(self.db, actor))
+        original = {'schema': SCHEMA, 'horse_context': {'id': horse_id, 'name': clean(current['horse_name'], None), 'is_photo_identification': False},
+            'source_version': current['source_version'], 'sources': withheld_fields([available[key] for key in body.source_ids], clean),
+            'photo': withheld_fields(photo, clean), 'supplied_details': clean(body.supplied_details, None),
+            'supplied_details_author': 'Current reviewer; unverified additional source'}
         text = json.dumps(original, sort_keys=True, ensure_ascii=False)
         if len(text) > 16000:
             fail('Selected material is too large for one private proposal. Select fewer sources.', 422)
@@ -192,6 +195,8 @@ class Checklists:
             source_current = source_current and latest['output_version'] == photo['output_version']
         raw = (job.get('draft_result') or {}).get('care_checklist') or {}
         allowed = {row['id']: row for row in original['sources']}
+        # The source as sent has young riders' names withheld; staff read the record, while it is still the record.
+        exact = {row['id']: row for row in current['sources']} if source_current else allowed
         draft = {**raw, 'items': []}
         invalid_refs = False
         for item in raw.get('items', []):
@@ -202,7 +207,7 @@ class Checklists:
             # The model groups sources; actionable text/amounts remain exact source
             # quotations, never invented or selected by model-generated prose.
             draft['items'].append({'source_ids': ids, 'stage': 'preparation',
-                'sources': [allowed[key] for key in ids], 'questions': item.get('questions') or []})
+                'sources': [exact.get(key, allowed[key]) for key in ids], 'questions': item.get('questions') or []})
         draft['source_references_valid'] = not invalid_refs
         draft['selected_horse'] = None
         draft['selected_dose'] = None

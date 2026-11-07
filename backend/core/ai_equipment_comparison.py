@@ -30,6 +30,7 @@ import json
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.ai_minor_names import barn_minor_names, redactor, shorten, withheld_fields
 from core.ai_workflows import current_actor
 from core.tenancy import resolve_barn_id
 
@@ -88,7 +89,7 @@ async def current_comparison_actor(db, user, horse_id):
 
 
 def _text(value, limit=500):
-    return value[:limit] if isinstance(value, str) else value if isinstance(value, (int, float, bool)) or value is None else None
+    return shorten(value, limit) if isinstance(value, str) else value if isinstance(value, (int, float, bool)) or value is None else None
 
 
 def _client_owner(item, profile):
@@ -135,7 +136,7 @@ async def _offered(db, actor, barn_id):
                   "lendable": bool(profile.get("loanable"))}
         fields = ITEM_FIELDS if staff else tuple(f for f in ITEM_FIELDS if f != "notes")  # staff notes stay with staff
         sources.append({"id": "item:" + item["id"], "kind": "equipment_item", "item_id": item["id"],
-                        "label": str(data.get("name") or "Equipment item")[:120],
+                        "label": shorten(str(data.get("name") or "Equipment item"), 120),
                         "owner": "you" if owner else "barn",
                         "values": {key: _text(data.get(key), 300) for key in fields if data.get(key) not in (None, "")},
                         "loan_status": status, "as_of": item.get("updated_at") or item.get("created_at")})
@@ -190,8 +191,9 @@ class Comparisons:
         available = {row["id"]: row for row in current["sources"]}
         if len(set(body.source_ids)) != len(body.source_ids) or any(key not in available for key in body.source_ids):
             fail("Select current equipment you may use.", 422)
-        original = {"schema": SCHEMA, "source_version": current["source_version"], "horse": current["horse"],
-                    "sources": [available[key] for key in body.source_ids], "need": body.need,
+        clean = redactor(await barn_minor_names(self.db, actor))
+        original = {"schema": SCHEMA, "source_version": current["source_version"], "horse": withheld_fields(current["horse"], clean),
+                    "sources": withheld_fields([available[key] for key in body.source_ids], clean), "need": clean(body.need, None),
                     "need_author": "The person building the setup; unverified"}
         text = json.dumps(original, sort_keys=True, ensure_ascii=False)
         if len(text) > 16000:
