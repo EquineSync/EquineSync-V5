@@ -22,6 +22,7 @@ class Attach(BaseModel):
     issued_at:str=''
     expires_at:str=''
     issuer:str=''
+    certificate_job_id:str=''   # the AI draft whose typed vet's name this uses (routes/ai_assistant.answer_certificate_vet_name)
     supersedes_document_id:str=''
     correction_reason:str=''
     expiry:str=''   # FF-10-R007 slice 3: "unknown" in place of expires_at; refused as unknown while the lane is off
@@ -32,6 +33,25 @@ class RequestDocument(BaseModel):
 class Reason(BaseModel):
     reason:str=Field(min_length=1,max_length=1000)
     document_id:str
+
+CERTIFICATE_KINDS={'coggins':'coggins_eia','health_certificate':'cvi'}
+
+async def typed_name_draft(db,user,body,identity):
+    """The AI draft whose typed vet's name this document uses. One name, one document, and the certificate kind it was typed
+    for: the box is the person's own, so clearing it drops the link."""
+    if not body.certificate_job_id or not body.issuer.strip():return None
+    job=await db.ai_draft_jobs.find_one({'id':body.certificate_job_id,'user_id':user['id'],'source_type':'care_evidence'},{'_id':0,'id':1,'barn_id':1,'source_id':1,'certificate_answer':1,'draft_result':1})
+    answer=(job or {}).get('certificate_answer')
+    if not answer:fail(409,'typed_name_unavailable',"That vet's name is no longer on your AI draft. Type it here.")
+    if answer.get('filed_document_id') not in (None,identity):fail(409,'typed_name_used',"That vet's name is already on another document. Type it here if this certificate has the same vet.")
+    certificate=((job.get('draft_result') or {}).get('care_evidence') or {}).get('certificate') or {}
+    if CERTIFICATE_KINDS.get(certificate.get('type'))!=body.kind:fail(409,'typed_name_kind',"That vet's name came from another kind of certificate. Change the type back, or clear Issued by.")
+    return job
+
+async def spend_typed_name(db,job,identity):
+    """Every answer on this certificate: a follow-up makes a new draft of the same source."""
+    same={'source_id':job['source_id']} if job.get('source_id') else {'id':job['id']}
+    await db.ai_draft_jobs.update_many({**same,'barn_id':job['barn_id'],'certificate_answer':{'$exists':True}},{'$set':{'certificate_answer.filed_document_id':identity}})
 
 async def attach_preflight(db,user,context,body):
     horse,viewer=await docs.resolve_horse_for_reader(db,user,context['subject_id']);docs.require_uploader(viewer)
@@ -55,6 +75,7 @@ def register(router,db,get_current_user):
     async def attach(body,request,user,context,base,request_id):
         horse,viewer,private,item,metadata=await attach_preflight(db,user,context,body)
         identity=version([user['id'],horse['id'],'horse-document',request_id])
+        typed_draft=await typed_name_draft(db,user,body,identity)
         dep={'kind':'horse_document','target_id':identity,'state':'accepted','policy':'official_record_controls'}
         await db[COLLECTION].update_one({'_id':item['_id']},{'$addToSet':{'dependencies':dep},'$set':{'dependency_inventory':'official_reference'}})
         row={'_id':identity,'id':identity,'barn_id':horse['barn_id'],'horse_id':horse['id'],'horse_name':horse.get('name'),
@@ -71,6 +92,7 @@ def register(router,db,get_current_user):
         await effects.prepare_attachment(db,user,horse,row,metadata['sha256'])
         try:await db[docs.COLLECTION].insert_one(row)
         except DuplicateKeyError:pass
+        if typed_draft:await spend_typed_name(db,typed_draft,identity)
         persisted=await db[docs.COLLECTION].find_one({'id':identity})
         result=await effects.repair(db,docs.COLLECTION,persisted,effects.effect_id(user,'attach',request_id))
         await record_audit(db,user,request,horse,result,'uploaded')

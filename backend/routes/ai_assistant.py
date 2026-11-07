@@ -13,7 +13,7 @@ import logging
 import re
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -64,6 +64,8 @@ AI_OFFICIAL_SAVE_SOURCE_TYPES = {
 }
 
 TERMINAL_REVIEW_STATES = {"approved_no_save", "rejected"}
+CERTIFICATE_ANSWER_OFFER_DAYS = 30
+CERTIFICATE_ANSWER_OFFERS = 5
 AI_DRAFT_ALLOWED_ROLES = {
     "admin",
     "barn_owner",
@@ -1495,6 +1497,31 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             exc.headers = {**(exc.headers or {}), **PRIVATE_HEADERS}
             raise
 
+    @router.get("/certificate-answers")
+    async def unused_certificate_answers(user=Depends(get_current_user)):
+        """The vet's names this person typed on drafts and hasn't used, for the horse documents form to offer. Anyone may ask
+        and sees only their own, so the form needn't know who holds an AI role. One row per certificate: a follow-up is a new
+        draft of the same source, and the latest answer stands."""
+        since = (datetime.now(timezone.utc) - timedelta(days=CERTIFICATE_ANSWER_OFFER_DAYS)).isoformat()
+        rows = await db[AI_JOB_COLLECTION].find(
+            {"user_id": user.get("id"), "barn_id": resolve_barn_id(user), "source_type": "care_evidence",
+             "certificate_answer": {"$exists": True}}, {"_id": 0, "prompt": 0},
+        ).sort("updated_at", -1).limit(50).to_list(length=50)
+        rows = sorted(rows, key=lambda row: row["certificate_answer"]["typed_at"], reverse=True)
+        latest: Dict[Any, Dict[str, Any]] = {}
+        for job in rows:
+            latest.setdefault(job.get("source_id") or job["id"], job)
+        answers = []
+        for job in latest.values():
+            answer = job["certificate_answer"]
+            if (answer["typed_at"] < since or answer.get("filed_document_id") or job.get("review_status") == "rejected"
+                    or await _output_removed(job)):
+                continue
+            kind = job["draft_result"]["care_evidence"]["certificate"]["type"]
+            answers.append({"job_id": job["id"], "veterinarian_name": answer["veterinarian_name"],
+                            "certificate_type": kind, "typed_at": answer["typed_at"]})
+        return {"answers": answers[:CERTIFICATE_ANSWER_OFFERS]}
+
     @router.get("/{job_id}")
     async def get_draft_job(job_id: str, user=Depends(get_current_user)):
         _require_ai_draft_role(user)
@@ -1596,6 +1623,8 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             raise HTTPException(409, "This draft did not ask for a veterinarian's name")
         if job.get("review_status") == "rejected":
             raise HTTPException(409, "This draft was rejected")
+        if (job.get("certificate_answer") or {}).get("filed_document_id"):
+            raise HTTPException(409, "This name is already on the horse's documents. Correct it there.")
         answer = {"veterinarian_name": body.veterinarian_name, "entry": "typed", "typed_at": _now_iso()}
         written = await db[AI_JOB_COLLECTION].update_one(  # a rejection in between takes it, and nothing is kept
             {**query, "review_status": job.get("review_status")},

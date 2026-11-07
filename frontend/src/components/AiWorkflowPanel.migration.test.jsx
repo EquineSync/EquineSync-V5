@@ -102,7 +102,7 @@ test("when the vet's name is asked for, the clarification box says it goes to AI
   current = workflow({ sources: [source({ job: { ...job, id: "job2", draft_result: unread }, conversation: [{ job_id: "job0", job: earlier, clarification: "Which horse?", context_excerpt: "" }] })] });
   await open();
   expect(screen.getByText(/put the vet's name in the box above/)).toBeInTheDocument();
-  expect(screen.getByTestId("certificate-vet-name-input-job2")).toHaveValue("Dr. Pell");
+  expect(screen.getByTestId("certificate-vet-name-job2-input")).toHaveValue("Dr. Pell");
 });
 
 test("no vet's name asked for, no such line", async () => {

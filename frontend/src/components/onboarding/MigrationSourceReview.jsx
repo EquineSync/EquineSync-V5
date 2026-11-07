@@ -18,7 +18,7 @@ export default function MigrationSourceReview({ job, previous = false, earlierVe
       <ul>{texts(row.uncertainties).map((text, j) => <li key={j}>Needs clarification: {text}</li>)}</ul>
     </li>)}</ul>
     {questions.length > 0 && <div><h6 className="font-semibold">Questions to resolve</h6><ul>{questions.map((text, i) => <li key={i}>{text}</li>)}</ul></div>}
-    {(!previous || job.certificate_answer) && <CertificateVetName key={job.id} job={job} earlierName={earlierVetName} readOnly={previous} />}
+    {!previous && <CertificateVetName key={job.id} job={job} earlierName={earlierVetName} />}
     {!observations.length && <p>No readable care candidates were returned. Keep the source for manual review; no care information was applied.</p>}
   </section>;
 }

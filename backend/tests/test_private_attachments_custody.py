@@ -172,9 +172,20 @@ def test_document_attach_is_byte_bound_reconciles_lost_receipt_and_sharing_revok
         opened,attachment,path,_,_=await setup_file(c,'document_editor_upload','horse',source='everyday-editor:v1')
         body={'request_id':'attach-request','base_version':'new','context':{'subject_id':'horse','source_version':'everyday-editor:v1'},'data':{'kind':'coggins_eia','private_draft_id':opened['draft_id'],'private_attachment_id':attachment}}
         body['data']['issuer']=' Dr. Pell '
+        certificate={'care_evidence':{'certificate':{'type':'coggins','veterinarian_name_clear':False}}}
+        for key,user_id in (('job-1','author'),('job-2','author'),('job-other','someone')):await db.ai_draft_jobs.insert_one({'id':key,'user_id':user_id,'barn_id':'barn','source_id':'src','source_type':'care_evidence','draft_result':certificate,'certificate_answer':{'veterinarian_name':'Dr. Pell','typed_at':'2026-11-07T00:00:00+00:00'}})
+        body['data']['certificate_job_id']='job-other'
+        assert (await c.post('/api/editor-commands/document_editor_upload/attach',json={**body,'request_id':'not-theirs'})).status_code==409
+        body['data'].update(certificate_job_id='job-1',kind='cvi')
+        refused=await c.post('/api/editor-commands/document_editor_upload/attach',json={**body,'request_id':'wrong-kind'});assert refused.status_code==409,refused.text;assert 'another kind' in refused.text
+        body['data']['kind']='coggins_eia'
         result=await c.post('/api/editor-commands/document_editor_upload/attach',json=body);assert result.status_code==200,result.text
         docid=result.json()['result']['id'];assert result.json()['state']=='completed'
         filed=await db.horse_documents.find_one({'id':docid});assert (filed['issuer'],filed['issuer_entry'])==('Dr. Pell','typed')
+        spent={row['id']:row['certificate_answer'].get('filed_document_id') async for row in db.ai_draft_jobs.find({})}
+        assert spent['job-1']==docid and spent['job-2']==docid
+        again=await c.post('/api/editor-commands/document_editor_upload/attach',json={**body,'request_id':'another'});assert again.status_code==409,again.text;assert 'already on another document' in again.text
+        assert (await c.get('/api/editor-commands/document_editor_upload/attach/attach-request')).json()['state']=='completed'
         assert (await c.get(f'/api/horses/horse/documents/{docid}/download')).content==b'%PDF private original file'
         key=identity(actor,'document_editor_upload','attach','attach-request')
         await db.registered_editor_command_receipts.update_one(key,{'$set':{'state':'pending'},'$unset':{'result':''}})

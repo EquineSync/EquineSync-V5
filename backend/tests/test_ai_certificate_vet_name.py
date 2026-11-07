@@ -5,6 +5,7 @@ import asyncio
 import json
 import pathlib
 import re
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from fastapi.testclient import TestClient
@@ -154,11 +155,11 @@ def test_a_follow_up_prompt_never_holds_the_answer():
 
 
 def test_no_lane_can_read_the_answer():
-    """The field is named in one file, the route's, which projects it for its author. This catches a module naming the field,
-    and an AI module turning a job into text under the names used today. It can't prove more than that."""
+    """The field is named by the route, which projects it for its author, and the attach command, which spends it. This catches
+    another module naming it, and an AI module turning a job into text under the names used today. It proves no more than that."""
     files = [path for folder in ("core", "services", "routes") for path in (BACKEND / folder).rglob("*.py")] + list(BACKEND.glob("*.py"))
     readers = sorted(str(path.relative_to(BACKEND)) for path in files if "certificate_answer" in path.read_text(encoding="utf-8"))
-    assert readers == ["routes/ai_assistant.py"]
+    assert readers == ["core/document_editor_commands.py", "routes/ai_assistant.py"]
     whole_job = re.compile(r"(?:json\.dumps|str)\(\s*(?:job|_job_projection\()")
     assert not [str(path.relative_to(BACKEND)) for path in files if path.name.startswith("ai_") and whole_job.search(path.read_text(encoding="utf-8"))]
 
@@ -174,6 +175,70 @@ def test_the_page_finds_the_question_the_server_asks():
     source = (BACKEND.parent / "frontend/src/components/CertificateVetName.jsx").read_text(encoding="utf-8")
     prefix = re.search(r'text\.startsWith\("([^"]+)"\)', source).group(1)
     assert VET_NAME_QUESTION.startswith(prefix)
+
+
+def _answered(db, job_id="job_1", source_id="src_1", name=NAME, typed_at=None, certificate=None, **over):
+    typed_at = typed_at or datetime.now(timezone.utc).isoformat()
+    db["ai_draft_sources"].rows.append({"id": source_id, "barn_id": "barn_1", "user_id": "u_1", "status": "uploaded"})
+    db["ai_draft_jobs"].rows.append({
+        **_job(FakeDb(), certificate=certificate or {"type": "coggins", "veterinarian_name": None, "veterinarian_name_clear": False}),
+        "id": job_id, "source_id": source_id, "updated_at": typed_at,
+        "certificate_answer": {"veterinarian_name": name, "entry": "typed", "typed_at": typed_at, **over.pop("answer", {})}, **over})
+
+
+def _offers(db, user=USER):
+    with TestClient(app_for(db, user)) as client:
+        return client.get("/api/ai/draft-jobs/certificate-answers").json()["answers"]
+
+
+def test_an_unused_answer_is_offered_to_its_author_alone():
+    db = FakeDb()
+    _answered(db, certificate={"type": "health_certificate", "veterinarian_name": None, "veterinarian_name_clear": False})
+    assert [(row["job_id"], row["veterinarian_name"], row["certificate_type"]) for row in _offers(db)] == [("job_1", NAME, "health_certificate")]
+    assert list(_offers(db)[0]) == ["job_id", "veterinarian_name", "certificate_type", "typed_at"]
+    assert _offers(db, {**USER, "id": "someone_else"}) == []
+    assert _offers(db, {**USER, "barn_id": "barn_2"}) == []
+    assert _offers(db, {**USER, "role": "rider"}) != [] and _offers(db, {**USER, "id": "a_rider", "role": "rider"}) == []
+
+
+def test_a_follow_up_offers_the_latest_answer_once():
+    db = FakeDb()
+    _answered(db, job_id="older", name="Dr. Older", typed_at="2026-11-07T01:00:00+00:00")
+    _answered(db, job_id="newer", name="Dr. Newer", typed_at="2026-11-07T02:00:00+00:00")
+    for row in db["ai_draft_jobs"].rows:
+        row["certificate_answer"]["typed_at"] = datetime.now(timezone.utc).isoformat() if row["id"] == "newer" else (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+    assert [row["job_id"] for row in _offers(db)] == ["newer"]
+
+
+@pytest.mark.parametrize("over", [{"answer": {"filed_document_id": "hdoc_1"}}, {"review_status": "rejected"}, {"deleted_at": "2026-11-07T00:00:00+00:00"}])
+def test_a_spent_rejected_or_removed_answer_is_not_offered(over):
+    db = FakeDb()
+    _answered(db, **over)
+    assert _offers(db) == []
+
+
+def test_an_old_answer_stops_being_offered():
+    db = FakeDb()
+    _answered(db, job_id="old", source_id="s1", typed_at=(datetime.now(timezone.utc) - timedelta(days=31)).isoformat())
+    _answered(db, job_id="new", source_id="s2", typed_at=(datetime.now(timezone.utc) - timedelta(days=29)).isoformat())
+    assert [row["job_id"] for row in _offers(db)] == ["new"]
+
+
+def test_at_most_five_are_offered_newest_first():
+    db = FakeDb()
+    now = datetime.now(timezone.utc)
+    for index in range(7):
+        _answered(db, job_id=f"j{index}", source_id=f"s{index}", typed_at=(now - timedelta(hours=index)).isoformat())
+    assert [row["job_id"] for row in _offers(db)] == ["j0", "j1", "j2", "j3", "j4"]
+
+
+def test_a_name_already_on_a_document_can_only_be_corrected_there():
+    db = FakeDb()
+    _answered(db, answer={"filed_document_id": "hdoc_1"})
+    job = db["ai_draft_jobs"].rows[0]
+    with TestClient(app_for(db, USER)) as client:
+        assert _post(client, job).status_code == 409
+    assert job["certificate_answer"]["veterinarian_name"] == NAME
 
 
 def test_a_document_says_its_issuer_was_typed_only_when_there_is_one():

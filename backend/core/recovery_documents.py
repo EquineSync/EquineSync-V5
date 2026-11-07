@@ -5,7 +5,7 @@ from core.permissions import require_permission
 from core.tenancy import resolve_barn_id
 
 FORM_FIELDS={
- 'document_editor_upload':{'kind','title','issued_at','expires_at','issuer','supersedes_document_id','correction_reason'},
+ 'document_editor_upload':{'kind','title','issued_at','expires_at','issuer','certificate_job_id','supersedes_document_id','correction_reason'},
  'document_editor_request':{'kind','note','due_date'},
  'document_editor_reason':{'reason','action','document_id'},
  'document_editor_scan':{'document_type','horse_name','linked_module','notes'},
