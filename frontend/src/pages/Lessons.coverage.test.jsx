@@ -7,6 +7,7 @@ jest.mock('../lib/api',()=>({api:{get:jest.fn(),post:jest.fn()},fmtDate:s=>s,fmt
 jest.mock('../context/AuthContext',()=>({useAuth:jest.fn()}));
 jest.mock('../components/TrainerPackagesPanel',()=>()=>null);
 jest.mock('../components/ScheduleChangeProposalPanel',()=>()=>null);
+jest.mock('../components/LessonRequestQueue',()=>()=>null);
 jest.mock('../components/QuickAddSheet',()=>()=>null);
 const mockSaved=new Map();
 const mockPreserve=jest.fn();
