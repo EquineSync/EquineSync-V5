@@ -2918,7 +2918,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             },
             "recent_owner_requests":recent_requests,
             # Founder C103: the screen hides an owner's writes from a minor; a minor leasing the horse keeps theirs.
-            "owner_writes_closed": await _owner_writes_closed(user, horse),
+            "owner_writes_closed": await fd08.owner_writes_closed(db, user, horse),
             # Starting a transfer is narrower: someone on an owner record can ask the barn, and can't start one.
             "transfer_closed": not await fd08.may_write_as_owner(db, user, horse),
             "request_options": {
@@ -2944,21 +2944,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Not found.")
         return horse
 
-    async def _owner_writes_closed(user, horse) -> bool:
-        """Founder C103: a lease stands by itself; an owner's request needs an adult. A verified guardian isn't an owner
-        here. Someone on an owner record has no write through ``may_write_as_owner``, so an adult there is read by age."""
-        if await is_active_lessee(db, user, horse):
-            return False
-        if fd08.is_owner_of(user, horse):
-            return not await fd08.may_write_as_owner(db, user, horse)
-        barn_id = horse.get("barn_id") or ""
-        if not await fd08._on_owner_record(db, user.get("id"), horse) or not await fd08.known_minor(db, user.get("id"), barn_id):
-            return False
-        # Someone of unknown age may be an adult, and a guardian acts for their ward. A known minor doesn't, for anyone.
-        return await fd08._known_minor(db, user.get("id"), barn_id) or not await _is_known_guardian_for(user, horse)
-
     async def _refuse_a_minor_owner(user, horse):
-        if await _owner_writes_closed(user, horse):
+        if await fd08.owner_writes_closed(db, user, horse):
             raise HTTPException(403, fd08.MINOR_OWNER_MESSAGE)
 
     def _owner_request_ack(row, *, replayed=False):

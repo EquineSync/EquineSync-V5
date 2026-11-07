@@ -317,6 +317,23 @@ async def _on_owner_record(db, uid: str, horse: Dict[str, Any]) -> bool:
     return bool(found)
 
 
+async def owner_writes_closed(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Founder C103: a lease stands by itself; an owner's request needs an adult. A verified guardian isn't an owner
+    here. Someone on an owner record has no write through ``may_write_as_owner``, so an adult there is read by age."""
+    from core import care_item_instructions as cii
+    from core.provider_lessee_reads import is_active_lessee
+    if await is_active_lessee(db, user, horse):
+        return False
+    if is_owner_of(user, horse):
+        return not await may_write_as_owner(db, user, horse)
+    barn_id = horse.get("barn_id") or ""
+    if not await _on_owner_record(db, user.get("id"), horse) or not await known_minor(db, user.get("id"), barn_id):
+        return False
+    # Someone of unknown age may be an adult, and a guardian acts for their ward. A known minor doesn't, for anyone.
+    return await _known_minor(db, user.get("id"), barn_id) \
+        or not await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+
+
 async def asks_from_an_owner_record(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     """For a request gate that reads the horse's own fields: an adult on an owner record owns it too (FF-07-R001). A minor
     there is refused here, with the reason, so an editor refuses before it claims a receipt (C103)."""

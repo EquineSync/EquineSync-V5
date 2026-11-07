@@ -14,6 +14,7 @@ CARE_QUESTION = {"request_type": "question", "message": "Is she eating well?"}
 
 
 def _on_record(db, uid, role="horse_owner", field="user_id", **person):
+    """A legacy or imported row: today's routes write no person onto an owner record, and the rules still read them."""
     if not db.users.find_one({"id": uid}):
         db.users.insert_one({**_person(uid, role, minor_status="adult"), **person})
     db.owners.insert_one({"id": f"rec_{uid}", "barn_id": BARN, "name": "Record", field: uid})
@@ -161,6 +162,7 @@ def test_a_rider_on_a_record_requests_through_the_portal(client, isolated_app_da
 
 @pytest.mark.parametrize("action,kind,fields", [("create_owner_request", "grooming", {}), ("create", "arena_use", ARENA)])
 def test_a_minor_on_a_record_is_refused_before_the_receipt(client, isolated_app_database, action, kind, fields):
+    """The age is recorded after the record was named, as naming a minor's record is itself refused."""
     from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
     db = isolated_app_database
     _seed(db, client)
@@ -242,3 +244,18 @@ def test_a_new_owner_through_a_record_comes_off_the_removed_list(client, isolate
     assert db.horses.find_one({"id": "h_adult"})["removed_custodian_user_ids"] == []
     assert "h_adult" in _listed(client, "buyer")
     assert client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("buyer")).status_code == 200
+
+
+@pytest.mark.parametrize("uid,role,horse", [("minor", "horse_owner", "h_minor"), ("guardian", "parent", "h_ward")])
+def test_a_refused_owner_request_never_claims_a_receipt(client, isolated_app_database, uid, role, horse):
+    """A minor named on the horse, and a minor who guards a co-owner, as the shared refusal runs before the claim."""
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.update_one({"id": "guardian"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.owners.insert_one({"id": "rec_guardian", "barn_id": BARN, "name": "Guardian", "user_id": "guardian"})
+    db.horses.insert_one({"id": "h_ward", "barn_id": BARN, "name": "Ward's", "status": "active", "owner_id": "minor", "secondary_owner_ids": ["rec_guardian"]})
+    refused = _portal_request(client, horse, uid, role)
+    assert refused.status_code == 403
+    assert refused.json()["detail"]["message"] == "A minor can't do this as an owner. Ask your guardian or the barn."
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0

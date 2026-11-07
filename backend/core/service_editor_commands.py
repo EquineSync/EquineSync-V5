@@ -98,7 +98,10 @@ def register_owner(router,db,get_current_user,create_callback,receipt_callback):
     def data(body,request_id):
         return {'request_type':'appointment_request' if body.type in {'lesson','hauling','show_prep'} else 'care_follow_up','message':'Service type: '+body.type.replace('_',' ')+ ('\nDetails: '+body.details.strip() if body.details.strip() else ''),'preferred_contact':'app','request_id':request_id,**({'service_type':body.type} if body.type in {'lesson','hauling','show_prep'} else {})}
     async def preflight(body,user,context,base):
-        await verify_source(db,user,base);await authorize_horse(db,user,body.horse_id)
+        await verify_source(db,user,base);horse=await authorize_horse(db,user,body.horse_id)
+        # The callback refuses this too, after the claim: here the form stays free, for a minor named on the horse as well.
+        from core import leasee_grants
+        if await leasee_grants.owner_writes_closed(db,user,horse):raise HTTPException(403,leasee_grants.MINOR_OWNER_MESSAGE)
         if user.get('role') not in {'horse_owner','parent'} or body.type not in {'extra_ride','grooming','body_clip','hand_walk','lesson','hauling','show_prep'}:raise HTTPException(422,'Use an authorized owner care request type')
         if body.type=='lesson':
             from core import lesson_booking_requests
