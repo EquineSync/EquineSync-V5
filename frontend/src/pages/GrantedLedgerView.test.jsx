@@ -27,7 +27,8 @@ test("it reads the share signed in, through the app, and shows each section it w
   mount();
   expect(await screen.findByRole("heading", { name: "Bella" })).toBeInTheDocument();
   expect(api.get).toHaveBeenCalledWith("/horses/h1/ledger-view", { params: { grant_id: "g1" } });
-  expect(screen.getByTestId("ledger-view-medications")).toHaveTextContent("Bute · 1 g · daily");
+  // The title line, then the details line: textContent joins them with no separator.
+  expect(screen.getByTestId("ledger-view-medications")).toHaveTextContent("Bute1 g · Daily");
   expect(screen.getByTestId("ledger-view-farrier-history")).toHaveTextContent("Trim · 2026-10-01");
   // Every material section is shown, an empty one says so, as the no-hide rule says they're always part of a share.
   expect(screen.getByTestId("ledger-view-vet-records")).toHaveTextContent("None recorded.");
