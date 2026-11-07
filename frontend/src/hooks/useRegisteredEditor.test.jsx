@@ -167,13 +167,14 @@ function ModuleHarness({ adapter = "workspace_module" }) {
 const mockSetBase = jest.fn();
 const notSaved = (body, adapter = "workspace_module") => ({ state: "rejected", request_id: body.request_id, adapter, action: "update",
   rejection_code: "module_action_not_applied", requires_source_review: true, message: "This overlaps another block in this arena." });
-test("a workspace action the server proves saved nothing is released, with its reason, and the source must be reviewed", async () => {
+test("a workspace action the server proves saved nothing is released, with its reason, and the records are read again", async () => {
   api.post.mockImplementation((url, body) => Promise.resolve({ data: notSaved(body) }));
   render(<ModuleHarness />);
   fireEvent.click(screen.getByText("Submit"));
   await screen.findByText("This overlaps another block in this arena.");
   expect(screen.getByText("clear")).toBeInTheDocument();
-  expect(mockSetBase).toHaveBeenCalledWith("review-required-after-rejected-payment");
+  expect(mockSetBase).toHaveBeenLastCalledWith("");  // the workspace editor reads the records again
+  expect(recovery.preserve).toHaveBeenLastCalledWith(expect.objectContaining({ baseVersion: "", pendingCreate: null }));
   expect(done).not.toHaveBeenCalled();
 });
 test("the same receipt for another adapter is not trusted: the action stays held", async () => {

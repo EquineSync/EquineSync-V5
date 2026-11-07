@@ -3737,7 +3737,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 rows = await workspace_module_source(user, context)
                 if commands.version(rows) != base: raise HTTPException(409, "The current record changed.")
             except HTTPException as refusal:
-                if 400 <= refusal.status_code < 500: raise nothing_saved(refusal) from refusal
+                if 400 <= refusal.status_code < 500 and context["subject_id"] in SAVES_THAT_MARK_THEIR_WRITE:
+                    raise nothing_saved(refusal) from refusal
                 raise
             target = next(row for row in rows if row["id"] == parsed.target_id)
             request.state.editor_record_version = commands.version(target)

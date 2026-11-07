@@ -82,7 +82,8 @@ def test_execute_own_check_refusing_after_the_claim_is_released(client, db, monk
     body = released(act(client, "arena-schedule", "update", made["id"], {"status": "maintenance"}, "rel-0001"), db, "rel-0001", client)
     assert body["message"] == "This overlaps another block in this arena."
     assert db.arena_schedule_blocks.find_one({"id": made["id"]})["data"]["status"] == "reserved"
-    assert act(client, "arena-schedule", "update", made["id"], {"status": "maintenance"}, "rel-0002").status_code == 200
+    again = act(client, "arena-schedule", "update", made["id"], {"status": "maintenance"}, "rel-0002")
+    assert again.status_code == 200 and again.json()["state"] == "completed", again.text  # the page is free again
 
 
 def test_a_refusal_inside_the_arena_transaction_is_released(client, db, monkeypatch):
@@ -96,7 +97,7 @@ def test_a_refusal_inside_the_arena_transaction_is_released(client, db, monkeypa
     assert db.arena_schedule_blocks.find_one({"id": made["id"]})["data"]["status"] == "reserved"
 
 
-def test_an_arena_archive_refused_inside_its_transaction_is_released(client, db, monkeypatch):
+def test_an_arena_archive_the_admission_refuses_is_released(client, db, monkeypatch):
     from core import arena_admission
     made = client.post(BLOCKS, headers=h(), json={"data": booking()}).json()
     async def refuse(*args, **kwargs):
@@ -139,13 +140,40 @@ def test_a_page_whose_save_is_not_listed_stays_held(client, db, monkeypatch):
     held(act(client, "equipment", "update", "eq_1", {"condition": "repair"}, "rel-0008"), db, "rel-0008")
 
 
-def test_a_proof_that_does_not_match_the_claim_stays_held(client, db, monkeypatch):
+@pytest.mark.parametrize("tamper", [{"target_id": "another_block"}, {"extra": "field"}])
+def test_a_proof_that_does_not_match_the_claim_stays_held(client, db, monkeypatch, tamper):
     from core import arena_admission, editor_commands
     made = client.post(BLOCKS, headers=h(), json={"data": booking()}).json()
     real = editor_commands.ModuleActionNotApplied
     class Tampered(real):
         def __init__(self, proof, detail):
-            super().__init__({**proof, "target_id": "another_block"}, detail)
+            super().__init__({**proof, **tamper}, detail)
     monkeypatch.setattr(editor_commands, "ModuleActionNotApplied", Tampered)
     refuse_on_call(monkeypatch, arena_admission, "classify", 2, HTTPException(409, "Overlap."))
     held(act(client, "arena-schedule", "update", made["id"], {"status": "maintenance"}, "rel-0009"), db, "rel-0009")
+
+
+def test_an_equipment_archive_refused_by_its_loan_check_in_the_save_is_released(client, db, monkeypatch):
+    from core import tack_loans
+    refuse_on_call(monkeypatch, tack_loans, "check_archive", 3,  # preflight, execute's preflight, then archive_record
+                   HTTPException(409, "This item is out on loan. Record its return before archiving it."))
+    released(act(client, "equipment", "archive", "eq_1", {}, "rel-0010"), db, "rel-0010", client, "archive")
+    assert "archived_at" not in db.equipment_items.find_one({"id": "eq_1"})
+
+
+def test_an_equipment_archive_undone_after_its_write_stays_held(client, db, monkeypatch):
+    from core import tack_loans
+    async def undo(*args, **kwargs):
+        raise HTTPException(409, "This item went out on loan while it was being archived.")
+    monkeypatch.setattr(tack_loans, "undo_archive_if_on_loan", undo)
+    held(act(client, "equipment", "archive", "eq_1", {}, "rel-0011"), db, "rel-0011")
+    assert "archived_at" in db.equipment_items.find_one({"id": "eq_1"})  # the write happened
+
+
+def test_a_page_not_listed_is_held_even_when_execute_own_check_refuses(client, db, monkeypatch):
+    from core import arena_admission
+    from routes import backlog
+    made = client.post(BLOCKS, headers=h(), json={"data": booking()}).json()
+    monkeypatch.setattr(backlog, "SAVES_THAT_MARK_THEIR_WRITE", frozenset({"equipment"}))
+    refuse_on_call(monkeypatch, arena_admission, "classify", 2, HTTPException(409, "Overlap."))
+    held(act(client, "arena-schedule", "update", made["id"], {"status": "maintenance"}, "rel-0012"), db, "rel-0012")
