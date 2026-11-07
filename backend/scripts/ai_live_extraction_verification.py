@@ -65,6 +65,9 @@ class _Collection:
                 row.update((update or {}).get("$set", {}))
                 return
 
+    async def count_documents(self, query, **kwargs):
+        return sum(1 for row in self.rows if all(row.get(k) == v for k, v in (query or {}).items()))
+
     def find(self, query, projection=None, **kwargs):
         return _Cursor([
             _project(row, projection)
@@ -110,6 +113,12 @@ class _Db(dict):
         if name not in self:
             self[name] = _Collection()
         return dict.__getitem__(self, name)
+
+    def __getattr__(self, name):
+        # db.riders as well as db["riders"], as Motor allows (young-rider name withholding reads riders).
+        if name != "riders":
+            raise AttributeError(name)
+        return self[name]
 
 
 def _project(row, projection):

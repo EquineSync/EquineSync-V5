@@ -113,7 +113,7 @@ def test_a_day_plan_name_at_the_limit_leaves_no_fragment(monkeypatch):
     monkeypatch.setenv("AI_FEATURES", "assistant_day_plan")
     db, extractor, client = day_plan.setup()
     db.riders.rows = [dict(row) for row in MINORS]
-    db.shift_handoff_reports.rows[0]["data"]["summary"] = "Hay first. " * 90 + "Katherine rode today"
+    db.shift_handoff_reports.rows[0]["data"]["summary"] = "Hay first. " * 90 + "xxxxx Katherine rode today"   # 1000 falls in the name
     day_plan.prepare(client)
     assert "Kath" not in extractor.calls[0]["text"]
 
@@ -138,3 +138,19 @@ def test_a_briefing_name_at_the_limit_leaves_no_fragment(monkeypatch):
     db.shift_handoff_reports.rows[0]["data"]["summary"] = "x " * 996 + "Katherine rode"
     briefing.prepare(client)
     assert "Kath" not in extractor.calls[0]["text"]
+
+
+def test_a_shift_change_section_is_masked_before_it_is_dumped():
+    from core.ai_minor_names import redactor
+    from core.ai_shift_changes import _render
+    clean = redactor(MINORS)
+    assert "Mia" not in _render({"notes": "Hay first\nMia rides at noon"}, clean)
+    assert "Lowe" not in _render(["a\tLowe"], clean)
+    assert _render("Mia rides", clean) == "the rider rides"
+    assert _render(4, clean) == 4 and _render(None, clean) is None
+
+
+@pytest.mark.parametrize("cap", ["core.ai_shift_briefings", "core.ai_equipment_comparison"])
+def test_a_cap_before_masking_keeps_whole_words(cap):
+    import importlib
+    assert importlib.import_module(cap)._text("Hay first and Katherine rode", 21) == "Hay first and"
