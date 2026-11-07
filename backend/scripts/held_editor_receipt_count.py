@@ -1,31 +1,35 @@
 #!/usr/bin/env python3
-"""Read-only count: editor actions held for good, before deciding whether to clear any (lead, 7 Nov 2026).
+"""Read-only count: editor actions still pending, and which of them can never settle (lead, 7 Nov 2026).
 
-An editor action that failed after its receipt was claimed stays ``pending``: "Check saved action" can't finish it, and
-the person's page keeps that action held. #1213 and #1222 stop refusals made before a write from doing that on Arena
-Schedule, Equipment and Add People, but receipts held before them stay held. This script tells the founder how many
-there are, where and how old, so the lead can decide whether clearing them (option B of the sizing note) is worth
-building. It writes nothing and has no apply step.
+An editor action that failed after its receipt was claimed stays ``pending``. For most adapters that is "not yet
+confirmed": they register a recovery that completes the receipt on the next check if the effect landed. The workspace
+adapters (``NO_RECOVERY``: Arena Schedule and Equipment's module actions, and Add People's invitations) register none,
+so their pending receipts are held for good: "Check saved action" can't finish them and the page keeps them held.
+#1213 and #1222 stop refusals made before a write from doing that, but receipts held earlier stay. This tells the
+founder how many there are, where and how old, so the lead can decide whether clearing them (option B of the sizing
+note) is worth building. It writes nothing and has no apply step.
 
 FOUNDER-RUN ONLY, through ``scripts/prod_held_editor_receipt_count.sh`` in the shared notes, which reads the read-only
 connection from 1Password: never put it on a command line. It imports no app code and runs under ``python -I``. It
-prints barn ids, adapter and action names, and for module actions the page name; never request ids, person ids,
-fingerprints, form data or dates.
+prints barn ids, adapter and action names, rejection codes and, for module actions, the page name; never request ids,
+person ids, fingerprints, form data or dates.
 
 Per barn, adapter and action, each receipt counts in exactly one of:
-- ``pending_under_1h``, ``pending_1h_to_1d``, ``pending_over_1d``: held, by how long ago it started. Under an hour may
-  still be running;
-- ``pending_no_time``: held, with no readable start time;
+- ``pending_under_5m``: a request runs for seconds, so this may still be running;
+- ``pending_5m_to_1d``, ``pending_1d_or_more``: pending, by how long ago it started;
+- ``pending_future`` (a start time ahead of now: clock skew) and ``pending_no_time`` (none readable);
 - ``released``: rejected by #1213/#1222 as nothing saved (``module_action_not_applied``);
-- ``rejected_other``: rejected with another proof (an invoice or lesson no-effect);
-- ``completed``;
-- ``other_state``: any other state.
-``by_page`` repeats the held counts for ``workspace_module`` by page (``arena-schedule``, ``equipment``).
+- ``rejected_other``: rejected with another proof; ``rejected_codes`` names them;
+- ``completed``; ``other_state``.
+``can_recover`` says whether the adapter settles a pending receipt on check. ``held_for_good`` in the totals adds up the
+pending receipts of adapters that can't, five minutes old or more. ``by_page`` repeats those for ``workspace_module``.
+``NO_RECOVERY`` restates core/editor_commands registrations without importing them: re-check it if an adapter changes.
 """
 from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import warnings
 from collections import defaultdict
@@ -33,8 +37,11 @@ from datetime import datetime, timezone
 
 COLLECTION = "registered_editor_command_receipts"
 RELEASED_CODE = "module_action_not_applied"
-HELD = ("pending_under_1h", "pending_1h_to_1d", "pending_over_1d", "pending_no_time")
-COUNTS = ("receipts", *HELD, "released", "rejected_other", "completed", "other_state")
+NO_RECOVERY = frozenset({"workspace_module", "workspace_invite", "workspace_invite_action"})
+PENDING = ("pending_under_5m", "pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")
+STALE = ("pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")  # not a request still running
+COUNTS = ("receipts", *PENDING, "released", "rejected_other", "completed", "other_state")
+CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")  # rejection codes are fixed constants; anything else prints as "other"
 PROJECTION = {"_id": 0, "barn_id": 1, "adapter": 1, "action": 1, "state": 1, "rejection_code": 1, "started_at": 1,
               "context.subject_id": 1}
 
@@ -52,8 +59,10 @@ def _age_band(started, now):
         return "pending_no_time"
     if at.tzinfo is None:
         at = datetime.combine(at.date(), at.time(), tzinfo=timezone.utc)  # no zone: read as UTC
-    hours = (now - at).total_seconds() / 3600
-    return "pending_under_1h" if hours < 1 else "pending_1h_to_1d" if hours < 24 else "pending_over_1d"
+    seconds = (now - at).total_seconds()
+    if seconds < 0:
+        return "pending_future"
+    return "pending_under_5m" if seconds < 300 else "pending_5m_to_1d" if seconds < 86400 else "pending_1d_or_more"
 
 
 def outcome(row, now):
@@ -68,6 +77,7 @@ def outcome(row, now):
 def count(db, now=None):
     now = now or datetime.now(timezone.utc)
     out = defaultdict(lambda: defaultdict(int))
+    codes = defaultdict(lambda: defaultdict(int))
     pages = defaultdict(lambda: defaultdict(int))
     for row in db[COLLECTION].find({}, PROJECTION):
         barn, adapter, action = _name(row.get("barn_id")), _name(row.get("adapter")), _name(row.get("action"))
@@ -75,12 +85,21 @@ def count(db, now=None):
         key = f"{barn} / {adapter} / {action}"
         out[key]["receipts"] += 1
         out[key][result] += 1
-        if adapter == "workspace_module" and result in HELD:
+        if result == "rejected_other":
+            code = row.get("rejection_code")
+            codes[key][code if isinstance(code, str) and CODE.match(code) else "other"] += 1
+        if adapter == "workspace_module" and result in PENDING:
             page = (row.get("context") or {}).get("subject_id")
             pages[f"{barn} / {_name(page)}"][result] += 1
-    return {"by_barn_adapter_action": {key: {k: counts[k] for k in COUNTS} for key, counts in sorted(out.items())},
-            "by_page": {key: {k: counts[k] for k in HELD} for key, counts in sorted(pages.items())},
-            "totals": {k: sum(c[k] for c in out.values()) for k in COUNTS}}
+    rows = {}
+    for key, counts in sorted(out.items()):
+        adapter = key.split(" / ")[1]
+        rows[key] = {**{k: counts[k] for k in COUNTS}, "can_recover": adapter not in NO_RECOVERY,
+                     "rejected_codes": dict(sorted(codes[key].items()))}
+    held = sum(c[k] for key, c in out.items() if key.split(" / ")[1] in NO_RECOVERY for k in STALE)
+    return {"by_barn_adapter_action": rows,
+            "by_page": {key: {k: counts[k] for k in PENDING} for key, counts in sorted(pages.items())},
+            "totals": {**{k: sum(c[k] for c in out.values()) for k in COUNTS}, "held_for_good": held}}
 
 
 def main() -> int:
