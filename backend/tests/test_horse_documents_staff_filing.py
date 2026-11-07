@@ -105,6 +105,69 @@ def test_staff_correct_only_what_staff_filed_and_the_owner_sees_the_filer_in_his
         assert body["can_correct"] is True and "can_correct_staff_filed_only" not in body, who
 
 
+def _intent(client, world, **body):
+    r = client.post(f"/api/horses/{world['hid']}/documents/upload-intent", json={**PDF, "kind": "coggins_eia", **body}, headers=world["mgr"])
+    assert r.status_code == 201, r.text
+    return r.json()["document"]
+
+
+def _confirm(client, world, doc_id):
+    return client.post(f"/api/horses/{world['hid']}/documents/{doc_id}/confirm", json={"byte_size": PDF["byte_size"]}, headers=world["mgr"])
+
+
+def test_a_notice_lost_to_a_failure_part_way_is_sent_by_the_retry_and_never_twice(client, world, on, monkeypatch):
+    """Two owners; the notice to the one told last (owners are told in id order) fails once. The confirmation that failed leaves its side effects pending,
+    and the retry sends the missing notice without a second copy of the first."""
+    from core import in_app_notices
+    db = world["db"]
+    second = client.get("/api/auth/me", headers=world["other"]).json()["id"]
+    db.horses.update_one({"id": world["hid"]}, {"$set": {"secondary_owner_ids": [second]}})
+    first, last = sorted([world["owner_id"], second])
+    real, failed = in_app_notices.update_one, []
+
+    async def flaky(db_, filter_, update, **kw):
+        if filter_.get("_id", "").endswith(":" + last) and not failed:
+            failed.append(filter_["_id"])
+            raise RuntimeError("notice store unavailable")
+        return await real(db_, filter_, update, **kw)
+    monkeypatch.setattr(in_app_notices, "update_one", flaky)
+    doc = _intent(client, world, issuer=VET)
+    with pytest.raises(RuntimeError):
+        _confirm(client, world, doc["id"])
+    assert failed and db.horse_documents.find_one({"id": doc["id"]})["side_effects_pending"] is True
+    assert [n["user_id"] for n in db.notifications.find({"event_type": hdocs.FILED_FOR_OWNER_EVENT})] == [first]
+    for _ in range(2):   # the retry finishes it; a later one finds nothing left to do
+        assert _confirm(client, world, doc["id"]).status_code == 200
+    told = sorted(n["user_id"] for n in db.notifications.find({"event_type": hdocs.FILED_FOR_OWNER_EVENT}))
+    assert told == [first, last]
+    assert "side_effects_pending" not in db.horse_documents.find_one({"id": doc["id"]})
+
+
+def test_a_pending_side_effect_reruns_without_a_second_notice(client, world, on):
+    db = world["db"]
+    doc = _upload(client, world["mgr"], world["hid"], issuer=VET)
+    db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"side_effects_pending": True}})
+    assert _confirm(client, world, doc["id"]).status_code == 200
+    assert len(_owner_notices(db, world["owner_id"])) == 1
+
+
+def test_staff_cannot_correct_another_barns_filing_after_the_horse_moved(client, world, on):
+    db, hid = world["db"], world["hid"]
+    earlier = _upload(client, world["mgr"], hid, kind="cvi", issuer=VET)
+    db.horse_documents.update_one({"id": earlier["id"]}, {"$set": {"barn_id": "barn_before_the_move"}})
+    r = client.post(f"/api/horses/{hid}/documents/upload-intent", headers=world["mgr"],
+                    json={**PDF, "kind": "cvi", "supersedes_document_id": earlier["id"], "correction_reason": "Clearer scan"})
+    assert r.status_code == 403 and "only a document barn staff filed" in r.text
+
+
+def test_a_staff_upload_started_while_on_does_not_confirm_once_filing_is_off(client, world, on, monkeypatch):
+    doc = _intent(client, world)
+    monkeypatch.delenv(hdocs.STAFF_FILING_ENV)
+    assert _confirm(client, world, doc["id"]).status_code == 403
+    assert world["db"].horse_documents.find_one({"id": doc["id"]})["status"] == hdocs.STATUS_PENDING
+    assert _owner_notices(world["db"], world["owner_id"]) == []
+
+
 def test_a_staff_filing_with_no_issuer_says_so(client, world, on):
     _upload(client, world["mgr"], world["hid"], kind="vaccination_certificate")
     (notice,) = _owner_notices(world["db"], world["owner_id"])

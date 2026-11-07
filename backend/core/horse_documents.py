@@ -249,9 +249,10 @@ def require_uploader(viewer: str, user: Optional[Dict[str, Any]] = None) -> None
         raise HTTPException(403, "Only the horse's owner, or a provider on the owner's behalf, can add a horse document.")
 
 
-def require_may_correct(viewer: str, prior: Dict[str, Any]) -> None:
-    """Barn staff correct only what barn staff filed: never the owner's or a provider's document."""
-    if viewer == VIEWER_FACILITY and prior.get("uploaded_by_role") != VIEWER_FACILITY:
+def require_may_correct(viewer: str, prior: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    """Barn staff correct only what their own barn's staff filed: never the owner's or a provider's document, nor one
+    another barn's staff filed before the horse moved."""
+    if viewer == VIEWER_FACILITY and (prior.get("uploaded_by_role") != VIEWER_FACILITY or prior.get("barn_id") != horse.get("barn_id")):
         raise HTTPException(403, "Barn staff can correct only a document barn staff filed.")
 
 
@@ -259,7 +260,8 @@ async def uploader_fields(db, horse: Dict[str, Any], viewer: str) -> Dict[str, A
     """Barn staff's filing names the barn, so the owner sees whose staff filed it."""
     if viewer != VIEWER_FACILITY:
         return {}
-    barn = await db.barns.find_one({"id": horse.get("barn_id")}, {"_id": 0, "name": 1}) or {}
+    from core.tenancy import find_barn_doc   # the barn's one record, as the notice's barn label reads it
+    barn = await find_barn_doc(db, horse.get("barn_id"), {"_id": 0, "name": 1}) or {}
     return {"uploaded_by_barn_name": (barn.get("name") or "").strip()[:160] or None}
 
 
@@ -292,7 +294,7 @@ async def create_upload_intent(
             raise HTTPException(404, "The document to correct was not found on this horse")
         if not (correction_reason or "").strip():
             raise HTTPException(422, "A correction needs its reason")
-        require_may_correct(viewer, supersedes)
+        require_may_correct(viewer, supersedes, horse)
         kind = supersedes.get("kind") or kind
     if kind in GATE_B_KINDS:
         raise HTTPException(422, "Laboratory reports, imaging and clinical results are part of the veterinary record, not a horse document.")
@@ -427,12 +429,16 @@ async def _after_upload(db, user: Dict[str, Any], horse: Dict[str, Any], row: Di
         if done:
             await _coll(db).update_one({"id": document_id}, {"$set": {"request_id": done["id"]}})
     if row.get("uploaded_by_role") == VIEWER_FACILITY:
-        # Barn staff filed it for the owner: the owner is told once (compare-and-set, as a request's fulfilment is).
-        told = await _coll(db).update_one({"id": document_id, "owner_told_at": {"$exists": False}}, {"$set": {"owner_told_at": uploaded_at}})
-        if getattr(told, "matched_count", 0) == 1:
-            await notify_users(db, owners_told_of_filing(horse, row), event_type=FILED_FOR_OWNER_EVENT,
-                               **filed_for_owner_notice(row, horse), barn_id=horse.get("barn_id"), resource_id=document_id,
-                               horse_ids=[horse.get("id")])
+        # Barn staff filed it for the owner: one notice per owner under a stable id, written on every run, so a retry
+        # after a failure part way sends the ones still missing and never a second copy.
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        notice = filed_for_owner_notice(row, horse)
+        for uid in owners_told_of_filing(horse, row):
+            nid = f"document-filed:{document_id}:{uid}"
+            await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
+                "_id": nid, "id": nid, "user_id": uid, "event_id": document_id, "event_type": FILED_FOR_OWNER_EVENT,
+                "category": "community_help", **notice, "task_id": None, "subject_horse_ids": [horse.get("id")],
+                "occurred_at": uploaded_at, "read_at": None, "created_at": uploaded_at, "barn_id": horse.get("barn_id")}}, upsert=True)
     await _coll(db).update_one({"id": document_id}, {"$unset": {"side_effects_pending": ""}})
 
 

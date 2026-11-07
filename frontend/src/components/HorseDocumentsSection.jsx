@@ -313,7 +313,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           <div className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted mb-1">History</div>
           {history.map((d) => (
             <div key={d.id} className="text-[11.5px] text-equine-inkMuted py-1" data-testid={`${testid}-history-${d.id}`}>
-              {d.title || d.kind_label}{addedBy(d)} · {d.status === "revoked" ? `revoked${d.revoked_by_name ? ` by ${d.revoked_by_name}` : ""}: ${d.revoke_reason}` : `replaced by a correction${d.superseded_at ? ` on ${fmtDate(d.superseded_at)}` : ""}`}
+              {d.title || d.kind_label}{d.issuer ? ` · ${d.issuer}${d.issuer_entry === "typed" ? " (as typed)" : ""}` : ""}{addedBy(d)} · {d.status === "revoked" ? `revoked${d.revoked_by_name ? ` by ${d.revoked_by_name}` : ""}: ${d.revoke_reason}` : `replaced by a correction${d.superseded_at ? ` on ${fmtDate(d.superseded_at)}` : ""}`}
             </div>
           ))}
         </div>

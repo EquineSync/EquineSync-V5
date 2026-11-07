@@ -125,6 +125,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def confirm_upload(horse_id: str, document_id: str, body: ConfirmIn, request: Request, user=Depends(get_current_user)):
         horse, viewer = await hdocs.resolve_horse_for_reader(db, user, horse_id)
         hdocs.refuse_minor_owner(viewer)
+        if viewer == hdocs.VIEWER_FACILITY:
+            hdocs.require_uploader(viewer, user)   # D-V11: a staff upload confirms only while staff filing is on
         doc = await hdocs.confirm_upload(db, user, horse, document_id, sha256=body.sha256, byte_size=body.byte_size)
         await audit.record(
             action="horse.document.uploaded", user=user, request=request, barn_id=doc["barn_id"],

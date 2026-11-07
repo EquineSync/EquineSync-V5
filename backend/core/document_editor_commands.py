@@ -63,7 +63,7 @@ async def attach_preflight(db,user,context,body):
     if body.supersedes_document_id:
         prior=await docs._document_on_horse(db,horse,body.supersedes_document_id)
         if prior.get('kind')!=body.kind or prior.get('status') not in {docs.STATUS_UPLOADED,docs.STATUS_DECLINED} or not body.correction_reason.strip():fail(409,'document_correction','Review the current document and explain its correction.')
-        docs.require_may_correct(viewer,prior)
+        docs.require_may_correct(viewer,prior,horse)
     return horse,viewer,private,item,metadata
 
 

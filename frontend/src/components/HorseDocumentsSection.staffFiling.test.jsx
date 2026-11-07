@@ -28,7 +28,7 @@ test("the owner sees who filed each document, in which role and barn, in the lis
   expect(screen.getByTestId("horse-documents-row-staff")).toHaveTextContent("filed by Sam Staff (barn staff, Willow Barn)");
   expect(screen.getByTestId("horse-documents-row-prov")).toHaveTextContent("added by Pat Farrier");
   expect(screen.getByTestId("horse-documents-row-mine")).not.toHaveTextContent(/added by|filed by/);
-  expect(screen.getByTestId("horse-documents-history-old")).toHaveTextContent("Coggins 2026 · filed by Sam Staff (barn staff, Willow Barn) · replaced by a correction on 2026-11-01");
+  expect(screen.getByTestId("horse-documents-history-old")).toHaveTextContent("Coggins 2026 · Dr. Ines Calder, DVM (as typed) · filed by Sam Staff (barn staff, Willow Barn) · replaced by a correction on 2026-11-01");
   // the owner corrects any of their horse's documents, as before
   ["staff", "prov", "mine"].forEach((id) => expect(screen.getByTestId(`horse-documents-correct-${id}`)).toBeInTheDocument());
 });
