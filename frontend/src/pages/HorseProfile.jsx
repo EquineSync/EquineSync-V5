@@ -131,7 +131,7 @@ function HorseProfileBody({id,user}) {
               {ROLE_GROUPS.locationBoard.includes(user?.role)
                 ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the facility board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
                 : <StatusPill tone="neutral">{horse.stall}</StatusPill>}
-              {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">{f}</StatusPill>)}
+              {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">Behavior: {String(f).replace(/_/g, " ")}</StatusPill>)}
             </div>
             <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>
           </div>

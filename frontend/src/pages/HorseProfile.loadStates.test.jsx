@@ -98,6 +98,14 @@ test("a record list shows loading until its read answers, then an empty read say
   expect(await screen.findByText("No records yet.")).toBeInTheDocument();
 });
 
+test("a behavior flag says it is one in words, beside the plain stall label", async () => {
+  serve({ "/horses/h-1": () => Promise.resolve({ data: { ...HORSE, stall: "Stall 12", behavior_flags: ["kicks", "food_aggression"] } }) });
+  mount();
+  expect(await screen.findByText("Behavior: kicks")).toHaveAttribute("data-tone", "warning");
+  expect(screen.getByText("Behavior: food aggression")).toBeInTheDocument();
+  expect(screen.getByText("Stall 12")).toHaveAttribute("data-tone", "neutral");
+});
+
 test("the overview's recent wellness shows a failed read rather than nothing", async () => {
   serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }), "/wellness": offline });
   mount();

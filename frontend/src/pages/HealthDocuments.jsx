@@ -19,20 +19,16 @@ const hasUsableExpiry = (expiresAt) =>
   typeof expiresAt === "string" && expiresAt.trim() !== "" &&
   Number.isFinite(new Date(expiresAt).getTime());
 
-const expiryTone = (expiresAt) => {
-  if (!hasUsableExpiry(expiresAt)) return "neutral";
-  const days = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86400000);
-  if (days < 0) return "critical";
-  if (days <= 30) return "warning";
-  return "success";
-};
+const EXPIRES_SOON_DAYS = 30;
 
-const expiryLabel = (expiresAt) => {
-  if (!hasUsableExpiry(expiresAt)) return "Expiration unknown";
+// One reading of the date, so the words and the dot can't disagree.
+const expiryStatus = (expiresAt) => {
+  if (!hasUsableExpiry(expiresAt)) return { tone: "neutral", label: "Expiration unknown" };
   const days = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86400000);
-  if (days < 0) return "expired";
-  if (days === 0) return "expires today";
-  return `${days}d left`;
+  if (days < 0) return { tone: "critical", label: "expired" };
+  if (days === 0) return { tone: "warning", label: "expires today" };
+  if (days <= EXPIRES_SOON_DAYS) return { tone: "warning", label: `expires soon · ${days}d left` };
+  return { tone: "success", label: `current · ${days}d left` };
 };
 
 export default function HealthDocuments() {
@@ -161,14 +157,15 @@ export default function HealthDocuments() {
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((record) => {
             const data = record.data || {};
+            const expiry = expiryStatus(data.expires_at);
             return (
               <Card key={record.id} hover={false} data-testid={`health-document-card-${record.id}`}>
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
-                    <div className="font-display text-2xl text-equine-ink truncate">{data.horse_name}</div>
+                    <div className="font-display text-2xl text-equine-ink truncate" title={data.horse_name}>{data.horse_name}</div>
                     <div className="text-[12.5px] text-equine-inkMuted capitalize">{(data.document_type || "document").replace(/_/g, " ")}</div>
                   </div>
-                  <StatusPill tone={expiryTone(data.expires_at)}>{expiryLabel(data.expires_at)}</StatusPill>
+                  <span className="shrink-0"><StatusPill tone={expiry.tone}>{expiry.label}</StatusPill></span>
                 </div>
                 <div className="space-y-2 text-[13px] text-equine-inkMuted">
                   <div>{hasUsableExpiry(data.expires_at) ? `Expires ${fmtDate(data.expires_at)}` : "Expiration date unavailable"}</div>
