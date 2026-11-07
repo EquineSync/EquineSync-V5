@@ -367,6 +367,10 @@ async def decide(db, user, booking_request_id: str, body: Dict[str, Any], *, req
     trainer = await lo.current_trainer(db, row["barn_id"], row["trainer_user_id"])
     if not lo._active_person(trainer):  # as when it was asked: never a lesson with a trainer who has left
         raise te._changed("trainer_unavailable", "The requested trainer is no longer current in this barn. Decline it with a reason.")
+    # A day off added after the request was made stops the approval, as it stops a new request: the trainer's days off on
+    # any of their active openings (lead, 7 Nov). Fixed words naming no one. A replay was answered above, before this.
+    if row["date"] in (await lo.trainer_blackouts(db, row["barn_id"], [row["trainer_user_id"]])).get(row["trainer_user_id"], set()):
+        raise te._changed("blackout", "That day is now a day off. Remove the day off to book it.", _view(row, staff=True))
     await _indexes(db)
     from core import lesson_booking_writer
     fields = {**lesson, "rider_id": row["rider_id"], "trainer_id": row["trainer_user_id"],
