@@ -3,6 +3,13 @@
 barn's originals, whose untravelled fields (a vet bill's cost) stay with that barn. Seeded as a move leaves them."""
 from __future__ import annotations
 
+import asyncio
+import os
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import horse_ledger_grants as hlg
 from test_c103_minor_owner_writes import BARN, _headers, _seed
 
 OLD = "barn_c103_b"
@@ -72,4 +79,56 @@ def test_a_sale_to_another_barn_carries_what_a_move_carries(client, isolated_app
     assert page.status_code == 200, page.text
     assert [r["title"] for r in page.json()["visible_sections"]["health"]["vet_records_recent"]] == ["Spring vaccines"]
     assert '"cost"' not in page.text
+
+
+def _sell_across(client, db):
+    db.users.update_one({"id": "buyer"}, {"$set": {"barn_id": OLD}})
+    db.vet_records.insert_one({"id": "vet_here", "barn_id": BARN, "horse_id": "h_adult", "type": "exam", "title": "Spring vaccines",
+                               "date": "2026-04-01", "cost": 420})
+    sale = client.post("/api/horse-transfers", headers=_headers("adult"),
+                       json={"horse_id": "h_adult", "new_owner_user_id": "buyer", "destination_barn_id": OLD})
+    assert sale.status_code in (200, 201), sale.text
+    assert client.post(f"/api/horse-transfers/{sale.json()['id']}/barn-approve", headers=_headers("manager", "barn_manager"),
+                       json={"reason": "Sold"}).status_code == 200
+    return sale.json()["id"]
+
+
+def test_a_retry_finishes_carrying_the_history_a_failure_cut_short(client, isolated_app_database, monkeypatch):
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db, client)
+    tid = _sell_across(client, db)
+    real = horse_moves.carry_health_history
+
+    async def cut_short(*args, **kwargs):
+        raise RuntimeError("lost the database mid-copy")
+    monkeypatch.setattr(horse_moves, "carry_health_history", cut_short)
+    with pytest.raises(RuntimeError):
+        client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0002"})
+    assert db.horse_transfer_requests.find_one({"id": tid})["status"] == "accepted"
+    assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": OLD})
+    monkeypatch.setattr(horse_moves, "carry_health_history", real)
+    client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0002"})
+    copies = list(db.vet_records.find({"horse_id": "h_adult", "barn_id": OLD}))
+    assert len(copies) == 1 and copies[0]["carried_from_transfer_id"] == tid
+    client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0002"})
+    assert db.vet_records.count_documents({"horse_id": "h_adult", "barn_id": OLD}) == 1   # never twice
+
+
+def test_a_share_after_a_sale_shows_each_record_once_without_what_stayed_behind(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    tid = _sell_across(client, db)
+    assert client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0003"}).status_code == 200
+    horse = db.horses.find_one({"id": "h_adult"}, {"_id": 0})
+
+    async def view():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await hlg.compose_granted_view(mongo[db.name], horse, {"id": "g1", "category": "provider", "redactions": []})
+        finally:
+            mongo.close()
+    shared = asyncio.run(view())
+    assert [r["title"] for r in shared["health"]["vet_records"]] == ["Spring vaccines"]
+    assert "cost" not in shared["health"]["vet_records"][0]
 

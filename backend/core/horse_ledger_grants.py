@@ -569,11 +569,15 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         sections[name] = {"shown": min(len(rows), cap), "truncated": len(rows) > cap, "cap": cap}
         return rows[:cap]
 
-    meds = await capped("medications", db.medications.find({"horse_id": horse_id}, {"_id": 0}), 200)
-    vet_records = await capped("vet_records", db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1), 100)
-    injuries = await capped("injuries", db.injuries.find({"horse_id": horse_id}, {"_id": 0}), 200)
-    wellness = await capped("wellness", db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 20)
-    farrier = await capped("farrier_history", db.farrier_history.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1), 100)
+    # What the horse's current barn holds: after a move or a sale the old barn keeps its originals, which would show
+    # each record twice and carry what didn't travel.
+    from core.tenancy import current_barn_rows
+    here = current_barn_rows(horse)
+    meds = await capped("medications", db.medications.find(here, {"_id": 0}), 200)
+    vet_records = await capped("vet_records", db.vet_records.find(here, {"_id": 0}).sort("date", -1), 100)
+    injuries = await capped("injuries", db.injuries.find(here, {"_id": 0}), 200)
+    wellness = await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20)
+    farrier = await capped("farrier_history", db.farrier_history.find(here, {"_id": 0}).sort("date", -1), 100)
     notes = await capped("provider_visit_notes",
                          db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)
     checks = await capped("daily_checks", db.horse_daily_check_logs.find(

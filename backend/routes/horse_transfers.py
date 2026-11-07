@@ -728,7 +728,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         transfer = await _load_transfer(transfer_id)
         if hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
             return await _accept_staged(transfer, body, user)
-        await _finish_grant_hold(transfer, user)  # a retry after an accepted transfer finishes its hold
+        await _finish_arrival(transfer, user)     # a retry after an accepted transfer finishes its arrival
+        await _finish_grant_hold(transfer, user)  # and its hold
         if transfer.get("requires_barn_approval") and transfer.get("status") != "barn_approved":
             raise HTTPException(409, "Barn approval is required before new-owner acceptance.")
         if transfer.get("status") not in {"pending_acceptance", "barn_approved"}:
@@ -751,6 +752,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "ownership_transfer_last_id": transfer_id,
             "ownership_transfer_last_at": now,
         }
+        # The barn the horse is at now, which a facility move since the transfer began may have changed.
+        here = horse.get("barn_id")
+        arrived_from = here if transfer.get("destination_barn_id") and transfer["destination_barn_id"] != here else None
         if transfer.get("destination_barn_id"):
             horse_updates["barn_id"] = transfer["destination_barn_id"]
 
@@ -775,6 +779,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "acceptance_reason_provided": bool(body.reason),
                 "archive_id": archive_id,
                 "from_owner_people": previous_owners,  # the acceptance rewrites the horse, and a retry still tells them
+                "arrived_from_barn_id": arrived_from,   # a retry finishes carrying the horse's history from here
                 "acceptance_notices": "due",  # FF-07-R008: cleared once they are sent
             }},
         )
@@ -784,20 +789,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await db.horses.update_one({"id": transfer["horse_id"]}, {"$set": horse_updates})
         from core.horse_scope import take_off_the_list
         await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
-        if transfer.get("destination_barn_id") and transfer.get("destination_barn_id") != transfer.get("source_barn_id"):
+        if arrived_from:
             from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
-            from core.horse_moves import carry_health_history   # what travels, as a move carries it; the originals stay
             await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
-            await carry_health_history(db, transfer["horse_id"], horse.get("barn_id"), transfer["destination_barn_id"], now=now,
-                                       stamp={"carried_from_transfer_id": transfer_id})
-            await db.horse_equipment.update_many(
-                {
-                    "horse_id": transfer["horse_id"],
-                    "barn_id": transfer.get("source_barn_id"),
-                    "status": {"$ne": "retired"},
-                },
-                {"$set": {"barn_id": transfer["destination_barn_id"], "updated_at": now}},
-            )
+            await _arrive(transfer_id, transfer["horse_id"], arrived_from, transfer["destination_barn_id"], now)
         await audit.record(
             action="horse_transfer.accepted",
             user=user,
@@ -848,6 +843,24 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if sent is not None and sent_barn is not None:
             await db[TRANSFER_REQUEST_COLLECTION].update_one(
                 {"id": transfer["id"], "acceptance_notices": "due"}, {"$set": {"acceptance_notices": "sent"}})
+
+    async def _arrive(transfer_id: str, horse_id: str, source: str, destination: str, now: str) -> None:
+        """A sale to another barn carries what a move carries: the health history's cleaned copies (the originals stay)
+        and the equipment. Safe to repeat: a copy already made isn't made again."""
+        from core.horse_moves import carry_health_history
+        await carry_health_history(db, horse_id, source, destination, now=now, stamp={"carried_from_transfer_id": transfer_id})
+        await db.horse_equipment.update_many({"horse_id": horse_id, "barn_id": source, "status": {"$ne": "retired"}},
+                                             {"$set": {"barn_id": destination, "updated_at": now}})
+
+    async def _finish_arrival(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
+        """A retry by the new owner finishes an arrival a failure cut short, while this transfer is the horse's latest."""
+        source, destination = transfer.get("arrived_from_barn_id"), transfer.get("destination_barn_id")
+        if transfer.get("status") != "accepted" or not source or not destination or not (
+                user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer)):
+            return
+        horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1})
+        if horse and horse.get("ownership_transfer_last_id") == transfer["id"] and horse.get("barn_id") == destination:
+            await _arrive(transfer["id"], transfer["horse_id"], source, destination, _now_iso())
 
     async def _finish_grant_hold(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """FF-07-R004 gap 3: an accepted transfer's new owner coming back (a

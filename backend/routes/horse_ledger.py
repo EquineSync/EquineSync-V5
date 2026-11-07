@@ -489,11 +489,7 @@ def _has_recorded_summary_value(value: Any) -> bool:
     return True
 
 
-def barns_rows(horse: Dict[str, Any]) -> Dict[str, Any]:
-    """A horse's rows in the barn it's at. After a move or a sale to another barn the old barn keeps its originals under
-    the same horse id, and the new barn holds copies of what travels (horse_moves.carry_health_history), so a read by
-    horse id alone mixes both barns. Every row carries a barn: the startup backfill stamps legacy ones."""
-    return {"horse_id": horse.get("id"), "barn_id": horse.get("barn_id")}
+from core.tenancy import current_barn_rows as barns_rows   # noqa: E402 (kept beside its readers)
 
 
 async def build_owner_full_care_summary(db, horse: Dict[str, Any]) -> Dict[str, Any]:
