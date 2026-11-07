@@ -128,3 +128,12 @@ def test_a_typed_age_counts_where_nothing_live_has_one(client, isolated_app_data
     _rider(db, "grown", age=15, student_profile_id="stu_grown", **fields)
     assert _edit(client, horse, "grown").status_code == 403
 
+
+def test_the_refusal_says_how_to_fix_a_stale_age(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _owner(db)
+    _rider(db, "grown", age=16, minor_status=None)
+    refused = _edit(client, horse, "grown")
+    assert refused.status_code == 403 and "If the age on file is wrong, ask the barn to correct it." in refused.json()["detail"]
+

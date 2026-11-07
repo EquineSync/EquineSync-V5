@@ -152,7 +152,7 @@ GUARDIAN_GRANT_AUTHORITY_SCOPE: Optional[str] = "RELATIONSHIP_ADMINISTRATION"
 
 
 # Founder C103 and C104: a minor is never an owner independently; horse actions are controlled by their guardian's acts.
-MINOR_OWNER_MESSAGE = "A minor can't do this as an owner. Ask your guardian or the barn."
+MINOR_OWNER_MESSAGE = "A minor can't do this as an owner. Ask your guardian or the barn. If the age on file is wrong, ask the barn to correct it."
 MINOR_OWNER_NAMED = "A minor can't be a horse's owner on their own. Set their guardian as the owner."
 
 
