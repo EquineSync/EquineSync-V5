@@ -153,6 +153,16 @@ def test_an_archived_horse_still_answers_to_its_name(client, world):
     assert "old_open" in seen and "old_fenced" not in seen
 
 
+def test_a_horse_that_left_still_answers_to_its_name(client, world):
+    """FD-27 with a move: the record stayed here with a name another horse shares, and the name mustn't reopen it."""
+    db, people = world
+    _horse(db, "h_gone", "Twin", left_behind_removals=[f"{BARN}|module_removed"])
+    db.horses.update_one({"id": "h_gone"}, {"$set": {"barn_id": "barn_elsewhere"}})
+    _horse(db, "h_here", "Twin")
+    _record(db, "health_reminders", "twin_row", "Twin", extra={"due_date": "2026-12-01"})
+    assert "twin_row" not in _ids(client, "health-reminders", people["removed"])
+
+
 def _add(client, who, key, name):
     return client.post(f"/api/feature-modules/{key}/records", headers=who,
                        json={"data": {"horse_name": name, **_required(key)}})

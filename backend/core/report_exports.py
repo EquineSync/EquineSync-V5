@@ -53,7 +53,7 @@ CONTENT_TYPES = {
 # Keys never exported, whatever collection they sit in.
 SECRET_KEY_PATTERN = re.compile(r"(password|secret|token|api_key|apikey|_hash$|^hash$|private_key|client_secret)", re.I)
 # Keys that are internal plumbing rather than business-record columns.
-INTERNAL_KEYS = frozenset({"_id", "tenant_id"})
+INTERNAL_KEYS = frozenset({"_id", "tenant_id", "left_behind_removals"})
 
 MAX_ROWS_PER_SOURCE = 2000
 MAX_CELL_CHARS = 2000

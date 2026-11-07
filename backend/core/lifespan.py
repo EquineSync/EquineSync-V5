@@ -531,19 +531,14 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_ledger_audit.create_index(
                 [("actor_user_id", 1), ("ts", -1)]
             )
+            # Every fenced staff read looks a person up here (core.horse_scope.fenced_horse_ids).
+            await db.horses.create_index("left_behind_removals", name="horses_left_behind_removals", sparse=True)
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")
             runtime_state.mark_index_block("horse_ledger", False)
             if (os.environ.get("APP_ENV") or "development").lower() == "production":
                 raise
-
-        # Every fenced staff read looks a person up here (core.horse_scope.fenced_horse_ids). Its own block: it only saves a
-        # scan, so a failure is logged and isn't a readiness failure, and a conflict on another index can't skip it.
-        try:
-            await db.horses.create_index("left_behind_removals", name="horses_left_behind_removals", sparse=True)
-        except Exception:
-            logger.exception("horses_left_behind_removals index creation failed")
 
         async def _materialize_loop():
             await asyncio.sleep(60)

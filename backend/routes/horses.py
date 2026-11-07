@@ -441,7 +441,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         await turnout_approvals.send_owner_notices(db)
         from core import care_ledger_turnout  # C72: a changed stall or group clears its "Care Ledger had" note
         await care_ledger_turnout.horse_record_written(db, horse_id, {**existing, **(base or {})}, updates)
-        return await db.horses.find_one(scope, {"_id": 0})
+        return await db.horses.find_one(scope, {"_id": 0, LEFT_BEHIND_FIELD: 0})
 
     async def _passport_values_to_owner(user, horse_id: str, passport: Dict[str, Any], now: str) -> None:
         """Lead's ruling, 4 Nov: management's passport upload records the document as ever, and an identity value on it

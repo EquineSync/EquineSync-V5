@@ -167,3 +167,27 @@ def test_a_provider_never_gets_the_field():
     _moved(db)
     assert _horse(db)[LEFT_BEHIND_FIELD] == ["barn-a|tr-a1"]
     assert LEFT_BEHIND_FIELD not in provider_access.provider_horse_view(_horse(db), [])
+
+
+def test_a_sale_across_barns_keeps_the_fence_as_a_move_does(client, isolated_app_database):
+    """The accept path with staged_transfers off writes the new barn itself."""
+    from test_c103_minor_owner_writes import _headers, _seed
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.update_one({"id": "buyer"}, {"$set": {"barn_id": "barn_c103_b"}})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {REMOVED_FIELD: ["left_out"]}})
+    sale = client.post("/api/horse-transfers", headers=_headers("adult"), json={"horse_id": "h_adult", "new_owner_user_id": "buyer", "destination_barn_id": "barn_c103_b"})
+    assert sale.status_code in (200, 201), sale.text
+    approved = client.post(f"/api/horse-transfers/{sale.json()['id']}/barn-approve", headers=_headers("manager", "barn_manager"), json={"reason": "Yes"})
+    assert approved.status_code == 200, approved.text
+    accepted = client.post(f"/api/horse-transfers/{sale.json()['id']}/accept", headers=_headers("buyer"), json={"request_id": "sale-accept-0001"})
+    assert accepted.status_code == 200, accepted.text
+    row = db.horses.find_one({"id": "h_adult"})
+    assert row["barn_id"] == "barn_c103_b" and not row[REMOVED_FIELD] and row[LEFT_BEHIND_FIELD] == ["barn_c103|left_out"]
+
+
+def test_a_report_never_carries_the_list():
+    from core.report_exports import sheet_from_records
+    sheet = sheet_from_records("Horses", [{"id": "h-1", LEFT_BEHIND_FIELD: ["barn-a|tr-a1"]}])
+    assert LEFT_BEHIND_FIELD not in str(sheet.columns) and "tr-a1" not in str(sheet.rows)
+

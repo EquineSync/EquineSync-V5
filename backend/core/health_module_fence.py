@@ -93,7 +93,9 @@ async def load(db, user: Optional[Dict[str, Any]], barn_id: str) -> Optional[Fen
         return None
     by_name: Dict[str, Set[str]] = {}
     # Archived horses included: their records keep their names, and a fenced horse stays fenced after it leaves the list.
-    horses = await db.horses.find({"barn_id": barn_id}, {"_id": 0, "id": 1, "name": 1, "barn_name": 1}).to_list(None)
+    fields = {"_id": 0, "id": 1, "name": 1, "barn_name": 1}
+    horses = await db.horses.find({"barn_id": barn_id}, fields).to_list(None)
+    horses += await db.horses.find({"id": {"$in": list(fenced)}}, fields).to_list(None)   # one that left keeps its name here
     for horse in horses:
         for name in (horse.get("name"), horse.get("barn_name")):
             if _normal(name):

@@ -752,6 +752,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         }
         if transfer.get("destination_barn_id"):
             horse_updates["barn_id"] = transfer["destination_barn_id"]
+            if transfer["destination_barn_id"] != horse.get("barn_id"):
+                from core.horse_moves import removals_on_arrival  # FD-27 across barns, as a move does it
+                horse_updates.update(await removals_on_arrival(db, horse, horse.get("barn_id"), transfer["destination_barn_id"], None))
 
         archive = {
             "id": archive_id,
