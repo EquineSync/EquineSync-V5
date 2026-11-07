@@ -409,3 +409,22 @@ def test_moving_a_log_onto_the_same_instant_written_another_way_is_refused(clien
     moved = client.patch(f"/api/medication-logs/{other.json()['id']}", headers=people["second"],
                          json={"scheduled_time": "2026-11-07T08:00:00Z", "reason": "Wrong day"})
     assert moved.status_code == 409, moved.text
+
+
+def test_a_queued_dose_for_a_slot_voided_under_another_spelling_is_refused(client, world):
+    db, people = world
+    first = client.post("/api/medication-logs", headers=people["first"], json=_log_body())
+    assert first.status_code == 200, first.text
+    assert client.post(f"/api/medication-logs/{first.json()['id']}/void", headers=people["first"],
+                       json={"reason": "Never given"}).status_code == 200
+    queued = client.post("/api/medication-logs", headers=people["second"],
+                         json=_log_body(scheduled_time="2026-11-07T08:00:00Z", client_write_id="queued-late", queued_at=_iso()))
+    assert queued.status_code == 409, queued.text
+    assert queued.json()["detail"]["code"] == "medication_log_slot_voided"
+
+
+def test_a_time_at_the_calendar_s_edge_is_kept_as_written(client, world):
+    db, people = world
+    response = client.post("/api/medication-logs", headers=people["first"],
+                           json=_log_body(scheduled_time="0001-01-01T00:00:00+05:00"))
+    assert response.status_code == 200, response.text
