@@ -312,7 +312,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       <PassportTransferPanel
         horseId={horseId}
         onOpenTransfer={() => setTransferOpen(true)}
-        canStart={!data.owner_writes_closed}
+        canStart={!data.owner_writes_closed && !data.transfer_closed}
       />
 
       {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
