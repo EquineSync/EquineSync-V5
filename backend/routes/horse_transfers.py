@@ -786,7 +786,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await take_off_the_list(db, transfer["horse_id"], transfer.get("to_owner_user_id"))
         if transfer.get("destination_barn_id") and transfer.get("destination_barn_id") != transfer.get("source_barn_id"):
             from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
+            from core.horse_moves import carry_health_history   # what travels, as a move carries it; the originals stay
             await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
+            await carry_health_history(db, transfer["horse_id"], horse.get("barn_id"), transfer["destination_barn_id"], now=now,
+                                       stamp={"carried_from_transfer_id": transfer_id})
             await db.horse_equipment.update_many(
                 {
                     "horse_id": transfer["horse_id"],

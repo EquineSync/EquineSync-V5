@@ -490,10 +490,10 @@ def _has_recorded_summary_value(value: Any) -> bool:
 
 
 def barns_rows(horse: Dict[str, Any]) -> Dict[str, Any]:
-    """A horse's rows in the barn it's at. After a move the old barn keeps its originals under the same horse id, and
-    the new barn holds copies of what travels, so a read by horse id alone mixes both barns. A row with no barn is
-    legacy, from before moves, and stays readable."""
-    return {"horse_id": horse.get("id"), "barn_id": {"$in": [horse.get("barn_id"), None]}}
+    """A horse's rows in the barn it's at. After a move or a sale to another barn the old barn keeps its originals under
+    the same horse id, and the new barn holds copies of what travels (horse_moves.carry_health_history), so a read by
+    horse id alone mixes both barns. Every row carries a barn: the startup backfill stamps legacy ones."""
+    return {"horse_id": horse.get("id"), "barn_id": horse.get("barn_id")}
 
 
 async def build_owner_full_care_summary(db, horse: Dict[str, Any]) -> Dict[str, Any]:
@@ -639,7 +639,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # 1-A writer exists). We still issue the reads so the response
         # shape is identical from day-one.
         # The horse's current barn only: a move copies what travels (horse_moves.CARRIED_FIELDS) and leaves the rest,
-        # and the old barn's own rows, behind. Legacy rows with no barn predate moves and stay readable.
+        # and the old barn's own rows, behind.
         here = barns_rows(horse)
         equipment_rows = [
             r async for r in db.horse_equipment.find(

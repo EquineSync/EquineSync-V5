@@ -408,6 +408,33 @@ async def _release_schedule(db, horse_id: str, barn_id: str, now: str) -> Dict[s
     return summary
 
 
+async def carry_health_history(db, horse_id: str, source: str, destination: str, *, now: str,
+                               stamp: Dict[str, Any]) -> Dict[str, int]:
+    """A cleaned copy of the horse's health records for the barn it arrives at, with only what travels
+    (``CARRIED_FIELDS``); the originals stay with the old barn. Shared by a facility move and a sale to another barn.
+    ``stamp`` names what carried them (the move or the transfer)."""
+    carried: Dict[str, int] = {}
+    for name, fields in CARRIED_FIELDS.items():
+        rows = await db[name].find({"horse_id": horse_id, "barn_id": source}, {"_id": 0}).to_list(5000)
+        copied = 0
+        for old in rows:
+            # Each copy remembers the record it began as, so a barn never
+            # receives a record it already holds: a horse that goes away and
+            # comes back does not arrive with its history twice.
+            origin = old.get("carried_origin_id") or old.get("id")
+            if origin and await db[name].find_one(
+                    {"horse_id": horse_id, "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
+                    {"_id": 0, "id": 1}):
+                continue
+            new = {k: old[k] for k in fields if k in old}
+            new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
+                        "created_at": old.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
+            await db[name].insert_one(new)
+            copied += 1
+        carried[name] = copied
+    return carried
+
+
 async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     horse = await _horse(db, row["horse_id"])
     source, destination = row["source_barn_id"], row["destination_barn_id"]
@@ -420,26 +447,7 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse['id']}, {'$set': {'move_in_progress_id':row['id']}})
 
     # 1. Health history: a cleaned copy for the new barn; the originals stay.
-    carried: Dict[str, int] = {}
-    for name, fields in CARRIED_FIELDS.items():
-        rows = await db[name].find({"horse_id": horse["id"], "barn_id": source}, {"_id": 0}).to_list(5000)
-        copied = 0
-        for old in rows:
-            # Each copy remembers the record it began as, so a barn never
-            # receives a record it already holds: a horse that goes away and
-            # comes back does not arrive with its history twice.
-            origin = old.get("carried_origin_id") or old.get("id")
-            if origin and await db[name].find_one(
-                    {"horse_id": horse["id"], "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
-                    {"_id": 0, "id": 1}):
-                continue
-            new = {k: old[k] for k in fields if k in old}
-            new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": destination,
-                        "created_at": old.get("created_at") or now, "carried_from_move_id": row["id"], "carried_at": now,
-                        "carried_origin_id": origin})
-            await db[name].insert_one(new)
-            copied += 1
-        carried[name] = copied
+    carried = await carry_health_history(db, horse["id"], source, destination, now=now, stamp={"carried_from_move_id": row["id"]})
 
     # 2. The horse, its passport and its equipment go; barn details are cleared.
     horse_update: Dict[str, Any] = {"barn_id": destination, "moved_from_barn_id": source, "moved_at": now, "move_id": row["id"]}
