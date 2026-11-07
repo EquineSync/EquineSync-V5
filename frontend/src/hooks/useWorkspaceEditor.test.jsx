@@ -56,3 +56,17 @@ test('a completed action reads the version before the page reloads its rows, so 
   await act(async()=>{await opts.editor.execute('save',{});});
   expect(api.post.mock.calls[1][1].base_version).toBe(reads[0]);
 });
+
+function FailingHarness(){const [form,setForm]=useState({});const e=useWorkspaceEditor({adapter:'admin_facility_editor',subjectId:'facility',form,setForm,onSuccess:async()=>{throw new Error('reload failed');}});opts.editor=e;return null;}
+test('if the page fails after a completed action, its rows may be stale, so nothing more is sent until the version is read again',async()=>{
+  useProtectedDraft.mockImplementation(o=>{opts={...o,editor:opts?.editor};return {ready:true,status:'ready',preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true)};});
+  let n=0;api.get.mockImplementation(async()=>({data:{source_version:`v${++n}`}}));
+  api.post.mockReset();api.post.mockImplementation(async(url,b)=>({data:{state:'completed',request_id:b.request_id,adapter:'admin_facility_editor',action:url.split('/').pop(),result:{id:'1'}}}));
+  render(<FailingHarness/>);await waitFor(()=>expect(opts.editor.disabled).toBe(false));
+  await act(async()=>{await opts.editor.execute('save',{});});
+  expect(opts.editor.disabled).toBe(true);
+  await act(async()=>{await opts.editor.execute('save',{});});
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await act(async()=>{await opts.editor.refreshSource();});  // the page reads again: the editor is back
+  expect(opts.editor.disabled).toBe(false);
+});

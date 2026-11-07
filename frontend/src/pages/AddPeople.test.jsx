@@ -119,7 +119,7 @@ test("a completed resend reads both versions before the list, and the next actio
   await settle();
   expect(reads.map(([u]) => u)).toEqual(["/editor-sources/workspace_invite_action", "/editor-sources/workspace_invite", "/invites"]);
   const [[, action]] = reads;
-  jest.spyOn(window, "confirm").mockReturnValue(true);
+  const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
   await waitFor(() => expect(screen.getByTestId("add-people-revoke-inv1")).toBeEnabled());
   reads.length = 0;
   await userEvent.click(screen.getByTestId("add-people-revoke-inv1"));
@@ -134,6 +134,8 @@ test("a completed resend reads both versions before the list, and the next actio
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
   expect(api.post.mock.calls[2][0]).toBe("/editor-commands/workspace_invite/create");
   expect(api.post.mock.calls[2][1].base_version).toBe(create);  // the create version read before the list
+
+  confirm.mockRestore();
 });
 
 test("a completed invitation reads both versions before the list, and nothing after it", async () => {
