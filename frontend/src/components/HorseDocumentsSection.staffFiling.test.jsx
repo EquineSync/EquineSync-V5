@@ -41,9 +41,11 @@ test("a filer with no name or barn on record still reads as barn staff", async (
 
 test("barn staff may file, and are offered Correct only on what barn staff filed", async () => {
   api.get.mockResolvedValue(listing({ viewer: "facility", can_archive: false, can_request: true, can_decline: true, can_correct_staff_filed_only: true,
-    items: [doc({ id: "staff", ...staffFiled }), doc({ id: "owners", uploaded_by_role: "owner" }), doc({ id: "prov", uploaded_by_role: "provider" })] }));
+    items: [doc({ id: "staff", ...staffFiled, staff_may_correct: true }), doc({ id: "moved", ...staffFiled, staff_may_correct: false }),
+            doc({ id: "owners", uploaded_by_role: "owner", staff_may_correct: false }), doc({ id: "prov", uploaded_by_role: "provider", staff_may_correct: false })] }));
   render(<HorseDocumentsSection horseId="h1" />);
   expect(await screen.findByTestId("horse-documents-correct-staff")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-documents-correct-moved")).toBeNull();   // another barn's staff filed it before the move
   expect(screen.queryByTestId("horse-documents-correct-owners")).toBeNull();
   expect(screen.queryByTestId("horse-documents-correct-prov")).toBeNull();
   expect(screen.getByTestId("horse-documents-kind")).toBeInTheDocument();   // the upload form is there

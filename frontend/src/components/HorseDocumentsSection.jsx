@@ -288,7 +288,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                 {data?.can_revoke && (d.status === "uploaded" || d.status === "declined") && (
                   <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "revoke" }); setReason(""); }} data-testid={`${testid}-revoke-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted border border-equine-silver/15 rounded">Revoke</button>
                 )}
-                {data?.can_correct && (d.status === "uploaded" || d.status === "declined") && (!data.can_correct_staff_filed_only || d.uploaded_by_role === "facility") && (
+                {data?.can_correct && (d.status === "uploaded" || d.status === "declined") && (!data.can_correct_staff_filed_only || d.staff_may_correct) && (
                   <button type="button" onClick={() => { setCorrecting(d); setCorrectionReason(""); }} data-testid={`${testid}-correct-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded">Correct</button>
                 )}
                 {data?.can_archive && (

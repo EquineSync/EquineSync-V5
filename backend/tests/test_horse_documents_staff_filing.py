@@ -158,6 +158,11 @@ def test_staff_cannot_correct_another_barns_filing_after_the_horse_moved(client,
     r = client.post(f"/api/horses/{hid}/documents/upload-intent", headers=world["mgr"],
                     json={**PDF, "kind": "cvi", "supersedes_document_id": earlier["id"], "correction_reason": "Clearer scan"})
     assert r.status_code == 403 and "only a document barn staff filed" in r.text
+    ours = _upload(client, world["mgr"], hid, kind="cvi", issuer=VET)
+    listed = {d["id"]: d for d in client.get(f"/api/horses/{hid}/documents", headers=world["mgr"]).json()["items"]}
+    assert (listed[earlier["id"]]["staff_may_correct"], listed[ours["id"]]["staff_may_correct"]) == (False, True)
+    owner_view = client.get(f"/api/horses/{hid}/documents", headers=world["owner"]).json()["items"]
+    assert all("staff_may_correct" not in d for d in owner_view)
 
 
 def test_a_staff_upload_started_while_on_does_not_confirm_once_filing_is_off(client, world, on, monkeypatch):
@@ -166,6 +171,18 @@ def test_a_staff_upload_started_while_on_does_not_confirm_once_filing_is_off(cli
     assert _confirm(client, world, doc["id"]).status_code == 403
     assert world["db"].horse_documents.find_one({"id": doc["id"]})["status"] == hdocs.STATUS_PENDING
     assert _owner_notices(world["db"], world["owner_id"]) == []
+
+
+def test_an_upload_already_made_still_finishes_after_filing_is_turned_off(client, world, on, monkeypatch):
+    """The switch gates a staff upload becoming a document, never the follow-up an earlier confirmation left undone."""
+    db = world["db"]
+    doc = _upload(client, world["mgr"], world["hid"], issuer=VET)
+    db.notifications.delete_many({"event_type": hdocs.FILED_FOR_OWNER_EVENT})
+    db.horse_documents.update_one({"id": doc["id"]}, {"$set": {"side_effects_pending": True}})
+    monkeypatch.delenv(hdocs.STAFF_FILING_ENV)
+    assert _confirm(client, world, doc["id"]).status_code == 200
+    assert len(_owner_notices(db, world["owner_id"])) == 1
+    assert "side_effects_pending" not in db.horse_documents.find_one({"id": doc["id"]})
 
 
 def test_a_staff_filing_with_no_issuer_says_so(client, world, on):
@@ -248,4 +265,12 @@ def test_staff_attach_through_the_editor_tells_the_owner_and_spends_their_typed_
         replay = await c.post("/api/editor-commands/document_editor_upload/attach", json=body)
         assert replay.json()["state"] == "completed"
         assert await db.notifications.count_documents({"event_type": hdocs.FILED_FOR_OWNER_EVENT}) == 1
+        # The editor's correction keeps the same barn rule: not a filing another barn's staff made before the horse moved.
+        await db.horse_documents.update_one({"id": docid}, {"$set": {"barn_id": "barn-before-the-move"}})
+        opened, again, _, _, _ = await setup_file(c, "document_editor_upload", "horse", source="everyday-editor:v1")
+        correction = {**body, "request_id": "staff-correction", "data": {**body["data"], "private_draft_id": opened["draft_id"],
+                      "private_attachment_id": again, "certificate_job_id": "", "supersedes_document_id": docid, "correction_reason": "Clearer scan"}}
+        refused = await c.post("/api/editor-commands/document_editor_upload/attach", json=correction)
+        assert refused.status_code == 403 and "only a document barn staff filed" in refused.text, refused.text
+        assert (await db.horse_documents.find_one({"id": docid}))["status"] == "uploaded"
     scenario(run)
