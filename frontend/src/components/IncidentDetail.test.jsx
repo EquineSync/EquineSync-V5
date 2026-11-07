@@ -125,7 +125,31 @@ describe("FF-41-R002: the care an incident stopped", () => {
     expect(screen.getByTestId("incident-care-exception-x2")).toHaveTextContent("record changed since");
   });
 
+  test("the picker asks for the day around the incident and reads again after a record", async () => {
+    useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+    api.get.mockImplementation(getFor(detail({ horse_id: "h1", occurred_at: "2026-11-07T10:00:00Z" })));
+    render(<IncidentDetail incidentId="i1" />);
+    await screen.findByTestId("incident-care-exception-task");
+    const reads = () => api.get.mock.calls.filter(([url]) => url === "/tasks");
+    expect(reads()[0][1].params).toEqual({ horse_id: "h1", start: "2026-11-06T10:00:00.000Z", end: "2026-11-08T10:00:00.000Z", limit: 200 });
+    await userEvent.selectOptions(screen.getByTestId("incident-care-exception-task"), "t1");
+    await userEvent.type(screen.getByTestId("incident-care-exception-reason"), "Vet said hold it");
+    const before = reads().length;
+    await userEvent.click(screen.getByTestId("incident-care-exception-submit"));
+    await waitFor(() => expect(reads().length).toBeGreaterThan(before));
+  });
+
+  test("someone delegated evidence who isn't barn staff isn't offered the task board", async () => {
+    useAuth.mockReturnValue({ user: { role: "vet", delegated_capabilities: ["incident:evidence"], capabilities: ["incident:evidence"] } });
+    api.get.mockImplementation(getFor(detail({ horse_id: "h1" })));
+    render(<IncidentDetail incidentId="i1" />);
+    await screen.findByTestId("incident-care-stopped");
+    expect(screen.queryByTestId("incident-care-exception-form")).not.toBeInTheDocument();
+    expect(api.get.mock.calls.some(([url]) => url === "/tasks")).toBe(false);
+  });
+
   test("a barn owner, a resolved incident and an incident with no horse offer no exception form", async () => {
+    api.get.mockReset();
     for (const [role, incident] of [["barn_owner", detail({ horse_id: "h1" })], ["barn_manager", detail({ horse_id: "h1", status: "resolved" })],
       ["barn_manager", detail({})]]) {
       useAuth.mockReturnValue({ user: { role } });

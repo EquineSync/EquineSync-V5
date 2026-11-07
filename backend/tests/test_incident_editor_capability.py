@@ -106,3 +106,21 @@ def test_others_can_t_record_a_care_exception_through_the_editor(client, db, use
     r = command(client, user, "care_exception", EXCEPTION, f"ie-{user}-exception")
     assert r.status_code == 403, (user, r.status_code, r.text[:200])
     assert db.tasks.find_one({"id": "t_ie"})["status"] == "scheduled"
+
+
+@pytest.mark.parametrize("change,status", [({"status": "completed"}, 409), ({"linked_horse_ids": ["h_other"]}, 409),
+                                           ({"category": "turnout_out"}, 409), ({"barn_id": "barn_far"}, 404)])
+def test_a_refused_care_exception_leaves_the_editor_free(client, db, change, status):
+    _dose(db)
+    db.tasks.update_one({"id": "t_ie"}, {"$set": change})
+    refused = command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-refused")
+    assert refused.status_code == status, refused.text[:300]
+    db.tasks.update_one({"id": "t_ie"}, {"$set": {"status": "scheduled", "linked_horse_ids": ["h_ie"], "category": "medication",
+                                                   "barn_id": BARN}})
+    assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-after").status_code == 200
+
+
+def test_a_blank_reason_is_refused_before_the_claim(client, db):
+    _dose(db)
+    assert command(client, "mgr_ie", "care_exception", {**EXCEPTION, "reason": "  "}, "ie-blank").status_code == 422
+    assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-after-blank").status_code == 200
