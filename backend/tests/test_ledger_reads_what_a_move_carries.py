@@ -111,8 +111,23 @@ def test_a_retry_finishes_carrying_the_history_a_failure_cut_short(client, isola
     client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0002"})
     copies = list(db.vet_records.find({"horse_id": "h_adult", "barn_id": OLD}))
     assert len(copies) == 1 and copies[0]["carried_from_transfer_id"] == tid
+    assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "done"
+    db.vet_records.insert_one({"id": "vet_after", "barn_id": BARN, "horse_id": "h_adult", "title": "Old barn's late entry",
+                               "date": "2026-11-02"})
     client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0002"})
-    assert db.vet_records.count_documents({"horse_id": "h_adult", "barn_id": OLD}) == 1   # never twice
+    assert db.vet_records.count_documents({"horse_id": "h_adult", "barn_id": OLD}) == 1   # never twice, nor rescanned
+
+
+def test_a_pass_already_carrying_isnt_doubled_by_an_overlapping_retry(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    tid = _sell_across(client, db)
+    assert client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0004"}).status_code == 200
+    db.vet_records.delete_many({"horse_id": "h_adult", "barn_id": OLD})
+    from datetime import datetime, timezone
+    db.horse_transfer_requests.update_one({"id": tid}, {"$set": {"arrival": "carrying", "arrival_claimed_at": datetime.now(timezone.utc).isoformat()}})
+    client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0004"})
+    assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": OLD})   # the live pass owns it
 
 
 def test_a_share_after_a_sale_shows_each_record_once_without_what_stayed_behind(client, isolated_app_database):

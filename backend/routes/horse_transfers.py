@@ -7,7 +7,7 @@ docs/HORSE_PASSPORT_TRANSFER_POLICY.md for the governing policy.
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 import logging
 import uuid
@@ -728,8 +728,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         transfer = await _load_transfer(transfer_id)
         if hlc_features.enabled(hlc_features.STAGED_TRANSFERS):
             return await _accept_staged(transfer, body, user)
-        await _finish_arrival(transfer, user)     # a retry after an accepted transfer finishes its arrival
-        await _finish_grant_hold(transfer, user)  # and its hold
+        await _finish_grant_hold(transfer, user)  # a retry after an accepted transfer finishes its hold
+        await _finish_arrival(transfer, user)     # and its arrival, so a failing copy never holds back the hold
         if transfer.get("requires_barn_approval") and transfer.get("status") != "barn_approved":
             raise HTTPException(409, "Barn approval is required before new-owner acceptance.")
         if transfer.get("status") not in {"pending_acceptance", "barn_approved"}:
@@ -780,6 +780,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "archive_id": archive_id,
                 "from_owner_people": previous_owners,  # the acceptance rewrites the horse, and a retry still tells them
                 "arrived_from_barn_id": arrived_from,   # a retry finishes carrying the horse's history from here
+                **({"arrival": "due"} if arrived_from else {}),
                 "acceptance_notices": "due",  # FF-07-R008: cleared once they are sent
             }},
         )
@@ -846,16 +847,30 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
     async def _arrive(transfer_id: str, horse_id: str, source: str, destination: str, now: str) -> None:
         """A sale to another barn carries what a move carries: the health history's cleaned copies (the originals stay)
-        and the equipment. Safe to repeat: a copy already made isn't made again."""
+        and the equipment. One pass at a time claims it, so overlapping retries don't copy twice; a claim left by a pass
+        that died is taken over after ten minutes, and a finished arrival isn't scanned again."""
         from core.horse_moves import carry_health_history
-        await carry_health_history(db, horse_id, source, destination, now=now, stamp={"carried_from_transfer_id": transfer_id})
-        await db.horse_equipment.update_many({"horse_id": horse_id, "barn_id": source, "status": {"$ne": "retired"}},
-                                             {"$set": {"barn_id": destination, "updated_at": now}})
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
+        claimed = await db[TRANSFER_REQUEST_COLLECTION].update_one(
+            {"id": transfer_id, "$or": [{"arrival": "due"}, {"arrival": "carrying", "arrival_claimed_at": {"$lt": stale}}]},
+            {"$set": {"arrival": "carrying", "arrival_claimed_at": now}})
+        if not claimed.modified_count:
+            return
+        try:
+            await carry_health_history(db, horse_id, source, destination, now=now, stamp={"carried_from_transfer_id": transfer_id})
+            await db.horse_equipment.update_many({"horse_id": horse_id, "barn_id": source, "status": {"$ne": "retired"}},
+                                                 {"$set": {"barn_id": destination, "updated_at": now}})
+        except Exception:
+            # A failed pass hands its claim back, so the next retry finishes the copy instead of waiting ten minutes.
+            await db[TRANSFER_REQUEST_COLLECTION].update_one(
+                {"id": transfer_id, "arrival": "carrying", "arrival_claimed_at": now}, {"$set": {"arrival": "due"}})
+            raise
+        await db[TRANSFER_REQUEST_COLLECTION].update_one({"id": transfer_id}, {"$set": {"arrival": "done", "arrival_done_at": now}})
 
     async def _finish_arrival(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """A retry by the new owner finishes an arrival a failure cut short, while this transfer is the horse's latest."""
         source, destination = transfer.get("arrived_from_barn_id"), transfer.get("destination_barn_id")
-        if transfer.get("status") != "accepted" or not source or not destination or not (
+        if transfer.get("status") != "accepted" or transfer.get("arrival") not in ("due", "carrying") or not source or not destination or not (
                 user.get("id") == transfer.get("to_owner_user_id") or await _accepts(user, transfer)):
             return
         horse = await db.horses.find_one({"id": transfer["horse_id"]}, {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1})

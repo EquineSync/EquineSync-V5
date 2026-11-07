@@ -66,11 +66,11 @@ def setup(*, role="horse_owner", plan="individual_owner", status="active", owner
         {"id": "u-draft", "barn_id": "barn", "horse_id": "h1", "status": "draft", "visibility": "owner_facing",
          "published_at": RECENT, "body": "draft text"},
     ]
-    db.vet_records.rows = [{"id": "v1", "horse_id": "h1", "date": TODAY, "title": "Lameness check", "notes": "private clinical note"}]
-    db.medications.rows = [{"id": "m1", "horse_id": "h1", "name": "Bute", "dosage": "1 g", "frequency": "daily"}]
-    db.injuries.rows = [{"id": "i1", "horse_id": "h1", "title": "Heel bruise", "status": "open"},
-                        {"id": "i-old", "horse_id": "h1", "title": "Healed cut", "status": "resolved"}]
-    db.wellness.rows = [{"id": "w1", "horse_id": "h1", "created_at": RECENT, "status": "ok", "score": 3, "summary": "Bright and eating"}]
+    db.vet_records.rows = [{"id": "v1", "barn_id": "barn", "horse_id": "h1", "date": TODAY, "title": "Lameness check", "notes": "private clinical note"}]
+    db.medications.rows = [{"id": "m1", "barn_id": "barn", "horse_id": "h1", "name": "Bute", "dosage": "1 g", "frequency": "daily"}]
+    db.injuries.rows = [{"id": "i1", "barn_id": "barn", "horse_id": "h1", "title": "Heel bruise", "status": "open"},
+                        {"id": "i-old", "barn_id": "barn", "horse_id": "h1", "title": "Healed cut", "status": "resolved"}]
+    db.wellness.rows = [{"id": "w1", "barn_id": "barn", "horse_id": "h1", "created_at": RECENT, "status": "ok", "score": 3, "summary": "Bright and eating"}]
     db.horse_documents.rows = [{"id": "d1", "horse_id": "h1", "status": "uploaded", "created_at": RECENT, "title": "Coggins 2026",
                                 "kind": "coggins", "storage_key": "secret/key", "issuer": "Dr. Typed Name", "issuer_entry": "typed"}]
     extractor = Extractor()
