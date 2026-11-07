@@ -2395,7 +2395,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not barn_scope.is_barn_staff(user):
             from core.care_item_instructions import speaks_for_horse
             horse_id = incident.get("horse_id")
-            horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0}) if horse_id else None
+            horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0}) if horse_id else None
             if not horse or not await speaks_for_horse(db, user, horse, resolve_barn_id(user)):
                 return []
         return await _care_exceptions(incident["id"], user)
