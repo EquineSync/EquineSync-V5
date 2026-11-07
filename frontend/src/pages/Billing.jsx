@@ -304,7 +304,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
     <div className="relative" data-testid="quick-add">
       <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-[12.5px]" aria-expanded={open} data-testid="quick-add-toggle">Quick add{picked.length ? ` (${picked.length})` : ""}</button>
       {open && (
-        <div className="absolute z-20 mt-2 w-[min(92vw,420px)] rounded-xl border border-equine-hairline bg-equine-canvas shadow-lg p-3" data-testid="quick-add-menu">
+        <div className="absolute z-20 mt-2 w-[min(92vw,420px)] rounded-xl border border-equine-hairline bg-equine-card shadow-lg p-3" data-testid="quick-add-menu">
           <RecoveryStatus recovery={recovery} />
           {error && <p role="alert" className="text-sm">{error}</p>}
           {pendingCreate && <p className="text-sm">Confirm this item’s creation before making another change.</p>}

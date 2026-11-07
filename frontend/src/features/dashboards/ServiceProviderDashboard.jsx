@@ -143,7 +143,7 @@ function ProviderWorkspace() {
                   <div className="text-[12.5px] text-equine-inkMuted mt-1">
                     {[horse.status, horse.discipline, horse.breed].filter(Boolean).map(labelFor).join(" - ") || "Horse context"}
                   </div>
-                  {horse.allergies?.length > 0 && <div className="text-[12.5px] text-equine-lilac mt-2">Allergies: {horse.allergies.join(", ")}</div>}
+                  {horse.allergies?.length > 0 && <div className="text-[12.5px] text-equine-clay mt-2">Allergies: {horse.allergies.join(", ")}</div>}
                 </div>
               )}
             />

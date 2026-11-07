@@ -835,9 +835,9 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
           isCurrentCycle
             ? "bg-equine-soft text-equine-inkMuted cursor-default"
             : isCurrent || contactSales
-            ? "border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15"
-            : "bg-equine-navy text-white hover:bg-equine-navyLift"
-        } disabled:opacity-60 disabled:cursor-not-allowed`}
+            ? "border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-60 disabled:cursor-not-allowed"
+            : "bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-60 disabled:cursor-not-allowed"
+        }`}
       >
         {ctaCopy} {!isCurrentCycle && checkoutable && !contactSales && <ArrowRight className="w-3.5 h-3.5" />}
       </button>

@@ -151,7 +151,7 @@ export default function Reports() {
                 <div className="mt-4 p-3 rounded-lg bg-equine-soft border border-equine-graphite/40" data-testid="last-run">
                   <div className="label-eyebrow mb-2">Last run</div>
                   <div className="text-[12.5px] text-equine-silver space-y-0.5">
-                    <div className="flex justify-between"><span>Sent</span><span className="text-equine-sage">{lastRun.sent}</span></div>
+                    <div className="flex justify-between"><span>Sent</span><span className="text-equine-ink font-medium">{lastRun.sent}</span></div>
                     <div className="flex justify-between"><span>Skipped (cooldown / sandbox)</span><span className="text-equine-inkMuted">{lastRun.skipped}</span></div>
                     {lastRun.errors > 0 && <div className="flex justify-between text-equine-clay"><span>Errors</span><span>{lastRun.errors}</span></div>}
                   </div>
@@ -188,7 +188,7 @@ export default function Reports() {
 }
 
 const Kpi = ({ label, value, icon: Icon, accent, caption }) => {
-  const c = { sage: "text-equine-sage", lilac: "text-equine-navy", ivory: "text-equine-ivory" }[accent] || "text-equine-ivory";
+  const c = { sage: "text-equine-ink", lilac: "text-equine-navy", ivory: "text-equine-ivory" }[accent] || "text-equine-ivory";
   return (
     <Card>
       <div className="flex items-start justify-between">
@@ -222,7 +222,7 @@ const Funnel = ({ funnel, totalSetups }) => {
               ) : null)}
             </div>
             <div className="col-span-2 text-right text-[12.5px] text-equine-inkMuted">
-              <span className="text-equine-sage">{r.complete}</span> / {total}
+              <span className="text-equine-ink font-medium">{r.complete}</span> / {total}
             </div>
           </div>
         );
@@ -241,7 +241,7 @@ const LegendDot = ({ tone, label }) => {
 };
 
 const InviteStat = ({ label, value, tone }) => {
-  const c = { sage: "text-equine-sage", lilac: "text-equine-navy", clay: "text-equine-clay", neutral: "text-equine-inkMuted" }[tone] || "text-equine-ivory";
+  const c = { sage: "text-equine-ink", lilac: "text-equine-navy", clay: "text-equine-clay", neutral: "text-equine-inkMuted" }[tone] || "text-equine-ivory";
   return (
     <div className="p-4 rounded-xl bg-equine-soft border border-equine-graphite/40">
       <div className="label-eyebrow">{label}</div>
