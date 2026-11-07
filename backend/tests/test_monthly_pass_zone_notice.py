@@ -95,6 +95,7 @@ def test_a_pass_that_stopped_before_its_mark_tells_nobody_twice(client, no_zone)
     no_zone.barns.update_one({"id": BARN}, {"$unset": {"billing_settings.zone_notice_at": ""}})
     run_pass(client)
     assert len(notices(no_zone)) == 1
+    assert settings(no_zone).get("zone_notice_at"), "a row already there counts as told, so the barn is marked again"
 
 
 def test_the_pass_keeps_its_own_record_beside_the_notice(client, no_zone):

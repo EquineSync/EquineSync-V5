@@ -1079,11 +1079,11 @@ def build_router(*, db, get_current_user, clean, new_id) -> APIRouter:
         return _settings_view({"billing_settings": settings})
 
     async def _zone_notice(barn: Dict[str, Any]) -> None:
-        """After the barn's invoices and time-limited, so it can't hold those or the next barn's."""
+        """After the barn's invoices, so it can't hold them, and time-limited, so a stuck lookup costs the next barn seconds."""
         try:
             await asyncio.wait_for(_tell_managers_no_zone(db, barn), _ZONE_NOTICE_SECONDS)
         except Exception:
-            logger.warning("monthly pass: no zone notice for a barn could not be sent", exc_info=True)
+            logger.warning("monthly pass: the no-zone notice for barn %s was not sent", barn.get("id"), exc_info=True)
 
     async def _automatic_pass(today: date) -> Dict[str, Any]:
         """One pass over the barns that turned the option on. Each barn's run
