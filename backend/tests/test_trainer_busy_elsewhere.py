@@ -124,6 +124,19 @@ def test_nothing_about_the_other_barn_shows_in_any_answer(client, guest):
         assert not any(word in answer.text for word in (OTHER, SECRET, "r_elsewhere", "l_elsewhere"))
 
 
+def test_a_failed_read_elsewhere_leaves_only_the_trainer_unknown(client, guest, monkeypatch):
+    from core import trainer_elsewhere
+    opening = ok(publish(client))
+    request = ok(ask(client, opening))
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("no read today")
+
+    monkeypatch.setattr(trainer_elsewhere, "read", down)
+    done = ok(decide(client, request, user="manager_br", decision="approve"))
+    assert done["overlaps"] == [{"subject": "trainer", "state": "unknown"}], "the rider was read here and stays clear"
+
+
 def test_a_lesson_at_this_barn_is_still_read_once(client, guest):
     ok(publish(client))
     guest.lessons.insert_one({"id": "l_here", "barn_id": br.BARN, "trainer_id": GUEST, "rider_id": "r_b", "start_time": at_ten(), "duration_min": 45})

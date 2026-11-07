@@ -203,7 +203,13 @@ async def _elsewhere(db, actor: Dict[str, Any], trainer: Optional[str], proposed
     if not trainer:
         return None
     start, end = proposed
-    away = await trainer_elsewhere.read(db, [trainer], resolve_barn_id(actor), *trainer_elsewhere.days_around(start, end), session=session)
+    try:
+        away = await trainer_elsewhere.read(db, [trainer], resolve_barn_id(actor), *trainer_elsewhere.days_around(start, end), session=session)
+    except Exception as error:  # noqa: BLE001 - the trainer alone is unknown; the rider and horse were read here
+        from pymongo.errors import PyMongoError
+        if session is not None and isinstance(error, PyMongoError):
+            raise  # inside a booking's transaction: it retries or is not confirmed, as assess does
+        return UNKNOWN
     if away.clashes(trainer, start, end):
         return CONFLICT
     return UNKNOWN if trainer_elsewhere.busy(away, trainer, start, end, {day.isoformat(), last_day.isoformat()}) else None
