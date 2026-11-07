@@ -36,7 +36,7 @@ from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger("equinesync.lesson_notices")
 
-OPS = ("booked", "cancelled", "completed", "stopped", "updated")   # "updated": the correction after an undone completion
+OPS = ("booked", "cancelled", "cancelled_late", "completed", "stopped", "updated")   # "updated": the correction after an undone completion
 DELIVERIES = "lesson_notice_deliveries"
 
 
@@ -190,7 +190,7 @@ def _when(lesson: Dict[str, Any], zone) -> str:
     return start.strftime("%a %d %b, %H:%M")
 
 
-TITLES = {"booked": "Lesson booked", "cancelled": "Lesson cancelled", "completed": "Lesson completed",
+TITLES = {"booked": "Lesson booked", "cancelled": "Lesson cancelled", "cancelled_late": "Lesson cancelled late", "completed": "Lesson completed",
           "stopped": "Lesson stopped", "updated": "Lesson record updated"}
 
 
@@ -198,6 +198,8 @@ def _wording(op: str, role: str, name: str, when: str) -> Tuple[str, str]:
     subject = "Your lesson" if role == "rider" else f"{name}'s lesson" if role == "guardian" else f"The lesson with {name}"
     if op == "updated":
         return TITLES[op], f"{subject} on {when} is no longer recorded as completed."
+    if op == "cancelled_late":
+        return TITLES[op], f"{subject} on {when} was cancelled less than 24 hours before it."
     return TITLES[op], f"{subject} on {when}."
 
 

@@ -22,6 +22,7 @@ ASSESSMENTS = "assessments"  # FF-16-R008 rider assessment rubric
 LESSON_NOTICES = "lesson_notices"  # FF-15-R010 slice 5: in-app lesson notices (C52)
 LESSON_HORSE_CHOICE = "lesson_horse_choice"  # FF-15-R004: Select a lesson horse (QR-115/117); needs ``lessons`` too
 ZONE_NOTICE = "zone_notice"  # the monthly pass tells a barn's managers it has no time zone; reaches real managers
+CLIENT_CANCEL = "client_cancel"  # FF-15-R008: a rider or guardian cancels a lesson; needs ``lessons`` and ``lesson_notices``
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
