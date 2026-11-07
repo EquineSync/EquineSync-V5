@@ -271,7 +271,9 @@ def test_with_the_switch_off_too_a_removed_person_who_receives_the_horse_comes_o
         accepted = await as_user("nina").post(f"/api/horse-transfers/{tid}/accept", json={})
         assert accepted.status_code == 200, accepted.text
         horse = await db.horses.find_one({"id": "h-1"})
-        assert _names_only(horse, "nina") and horse["removed_custodian_user_ids"] == ["mgr-a"]
+        # A sale across barns applies the rule a move does: mgr-a stays fenced from what the old barn kept.
+        assert _names_only(horse, "nina") and not horse["removed_custodian_user_ids"]
+        assert [entry.split("|")[1] for entry in horse["left_behind_removals"]] == ["mgr-a"]
     _run(check, monkeypatch, staged=False)
 
 
