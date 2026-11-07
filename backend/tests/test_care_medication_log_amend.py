@@ -291,6 +291,7 @@ def test_a_void_made_against_a_stale_read_is_refused_and_leaves_no_audit(client,
     response = client.post(f"/api/medication-logs/{log_id}/void", headers=headers, json={"reason": "duplicate entry"})
 
     assert response.status_code == 409, response.text
+    assert response.json()["detail"]["code"] == "medication_log_changed"
     assert app_database.medication_logs.find_one({"id": log_id})["status"] == "given"
     assert app_database.horse_ledger_audit.count_documents({"horse_id": horse_id, "action": "voided"}) == 0
 
@@ -317,10 +318,27 @@ def test_a_note_too_long_to_keep_twice_is_refused(client, app_database):
     assert "corrections" not in app_database.medication_logs.find_one({"id": log_id})
 
 
+def test_a_longer_note_already_on_the_record_can_still_be_corrected(client, app_database):
+    headers, _, _, log_id = _seeded(app_database)
+    app_database.medication_logs.update_one({"id": log_id}, {"$set": {"notes": "x" * 6000}})
+    fixed = "y" + "x" * 5999
+    response = client.patch(f"/api/medication-logs/{log_id}", headers=headers, json={"notes": fixed, "reason": "one word was wrong"})
+    assert response.status_code == 200, response.text
+    assert app_database.medication_logs.find_one({"id": log_id})["notes"] == fixed
+
+
+def test_a_clear_move_records_nothing_about_a_conflict_that_never_was(client, app_database):
+    headers, _, _, log_id = _seeded(app_database)
+    assert client.patch(f"/api/medication-logs/{log_id}", headers=headers,
+                        json={"scheduled_time": "2026-09-02T13:00:00+00:00", "reason": "moved"}).status_code == 200
+    [entry] = app_database.medication_logs.find_one({"id": log_id})["corrections"]
+    assert list(entry["after"]) == ["scheduled_time"]
+
+
 def _owned(app_database, headers, horse_id, log_id):
     owner = _headers(app_database, user_id="med_owner", role="horse_owner")
     app_database.horses.update_one({"id": horse_id}, {"$set": {"owner_id": "med_owner"}})
-    app_database.medication_logs.update_one({"id": log_id}, {"$set": {"horse_id": horse_id, "created_at": _iso(), "notes": "first words"}})
+    app_database.medication_logs.update_one({"id": log_id}, {"$set": {"notes": "first words"}})
     return owner
 
 
@@ -337,15 +355,17 @@ def test_the_owner_sees_how_a_record_changed(client, app_database):
     assert (entry["reason"], entry["before"]) == ("wrong words", {"notes": "first words"})
 
 
-def test_the_owners_ledger_carries_the_same_history(client, app_database):
-    headers, horse_id, _, log_id = _seeded(app_database)
-    owner = _owned(app_database, headers, horse_id, log_id)
+def test_a_rider_reads_the_record_as_it_stands(client, app_database):
+    """The founder's rule names the owner: riding or leasing a horse doesn't make someone one."""
+    headers, horse_id, med_id, log_id = _seeded(app_database)
+    rider = _headers(app_database, user_id="med_rider", role="rider")
+    app_database.horses.update_one({"id": horse_id}, {"$set": {"owner_id": "someone_else", "rider_user_ids": ["med_rider"]}})
     assert client.patch(f"/api/medication-logs/{log_id}", headers=headers, json={"notes": "corrected", "reason": "wrong words"}).status_code == 200
 
-    ledger = client.get(f"/api/horse-ledger/{horse_id}/owner-summary", headers=owner)
+    rows = client.get("/api/medication-logs", headers=rider, params={"medication_id": med_id})
 
-    assert ledger.status_code == 200, ledger.text
-    assert "wrong words" in ledger.text
+    assert rows.status_code == 200 and [r["notes"] for r in rows.json()] == ["corrected"]
+    assert "corrections" not in rows.json()[0] and "wrong words" not in rows.text
 
 
 def test_barn_staff_read_the_corrections(client, app_database):
