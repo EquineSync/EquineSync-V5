@@ -10,9 +10,9 @@ const HOUR = 60 * 60 * 1000;
 const inHours = (hours) => new Date(Date.now() + hours * HOUR).toISOString();
 const lesson = (hours, extra = {}) => ({ id: "lesson-1", status: "scheduled", start_time: inHours(hours), ...extra });
 const config = { _expectedUser: "u1" };
-const show = (row, onCancelled = jest.fn()) => {
-  render(<LessonCancel lesson={row} requestConfig={config} onCancelled={onCancelled} />);
-  return onCancelled;
+const show = (row, onChanged = jest.fn()) => {
+  render(<LessonCancel lesson={row} requestConfig={config} onChanged={onChanged} />);
+  return onChanged;
 };
 const open = () => userEvent.click(screen.getByRole("button", { name: "Cancel lesson" }));
 const confirm = () => userEvent.click(screen.getByRole("button", { name: "Cancel this lesson" }));
@@ -50,10 +50,10 @@ test("keeping the lesson sends nothing", async () => {
 
 test("confirming cancels and tells the page", async () => {
   api.post.mockResolvedValue({ data: {} });
-  const onCancelled = show(lesson(72));
+  const onChanged = show(lesson(72));
   await open();
   await confirm();
-  await waitFor(() => expect(onCancelled).toHaveBeenCalledTimes(1));
+  await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
   const [url, body, sent] = api.post.mock.calls[0];
   expect(url).toBe("/my-lessons/lesson-1/cancel");
   expect(body.request_id).toMatch(/^[A-Za-z0-9_.:-]{8,128}$/);
@@ -106,22 +106,22 @@ test("a server error keeps the request id, because it may have landed", async ()
 
 test("keeping the lesson after an unanswered attempt refreshes the page", async () => {
   api.post.mockRejectedValueOnce(new Error("Network Error"));
-  const onCancelled = show(lesson(72));
+  const onChanged = show(lesson(72));
   await open();
   await confirm();
   await screen.findByRole("alert");
   await userEvent.click(screen.getByRole("button", { name: "Keep this lesson" }));
-  expect(onCancelled).toHaveBeenCalledTimes(1);
+  expect(onChanged).toHaveBeenCalledTimes(1);
 });
 
 test("keeping the lesson after a refusal just closes", async () => {
   api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { message: "No" } } } });
-  const onCancelled = show(lesson(72));
+  const onChanged = show(lesson(72));
   await open();
   await confirm();
   await screen.findByRole("alert");
   await userEvent.click(screen.getByRole("button", { name: "Keep this lesson" }));
-  expect(onCancelled).not.toHaveBeenCalled();
+  expect(onChanged).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Cancel lesson" })).toBeInTheDocument();
 });
 

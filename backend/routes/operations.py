@@ -771,7 +771,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             from core import barn_clock
             started = started.replace(tzinfo=await barn_clock.barn_zone(db, lesson["barn_id"]))
         # A family's late cancel can be cleared at once: "not recorded" claims nothing about a lesson that won't happen.
-        if started > now and attendance != "late_cancel" and not (lesson.get("cancel_late") is True and attendance == "not_recorded"):
+        clearing = lesson.get("cancel_late") is True and attendance == "not_recorded" and actual_horse_id is None
+        if started > now and attendance != "late_cancel" and not clearing:
             raise te._changed("not_yet", "This lesson has not started yet, so nothing actual is known.")
         current = {"actual_horse_id": lesson.get("actual_horse_id"), "attendance": lesson.get("attendance")} if is_correction else None
         if is_correction and {"actual_horse_id": actual_horse_id, "attendance": attendance} == current:

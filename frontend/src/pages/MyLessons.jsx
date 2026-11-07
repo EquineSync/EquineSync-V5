@@ -63,7 +63,7 @@ function MyLessonsWorkspace() {
                   {lesson.horse_name && <p>Horse: {lesson.horse_name}</p>}
                   {lesson.location_name && <p>Location: {lesson.location_name}</p>}
                   {data.cancellable_rider_ids && lesson.outcome?.attendance === "late_cancel" && <p>Late cancel</p>}
-                  {data.cancellable_rider_ids?.includes(rider.id) && <LessonCancel lesson={lesson} requestConfig={requestConfig} onCancelled={() => setAttempt((value) => value + 1)} />}
+                  {data.cancellable_rider_ids?.includes(rider.id) && <LessonCancel lesson={lesson} requestConfig={requestConfig} onChanged={() => setAttempt((value) => value + 1)} />}
                   <LessonPreparation lessonId={lesson.id} zone={data.barn_timezone} />
                 </li>)}
               </ul>}

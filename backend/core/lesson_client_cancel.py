@@ -1,7 +1,8 @@
 """FF-15-R008 slice 1: a rider or guardian cancels a lesson (founder C87, 4 Nov 2026).
 
 "Cancelation accepted at once." Under 24 hours before the lesson is a late cancel: a fixed rule, with no setting per
-offering. The trainer is told, and the late mark is an actuals entry, so they can correct it with a reason as any other.
+offering. The trainer is told, and the late mark is an actuals entry, which ``/lessons/{id}/actuals`` can correct with a
+reason as any other. No screen reaches that route yet.
 
 A cancel writes nothing to a credit. The trainer's decision on a late cancel (C53) waits for the Finance plan with FF-14,
 so nothing the family reads says what happens to one.
@@ -10,8 +11,8 @@ Who may: the rule that lets a family ask for a lesson (lesson_booking_requests._
 any record. Off unless ``TRAINING_FEATURES`` names ``client_cancel``, ``lessons`` and ``lesson_notices``: the screen says
 the trainer is told, and with notices off nobody would be.
 
-One lesson only: a series is its own row. A lesson another rider took over stays with the trainer: every reader takes
-``substitute_rider_id`` first, so it isn't the family's to cancel.
+One lesson only: a series is its own row. A lesson another rider took over stays with the trainer: lesson prep, rider
+history and leases read ``substitute_rider_id`` first, so it isn't the first family's to cancel.
 """
 from __future__ import annotations
 
@@ -41,7 +42,7 @@ def _refused(code: str, message: str) -> HTTPException:
 
 
 async def cancellable_rider_ids(db, user, rider_ids) -> list:
-    """Which of these riders this person may cancel for, by the rule a cancel meets, so nothing is offered only to be refused."""
+    """Which of these riders this person may cancel for, by the rule a cancel meets. The lesson's own state decides the rest."""
     from core.lesson_booking_requests import riders_they_may_ask_for
     return await riders_they_may_ask_for(db, user, rider_ids)
 

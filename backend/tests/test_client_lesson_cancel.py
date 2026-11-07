@@ -89,6 +89,16 @@ def test_a_trainer_can_correct_a_late_cancel_with_a_reason(client, db):  # noqa:
     assert stored(db)["attendance"] == "not_recorded"
 
 
+def test_clearing_a_late_cancel_can_t_record_a_horse_on_a_lesson_that_won_t_happen(client, db):  # noqa: F811
+    db.horses.insert_one({"id": "h1", "barn_id": BARN, "name": "Horse", "status": "active"})
+    lesson(db, hours=2)
+    ok(cancel(client))
+    refused = client.post("/api/lessons/l1/actuals", headers=h("trainer_br"), json={
+        "request_id": "horse-early-1", "attendance": "not_recorded", "actual_horse_id": "h1", "reason": "No"})
+    assert refused.status_code == 409 and code(refused) == "not_yet"
+    assert stored(db).get("actual_horse_id") is None
+
+
 def test_a_cancelled_lesson_that_hasn_t_started_still_can_t_be_marked_attended(client, db):  # noqa: F811
     lesson(db, hours=2)
     ok(cancel(client))

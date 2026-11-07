@@ -13,7 +13,7 @@ const startOf = (lesson) => {
 
 // The rule is shown before anyone confirms. It says nothing about credits: the server marks a late cancel and tells the
 // trainer, and these words stay true when the trainer's credit decision arrives (lead, 7 Nov).
-export default function LessonCancel({ lesson, requestConfig, onCancelled }) {
+export default function LessonCancel({ lesson, requestConfig, onChanged }) {
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
@@ -27,21 +27,21 @@ export default function LessonCancel({ lesson, requestConfig, onCancelled }) {
     setBusy(true); setProblem("");
     try {
       await api.post(`/my-lessons/${lesson.id}/cancel`, { request_id: attempt.current }, requestConfig);
-      onCancelled();
+      onChanged();
     } catch (error) {
       if (error?.response && error.response.status < 500) { // a refusal: this attempt is over, and a new try is a new request
         attempt.current = null;
         const detail = error.response.data?.detail;
         setProblem(detail?.message || (typeof detail === "string" ? detail : "This lesson couldn't be cancelled. Refresh and try again."));
       } else { // no clear answer: it may have landed, so the same id tries again
-        setProblem("We couldn't reach the server, so this may not have gone through. Try again.");
+        setProblem("This may not have gone through. Try again.");
       }
       setBusy(false);
     }
   };
 
   const keep = () => {
-    if (attempt.current) { onCancelled(); return; } // an attempt may have landed, so the page reads what is true now
+    if (attempt.current) { onChanged(); return; } // an attempt may have landed, so the page reads what is true now
     setOpen(false); setProblem("");
   };
 
