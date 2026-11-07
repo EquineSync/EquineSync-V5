@@ -3,7 +3,7 @@
 // the owner or a granted provider, read by the owner, the facility's staff and
 // the granted provider, removed by the owner only, never Premium-gated. The
 // API says what the viewer may do; this component only renders it.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { FileText, Download, Link as LinkIcon, Trash2 } from "lucide-react";
 import { api, fmtDate, activeBarn } from "../lib/api";
@@ -12,6 +12,7 @@ import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
+import { CERTIFICATE_DOCUMENT_KIND } from "./CertificateVetName";
 
 const ACCEPT = "application/pdf,image/jpeg,image/png";
 
@@ -53,6 +54,23 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const reasonEditor=useRegisteredEditor({adapter:"document_editor_reason",subjectId:horseId,form:{reason,action:reasonFor?.action||"",document_id:reasonFor?.id||""},setForm:value=>{setReason(value.reason||"");setReasonFor(value.document_id?{id:value.document_id,action:value.action}:null);},emptyForm:{reason:"",action:"",document_id:""},enabled:Boolean(data?.can_decline||data?.can_revoke||data?.can_request),label:"Document reason",onSuccess:()=>load()});
 
   const {capture: captureScope, requestConfig: scopedRequestConfig}=scope;
+  // From an AI draft that asked for the vet's name: what the user typed there fills the form, as their own entry to change.
+  const certificateJob=useRef(new URLSearchParams(window.location.search).get("certificate_job"));
+  const canUpload=Boolean(data?.can_upload);
+  useEffect(()=>{
+    const id=certificateJob.current;
+    if(!id||!canUpload)return;
+    certificateJob.current=null;
+    const current=captureScope();
+    api.get(`/ai/draft-jobs/${encodeURIComponent(id)}`,scopedRequestConfig)
+      .then(({data:read})=>{
+        const name=read?.job?.certificate_answer?.veterinarian_name;
+        if(!current()||!name)return;
+        const kind=CERTIFICATE_DOCUMENT_KIND[read.job.draft_result?.care_evidence?.certificate?.type];
+        setForm(value=>({...value,kind:kind||value.kind,issuer:value.issuer||name}));
+      })
+      .catch(()=>{if(current())toast.error("The vet's name from that draft could not be loaded. Type it here.");});
+  },[canUpload,captureScope,scopedRequestConfig]);
   const load = useCallback(() => {
     if (!horseId) return;
     const current=captureScope();
@@ -238,7 +256,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                 {d.status === "declined" && <div className="text-[11.5px] text-equine-clay" data-testid={`${testid}-decline-reason-${d.id}`}>Declined{d.declined_by_name ? ` by ${d.declined_by_name}` : ""}: {d.decline_reason}</div>}
                 {d.correction_reason && <div className="text-[11.5px] text-equine-platinum/55">Correction: {d.correction_reason}</div>}
                 <div className="text-[11.5px] text-equine-platinum/55">
-                  {d.kind_label}{d.issuer ? ` · ${d.issuer}` : ""}{d.issued_at ? ` · issued ${fmtDate(d.issued_at)}` : ""}
+                  {d.kind_label}{d.issuer ? ` · ${d.issuer}${d.issuer_entry === "typed" ? " (as typed)" : ""}` : ""}{d.issued_at ? ` · issued ${fmtDate(d.issued_at)}` : ""}
                   {d.expires_at ? <span className={expired(d) ? "text-equine-clay" : ""}>{` · ${expired(d) ? "expired" : "expires"} ${fmtDate(d.expires_at)}`}</span> : null}
                   {data?.review_required && !d.issued_at ? " · issue date not given" : ""}
                   {data?.review_required && !d.expires_at ? (d.expiry === "unknown" ? " · expiry unknown" : " · expiry not given") : ""}

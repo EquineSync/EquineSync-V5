@@ -13,6 +13,7 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { useAuth } from "../context/AuthContext";
 import AiOriginalSource from "../components/AiOriginalSource";
+import CertificateVetName from "../components/CertificateVetName";
 import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
 import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import CareHandoffPanel from "../components/CareHandoffPanel";
@@ -1545,6 +1546,7 @@ function AiWorkspace({ recoveryUser }) {
                   </ul>
                 </div>
               )}
+              <CertificateVetName job={job} />
               {(inventoryCandidatesFor(job).length > 0 || workCandidatesFor(job).length > 0) && !job.save_reconciliation && job.review_status === "pending_review" && job.status === "draft_ready" ? (
                 <div
                   className="mb-4 rounded-lg border border-equine-icy/35 bg-equine-icy/5 p-3"

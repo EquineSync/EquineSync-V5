@@ -61,7 +61,7 @@ def register(router,db,get_current_user):
              'owner_user_id':horse.get('owner_id'),'kind':body.kind,'title':body.title.strip()[:160] or docs.KIND_LABELS[body.kind],
              'filename':metadata['name'],'mime_type':metadata['type'],'byte_size':metadata['size'],
              'issued_at':docs._clean_date(body.issued_at or None,'issued_at'),'expires_at':docs._clean_date(body.expires_at or None,'expires_at'),
-             'issuer':body.issuer.strip()[:160] or None,'uploaded_by_user_id':user['id'],'uploaded_by_role':viewer,
+             **docs.issuer_fields(body.issuer),'uploaded_by_user_id':user['id'],'uploaded_by_role':viewer,
              'uploaded_by_name':user.get('full_name'),'status':docs.STATUS_PENDING,'created_at':now(),'uploaded_at':None,
              'storage_provider':'protected_recovery','private_draft_id':private['draft_id'],'private_attachment_id':item['attachment_id'],
              'supersedes_document_id':body.supersedes_document_id or None,'correction_reason':body.correction_reason.strip() or None,

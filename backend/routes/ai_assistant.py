@@ -550,6 +550,7 @@ def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "provider_persistence_policy": doc.get("provider_persistence_policy", "not_recorded"),
         "provider_file_cleanup": cleanup_projection(doc),
         **({"capture_origin": doc["capture_origin"]} if doc.get("capture_origin") else {}),
+        **({"certificate_answer": doc["certificate_answer"]} if doc.get("certificate_answer") else {}),
     }
 
 
@@ -621,6 +622,19 @@ class DraftJobCreateIn(BaseModel):
         if not isinstance(value, str):
             raise ValueError("Input should be a valid string")
         return value.strip()
+
+
+class CertificateVetNameIn(BaseModel):
+    expected_output_version: str = Field(..., pattern=r"^[a-f0-9]{64}$")
+    veterinarian_name: str = Field(..., max_length=160)
+
+    @field_validator("veterinarian_name")
+    @classmethod
+    def clean_name(cls, value):  # noqa: N805
+        name = " ".join(value.split())
+        if not name or not name.isprintable():
+            raise ValueError("Give the veterinarian's name as written on the certificate")
+        return name
 
 
 class DraftReviewIn(BaseModel):
@@ -1431,6 +1445,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         out = _job_projection(job)
         if await _output_removed(job):
             out.update(draft_result=None, output_removed=True)
+            out.pop("certificate_answer", None)
         return out
 
     async def _with_source(job: Dict[str, Any]) -> Dict[str, Any]:
@@ -1560,6 +1575,39 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             "id": review["id"], "action": review["action"], "official_records_written": False,
             "output_version": review["output_version"],
         }}
+
+    @router.post("/{job_id}/certificate-vet-name")
+    async def answer_certificate_vet_name(
+        job_id: str,
+        body: CertificateVetNameIn,
+        request: Request,
+        user=Depends(get_current_user),
+    ):
+        """The user's answer to the founder's vet-name question (6 Nov). It stays beside draft_result, never in it: every
+        later prompt is built from draft_result, and the answer is not to go back to the model. Typing it again replaces it."""
+        _require_ai_draft_role(user)
+        query = {"id": job_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id"), "source_type": "care_evidence"}
+        job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0, "prompt": 0})
+        if not job or await _output_removed(job):
+            raise HTTPException(404, "AI draft job not found")
+        _require_output_version(job, body.expected_output_version)
+        certificate = ((job.get("draft_result") or {}).get("care_evidence") or {}).get("certificate") or {}
+        if certificate.get("veterinarian_name_clear") is not False:
+            raise HTTPException(409, "This draft did not ask for a veterinarian's name")
+        if job.get("review_status") == "rejected":
+            raise HTTPException(409, "This draft was rejected")
+        answer = {"veterinarian_name": body.veterinarian_name, "entry": "typed", "typed_at": _now_iso()}
+        await db[AI_JOB_COLLECTION].update_one(query, {"$set": {"certificate_answer": answer, "updated_at": answer["typed_at"]}})
+        job.update(certificate_answer=answer, updated_at=answer["typed_at"])
+        try:
+            await audit_record(
+                action="ai.draft_job.certificate_vet_name", user=user, request=request,
+                resource_type="ai_draft_job", resource_id=job_id, status_code=200,
+                metadata={**_private_text_metadata("veterinarian_name", body.veterinarian_name), "official_records_written": False},
+            )
+        except Exception as exc:
+            logger.warning("AI auxiliary audit unavailable (%s)", type(exc).__name__)
+        return {"job": await _with_source(job)}
 
     @router.post("/{job_id}/provider-file-cleanup")
     async def retry_provider_file_cleanup(
