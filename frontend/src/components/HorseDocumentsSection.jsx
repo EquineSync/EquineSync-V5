@@ -12,6 +12,7 @@ import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import usePrivateAttachments from "../hooks/usePrivateAttachments";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
+import { CERTIFICATE_DOCUMENT_KIND } from "./CertificateVetName";
 
 const ACCEPT = "application/pdf,image/jpeg,image/png";
 
@@ -31,7 +32,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [busy, setBusy] = useState(false);
-  const [form, setForm] = useState({ kind: "coggins_eia", title: "", issued_at: "", expires_at: "", issuer: "", expiry: "" });
+  const [form, setForm] = useState({ kind: "coggins_eia", title: "", issued_at: "", expires_at: "", issuer: "", expiry: "", certificate_job_id: "" });
   const [accepting, setAccepting] = useState(null);   // the id of the document being accepted
   const [file, setFile] = useState(null);
   // G1 WS-E documents: requests, decline, revoke, correction (ES-FEAT-DOCUMENTS-006, -009, -011, -012)
@@ -45,14 +46,27 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
 
   const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");});
   const files=usePrivateAttachments({adapter:"document_editor_upload",subjectId:horseId,sourceVersion:"everyday-editor:v1",enabled:Boolean(data?.can_upload)});
-  const {expiry,...plainForm}=form;   // "expiry" goes only where review is on and it is stated: elsewhere it is refused, and a blank one would mark the form edited
-  const uploadValue={...plainForm,...(data?.review_required&&expiry?{expiry}:{}),supersedes_document_id:correcting?.id||"",correction_reason:correctionReason};
-  const setUploadValue=value=>{setForm({kind:value.kind||"coggins_eia",title:value.title||"",issued_at:value.issued_at||"",expires_at:value.expires_at||"",issuer:value.issuer||"",expiry:value.expiry||""});setCorrecting(value.supersedes_document_id?{id:value.supersedes_document_id,kind:value.kind}:null);setCorrectionReason(value.correction_reason||"");};
+  const {expiry,certificate_job_id,...plainForm}=form;   // "expiry" goes only where review is on and it is stated: elsewhere it is refused, and a blank one would mark the form edited
+  // A correction keeps the document's kind, whatever the form last held (the server refuses any other).
+  const uploadValue={...plainForm,...(correcting?{kind:correcting.kind}:{}),...(data?.review_required&&expiry?{expiry}:{}),...(certificate_job_id?{certificate_job_id}:{}),supersedes_document_id:correcting?.id||"",correction_reason:correctionReason};
+  const setUploadValue=value=>{setForm({kind:value.kind||"coggins_eia",title:value.title||"",issued_at:value.issued_at||"",expires_at:value.expires_at||"",issuer:value.issuer||"",expiry:value.expiry||"",certificate_job_id:value.certificate_job_id||""});setCorrecting(value.supersedes_document_id?{id:value.supersedes_document_id,kind:value.kind}:null);setCorrectionReason(value.correction_reason||"");};
   const uploadEditor=useRegisteredEditor({adapter:"document_editor_upload",subjectId:horseId,form:uploadValue,setForm:setUploadValue,emptyForm:{kind:"coggins_eia",title:"",issued_at:"",expires_at:"",issuer:"",supersedes_document_id:"",correction_reason:""},enabled:Boolean(data?.can_upload),label:"Horse document",onSuccess:()=>{setFile(null);files.clearDisplay();load();}});
   const requestEditor=useRegisteredEditor({adapter:"document_editor_request",subjectId:horseId,form:{kind:askKind,note:askNote,due_date:askDue},setForm:value=>{setAskKind(value.kind||"coggins_eia");setAskNote(value.note||"");setAskDue(value.due_date||"");},emptyForm:{kind:"coggins_eia",note:"",due_date:""},enabled:Boolean(data?.can_request),label:"Document request",onSuccess:()=>load()});
   const reasonEditor=useRegisteredEditor({adapter:"document_editor_reason",subjectId:horseId,form:{reason,action:reasonFor?.action||"",document_id:reasonFor?.id||""},setForm:value=>{setReason(value.reason||"");setReasonFor(value.document_id?{id:value.document_id,action:value.action}:null);},emptyForm:{reason:"",action:"",document_id:""},enabled:Boolean(data?.can_decline||data?.can_revoke||data?.can_request),label:"Document reason",onSuccess:()=>load()});
 
   const {capture: captureScope, requestConfig: scopedRequestConfig}=scope;
+  // Vet's names this person typed on AI drafts and hasn't used: offered, never applied, as the form may hold something else.
+  // Using one links it, so the server spends it on this document. A failed read costs only the offer; the box still takes a name.
+  const [typedNames,setTypedNames]=useState([]);
+  useEffect(()=>{
+    if(!data?.can_upload)return;
+    const current=captureScope();
+    Promise.resolve(api.get("/ai/draft-jobs/certificate-answers",scopedRequestConfig))
+      .then(response=>{if(current())setTypedNames(Array.isArray(response?.data?.answers)?response.data.answers:[]);})
+      .catch(()=>{if(current())setTypedNames([]);});
+  },[data,captureScope,scopedRequestConfig]);
+  const offered=typedNames.filter(row=>row.job_id!==form.certificate_job_id&&(!correcting||CERTIFICATE_DOCUMENT_KIND[row.certificate_type]===correcting.kind));
+  const pickTypedName=row=>setForm(value=>({...value,kind:CERTIFICATE_DOCUMENT_KIND[row.certificate_type]||value.kind,issuer:row.veterinarian_name,certificate_job_id:row.job_id}));
   const load = useCallback(() => {
     if (!horseId) return;
     const current=captureScope();
@@ -203,13 +217,17 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
         </div>
       )}
 
+      {data?.can_upload && offered.length>0 && <div className="mb-2 text-[12px] text-equine-platinum/80" data-testid={`${testid}-typed-names`}>
+        <p>Vet's names you typed on AI drafts. Using one also sets the document type.</p>
+        {offered.map(row=><button type="button" key={row.job_id} onClick={()=>pickTypedName(row)} className="btn-secondary text-[12px] min-h-11 mr-2 mt-1" data-testid={`${testid}-typed-name-${row.job_id}`}>{labels[CERTIFICATE_DOCUMENT_KIND[row.certificate_type]]||"Certificate"}: {row.veterinarian_name}, typed {fmtDate(row.typed_at)}</button>)}
+      </div>}
       {data?.can_upload && (
         <fieldset disabled={busy || uploadEditor.disabled}><form onSubmit={upload} className="grid grid-cols-1 md:grid-cols-3 gap-2 mb-4" data-testid={`${testid}-form`}>
           <select value={correcting ? correcting.kind : form.kind} disabled={!!correcting} onChange={(e) => setForm({ ...form, kind: e.target.value })} className="input-luxe" data-testid={`${testid}-kind`}>
             {(data.kinds || []).map((k) => <option key={k} value={k}>{labels[k] || k}</option>)}
           </select>
           <input value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} placeholder="Title (optional)" className="input-luxe" data-testid={`${testid}-title`} />
-          <input value={form.issuer} onChange={(e) => setForm({ ...form, issuer: e.target.value })} placeholder="Issued by (lab or vet, optional)" className="input-luxe" data-testid={`${testid}-issuer`} />
+          <input value={form.issuer} onChange={(e) => setForm({ ...form, issuer: e.target.value, certificate_job_id: "" })} placeholder="Issued by (lab or vet, optional)" className="input-luxe" data-testid={`${testid}-issuer`} />
           <label className="text-[11px] text-equine-platinum/60">Issued{data?.review_required ? " (required)" : ""}<input type="date" required={Boolean(data?.review_required)} value={form.issued_at} onChange={(e) => setForm({ ...form, issued_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-issued`} /></label>
           <label className="text-[11px] text-equine-platinum/60">Expires<input type="date" disabled={Boolean(data?.review_required) && form.expiry === "unknown"} value={form.expires_at} onChange={(e) => setForm({ ...form, expires_at: e.target.value })} className="input-luxe mt-1" data-testid={`${testid}-expires`} />
           </label>
@@ -238,7 +256,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                 {d.status === "declined" && <div className="text-[11.5px] text-equine-clay" data-testid={`${testid}-decline-reason-${d.id}`}>Declined{d.declined_by_name ? ` by ${d.declined_by_name}` : ""}: {d.decline_reason}</div>}
                 {d.correction_reason && <div className="text-[11.5px] text-equine-platinum/55">Correction: {d.correction_reason}</div>}
                 <div className="text-[11.5px] text-equine-platinum/55">
-                  {d.kind_label}{d.issuer ? ` · ${d.issuer}` : ""}{d.issued_at ? ` · issued ${fmtDate(d.issued_at)}` : ""}
+                  {d.kind_label}{d.issuer ? ` · ${d.issuer}${d.issuer_entry === "typed" ? " (as typed)" : ""}` : ""}{d.issued_at ? ` · issued ${fmtDate(d.issued_at)}` : ""}
                   {d.expires_at ? <span className={expired(d) ? "text-equine-clay" : ""}>{` · ${expired(d) ? "expired" : "expires"} ${fmtDate(d.expires_at)}`}</span> : null}
                   {data?.review_required && !d.issued_at ? " · issue date not given" : ""}
                   {data?.review_required && !d.expires_at ? (d.expiry === "unknown" ? " · expiry unknown" : " · expiry not given") : ""}

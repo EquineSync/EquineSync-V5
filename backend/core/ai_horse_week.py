@@ -168,9 +168,10 @@ async def sources(db, reader, horse_id):
                                             "status": {"$in": list(hdocs.LISTED_STATUSES)}, "created_at": {"$gte": since}},
                                            {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
     for row in take(documents):
-        # The document's description only; the file itself is not read.
+        # The document's description only; the file itself is not read. Who issued it stays out: that is a name someone
+        # typed, often a vet's the model could not read, and it does not go back to the model.
         rows.append({"id": "document:" + row["id"], "kind": "horse_document", "label": clean(f"Document: {row.get('title') or row.get('kind') or 'added'}", 120),
-                     "values": {"title": clean(row.get("title"), 200), "kind": clean(row.get("kind"), 60), "issuer": clean(row.get("issuer"), 120),
+                     "values": {"title": clean(row.get("title"), 200), "kind": clean(row.get("kind"), 60),
                                 "issued_at": row.get("issued_at"), "expires_at": row.get("expires_at")}, "as_of": row.get("created_at")})
 
     scope = {"horse_id": horse["id"], "horse": name, "from": first, "to": today.isoformat(), "days": DAYS}

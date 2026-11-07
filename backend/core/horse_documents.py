@@ -75,7 +75,7 @@ VIEWER_MINOR_OWNER = "minor_owner"   # reads as an owner does and writes nothing
 
 SAFE_FIELDS = (
     "id", "horse_id", "horse_name", "barn_id", "owner_user_id", "kind", "kind_label", "title", "filename",
-    "mime_type", "byte_size", "status", "sha256", "issued_at", "expires_at", "issuer",
+    "mime_type", "byte_size", "status", "sha256", "issued_at", "expires_at", "issuer", "issuer_entry",
     "uploaded_by_user_id", "uploaded_by_role", "uploaded_by_name", "created_at", "uploaded_at", "archived_at",
     "declined_at", "declined_by_name", "decline_reason", "revoked_at", "revoked_by_name", "revoked_by_role", "revoke_reason",
     "supersedes_document_id", "superseded_by_document_id", "superseded_at", "correction_reason", "request_id", "expiry_state",
@@ -138,10 +138,18 @@ def safe_document(row: Dict[str, Any]) -> Dict[str, Any]:
     """Every response uses this projection: never the storage key or URLs."""
     out = {field: row.get(field) for field in SAFE_FIELDS}
     out["kind_label"] = KIND_LABELS.get(row.get("kind"), row.get("kind"))
+    out["issuer_entry"] = row.get("issuer_entry") or ("typed" if row.get("issuer") else None)   # always so, older rows too
     from core import care_document_review  # FF-10-R007 slice 3: the review and a stated unknown expiry, when on
     if care_document_review.enabled():
         out.update(care_document_review.projected(row))
     return out
+
+
+def issuer_fields(issuer: Optional[str]) -> Dict[str, Any]:
+    """Who issued it, as the person adding the document typed it. Nothing fills this from a model's reading of the file;
+    ``issuer_entry`` says so on the record, including for a vet's name they typed answering an AI draft's question."""
+    issuer = (issuer or "").strip()[:160] or None
+    return {"issuer": issuer, "issuer_entry": "typed" if issuer else None}
 
 
 def _clean_filename(filename: str) -> str:
@@ -260,7 +268,7 @@ async def create_upload_intent(
         "byte_size": int(byte_size),
         "issued_at": _clean_date(issued_at, "issued_at"),
         "expires_at": _clean_date(expires_at, "expires_at"),
-        "issuer": (issuer or "").strip()[:160] or None,
+        **issuer_fields(issuer),
         "uploaded_by_user_id": user.get("id"),
         "uploaded_by_role": viewer,
         "uploaded_by_name": user.get("full_name") or user.get("email"),

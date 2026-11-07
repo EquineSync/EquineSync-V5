@@ -13,6 +13,7 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { useAuth } from "../context/AuthContext";
 import AiOriginalSource from "../components/AiOriginalSource";
+import CertificateVetName, { asksVetName, isVetNameQuestion } from "../components/CertificateVetName";
 import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
 import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import CareHandoffPanel from "../components/CareHandoffPanel";
@@ -1537,14 +1538,15 @@ function AiWorkspace({ recoveryUser }) {
                   </div>
                 </div>
               )}
-              {arrayValue(draftResultFor(job).review_questions).length > 0 && (
+              {arrayValue(draftResultFor(job).review_questions).filter((question) => !(asksVetName(job) && isVetNameQuestion(question))).length > 0 && (
                 <div className="mb-4 rounded-lg border border-equine-icy/25 bg-equine-icy/5 p-3">
                   <div className="label-eyebrow-muted mb-2">Questions Before Saving Elsewhere</div>
                   <ul className="space-y-1.5 text-[13px] text-equine-inkMuted leading-relaxed">
-                    {arrayValue(draftResultFor(job).review_questions).map((question) => <li key={question}>{question}</li>)}
+                    {arrayValue(draftResultFor(job).review_questions).filter((question) => !(asksVetName(job) && isVetNameQuestion(question))).map((question) => <li key={question}>{question}</li>)}
                   </ul>
                 </div>
               )}
+              <CertificateVetName key={job.id} job={job} />
               {(inventoryCandidatesFor(job).length > 0 || workCandidatesFor(job).length > 0) && !job.save_reconciliation && job.review_status === "pending_review" && job.status === "draft_ready" ? (
                 <div
                   className="mb-4 rounded-lg border border-equine-icy/35 bg-equine-icy/5 p-3"
