@@ -112,6 +112,25 @@ def test_a_staff_filing_with_no_issuer_says_so(client, world, on):
     assert notice["summary"] == f"{STAFF_NAME} (barn staff, A9 Barn) filed it for you. No issuer was entered."
 
 
+def test_staff_the_owner_removed_cannot_file_even_with_filing_on(client, world, on):
+    """FD-27: the fence in resolve_horse_for_reader runs before the filing rule, so a removed staff member sees no horse."""
+    db, hid = world["db"], world["hid"]
+    mgr_id = client.get("/api/auth/me", headers=world["mgr"]).json()["id"]
+    db.horses.update_one({"id": hid}, {"$set": {hdocs.REMOVED_FIELD: [mgr_id]}})
+    assert client.get(f"/api/horses/{hid}/documents", headers=world["mgr"]).status_code == 404
+    r = client.post(f"/api/horses/{hid}/documents/upload-intent", json={**PDF, "kind": "cvi"}, headers=world["mgr"])
+    assert r.status_code == 404 and db.horse_documents.count_documents({"horse_id": hid}) == 0
+
+
+def test_an_owner_whose_home_is_another_barn_is_told_which_barn_filed_it(client, world, on):
+    db, hid = world["db"], world["hid"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"barn_id": "barn_elsewhere"}})
+    _upload(client, world["mgr"], hid, title="Coggins 2026", issuer=VET)
+    (notice,) = _owner_notices(db, world["owner_id"])
+    assert notice["title"] == "A9 Barn: Coggins 2026 filed for Paper" and notice["barn_id"] == world["bid"]
+    assert notice["summary"] == f"{STAFF_NAME} (barn staff, A9 Barn) filed it for you. Issued by {VET} (as typed)."
+
+
 def test_only_staff_who_read_and_write_health_records_may_file(monkeypatch):
     staff = {"id": "s", "role": "barn_manager"}
     no_health = {"id": "n", "role": "horse_owner"}   # a facility viewer only through review, holding neither capability
@@ -160,8 +179,8 @@ def test_staff_attach_through_the_editor_tells_the_owner_and_spends_their_typed_
         assert (filed["uploaded_by_role"], filed["uploaded_by_name"], filed["uploaded_by_barn_name"], filed["owner_user_id"]) == (
             "facility", "Sam Staff", "Willow Barn", "owner-1")
         notices = await db.notifications.find({"event_type": hdocs.FILED_FOR_OWNER_EVENT}).to_list(10)
-        assert [(n["user_id"], n["summary"]) for n in notices] == [
-            ("owner-1", f"Sam Staff (barn staff, Willow Barn) filed it for you. Issued by {VET} (as typed).")]
+        assert [(n["user_id"], n["summary"], n["barn_id"]) for n in notices] == [
+            ("owner-1", f"Sam Staff (barn staff, Willow Barn) filed it for you. Issued by {VET} (as typed).", "barn")]
         assert (await db.ai_draft_jobs.find_one({"id": "staff-job"}))["certificate_filed"] == {"document_id": docid, "veterinarian_name": VET}
         replay = await c.post("/api/editor-commands/document_editor_upload/attach", json=body)
         assert replay.json()["state"] == "completed"

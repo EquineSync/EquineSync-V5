@@ -143,7 +143,7 @@ async def prepare_attachment(db,user,horse,row,sha256):
     if row.get('uploaded_by_role')==docs.VIEWER_FACILITY:
         # D-V11 staff filing: the owner is told who filed it, where, and who issued it. Its own key, so an owner who is
         # also told of the request's fulfilment gets both notices.
-        notifications=notifications+inbox(docs.owners_told_of_filing(horse,row),key=key+':owner',horse=horse,event_type=docs.FILED_FOR_OWNER_EVENT,resource_id=row['id'],**docs.filed_for_owner_notice(row,horse))
+        notifications=notifications+[{**n,'barn_id':horse['barn_id']} for n in inbox(docs.owners_told_of_filing(horse,row),key=key+':owner',horse=horse,event_type=docs.FILED_FOR_OWNER_EVENT,resource_id=row['id'],**docs.filed_for_owner_notice(row,horse))]   # names the barn for an owner whose home is another (#1080)
     plan={'actor_id':user['id'],'state':'pending','result':{'id':row['id'],'status':docs.STATUS_UPLOADED},'steps':steps,'notifications':notifications,'final':final}
     row.setdefault('document_editor_effects',{})[key]=plan
     return row
