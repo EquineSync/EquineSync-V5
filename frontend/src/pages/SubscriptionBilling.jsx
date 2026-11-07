@@ -327,7 +327,7 @@ function SubscriptionBillingWorkspace() {
       {isResumable && (
         <Card
           hover={false}
-          className="mb-6 border-equine-clay/40 bg-equine-clay/10"
+          className="mb-6 border-equine-clay/40 bg-none bg-equine-clay/10"
           data-testid="subscription-resume-card"
         >
           <div className="flex items-start gap-4 flex-wrap">
