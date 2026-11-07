@@ -75,8 +75,8 @@ export default function IncidentDetail({ incidentId, onChanged }) {
     finally { setBusy(""); }
   };
 
-  if (error) return <div className="mt-3 text-[13px] text-equine-platinum/60" data-testid="incident-detail-error">{error}</div>;
-  if (!data) return <div className="mt-3 text-[13px] text-equine-platinum/60">Loading…</div>;
+  if (error) return <div className="mt-3 text-[13px] text-equine-inkMuted" data-testid="incident-detail-error">{error}</div>;
+  if (!data) return <div className="mt-3 text-[13px] text-equine-inkMuted">Loading…</div>;
   const resolved = data.status === "resolved";
   const preservedIds = new Set(data.preserved_evidence_ids || []);
 
@@ -87,16 +87,16 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         <div className="label-eyebrow mb-2 flex items-center gap-2"><Phone className="w-3.5 h-3.5" /> Who to call</div>
         {data.horse_id && authorization && (
           <div className={`text-[12.5px] mb-2 rounded-lg px-2.5 py-2 ${authorization.authorized ? "bg-equine-sage/10 text-equine-ivory" : "bg-equine-clay/10 text-equine-ivory"}`} data-testid="incident-vet-authorization">
-            <span className="text-equine-platinum/60">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
+            <span className="text-equine-inkMuted">Vet authorization: </span>{authorizationSummary(authorization)}{authorization.preferred_vet ? ` · ${authorization.preferred_vet}${authorization.preferred_vet_phone ? ` ${authorization.preferred_vet_phone}` : ""}` : ""}
           </div>
         )}
         {data.emergency_contacts.length === 0 ? (
-          <div className="text-[13px] text-equine-platinum/60">No emergency contacts recorded for this barn. Add them under Communication → Emergency Contacts.</div>
+          <div className="text-[13px] text-equine-inkMuted">No emergency contacts recorded for this barn. Add them under Communication → Emergency Contacts.</div>
         ) : data.emergency_contacts.map((c) => (
           <div key={c.id} className="py-2 hairline flex items-center justify-between gap-3" data-testid={`incident-contact-${c.id}`}>
             <div className="min-w-0">
-              <div className="text-equine-ivory text-[13.5px] truncate">{c.person_name} <span className="text-equine-platinum/50 text-[12px]">{c.relationship || ""}</span></div>
-              <div className="text-[12px] text-equine-platinum/55">{c.scope === "horse" ? `${data.horse_name}'s contact` : "Barn contact"}{c.notes ? ` · ${c.notes}` : ""}</div>
+              <div className="text-equine-ivory text-[13.5px] truncate">{c.person_name} <span className="text-equine-inkMuted text-[12px]">{c.relationship || ""}</span></div>
+              <div className="text-[12px] text-equine-inkMuted">{c.scope === "horse" ? `${data.horse_name}'s contact` : "Barn contact"}{c.notes ? ` · ${c.notes}` : ""}</div>
             </div>
             {c.phone && <a href={`tel:${c.phone}`} className="btn-secondary text-[12px] !py-1.5 !px-3 whitespace-nowrap" data-testid={`incident-call-${c.id}`}>Call {c.phone}</a>}
           </div>
@@ -105,11 +105,11 @@ export default function IncidentDetail({ incidentId, onChanged }) {
 
       <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-escalation">
         <div className="label-eyebrow mb-2 flex items-center gap-2"><ArrowUpRight className="w-3.5 h-3.5" /> Escalation</div>
-        {(data.escalations || []).length === 0 ? <div className="text-[13px] text-equine-platinum/60 mb-2">Not escalated.</div>
+        {(data.escalations || []).length === 0 ? <div className="text-[13px] text-equine-inkMuted mb-2">Not escalated.</div>
           : (data.escalations || []).map((s) => (
             <div key={s.id} className="py-1.5 hairline text-[13px]" data-testid={`incident-escalation-${s.id}`}>
-              <span className="text-equine-ivory">To {humanize(s.level)}</span> <span className="text-equine-platinum/55">· {s.by_name} · {when(s.at)}</span>
-              {s.note && <div className="text-equine-platinum/70">{s.note}</div>}
+              <span className="text-equine-ivory">To {humanize(s.level)}</span> <span className="text-equine-inkMuted">· {s.by_name} · {when(s.at)}</span>
+              {s.note && <div className="text-equine-inkMuted">{s.note}</div>}
             </div>
           ))}
         {!resolved && canEscalate && (
@@ -122,7 +122,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
           </div>
         )}
         {resolved ? (
-          <div className="mt-3 text-[13px] text-equine-platinum/70" data-testid="incident-resolution"><CheckCircle2 className="w-3.5 h-3.5 inline mr-1 text-equine-sage" />Resolved {when(data.resolved_at)}{data.resolved_by_name ? ` by ${data.resolved_by_name}` : ""}: {data.resolution}</div>
+          <div className="mt-3 text-[13px] text-equine-inkMuted" data-testid="incident-resolution"><CheckCircle2 className="w-3.5 h-3.5 inline mr-1 text-equine-sage" />Resolved {when(data.resolved_at)}{data.resolved_by_name ? ` by ${data.resolved_by_name}` : ""}: {data.resolution}</div>
         ) : canResolve && (
           <div className="mt-3 space-y-2">
             <input disabled={editor.busy || editor.pending || editor.locked} value={resolution} onChange={(e) => setResolution(e.target.value)} placeholder="How it was resolved" data-testid="incident-resolve-text" className={input} />
@@ -134,15 +134,15 @@ export default function IncidentDetail({ incidentId, onChanged }) {
       <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4" data-testid="incident-evidence">
         <div className="label-eyebrow mb-2 flex items-center gap-2"><Paperclip className="w-3.5 h-3.5" /> Evidence</div>
         {data.preserved_at && (
-          <div className="text-[12px] text-equine-platinum/70 mb-2" data-testid="incident-preserved">
+          <div className="text-[12px] text-equine-inkMuted mb-2" data-testid="incident-preserved">
             <ShieldCheck className="w-3.5 h-3.5 inline mr-1 text-equine-sage" />Preserved {when(data.preserved_at)} by {data.preserved_by_name}: {data.preserved_evidence_count} item{data.preserved_evidence_count === 1 ? "" : "s"}, seal {String(data.preserved_chain_sha256 || "").slice(0, 12)}…
           </div>
         )}
-        {(data.evidence || []).length === 0 ? <div className="text-[13px] text-equine-platinum/60 mb-2">No evidence recorded.</div>
+        {(data.evidence || []).length === 0 ? <div className="text-[13px] text-equine-inkMuted mb-2">No evidence recorded.</div>
           : (data.evidence || []).map((e) => (
             <div key={e.id} className="py-1.5 hairline text-[13px]" data-testid={`incident-evidence-${e.id}`}>
               <div className="text-equine-ivory">{e.kind === "link" ? <a href={e.url} target="_blank" rel="noreferrer" className="text-equine-lilac break-all">{e.url}</a> : e.kind === "document" ? `Document ${e.document_id}` : e.text}</div>
-              <div className="text-[12px] text-equine-platinum/55">{e.recorded_by_name} · {when(e.recorded_at)} · {String(e.sha256 || "").slice(0, 10)}…{data.preserved_at && !preservedIds.has(e.id) ? " · after the seal" : ""}</div>
+              <div className="text-[12px] text-equine-inkMuted">{e.recorded_by_name} · {when(e.recorded_at)} · {String(e.sha256 || "").slice(0, 10)}…{data.preserved_at && !preservedIds.has(e.id) ? " · after the seal" : ""}</div>
             </div>
           ))}
         {canEvidence && <div className="mt-2 space-y-2">
@@ -156,7 +156,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
               <button type="button" disabled={busy === "preserve" || editor.disabled} onClick={() => act("preserve", () => editor.execute("preserve", {}), "Evidence preserved and sealed")} data-testid="incident-preserve" className="btn-secondary text-[12px] !py-2 disabled:opacity-50" title="Seal the evidence as it stands with a hash">Preserve</button>
             )}
           </div>
-          <div className="text-[11.5px] text-equine-platinum/50">Evidence cannot be edited or deleted. Each entry is hashed with who recorded it and when.</div>
+          <div className="text-[11.5px] text-equine-inkMuted">Evidence cannot be edited or deleted. Each entry is hashed with who recorded it and when.</div>
         </div>}
       </section>
       <section className="rounded-xl border border-equine-hairline bg-equine-soft/40 p-4 lg:col-span-3" data-testid="incident-care-stopped">

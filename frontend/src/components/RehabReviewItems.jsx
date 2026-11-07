@@ -39,12 +39,12 @@ export default function RehabReviewItems({ horseId = null, className = "", onAva
   return (
     <Card hover={false} className={className} data-testid="rehab-review-items">
       <div className="label-eyebrow mb-1 flex items-center gap-2"><AlertTriangle className="w-3.5 h-3.5 text-equine-amber" aria-hidden="true" /> Rehab sessions over their limits</div>
-      <p className="text-[12px] text-equine-platinum/60 mb-1">Each session was recorded as it was logged. Check what happened; resolving it does not change the horse's restrictions.</p>
+      <p className="text-[12px] text-equine-inkMuted mb-1">Each session was recorded as it was logged. Check what happened; resolving it does not change the horse's restrictions.</p>
       {items.map((item) => (
         <div key={item.id} className="py-2 hairline" data-testid={`rehab-review-item-${item.id}`}>
           <div className="text-equine-ivory text-[13.5px]">{item.task_title || "Rehab session"}</div>
-          <div className="text-[12px] text-equine-platinum/60">{(item.reasons || []).map(reasonText).join(" · ")}</div>
-          <div className="text-[12px] text-equine-platinum/50">
+          <div className="text-[12px] text-equine-inkMuted">{(item.reasons || []).map(reasonText).join(" · ")}</div>
+          <div className="text-[12px] text-equine-inkMuted">
             {item.check?.total_minutes != null ? `${item.check.total_minutes} min recorded · ` : ""}
             {item.recorded_by_name || "Staff"} · {fmtDateTime(item.created_at)}
           </div>

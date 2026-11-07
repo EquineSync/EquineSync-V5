@@ -95,7 +95,7 @@ const TRANSFER_BLOCKED_CATEGORIES = [
 const Pill = ({ status }) => (
   <span
     data-testid={`owner-request-row-status-${status}`}
-    className="text-[10px] tracking-[0.16em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-platinum/75"
+    className="text-[10px] tracking-[0.16em] uppercase px-2 py-0.5 rounded border border-equine-silver/25 text-equine-inkMuted"
   >
     {STATUS_LABELS[status] || status}
   </span>
@@ -117,7 +117,7 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
         {lessons.map((lesson) => (
           <div key={lesson.id} data-testid={`owner-training-lesson-${lesson.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
             <div className="text-[13px] text-equine-silver/85">Lesson scheduled</div>
-            <div className="text-[12px] text-equine-platinum/65 mt-1">
+            <div className="text-[12px] text-equine-inkMuted mt-1">
               {[lesson.start_time ? `${fmtDate(lesson.start_time)} ${fmtTime(lesson.start_time)}` : null, lesson.trainer_name, lesson.focus].filter(Boolean).join(" · ")}
             </div>
           </div>
@@ -133,11 +133,11 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
             <div className="text-[13px] text-equine-silver/85">
               {[row.discipline || "Training update", row.date].filter(Boolean).join(" · ")}
             </div>
-            <div className="text-[12px] text-equine-platinum/65 mt-1">
+            <div className="text-[12px] text-equine-inkMuted mt-1">
               {[row.exercises, row.homework, row.rating != null && row.rating !== "" ? `Rating ${row.rating}/10` : null].filter(Boolean).join(" · ")}
             </div>
             {row.shared_at && (
-              <div className="text-[11px] text-equine-platinum/50 mt-1" data-testid={`owner-training-log-shared-${row.id}`}>
+              <div className="text-[11px] text-equine-inkMuted mt-1" data-testid={`owner-training-log-shared-${row.id}`}>
                 Shared by your trainer
               </div>
             )}
@@ -146,7 +146,7 @@ const TrainingSummarySection = ({ summary, showEmpty = false }) => {
         {plans.map((plan) => (
           <div key={plan.id} data-testid={`owner-training-plan-${plan.id}`} className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3">
             <div className="text-[13px] text-equine-silver/85">{plan.goal || "Training plan"}</div>
-            <div className="text-[12px] text-equine-platinum/65 mt-1">
+            <div className="text-[12px] text-equine-inkMuted mt-1">
               {[plan.status, plan.trainer_name].filter(Boolean).join(" · ")}
             </div>
           </div>
@@ -261,7 +261,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
         data-state={data.care_state?.state}
         className="rounded-lg border border-equine-silver/15 bg-equine-black/40 p-5"
       >
-        <div className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 mb-1">
+        <div className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted mb-1">
           {statusCopy.label}
         </div>
         <div className="text-[15px] text-equine-silver/90">{statusCopy.message}</div>
@@ -403,7 +403,7 @@ function PassportTransferPanel({ horseId, onOpenTransfer, canStart }) {
           <Link
             to="/horse-transfers"
             data-testid="horse-passport-transfer-pending-link"
-            className="min-h-11 inline-flex items-center justify-center text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded"
+            className="min-h-11 inline-flex items-center justify-center text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded"
           >
             Pending
           </Link>
@@ -498,7 +498,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
       <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-equine-platinum/55">Horse passport</div>
+            <div className="label-eyebrow text-equine-inkMuted">Horse passport</div>
             <div className="text-[18px] font-serif text-equine-silver mt-1">Ownership transfer</div>
           </div>
           <button
@@ -507,7 +507,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
             disabled={saving || editor.disabled}
             aria-label="Close"
             data-testid="horse-passport-transfer-close"
-            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-platinum/65 hover:text-equine-silver hover:bg-equine-silver/10 disabled:opacity-40"
+            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 disabled:opacity-40"
           >
             ×
           </button>
@@ -516,7 +516,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
           <CareEditorStatus editor={editor} />
           {created?.id && !preview && <button type="button" className="btn-secondary" disabled={editor.locked} onClick={reloadPreview}>Load current transfer preview</button>}
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">New owner user ID</span>
+            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">New owner user ID</span>
             <input
               value={newOwnerUserId}
               onChange={(e) => setNewOwnerUserId(e.target.value)}
@@ -526,7 +526,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
             />
           </label>
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">Destination barn ID</span>
+            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">Destination barn ID</span>
             <input
               value={destinationBarnId}
               onChange={(e) => setDestinationBarnId(e.target.value)}
@@ -536,7 +536,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
             />
           </label>
           <div>
-            <div className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 mb-2">Transfer contents</div>
+            <div className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted mb-2">Transfer contents</div>
             <div className="space-y-2">
               {TRANSFER_SAFE_CATEGORIES.map((category) => (
                 <label
@@ -556,13 +556,13 @@ function PassportTransferDrawer({ horseId, onClose }) {
             </div>
           </div>
           <div>
-            <div className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 mb-2">Blocked pending policy</div>
+            <div className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted mb-2">Blocked pending policy</div>
             <div className="flex flex-wrap gap-2">
               {TRANSFER_BLOCKED_CATEGORIES.map((label) => (
                 <span
                   key={label}
                   data-testid={`horse-passport-transfer-blocked-${label.toLowerCase().replaceAll(" ", "-")}`}
-                  className="text-[11px] border border-equine-silver/10 bg-equine-silver/5 text-equine-platinum/55 rounded px-2 py-1"
+                  className="text-[11px] border border-equine-silver/10 bg-equine-silver/5 text-equine-inkMuted rounded px-2 py-1"
                 >
                   {label}
                 </span>
@@ -575,10 +575,10 @@ function PassportTransferDrawer({ horseId, onClose }) {
               className="rounded border border-equine-silver/10 bg-equine-silver/5 p-3"
             >
               <div className="label-eyebrow mb-2">Export preview</div>
-              <div className="text-[12px] text-equine-platinum/70">
+              <div className="text-[12px] text-equine-inkMuted">
                 {preview.categories?.length || 0} safe categories ready for new-owner acceptance.
               </div>
-              <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap text-[11px] text-equine-platinum/60">
+              <pre className="mt-3 max-h-48 overflow-auto whitespace-pre-wrap text-[11px] text-equine-inkMuted">
                 {JSON.stringify(preview, null, 2)}
               </pre>
             </section>
@@ -586,7 +586,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
           {error ? (
             <div
               data-testid="horse-passport-transfer-error"
-              className="text-[12.5px] text-equine-platinum/85 border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              className="text-[12.5px] text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
             >
               {error}
             </div>
@@ -599,7 +599,7 @@ function PassportTransferDrawer({ horseId, onClose }) {
               onClick={cancelTransfer}
               disabled={saving || editor.disabled}
               data-testid="horse-passport-transfer-cancel"
-              className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-platinum/55 px-4 py-2 hover:text-equine-silver disabled:opacity-40"
+              className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink disabled:opacity-40"
             >
               Cancel Request
             </button>
@@ -684,7 +684,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
       <div onKeyDown={(event) => { if (event.key === "Escape") close(); }} className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-equine-platinum/55">Ask the barn</div>
+            <div className="label-eyebrow text-equine-inkMuted">Ask the barn</div>
             <div className="text-[18px] font-serif text-equine-silver mt-1">New request</div>
           </div>
           <button
@@ -693,7 +693,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
             disabled={saving || locked || !recovery.ready}
             aria-label="Close"
             data-testid="owner-request-drawer-close"
-            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-platinum/65 hover:text-equine-silver hover:bg-equine-silver/10 disabled:opacity-40"
+            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 disabled:opacity-40"
           >
             ×
           </button>
@@ -703,7 +703,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
           {submission && <div role="alert" className="text-sm text-equine-clay">The request outcome needs confirmation. Check this saved request; it will not send automatically.</div>}
           <fieldset disabled={saving || locked || Boolean(submission)} className="space-y-3">
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">Type</span>
+            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">Type</span>
             <select
               value={type}
               onChange={(e) => setType(e.target.value)}
@@ -716,7 +716,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
             </select>
           </label>
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">Preferred contact</span>
+            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">Preferred contact</span>
             <select
               value={contact}
               onChange={(e) => setContact(e.target.value)}
@@ -729,7 +729,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
             </select>
           </label>
           <label className="block">
-            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">Message</span>
+            <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">Message</span>
             <textarea
               rows={5}
               value={message}
@@ -738,13 +738,13 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
               data-testid="owner-request-drawer-message"
               className="w-full bg-equine-black/60 border border-equine-silver/15 rounded px-3 py-2 text-[13px] text-equine-silver focus:border-equine-silver/35 outline-none resize-y"
             />
-            <div className="text-[11px] text-equine-platinum/45 mt-1">{message.length}/1000</div>
+            <div className="text-[11px] text-equine-inkMuted mt-1">{message.length}/1000</div>
           </label>
           </fieldset>
           {error ? (
             <div
               data-testid="owner-request-error"
-              className="text-[12.5px] text-equine-platinum/85 border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              className="text-[12.5px] text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
             >
               {error}
             </div>
@@ -756,7 +756,7 @@ export function OwnerRequestDrawer({ horseId, onClose, onSaved }) {
             onClick={close}
             disabled={saving || locked || !recovery.ready}
             data-testid="owner-request-cancel"
-            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-platinum/55 px-4 py-2 hover:text-equine-silver"
+            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink"
           >
             Cancel
           </button>
