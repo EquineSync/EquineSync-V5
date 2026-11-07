@@ -70,7 +70,10 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
   useEffect(() => { load(); }, [load, landing]);
 
   const ready = Boolean(items?.length);
-  useEffect(() => { if (ready && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" }); }, [ready, landing]);
+  const failedLanding = failed && !ready && landing !== null;
+  useEffect(() => {
+    if ((ready || failedLanding) && landing !== null) panel.current?.scrollIntoView?.({ block: "start", behavior: "auto" });
+  }, [ready, failedLanding, landing]);
 
   const end = async (item) => {
     if (acting) return false;
@@ -85,15 +88,14 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
       return true;
     } catch (error) {
       if (!current()) return false;
-      const text = error?.response?.status === 409   // the server's "reload" is done for them below
-        ? "Their own access had already ended."
-        : refusal(error, "That could not be saved. Try again.");
-      if ([403, 404, 409].includes(error?.response?.status)) {   // they're back, or someone else ended it first
-        toast.error(text);
+      // They're back, someone else ended it, it lapsed, or the feature went off: the server's sentence can speak of
+      // every provider, so say only what is true of this one, then read again.
+      if ([403, 404, 409].includes(error?.response?.status)) {
+        toast.error("That had already changed, so nothing was ended.");
         onEnded?.();
         await load();
       } else {
-        setNotice({ id: item.provider_user_id, text });
+        setNotice({ id: item.provider_user_id, text: refusal(error, "That could not be saved. Try again.") });
       }
       return false;
     } finally {
@@ -102,9 +104,9 @@ export default function OwnerDormantProvidersPanel({ horseId, onEnded }) {
   };
 
   // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
-  if (failed && !ready && landing !== null) {
+  if (failedLanding) {
     return (
-      <section id="provider-dormant" data-testid="owner-dormant-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+      <section ref={panel} id="provider-dormant" data-testid="owner-dormant-failed" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20">
         <p className="text-[13px] text-equine-ivory">This couldn't be loaded.</p>
         <button type="button" className="btn-secondary mt-2" onClick={() => load()}>Try again</button>
       </section>

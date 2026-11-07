@@ -98,9 +98,11 @@ test("not now closes the question with nothing sent", async () => {
 });
 
 test.each([
-  [404, "No dormant provider holds access to a horse you own or are guardian for.", "No dormant provider holds access to a horse you own or are guardian for."],
-  [409, "Nothing was left to end; reload.", "Their own access had already ended."],
-])("a provider who's back, or access someone else ended (%i), says so and reads again", async (status, detail, text) => {
+  [403, "Not found"],
+  [404, "No dormant provider holds access to a horse you own or are guardian for."],
+  [409, "Nothing was left to end; reload."],
+])("a refusal (%i) says only that nothing was ended, whatever the server's sentence, and reads again", async (status, detail) => {
+  const text = "That had already changed, so nothing was ended.";
   const onEnded = jest.fn();
   serve();
   api.post.mockRejectedValueOnce(refused(status, detail));
@@ -155,6 +157,7 @@ test("a failed read says so where a notice's link lands, and can be tried again"
   api.get.mockRejectedValueOnce(new Error("Network Error"));
   show(undefined, LANDING);
   expect(await screen.findByTestId("owner-dormant-failed")).toHaveTextContent("couldn't be loaded");
+  expect(window.HTMLElement.prototype.scrollIntoView).toHaveBeenCalledTimes(1);   // the notice's reader sees it
   serve();
   fireEvent.click(screen.getByText("Try again"));
   expect(await screen.findByTestId("owner-dormant")).toBeInTheDocument();
