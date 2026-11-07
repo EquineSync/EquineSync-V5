@@ -611,7 +611,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if conflict["state"] != "clear":
             doc["schedule_conflict_state"] = conflict["state"]
             doc["schedule_conflict_details"] = conflict
-        elif await care_task_outcomes.ensure_med_occurrence_index(db):
+        elif doc["status"] != "voided" and await care_task_outcomes.ensure_med_occurrence_index(db):
             doc[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], body.medication_id, body.scheduled_time)
         async def lost_the_dose():
             """Someone took this dose between the overlap check and the write."""
@@ -638,6 +638,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if row.get("id") != doc["id"]:
                 # A concurrent request stored this key first; it answers only its author.
                 _fr.require_replay_author(row, "completed_by", user)
+                return {**row, "duplicate": True}
             return row
         # No key: preserve the original shape — don't persist/return client_log_id: null.
         doc.pop("client_log_id", None)
@@ -680,6 +681,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 if await care_task_outcomes.ensure_med_occurrence_index(db):
                     updates[MED_OCCURRENCE_FIELD] = _med_occurrence(med["barn_id"], existing.get("medication_id"),
                                                                     incoming["scheduled_time"])
+                else:  # never left holding the dose it just moved off
+                    unset[MED_OCCURRENCE_FIELD] = ""
         if "status" in incoming:
             status = _validate_med_log_status(incoming["status"])
             _validate_med_log_transition(existing.get("status"), status)

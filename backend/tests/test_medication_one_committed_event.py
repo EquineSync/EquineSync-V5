@@ -186,7 +186,7 @@ def test_a_retry_that_loses_to_its_own_first_try_returns_that_log(client, world,
     _racing_log(db, monkeypatch, client_log_id="same-key", completed_by="one_first")
     response = client.post("/api/medication-logs", headers=people["first"], json=_log_body(client_log_id="same-key"))
     assert response.status_code == 200, response.text
-    assert response.json()["id"] == "their_log"
+    assert response.json()["id"] == "their_log" and response.json()["duplicate"] is True
 
 
 def test_two_tries_of_one_key_racing_to_insert_return_the_one_log(client, world, monkeypatch):
@@ -283,6 +283,41 @@ def test_with_no_index_a_log_is_recorded_without_a_claim(client, world, monkeypa
     response = client.post("/api/medication-logs", headers=people["first"], json=_log_body())
     assert response.status_code == 200, response.text
     assert "occurrence_key" not in db.medication_logs.find_one({"id": response.json()["id"]})
+
+
+def test_with_no_index_moving_a_log_lets_go_of_its_old_dose(client, world, monkeypatch):
+    db, people = world
+    first = client.post("/api/medication-logs", headers=people["first"], json=_log_body())
+    assert first.status_code == 200, first.text
+
+    async def unavailable(*args, **kwargs):
+        return False
+    monkeypatch.setattr(outcomes, "ensure_med_occurrence_index", unavailable)
+    moved = client.patch(f"/api/medication-logs/{first.json()['id']}", headers=people["first"],
+                         json={"scheduled_time": "2026-11-08T08:00:00+00:00", "reason": "Wrong day"})
+    assert moved.status_code == 200, moved.text
+    assert "occurrence_key" not in db.medication_logs.find_one({"id": first.json()["id"]})
+
+
+def test_a_log_posted_as_voided_takes_no_dose(client, world):
+    db, people = world
+    voided = client.post("/api/medication-logs", headers=people["first"], json=_log_body(status="voided"))
+    assert voided.status_code == 200, voided.text
+    assert "occurrence_key" not in db.medication_logs.find_one({"id": voided.json()["id"]})
+    assert client.post("/api/medication-logs", headers=people["second"], json=_log_body()).status_code == 200
+
+
+def test_with_no_index_a_dose_is_recorded_without_a_claim(client, world, monkeypatch):
+    db, people = world
+    _task(db)
+
+    async def unavailable(*args, **kwargs):
+        return False
+    monkeypatch.setattr(outcomes, "ensure_claim_index", unavailable)
+    response = client.post("/api/tasks/dose/complete", headers=people["first"],
+                           json={"client_completion_id": "my-device", "outcome": "done"})
+    assert response.status_code == 200, response.text
+    assert outcomes.CLAIM_FIELD not in db.task_completions.find_one({"task_id": "dose"})
 
 
 def test_moving_a_log_moves_its_claim_on_the_dose(client, world):

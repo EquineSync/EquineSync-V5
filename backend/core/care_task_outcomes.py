@@ -95,17 +95,18 @@ _claim_index_ready: set = set()
 _log = logging.getLogger(__name__)
 
 
-async def ensure_claim_index(db, *, strict: bool = False) -> None:
-    """The partial unique index behind one closing completion per task.
+async def ensure_claim_index(db, *, strict: bool = False) -> bool:
+    """Whether the partial unique index behind one closing completion per task stands.
 
     Only rows that carry the claim are indexed, so rows written before this
     lane never conflict. Built at startup (``strict``: a failure surfaces in
     the index bootstrap) and checked again before a claimed write; there a
-    failure is logged and the completion still goes through, unguarded until
-    the index exists, rather than failing the person recording care."""
+    failure is logged and the completion goes through with no claim, rather
+    than failing the person recording care, so unindexed claims can't pile up
+    duplicates that would stop the index ever building."""
     key = id(db)
     if key in _claim_index_ready:
-        return
+        return True
     try:
         await db.task_completions.create_index(
             [("tenant_id", 1), ("barn_id", 1), (CLAIM_FIELD, 1)], unique=True, name=CLAIM_INDEX,
@@ -115,8 +116,9 @@ async def ensure_claim_index(db, *, strict: bool = False) -> None:
             raise
         _log.warning("care: could not ensure index %s; closing completions are unguarded", CLAIM_INDEX,
                      exc_info=True)
-        return
+        return False
     _claim_index_ready.add(key)
+    return True
 
 
 # FF-10-R002: a medication log that took its dose without an override claims it here, so two people can't both commit one
@@ -127,9 +129,9 @@ _med_occurrence_index_ready: set = set()
 
 
 async def ensure_med_occurrence_index(db, *, strict: bool = False) -> bool:
-    """Whether the partial unique index behind one log per dose stands. Built at startup (``strict``) and checked before a
-    claimed write. There a failure is logged and the caller writes no claim: the dose is still recorded, and an unindexed
-    key can't pile up duplicates that would stop the index ever building."""
+    """Whether the partial unique index behind one log per dose stands. Built at startup and checked before a claimed
+    write. A failure is logged and the caller writes no claim: the dose is still recorded, and an unindexed key can't pile
+    up duplicates that would stop the index ever building."""
     key = id(db)
     if key in _med_occurrence_index_ready:
         return True

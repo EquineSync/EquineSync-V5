@@ -7,7 +7,7 @@ import os
 from datetime import datetime, timezone
 
 import pytest
-from motor.motor_asyncio import AsyncIOMotorClient
+from motor.motor_asyncio import AsyncIOMotorClient, AsyncIOMotorCollection
 from pymongo.errors import OperationFailure
 
 from core import care_task_outcomes as outcomes
@@ -110,6 +110,33 @@ def test_startup_builds_both_indexes_with_the_switch_off_over_old_rows(client, w
     asyncio.run(_start_up(world.name))
     assert outcomes.CLAIM_INDEX in world.task_completions.index_information()
     assert outcomes.MED_OCCURRENCE_INDEX in world.medication_logs.index_information()
+
+
+def test_a_failed_dose_index_doesnt_stop_startup_with_the_switch_off(client, world, monkeypatch):
+    real = AsyncIOMotorCollection.create_index
+    reached = []
+
+    async def create_index(self, keys, **kwargs):
+        if kwargs.get("name") in (outcomes.CLAIM_INDEX, outcomes.MED_OCCURRENCE_INDEX):
+            reached.append(kwargs["name"])
+            raise OperationFailure("index build failed")
+        return await real(self, keys, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "create_index", create_index)
+    asyncio.run(_start_up(world.name))
+    assert sorted(reached) == sorted([outcomes.CLAIM_INDEX, outcomes.MED_OCCURRENCE_INDEX])
+
+
+def test_a_failed_claim_index_still_stops_startup_with_the_switch_on(client, world, monkeypatch):
+    monkeypatch.setenv(outcomes.ENV, "1")
+    real = AsyncIOMotorCollection.create_index
+
+    async def create_index(self, keys, **kwargs):
+        if kwargs.get("name") == outcomes.CLAIM_INDEX:
+            raise OperationFailure("index build failed")
+        return await real(self, keys, **kwargs)
+    monkeypatch.setattr(AsyncIOMotorCollection, "create_index", create_index)
+    with pytest.raises(OperationFailure):
+        asyncio.run(_start_up(world.name))
 
 
 def test_the_claim_index_builds_over_old_duplicate_completions_and_leaves_them(client, world):
