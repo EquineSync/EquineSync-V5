@@ -1,6 +1,7 @@
 """Founder B21: no young rider's name reaches the AI provider, by any lane. Every draft passes one route
-(routes/ai_assistant._create_draft_job), so the name is withheld there; these tests read what the provider was
-handed. Actual routes and parser with the in-memory DBs of the lane tests; no provider, network or Mongo."""
+(routes/ai_assistant._create_draft_job). It withholds names from everything typed or uploaded as text, and the lanes
+in LANE_MASKED mask their own fields. These tests read what the provider was handed. Actual routes and parser with the
+in-memory DBs of the lane tests; no provider, network or Mongo."""
 from pathlib import Path
 import json
 import re
@@ -10,12 +11,13 @@ from fastapi.testclient import TestClient
 
 import test_ai_day_plan as day_plan
 import test_ai_shift_briefings as briefing
-from core.ai_minor_names import withheld_draft
+from core.ai_minor_names import LANE_MASKED, THE_RIDER, redactor, scrub, withheld_draft, withheld_fields, withheld_upload
 from test_ai_care_checklists import environment  # noqa: F401  (autouse key setup)
-from test_ai_draft_pipeline import FakeDb, FakeExtractor, app_for
+from test_ai_draft_pipeline import FakeDb, FakeExtractor, FakeStorage, app_for
 
 MINORS = [{"id": "r-mia", "barn_id": "barn", "full_name": "Mia Lowe", "age": 11},
           {"id": "r-k", "barn_id": "barn", "full_name": "Katherine Smythe", "age": 12}]
+USER = {"id": "u_1", "role": "barn_manager", "barn_id": "barn", "email": "manager@example.test"}
 BACKEND = Path(__file__).resolve().parents[1]
 
 
@@ -36,8 +38,7 @@ class Sent(FakeExtractor):
 def direct(source_type, **body):
     db, sent = FakeDb(), Sent()
     db.riders.rows = [dict(row) for row in MINORS]
-    user = {"id": "u_1", "role": "barn_manager", "barn_id": "barn", "email": "manager@example.test"}
-    with TestClient(app_for(db, user, extractor=sent)) as client:
+    with TestClient(app_for(db, USER, extractor=sent)) as client:
         made = client.post("/api/ai/draft-jobs", json={"source_type": source_type, "requested_output": "draft_records", **body})
     return made, sent
 
@@ -54,29 +55,90 @@ def test_text_typed_into_any_draft_reaches_the_provider_without_the_name(source_
 
 
 def test_the_stored_source_holds_what_was_sent_so_a_reread_cannot_find_the_name():
-    made, sent = direct("care_evidence", source_text="Mia Lowe rode Juniper.")
+    db, sent = FakeDb(), Sent()
+    db.riders.rows = [dict(row) for row in MINORS]
+    with TestClient(app_for(db, USER, extractor=sent)) as client:
+        made = client.post("/api/ai/draft-jobs", json={"source_type": "care_evidence", "source_text": "Mia Lowe rode Juniper.",
+                                                       "requested_output": "draft_records"})
     assert made.status_code == 201, made.text
     assert sent.calls[0]["text"] == "the rider rode Juniper."
+    assert "Mia" not in json.dumps(db["ai_draft_jobs"].rows, default=str)
 
 
-def test_a_lane_that_sends_json_is_masked_inside_its_strings():
+def test_the_wanted_output_is_masked_when_it_stands_in_for_the_prompt():
+    made, sent = direct("care_evidence", source_text="Hay first.", requested_output="Note what Mia Lowe did")
+    assert made.status_code == 201, made.text
+    assert sent.calls[0]["prompt"] == "Note what the rider did"
+
+
+@pytest.mark.parametrize("mime,raw", [("text/plain", b"Mia Lowe rode Juniper"), ("text/csv", b"rider,horse\nMia Lowe,Juniper\n"),
+                                      ("application/json", b'{"note": "Hay first\\nMia rode"}'), ("text/markdown", b"# Mia Lowe")],
+                         ids=["text", "csv", "json", "markdown"])
+def test_an_uploaded_text_file_is_masked_and_the_stored_file_is_not(mime, raw):
+    db, sent, storage = FakeDb(), Sent(), FakeStorage()
+    db.riders.rows = [dict(row) for row in MINORS]
+    with TestClient(app_for(db, USER, storage=storage, extractor=sent)) as client:
+        intent = client.post("/api/ai/draft-jobs/upload-intents",
+                             json={"source_type": "care_evidence", "filename": "note.txt", "mime_type": mime, "byte_size": len(raw)})
+        assert intent.status_code == 201, intent.text
+        source = intent.json()["source"]
+        key = next(iter(storage.objects))
+        storage.objects[key] = raw
+        done = client.post(f"/api/ai/draft-jobs/upload-intents/{source['id']}/confirm",
+                           json={"source_id": source["id"], "sha256": "a" * 64, "byte_size": len(raw)})
+        assert done.status_code == 200, done.text
+        made = client.post("/api/ai/draft-jobs", json={"source_type": "care_evidence", "source_id": source["id"],
+                                                       "requested_output": "draft_records", "prompt": "Note Mia Lowe"})
+    assert made.status_code == 201, made.text
+    call = sent.calls[0]
+    assert not re.search(b"Mia|Lowe", call["file_bytes"]) and b"rider" in call["file_bytes"]
+    assert "Mia" not in call["prompt"]
+    assert storage.objects[key] == raw
+
+
+def test_a_photo_is_sent_as_it_is():
     db = FakeDb()
     db.riders.rows = [dict(row) for row in MINORS]
-    user = {"id": "u_1", "role": "barn_manager", "barn_id": "barn"}
-    source = json.dumps({"sources": [{"id": "Mia", "source_key": "Mia:1", "values": {"notes": "Hay first\nMia rides at noon"},
-                                      "Lowe": "a key"}]}, ensure_ascii=False)
-    words, _ = run(withheld_draft(db, user, source, None))
-    row = json.loads(words)["sources"][0]
-    assert row["values"]["notes"] == "Hay first\nthe rider rides at noon"     # the escaped newline hid this name
-    assert row["id"] == "Mia" and row["source_key"] == "Mia:1"                # what a draft cites back
-    assert "Lowe" not in row and row["the rider"] == "a key"
+    assert run(withheld_upload(db, USER, b"Mia")) == b"the rider"          # text only: the route never calls this for a photo
+    route = (BACKEND / "routes" / "ai_assistant.py").read_text(encoding="utf-8")
+    assert "if file_bytes is not None and mime_type in AI_TEXT_MIME else file_bytes" in route
+
+
+@pytest.mark.parametrize("typed", ['{"id": "Mia Lowe went home"}', '{"kind": "Mia Lowe"}', '{"rider_key": "Mia Lowe"}', '{"notes_id": {"a": "Mia Lowe"}}',
+                                   '{"x_ids": ["Mia Lowe"]}', '{"sha256": "Mia Lowe"}', '{"note": "Mia Lowe", "note": "ok"}', '"Hay\\nMia rides"',
+                                   '{"a": "Hay\\nMia rides"}', '{"Mia": 1}', '{"\\u004dia": 1}'],
+                         ids=["id", "kind", "key", "nested", "list", "hash", "duplicate", "bare string", "escape", "a key", "escaped key"])
+def test_json_someone_typed_gets_no_exemption(typed):
+    db = FakeDb()
+    db.riders.rows = [dict(row) for row in MINORS]
+    words, _, _ = run(withheld_draft(db, USER, typed, None, None))
+    assert not re.search("Mia|Lowe", json.dumps(json.loads(words)))
+
+
+def test_a_lane_source_keeps_its_references_and_masks_the_rest():
+    clean = redactor(MINORS)
+    row = {"id": "Mia", "subject": "Mia", "source_key": "Mia:1", "horse_id": "Mia", "values": {"notes": "Hay first\nMia rides at noon"}}
+    masked = withheld_fields(row, clean)
+    assert masked["values"]["notes"] == "Hay first\nthe rider rides at noon"
+    assert {key: masked[key] for key in ("id", "subject", "source_key", "horse_id")} == {"id": "Mia", "subject": "Mia", "source_key": "Mia:1", "horse_id": "Mia"}
+
+
+def test_scrub_leaves_a_record_id_in_any_reference_field():
+    clean = redactor([{"full_name": "Ed Lowe"}])
+    assert scrub({"horse_id": "ed", "subject": "ed", "note": "ed"}, clean) == {"horse_id": "ed", "subject": "ed", "note": THE_RIDER}
 
 
 def test_a_source_with_nothing_to_withhold_is_kept_byte_for_byte():
     db = FakeDb()
     db.riders.rows = [dict(row) for row in MINORS]
     source = '{"b":  1, "a": "Hay first"}'
-    assert run(withheld_draft(db, {"id": "u", "barn_id": "barn"}, source, "Be brief")) == (source, "Be brief")
+    assert run(withheld_draft(db, USER, source, "Be brief", "draft_records")) == (source, "Be brief", "draft_records")
+
+
+def test_a_lone_surrogate_in_typed_json_does_not_break_the_route():
+    made, sent = direct("care_evidence", source_text='{"a": "\\ud83d Mia"}')
+    assert made.status_code == 201, made.text
+    assert "Mia" not in sent.calls[0]["text"]
 
 
 def test_a_draft_too_long_once_withheld_is_refused_and_not_cut():
@@ -84,15 +146,24 @@ def test_a_draft_too_long_once_withheld_is_refused_and_not_cut():
     db = FakeDb()
     db.riders.rows = [dict(row) for row in MINORS]
     with pytest.raises(HTTPException) as refused:
-        run(withheld_draft(db, {"id": "u", "barn_id": "barn"}, "Mia " * 4000, None))
+        run(withheld_draft(db, USER, "Mia " * 4000, None, None))
     assert refused.value.status_code == 422 and refused.value.detail["code"] == "intake_too_long"
 
 
 def test_only_the_draft_route_hands_anything_to_the_provider():
-    """A new lane has to come through _create_draft_job, or this fails and the gate is moved or extended."""
+    """A new lane has to come through _create_draft_job, or this fails and the withholding is moved or extended."""
     callers = [path.relative_to(BACKEND).as_posix() for folder in ("core", "routes", "services")
-               for path in (BACKEND / folder).rglob("*.py") if re.search(r"\bextractor\.extract\(", path.read_text(encoding="utf-8"))]
+               for path in (BACKEND / folder).rglob("*.py") if re.search(r"\.extract\(", path.read_text(encoding="utf-8"))]
     assert callers == ["routes/ai_assistant.py"]
+
+
+@pytest.mark.parametrize("source_type", sorted(LANE_MASKED))
+def test_nothing_typed_can_claim_a_lane_that_masks_its_own_fields(source_type):
+    db, sent = day_plan.DB(), Sent()
+    db.users.rows, db.barns.rows = [dict(USER)], [{"id": "barn", "status": "active"}]
+    with TestClient(app_for(db, USER, extractor=sent)) as client:
+        made = client.post("/api/ai/draft-jobs", json={"source_type": source_type, "source_text": "Mia Lowe rode", "requested_output": "x"})
+    assert made.status_code == 403 and not sent.calls
 
 
 def test_a_real_handoff_naming_a_young_rider_stays_out_of_the_day_plan(monkeypatch):
@@ -146,6 +217,7 @@ def test_a_shift_change_section_is_masked_before_it_is_dumped():
     clean = redactor(MINORS)
     assert "Mia" not in _render({"notes": "Hay first\nMia rides at noon"}, clean)
     assert "Lowe" not in _render(["a\tLowe"], clean)
+    assert "Mia" not in _render({"a\nMia": "x"}, clean)
     assert _render("Mia rides", clean) == "the rider rides"
     assert _render(4, clean) == 4 and _render(None, clean) is None
 
@@ -154,3 +226,115 @@ def test_a_shift_change_section_is_masked_before_it_is_dumped():
 def test_a_cap_before_masking_keeps_whole_words(cap):
     import importlib
     assert importlib.import_module(cap)._text("Hay first and Katherine rode", 21) == "Hay first and"
+
+
+def test_a_long_run_cut_before_masking_leaves_no_fragment_in_the_briefing(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "shift_briefing")
+    db, _, extractor, client = briefing.setup()
+    db.riders.rows = [dict(row) for row in MINORS]
+    db.shift_handoff_reports.rows[0]["data"]["summary"] = "Hay," * 497 + "Hayyy,Katherine,Tom"
+    briefing.prepare(client)
+    assert "Kath" not in extractor.calls[0]["text"]
+
+
+def test_a_lanes_fixed_instructions_are_not_masked(monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "shift_briefing")
+    db, _, extractor, client = briefing.setup()
+    db.riders.rows = [{"id": "r", "barn_id": "barn", "full_name": "Do An", "age": 11}]
+    briefing.prepare(client)
+    assert "Do not invent work" in extractor.calls[0]["prompt"]
+
+
+def test_the_equipment_lane_masks_what_it_sends_and_not_its_screen(monkeypatch):
+    import test_ai_equipment_comparison as equipment
+    monkeypatch.setenv("FACILITY_FEATURES", "equipment_comparison,tack_setups")
+    db, *_, extractor, client = equipment.setup()
+    db.riders.rows = [dict(row) for row in MINORS]
+    item = next(row for row in db.equipment_items.rows if row.get("barn_id") == "barn")
+    item.setdefault("data", {})["notes"] = "Mia Lowe's saddle"
+    screen = client.get(equipment.ROOT + "/context", params={"horse_id": "h1"}).json()
+    equipment.prepare(client, need="Fit for Katherine")
+    sent = extractor.calls[0]["text"]
+    assert not re.search("Mia|Lowe|Katherine", sent)
+    assert "Mia Lowe" in json.dumps(screen) or "notes" not in json.dumps(screen)
+
+
+def test_the_agreement_lane_keeps_the_word_will_and_reads_back(monkeypatch):
+    import base64
+    from core import agreement_explanations as lane
+    from services.ai_draft_extractor import normalize_draft_payload
+    monkeypatch.setenv("INPUT_RECOVERY_ENABLED", "true")
+    monkeypatch.setenv("INPUT_RECOVERY_RETENTION_POLICY_ID", "test-only-not-production-authority")
+    monkeypatch.setenv("INPUT_RECOVERY_ACTIVE_KEY_ID", "k1")
+    monkeypatch.setenv("INPUT_RECOVERY_KEYRING_JSON", json.dumps({"k1": base64.b64encode(bytes(range(32))).decode()}))
+    monkeypatch.setenv("AI_FEATURES", "agreement_explanation")
+    words = "Will Lowe signs below.\n\nThe barn will end this agreement with 30 days notice."
+    row = {"id": "v1", "template_id": "t", "version": 1, "sha256": "a" * 64, "text": words, "document_type": "waiver"}
+
+    async def stored(db, actor, version_id):
+        return row
+
+    async def same(db, user, *_):
+        return user
+    monkeypatch.setattr(lane, "stored_version", stored)
+    monkeypatch.setattr(lane, "current_explanation_actor", same)
+    monkeypatch.setattr(lane, "current_actor", same)
+
+    class Explainer:
+        calls = []
+
+        async def extract(self, **kwargs):
+            self.calls.append(kwargs)
+            return normalize_draft_payload({"agreement_explanation": {"points": [{"paragraph_ids": ["p1", "p2"], "text": "t"}]}},
+                                           source_type="agreement_explanation")
+    db = day_plan.DB()
+    user = {**USER, "email_verified": True}
+    db.users.rows, db.barns.rows = [dict(user)], [{"id": "barn", "status": "active"}]
+    db.riders.rows = [{"id": "r", "barn_id": "barn", "full_name": "Will Lowe", "age": 11}]
+    with TestClient(app_for(db, user, extractor=Explainer())) as client:
+        made = client.post("/api/ai/agreement-explanations/prepare", json={
+            "request_id": "explain-request-1", "version_id": "v1", "sha256": "a" * 64, "question": "What can Will Lowe do?"})
+        assert made.status_code == 201, made.text
+        view = client.get("/api/ai/agreement-explanations/create-receipts/explain-request-1")
+    sent = json.loads(Explainer.calls[0]["text"])
+    assert sent["paragraphs"][0]["text"] == "the rider signs below."
+    assert sent["paragraphs"][1]["text"].startswith("The barn will end")     # the word, not the rider
+    assert "Will" not in sent["question"] and "Lowe" not in sent["question"]
+    assert view.status_code == 200, view.text
+    assert "Will Lowe signs below." in view.text                              # the stored words are quoted
+
+
+def test_a_care_review_shows_the_exact_record_while_it_is_current(monkeypatch):
+    import test_ai_care_checklists as care
+    monkeypatch.setenv("AI_FEATURES", "care_checklists")
+    db, _, extractor, client = care.setup()
+    db.riders.rows = [{"id": "r", "barn_id": "barn", "full_name": "Will Lowe", "age": 11}]
+    db.horses.rows[0]["feed_plan"] = "Legacy: Will said 2 scoops"
+    _, view, _ = care.prepare(client)
+    assert "Will" not in extractor.calls[0]["text"]
+    assert "Will said 2 scoops" in json.dumps(view["proposal"])
+
+
+def test_the_follow_up_masks_the_earlier_answer_before_cutting_it():
+    from core import ai_migration_followup as lane
+    from routes import ai_assistant as route
+    job = {"id": "j", "workflow_id": "w", "workflow_source_slot_id": "s", "source_type": "care_evidence", "status": "draft_ready",
+           "source_id": "o", "source_sha256": "h", "user_id": "u", "barn_id": "barn",
+           "draft_result": {"review_summary": "x" * 10 + "\nMia took the bucket. " + "y " * 135 + "Katherine rode"}}
+
+    class One:
+        def __init__(self, row):
+            self.row = row
+
+        async def find_one(self, query, session=None):
+            return self.row
+
+    class Db(FakeDb):
+        pass
+    db = Db()
+    db.riders.rows = [dict(row) for row in MINORS]
+    db["ai_draft_jobs"], db["ai_draft_sources"] = One(job), One({"id": "o", "source_type": "care_evidence", "sha256": "h", "status": "uploaded"})
+    db.ai_draft_jobs, db.ai_draft_sources = db["ai_draft_jobs"], db["ai_draft_sources"]
+    body, turn = run(lane.prepare(db, {"user_id": "u", "barn_id": "barn", "id": "w"}, {"id": "s", "source_type": "care_evidence", "state": "ready"},
+                                  {"clarification": "Add detail", "expected_output_version": route._output_version(job)}, None))
+    assert not re.search("Mia|Kath", turn["context_excerpt"]) and not re.search("Mia|Kath", body.prompt)

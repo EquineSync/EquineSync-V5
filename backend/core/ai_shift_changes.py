@@ -59,11 +59,11 @@ def _render(value, clean, limit=500):
     (core/ai_minor_names: never cut a name before it is redacted)."""
     if value is None or isinstance(value, (int, float, bool)):
         return value
-    from core.ai_minor_names import scrub
+    from core.ai_minor_names import withheld_fields
     if isinstance(value, str):
         return clean(value, limit)
     # The strings are masked before dumping: an escaped newline would hide the name after it.
-    return clean(json.dumps(scrub(value, clean), sort_keys=True, ensure_ascii=False, default=str), limit)
+    return clean(json.dumps(withheld_fields(value, clean), sort_keys=True, ensure_ascii=False, default=str), limit)
 
 
 def _leaf(section, path):

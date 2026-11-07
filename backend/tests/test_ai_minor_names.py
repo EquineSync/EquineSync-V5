@@ -412,6 +412,10 @@ def test_a_limit_counts_the_withheld_text():
     (LOWE, "M\u200dia rode", "the rider rode"),
     (LOWE, "M\u2060ia rode", "the rider rode"),
     (LOWE, "M\ufeffia rode", "the rider rode"),
+    (LOWE, "Mia\u200bLowe rode", "the rider the rider rode"),             # the same character between two names
+    (LOWE, "Coach\u200bMia rode", "Coach\u200bthe rider rode"),
+    (LOWE, "Mia\u00adLowe rode", "the rider the rider rode"),
+    (LOWE, "Mia2 and Mia12 rode", "the rider2 and the rider12 rode"),
     ([{"full_name": "Sigurdur"}], "Sigur\u00f0ur rode", "the rider rode"),   # letters with no accent to strip
     ([{"full_name": "Sigur\u00f0ur"}], "Sigurdur rode", "the rider rode"),
     ([{"full_name": "Hanna"}], "\u0126anna rode", "the rider rode"),
@@ -428,6 +432,23 @@ def test_a_longer_word_holding_a_name_is_left_alone(words):
     assert redactor(LOWE)(words, None) == words
 
 
+@pytest.mark.parametrize("riders,words", [
+    ([{"full_name": "Ed Lowe"}], "3f1ed4a2-90b1-4c11-8a11-0123456789ab"),     # record ids
+    ([{"full_name": "Ed Lowe"}], "ed4a-90b1"),
+    ([{"full_name": "Tom St. John"}], "1st ride"),
+    ([{"full_name": "Mo Lowe"}], "3mo old"),
+    ([{"full_name": "Rider 12"}], "112 lbs"),
+    ([{"full_name": "-"}], "2026-03-10"),
+], ids=["id", "id at a segment start", "1st", "3mo", "112", "a dash"])
+def test_digits_beside_letters_are_not_a_name(riders, words):
+    assert redactor(riders)(words, None) == words
+
+
+def test_capitalised_only_leaves_the_ordinary_word():
+    washed = redactor([{"full_name": "Will Lowe"}], capitalised_only=True)
+    assert washed("Will signs and the barn will end it", None) == "the rider signs and the barn will end it"
+
+
 def test_a_name_glued_to_another_name_is_found_once_that_one_has_gone():
     washed = redactor([{"full_name": "Mia"}, {"full_name": "\u82b1\u5b50Smith"}])
     assert washed("\u82b1\u5b50SmithMia", None) == "the rider the rider"
@@ -437,6 +458,16 @@ def test_shorten_keeps_whole_words_and_leaves_short_text_and_other_values_alone(
     assert shorten("Hay first and then Katherine", 21) == "Hay first and then"
     assert shorten("Hay", 21) == "Hay"
     assert shorten(7, 2) == 7 and shorten(None, 2) is None
+
+
+@pytest.mark.parametrize("words,limit,expected", [
+    ("Hay," * 20 + "Katherine,Tom", 84, "Hay," * 20),                 # a run past a word stops after a separator
+    ("https://example.test/" + "a/" * 30 + "Katherine/x", 85, "https://example.test/" + "a/" * 30),
+    ("x" * 300, 200, "x" * 200),                                      # all one run: nothing to stop at
+    ("\u3042" * 300, 200, "\u3042" * 200),
+])
+def test_shorten_in_a_run_longer_than_a_word(words, limit, expected):
+    assert shorten(words, limit) == expected
 
 
 @pytest.mark.parametrize("value,expected", [

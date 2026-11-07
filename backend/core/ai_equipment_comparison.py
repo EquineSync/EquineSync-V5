@@ -30,7 +30,7 @@ import json
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
-from core.ai_minor_names import shorten
+from core.ai_minor_names import barn_minor_names, redactor, shorten, withheld_fields
 from core.ai_workflows import current_actor
 from core.tenancy import resolve_barn_id
 
@@ -191,8 +191,9 @@ class Comparisons:
         available = {row["id"]: row for row in current["sources"]}
         if len(set(body.source_ids)) != len(body.source_ids) or any(key not in available for key in body.source_ids):
             fail("Select current equipment you may use.", 422)
-        original = {"schema": SCHEMA, "source_version": current["source_version"], "horse": current["horse"],
-                    "sources": [available[key] for key in body.source_ids], "need": body.need,
+        clean = redactor(await barn_minor_names(self.db, actor))
+        original = {"schema": SCHEMA, "source_version": current["source_version"], "horse": withheld_fields(current["horse"], clean),
+                    "sources": withheld_fields([available[key] for key in body.source_ids], clean), "need": clean(body.need, None),
                     "need_author": "The person building the setup; unverified"}
         text = json.dumps(original, sort_keys=True, ensure_ascii=False)
         if len(text) > 16000:
