@@ -8,7 +8,12 @@ import { barnTime } from "../lib/barnTime";
 // server refuses in its own words, and nothing is booked until it says so. A trainer sees their own requests, barn
 // management sees all, and anyone else sees nothing here.
 const newRequestId = () => globalThis.crypto?.randomUUID?.() || `lesson-answer-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-const when = (value) => barnTime(value, undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+export const REQUEST_TIME = { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
+// The staff list carries no barn zone, so the time reads on the viewer's clock and names that zone: true, if not the barn's.
+const when = (value) => barnTime(value, undefined, REQUEST_TIME);
+const FAMILY = "__family__"; // the horse the family chose: sending none books it, as the server rules
+const NONE = "__none__"; // no horse: sent as null, which the server asks for when the chosen one is no longer approved
+const SUBJECT = { trainer: "the trainer", rider: "the rider", horse: "the horse" };
 const refusal = (error, fallback) => {
   const detail = error?.response?.data?.detail;
   return detail?.message || (typeof detail === "string" ? detail : fallback);
@@ -21,7 +26,8 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
   const [drafts, setDrafts] = useState({});
-  // One id per attempt, kept until the server gives a clear answer, so a retry after a lost reply replays it.
+  // One attempt per decision, kept until the server gives a clear answer: a retry after a lost reply resends the same id
+  // with the same body, so an edit made meanwhile can't turn it into a different request.
   const attempts = useRef({});
   const loads = useRef(0);
   const { capture, requestConfig, locked } = useOperationalContext(() => { setRows(null); setNotice(null); });
@@ -52,14 +58,15 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
   const send = async (attemptKey, body, row, done) => {
     if (busy) return;
     const current = capture();
-    attempts.current[attemptKey] = attempts.current[attemptKey] || newRequestId();
+    attempts.current[attemptKey] = attempts.current[attemptKey] || { request_id: newRequestId(), version: row.version, ...body };
     setBusy(true); setNotice(null);
     try {
-      await api.post(`/lesson-booking-requests/${encodeURIComponent(row.id)}/decision`,
-        { request_id: attempts.current[attemptKey], version: row.version, ...body }, requestConfig);
+      const reply = await api.post(`/lesson-booking-requests/${encodeURIComponent(row.id)}/decision`, attempts.current[attemptKey], requestConfig);
       delete attempts.current[attemptKey];
       if (!current()) return;
-      setNotice({ ok: true, text: done });
+      // A booking can go through with an "unknown" overlap: say so, as Schedule lesson does.
+      const unknown = (reply?.data?.overlaps || []).filter((entry) => entry.state === "unknown").map((entry) => SUBJECT[entry.subject] || entry.subject);
+      setNotice({ ok: true, text: unknown.length ? `${done} Every other booking for ${unknown.join(" and ")} at this time couldn't be checked, so look at the schedule.` : done });
       if (body.decision === "approve" && onBooked) onBooked();
       await load();
     } catch (error) {
@@ -76,9 +83,12 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
     }
   };
 
+  const horseChoice = (row) => draft(row.id).horse_id ?? (row.horse_id ? FAMILY : NONE);
   const approve = (row) => {
     const lesson = {};
-    if (draft(row.id).horse_id) lesson.horse_id = draft(row.id).horse_id;
+    const choice = horseChoice(row);
+    if (choice === NONE) { if (row.horse_id) lesson.horse_id = null; } // a request with no horse needs nothing sent
+    else if (choice !== FAMILY) lesson.horse_id = choice;
     if ((draft(row.id).focus || "").trim()) lesson.focus = draft(row.id).focus.trim();
     return send(`approve:${row.id}`, { decision: "approve", lesson }, row, "Booked. It's on the schedule.");
   };
@@ -101,10 +111,11 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
               {row.note && <p className="text-sm mt-1">“{row.note}”</p>}
               <div className="mt-3 grid gap-2 sm:grid-cols-2">
                 <label className="block">
-                  <span className="text-sm text-equine-inkMuted">Horse (optional)</span>
-                  <select className="block mt-1 w-full" value={draft(row.id).horse_id || ""} onChange={(event) => edit(row.id, { horse_id: event.target.value })}>
-                    <option value="">Choose later</option>
-                    {horses.map((horse) => <option key={horse.id} value={horse.id}>{horse.name}</option>)}
+                  <span className="text-sm text-equine-inkMuted">Horse</span>
+                  <select className="block mt-1 w-full" value={horseChoice(row)} onChange={(event) => edit(row.id, { horse_id: event.target.value })}>
+                    {row.horse_id && <option value={FAMILY}>The family's choice: {row.horse_name || "their horse"}</option>}
+                    <option value={NONE}>{row.horse_id ? "No horse" : "No horse yet"}</option>
+                    {horses.filter((horse) => horse.id !== row.horse_id).map((horse) => <option key={horse.id} value={horse.id}>{horse.name}</option>)}
                   </select>
                 </label>
                 <label className="block">

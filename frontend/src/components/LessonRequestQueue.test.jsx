@@ -1,7 +1,8 @@
 import React from "react";
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import LessonRequestQueue from "./LessonRequestQueue";
+import LessonRequestQueue, { REQUEST_TIME } from "./LessonRequestQueue";
+import { barnTime } from "../lib/barnTime";
 import { api } from "../lib/api";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() }, activeBarn: { get: () => null } }));
@@ -41,7 +42,7 @@ test("approving books with the chosen horse and focus, the version read, and ref
   api.post.mockResolvedValue({ data: {} });
   const onBooked = await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");
-  await userEvent.selectOptions(within(item).getByLabelText("Horse (optional)"), "h1");
+  await userEvent.selectOptions(within(item).getByLabelText("Horse"), "h1");
   await userEvent.type(within(item).getByLabelText("Focus (optional)"), "  Canter  ");
   waiting = [];
   await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
@@ -49,9 +50,59 @@ test("approving books with the chosen horse and focus, the version read, and ref
   const [url, body] = api.post.mock.calls[0];
   expect(url).toBe("/lesson-booking-requests/q1/decision");
   expect(body).toMatchObject({ decision: "approve", version: 3, lesson: { horse_id: "h1", focus: "Canter" } });
-  expect(body.request_id).toMatch(/^[A-Za-z0-9_.:-]{8,128}$/);
+  expect(body.request_id).toMatch(/^[A-Za-z0-9_-]{6,128}$/); // the shape the server takes
   expect(await screen.findByRole("status")).toHaveTextContent("Booked. It's on the schedule.");
   expect(await screen.findByText("No requests are waiting.")).toBeInTheDocument();
+});
+
+test("the family's horse is the default, it's named, and approving sends none so the server books it", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  waiting = [{ ...row, horse_id: "h1", horse_name: "Pepper" }];
+  await showQueue();
+  const item = await screen.findByTestId("lesson-request-q1");
+  expect(within(item).getByLabelText("Horse")).toHaveDisplayValue("The family's choice: Pepper");
+  await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1].lesson).toEqual({});
+});
+
+test("a trainer can book no horse where the family chose one", async () => {
+  api.post.mockResolvedValue({ data: {} });
+  waiting = [{ ...row, horse_id: "h1", horse_name: "Pepper" }];
+  await showQueue();
+  const item = await screen.findByTestId("lesson-request-q1");
+  await userEvent.selectOptions(within(item).getByLabelText("Horse"), "No horse");
+  await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalled());
+  expect(api.post.mock.calls[0][1].lesson).toEqual({ horse_id: null });
+});
+
+test("an unknown overlap on a booking is said", async () => {
+  api.post.mockResolvedValue({ data: { overlaps: [{ subject: "trainer", state: "unknown" }] } });
+  await showQueue();
+  await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
+  expect(await screen.findByRole("status")).toHaveTextContent("Every other booking for the trainer at this time couldn't be checked");
+});
+
+test("a refusal reloads the queue", async () => {
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "request_settled", message: "Already answered." } } } });
+  await showQueue();
+  await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
+  await screen.findByRole("alert");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+});
+
+test("a retry after no answer resends what was sent, whatever was edited meanwhile", async () => {
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  api.post.mockResolvedValueOnce({ data: {} });
+  await showQueue();
+  const item = await screen.findByTestId("lesson-request-q1");
+  await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
+  await screen.findByRole("alert");
+  await userEvent.type(within(item).getByLabelText("Focus (optional)"), "Edited after");
+  await userEvent.click(within(item).getByRole("button", { name: "Approve and book" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
 });
 
 test("approving with nothing chosen sends no horse or focus", async () => {
@@ -120,8 +171,10 @@ test("an extra lesson and one outside the usual window say so", async () => {
   expect(screen.getByText(/outside the usual booking window/)).toBeInTheDocument();
 });
 
-test("the time names its zone", async () => {
+test("the time names its zone, wherever the screen is", async () => {
   await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");
-  expect(within(item).getByText(/UTC|GMT/)).toBeInTheDocument();
+  const shown = barnTime(row.start_time, undefined, REQUEST_TIME);
+  expect(shown).toMatch(/[A-Z]{2,}|GMT/); // a zone name, whichever the screen's clock is
+  expect(within(item).getByText(shown)).toBeInTheDocument();
 });
