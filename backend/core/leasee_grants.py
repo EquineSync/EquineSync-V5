@@ -152,7 +152,7 @@ GUARDIAN_GRANT_AUTHORITY_SCOPE: Optional[str] = "RELATIONSHIP_ADMINISTRATION"
 
 
 # Founder C103 and C104: a minor is never an owner independently; horse actions are controlled by their guardian's acts.
-MINOR_OWNER_MESSAGE = "A minor can't do this as an owner. Ask your guardian or the barn."
+MINOR_OWNER_MESSAGE = "A minor can't do this as an owner. Ask your guardian or the barn. If the age on file is wrong, ask the barn to correct it."
 MINOR_OWNER_NAMED = "A minor can't be a horse's owner on their own. Set their guardian as the owner."
 
 
@@ -253,12 +253,14 @@ async def known_minor(db, uid: str, barn_id: str) -> bool:
 
 
 async def _known_minor(db, uid: str, barn_id: str) -> bool:
-    """A known minor (founder C26): any of this person's age records says
+    """A known minor (founder C26): any of this person's live age records says
     under 13 or 13 to 17, by an explicit status or a birthdate that parses.
     Each record is read on its own, so a minor is never turned into "unknown"
-    by an unreadable birthdate or a profile that says "unknown" elsewhere."""
+    by an unreadable birthdate or a profile that says "unknown" elsewhere. An
+    ended record says nothing (the lead's Training ruling)."""
     from core import minor_communication as mc
     from core import minor_safety as ms
+    from core.rider_access import is_live_record, minor_status_for_rider_fields
     known = (ms.MINOR_STATUS_UNDER_13, ms.MINOR_STATUS_MINOR_13_TO_17)
 
     def says_minor(row: Optional[Dict[str, Any]]) -> bool:
@@ -267,6 +269,10 @@ async def _known_minor(db, uid: str, barn_id: str) -> bool:
         if ms.normalize_minor_status(row.get("minor_status")) in known:
             return True
         return bool(row.get("birthdate")) and ms.minor_status_from_birthdate(row.get("birthdate")) in known
+
+    def has_an_age(row: Dict[str, Any]) -> bool:
+        return ms.normalize_minor_status(row.get("minor_status")) != ms.MINOR_STATUS_UNKNOWN \
+            or ms.minor_status_from_birthdate(row.get("birthdate")) != ms.MINOR_STATUS_UNKNOWN
 
     account = await db.users.find_one({"id": uid}, {"_id": 0, "minor_status": 1, "birthdate": 1,
                                                      "student_profile_id": 1})
@@ -280,12 +286,32 @@ async def _known_minor(db, uid: str, barn_id: str) -> bool:
     if riders is not None:
         for field in mc._RIDER_USER_FIELDS:
             for rider in await riders.find({field: uid}, {"_id": 0}).to_list(20):
-                rows += [rider, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id,
-                                                                 rider=rider)]
+                behind = None
+                if rider.get("student_profile_id"):   # judged on its own: an ended rider doesn't end the profile behind it
+                    behind = await db[mc.STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0})
+                    rows.append(behind)
+                if is_live_record(rider):
+                    rows += [rider, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id, rider=rider)]
+                    # A typed age speaks only where no live record has an age: the ended profile that used to carry it
+                    # is gone, and a stale age beside a recorded one mustn't refuse an adult. An unreadable date says nothing.
+                    if not has_an_age(rider) and not (behind and is_live_record(behind) and has_an_age(behind)):
+                        rows.append({"minor_status": minor_status_for_rider_fields(rider.get("age"), None)})
+    rows = [account, *[r for r in rows[1:] if r and is_live_record(r)]]
     if any(says_minor(r) for r in rows):
         return True
-    return any(m.get("minor_status") in known
-               for m in await mc.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[uid]))
+    # The message rules read ended records too, and protect by doing so. Here a record that's ended says nothing.
+    for minor in await mc.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[uid]):
+        if minor.get("minor_status") in known and await _still_live(db, minor.get("student_profile_id")):
+            return True
+    return False
+
+
+async def _still_live(db, student_profile_id: Optional[str]) -> bool:
+    """A resolved minor's profile, read again. A stand-in with no profile came from the account or a rider row, read above."""
+    from core import minor_communication as mc
+    from core.rider_access import is_live_record
+    profile = await db[mc.STUDENT_PROFILE_COLLECTION].find_one({"id": student_profile_id}, {"_id": 0}) if student_profile_id else None
+    return bool(profile) and is_live_record(profile)
 
 
 # FF-07-R001 (founder C27): who on an owner record acts as the horse's owner.
