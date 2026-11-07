@@ -28,7 +28,7 @@ function DormantRow({ item, busy, saving, notice, onEnd, onClear }) {
       )}
       {asking && (
         <div className="mt-2 space-y-2" data-testid={`owner-dormant-confirm-${item.provider_user_id}`}>
-          <p className="text-[13px] text-equine-ivory">This ends {name}'s own access to {horses}. Access they have through a practice isn't changed. You can give them ledger access again under Ledger access.</p>
+          <p className="text-[13px] text-equine-ivory">This ends {name}'s own access to {horses}. Access they have through a practice isn't changed. You can give them ledger access under Ledger access.</p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onEnd(item)) setAsking(false); }} data-testid={`owner-dormant-yes-${item.provider_user_id}`}>
               {saving ? "Saving..." : "Yes, end it"}

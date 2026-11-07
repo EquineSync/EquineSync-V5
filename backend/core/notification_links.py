@@ -54,7 +54,7 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         # Rows sent earlier carry a link to no page. The first horse's page names them all.
         return f"/owner/horses/{notification['subject_horse_ids'][0]}#provider-dormant", "Review"
     if et == "provider_dormancy.ended" and notification.get("link") == "/service-provider/listing":
-        return "/dashboard/service-provider", "Open"   # sent before that page existed; nothing there to review
+        return "/dashboard/service-provider", notification.get("link_label") or "Open"   # sent before that page existed
     if et in HANDOVER_TO_OWNERS and role in OWNER_ROLES and _one_horse(notification):
         # A guardian's copy carries no link, and rows sent earlier carry one an owner can't open.
         return f"/owner/horses/{_one_horse(notification)}#provider-handover", "Review"

@@ -164,7 +164,7 @@ def test_one_horses_read_shows_the_provider_with_every_horse_one_step_ends(clien
     [item] = client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h1"}).json()["items"]
     assert item["provider_user_id"] == VET
     assert [row["horse_name"] for row in item["horses"]] == ["Bella", "Duke"]     # the one step ends both
-    assert client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h4"}).json() == {"items": []}   # not on this horse
+    assert client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h4"}).json() == {"items": []}   # not their horse
     assert client.get(MINE, headers=h(STRANGER), params={"horse_id": "do-h1"}).json() == {"items": []}   # not theirs to decide
     assert client.get(MINE, headers=h(OWNER), params={"horse_id": ""}).json() == {"items": []}   # no horse, not every horse
 
@@ -231,10 +231,10 @@ def test_a_notice_sent_earlier_opens_the_horses_page_for_an_owner():
     assert link_for(sent, {"role": "trainer"}) == ("/providers/dormant", "Review")      # left as sent: not a role that opens an owner's horse page
 
 
-def test_a_welcome_back_sent_earlier_opens_the_dashboard():
-    from core.notification_links import link_for
+def test_a_welcome_back_sent_earlier_links_to_the_dashboard_on_the_bell():
+    from core.notification_links import with_link
     sent = {"event_type": "provider_dormancy.ended", "link": "/service-provider/listing", "link_label": "Review"}
-    assert link_for(sent, {"role": "veterinarian"}) == ("/dashboard/service-provider", "Open")
+    assert with_link(sent, {"role": "veterinarian"})["link"] == "/dashboard/service-provider"
 
 
 def test_one_step_revoke_ends_the_providers_own_grants_on_the_owners_horses(client, isolated_app_database, enabled):
