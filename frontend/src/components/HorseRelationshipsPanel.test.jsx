@@ -52,3 +52,15 @@ test("a refused read shows nothing", async () => {
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container).toBeEmptyDOMElement();
 });
+
+
+test("FF-06-R009: where the page asks for it, a refused read says so instead of an empty card", async () => {
+  api.get.mockRejectedValue({ response: { status: 403 } });
+  const { unmount } = render(<HorseRelationshipsPanel horseId="h1" showUnavailable />);
+  expect(await screen.findByTestId("horse-relationships-unavailable")).toHaveTextContent("aren't available to you");
+  unmount();
+  const quiet = render(<HorseRelationshipsPanel horseId="h1" />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(quiet.container).toBeEmptyDOMElement();
+});
+

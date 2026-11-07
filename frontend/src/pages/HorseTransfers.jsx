@@ -4,6 +4,8 @@ import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import TransferContinuity, { errorText, useAttemptId } from "../components/TransferContinuity";
+import BackLink from "../components/BackLink";
+import FeatureHomeTitle from "../components/FeatureHomeTitle";
 
 const boundedOwnershipId = value => typeof value === "string" && value.length <= 256 && value.trim().length > 0;
 // Care Command IDs use only this alphabet and 6..128 characters. Do not
@@ -424,11 +426,13 @@ export default function HorseTransfers() {
   const [error, setError] = useState(null);
   const canBarnApprove = ["admin", "barn_manager"].includes((user?.role || "").toLowerCase());
   const [staged, setStaged] = useState(null);
+  // FF-07-R009: the horse's page links here for that horse only. Read from the address so the page works outside a router.
+  const horseId = typeof window === "undefined" ? null : new URLSearchParams(window.location.search).get("horse_id");
 
   const refetch = () => {
     setLoading(true);
     setError(null);
-    api.get("/horse-transfers/pending")
+    api.get("/horse-transfers/pending", horseId ? { params: { horse_id: horseId } } : undefined)
       .then((response) => {
         setItems(response.data?.items || []);
         setLoading(false);
@@ -449,16 +453,32 @@ export default function HorseTransfers() {
   if (loading) {
     return <div className="p-6 text-equine-platinum/55" data-testid="horse-transfers-loading">Loading…</div>;
   }
+  const heading = (
+    <>
+      <BackLink />
+      <header className="space-y-2">
+        <div className="label-eyebrow">Horse passport</div>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Pending transfers</FeatureHomeTitle></h1>
+        {horseId && (
+          <p className="text-[13px] text-equine-platinum/75" data-testid="horse-transfers-filter">
+            For {items[0]?.horse_name || "one horse"} only. <a href="/horse-transfers" className="underline">Show every transfer</a>
+          </p>
+        )}
+      </header>
+    </>
+  );
   if (error) {
-    return <div className="p-6 text-equine-platinum/75" data-testid="horse-transfers-error">{error}</div>;
+    return (
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-transfers-page">
+        {heading}
+        <div className="text-equine-platinum/75" role="alert" data-testid="horse-transfers-error">{error}</div>
+      </div>
+    );
   }
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-transfers-page">
-      <header className="space-y-2">
-        <div className="label-eyebrow">Horse passport</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">Pending transfers</h1>
-      </header>
+      {heading}
       {items.length ? (
         <div className="grid gap-3">
           {items.map((transfer) => (

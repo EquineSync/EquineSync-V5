@@ -72,7 +72,7 @@ function ShareReview({ review, muted, text }) {
   );
 }
 
-export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
+export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUnavailable = false }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
@@ -123,6 +123,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
 
   useEffect(() => { load(); }, [load]);
 
+  if (forbidden && showUnavailable) {
+    return <p className="text-[13px] text-equine-platinum/75" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
+  }
   if (forbidden || !data) return null;
 
   const light = tone === "light";

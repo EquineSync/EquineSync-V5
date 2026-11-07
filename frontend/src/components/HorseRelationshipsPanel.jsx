@@ -24,16 +24,22 @@ const who = (person) => person?.name || person?.invited_as || (person?.withheld 
 // One entry per person and record: two owners can share a record, so the person is part of the id.
 const entryId = (r) => `${r.source_record}:${r.person?.id || r.person?.invited_as || "none"}`;
 
-export default function HorseRelationshipsPanel({ horseId }) {
+// showUnavailable: where the page asked for this panel, a refused read says so instead of leaving an empty card.
+export default function HorseRelationshipsPanel({ horseId, showUnavailable = false }) {
   const [data, setData] = useState(null);
+  const [refused, setRefused] = useState(false);
   useEffect(() => {
     let active = true;
     setData(null);
+    setRefused(false);
     api.get(`/horses/${horseId}/relationships`)
       .then((r) => { if (active) setData(r.data); })
-      .catch(() => { if (active) setData(null); });
+      .catch((e) => { if (active) { setData(null); setRefused([403, 404].includes(e?.response?.status)); } });
     return () => { active = false; };
   }, [horseId]);
+  if (refused && showUnavailable) {
+    return <p className="text-[13px] text-equine-platinum/75" data-testid="horse-relationships-unavailable">This horse&apos;s relationships aren&apos;t available to you.</p>;
+  }
   if (!Array.isArray(data?.items)) return null;
   const groups = ORDER.map((type) => [type, data.items.filter((i) => i.type === type)]).filter(([, rows]) => rows.length);
   return (
