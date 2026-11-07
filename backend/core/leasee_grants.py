@@ -159,11 +159,18 @@ MINOR_OWNER_NAMED = "A minor can't be a horse's owner on their own. Set their gu
 async def may_write_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     """The check for an owner's write: ``is_owner_of``, but never a known minor acting alone, or a minor owner's verified
     guardian. Reads keep ``is_owner_of``: a minor may read. Who is refused is ``known_minor``."""
-    from core import care_item_instructions as cii
     barn_id = horse.get("barn_id") or ""
     if is_owner_of(user, horse) and not await known_minor(db, user["id"], barn_id):
         return True
-    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+    return await _acts_as_guardian(db, user, horse, barn_id)
+
+
+async def _acts_as_guardian(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    """A verified guardian of a known minor owner, who acts for them (founder C104), unless they're a known minor too: a
+    link doesn't check its guardian's age, and a minor never acts as an owner (C103). Someone of unknown age may be an adult."""
+    from core import care_item_instructions as cii
+    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True) \
+        and not await _known_minor(db, user.get("id"), barn_id)
 
 
 async def require_owner_write(db, user: Dict[str, Any], horse: Dict[str, Any], not_owner: str) -> None:
@@ -180,10 +187,9 @@ async def refuse_a_minor(db, user: Dict[str, Any], barn_id: Optional[str]) -> No
 
 async def stands_for_owner(db, user: Dict[str, Any], owner_id: Optional[str], barn_id: Optional[str]) -> bool:
     """This person acts for that owner, who may not own the horse yet: an adult for themselves, a guardian for a minor."""
-    from core import care_item_instructions as cii
     if user.get("id") == owner_id:
         return not await known_minor(db, user["id"], barn_id or "")
-    return await cii.guardian_of_minor_owner(db, user, {"owner_id": owner_id}, barn_id or "", known_only=True)
+    return await _acts_as_guardian(db, user, {"owner_id": owner_id}, barn_id or "")
 
 
 async def names_a_minor(db, owner_id: str, barn_id: Optional[str]) -> bool:
