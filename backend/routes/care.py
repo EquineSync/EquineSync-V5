@@ -28,7 +28,7 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.horse_scope import care_read_filter, horse_read_filter
 from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
-from core import audit, barn_scope, billing_access, rider_access
+from core import audit, barn_scope, billing_access, health_module_fence, rider_access
 
 
 def _now_utc() -> datetime:
@@ -746,7 +746,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # Phase 6C: harmonized to route through list_collection (date desc) — same
         # behavior as the bespoke .find().sort().to_list(500) it replaced.
         extra = {"horse_id": horse_id} if horse_id else None
-        return await list_collection("farrier_history", await care_read_filter(db, user, extra), sort_field="date")
+        query = await care_read_filter(db, user, extra)
+        # This store also holds the Farrier History module's rows, which carry no horse id.
+        query = await health_module_fence.scoped(db, user, "farrier_history", query, query["barn_id"])
+        return await list_collection("farrier_history", query, sort_field="date")
 
     # ---------------- Injuries ----------------
 

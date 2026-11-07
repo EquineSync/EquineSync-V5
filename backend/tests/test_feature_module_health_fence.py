@@ -333,6 +333,80 @@ def test_the_automation_draft_counts_only_what_the_person_can_read(client, world
     assert "2 reminder(s) are due/expired and 2 injury" in text, text
 
 
+def test_the_care_route_for_farrier_history_is_fenced_too(client, world):
+    db, people = world
+    _record(db, "farrier_history", "engine_comet", None, horse_id="h_comet", date="2026-11-01")
+    _record(db, "farrier_history", "engine_dasher", None, horse_id="h_dasher", date="2026-11-01")
+    def seen(who):
+        response = client.get("/api/farrier-history", headers=who)
+        assert response.status_code == 200, response.text
+        return {row["id"] for row in response.json()}
+    assert seen(people["removed"]) == {"farrier-history-dasher", "farrier-history-star", "engine_dasher"}
+    assert {"farrier-history-comet", "farrier-history-nobody", "engine_comet"} <= seen(people["other"])
+
+
+def test_a_visit_to_several_horses_is_fenced_by_any_of_them(client, world):
+    db, people = world
+    _record(db, "farrier_history", "visit", None, horse_id="h_dasher", horse_ids=["h_dasher", "h_comet"])
+    assert "visit" not in _ids(client, "farrier-history", people["removed"])
+    assert "visit" in _ids(client, "farrier-history", people["other"])
+    response = client.patch("/api/feature-modules/farrier-history/records/visit", headers=people["removed_manager"],
+                            json={"data": {"horse_name": "Dasher"}})
+    assert response.status_code == 404
+
+
+@pytest.mark.parametrize("field,value", [("horse_id", "h_comet"), ("horse_ids", ["h_dasher", "h_comet"])])
+def test_fenced_staff_cant_write_a_fenced_horses_id_into_a_record(client, world, field, value):
+    db, people = world
+    who = people["removed_manager"]
+    added = client.post("/api/feature-modules/health-reminders/records", headers=who,
+                        json={"data": {"horse_name": "Dasher", "due_date": "2026-12-01", field: value}})
+    changed = client.patch("/api/feature-modules/health-reminders/records/health-reminders-dasher", headers=who,
+                           json={"data": {field: value}})
+    assert added.status_code == changed.status_code == 404
+    assert field not in db.health_reminders.find_one({"id": "health-reminders-dasher"})["data"]
+    assert db.health_reminders.count_documents({f"data.{field}": value}) == 0
+
+
+def test_a_malformed_client_id_doesnt_break_a_fenced_read_or_write(client, world):
+    db, people = world
+    who = people["removed_manager"]
+    added = client.post("/api/feature-modules/health-reminders/records", headers=who,
+                        json={"data": {"horse_name": "Dasher", "due_date": "2026-12-01", "horse_id": ["x"]}})
+    assert added.status_code == 200, added.text
+    record = added.json()["id"]
+    changed = client.patch(f"/api/feature-modules/health-reminders/records/{record}", headers=who,
+                           json={"data": {"status": "due"}})
+    assert changed.status_code == 200, changed.text
+    audit = client.get("/api/audit/backlog", headers=people["removed_admin"])
+    assert audit.status_code == 200, audit.text
+
+
+def test_a_read_and_a_write_agree_on_a_list_of_open_names(client, world):
+    db, people = world
+    _record(db, "health_reminders", "listed_open", ["Dasher", "Star"], extra={"due_date": "2026-12-01"})
+    assert "listed_open" not in _ids(client, "health-reminders", people["removed"])
+    response = client.patch("/api/feature-modules/health-reminders/records/listed_open",
+                            headers=people["removed_manager"], json={"data": {"status": "due"}})
+    assert response.status_code == 404
+
+
+def test_a_quick_add_refused_by_the_fence_releases_its_claim(client, world):
+    db, people = world
+    headers = {**people["removed_manager"], "X-Editor-Request-ID": "module-fence-quick-add"}
+    body = {"data": {"horse_name": "Comet", "due_date": "2026-12-01"}}
+    assert client.post("/api/feature-modules/health-reminders/records", headers=headers, json=body).status_code == 404
+    body["data"]["horse_name"] = "Dasher"
+    retried = client.post("/api/feature-modules/health-reminders/records", headers=headers, json=body)
+    assert retried.status_code == 200, retried.text
+
+
+def test_the_automation_list_and_its_writes_are_left_alone(client, world):
+    _, people = world
+    response = client.get("/api/feature-modules/ai-automation", headers=people["other"])
+    assert response.status_code == 200, response.text
+
+
 def test_the_audit_log_leaves_out_a_record_that_was_moved_off_a_fenced_horse(client, world):
     db, people = world
     db.backlog_audit_events.insert_one({

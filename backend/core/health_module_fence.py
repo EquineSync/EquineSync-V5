@@ -3,12 +3,13 @@
 These records name a horse in free text (``data.horse_name``), so the fence judges the name. A name is open to a fenced
 person only when it matches at least one horse in the barn and none of those horses is fenced for them. So a name shared
 with a fenced horse, a name matching nothing and a missing name all stay closed to them, while two unfenced horses sharing
-a name stay open. A top-level ``horse_id`` is server-written and decides its row outright; ``data.horse_id`` is whatever a
-client sent, so it can hide a row but never open one. Someone with no fence gets ``None`` here and an untouched query.
+a name stay open. A top-level ``horse_id`` is server-written and decides its row outright, unless ``horse_ids`` names a
+fenced horse too (a visit to several horses). ``data.horse_id`` is whatever a client sent, so it can hide a row but never
+open one. Someone with no fence gets ``None`` here and an untouched query.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Optional, Set, Tuple
 
 from fastapi import HTTPException
 
@@ -24,8 +25,22 @@ COLLECTIONS = frozenset({
 })
 
 
+ID_FIELDS: Tuple[str, ...] = ("horse_id", "horse_ids", "data.horse_id", "data.horse_ids")
+
+
 def _normal(name: Any) -> str:
     return " ".join(str(name or "").split()).lower()
+
+
+def _ids(value: Any) -> Set[str]:
+    values = value if isinstance(value, (list, tuple, set)) else [value]
+    return {item for item in values if isinstance(item, str) and item}
+
+
+def _named_ids(row: Dict[str, Any]) -> Set[str]:
+    data = row.get("data") or {}
+    return (_ids(row.get("horse_id")) | _ids(row.get("horse_ids"))
+            | _ids(data.get("horse_id")) | _ids(data.get("horse_ids")))
 
 
 class Fence:
@@ -40,11 +55,10 @@ class Fence:
         return bool(horses) and not horses & self.fenced
 
     def hides(self, row: Dict[str, Any]) -> bool:
-        data = row.get("data") or {}
-        horse_id = row.get("horse_id")
-        if horse_id in self.fenced or data.get("horse_id") in self.fenced:
+        if _named_ids(row) & self.fenced:
             return True
-        return not horse_id and not self.name_open(data.get("horse_name"))
+        horse_id = row.get("horse_id")
+        return not (isinstance(horse_id, str) and horse_id) and not self.name_open((row.get("data") or {}).get("horse_name"))
 
     def hides_audit(self, event: Dict[str, Any]) -> bool:
         if event.get("collection") not in COLLECTIONS:
@@ -52,10 +66,11 @@ class Fence:
         versions = [row for row in (event.get("before"), event.get("after")) if row]
         return not versions or any(self.hides(row) for row in versions)
 
-    def check_rename(self, previous: Dict[str, Any], data: Dict[str, Any]) -> None:
-        """A record the person can reach can't be moved onto a name they can't. The same refusal as a new record."""
+    def check_change(self, previous: Dict[str, Any], data: Dict[str, Any]) -> None:
+        """A record the person can reach can't be moved onto a horse they can't. The same refusal as a new record."""
         name = data.get("horse_name")
-        if _normal(name) != _normal(previous.get("horse_name")) and not self.name_open(name):
+        renamed = _normal(name) != _normal(previous.get("horse_name"))
+        if _named_ids({"data": data}) & self.fenced or (renamed and not self.name_open(name)):
             raise HTTPException(404, HORSE_NOT_FOUND)
 
     async def scope(self, db, collection: str, query: Dict[str, Any]) -> Dict[str, Any]:
@@ -63,13 +78,12 @@ class Fence:
         if collection not in COLLECTIONS:
             return query
         names = await db[collection].distinct("data.horse_name", query)
-        opened = [name for name in names if self.name_open(name)]
-        closed = [name for name in names if not self.name_open(name)]
         fenced = sorted(self.fenced)
         return {"$and": [query, {
-            "horse_id": {"$nin": fenced},
-            "data.horse_id": {"$nin": fenced},
-            "$or": [{"horse_id": {"$nin": [None, ""]}}, {"data.horse_name": {"$in": opened, "$nin": closed}}],
+            **{field: {"$nin": fenced} for field in ID_FIELDS},
+            "$or": [{"horse_id": {"$type": "string", "$ne": ""}},
+                    {"data.horse_name": {"$in": [name for name in names if self.name_open(name)],
+                                         "$not": {"$type": "array"}}}],
         }]}
 
 
@@ -91,13 +105,13 @@ async def for_store(db, user: Optional[Dict[str, Any]], collection: str, barn_id
     return await load(db, user, barn_id) if collection in COLLECTIONS else None
 
 
-async def scoped(db, user: Optional[Dict[str, Any]], collection: str, query: Dict[str, Any]) -> Dict[str, Any]:
-    fence = await for_store(db, user, collection, query["barn_id"])
+async def scoped(db, user: Optional[Dict[str, Any]], collection: str, query: Dict[str, Any], barn_id: str) -> Dict[str, Any]:
+    fence = await for_store(db, user, collection, barn_id)
     return await fence.scope(db, collection, query) if fence else query
 
 
 async def check_new(db, user: Optional[Dict[str, Any]], collection: str, barn_id: str, data: Dict[str, Any]) -> None:
     """The refusal is the same for a fenced horse and a name that matches nothing, so it confirms neither."""
     fence = await for_store(db, user, collection, barn_id)
-    if fence and not fence.name_open(data.get("horse_name")):
+    if fence and (_named_ids({"data": data}) & fence.fenced or not fence.name_open(data.get("horse_name"))):
         raise HTTPException(404, HORSE_NOT_FOUND)
