@@ -44,6 +44,10 @@ MAX_DISPATCH_ATTEMPTS = int(os.environ.get("NOTIFY_MAX_ATTEMPTS", "3"))
 # A claim outlives one event's dispatch; a drain that dies mid-send frees its
 # events for another pass once the lease ends.
 CLAIM_LEASE_SECONDS = int(os.environ.get("NOTIFY_CLAIM_LEASE_SECONDS", "300"))
+# How long dispatch_now waits for a pass that holds its event. A dispatch takes
+# moments, so running out means that pass is stuck, and the lease frees the event.
+DISPATCH_WAIT_SECONDS = float(os.environ.get("NOTIFY_DISPATCH_WAIT_SECONDS", "5"))
+DISPATCH_WAIT_STEP_SECONDS = 0.05
 EXPO_PUSH_SEND_URL = "https://exp.host/--/api/v2/push/send"
 PUSH_TOKEN_COLLECTION = "push_device_tokens"
 PUSH_SEND_COLLECTION = "push_send_attempts"
@@ -986,15 +990,30 @@ async def dispatch_claimed(db, ev: dict, mailer=None) -> None:
 
 
 async def dispatch_now(db, event_id: str, mailer=None) -> bool:
-    """Claim and dispatch one event in the caller's own request, as a drain
-    pass would, so its effects exist when the caller returns rather than
-    arriving later. False when another pass holds or already sent it (that
-    pass delivers it); a failure is left to the drain's retries."""
-    ev = await _claim(db, event_id)
-    if ev is None:
-        return False
-    await dispatch_claimed(db, ev, mailer)
-    return True
+    """Dispatch one event in the caller's own request, as a drain pass would,
+    so its effects exist when the caller returns rather than arriving later.
+    When a pass already holds it, wait for that pass, and take over if it lets
+    go without sending. True once it was dispatched, here or by that pass, or
+    tried here (a failure is left to the drain's retries). False when it can't
+    be: it doesn't exist, it is held until later, or the pass holding it is
+    still at it after DISPATCH_WAIT_SECONDS, when it arrives late."""
+    deadline = asyncio.get_running_loop().time() + DISPATCH_WAIT_SECONDS
+    while True:
+        ev = await _claim(db, event_id)
+        if ev is not None:
+            await dispatch_claimed(db, ev, mailer)
+            return True
+        row = await db.task_events.find_one({"id": event_id}, {"_id": 0, "dispatched_at": 1, "hold_until": 1})
+        if row is None:
+            return False
+        if row.get("dispatched_at"):
+            return True
+        if row.get("hold_until") and row["hold_until"] > _iso(_now()):
+            return False
+        if asyncio.get_running_loop().time() >= deadline:
+            logger.warning("Notification event=%s still held by another pass after %ss", event_id, DISPATCH_WAIT_SECONDS)
+            return False
+        await asyncio.sleep(DISPATCH_WAIT_STEP_SECONDS)
 
 
 async def drain_once(db, mailer=None) -> int:
