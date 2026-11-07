@@ -217,7 +217,7 @@ function LessonsWorkspace() {
               const underStop = l.safety_stop || stoppedSubjects.has(l.horse_id) || stoppedSubjects.has(l.rider_id);
               return (
               <div key={l.id} data-testid={`lesson-${l.id}`} className="py-3 hairline flex flex-wrap items-start gap-x-4 gap-y-2">
-                <div className="font-display text-xl text-equine-lilac w-28 shrink-0">{fmtDate(l.start_time)} · {fmtTime(l.start_time)}</div>
+                <div className="font-display text-xl text-equine-navy w-28 shrink-0">{fmtDate(l.start_time)} · {fmtTime(l.start_time)}</div>
                 <div className="flex-1 min-w-[12rem]">
                   <div className="text-equine-ivory truncate">
                     {l.rider_name || "—"}{l.horse_name ? ` on ${l.horse_name}` : ""}

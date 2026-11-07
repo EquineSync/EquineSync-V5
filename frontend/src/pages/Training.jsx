@@ -142,7 +142,7 @@ function TrainingWorkspace() {
               </div>
               {t.exercises && <div className="text-equine-ink text-[14px]">{t.exercises}</div>}
               {t.notes && <div className="text-[13px] text-equine-inkMuted mt-1.5">Notes: {t.notes}</div>}
-              {t.homework && <div className="text-[12.5px] text-equine-lilac mt-1.5">Homework: {t.homework}</div>}
+              {t.homework && <div className="text-[12.5px] text-equine-navy mt-1.5">Homework: {t.homework}</div>}
               {!inactive && (
                 <div className="mt-3 flex items-center gap-2">
                   <button

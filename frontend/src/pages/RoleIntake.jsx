@@ -2319,7 +2319,7 @@ function GuardianHome({ user }) {
               </label>
 
               <div className="rounded-xl bg-white/[0.03] border border-white/10 p-4 text-[13px] text-equine-inkMuted leading-relaxed" data-testid="guardian-consent-status">
-                Consent status: <span className="text-equine-icyLight">pending formal consent</span>. This intake does not replace signed waivers, legal guardian approval, or barn participation requirements.
+                Consent status: <span className="font-medium text-equine-ink">pending formal consent</span>. This intake does not replace signed waivers, legal guardian approval, or barn participation requirements.
               </div>
 
               <button
