@@ -51,6 +51,7 @@ test("the horses are read by the opening and rider, never by the trainer's id", 
   await screen.findByRole("combobox", { name: /Select a lesson horse/ });
   const reads = api.get.mock.calls.filter(([url]) => url === "/my-lessons/horse-choices");
   expect(reads.map(([, config]) => config.params)).toEqual([{ opening_id: "o1", rider_id: "r1" }]);
+  expect(reads[0][1].timeout).toBe(10000);                        // a read that hangs ends, so the times can show
 });
 
 test("the trainer chooses unless the family picks, and a pick is sent with the request", async () => {
@@ -155,6 +156,32 @@ test("a held horse that left the list on reopening still shows, and the retry se
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
   expect(api.post.mock.calls[1][1].horse_id).toBe("h2");
+});
+
+test("a pick that had left the list when asked is not shown as held, and the retry sends no horse", async () => {
+  choices = { "o1:r1": { enabled: true, horses: [APPLE, BERRY] } };
+  const user = await openPanel();
+  await user.selectOptions(await screen.findByRole("combobox", { name: /Select a lesson horse/ }), "h1");
+  choices = { "o1:r1": { enabled: true, horses: [BERRY] } };         // Apple leaves the list
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "time_taken", message: "That time is no longer open." } } } });
+  await user.click(askAda());                                        // refused for another reason: the pick is kept
+  await screen.findByText("That time is no longer open.");
+  await waitFor(() => expect(within(screen.getByRole("combobox", { name: /Select a lesson horse/ })).queryByRole("option", { name: "Apple" })).not.toBeInTheDocument());
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  await user.click(askAda());                                        // Apple is off the list: this attempt holds no horse
+  await screen.findByText(/it will not be sent twice/);
+  expect(api.post.mock.calls[1][1]).not.toHaveProperty("horse_id");
+  await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
+  choices = { "o1:r1": { enabled: true, horses: [APPLE, BERRY] } };  // the trainer puts Apple back
+  await user.click(screen.getByRole("button", { name: "Find a lesson time" }));
+  await screen.findByText("Your requests");
+  const select = await screen.findByRole("combobox", { name: /Select a lesson horse/ });
+  expect(select).toBeDisabled();
+  expect(select).toHaveValue("");                                    // what the retry sends: no horse
+  api.post.mockResolvedValue({ data: {} });
+  await user.click(askAda());
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[2][1]).toEqual(api.post.mock.calls[1][1]);
 });
 
 test("a held choice of no horse stays none when a list appears", async () => {

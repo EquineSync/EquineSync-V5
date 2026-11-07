@@ -15,6 +15,7 @@ const refusal = (error, fallback) => {
 const key = (time) => `${time.opening_id}:${time.date}`;
 const choiceKey = (openingId, riderId) => `${openingId}:${riderId}`;
 const TRAINER_CHOOSES = ""; // no horse named: the trainer assigns one, as when the option is off
+const HORSE_READ_MS = 10000; // the times wait for these reads, so one that hangs counts as failed and the times show
 
 export default function LessonRequestsPanel({ riders, onBooked }) {
   const [open, setOpen] = useState(false);
@@ -51,7 +52,7 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
       const pairs = new Map();
       times.data.times.filter((time) => !time.standing_for_rider_id).forEach((time) => (time.for_rider_ids || [])
         .forEach((riderId) => pairs.set(choiceKey(time.opening_id, riderId), { opening_id: time.opening_id, rider_id: riderId })));
-      const readOne = ([pair, params]) => api.get("/my-lessons/horse-choices", { ...requestConfig, params })
+      const readOne = ([pair, params]) => api.get("/my-lessons/horse-choices", { ...requestConfig, params, timeout: HORSE_READ_MS })
         .then((reply) => [pair, reply?.data?.enabled === true && Array.isArray(reply.data.horses) ? { horses: reply.data.horses } : null])
         .catch((error) => [pair, error?.response && error.response.status < 500 ? null : { failed: true }, error?.response]);
       // One read first: with the option switched off the server answers 404 "Not found" (an opening it won't show is
@@ -115,10 +116,14 @@ export default function LessonRequestsPanel({ riders, onBooked }) {
     const listed = horsesFor(time, riderId);
     return held && !listed.some((horse) => horse.id === held.id) ? [...listed, held] : listed;
   };
-  // The horse on screen: the family's pick. While an attempt is open the selector is disabled and the pick is the horse
-  // the attempt holds (a pick is cleared only when its request is sent). A pick that left the list matches no option,
-  // so the selector reads "Let the trainer choose", and ask() sends no horse for it.
-  const horseFor = (time, riderId) => horsePicked[attemptOf(time, riderId)] || TRAINER_CHOOSES;
+  // The horse on screen: while an attempt is open, the one it sends (none if the pick had left the list when the family
+  // asked); otherwise the family's pick. A pick that left the list matches no option, so the selector reads "Let the
+  // trainer choose", and ask() sends no horse for it.
+  const horseFor = (time, riderId) => {
+    const held = heldHorse(time, riderId);
+    if (held !== undefined) return held?.id || TRAINER_CHOOSES;
+    return horsePicked[attemptOf(time, riderId)] || TRAINER_CHOOSES;
+  };
 
   const ask = (time) => {
     const riderId = riderFor(time);
