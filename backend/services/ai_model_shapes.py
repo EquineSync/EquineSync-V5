@@ -34,9 +34,9 @@ class ModelShape:
 
 
 GPT_41_MINI = ModelShape("openai", 1800, "low", ImageRule(162, 6144, "gpt-4.1-mini-patches-2026-10-16-v1"), temperature=0.1)
-# Founder 6 Nov: 2,600 output tokens. The longest draft measured needed 2,332. `low` detail shrinks an image to about a
+# Founder 6 Nov: 2,600 output tokens. The longest draft measured needed 2,469 (7 Nov, 102 calls). `low` detail shrinks an image to about a
 # quarter of the tokens on this model, and a long draft without a schema came back as broken JSON. OpenAI's page states
-# 1.2 and 2,500 patches for the Luna 5.6 family and gpt-6-astra, and nothing for gpt-6-luna.
+# 1.2 and 2,500 patches for the Luna 5.6 family and gpt-6-astra, and nothing for gpt-6-luna; real input counts fit them.
 GPT_6_LUNA = ModelShape("openai", 2600, "high", ImageRule(120, 2500, "gpt-6-luna-patches-2026-11-07-v1"),
                         reasoning_effort="low", strict_schema=True)
 
