@@ -117,7 +117,6 @@ function DraftList({ user, barn }) {
   };
   return <div data-testid="private-drafts-page">
     <PageHeader eyebrow="Your account" title="Private drafts" subtitle="Review your account-saved input for this facility. Restoring a draft does not submit it." />
-    <Link className="underline" to="/account">Back to Account</Link>
     <Card className="mt-4">
       <p className="text-sm">Only drafts your current access permits are listed. Discarded drafts can be restored within 30 days. Device-only changes and conflicting copies may need review in their original editor.</p>
       {locked ? <p role="status">Sign in again to review your private drafts.</p> : <>

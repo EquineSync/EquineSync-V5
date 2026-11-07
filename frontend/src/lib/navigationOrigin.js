@@ -44,9 +44,12 @@ export const recordNavigation = ({ key, path, type, identity, state }) => {
   last = { key, path };
 };
 
-// The identity the tracker is given: unknown while the session is read.
+// The identity the tracker is given: unknown while the session is read. A user
+// with no barn on their record belongs to the primary barn, as the server says,
+// so a record read with and without it is one identity, not a change.
+const PRIMARY_BARN_ID = "primary";
 export const originIdentity = ({ user, loading, barnId }) => (loading ? undefined
-  : user?.id ? `${user.id}:${user.role || ""}:${barnId || user.barn_id || ""}` : null);
+  : user?.id ? `${user.id}:${user.role || ""}:${barnId || user.barn_id || PRIMARY_BARN_ID}` : null);
 
 export const originFor = (key) => origins.get(key) || null;
 
