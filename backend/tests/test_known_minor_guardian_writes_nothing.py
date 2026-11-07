@@ -3,8 +3,13 @@ check the guardian's age, as a 17-year-old can be a parent, so that link is real
 unknown age may be an adult, and keeps acting as a guardian."""
 from __future__ import annotations
 
-import pytest
+import asyncio
+import os
 
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import community_help
 from test_c103_minor_owner_writes import _headers, _person, _seed, _transfer
 
 
@@ -59,3 +64,19 @@ def test_their_reads_are_untouched(client, isolated_app_database):
     _seed(db, client)
     _guardian_of_the_minor(db, client, "minor_13_to_17")
     assert client.get("/api/horses/h_minor", headers=_headers("young_parent", "parent")).status_code == 200
+
+
+@pytest.mark.parametrize("age,reads,writes", [("minor_13_to_17", True, False), ("adult", True, True), ("unknown", True, True)])
+def test_community_help_follows_the_same_rule(client, isolated_app_database, age, reads, writes):
+    db = isolated_app_database
+    _seed(db, client)
+    _guardian_of_the_minor(db, client, age)
+
+    async def scope(writing):
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await community_help.member_horse_ids(mongo[db.name], "barn_c103", {"id": "young_parent", "role": "parent", "barn_id": "barn_c103"}, writing=writing)
+        finally:
+            mongo.close()
+    assert ("h_minor" in asyncio.run(scope(False))) is reads
+    assert ("h_minor" in asyncio.run(scope(True))) is writes
