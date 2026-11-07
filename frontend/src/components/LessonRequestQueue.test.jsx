@@ -81,7 +81,7 @@ test("an unknown overlap on a booking is said", async () => {
   api.post.mockResolvedValue({ data: { overlaps: [{ subject: "trainer", state: "unknown" }] } });
   await showQueue();
   await userEvent.click(await screen.findByRole("button", { name: "Approve and book" }));
-  expect(await screen.findByRole("status")).toHaveTextContent("Every other booking for the trainer at this time couldn't be checked");
+  expect(await screen.findByRole("status")).toHaveTextContent("Some bookings for the trainer at this time couldn't be checked");
 });
 
 test("a refusal reloads the queue", async () => {
@@ -174,7 +174,10 @@ test("an extra lesson and one outside the usual window say so", async () => {
 test("the time names its zone, wherever the screen is", async () => {
   await showQueue();
   const item = await screen.findByTestId("lesson-request-q1");
-  const shown = barnTime(row.start_time, undefined, REQUEST_TIME);
-  expect(shown).toMatch(/[A-Z]{2,}|GMT/); // a zone name, whichever the screen's clock is
-  expect(within(item).getByText(shown)).toBeInTheDocument();
+  const zoneName = (style) => new Intl.DateTimeFormat([], { ...REQUEST_TIME, timeZoneName: style }).formatToParts(new Date(row.start_time))
+    .find((part) => part.type === "timeZoneName")?.value;
+  const zone = zoneName("shortGeneric") || zoneName("short"); // as barnTime picks it
+  expect(zone).toBeTruthy();
+  const shown = within(item).getByText(barnTime(row.start_time, undefined, REQUEST_TIME));
+  expect(shown.textContent).toContain(zone);
 });

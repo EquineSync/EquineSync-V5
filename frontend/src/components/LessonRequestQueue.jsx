@@ -66,13 +66,14 @@ export default function LessonRequestQueue({ riders = [], horses = [], onBooked 
       if (!current()) return;
       // A booking can go through with an "unknown" overlap: say so, as Schedule lesson does.
       const unknown = (reply?.data?.overlaps || []).filter((entry) => entry.state === "unknown").map((entry) => SUBJECT[entry.subject] || entry.subject);
-      setNotice({ ok: true, text: unknown.length ? `${done} Every other booking for ${unknown.join(" and ")} at this time couldn't be checked, so look at the schedule.` : done });
+      setNotice({ ok: true, text: unknown.length ? `${done} Some bookings for ${unknown.join(" and ")} at this time couldn't be checked, so look at the schedule.` : done });
       if (body.decision === "approve" && onBooked) onBooked();
       await load();
     } catch (error) {
+      const refused = Boolean(error?.response) && error.response.status < 500;
+      if (refused) delete attempts.current[attemptKey]; // a refusal ends this attempt, even if the page has moved on
       if (!current()) return;
-      if (error?.response && error.response.status < 500) { // a refusal: this attempt is over, and a new try is a new request
-        delete attempts.current[attemptKey];
+      if (refused) { // a new try is a new request
         setNotice({ ok: false, text: refusal(error, "That could not be done. Refresh and try again.") });
         await load();
       } else {
