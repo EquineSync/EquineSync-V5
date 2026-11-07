@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Read-only count: editor actions still pending, and which of them can never settle (lead, 7 Nov 2026).
 
-An editor action that failed after its receipt was claimed stays ``pending``. For most adapters that is "not yet
-confirmed": they register a recovery that completes the receipt on the next check if the effect landed. The workspace
-adapters (``NO_RECOVERY``: Arena Schedule and Equipment's module actions, and Add People's invitations) register none,
-so their pending receipts are held for good: "Check saved action" can't finish them and the page keeps them held.
-#1213 and #1222 stop refusals made before a write from doing that, but receipts held earlier stay. This tells the
+An editor action that failed after its receipt was claimed stays ``pending``. Many adapters register a recovery that
+completes the receipt on the next check if the effect landed, so for them it means "not yet confirmed". The adapters in
+``NO_RECOVERY`` register none (the workspace editors, the Care editors bound through care_editor_commands.bind, and the
+SMS proof), so their pending receipts are held for good: "Check saved action" can't finish them. #1213 and #1222 stop
+refusals made before a write from doing that on Arena Schedule, Equipment and Add People; receipts held earlier stay. This tells the
 founder how many there are, where and how old, so the lead can decide whether clearing them (option B of the sizing
 note) is worth building. It writes nothing and has no apply step.
 
@@ -19,17 +19,18 @@ Per barn, adapter and action, each receipt counts in exactly one of:
 - ``pending_5m_to_1d``, ``pending_1d_or_more``: pending, by how long ago it started;
 - ``pending_future`` (a start time ahead of now: clock skew) and ``pending_no_time`` (none readable);
 - ``released``: rejected by #1213/#1222 as nothing saved (``module_action_not_applied``);
-- ``rejected_other``: rejected with another proof; ``rejected_codes`` names them;
+- ``rejected_other``: rejected with another proof; ``rejected_codes`` names the known codes, anything else as "other";
 - ``completed``; ``other_state``.
 ``can_recover`` says whether the adapter settles a pending receipt on check. ``held_for_good`` in the totals adds up the
-pending receipts of adapters that can't, five minutes old or more. ``by_page`` repeats those for ``workspace_module``.
-``NO_RECOVERY`` restates core/editor_commands registrations without importing them: re-check it if an adapter changes.
+pending receipts of adapters that can't, except those under five minutes old (which may still be running): so it
+includes a future start, which clock skew could make a live one, and no readable time. ``by_page`` repeats the pending
+counts for ``workspace_module``. ``NO_RECOVERY`` restates the app's registrations without importing them;
+backend/tests/test_held_editor_receipt_count.py fails if it drifts from the routes the app mounts.
 """
 from __future__ import annotations
 
 import json
 import os
-import re
 import sys
 import warnings
 from collections import defaultdict
@@ -37,11 +38,18 @@ from datetime import datetime, timezone
 
 COLLECTION = "registered_editor_command_receipts"
 RELEASED_CODE = "module_action_not_applied"
-NO_RECOVERY = frozenset({"workspace_module", "workspace_invite", "workspace_invite_action"})
+NO_RECOVERY = frozenset({
+    "workspace_module", "workspace_invite", "workspace_invite_action", "notification_sms_proof",
+    *("care_editor_" + name for name in (
+        "alert_close", "assignment", "community_alert", "community_review", "community_task", "correction", "emergency",
+        "equipment", "incident", "miss", "owner_status", "passport", "plan_change", "profile", "provider", "reconcile",
+        "stall_end", "stall_start", "transfer", "visibility", "visibility_template")),
+})
 PENDING = ("pending_under_5m", "pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")
-STALE = ("pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")  # not a request still running
+STALE = ("pending_5m_to_1d", "pending_1d_or_more", "pending_future", "pending_no_time")  # all but under five minutes
 COUNTS = ("receipts", *PENDING, "released", "rejected_other", "completed", "other_state")
-CODE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")  # rejection codes are fixed constants; anything else prints as "other"
+CODES = frozenset({"command_not_applied", "invoice_claim_not_acquired", "lesson_completion_not_applied",
+                   RELEASED_CODE})  # the codes core/editor_commands writes; anything else prints as "other"
 PROJECTION = {"_id": 0, "barn_id": 1, "adapter": 1, "action": 1, "state": 1, "rejection_code": 1, "started_at": 1,
               "context.subject_id": 1}
 
@@ -82,21 +90,20 @@ def count(db, now=None):
     for row in db[COLLECTION].find({}, PROJECTION):
         barn, adapter, action = _name(row.get("barn_id")), _name(row.get("adapter")), _name(row.get("action"))
         result = outcome(row, now)
-        key = f"{barn} / {adapter} / {action}"
+        key = (barn, adapter, action)  # joined only when printed, so a " / " in a barn id can't shift the parts
         out[key]["receipts"] += 1
         out[key][result] += 1
         if result == "rejected_other":
             code = row.get("rejection_code")
-            codes[key][code if isinstance(code, str) and CODE.match(code) else "other"] += 1
+            codes[key][code if code in CODES else "other"] += 1
         if adapter == "workspace_module" and result in PENDING:
             page = (row.get("context") or {}).get("subject_id")
             pages[f"{barn} / {_name(page)}"][result] += 1
     rows = {}
     for key, counts in sorted(out.items()):
-        adapter = key.split(" / ")[1]
-        rows[key] = {**{k: counts[k] for k in COUNTS}, "can_recover": adapter not in NO_RECOVERY,
-                     "rejected_codes": dict(sorted(codes[key].items()))}
-    held = sum(c[k] for key, c in out.items() if key.split(" / ")[1] in NO_RECOVERY for k in STALE)
+        rows[" / ".join(key)] = {**{k: counts[k] for k in COUNTS}, "can_recover": key[1] not in NO_RECOVERY,
+                                 "rejected_codes": dict(sorted(codes[key].items()))}
+    held = sum(c[k] for key, c in out.items() if key[1] in NO_RECOVERY for k in STALE)
     return {"by_barn_adapter_action": rows,
             "by_page": {key: {k: counts[k] for k in PENDING} for key, counts in sorted(pages.items())},
             "totals": {**{k: sum(c[k] for c in out.values()) for k in COUNTS}, "held_for_good": held}}

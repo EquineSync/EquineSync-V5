@@ -40,7 +40,9 @@ ROWS = [
     receipt("rejected", rejection_code="lesson_completion_not_applied", adapter="lesson_completion", action="complete"),
     receipt("rejected", rejection_code="command_not_applied", adapter="admin_facility_editor", action="save"),
     receipt("rejected", rejection_code="Bad Code! secret", adapter="admin_facility_editor", action="save"),
-    receipt("pending", adapter="care_editor_profile", action="save", started="2026-11-01T00:00:00+00:00"),  # recoverable
+    receipt("rejected", rejection_code="secret_code", adapter="admin_facility_editor", action="save"),
+    receipt("pending", adapter="admin_facility_editor", action="edit", started="2026-11-01T00:00:00+00:00"),  # recovers
+    receipt("pending", adapter="care_editor_profile", action="save", started="2026-11-01T00:00:00+00:00"),  # can't
     receipt("pending", adapter="workspace_invite_action", action="resend", page="barn-a", started="2026-11-05T00:00:00+00:00"),
     {"state": "pending"},                                          # nothing else on it
 ]
@@ -60,8 +62,9 @@ def test_each_receipt_counts_once_and_pending_ones_by_age(db):
         "pending_no_time": 2, "released": 1, "rejected_other": 0, "completed": 1, "other_state": 1,
         "can_recover": False, "rejected_codes": {}}
     assert rows["barn-a / lesson_completion / complete"]["rejected_codes"] == {"lesson_completion_not_applied": 1}
-    assert rows["barn-a / admin_facility_editor / save"]["rejected_codes"] == {"command_not_applied": 1, "other": 1}
-    assert rows["barn-a / care_editor_profile / save"]["can_recover"] is True
+    assert rows["barn-a / admin_facility_editor / save"]["rejected_codes"] == {"command_not_applied": 1, "other": 2}
+    assert rows["barn-a / admin_facility_editor / edit"]["can_recover"] is True
+    assert rows["barn-a / care_editor_profile / save"]["can_recover"] is False
     assert rows["barn-a / workspace_invite_action / resend"]["can_recover"] is False
     assert rows["unknown / unknown / unknown"]["pending_no_time"] == 1
     for counts in rows.values():
@@ -69,9 +72,53 @@ def test_each_receipt_counts_once_and_pending_ones_by_age(db):
     assert result["totals"]["receipts"] == len(ROWS)
 
 
-def test_only_the_workspace_adapters_count_as_held_for_good_and_not_while_still_running(db):
-    # Nine module actions (all but the one a minute old) and the invitation; never the recoverable care action.
-    assert counter.count(db, now=NOW)["totals"]["held_for_good"] == 10
+def test_only_adapters_without_recovery_count_as_held_for_good_and_not_while_still_running(db):
+    # Nine module actions (all but the one a minute old), the invitation and the Care profile; never the facility edit.
+    assert counter.count(db, now=NOW)["totals"]["held_for_good"] == 11
+
+
+def test_a_barn_id_containing_the_separator_still_counts_under_its_own_adapter(isolated_app_database):
+    isolated_app_database[counter.COLLECTION].insert_one(receipt("pending", barn="a / b", started="2026-11-01T00:00:00Z"))
+    result = counter.count(isolated_app_database, now=NOW)
+    assert result["by_barn_adapter_action"]["a / b / workspace_module / update"]["can_recover"] is False
+    assert result["totals"]["held_for_good"] == 1
+
+
+def _recovery_hooks(endpoint):
+    """The recovery callbacks register_editor_command closed over for one mounted command route."""
+    import types
+    found, seen, wanted = {}, set(), ("reconcile", "not_applied", "protected_receipt_handler", "receipt_handler", "adapter")
+    def walk(fn):
+        if id(fn) in seen or not isinstance(fn, types.FunctionType):
+            return
+        seen.add(id(fn))
+        for name, cell in zip(fn.__code__.co_freevars, fn.__closure__ or ()):
+            try:
+                value = cell.cell_contents
+            except ValueError:
+                continue
+            if name in wanted and name not in found:
+                found[name] = value
+            if isinstance(value, types.FunctionType) and value.__module__ == "core.editor_commands":
+                walk(value)
+    walk(endpoint)
+    return found
+
+
+def test_no_recovery_matches_every_editor_command_the_app_mounts(client):
+    import server
+    adapters = {}
+    def walk(routes):
+        for route in routes:
+            if (getattr(route, "name", "") or "").startswith("editor_command_"):
+                hooks = _recovery_hooks(route.endpoint)
+                recovers = any(hooks.get(k) is not None for k in ("reconcile", "not_applied", "protected_receipt_handler", "receipt_handler"))
+                adapters.setdefault(hooks["adapter"], set()).add(recovers)
+            walk(getattr(route, "routes", None) or [])
+    walk(server.app.routes)
+    assert len(adapters) > 40  # the walk found the registrations
+    assert not [a for a, kinds in adapters.items() if len(kinds) > 1]  # no adapter mixes the two
+    assert {a for a, kinds in adapters.items() if kinds == {False}} == counter.NO_RECOVERY
 
 
 def test_held_module_actions_are_shown_by_page(db):
