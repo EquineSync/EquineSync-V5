@@ -279,8 +279,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not done.matched_count:
             raise HTTPException(409, {"code": "medication_log_changed", "message": "This record just changed. Reload it and try again."})
 
+    def _med_instant(scheduled_time: Optional[str]) -> Optional[str]:
+        """One spelling per instant, so ``Z``, ``+00:00`` and ``.000`` name one dose. A time with no zone, or one that
+        doesn't parse, is kept as written: the zone it meant can't be guessed."""
+        try:
+            moment = datetime.fromisoformat(str(scheduled_time).strip().replace("Z", "+00:00"))
+        except (TypeError, ValueError):
+            return scheduled_time
+        return moment.astimezone(timezone.utc).isoformat() if moment.tzinfo else scheduled_time
+
     def _med_occurrence(barn_id: Optional[str], medication_id: Optional[str], scheduled_time: Optional[str]) -> str:
-        return f"{barn_id}|{medication_id}|{scheduled_time}"
+        return f"{barn_id}|{medication_id}|{_med_instant(scheduled_time)}"
 
     def _med_log_field_paths(body: Dict) -> List[str]:
         return [f"medication_logs.{key}" for key in sorted(body.keys())]
@@ -343,7 +352,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         query: Dict[str, Any] = {
             "barn_id": barn_id,
             "medication_id": medication_id,
-            "scheduled_time": scheduled_time,
+            # The same instant written another way holds the dose through its key; older rows carry none.
+            "$or": [{"scheduled_time": scheduled_time},
+                    {MED_OCCURRENCE_FIELD: _med_occurrence(barn_id, medication_id, scheduled_time)}],
             # A voided log was administratively invalidated (never happened /
             # a duplicate entry) — it must not permanently block the slot it
             # was voided to free up. Mirrors task_engine's exclusion of
