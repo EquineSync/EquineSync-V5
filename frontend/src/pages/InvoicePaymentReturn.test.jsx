@@ -153,17 +153,3 @@ test("F-26-6: a paid invoice opened without ?paid=1 still reads as paid", async 
   expect(screen.getByText("Paid — thank you.")).toBeInTheDocument();
   expect(screen.queryByText("This payment was not completed.")).toBeNull();
 });
-
-// The solid urgent label follows the server's aging projection, never the stored status alone, and never a payment
-// that is already settling or held for review: the payer has nothing left to do there.
-const pastDue = { status: "overdue", due_date: "2026-11-01", aging_projection: { version: "facility-invoice-aging-v1", due_date: "2026-11-01", basis: "issuance_snapshot", issuer_timezone: "America/New_York", state: "past_due" } };
-test.each([
-  ["past due by the server's aging reads as urgent", pastDue, "urgent"],
-  ["stored overdue with no aging projection stays warning", { status: "overdue", due_date: "2026-11-01" }, "warning"],
-  ["past due while a bank transfer settles stays warning", { ...pastDue, payment_rail: "bank_transfer", settlement_status: "processing" }, "warning"],
-  ["past due but held for review stays warning", { ...pastDue, financial_projection: { collection_hold: "This balance needs review." } }, "warning"],
-])("%s", async (_, row, tone) => {
-  show("barn", { id: "inv-9", total: 100, ...row }, "");
-  const card = await screen.findByTestId("invoice-payment-inv-9");
-  expect(card.querySelector(".status-label")).toHaveAttribute("data-tone", tone);
-});

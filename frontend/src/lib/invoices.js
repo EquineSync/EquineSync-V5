@@ -44,4 +44,4 @@ export const dueDateAsLocalDay = (value) => {
 export const isPastDue = (inv) => invoiceAgingState(inv) === "past_due";
 
 export const statusTone = (s) =>
-  s === "paid" ? "success" : s === "overdue" ? "urgent" : "info";
+  s === "paid" ? "success" : s === "overdue" ? "critical" : "info";

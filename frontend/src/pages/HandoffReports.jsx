@@ -222,7 +222,7 @@ export default function HandoffReports() {
                   </div>
                   <div className="flex flex-col items-end gap-2">
                     <StatusPill tone={STATUS_TONE[status]}>{labelFor(status)}</StatusPill>
-                    <StatusPill tone={PRIORITY_TONE[priority]}>{labelFor(priority)}</StatusPill>
+                    <StatusPill tone={priority === "high" && status === "reviewed" ? "critical" : PRIORITY_TONE[priority]}>{labelFor(priority)}</StatusPill>
                   </div>
                 </div>
                 <div className="text-[13.5px] text-equine-inkMuted leading-relaxed">{data.summary}</div>
