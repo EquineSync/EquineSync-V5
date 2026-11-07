@@ -84,10 +84,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _write_held_medication_log(conflict: Dict[str, Any], user) -> str:
         inc = dict(conflict.get("incoming") or {})
         log_id = f"ml_{uuid.uuid4().hex[:24]}"
+        # The medication, not the held row: a merge since the write was held moves the medication to the kept horse.
+        med = await db.medications.find_one({"id": inc.get("medication_id"), "barn_id": conflict["barn_id"]},
+                                            {"_id": 0, "horse_id": 1})
         doc = {
             "id": log_id,
             "barn_id": conflict["barn_id"],
-            "horse_id": conflict.get("horse_id"),
+            "horse_id": (med or {}).get("horse_id") or conflict.get("horse_id"),
             "medication_id": inc.get("medication_id"),
             "scheduled_time": inc.get("scheduled_time"),
             "status": inc.get("status") or "given",

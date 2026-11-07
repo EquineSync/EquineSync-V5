@@ -649,11 +649,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 {"horse_id": horse_id}, {"_id": 0},
             )
         ]
-        med_logs = [
-            m async for m in db.medication_logs.find(
-                {"horse_id": horse_id}, {"_id": 0},
-            ).sort("completed_at", -1).limit(50)
-        ]
+        med_logs = await _medication_logs(user, horse)
         vet_records = [
             v async for v in db.vet_records.find(
                 {"horse_id": horse_id}, {"_id": 0},
@@ -966,6 +962,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "schedule": lambda v: _schedule_ok("turnout", v),
         },
     }
+
+    async def _medication_logs(user, horse):
+        """This barn's newest logs for the horse. A log stays in the barn that wrote it when the horse moves, and on the
+        old profile when it's merged, where the kept horse reads it through the pointer. How a record changed is for barn
+        staff and the owner side (see routes/care.py): a lessee on the owner summary reads it as it stands."""
+        barn_id = horse.get("barn_id")
+        horse_ids, frontier = [horse["id"]], [horse["id"]]
+        while frontier:
+            merged = await db.horses.find({"barn_id": barn_id, "merged_into_horse_id": {"$in": frontier}},
+                                          {"_id": 0, "id": 1}).to_list(100)
+            frontier = [row["id"] for row in merged if row["id"] not in horse_ids]
+            horse_ids += frontier
+        logs = await db.medication_logs.find({"barn_id": barn_id, "horse_id": {"$in": horse_ids}},
+                                             {"_id": 0}).sort("completed_at", -1).to_list(50)
+        if barn_scope.is_barn_staff(user):
+            return logs
+        from core import care_item_instructions as ci  # read when used: harnesses stub core modules
+        if await ci.speaks_for_horse(db, user, horse, barn_id or ""):
+            return logs
+        return [{k: v for k, v in row.items() if k not in ("corrections", "void_reason")} for row in logs]
 
     async def _load_horse_or_404(horse_id, user, *, store=None):
         horse = await (store if store is not None else db).horses.find_one(
@@ -2787,7 +2803,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # sections, not the owner-safe projection.
         care_sections = await build_owner_full_care_summary(db, horse)
         meds = await db.medications.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
-        med_logs = await db.medication_logs.find({"horse_id": horse_id}, {"_id": 0}).sort("completed_at", -1).to_list(50)
+        med_logs = await _medication_logs(user, horse)
         vet_records = await db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(20)
         injuries = await db.injuries.find({"horse_id": horse_id, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
         wellness = await db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(10)

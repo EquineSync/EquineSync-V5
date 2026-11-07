@@ -23,12 +23,15 @@ class Rows:
 
 
 class Db:
-    horses = Rows([{"id": "h-a", "barn_id": "barn-a"}, {"id": "h-b", "barn_id": "barn-b"}, {"barn_id": "barn-a"}])
+    horses = Rows([{"id": "h-a", "barn_id": "barn-a"}, {"id": "h-b", "barn_id": "barn-b"}, {"barn_id": "barn-a"},
+                   {"id": "h-moved", "barn_id": "barn-b"}])
     medications = Rows([
         {"id": "m-a", "barn_id": "barn-a", "horse_id": "h-a"},
         {"id": "m-b", "barn_id": "barn-b", "horse_id": "h-b"},
         {"id": "m-nohorse", "barn_id": "barn-a"},
         {"id": "m-gone", "barn_id": "barn-a", "horse_id": "h-gone"},
+        {"id": "m-moved", "barn_id": "barn-a", "horse_id": "h-moved"},
+        {"id": "m-unscoped", "horse_id": "h-a"},
     ])
     medication_logs = Rows([
         {"barn_id": "barn-a", "medication_id": "m-a"},
@@ -40,18 +43,21 @@ class Db:
         {"barn_id": "barn-a", "medication_id": "m-nohorse"},
         {"barn_id": "barn-a", "medication_id": "m-gone"},
         {"barn_id": "barn-a", "medication_id": ["not", "an", "id"]},
+        {"barn_id": "barn-a", "medication_id": "m-moved"},
         {"medication_id": "m-a"},
+        {"medication_id": "m-unscoped"},
     ])
 
 
 def test_each_log_counts_once_and_the_totals_add_up():
     result = counter.count(Db)
     barn = result["barns"]["barn-a"]
-    assert barn == {"logs": 9, "already_stamped": 2, "would_stamp": 2, "medication_missing": 2,
-                    "medication_other_barn": 1, "medication_no_horse": 1, "horse_missing": 1, "stamp_disagrees": 1}
+    assert barn == {"logs": 10, "already_stamped": 2, "would_stamp": 2, "medication_missing": 2,
+                    "medication_other_barn": 1, "medication_no_horse": 1, "horse_missing": 1,
+                    "horse_in_other_barn": 1, "stamp_disagrees": 1}
     assert sum(barn[key] for key in counter.OUTCOMES) == barn["logs"]
-    assert result["barns"]["unknown"]["medication_other_barn"] == 1
-    assert result["totals"]["logs"] == 10
+    assert result["barns"]["unknown"]["medication_other_barn"] == 2  # neither names a barn, so neither is the same one
+    assert result["totals"]["logs"] == 12
 
 
 def test_the_output_is_barn_ids_and_counts_only():

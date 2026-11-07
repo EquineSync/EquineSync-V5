@@ -9,13 +9,15 @@ FOUNDER-RUN ONLY, through ``scripts/prod_medication_log_horse_id_count.sh`` in t
 connection from 1Password: never put it on a command line. It imports no app code and runs under ``python -I``. It never
 prints names, person ids or horse ids: only barn ids and counts.
 
-Per barn, each log counts in ``logs`` and in exactly one of the next six:
+Per barn, each log counts in ``logs`` and in exactly one of the next seven:
 - ``already_stamped``: has a horse id;
 - ``would_stamp``: its medication is in the same barn and names a horse that exists;
 - ``medication_missing``: its medication is gone, so nothing says which horse it was;
 - ``medication_other_barn``: its medication is in another barn, so a stamp would cross barns;
 - ``medication_no_horse``: its medication names no horse;
-- ``horse_missing``: its medication names a horse that no longer exists.
+- ``horse_missing``: its medication names a horse that no longer exists;
+- ``horse_in_other_barn``: the horse has moved on. A stamp is still right, but the log stays in the barn that wrote it, so
+  the horse's new barn won't read it.
 ``stamp_disagrees`` is on top of those: a stamped log whose medication names a different horse.
 """
 from __future__ import annotations
@@ -27,7 +29,7 @@ import warnings
 from collections import defaultdict
 
 OUTCOMES = ("already_stamped", "would_stamp", "medication_missing", "medication_other_barn", "medication_no_horse",
-            "horse_missing")
+            "horse_missing", "horse_in_other_barn")
 COUNTS = ("logs", *OUTCOMES, "stamp_disagrees")
 
 
@@ -40,18 +42,22 @@ def outcome(log, medication, horses):
         return "already_stamped"
     if medication is None:
         return "medication_missing"
-    if _key(medication.get("barn_id")) != _key(log.get("barn_id")):
+    barn = _key(log.get("barn_id"))
+    if not barn or _key(medication.get("barn_id")) != barn:
         return "medication_other_barn"
     horse_id = _key(medication.get("horse_id"))
     if not horse_id:
         return "medication_no_horse"
-    return "would_stamp" if horse_id in horses else "horse_missing"
+    if horse_id not in horses:
+        return "horse_missing"
+    return "would_stamp" if horses[horse_id] == barn else "horse_in_other_barn"
 
 
 def count(db):
     medications = {row["id"]: row for row in db.medications.find({}, {"_id": 0, "id": 1, "barn_id": 1, "horse_id": 1})
                    if _key(row.get("id"))}
-    horses = {row["id"] for row in db.horses.find({}, {"_id": 0, "id": 1}) if _key(row.get("id"))}
+    horses = {row["id"]: _key(row.get("barn_id")) for row in db.horses.find({}, {"_id": 0, "id": 1, "barn_id": 1})
+              if _key(row.get("id"))}
     out = defaultdict(lambda: defaultdict(int))
     for log in db.medication_logs.find({}, {"_id": 0, "barn_id": 1, "medication_id": 1, "horse_id": 1}):
         barn = _key(log.get("barn_id")) or "unknown"
