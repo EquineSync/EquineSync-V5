@@ -1802,20 +1802,26 @@ async def _normalize_training_plan_identity_data(
         normalized["horse_name"] = horse.get("name") or horse["id"]
 
     trainer_user_id = normalized.get("trainer_user_id")
-    from core.training_plan_notes import MANAGEMENT_ROLES
+    from core.training_plan_notes import MANAGEMENT_ROLES, plan_trainers
     role = (user.get("role") or "").strip().lower()
     manages = role in MANAGEMENT_ROLES  # anyone else with training:write holds it by delegation
     holder = (previous or {}).get("trainer_user_id")
+    holders = plan_trainers(previous or {})
     # A plan another trainer holds isn't taken by naming yourself or clearing them: may_set would then read the new name as
-    # its only trainer, and the holder's private notes could reach owners. Moving a plan is management's.
+    # its only trainer, and the holder's private notes could reach owners. Moving a plan is management's. A legacy id holds
+    # a plan too, and comes first: an edit carries the stored id, so a legacy holder would otherwise be refused their own plan.
     if role == "trainer":
-        if trainer_user_id and trainer_user_id != user.get("id"):
-            raise HTTPException(403, "Trainer can only assign their own trainer id")
-        if holder not in (None, "", user.get("id")):
+        if holders and user.get("id") not in holders:
             raise HTTPException(403, "This plan belongs to another trainer. Barn management can move it.")
+        if trainer_user_id and trainer_user_id not in (user.get("id"), holder):
+            raise HTTPException(403, "Trainer can only assign their own trainer id")
         trainer_user_id = user.get("id")
         normalized["trainer_user_id"] = trainer_user_id
-    elif not manages and previous is not None and (trainer_user_id or None) != (holder or None):
+    elif not manages and previous is None:
+        from core.training_programs import _delegated_trainers  # call time: harnesses stub core modules
+        if trainer_user_id not in await _delegated_trainers(db, user):
+            raise HTTPException(403, "A plan can only be created for a trainer who delegated to you.")
+    elif not manages and (trainer_user_id or None) != (holder or None):
         raise HTTPException(403, "Barn management can move this plan.")
     if trainer_user_id:
         trainer = await _trainer_user_lookup(db, user, trainer_user_id)
@@ -1838,7 +1844,7 @@ async def _normalize_training_plan_identity_data(
             normalized["trainer_name"] = previous["trainer_name"]
 
     # The legacy trainer id decides who a plan's trainer is, so a request can't write one. It stays until management
-    # names a verified trainer, which replaces it; a trainer stamping their own id leaves the legacy trainer in place.
+    # names a verified trainer, which replaces it.
     normalized.pop("trainer_id", None)
     replaced = manages and trainer_user_id and trainer_user_id != holder
     if previous is not None and previous.get("trainer_id") and not replaced:
@@ -2117,6 +2123,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                                   previous=existing.get("data") or {}, archive=True)
         # FF-25-R004 (tack_loans): an item out on loan stays until its return is recorded.
         await tack_loans.check_archive(db, existing["barn_id"], module_key, record_id)
+        if module_key == "training-plans":  # the workspace editor's archive doesn't serve this module
+            from core.training_plan_notes import check_archive
+            await check_archive(db, user, existing)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
