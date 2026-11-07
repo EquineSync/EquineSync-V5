@@ -39,11 +39,11 @@ export default function HorseRelationshipsPanel({ horseId, showUnavailable = fal
     return () => { active = false; };
   }, [horseId, attempt]);
   if (failure === "refused" && showUnavailable) {
-    return <p className="text-[13px] text-equine-platinum/75" data-testid="horse-relationships-unavailable">This horse&apos;s relationships aren&apos;t available to you.</p>;
+    return <p className="text-[13px] text-equine-inkMuted" data-testid="horse-relationships-unavailable">This horse&apos;s relationships aren&apos;t available to you.</p>;
   }
   if (failure === "failed" && showUnavailable) {
     return (
-      <p className="text-[13px] text-equine-platinum/75" data-testid="horse-relationships-failed">
+      <p className="text-[13px] text-equine-inkMuted" data-testid="horse-relationships-failed">
         This horse&apos;s relationships couldn&apos;t be loaded.{" "}
         <button type="button" className="underline min-h-[44px]" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
       </p>

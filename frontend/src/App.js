@@ -24,6 +24,7 @@ import OwnerHorses from "./pages/OwnerHorses";
 import HorseProfile from "./pages/HorseProfile";
 import OwnerCareLedger from "./pages/OwnerCareLedger";
 import HorseTransfers from "./pages/HorseTransfers";
+import GrantedLedgerView from "./pages/GrantedLedgerView";
 import Riders from "./pages/Riders";
 import Owners from "./pages/Owners";
 import Lessons from "./pages/Lessons";
@@ -327,6 +328,15 @@ function App() {
               element={
                 <Protected>
                   {permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}
+                </Protected>
+              }
+            />
+            <Route
+              path="/horses/:horseId/ledger-view"
+              element={
+                <Protected>
+                  {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}
+                  {permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
                 </Protected>
               }
             />

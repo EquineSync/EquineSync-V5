@@ -6,6 +6,12 @@ import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
+import { Link, useInRouterContext } from "react-router-dom";
+
+// FF-07-R009: the ledger view opens in the app, signed in. Outside a router (a component test) it's a plain link.
+function InAppLink({ to, ...rest }) {
+  return useInRouterContext() ? <Link to={to} {...rest} /> : <a href={to} {...rest} />;
+}
 
 // FD-2026-09-09-27 / FD-2026-09-09-28 — who may read this horse's ledger.
 // The owner, the assigned trainer, or a barn owner/manager grants providers
@@ -128,14 +134,14 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
 
   if (failed && showUnavailable && !data) {
     return (
-      <p className="text-[13px] text-equine-platinum/75" data-testid="horse-ledger-access-failed">
+      <p className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-failed">
         This horse&apos;s ledger access couldn&apos;t be loaded.{" "}
         <button type="button" className="underline min-h-[44px]" onClick={() => { setFailed(false); load(); }}>Try again</button>
       </p>
     );
   }
   if (forbidden && showUnavailable) {
-    return <p className="text-[13px] text-equine-platinum/75" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
+    return <p className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
   }
   if (forbidden || !data) return null;
 
@@ -291,9 +297,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
-          {peopleShown && <a href={`/api/horses/${horseId}/ledger-view?grant_id=${grant.id}`} target="_blank" rel="noreferrer" className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
+          {peopleShown && <InAppLink to={`/horses/${encodeURIComponent(horseId)}/ledger-view?grant_id=${encodeURIComponent(grant.id)}`} className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
             preview
-          </a>}
+          </InAppLink>}
           {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
             history
           </button>}
@@ -542,7 +548,7 @@ export function MyLedgerAccessCard({ className = "" }) {
         {items.map((g) => (
           <li key={g.id} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-ledger-grant-${g.id}`}>
             <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
-            <a href={`/api/horses/${g.horse_id}/ledger-view?grant_id=${g.id}`} target="_blank" rel="noreferrer" className="text-equine-inkMuted underline">open ledger view</a>
+            <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>
           </li>
         ))}
       </ul>
