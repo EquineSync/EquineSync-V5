@@ -51,3 +51,16 @@ test("barn staff may file, and are offered Correct only on what barn staff filed
   expect(screen.getByTestId("horse-documents-kind")).toBeInTheDocument();   // the upload form is there
   expect(screen.queryByTestId("horse-documents-archive-staff")).toBeNull();
 });
+
+test("the person who filed a document is offered neither accept nor decline on it; others are (lead, 7 Nov)", async () => {
+  api.get.mockResolvedValue(listing({ viewer: "facility", can_archive: false, can_request: true, can_decline: true, can_correct: false,
+    review_required: true, can_review: true,
+    items: [doc({ id: "mine", ...staffFiled, filed_by_viewer: true, review: { state: "awaiting" } }),
+            doc({ id: "theirs", uploaded_by_role: "owner", review: { state: "awaiting" } })] }));
+  render(<HorseDocumentsSection horseId="h1" />);
+  expect(await screen.findByTestId("horse-documents-accept-theirs")).toBeInTheDocument();
+  expect(screen.getByTestId("horse-documents-decline-theirs")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-documents-accept-mine")).toBeNull();
+  expect(screen.queryByTestId("horse-documents-decline-mine")).toBeNull();
+  expect(screen.getByTestId("horse-documents-row-mine")).toHaveTextContent("filed by Sam Staff");   // still shown, only not reviewable
+});

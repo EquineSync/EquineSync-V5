@@ -137,6 +137,7 @@ async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
     waiting = await db[docs.COLLECTION].distinct("horse_id", q)
     candidates = await db.horses.find({"barn_id": barn_id, "id": {"$in": waiting}}, {"_id": 0}).to_list(None)
     q["horse_id"] = {"$in": [h["id"] for h in candidates if await may_review(db, user, h)]}
+    q["uploaded_by_user_id"] = {"$ne": user.get("id")}   # what they filed waits for someone else
     rows = await db[docs.COLLECTION].find(q, {"_id": 0}).sort("uploaded_at", 1).to_list(QUEUE_LIMIT)
     count = await db[docs.COLLECTION].count_documents(q)
     return {"items": [docs.safe_document(r) for r in rows], "count": count, "truncated": count > len(rows)}
@@ -155,6 +156,7 @@ async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
                                               "archived_at": {"$exists": False}})
     if not row:
         raise HTTPException(404, "Document unavailable.")
+    docs.refuse_filer_review(user, row)   # the filer never accepts what they filed
     effects.ensure_idle(row)
     if row.get("status") != docs.STATUS_UPLOADED:
         raise HTTPException(409, {"code": "document_changed", "message": "This document changed; review its current status."})
