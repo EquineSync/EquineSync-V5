@@ -444,10 +444,12 @@ async def arrive_after_sale(db, transfer_id: str, horse_id: str, source: str, de
     """A sale to another barn carries what a move carries: the health history's cleaned copies (the originals stay)
     and the equipment. One pass at a time claims it, so overlapping passes don't copy twice; a failed pass hands its
     claim back; a claim left by a pass that died is taken over after ten minutes. False when another pass holds it."""
-    stale = (datetime.now(timezone.utc) - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
+    claimed_at_dt = datetime.now(timezone.utc)   # the claim's own time, never a caller's: a long sweep's claims stay fresh
+    claimed_at = claimed_at_dt.isoformat()
+    stale = (claimed_at_dt - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
     claimed = await db[SALE_REQUESTS].update_one(
         {"id": transfer_id, "$or": [{"arrival": "due"}, {"arrival": "carrying", "arrival_claimed_at": {"$lt": stale}}]},
-        {"$set": {"arrival": "carrying", "arrival_claimed_at": now}})
+        {"$set": {"arrival": "carrying", "arrival_claimed_at": claimed_at}})
     if not claimed.modified_count:
         return False
     try:
@@ -456,7 +458,7 @@ async def arrive_after_sale(db, transfer_id: str, horse_id: str, source: str, de
                                              {"$set": {"barn_id": destination, "updated_at": now}})
     except Exception:
         await db[SALE_REQUESTS].update_one(
-            {"id": transfer_id, "arrival": "carrying", "arrival_claimed_at": now}, {"$set": {"arrival": "due"}})
+            {"id": transfer_id, "arrival": "carrying", "arrival_claimed_at": claimed_at}, {"$set": {"arrival": "due"}})
         raise
     await db[SALE_REQUESTS].update_one({"id": transfer_id}, {"$set": {"arrival": "done", "arrival_done_at": now}})
     return True
@@ -464,35 +466,54 @@ async def arrive_after_sale(db, transfer_id: str, horse_id: str, source: str, de
 
 async def sweep_sale_arrivals(db, *, limit: int = 50, settle_minutes: int = 2) -> Dict[str, int]:
     """Finishes the arrivals a failure cut short, with nobody watching (the buyer can't retry: an accepted transfer
-    has no Accept button). An arrival whose horse has since gone elsewhere, or been sold on, is closed as
-    superseded rather than copied into a barn that no longer holds the horse. A just-accepted transfer is left a
-    moment, so the sweep never reads a horse the acceptance hasn't rewritten yet."""
+    has no Accept button). The history and equipment go from the barn the horse was sold from to the barn it is in
+    now, so a horse moved or sold on meanwhile still gets them (a copy is never made twice: carry_health_history
+    skips what that barn already holds); a horse back at that barn needs nothing. An acceptance that never rewrote
+    its horse (no later sale either) is held as stalled and reported, never closed quietly. A just-accepted transfer
+    is left a moment, so the sweep never reads a horse the acceptance hasn't rewritten yet."""
     now_dt = datetime.now(timezone.utc)
-    now = now_dt.isoformat()
     stale = (now_dt - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
     settled = (now_dt - timedelta(minutes=settle_minutes)).isoformat()
-    counts = {"arrived": 0, "superseded": 0, "failed": 0}
+    counts = {"arrived": 0, "closed": 0, "stalled": 0, "failed": 0}
     rows = await db[SALE_REQUESTS].find(
         {"status": "accepted", "accepted_at": {"$lt": settled},
          "$or": [{"arrival": "due"}, {"arrival": "carrying", "arrival_claimed_at": {"$lt": stale}}]},
-        {"_id": 0, "id": 1, "horse_id": 1, "arrived_from_barn_id": 1, "destination_barn_id": 1}
+        {"_id": 0, "id": 1, "horse_id": 1, "arrived_from_barn_id": 1, "destination_barn_id": 1, "accepted_at": 1}
     ).sort("accepted_at", 1).to_list(limit)
     for row in rows:
-        source, destination = row.get("arrived_from_barn_id"), row.get("destination_barn_id")
+        now = datetime.now(timezone.utc).isoformat()
+        source = row.get("arrived_from_barn_id")
         horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1})
-        if not (source and destination and horse and horse.get("ownership_transfer_last_id") == row["id"]
-                and horse.get("barn_id") == destination):
-            await db[SALE_REQUESTS].update_one({"id": row["id"], "arrival": {"$in": ["due", "carrying"]}},
-                                               {"$set": {"arrival": "superseded", "arrival_done_at": now}})
-            counts["superseded"] += 1
+        if not horse or not source:
+            logger.warning("Sale %s: no horse or source barn to carry from; arrival closed", row["id"])
+            await _close_arrival(db, row["id"], "closed", now)
+            counts["closed"] += 1
+            continue
+        if horse.get("ownership_transfer_last_id") != row["id"] and not await db[SALE_REQUESTS].find_one(
+                {"horse_id": row["horse_id"], "status": "accepted", "id": {"$ne": row["id"]},
+                 "accepted_at": {"$gt": row.get("accepted_at") or ""}}, {"_id": 0, "id": 1}):
+            logger.warning("Sale %s: accepted but its horse was never rewritten; arrival held for review", row["id"])
+            await _close_arrival(db, row["id"], "stalled", now)
+            counts["stalled"] += 1
+            continue
+        here = horse.get("barn_id")
+        if not here or here == source:
+            await _close_arrival(db, row["id"], "closed", now)   # back where its history is: nothing to carry
+            counts["closed"] += 1
             continue
         try:
-            if await arrive_after_sale(db, row["id"], row["horse_id"], source, destination, now):
+            if await arrive_after_sale(db, row["id"], row["horse_id"], source, here, now):
                 counts["arrived"] += 1
+                logger.info("Sale %s: carried the horse's history from %s to %s", row["id"], source, here)
         except Exception:
             logger.exception("Sale %s: carrying the horse's history to its new barn failed; the next sweep retries", row["id"])
             counts["failed"] += 1
     return counts
+
+
+async def _close_arrival(db, transfer_id: str, state: str, now: str) -> None:
+    await db[SALE_REQUESTS].update_one({"id": transfer_id, "arrival": {"$in": ["due", "carrying"]}},
+                                       {"$set": {"arrival": state, "arrival_done_at": now}})
 
 
 LEGACY_SALE_CARRY_ENV = "HLC_LEGACY_SALE_CARRY"

@@ -673,7 +673,7 @@ def register_lifecycle(app, *, send_nudges):
                         await horse_moves.mark_legacy_sale_arrivals(db, mark=horse_moves.legacy_sale_carry_on())
                         legacy_checked = True
                     arrival_counts = await horse_moves.sweep_sale_arrivals(db)
-                    if arrival_counts["failed"]:
+                    if arrival_counts["failed"] or arrival_counts["stalled"]:   # stalled: an acceptance to look at
                         runtime_state.mark_job_failure("sale_arrival_sweep")
                 except Exception:
                     logger.exception("Sale arrival sweep failed")

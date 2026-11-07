@@ -132,7 +132,7 @@ def test_a_failed_copy_leaves_the_acceptance_whole_and_the_sweep_finishes_it(cli
     assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": OLD})
     assert _motor(db, horse_moves.sweep_sale_arrivals)["arrived"] == 0   # just accepted: left a moment
     _settled(db, tid)
-    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 1, "superseded": 0, "failed": 0}
+    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 1, "closed": 0, "stalled": 0, "failed": 0}
     copies = list(db.vet_records.find({"horse_id": "h_adult", "barn_id": OLD}))
     assert len(copies) == 1 and copies[0]["carried_from_transfer_id"] == tid and "cost" not in copies[0]
     assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "done"
@@ -153,16 +153,64 @@ def test_the_new_owners_retry_also_finishes_a_copy_a_failure_cut_short(client, i
     assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "done"
 
 
-def test_the_sweep_closes_an_arrival_whose_horse_has_gone_elsewhere(client, isolated_app_database, monkeypatch):
+def test_a_horse_moved_on_before_the_sweep_still_gets_its_history_where_it_is_now(client, isolated_app_database, monkeypatch):
     from core import horse_moves
     db = isolated_app_database
     _seed(db, client)
     tid, _ = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0006")
     _settled(db, tid)
+    db.horse_equipment.insert_one({"id": "eq_sold", "barn_id": BARN, "horse_id": "h_adult", "status": "active", "label": "Rug"})
     db.horses.update_one({"id": "h_adult"}, {"$set": {"barn_id": "barn_elsewhere"}})
-    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 0, "superseded": 1, "failed": 0}
-    assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "superseded"
-    assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": {"$ne": BARN}})
+    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 1, "closed": 0, "stalled": 0, "failed": 0}
+    copy = db.vet_records.find_one({"horse_id": "h_adult", "barn_id": "barn_elsewhere"})
+    assert copy and copy["carried_from_transfer_id"] == tid and "cost" not in copy
+    assert db.horse_equipment.find_one({"id": "eq_sold"})["barn_id"] == "barn_elsewhere"   # not stranded
+    assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": OLD})
+
+
+def test_a_horse_back_where_it_was_sold_from_needs_nothing(client, isolated_app_database, monkeypatch):
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db, client)
+    tid, _ = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0009")
+    _settled(db, tid)
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"barn_id": BARN}})
+    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 0, "closed": 1, "stalled": 0, "failed": 0}
+    assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "closed"
+    assert db.vet_records.count_documents({"horse_id": "h_adult"}) == 1
+
+
+def test_an_acceptance_that_never_rewrote_its_horse_is_held_not_closed(client, isolated_app_database, monkeypatch):
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db, client)
+    tid, _ = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0010")
+    _settled(db, tid)
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"ownership_transfer_last_id": "an_earlier_transfer"}})
+    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 0, "closed": 0, "stalled": 1, "failed": 0}
+    assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "stalled"
+    assert _motor(db, horse_moves.sweep_sale_arrivals)["stalled"] == 0          # held once, not rescanned
+
+
+def test_a_horse_sold_on_again_still_gets_the_first_sales_history(client, isolated_app_database, monkeypatch):
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db, client)
+    tid, _ = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0011")
+    _settled(db, tid)
+    db.horse_transfer_requests.insert_one({"id": "t_later", "horse_id": "h_adult", "status": "accepted",
+                                           "accepted_at": "2026-06-01T00:00:00+00:00", "arrival": "none"})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"ownership_transfer_last_id": "t_later", "barn_id": "barn_third"}})
+    assert _motor(db, horse_moves.sweep_sale_arrivals)["arrived"] == 1
+    assert db.vet_records.find_one({"horse_id": "h_adult", "barn_id": "barn_third", "carried_from_transfer_id": tid})
+
+
+def test_the_arrival_runs_after_the_audit_row_and_the_hold():
+    import pathlib
+    source = (pathlib.Path(__file__).resolve().parents[1] / "routes" / "horse_transfers.py").read_text()
+    start = source.index('arrived_from = here if transfer.get("destination_barn_id")')
+    body = source[start:source.index("    async def _arrive(", start)]
+    assert body.index('action="horse_transfer.accepted"') < body.index("hold_prior_owner_grants(") < body.index("await _arrive(")
 
 
 def test_a_stale_claim_is_taken_over(client, isolated_app_database, monkeypatch):
@@ -285,7 +333,7 @@ def test_a_marked_old_sale_is_carried_once_by_the_sweep(client, isolated_app_dat
     db = isolated_app_database
     _old_sale(db, "t_old")
     _motor(db, lambda m: horse_moves.mark_legacy_sale_arrivals(m, mark=True))
-    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 1, "superseded": 0, "failed": 0}
+    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 1, "closed": 0, "stalled": 0, "failed": 0}
     copies = list(db.vet_records.find({"horse_id": "h_t_old", "barn_id": "barn_dest"}))
     assert len(copies) == 1 and "cost" not in copies[0] and copies[0]["carried_from_transfer_id"] == "t_old"
     assert db.vet_records.find_one({"id": "vet_t_old"})["barn_id"] == "barn_src"   # the original stays

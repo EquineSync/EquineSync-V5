@@ -121,6 +121,7 @@ TEST_ENV_DEFAULTS = {
     "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER": "true",
     "DISABLE_RETENTION_JOB": "true",
     "DISABLE_COMMUNITY_HELP_ESCALATION": "true",
+    "DISABLE_SALE_ARRIVAL_SWEEP": "true",   # tests run the sweep themselves; a background pass would race them
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
     "INPUT_RECOVERY_ENABLED": "true",
