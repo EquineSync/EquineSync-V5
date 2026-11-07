@@ -260,12 +260,16 @@ async def _care_exception_preflight(db, user, incident_id, task_id):
     if task.get("category") in ("turnout_out", "turnout_in"):
         raise HTTPException(409, "Record turnout on the turnout board, where the plan is checked")
     prefix = f"incident-{incident_id}-{task_id}-"
-    if await db.task_completions.find_one(barn_filter(user, {
-            "task_id": task_id, "voided": {"$ne": True}, "client_completion_id": {"$regex": f"^{re.escape(prefix)}"}}), {"_id": 1}):
-        return
+    live = await db.task_completions.find_one(barn_filter(user, {
+        "task_id": task_id, "voided": {"$ne": True}, "client_completion_id": {"$regex": f"^{re.escape(prefix)}"}}),
+        {"_id": 0, "id": 1, "outcome": 1})
+    if live and await db.incident_care_exceptions.find_one({"_id": live["id"]}, {"_id": 1}):
+        return  # recorded already: the route replays it
+    if live and live.get("outcome") not in ("skipped", "refused"):
+        raise HTTPException(409, "That task is already recorded")
     if incident.get("status") == "resolved":
         raise HTTPException(409, "A resolved incident can't take a care exception; report a new one")
-    if task.get("status") in TERMINAL_TASK_STATUSES:
+    if not live and task.get("status") in TERMINAL_TASK_STATUSES:  # a half-done try is finished by the route
         raise HTTPException(409, "That task is already recorded")
 
 

@@ -129,3 +129,54 @@ def test_a_blank_reason_is_refused_before_the_claim(client, db):
     from core.editor_commands import COLLECTION
     assert db[COLLECTION].count_documents({"request_id": "ie-blank", "state": "pending"}) == 0
     assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-after-blank").status_code == 200
+
+
+def _pending(db, rid):
+    from core.editor_commands import COLLECTION
+    return db[COLLECTION].count_documents({"request_id": rid, "state": "pending"})
+
+
+def test_a_resolved_incident_refuses_before_the_claim(client, db):
+    _dose(db)
+    db.incidents.update_one({"id": "inc_ie"}, {"$set": {"status": "resolved"}})
+    assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-resolved").status_code == 409
+    assert _pending(db, "ie-resolved") == 0
+
+
+def _half_done(db, outcome="skipped"):
+    _dose(db)
+    db.tasks.update_one({"id": "t_ie"}, {"$set": {"status": "skipped"}})
+    db.task_completions.insert_one({"id": "c_half", "task_id": "t_ie", "tenant_id": "default", "barn_id": BARN,
+                                    "client_completion_id": "incident-inc_ie-t_ie-0", "outcome": outcome,
+                                    "payload_actual": {"reason": "Vet said hold it"}, "completed_by_user_id": "groom_ie",
+                                    "completed_at": "2026-10-31T08:05:00+00:00"})
+
+
+def test_a_half_done_try_is_finished_through_the_editor(client, db):
+    _half_done(db)
+    r = command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-finish")
+    assert r.status_code == 200, r.text[:300]
+    assert db.incident_care_exceptions.find_one({"_id": "c_half"})["by_user_id"] == "groom_ie"
+
+
+def test_a_half_done_try_corrected_to_done_refuses_before_the_claim(client, db):
+    _half_done(db, outcome="done")
+    assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-corrected").status_code == 409
+    assert _pending(db, "ie-corrected") == 0
+
+
+def test_a_recorded_try_replays_through_the_editor(client, db):
+    _dose(db)
+    first = command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-first")
+    again = command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-again")
+    assert first.status_code == again.status_code == 200, (first.text[:200], again.text[:200])
+    assert db.incident_care_exceptions.count_documents({"incident_id": "inc_ie"}) == 1
+
+
+def test_someone_delegated_evidence_who_isn_t_staff_is_refused_before_the_claim(client, db, monkeypatch):
+    from core import permissions
+    monkeypatch.setitem(permissions.CAPABILITIES, "incident:evidence", set(permissions.CAPABILITIES["incident:evidence"]) | {"rider"})
+    _dose(db)
+    assert command(client, "rider_ie", "care_exception", EXCEPTION, "ie-rider").status_code == 403
+    assert _pending(db, "ie-rider") == 0
+    assert db.tasks.find_one({"id": "t_ie"})["status"] == "scheduled"
