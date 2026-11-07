@@ -170,6 +170,12 @@ class FeedTaskIn(BaseModel):
     completed_by: Optional[str] = None
 
 
+def authored_by(user: Dict[str, Any]) -> Dict[str, Any]:
+    """FF-06-R008: who recorded a clinical entry, from the signed-in account, so authorship can be shown and protected.
+    New rows only: rows written before this carry none, and backfilling them is the founder's decision."""
+    return {"created_by_user_id": user.get("id"), "created_by_name": user.get("full_name") or None}
+
+
 def build_router(*, db, get_current_user, list_collection, clean, new_id) -> APIRouter:
     from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
     router = APIRouter(tags=["care"], route_class=QuickAddRoute)
@@ -513,7 +519,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         horse = await _require_horse(user, body.horse_id)
         doc = body.model_dump()
         doc["dosage"] = _validate_medication_dosage(doc.get("dosage"))
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), **authored_by(user)})
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
         await db.medications.insert_one(doc)
         return clean(doc)
@@ -805,7 +811,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         _reject_provider_care_write(user)
         horse = await _require_horse(user, body.horse_id)
         doc = body.model_dump()
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), **authored_by(user)})
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
         await db.vet_records.insert_one(doc)
         return clean(doc)
@@ -843,7 +849,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         _reject_provider_care_write(user)
         horse = await _require_horse(user, body.horse_id)
         doc = body.model_dump()
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), **authored_by(user)})
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
         await db.injuries.insert_one(doc)
         return clean(doc)
