@@ -158,6 +158,46 @@ def test_the_owner_sees_the_dormant_provider_on_their_horses_only(client, isolat
     assert db.provider_dormancy.count_documents({"provider_user_id": BUSY}) == 0
 
 
+def test_one_horses_read_shows_the_provider_with_every_horse_one_step_ends(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    run(client)
+    [item] = client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h1"}).json()["items"]
+    assert item["provider_user_id"] == VET
+    assert [row["horse_name"] for row in item["horses"]] == ["Bella", "Duke"]     # the one step ends both
+    assert client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h4"}).json() == {"items": []}   # not on this horse
+    assert client.get(MINE, headers=h(STRANGER), params={"horse_id": "do-h1"}).json() == {"items": []}   # not theirs to decide
+
+
+def test_a_horse_the_provider_no_longer_holds_doesnt_show_them(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    run(client)
+    db.horse_access_grants.update_one({"id": "do-g1"}, {"$set": {"status": "revoked"}})
+    assert client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h1"}).json() == {"items": []}
+    assert [i["provider_user_id"] for i in client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h2"}).json()["items"]] == [VET]
+
+
+def test_a_minor_owner_isnt_shown_what_their_guardian_decides(client, isolated_app_database, enabled):
+    seed(isolated_app_database)
+    run(client)
+    assert client.get(MINE, headers=h(KID), params={"horse_id": "do-h3"}).json() == {"items": []}
+
+
+def test_the_notice_opens_the_first_horses_page(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    run(client)
+    notice = db.notifications.find_one({"user_id": OWNER, "event_type": "provider_dormancy.owner_notice"})
+    assert notice["link"] == "/owner/horses/do-h1#provider-dormant" and notice["subject_horse_ids"] == ["do-h1", "do-h2"]
+
+
+def test_a_notice_sent_earlier_opens_the_horses_page_for_an_owner():
+    from core.notification_links import link_for
+    sent = {"event_type": "provider_dormancy.owner_notice", "link": "/providers/dormant", "link_label": "Review",
+            "subject_horse_ids": ["do-h1", "do-h2"]}
+    target = ("/owner/horses/do-h1#provider-dormant", "Review")
+    assert link_for(sent, {"role": "horse_owner"}) == target and link_for(sent, {"role": "parent"}) == target
+    assert link_for(sent, {"role": "trainer"}) == ("/providers/dormant", "Review")      # that one reaches /my-horses
+
+
 def test_one_step_revoke_ends_the_providers_own_grants_on_the_owners_horses(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
     run(client)
@@ -198,6 +238,14 @@ def test_coming_back_ends_dormancy_and_the_listing_waits_for_review(client, isol
     assert welcome["user_id"] == VET
     assert db.provider_listings.find_one({"id": "pls_do"})["withdrawn"]   # back only through submit and review
     assert client.get(MINE, headers=h(OWNER)).json()["items"] == []
+
+
+def test_the_welcome_back_notice_opens_a_real_page(client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    run(client)
+    db.refresh_tokens.insert_one({"id": "rt9", "user_id": VET, "token_hash": "z", "created_at": ago(0)})
+    run(client)
+    assert db.notifications.find_one({"user_id": VET, "event_type": "provider_dormancy.ended"})["link"] == "/dashboard/service-provider"
 
 
 def test_an_ended_account_ends_its_dormancy_without_a_welcome(client, isolated_app_database, enabled):
