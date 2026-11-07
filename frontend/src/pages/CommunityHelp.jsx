@@ -683,7 +683,7 @@ const ReviewQueue = ({ queue, onChange }) => {
               <h2 className="font-display text-2xl text-equine-ink">Alerts</h2>
             </div>
             <div className="flex items-center gap-2">
-              {counts.escalated_alerts > 0 && <StatusPill tone="critical">{counts.escalated_alerts} escalated</StatusPill>}
+              {counts.escalated_alerts > 0 && <StatusPill tone="urgent">{counts.escalated_alerts} escalated</StatusPill>}
               <StatusPill tone={counts.open_alerts ? "warning" : "neutral"}>{counts.open_alerts || 0} open</StatusPill>
             </div>
           </div>
@@ -741,7 +741,7 @@ const ReportPill = ({ status, acceptedAs }) => {
 
 const AlertPill = ({ alert }) => {
   if (alert.status === "acknowledged") return <StatusPill tone="success">Acknowledged</StatusPill>;
-  if (alert.escalated_at) return <StatusPill tone="critical">Escalated, unacknowledged</StatusPill>;
+  if (alert.escalated_at) return <StatusPill tone="urgent">Escalated, unacknowledged</StatusPill>;
   return <StatusPill tone="warning">Awaiting acknowledgement</StatusPill>;
 };
 
