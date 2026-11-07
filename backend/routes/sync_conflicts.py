@@ -87,6 +87,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         doc = {
             "id": log_id,
             "barn_id": conflict["barn_id"],
+            "horse_id": conflict.get("horse_id"),
             "medication_id": inc.get("medication_id"),
             "scheduled_time": inc.get("scheduled_time"),
             "status": inc.get("status") or "given",
