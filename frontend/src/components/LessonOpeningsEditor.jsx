@@ -195,12 +195,12 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                 <p className="text-sm text-equine-inkMuted">A day off here hides {row.trainer_name || "this trainer"}'s times that day, and stops new requests for it,
                   across all their openings while this one is active. A request already waiting isn't changed.</p>
                 {(row.blackout_dates || []).length > 0 && <ul className="mt-1">
-                  {row.blackout_dates.map((date) => <li key={date}>{day(date)} <button className="underline ml-2" type="button" disabled={busy}
+                  {row.blackout_dates.map((date) => <li key={date}>{day(date)} <button className="underline ml-2" type="button" disabled={busy || Boolean(editing[row.id])}
                     aria-label={`Remove day off ${day(date)}`} onClick={() => removeDayOff(row, date)}>Remove</button></li>)}
                 </ul>}
                 <label className="inline-block mt-1"><span className="sr-only">New day off</span>
                   <input type="date" value={daysOff[row.id] || ""} onChange={(event) => setDaysOff((all) => ({ ...all, [row.id]: event.target.value }))} /></label>
-                <button className="btn-secondary ml-2" type="button" disabled={busy || !daysOff[row.id] || (row.blackout_dates || []).includes(daysOff[row.id])} onClick={() => addDayOff(row)}>Add day off</button>
+                <button className="btn-secondary ml-2" type="button" disabled={busy || Boolean(editing[row.id]) || !daysOff[row.id] || (row.blackout_dates || []).includes(daysOff[row.id])} onClick={() => addDayOff(row)}>Add day off</button>
               </div>
               {editing[row.id] ? <form className="mt-4" aria-label={`Change opening ${row.id}`} onSubmit={(event) => { event.preventDefault(); save(row.id); }}>
                 {editing[row.id].base.version !== row.version && <p className="mb-2 text-equine-clay font-medium">This opening has changed since you opened it. Cancel and open it again.</p>}
@@ -210,7 +210,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                   disabled={busy || (!unsure[`change:${row.id}`] && (!ready(editing[row.id].form)
                     || Object.keys(changes(editing[row.id].base, editing[row.id].form)).length === 0))}>
                   {unsure[`change:${row.id}`] ? "Send again" : "Save changes"}</button>
-                <button className="btn-secondary mt-3 ml-2" type="button" onClick={() => stopEditing(row.id)}>Cancel</button>
+                <button className="btn-secondary mt-3 ml-2" type="button" disabled={busy} onClick={() => stopEditing(row.id)}>Cancel</button>
               </form>
                 : <div className="mt-3">
                   <button className="btn-secondary" type="button" onClick={() => setEditing((all) => ({ ...all, [row.id]: { base: row, form: fromRow(row) } }))}>Change</button>
