@@ -14,7 +14,7 @@ function hiddenThisSession() {
   try { return sessionStorage.getItem(HIDE_KEY) === "1"; } catch { return false; }
 }
 
-function AgeRow({ item, onSaved }) {
+export function AgeRow({ item, onSaved }) {
   const [birthdate, setBirthdate] = useState("");
   const [saving, setSaving] = useState(false);
   const save = async (e) => {

@@ -25,6 +25,7 @@ import { toast } from "sonner";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import {useOperationalContext} from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
+import WardAgeNotice from "../components/WardAgeNotice";
 
 const DURATION_OPTIONS = [
   { value: "30_min", label: "30 minutes" },
@@ -132,6 +133,7 @@ function OwnerPortalWorkspace() {
         title="Owner Portal"
         subtitle="Curated updates from the barn — medications, vet visits, farrier work, rehab and feeding — all in one calm stream."
       />
+      <WardAgeNotice onSaved={load} />
 
       {/* ───── Daily Digest (owner only) ───────────────────────────────── */}
       {isOwner && <OwnerDigestCard />}

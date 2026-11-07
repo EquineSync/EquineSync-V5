@@ -31,6 +31,9 @@ IDENTITY_AUTHORITY = "identity_authority"
 MERGE_MOVES_RECORDS = "merge_moves_records"
 # FF-05-R010: an explicit record of who has an operational setup step (core/setup_step_assignments.py, founder C86).
 SETUP_STEP_ASSIGNMENT = "setup_step_assignment"
+# Founder C103, read alignment: a guardian link counts only for a ward known to be a minor (core/care_item_instructions.py).
+# Not for real people until a parent can record the age and the Owner Portal says why a horse is missing.
+KNOWN_MINOR_GUARDIANS = "known_minor_guardians"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
