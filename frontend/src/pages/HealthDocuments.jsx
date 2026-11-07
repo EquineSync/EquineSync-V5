@@ -19,11 +19,13 @@ const hasUsableExpiry = (expiresAt) =>
   typeof expiresAt === "string" && expiresAt.trim() !== "" &&
   Number.isFinite(new Date(expiresAt).getTime());
 
+const EXPIRING_SOON_DAYS = 30;
+
 const expiryTone = (expiresAt) => {
   if (!hasUsableExpiry(expiresAt)) return "neutral";
   const days = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86400000);
   if (days < 0) return "critical";
-  if (days <= 30) return "warning";
+  if (days <= EXPIRING_SOON_DAYS) return "warning";
   return "success";
 };
 
@@ -32,7 +34,7 @@ const expiryLabel = (expiresAt) => {
   const days = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / 86400000);
   if (days < 0) return "expired";
   if (days === 0) return "expires today";
-  return `${days}d left`;
+  return `${days <= EXPIRING_SOON_DAYS ? "expiring soon" : "current"} · ${days}d left`;   // the words say what the dot's colour does
 };
 
 export default function HealthDocuments() {
