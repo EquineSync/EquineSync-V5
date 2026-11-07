@@ -279,8 +279,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not done.matched_count:
             raise HTTPException(409, {"code": "medication_log_changed", "message": "This record just changed. Reload it and try again."})
 
+    def _med_instant(scheduled_time: Optional[str]) -> Optional[str]:
+        """One spelling per instant, so ``Z``, ``+00:00`` and ``.000`` name one dose. A time with no zone, or one that
+        doesn't parse, is kept as written: the zone it meant can't be guessed."""
+        try:
+            moment = datetime.fromisoformat(str(scheduled_time).strip().replace("Z", "+00:00"))
+            return moment.astimezone(timezone.utc).isoformat() if moment.tzinfo else scheduled_time
+        except (TypeError, ValueError, OverflowError):  # near the calendar's ends a shift to UTC can't be made
+            return scheduled_time
+
     def _med_occurrence(barn_id: Optional[str], medication_id: Optional[str], scheduled_time: Optional[str]) -> str:
-        return f"{barn_id}|{medication_id}|{scheduled_time}"
+        return f"{barn_id}|{medication_id}|{_med_instant(scheduled_time)}"
 
     def _med_log_field_paths(body: Dict) -> List[str]:
         return [f"medication_logs.{key}" for key in sorted(body.keys())]
@@ -343,7 +352,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         query: Dict[str, Any] = {
             "barn_id": barn_id,
             "medication_id": medication_id,
-            "scheduled_time": scheduled_time,
+            # The same instant written another way holds the dose through its key; older rows carry none.
+            "$or": [{"scheduled_time": scheduled_time},
+                    {MED_OCCURRENCE_FIELD: _med_occurrence(barn_id, medication_id, scheduled_time)}],
             # A voided log was administratively invalidated (never happened /
             # a duplicate entry) — it must not permanently block the slot it
             # was voided to free up. Mirrors task_engine's exclusion of
@@ -567,10 +578,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             if held:
                 return JSONResponse(status_code=held[0], content=held[1])
             # A queued dose that lands after the slot was voided is refused, not replayed.
-            voided = await db.medication_logs.find_one(
-                barn_filter(user, {"medication_id": body.medication_id,
-                                   "scheduled_time": body.scheduled_time, "status": "voided"}),
-                {"_id": 0, "id": 1})
+            # A void gives up the key, so the voided slot is found by its instant, however either time was written.
+            instant = _med_instant(body.scheduled_time)
+            voided = next((row for row in await db.medication_logs.find(
+                barn_filter(user, {"medication_id": body.medication_id, "status": "voided"}),
+                {"_id": 0, "id": 1, "scheduled_time": 1}).to_list(500)
+                if _med_instant(row.get("scheduled_time")) == instant), None)
             if voided:
                 raise HTTPException(409, {"code": "medication_log_slot_voided", "voided_log_id": voided["id"],
                                           "message": "This dose was voided after your note was queued; it was not recorded again."})

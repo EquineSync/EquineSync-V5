@@ -364,3 +364,67 @@ def test_an_old_row_with_no_key_still_blocks_its_dose(client, world):
                                    "status": "given", "completed_by": "someone", "completed_at": _iso()})
     response = client.post("/api/medication-logs", headers=people["first"], json=_log_body())
     assert response.status_code == 409, response.text
+
+
+@pytest.mark.parametrize("spelling", ["2026-11-07T08:00:00Z", "2026-11-07T08:00:00.000Z", "2026-11-07T03:00:00-05:00"])
+def test_one_instant_written_another_way_is_the_same_dose(client, world, spelling):
+    db, people = world
+    assert client.post("/api/medication-logs", headers=people["first"], json=_log_body()).status_code == 200
+    again = client.post("/api/medication-logs", headers=people["second"], json=_log_body(scheduled_time=spelling))
+    assert again.status_code == 409, again.text
+    assert again.json()["detail"]["overlaps"], again.text  # it names the log that holds the dose
+    assert len(_logs(db)) == 1
+
+
+def test_one_instant_written_another_way_held_for_review_when_queued(client, world):
+    db, people = world
+    assert client.post("/api/medication-logs", headers=people["first"], json=_log_body()).status_code == 200
+    queued = client.post("/api/medication-logs", headers=people["second"],
+                         json=_log_body(scheduled_time="2026-11-07T08:00:00Z", client_write_id="queued-z", queued_at=_iso()))
+    assert queued.status_code == 202, queued.text
+    assert len(_logs(db)) == 1
+
+
+def test_a_time_with_no_zone_is_kept_as_written(client, world):
+    db, people = world
+    first = client.post("/api/medication-logs", headers=people["first"], json=_log_body(scheduled_time="2026-11-07T08:00:00"))
+    assert first.status_code == 200, first.text
+    assert db.medication_logs.find_one({"id": first.json()["id"]})["occurrence_key"] == f"{BARN}|med_one|2026-11-07T08:00:00"
+    other = client.post("/api/medication-logs", headers=people["second"], json=_log_body())
+    assert other.status_code == 200, other.text  # a different string with a zone is not guessed to be the same
+
+
+def test_a_different_instant_is_a_different_dose(client, world):
+    db, people = world
+    assert client.post("/api/medication-logs", headers=people["first"], json=_log_body()).status_code == 200
+    later = client.post("/api/medication-logs", headers=people["second"], json=_log_body(scheduled_time="2026-11-07T09:00:00Z"))
+    assert later.status_code == 200, later.text
+
+
+def test_moving_a_log_onto_the_same_instant_written_another_way_is_refused(client, world):
+    db, people = world
+    assert client.post("/api/medication-logs", headers=people["first"], json=_log_body()).status_code == 200
+    other = client.post("/api/medication-logs", headers=people["second"], json=_log_body(scheduled_time="2026-11-08T08:00:00Z"))
+    assert other.status_code == 200, other.text
+    moved = client.patch(f"/api/medication-logs/{other.json()['id']}", headers=people["second"],
+                         json={"scheduled_time": "2026-11-07T08:00:00Z", "reason": "Wrong day"})
+    assert moved.status_code == 409, moved.text
+
+
+def test_a_queued_dose_for_a_slot_voided_under_another_spelling_is_refused(client, world):
+    db, people = world
+    first = client.post("/api/medication-logs", headers=people["first"], json=_log_body())
+    assert first.status_code == 200, first.text
+    assert client.post(f"/api/medication-logs/{first.json()['id']}/void", headers=people["first"],
+                       json={"reason": "Never given"}).status_code == 200
+    queued = client.post("/api/medication-logs", headers=people["second"],
+                         json=_log_body(scheduled_time="2026-11-07T08:00:00Z", client_write_id="queued-late", queued_at=_iso()))
+    assert queued.status_code == 409, queued.text
+    assert queued.json()["detail"]["code"] == "medication_log_slot_voided"
+
+
+def test_a_time_at_the_calendar_s_edge_is_kept_as_written(client, world):
+    db, people = world
+    response = client.post("/api/medication-logs", headers=people["first"],
+                           json=_log_body(scheduled_time="0001-01-01T00:00:00+05:00"))
+    assert response.status_code == 200, response.text
