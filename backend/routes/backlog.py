@@ -989,6 +989,12 @@ def _versions_required(module_key: str) -> bool:
             or (module_key in {"stall-map", "pasture-schedule"} and facility_features.enabled("locations")))
 
 
+# The workspace editor's pages whose save reads only, until it marks request.state.editor_write_started: every step of
+# update_record and archive_record before that mark returns early or reads for these modules. A refusal there releases
+# the person's held action (core/editor_commands.ModuleActionNotApplied). Check those steps before adding a module.
+SAVES_THAT_MARK_THEIR_WRITE = frozenset({"arena-schedule", "equipment"})
+
+
 def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
     from core import onboarding_commands as commands
     expected = getattr(request.state, "editor_record_version", None)
@@ -2085,11 +2091,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             fields.update(reassignment_reset(existing, data, user))
         if module_key == "arena-schedule":
             from core import arena_admission
-            updated = await arena_admission.update(db, existing, fields)
+            updated = await arena_admission.update(db, existing, fields)  # its refusals abort the transaction: nothing saved
+            request.state.editor_write_started = True
             conflict = updated["data"]["conflict_details"]
         elif module_key == "stall-map" and facility_locations.enabled():
+            request.state.editor_write_started = True
             updated = await facility_locations.update_assignment(db, existing["barn_id"], db[mod["collection"]], existing, fields)
         else:
+            request.state.editor_write_started = True
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
             updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
         from core import turnout_approvals  # C72: owner notices for a direct change written under standing authority
@@ -2147,8 +2156,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                                       or facility_locations.end_reason(request))
         if module_key == "arena-schedule":
             from core import arena_admission
-            archived = await arena_admission.update(db, existing, fields)
+            archived = await arena_admission.update(db, existing, fields)  # its refusals abort the transaction: nothing saved
+            request.state.editor_write_started = True
         else:
+            request.state.editor_write_started = True
             await commands.cas_fields(db[mod["collection"]], write_scope, existing, fields)
             await tack_loans.undo_archive_if_on_loan(db, existing, fields, module_key)
             archived = await db[mod["collection"]].find_one({"id": record_id}, {"_id": 0})
@@ -3715,14 +3726,32 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     raise HTTPException(422, {"code": "end_reason_required", "message": "Say why this assignment is ending."})
             elif parsed.data: raise HTTPException(422, "Archiving does not edit record fields.")
         async def execute(parsed, request, user, context, base, request_id):
-            await preflight(parsed, user, context, base)
-            rows = await workspace_module_source(user, context)
-            if commands.version(rows) != base: raise HTTPException(409, "The current record changed.")
+            from core.editor_commands import ModuleActionNotApplied
+            from core.tenancy import resolve_barn_id
+            def nothing_saved(refusal):  # the receipt says so, and the page is free again
+                return ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
+                    "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
+                    "effect": "not_recorded"}, refusal.detail)
+            try:  # these only read, as they do before the claim
+                await preflight(parsed, user, context, base)
+                rows = await workspace_module_source(user, context)
+                if commands.version(rows) != base: raise HTTPException(409, "The current record changed.")
+            except HTTPException as refusal:
+                if 400 <= refusal.status_code < 500: raise nothing_saved(refusal) from refusal
+                raise
             target = next(row for row in rows if row["id"] == parsed.target_id)
             request.state.editor_record_version = commands.version(target)
             if parsed.data.get("end_reason"): request.state.editor_end_reason = str(parsed.data["end_reason"]).strip()[:500]
-            if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
-            else: await archive_record(context["subject_id"], parsed.target_id, request, user)
+            request.state.editor_write_started = False
+            try:
+                if action == "update": await update_record(context["subject_id"], parsed.target_id, FeatureRecordIn(data=parsed.data), request, user)
+                else: await archive_record(context["subject_id"], parsed.target_id, request, user)
+            except HTTPException as refusal:
+                # Only where every step before the write is known to read, and only while the save says it hasn't begun.
+                if (400 <= refusal.status_code < 500 and context["subject_id"] in SAVES_THAT_MARK_THEIR_WRITE
+                        and getattr(request.state, "editor_write_started", True) is False):
+                    raise nothing_saved(refusal) from refusal
+                raise
             return {"id": parsed.target_id, "ok": True}
         register_editor_command(router, db=db, get_current_user=get_current_user, adapter="workspace_module", action=action,
             model=ModuleActionBody, authorize=workspace.authorize, execute=execute, preflight=preflight)

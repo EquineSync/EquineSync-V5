@@ -182,6 +182,14 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       setError(receipt.message || "Completion not recorded. Review the current lesson before another action.");
       return null;
     }
+    if (receipt.state === "rejected" && adapter === "workspace_module"
+        && receipt.rejection_code === "module_action_not_applied" && receipt.requires_source_review === true) {
+      await recovery.preserve(value(null, REVIEW_REQUIRED));
+      if (!current()) return null;
+      setBaseVersion?.(REVIEW_REQUIRED); assignPending(null); onRejected?.();
+      setError(receipt.message || "Nothing was saved by this action. Review the current records before another.");
+      return null;
+    }
     if (receipt?.state !== "completed" || !receipt?.result || typeof receipt.result !== "object" || Array.isArray(receipt.result) || !Object.keys(receipt.result).length) {
       throw new Error("This action is still awaiting a verified receipt. Check again without submitting another action.");
     }

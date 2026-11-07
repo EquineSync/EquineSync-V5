@@ -158,3 +158,29 @@ test("local preservation failure keeps a rejected attempt held until its receipt
   fireEvent.click(screen.getByText("Check payment")); await screen.findByText(/This payment was not recorded by this action/);
   expect(screen.getByText("payment clear")).toBeInTheDocument(); expect(api.post).toHaveBeenCalledTimes(1);
 });
+
+function ModuleHarness({ adapter = "workspace_module" }) {
+  const [form, setForm] = useState({ target_id: "b1", data: { status: "maintenance" } });
+  const editor = useRegisteredEditor({ adapter, subjectId: "arena-schedule", form, setForm, emptyForm: {}, label: "Block", baseVersion: "v1", setBaseVersion: mockSetBase, onSuccess: done });
+  return <><p>{editor.error}</p><p>{editor.pending ? "pending" : "clear"}</p><button onClick={() => editor.execute("update", form)}>Submit</button></>;
+}
+const mockSetBase = jest.fn();
+const notSaved = (body, adapter = "workspace_module") => ({ state: "rejected", request_id: body.request_id, adapter, action: "update",
+  rejection_code: "module_action_not_applied", requires_source_review: true, message: "This overlaps another block in this arena." });
+test("a workspace action the server proves saved nothing is released, with its reason, and the source must be reviewed", async () => {
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: notSaved(body) }));
+  render(<ModuleHarness />);
+  fireEvent.click(screen.getByText("Submit"));
+  await screen.findByText("This overlaps another block in this arena.");
+  expect(screen.getByText("clear")).toBeInTheDocument();
+  expect(mockSetBase).toHaveBeenCalledWith("review-required-after-rejected-payment");
+  expect(done).not.toHaveBeenCalled();
+});
+test("the same receipt for another adapter is not trusted: the action stays held", async () => {
+  api.post.mockImplementation((url, body) => Promise.resolve({ data: notSaved(body, "care_editor_profile") }));
+  render(<ModuleHarness adapter="care_editor_profile" />);
+  fireEvent.click(screen.getByText("Submit"));
+  await screen.findByText(/still awaiting a verified receipt/);
+  expect(screen.getByText("pending")).toBeInTheDocument();
+});
+
