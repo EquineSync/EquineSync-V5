@@ -335,7 +335,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     raise HTTPException(404, "Horse not found")
             if is_grantee and not hlg.in_effect(row, horse, _now()):  # FF-07-R004: the listing too
                 raise HTTPException(404, "Horse not found")
-            return {**(await hlg.compose_granted_view(db, horse, row)), "preview": not is_grantee}
+            # A preview of an ended share says so: the recipient no longer sees it (FF-07-R009). Outside the projection,
+            # as "preview" is, so a reviewed projection's version is unchanged.
+            ended = not is_grantee and not hlg.in_effect(row, horse, _now())
+            return {**(await hlg.compose_granted_view(db, horse, row)), "preview": not is_grantee, **({"share_ended": True} if ended else {})}
         rows = [r for r in await hlg.active_grants_for_user(db, user, _now(), horse_id=horse_id)
                 if hlg.in_effect(r, horse, _now())]  # FF-07-R004: a withdrawn listing ends prospective access
         if not rows:

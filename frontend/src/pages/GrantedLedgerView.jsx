@@ -1,32 +1,48 @@
 // FF-07-R009: a ledger share opens here, signed in, instead of the raw API address (which has no token and answers 401).
-// The server decides what's shown, redactions included: this page lays out what it's given and never fills a gap.
+// The server decides what's shown, redactions included: this page lays out every section it's given, empty ones too, as
+// the no-hide rule says material records are always part of a share, and never fills a gap.
 import React, { useEffect, useState } from "react";
 import { useParams, useSearchParams } from "react-router-dom";
 import { api, fmtDate } from "../lib/api";
 import BackLink from "../components/BackLink";
 import UnavailableState from "../components/UnavailableState";
 
+// core/horse_ledger_grants.REDACTIONS: the only things a grantor may withhold.
+const REDACTION_LABELS = { owner_identity: "Owner identity", billing_identity: "Billing and insurance identity",
+  emergency_contacts: "Emergency contacts" };
+// [heading, the view's rows, the key of its entry in view.sections]
 const LISTS = [
-  ["Medications", (v) => v.health?.medications],
-  ["Vet records", (v) => v.health?.vet_records],
-  ["Injuries", (v) => v.health?.injuries],
-  ["Wellness checks", (v) => v.health?.wellness],
-  ["Farrier history", (v) => v.farrier_history],
-  ["Provider visit notes", (v) => v.provider_visit_notes],
-  ["Daily checks", (v) => v.daily_checks],
-  ["Open alerts", (v) => v.alerts],
-  ["Equipment", (v) => v.equipment],
-  ["Service providers", (v) => v.service_providers],
+  ["Medications", (v) => v.health?.medications, "medications"],
+  ["Vet records", (v) => v.health?.vet_records, "vet_records"],
+  ["Injuries", (v) => v.health?.injuries, "injuries"],
+  ["Wellness checks", (v) => v.health?.wellness, "wellness"],
+  ["Farrier history", (v) => v.farrier_history, "farrier_history"],
+  ["Provider visit notes", (v) => v.provider_visit_notes, "provider_visit_notes"],
+  ["Daily checks", (v) => v.daily_checks, "daily_checks"],
+  ["Open alerts", (v) => v.alerts, "alerts"],
+  ["Equipment", (v) => v.equipment, "equipment"],
+  ["Service providers", (v) => v.service_providers, "service_providers"],
 ];
-const TITLE_FIELDS = ["name", "title", "service_type", "type", "category", "provider_name", "kind"];
-const DATE_FIELDS = ["date", "checked_at", "created_at", "start_date", "occurred_at"];
-const DETAIL_FIELDS = ["dosage", "frequency", "description", "notes", "summary", "status", "vet_name", "farrier_name"];
+const TITLE_FIELDS = ["name", "title", "item_name", "provider_name", "alert_type", "check_type", "service_type", "type", "category", "kind"];
+const DATE_FIELDS = ["date", "checked_at", "last_seen_at", "first_seen_at", "created_at", "start_date", "occurred_at",
+  "last_service_date"];
+const DETAIL_FIELDS = ["severity", "dosage", "frequency", "description", "notes", "summary", "status", "vet_name", "farrier_name"];
 const first = (row, fields) => fields.map((f) => row?.[f]).find((value) => typeof value === "string" && value.trim());
+// A stored code ("owner_identity", "hoof_check") reads as words.
+const words = (text) => (/^[a-z][a-z0-9_]*$/.test(text) ? (text.charAt(0).toUpperCase() + text.slice(1)).replace(/_/g, " ") : text);
+const describe = (value) => {
+  if (value == null || value === "") return "";
+  if (typeof value !== "object") return words(String(value));
+  if (Array.isArray(value)) return value.map(describe).filter(Boolean).join(", ");
+  return Object.values(value).map(describe).filter(Boolean).join(" · ");
+};
 
 function Row({ row }) {
-  const title = first(row, TITLE_FIELDS) || "Record";
+  const title = words(first(row, TITLE_FIELDS) || "Record");
   const when = first(row, DATE_FIELDS);
-  const details = DETAIL_FIELDS.filter((f) => typeof row?.[f] === "string" && row[f].trim() && row[f] !== title).map((f) => row[f]);
+  const due = typeof row?.next_due_date === "string" && row.next_due_date ? `next due ${fmtDate(row.next_due_date)}` : null;
+  const details = [...DETAIL_FIELDS.filter((f) => typeof row?.[f] === "string" && row[f].trim() && words(row[f]) !== title)
+    .map((f) => words(row[f])), ...(due ? [due] : [])];
   return (
     <li className="py-2 border-b border-equine-hairline last:border-0">
       <div className="text-equine-ink">{title}{when ? <span className="text-equine-inkMuted"> · {fmtDate(when)}</span> : null}</div>
@@ -34,6 +50,18 @@ function Row({ row }) {
     </li>
   );
 }
+
+function Section({ title, testid, children }) {
+  return (
+    <section className="equine-card p-4" data-testid={testid}>
+      <h2 className="font-display text-xl text-equine-ink mb-2">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+const testidOf = (label) => `ledger-view-${label.toLowerCase().replace(/ /g, "-")}`;
+const NONE = <p className="text-[13px] text-equine-inkMuted">None recorded.</p>;
 
 export default function GrantedLedgerView() {
   const { horseId } = useParams();
@@ -67,28 +95,51 @@ export default function GrantedLedgerView() {
     );
   }
   const name = view?.identity?.name || "This horse";
-  const redactions = view?.redactions_applied || [];
+  const hidden = (view?.redactions_applied || []).map((key) => REDACTION_LABELS[key] || words(key));
+  const profile = Object.entries(view?.care_profile || {}).filter(([, value]) => describe(value));
+  const allergies = view?.health?.allergies || [];
   return (
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="ledger-view-page">
       <BackLink />
       <header className="space-y-1">
         <div className="label-eyebrow">{view?.preview ? "Preview of a ledger share" : "Shared ledger"}</div>
         <h1 className="text-3xl font-serif text-equine-ink">{name}</h1>
-        {view?.preview && <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">This is what the person you shared it with sees.</p>}
+        {view?.preview && (
+          <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">
+            {view.share_ended ? "This share has ended, so the person you shared it with no longer sees it. This is what it shows."
+              : "This is what the person you shared it with sees."}
+          </p>
+        )}
         {view?.generated_at && <p className="text-[13px] text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
       </header>
       <div className="equine-card p-4 text-[13px] text-equine-ink space-y-1" data-testid="ledger-view-notice">
         <p>{view?.material_records_notice}</p>
-        <p className="text-equine-inkMuted">{redactions.length ? `Hidden in this share: ${redactions.join(", ")}.` : "Nothing is hidden in this share."}</p>
+        <p className="text-equine-inkMuted">{hidden.length ? `Hidden in this share: ${hidden.join(", ")}.` : "Nothing is hidden in this share."}</p>
       </div>
-      {LISTS.map(([label, pick]) => {
+      <Section title="Care profile" testid="ledger-view-care-profile">
+        {profile.length ? (
+          <dl className="space-y-1 text-[13px]">
+            {profile.map(([key, value]) => (
+              <div key={key}><dt className="inline text-equine-ink">{words(key)}: </dt><dd className="inline text-equine-inkMuted">{describe(value)}</dd></div>
+            ))}
+          </dl>
+        ) : NONE}
+      </Section>
+      <Section title="Allergies" testid="ledger-view-allergies">
+        {allergies.length ? <p className="text-[13px] text-equine-ink">{describe(allergies)}</p> : NONE}
+      </Section>
+      {LISTS.map(([label, pick, key]) => {
         const rows = pick(view || {});
-        if (!Array.isArray(rows) || rows.length === 0) return null;
+        const section = view?.sections?.[key];
         return (
-          <section key={label} className="equine-card p-4" data-testid={`ledger-view-${label.toLowerCase().replace(/ /g, "-")}`}>
-            <h2 className="font-display text-xl text-equine-ink mb-2">{label}</h2>
-            <ul>{rows.map((row, i) => <Row key={row?.id || i} row={row} />)}</ul>
-          </section>
+          <Section key={label} title={label} testid={testidOf(label)}>
+            {Array.isArray(rows) && rows.length ? <ul>{rows.map((row, i) => <Row key={row?.id || i} row={row} />)}</ul> : NONE}
+            {section?.truncated && (
+              <p className="text-[13px] text-equine-inkMuted mt-2" data-testid={`${testidOf(label)}-truncated`}>
+                Showing the latest {section.shown}. Older records aren&apos;t included here.
+              </p>
+            )}
+          </Section>
         );
       })}
     </div>
