@@ -84,10 +84,11 @@ export default function ArenaSchedule() {
   const [linking, setLinking] = useState(null);  // { id, lesson_id, was }: the block whose lesson is being changed
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
   // A released action, accepted reviewed values and a restored draft with nothing held each read the version, then
-  // the rows, again. Only the newest load sets them, so an older response can't show rows the base is newer than.
+  // the rows, again. Only the newest load sets the rows, and only the newest version read sets the base
+  // (useWorkspaceEditor), so an older answer arriving last can't pair new rows with an old base or the reverse.
   const loadRef = useRef(null);
   const loadSeq = useRef(0);
-  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",onRejected:()=>loadRef.current?.(),onReviewAccepted:()=>loadRef.current?.(),onRestore:(saved)=>{if(!saved?.pendingCreate)loadRef.current?.();},form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
+  const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",onRejected:()=>loadRef.current?.(),onReviewAccepted:()=>loadRef.current?.(),onRestore:(saved)=>saved?.pendingCreate?undefined:loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const savingId = actionEditor.busy ? "pending" : null;
   const actionRef = useRef(actionEditor); actionRef.current = actionEditor;
   // The status line sits above the board, out of view from a row further down, so the reason comes to the person too.

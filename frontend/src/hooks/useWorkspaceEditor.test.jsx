@@ -25,3 +25,20 @@ test('a stale source requires viewing and accepting the exact current values wit
   fireEvent.click(screen.getByText('Save'));await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(2));
   expect(api.post.mock.calls[1][1].base_version).toBe('reviewed');expect(api.post.mock.calls[1][1].data).toEqual({name:'my retained input'});
 });
+
+function SourceHarness(){const [form,setForm]=useState({});const e=useWorkspaceEditor({adapter:'admin_facility_editor',subjectId:'facility',form,setForm});opts.editor=e;return <p data-testid="base">{e.disabled?'off':'on'}</p>;}
+test('only the newest version read sets the base: an older answer arriving last is dropped',async()=>{
+  useProtectedDraft.mockImplementation(o=>{opts=o;return {ready:true,status:'ready',preserve:jest.fn().mockResolvedValue(true),complete:jest.fn().mockResolvedValue(true)};});
+  api.get.mockResolvedValue({data:{source_version:'mount'}});
+  api.post.mockResolvedValue({data:{state:'completed',request_id:'x',adapter:'admin_facility_editor',action:'save',result:{id:'1'}}});
+  render(<SourceHarness/>);await waitFor(()=>expect(api.get).toHaveBeenCalled());
+  const late=[];api.get.mockImplementation(()=>new Promise(resolve=>late.push(resolve)));
+  let older,newer;
+  await act(async()=>{older=opts.editor.refreshSource();});
+  await act(async()=>{newer=opts.editor.refreshSource();});
+  await act(async()=>{late[1]({data:{source_version:'newer'}});await newer;});
+  await act(async()=>{late[0]({data:{source_version:'older'}});await older;});
+  await act(async()=>{await opts.editor.execute('save',{});});
+  expect(api.post.mock.calls.at(-1)[1].base_version).toBe('newer');
+});
+
