@@ -101,6 +101,7 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index("dormant_key", unique=True, name="provider_dormancy_one_open",
                                       partialFilterExpression={"dormant_key": {"$type": "string"}})
     await db[COLLECTION].create_index([("status", 1), ("entered_at", 1)], name="provider_dormancy_by_status")
+    await db[COLLECTION].create_index([("horse_ids", 1), ("status", 1)], name="provider_dormancy_by_horse")   # the horse's page
     for collection, field in ACTIVITY[2:]:   # refresh_tokens and provider_visits are indexed by their owners
         await db[collection].create_index([(field, 1), ("created_at", -1)],
                                           name=f"provider_dormancy_{collection}_by_{field}")
@@ -354,7 +355,9 @@ async def _apply_effects(db, row: Dict[str, Any], now: datetime) -> int:
         await _notify(db, owner_id, row, f"{name} has been inactive for a year",
                       f"{name} has not used EquineSync for a year and still has access to {names}. You can end "
                       f"their access in one step. Nothing changes unless you do.",
-                      event="provider_dormancy.owner_notice", link="/providers/dormant",
+                      event="provider_dormancy.owner_notice",
+                      # Their horse's page, which names every horse the one step ends.
+                      link=f"/owner/horses/{min(h['id'] for h in owned)}#provider-dormant",
                       horse_ids=sorted(h["id"] for h in owned))
         told += 1
     await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {
@@ -384,20 +387,22 @@ async def _maybe_end(db, row: Dict[str, Any], now: datetime) -> bool:
         await _notify(db, provider["id"], row, "Welcome back",
                       "Your directory listing was withdrawn while your account was inactive. Submit it again "
                       "and it is listed once a reviewer approves it.",
-                      event="provider_dormancy.ended", link="/service-provider/listing", horse_ids=[])
+                      event="provider_dormancy.ended", link="/dashboard/service-provider", horse_ids=[])
     return True
 
 
 # --- the owner's view and one-step revoke --------------------------------------------------------------
 
-async def _owner_scope(db, user: Dict[str, Any], now: datetime):
+async def _owner_scope(db, user: Dict[str, Any], now: datetime, horse_id: Optional[str] = None):
     """Horses carrying a dormant provider's own grant that this user decides for now, by provider: as their
-    current adult owner, or as a verified guardian of a minor who owns them (``_deciders``, read live)."""
+    current adult owner, or as a verified guardian of a minor who owns them (``_deciders``, read live). With a
+    horse (its page, on every view), only the providers on it, each still with all the horses this user decides."""
     uid = user.get("id")
     if not uid:
         return {}, {}
     by_id: Dict[str, Dict[str, Any]] = {}
-    rows = await db[COLLECTION].find({"status": DORMANT}, {"_id": 0}).to_list(5000)
+    query = {"status": DORMANT, **({"horse_ids": horse_id} if horse_id else {})}
+    rows = await db[COLLECTION].find(query, {"_id": 0}).to_list(5000)
     scope: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         # Live: a provider who is back (or whose account ended) is not offered as dormant, even before
@@ -418,13 +423,13 @@ async def _owner_scope(db, user: Dict[str, Any], now: datetime):
                 by_id[horse["id"]] = horse
                 mine[horse["id"]] = grants[horse["id"]]
                 acting[horse["id"]] = deciders[uid]
-        if mine:
+        if mine and (not horse_id or horse_id in mine):
             scope[row["provider_user_id"]] = {"row": row, "grants": mine, "for": acting}
     return scope, by_id
 
 
-async def owner_view(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    scope, horses = await _owner_scope(db, user, _now())
+async def owner_view(db, user: Dict[str, Any], horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    scope, horses = await _owner_scope(db, user, _now(), horse_id)
     out = []
     for pid, item in sorted(scope.items(), key=lambda kv: kv[1]["row"].get("entered_at") or ""):
         row = item["row"]

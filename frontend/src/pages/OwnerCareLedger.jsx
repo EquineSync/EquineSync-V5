@@ -30,6 +30,7 @@ import EmergencyVetAuthorizationCard from "../components/EmergencyVetAuthorizati
 import StallRestPanel from "../components/StallRestPanel";
 import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
+import OwnerDormantProvidersPanel from "../components/OwnerDormantProvidersPanel";
 import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
@@ -177,7 +178,7 @@ export default function OwnerCareLedger({ purpose = null }) {
 
 function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const { user } = useAuth();
-  const [accessRead, setAccessRead] = useState(0);   // an accepted handover adds a grant: Ledger access reads again
+  const [accessRead, setAccessRead] = useState(0);   // an accepted handover or ended access: Ledger access reads again
   const location = useLocation();
   const origin = new URLSearchParams(location.search).get("from");
   const staffPreview = ["admin", "barn_manager"].includes(user?.role);
@@ -238,6 +239,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {/* FF-46-R009 part C: a provider handing over, for the owner side to answer (hidden while there's none, or the
           feature is off). First of all: it's a decision waiting, and a notice lands on it. */}
       <OwnerHandoverPanel horseId={horseId} onDecided={() => setAccessRead((read) => read + 1)} />
+      {/* FF-46-R009 part A: a provider inactive for a year who can still see this horse. Hidden while there's none. */}
+      <OwnerDormantProvidersPanel horseId={horseId} onEnded={() => setAccessRead((read) => read + 1)} />
       {/* FF-46-R008-F1: the horse's provider visits, and sharing what a provider wrote (hidden while the feature is off).
           Above the panels that load later, and a notice's link must land on it, not where it was a moment before. Only
           a handover row above it, rare and read at the same moment, can move that landing. */}
