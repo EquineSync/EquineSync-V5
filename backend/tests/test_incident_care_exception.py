@@ -5,8 +5,12 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 import pytest
+from fastapi import HTTPException
 
+from core import care_editor_commands
+from core import care_task_outcomes as outcomes
 from core.auth import create_token
+from task_engine import TaskEngine
 
 BARN = "barn_exception"
 TIME = "2026-11-07T08:00:00+00:00"
@@ -184,3 +188,141 @@ def test_the_owner_side_is_told_on_the_timeline(client, world):
     timeline = client.get("/api/horses/h_one/timeline", headers=people["owner"], params={"owner_view": True})
     assert timeline.status_code == 200, timeline.text
     assert [row["event_type"] for row in timeline.json()["items"]] == ["task.skipped"]
+
+
+def test_a_lost_race_answers_409_and_leaves_the_incident_alone(client, world, monkeypatch):
+    db, people = world
+    monkeypatch.setenv(outcomes.ENV, "1")  # the closing claim, which a dose takes anyway once #1198 lands
+    outcomes._claim_index_ready.clear()
+    _task(db)
+    real = TaskEngine.__dict__["_build_completion_doc"]
+
+    def build(*args, **kwargs):
+        doc = real.__func__(*args, **kwargs)
+        db.task_completions.insert_one({**doc, "id": "theirs", "client_completion_id": "their-device",
+                                        "completed_by_user_id": "exc_manager", "outcome": "done", "notes": "",
+                                        outcomes.CLAIM_FIELD: "dose"})
+        monkeypatch.setattr(TaskEngine, "_build_completion_doc", real)
+        return doc
+    monkeypatch.setattr(TaskEngine, "_build_completion_doc", staticmethod(build))
+    assert _except(client, people["groom"]).status_code == 409
+    assert "care_exceptions" not in db.incidents.find_one({"id": "inc_one"})
+
+
+def _fail_the_incident_write_once(monkeypatch):
+    real = care_editor_commands.update_one
+    calls = []
+
+    async def update_one(db, collection, query, updates, **kwargs):
+        if collection == "incidents" and not calls:
+            calls.append(1)
+            raise HTTPException(409, {"code": "care_source_conflict", "message": "changed"})
+        return await real(db, collection, query, updates, **kwargs)
+    monkeypatch.setattr(care_editor_commands, "update_one", update_one)
+
+
+def test_a_retry_recovers_a_skip_whose_incident_write_failed(client, world, monkeypatch):
+    db, people = world
+    _task(db)
+    _fail_the_incident_write_once(monkeypatch)
+    assert _except(client, people["groom"]).status_code == 409
+    assert db.tasks.find_one({"id": "dose"})["status"] == "skipped"
+    retry = _except(client, people["manager"], reason="Other words")  # a colleague picks it up
+    assert retry.status_code == 200, retry.text
+    assert db.task_completions.count_documents({"task_id": "dose"}) == 1
+    entry = db.incidents.find_one({"id": "inc_one"})["care_exceptions"][0]
+    assert entry["reason"] == "Horse injured, vet called" and entry["by_user_id"] == "exc_groom"
+
+
+def test_a_voided_exception_can_be_recorded_again(client, world):
+    db, people = world
+    _task(db)
+    assert _except(client, people["manager"]).status_code == 200
+    assert client.post("/api/tasks/dose/void", headers=people["manager"], json={"reason": "Wrong task"}).status_code == 200
+    again = _except(client, people["manager"])
+    assert again.status_code == 200, again.text
+    assert "duplicate" not in again.json()
+    assert db.tasks.find_one({"id": "dose"})["status"] == "skipped"
+    assert len(db.incidents.find_one({"id": "inc_one"})["care_exceptions"]) == 2
+
+
+def test_two_submits_of_one_exception_write_one_entry(client, world, monkeypatch):
+    db, people = world
+    _task(db)
+    real = care_editor_commands.update_one
+
+    async def update_one(store, collection, query, updates, **kwargs):
+        if collection == "incidents":  # the first request's entry lands just before this one's write
+            db.incidents.update_one({"id": "inc_one"}, {"$push": {"care_exceptions": dict(updates["$push"]["care_exceptions"], id="other")}})
+            monkeypatch.setattr(care_editor_commands, "update_one", real)
+        return await real(store, collection, query, updates, **kwargs)
+    monkeypatch.setattr(care_editor_commands, "update_one", update_one)
+    response = _except(client, people["manager"])
+    assert response.status_code == 200, response.text
+    assert len(db.incidents.find_one({"id": "inc_one"})["care_exceptions"]) == 1
+    assert db.audit_log.count_documents({"action": "incident.care_exception", "resource_id": "inc_one"}) == 0
+
+
+def test_a_retry_after_the_incident_resolved_gets_its_record(client, world):
+    db, people = world
+    _task(db)
+    first = _except(client, people["manager"])
+    db.incidents.update_one({"id": "inc_one"}, {"$set": {"status": "resolved"}})
+    retry = _except(client, people["manager"])
+    assert retry.status_code == 200, retry.text
+    assert retry.json()["care_exception"]["id"] == first.json()["care_exception"]["id"]
+
+
+@pytest.mark.parametrize("who,sees", [("groom", False), ("manager", True)])
+def test_a_lesson_s_stops_go_to_the_people_who_read_the_stop_list(client, world, who, sees):
+    db, people = world
+    _lesson(db)
+    db.safety_stops.insert_one({"id": "stop_one", "barn_id": BARN, "lesson_id": "lesson_one", "subject_type": "rider",
+                                "subject_id": "r_one", "subject_name": "A Minor", "reason": "Fall", "status": "active"})
+    made = _report(client, people["manager"], lesson_id="lesson_one").json()
+    read = client.get(f"/api/incidents/{made['id']}", headers=people[who])
+    assert read.status_code == 200, read.text
+    assert bool(read.json()["safety_stops"]) is sees
+
+
+def test_a_queued_report_with_an_unknown_lesson_is_still_kept(client, world):
+    db, people = world
+    response = _report(client, people["groom"], lesson_id="lesson_gone", client_write_id="queued-report", queued_at=_iso())
+    assert response.status_code == 200, response.text
+    row = db.incidents.find_one({"id": response.json()["id"]})
+    assert row["lesson_id_unmatched"] == "lesson_gone" and "lesson_id" not in row
+
+
+def test_a_quick_add_refused_for_its_lesson_releases_its_claim(client, world):
+    db, people = world
+    _lesson(db)
+    headers = {**people["manager"], "X-Editor-Request-ID": "incident-quick-add"}
+    assert _report(client, headers, lesson_id="lesson_gone").status_code == 404
+    retried = _report(client, headers, lesson_id="lesson_one")
+    assert retried.status_code == 200, retried.text
+
+
+def _rider_report(db):
+    who = _person(db, "exc_rider", "rider")
+    db.incidents.update_one({"id": "inc_one"}, {"$set": {"reported_by_user_id": "exc_rider"}})
+    return who
+
+
+def test_a_reporter_on_another_family_s_horse_doesn_t_read_the_care_it_stopped(client, world):
+    db, people = world
+    _task(db)
+    assert _except(client, people["manager"], substitute_action="Held the dose").status_code == 200
+    who = _rider_report(db)
+    read = client.get("/api/incidents/inc_one", headers=who)
+    listed = client.get("/api/incidents", headers=who)
+    assert read.status_code == listed.status_code == 200, (read.text, listed.text)
+    assert "Held the dose" not in read.text and "Held the dose" not in listed.text
+
+
+def test_the_owner_side_reads_the_care_an_incident_stopped(client, world):
+    db, people = world
+    _task(db)
+    assert _except(client, people["manager"], substitute_action="Held the dose").status_code == 200
+    read = client.get("/api/incidents/inc_one", headers=people["owner"])
+    assert read.status_code == 200, read.text
+    assert read.json()["care_exceptions"][0]["substitute_action"] == "Held the dose"
