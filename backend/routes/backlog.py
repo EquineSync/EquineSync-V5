@@ -25,6 +25,7 @@ from core.permissions import ADMIN_ROLES, STAFF_ROLES, STAFF_ASSIGNMENT_TARGET_R
 from core import launch_migrations
 from pymongo.errors import DuplicateKeyError
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+from core import health_module_fence as health_fence
 from core import barn_scope, billing_access, facility_locations, invoice_aging, payroll_rules, tack_loans, turnout_plans
 from core.training_projection import owner_plan_summary, owner_ride_summary, owner_show_summary, owner_training_summary
 from storage import build_key, get_provider, validate_upload
@@ -1915,6 +1916,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
     @router.get("/feature-modules")
     async def list_modules(user=Depends(get_current_user)):
         rows = []
+        fence = await health_fence.load(db, user, user.get("barn_id") or DEFAULT_BARN_ID)
         for mod in MODULES.values():
             from core.financial_report_projection import financial_read_allowed
             if not can(user, mod["read_permission"]) or (mod["key"] in _FINANCIAL_MODULES and not financial_read_allowed(user)):
@@ -1922,6 +1924,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             query = {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}
             if mod["key"] == automation_access.MODULE:
                 query = automation_access.query(user, query)
+            if fence:
+                query = await fence.scope(db, mod["collection"], query)
             count = await db[mod["collection"]].count_documents(query)
             rows.append({k: v for k, v in mod.items() if k != "collection"} | {"record_count": count})
         return rows
@@ -1954,6 +1958,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         q = {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "archived_at": {"$exists": False}}
         if module_key == automation_access.MODULE:
             q = automation_access.query(user, q)
+        q = await health_fence.scoped(db, user, mod["collection"], q)
         records = await db[mod["collection"]].find(q, {"_id": 0}).sort("updated_at", -1).to_list(501 if module_key == "expenses" else 500)
         if module_key == automation_access.MODULE:
             records = automation_access.project(user, records)
@@ -1984,6 +1989,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         from core.quick_add_commands import refusal_writes_nothing
         async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
             _require_finite_numbers(mod, data)
+            await health_fence.check_new(db, user, mod["collection"], barn_id, data)
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
@@ -2030,6 +2036,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
         if module_key == automation_access.MODULE and existing and not automation_access.visible(user, existing):
             existing = None
+        fence = await health_fence.for_store(db, user, mod["collection"], source_query["barn_id"])
+        if fence and existing and fence.hides(existing):
+            existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
         expected = _expected_record_version(module_key, request, existing)
@@ -2048,6 +2057,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
         _require_finite_numbers(mod, body.data)
+        if fence:
+            fence.check_rename(existing.get("data") or {}, data)
         await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
@@ -2105,6 +2116,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == automation_access.MODULE:source_query = automation_access.query(user, source_query)
         existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
         if module_key == automation_access.MODULE and existing and not automation_access.visible(user, existing):
+            existing = None
+        fence = await health_fence.for_store(db, user, mod["collection"], source_query["barn_id"])
+        if fence and existing and fence.hides(existing):
             existing = None
         if not existing or existing.get("archived_at"):
             raise HTTPException(404, "Current record not found")
@@ -2394,7 +2408,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
 
         if "health-reminders" in sources:
             rows = await db.health_reminders.find(
-                {"barn_id": barn_id, "archived_at": {"$exists": False}},
+                await health_fence.scoped(db, user, "health_reminders",
+                                          {"barn_id": barn_id, "archived_at": {"$exists": False}}),
                 {"_id": 0},
             ).sort("data.due_date", 1).to_list(500)
             for record in rows:
@@ -2693,16 +2708,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         today_key = datetime.now(timezone.utc).date().isoformat()
 
-        health_due = await db.health_reminders.count_documents({
+        health_due = await db.health_reminders.count_documents(await health_fence.scoped(db, user, "health_reminders", {
             "barn_id": barn_id,
             "archived_at": {"$exists": False},
             "data.status": {"$in": ["due", "expired"]},
-        })
-        open_injuries = await db.injury_lameness_cases.count_documents({
-            "barn_id": barn_id,
-            "archived_at": {"$exists": False},
-            "data.status": {"$in": ["open", "monitoring", "vet_called"]},
-        })
+        }))
+        open_injuries = await db.injury_lameness_cases.count_documents(await health_fence.scoped(
+            db, user, "injury_lameness_cases", {
+                "barn_id": barn_id,
+                "archived_at": {"$exists": False},
+                "data.status": {"$in": ["open", "monitoring", "vet_called"]},
+            }))
         open_staff_tasks = await db.staff_task_assignments.count_documents({
             "barn_id": barn_id,
             "archived_at": {"$exists": False},
@@ -2913,6 +2929,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             q["$or"] = share_clauses
         elif role not in ("admin", "barn_manager", "trainer"):  # audit finding 17: providers read through grants
             raise HTTPException(403, "Permission denied")
+        if role not in ("horse_owner", "parent"):
+            q = await health_fence.scoped(db, user, "health_documents", q)
         rows = await db.health_documents.find(q, {"_id": 0}).sort("updated_at", -1).to_list(100)
         return rows
 
@@ -2932,6 +2950,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             weight_q["$or"] = [{"horse_id": horse_filter}, {"data.horse_id": horse_filter}]
         elif role not in ("admin", "barn_manager", "trainer"):  # audit finding 17: providers read through grants
             raise HTTPException(403, "Permission denied")
+        else:
+            reminder_q = await health_fence.scoped(db, user, "health_reminders", reminder_q)
+            weight_q = await health_fence.scoped(db, user, "weight_condition_entries", weight_q)
 
         reminders = await db.health_reminders.find(reminder_q, {"_id": 0}).sort("data.due_date", 1).to_list(100)
         weight_entries = await db.weight_condition_entries.find(weight_q, {"_id": 0}).sort("data.recorded_at", -1).to_list(100)
@@ -3409,7 +3430,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID},
             {"_id": 0},
         ).sort("created_at", -1).to_list(250)
-        return [row for row in rows if automation_access.audit_visible(user, row)]
+        fence = await health_fence.load(db, user, user.get("barn_id") or DEFAULT_BARN_ID)
+        return [row for row in rows if automation_access.audit_visible(user, row)
+                and not (fence and fence.hides_audit(row))]
 
     @router.get(
         "/reports/backlog-dashboard",
@@ -3429,7 +3452,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 _expense_report_rows(expenses[:_REPORT_LIMIT]), as_of=as_of,
                 truncated=len(raw)>_REPORT_LIMIT or len(expenses)>_REPORT_LIMIT)
         stall_rows = await db.stall_assignments.find({"barn_id": barn_id}, {"_id": 0}).to_list(500)
-        health_due = await db.health_reminders.count_documents({"barn_id": barn_id, "data.status": {"$in": ["due", "expired"]}})
+        health_due = await db.health_reminders.count_documents(await health_fence.scoped(
+            db, user, "health_reminders", {"barn_id": barn_id, "data.status": {"$in": ["due", "expired"]}}))
         occupied = sum(1 for s in stall_rows if (s.get("data") or {}).get("status") == "occupied")
         return {"occupancy": {"occupied": occupied, "total_stalls": len(stall_rows)}, "financial": financial,
                 "health": {"due_or_expired": health_due}, "exports": {"excel": "export_ready", "pdf": "export_ready"}}
@@ -3482,6 +3506,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         for mod in selected:
             query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
             if mod["key"] == automation_access.MODULE:query = automation_access.query(user, query)
+            query = await health_fence.scoped(db, user, mod["collection"], query)
             def project(batch, mod=mod):
                 return automation_access.project(user, batch) if mod["key"] == automation_access.MODULE else batch
             records, covered = await selection.select_records(
