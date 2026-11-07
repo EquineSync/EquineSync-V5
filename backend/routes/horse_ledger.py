@@ -651,7 +651,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ]
         med_logs = [
             m async for m in db.medication_logs.find(
-                {"horse_id": horse_id}, {"_id": 0, "corrections": 0},  # the words a correction replaced stay with barn staff
+                {"horse_id": horse_id}, {"_id": 0},
             ).sort("created_at", -1).limit(50)
         ]
         vet_records = [
@@ -2787,7 +2787,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # sections, not the owner-safe projection.
         care_sections = await build_owner_full_care_summary(db, horse)
         meds = await db.medications.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
-        med_logs = await db.medication_logs.find({"horse_id": horse_id}, {"_id": 0, "corrections": 0}).sort("created_at", -1).to_list(50)
+        med_logs = await db.medication_logs.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(50)
         vet_records = await db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(20)
         injuries = await db.injuries.find({"horse_id": horse_id, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
         wellness = await db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(10)

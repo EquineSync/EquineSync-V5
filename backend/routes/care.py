@@ -114,7 +114,7 @@ class MedLogIn(BaseModel):
 class MedLogPatchIn(BaseModel):
     scheduled_time: Optional[str] = None
     status: Optional[str] = None
-    notes: Optional[str] = None
+    notes: Optional[str] = Field(None, max_length=5000)  # a correction stores it twice, and the row can't outgrow Mongo
     allow_schedule_conflict: bool = False
     reason: Optional[str] = Field(None, max_length=500)
 
@@ -246,8 +246,11 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 "before": {key: existing.get(key) for key in after}, "after": after}
 
     def _med_log_for_reader(row: Dict, user) -> Dict:
-        """A correction can exist because a note was wrong, so the words it replaced stay with barn staff."""
-        return row if barn_scope.is_barn_staff(user) else {k: v for k, v in row.items() if k != "corrections"}
+        """The owner sees how a record changed (founder, 31 Oct 2026; FD-28). A provider's read is grant-scoped to the record
+        as it stands, so what it replaced and why stay out of it."""
+        if not is_provider_user(user):
+            return row
+        return {k: v for k, v in row.items() if k not in ("corrections", "void_reason")}
 
     async def _write_med_log_correction(user, existing: Dict, op: Dict) -> None:
         """Against the version read: two corrections made at once can't each record a stale "before"."""
@@ -616,8 +619,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 updates[key] = incoming[key]
         if not updates:
             raise HTTPException(422, "No editable fields supplied")
+        changed = ("status", "scheduled_time", "notes", "schedule_conflict_state", "schedule_conflict_details")
         correction = _med_log_correction(existing, user, action="corrected", reason=reason,
-                                         after={k: v for k, v in updates.items() if k in ("status", "scheduled_time", "notes")})
+                                         after={k: updates.get(k) for k in changed if k in updates or k in unset})
         updates["amended_at"] = _iso(_now_utc())
         updates["amended_by_user_id"] = user.get("id")
         op = {"$set": updates, "$push": {"corrections": correction}}

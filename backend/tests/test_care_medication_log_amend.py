@@ -278,17 +278,74 @@ def test_a_correction_made_against_a_stale_read_is_refused(client, app_database,
     assert row["notes"] == "theirs" and row["scheduled_time"] == "2026-09-02T08:00:00+00:00" and "corrections" not in row
 
 
-def test_someone_outside_barn_staff_never_sees_the_words_a_correction_replaced(client, app_database):
-    headers, horse_id, med_id, log_id = _seeded(app_database)
-    app_database.medication_logs.update_one({"id": log_id}, {"$set": {"notes": "a private slip"}})
-    assert client.patch(f"/api/medication-logs/{log_id}", headers=headers, json={"notes": "corrected", "reason": "wrong words"}).status_code == 200
+def test_a_void_made_against_a_stale_read_is_refused_and_leaves_no_audit(client, app_database, monkeypatch):
+    from routes import care
+    headers, horse_id, _, log_id = _seeded(app_database, status="given")
+    real = care.is_provider_user
+
+    def another_correction_lands_first(user):
+        app_database.medication_logs.update_one({"id": log_id}, {"$set": {"amended_at": uuid.uuid4().hex}})
+        return real(user)
+
+    monkeypatch.setattr(care, "is_provider_user", another_correction_lands_first)
+    response = client.post(f"/api/medication-logs/{log_id}/void", headers=headers, json={"reason": "duplicate entry"})
+
+    assert response.status_code == 409, response.text
+    assert app_database.medication_logs.find_one({"id": log_id})["status"] == "given"
+    assert app_database.horse_ledger_audit.count_documents({"horse_id": horse_id, "action": "voided"}) == 0
+
+
+def test_moving_off_an_accepted_conflict_keeps_that_it_was_accepted(client, app_database):
+    headers, _, _, log_id = _seeded(app_database)
+    app_database.medication_logs.update_one({"id": log_id}, {"$set": {"schedule_conflict_state": "override_accepted",
+                                                                      "schedule_conflict_details": {"state": "override_accepted"}}})
+
+    response = client.patch(f"/api/medication-logs/{log_id}", headers=headers,
+                            json={"scheduled_time": "2026-09-02T13:00:00+00:00", "reason": "moved clear of the overlap"})
+
+    assert response.status_code == 200, response.text
+    assert "schedule_conflict_state" not in response.json()
+    [entry] = app_database.medication_logs.find_one({"id": log_id})["corrections"]
+    assert entry["before"]["schedule_conflict_state"] == "override_accepted"
+    assert entry["after"]["schedule_conflict_state"] is None
+
+
+def test_a_note_too_long_to_keep_twice_is_refused(client, app_database):
+    headers, _, _, log_id = _seeded(app_database)
+    response = client.patch(f"/api/medication-logs/{log_id}", headers=headers, json={"notes": "x" * 5001, "reason": "too long"})
+    assert response.status_code == 422
+    assert "corrections" not in app_database.medication_logs.find_one({"id": log_id})
+
+
+def _owned(app_database, headers, horse_id, log_id):
     owner = _headers(app_database, user_id="med_owner", role="horse_owner")
     app_database.horses.update_one({"id": horse_id}, {"$set": {"owner_id": "med_owner"}})
+    app_database.medication_logs.update_one({"id": log_id}, {"$set": {"horse_id": horse_id, "created_at": _iso(), "notes": "first words"}})
+    return owner
+
+
+def test_the_owner_sees_how_a_record_changed(client, app_database):
+    """Founder, 31 Oct 2026: everything about the owner's horse's care is visible to them (FD-28)."""
+    headers, horse_id, med_id, log_id = _seeded(app_database)
+    owner = _owned(app_database, headers, horse_id, log_id)
+    assert client.patch(f"/api/medication-logs/{log_id}", headers=headers, json={"notes": "corrected", "reason": "wrong words"}).status_code == 200
 
     rows = client.get("/api/medication-logs", headers=owner, params={"medication_id": med_id})
 
     assert rows.status_code == 200 and [r["id"] for r in rows.json()] == [log_id]
-    assert "corrections" not in rows.json()[0] and "a private slip" not in rows.text
+    [entry] = rows.json()[0]["corrections"]
+    assert (entry["reason"], entry["before"]) == ("wrong words", {"notes": "first words"})
+
+
+def test_the_owners_ledger_carries_the_same_history(client, app_database):
+    headers, horse_id, _, log_id = _seeded(app_database)
+    owner = _owned(app_database, headers, horse_id, log_id)
+    assert client.patch(f"/api/medication-logs/{log_id}", headers=headers, json={"notes": "corrected", "reason": "wrong words"}).status_code == 200
+
+    ledger = client.get(f"/api/horse-ledger/{horse_id}/owner-summary", headers=owner)
+
+    assert ledger.status_code == 200, ledger.text
+    assert "wrong words" in ledger.text
 
 
 def test_barn_staff_read_the_corrections(client, app_database):
@@ -296,15 +353,3 @@ def test_barn_staff_read_the_corrections(client, app_database):
     assert client.patch(f"/api/medication-logs/{log_id}", headers=headers, json={"notes": "corrected", "reason": "wrong words"}).status_code == 200
     rows = client.get("/api/medication-logs", headers=headers, params={"medication_id": med_id}).json()
     assert rows[0]["corrections"][0]["reason"] == "wrong words"
-
-
-def test_the_ledger_never_shows_the_words_a_correction_replaced(client, app_database):
-    headers, horse_id, _, log_id = _seeded(app_database)
-    app_database.medication_logs.update_one({"id": log_id}, {"$set": {"horse_id": horse_id, "created_at": _iso(),
-                                                                      "notes": "a private slip"}})
-    assert client.patch(f"/api/medication-logs/{log_id}", headers=headers, json={"notes": "corrected", "reason": "wrong words"}).status_code == 200
-
-    ledger = client.get(f"/api/horse-ledger/{horse_id}", headers=headers)
-
-    assert ledger.status_code == 200, ledger.text
-    assert "corrected" in ledger.text and "a private slip" not in ledger.text
