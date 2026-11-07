@@ -354,7 +354,7 @@ async def _apply_effects(db, row: Dict[str, Any], now: datetime) -> int:
                                  for h in owned))
         await _notify(db, owner_id, row, f"{name} has been inactive for a year",
                       f"{name} has not used EquineSync for a year and still has access to {names}. You can end "
-                      f"their own access in one step; until then, it stays.",
+                      f"their own access in one step.",
                       event="provider_dormancy.owner_notice",
                       # Their horse's page, which names every horse the one step ends.
                       link=f"/owner/horses/{min(h['id'] for h in owned)}#provider-dormant",

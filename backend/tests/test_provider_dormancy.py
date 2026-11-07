@@ -164,7 +164,7 @@ def test_one_horses_read_shows_the_provider_with_every_horse_one_step_ends(clien
     [item] = client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h1"}).json()["items"]
     assert item["provider_user_id"] == VET
     assert [row["horse_name"] for row in item["horses"]] == ["Bella", "Duke"]     # the one step ends both
-    assert client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h4"}).json() == {"items": []}   # not their horse
+    assert client.get(MINE, headers=h(OWNER), params={"horse_id": "do-h4"}).json() == {"items": []}   # not on this horse
     assert client.get(MINE, headers=h(STRANGER), params={"horse_id": "do-h1"}).json() == {"items": []}   # not theirs to decide
     assert client.get(MINE, headers=h(OWNER), params={"horse_id": ""}).json() == {"items": []}   # no horse, not every horse
 
