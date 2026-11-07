@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { ArrowLeft } from "lucide-react";
-import { api, fmtDate } from "../lib/api";
+import { api, fmtDate, fmtDateTime } from "../lib/api";
 import FeatureHomeTitle from "../components/FeatureHomeTitle";
 import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
@@ -353,6 +353,101 @@ function ItemRow({ stay, item, userId, onSaved }) {
   );
 }
 
+// FF-12-R008: management corrects a recorded arrival or departure, with the reason. The original stays in the record, and
+// everyone who can read the case sees that it was corrected; who corrected it and why is for the people who hold the record.
+const pad = (n) => String(n).padStart(2, "0");
+const localInput = (iso) => {
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? "" : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+};
+
+export function StayCorrections({ stay, userId, onSaved, onReload }) {
+  const event = stay[stay.kind];
+  const noun = stay.kind === "departure" ? "departure" : "arrival";
+  const key = `${userId}:${stay.id}:correct`;
+  // The record is the base, so the draft holds only what the person typed and a field they didn't touch follows the
+  // record. It's keyed to the recorded event itself, not the case's version, which every checklist edit moves: a reload
+  // sets the draft aside only when the record it corrects has changed, and says so.
+  const base = { actual_at: event ? localInput(event.actual_at) : "", location: event?.location || "", reason: "" };
+  const recorded = event ? `${event.actual_at}|${event.location || ""}|${(stay.corrections || []).length}` : "none";
+  const [draft, setDraft, discard, setAside] = usePrivateDraft(key, base, recorded);
+  const [opened, setOpened] = useState(false);
+  const [working, setWorking] = useState(false);
+  const [error, setError] = useState(null);
+  const [conflict, setConflict] = useState(false);
+  const corrections = stay.corrections || [];
+  if (!event || (!stay.can_correct && !corrections.length)) return null;
+
+  const start = () => setOpened(true);
+  const save = async () => {
+    const body = { version: stay.version, reason: draft.reason.trim() };
+    // Compared as the person sees it, so an untouched time never moves (an hour repeated when clocks go back included).
+    if (draft.actual_at !== base.actual_at) {
+      const at = new Date(draft.actual_at);
+      if (Number.isNaN(at.getTime())) { setError(`Enter when the horse ${noun === "arrival" ? "arrived" : "left"}.`); return; }
+      body.actual_at = at.toISOString();
+    }
+    if (draft.location.trim() !== base.location) body.location = draft.location.trim();
+    if (!("actual_at" in body) && !("location" in body)) { setError("Change the time or the place to correct it."); return; }
+    setWorking(true);
+    setError(null);
+    try {
+      const response = await api.post(`${HOME}/${stay.id}/corrections`, { request_id: attemptId(key, { ...body, version: undefined }), ...body });
+      discard();
+      attemptDone(key);
+      setOpened(false);
+      onSaved(response.data);
+    } catch (e) {
+      setConflict(e?.response?.status === 409);
+      setError(errorText(e, "Not saved. Your entry is kept here; try again."));
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  return (
+    <section className="space-y-2 text-[13px]" data-testid="horse-stay-corrections">
+      {corrections.length ? (
+        <ul className="space-y-1 text-equine-inkMuted" data-testid="horse-stay-correction-history">
+          {corrections.map((c, i) => (
+            <li key={`${c.at}-${i}`}>
+              Corrected {fmtDate(c.at)}{c.by_name ? ` by ${c.by_name}` : ""}: it was recorded as {fmtDateTime(c.previous?.actual_at)}
+              {c.previous?.location ? ` at ${c.previous.location}` : ""}.{c.reason ? ` Reason: ${c.reason}` : ""}
+            </li>
+          ))}
+        </ul>
+      ) : null}
+      {setAside && !opened ? (
+        <p className="text-[12px] text-equine-inkMuted" data-testid="horse-stay-correct-set-aside">
+          The recorded {noun} changed since your unsaved correction, so it was set aside. Check the record before correcting it again.
+        </p>
+      ) : null}
+      {stay.can_correct && !opened ? (
+        <button type="button" className={button} data-testid="horse-stay-correct-open" onClick={start}>Correct the {noun}</button>
+      ) : null}
+      {stay.can_correct && opened ? (
+        <fieldset className="rounded border border-equine-silver/20 p-3 space-y-2" data-testid="horse-stay-correct-form">
+          <legend className="text-equine-ink">Correct the recorded {noun}</legend>
+          <p className="text-[12px] text-equine-inkMuted">The original stays in the record with your reason. The owner, management and care staff are told.</p>
+          <input type="datetime-local" className={input} aria-label={noun === "arrival" ? "Arrived at" : "Left at"} value={draft.actual_at}
+            data-testid="horse-stay-correct-at" onChange={(e) => setDraft({ actual_at: e.target.value })} />
+          <input className={input} aria-label="Where" maxLength={200} value={draft.location} data-testid="horse-stay-correct-location"
+            onChange={(e) => setDraft({ location: e.target.value })} />
+          <textarea className={input} rows={2} aria-label="Reason for the correction" placeholder="Why it's being corrected" maxLength={500}
+            value={draft.reason} data-testid="horse-stay-correct-reason" onChange={(e) => setDraft({ reason: e.target.value })} />
+          <button type="button" className={button} disabled={working || !draft.reason.trim()} data-testid="horse-stay-correct-save" onClick={save}>
+            {working ? "Saving…" : "Save the correction"}
+          </button>
+          {error ? <p role="alert" className="text-[12px] text-equine-ink">{error}</p> : null}
+          {conflict ? (
+            <button type="button" className={button} onClick={onReload} data-testid="horse-stay-correct-reload">Show the current record</button>
+          ) : null}
+        </fieldset>
+      ) : null}
+    </section>
+  );
+}
+
 function ArrivalForm({ stay, userId, onSaved, onReload }) {
   const key = `${userId}:${stay.id}:arrival`;
   const [draft, setDraft, discard] = usePrivateDraft(key,
@@ -487,6 +582,7 @@ export function HorseStayDetail() {
         </section>
       ) : stay.can_record_arrival ? <ArrivalForm stay={stay} userId={userId} onSaved={setStay} onReload={reload} /> : null}
       {stay.kind === "departure" ? <DeparturePanel stay={stay} userId={userId} onSaved={setStay} onReload={reload} /> : null}
+      <StayCorrections stay={stay} userId={userId} onSaved={setStay} onReload={reload} />
       {stay.stages.map((stage) => (
         <section key={stage.stage} className="space-y-2">
           <h2 className="label-eyebrow">{STAGE_COPY[stage.stage] || stage.stage}</h2>
