@@ -1,7 +1,7 @@
 import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { sealRecovery } from "../lib/recoveryLifecycle";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import HorseProfile from "./HorseProfile";
 import { api } from "../lib/api";
 
@@ -188,3 +188,33 @@ test("FF-06-R002: a tab chosen before the server answers stays chosen", async ()
   expect(await screen.findByTestId("tab-identity")).toBeInTheDocument();
   expect(screen.getByText("Bute")).toBeInTheDocument();   // still on Medications
 });
+
+
+function Where() {
+  const { search } = useLocation();
+  return <div data-testid="where">{search}</div>;
+}
+
+const mountAt = (path) => render(
+  <MemoryRouter initialEntries={[path]}>
+    <Routes><Route path="/horses/:id" element={<><HorseProfile /><Where /></>} /></Routes>
+  </MemoryRouter>,
+);
+
+test("FF-06-R009: a tab is part of the address, so a link can open it and Back keeps it", async () => {
+  serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=relationships");
+  expect(await screen.findByTestId("stub-relationships")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("tab-timeline"));
+  expect(screen.getByTestId("where")).toHaveTextContent("?tab=timeline");
+  expect(await screen.findByTestId("stub-timeline")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("tab-overview"));
+  expect(screen.getByTestId("where")).toBeEmptyDOMElement();
+});
+
+test("FF-07-R009: management reaches the horse's transfers from its page", async () => {
+  serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=owner");
+  expect(await screen.findByTestId("horse-transfers-link")).toHaveAttribute("href", "/horse-transfers?horse_id=h-1");
+});
+

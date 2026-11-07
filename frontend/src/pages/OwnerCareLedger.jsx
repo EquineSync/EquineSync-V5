@@ -13,7 +13,8 @@ import useCareRead from "../hooks/useCareRead";
 import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams, useLocation } from "react-router-dom";
+import { Link, useParams, useLocation, useNavigate } from "react-router-dom";
+import { returnTargetFor } from "../lib/navigationOrigin";
 import { api, activeBarn, fmtDate, fmtTime, fmtDateTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
@@ -179,6 +180,8 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   const { user } = useAuth();
   const [accessRead, setAccessRead] = useState(0);   // an accepted handover adds a grant: Ledger access reads again
   const location = useLocation();
+  const cameFrom = returnTargetFor(location);   // FF-06-R009: Back returns to the page this was opened from
+  const navigate = useNavigate();
   const origin = new URLSearchParams(location.search).get("from");
   const staffPreview = ["admin", "barn_manager"].includes(user?.role);
   const purpose = staffPreview ? null : requestedPurpose;
@@ -225,7 +228,15 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-care-ledger">
       {requestNotice && <p role="status">{requestNotice}</p>}
-      <Link to={backTo} className="inline-block underline underline-offset-4 min-h-[44px] py-2">{backLabel}</Link>
+      <Link to={cameFrom?.origin ? cameFrom.to : backTo} state={cameFrom?.origin ? { appBack: true } : undefined}
+        onClick={(event) => {
+          // As BackLink does: through history when the origin is entries back, so no new entry offers a way "back" here.
+          if (!cameFrom?.origin || !cameFrom.steps || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          navigate(-cameFrom.steps);
+        }}
+        className="inline-block underline underline-offset-4 min-h-[44px] py-2" data-testid="owner-care-back">
+        {!cameFrom?.origin || cameFrom.to.split(/[?#]/)[0] === backTo ? backLabel : "Back"}</Link>
       <header className="space-y-2">
         <div className="label-eyebrow">{purpose ? "This horse" : "Care ledger"}</div>
         <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><Link to={backTo} title="Open this feature's home" data-testid="feature-home-title" className="rounded-sm hover:underline underline-offset-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-4">{purpose?.title || "This horse's care"}</Link></h1>
@@ -316,21 +327,21 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       />
 
       {/* FF-06-R004: the passport as one projection (hidden unless HLC_FEATURES=passport_projection) */}
-      <HorsePassportView horseId={horseId} purpose="owner_view" />
+      <div id="passport"><HorsePassportView horseId={horseId} purpose="owner_view" /></div>
 
       {/* G1 WS-E: stall rest and care-plan changes, as the owner may see them */}
       <StallRestPanel horseId={horseId} readOnly />
       <CarePlanChangesPanel horseId={horseId} ownerView />
 
       {/* FF-07-R001: everyone this horse is related to, in one read (hidden unless the viewer may see it) */}
-      <section data-testid="owner-relationships-section" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+      <section data-testid="owner-relationships-section" className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden">
         <HorseRelationshipsPanel horseId={horseId} />
       </section>
 
       {/* FD-2026-09-09-08: leasee access, owner oversight (hidden unless the viewer may see it) */}
       <section
         data-testid="owner-leasee-access-section"
-        className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+        className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden"
       >
         <LeaseeGrantsPanel horseId={horseId} />
         {/* FF-07-R002 slice R: the lessee's planned rides (hidden while the feature is off) */}
@@ -342,7 +353,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {/* FD-2026-09-09-27 / -28: who else may read this horse's ledger; the owner decides and may end any access */}
       <section
         data-testid="owner-ledger-access-section"
-        className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4"
+        className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 empty:hidden"
       >
         <HorseLedgerAccessPanel key={accessRead} horseId={horseId} />
       </section>
