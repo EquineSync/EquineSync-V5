@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import math
 import mimetypes
 import os
@@ -23,6 +24,7 @@ from services.ai_output_schema import schema_for
 from services.ai_file_cleanup import AIFileCleanupStateError, AIFileCleanupConflict
 
 
+logger = logging.getLogger(__name__)
 DEFAULT_MODEL = os.environ.get("OPENAI_EXTRACTION_MODEL", "gpt-4.1-mini")
 OPENAI_RESPONSES_URL = "https://api.openai.com/v1/responses"
 OPENAI_FILES_URL = "https://api.openai.com/v1/files"
@@ -103,15 +105,16 @@ def ai_live_extraction_verification_snapshot(
     api_key = source.get("OPENAI_API_KEY", "")
     proof_enabled = source.get("RUN_AI_LIVE_EXTRACTION_PROOF") == "1"
     api_key_configured = bool((api_key or "").strip())
+    model = source.get("OPENAI_EXTRACTION_MODEL", DEFAULT_MODEL)
 
     return {
         "provider": "openai",
         "activation_target": "live_extraction_verification",
         "api_key_mode": openai_api_key_mode(api_key),
-        "model": source.get("OPENAI_EXTRACTION_MODEL", DEFAULT_MODEL),
+        "model": model,
         "proof_enabled": proof_enabled,
         "api_key_configured": api_key_configured,
-        "ready_to_run_live_proof": proof_enabled and api_key_configured,
+        "ready_to_run_live_proof": proof_enabled and api_key_configured and shape_for(model) is not None,
         "draft_only": True,
         "review_required": True,
         "official_record_save_enabled": False,
@@ -276,21 +279,29 @@ def image_request_text(source_type: str, prompt: str) -> str:
 # not asked about, so a good read isn't a chore; anything less, or a certificate only the text gives away, is.
 VET_NAME_QUESTION = ("AI has trouble reading vet names on Coggins and health certificates. "
                      "What is the veterinarian's name on this one?")
-_CERTIFICATE_WORDS = {"coggins": re.compile(r"\bcoggins\b|equine infectious an(a)?emia|\bEIA\b", re.IGNORECASE),
-                      "health_certificate": re.compile(r"health certificate|certificate of veterinary inspection|\bCVI\b", re.IGNORECASE)}
+_CERTIFICATE_WORDS = {
+    "coggins": re.compile(r"\bcoggin'?s?\b|equine\s+infectious\s+an(a)?emia|\bEIA\b|\bAGID\b", re.IGNORECASE),
+    "health_certificate": re.compile(r"health\s+cert(ificate)?\b|certificate\s+of\s+(veterinary\s+inspection|health)|\bI?CVI\b", re.IGNORECASE),
+}
+
+
+def _certificate_type(text: Any) -> Optional[str]:
+    words = text.replace("_", " ") if isinstance(text, str) else ""
+    return next((name for name, pattern in _CERTIFICATE_WORDS.items() if pattern.search(words)), None)
 
 
 def _certificate(raw: Any, observations: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Which certificate this is, by the model or by the words it read, and whether its vet's name can be relied on."""
-    raw = raw if isinstance(raw, dict) else {}
-    kind = raw.get("type") if raw.get("type") in _CERTIFICATE_WORDS else None
-    if not kind:
-        read = " ".join(row["text"] for row in observations)
-        kind = next((name for name, words in _CERTIFICATE_WORDS.items() if words.search(read)), None)
+    """Which certificate this is, and whether its vet's name can be relied on. The model read the whole document, so its
+    answer stands, including "neither": a note can say "Coggins due in March". The words only stand in when it gave none."""
+    if isinstance(raw, dict) and "type" in raw:
+        kind = _certificate_type(raw["type"])
+    else:
+        raw = {}
+        kind = _certificate_type(" ".join(row["text"] for row in observations))
     if not kind:
         return None
     name = raw.get("veterinarian_name")
-    name = name.strip()[:200] if isinstance(name, str) and name.strip() else None
+    name = name.strip()[:200] if isinstance(name, str) and name.strip() and not name.strip().lower().startswith("as written") else None
     return {"type": kind, "veterinarian_name": name, "veterinarian_name_clear": bool(name and raw.get("veterinarian_name_clear") is True)}
 
 
@@ -315,7 +326,7 @@ def output_schema_hint(source_type: str) -> str:
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "care_plan_change", "administration", "care_completion", "assignment", "notification"], "care_evidence": {
             "observations": [{"text": "Exact visible text or cautious visual observation", "horse_text": None,
                 "uncertainties": ["Do not identify the horse or choose an instruction"]}],
-            "certificate": {"type": "coggins, health_certificate, or null if this is neither", "veterinarian_name": "As written, or null if it cannot be read", "veterinarian_name_clear": False},
+            "certificate": {"type": "coggins, health_certificate, or null if this document is neither", "veterinarian_name": "As written, or null if it cannot be read. veterinarian_name_clear is true only if every letter is plainly legible", "veterinarian_name_clear": False},
             "selected_horse": None, "selected_dose": None, "care_performed": False}})
     if source_type == "shift_briefing":
         return json.dumps({"draft_only": True, "review_required": True, **COMMON_REVIEW_FIELDS, "blocked_actions": [*AI_BLOCKED_ACTIONS, "task_change", "assignment", "notification", "message_send"], "shift_briefing": {
@@ -1174,6 +1185,10 @@ class OpenAIDraftExtractor:
     def configured(self) -> bool:
         return bool(self.api_key) and self.shape is not None
 
+    def can_delete(self) -> bool:
+        """Removing a file already held at the provider needs only the key: a bad model name must not strand it."""
+        return bool(self.api_key)
+
     def _request(self, source_type: str, content: List[Dict[str, Any]]) -> Dict[str, Any]:
         """The Responses request for this model (services/ai_model_shapes)."""
         shape = self.shape
@@ -1260,7 +1275,7 @@ class OpenAIDraftExtractor:
         for item in output:
             if not isinstance(item, dict):
                 raise _invalid_provider_output()
-            if "status" in item and item["status"] != "completed":
+            if item.get("status") not in (None, "completed"):  # a reasoning item may carry a null status
                 raise AIProviderResultNotReady(
                     "AI provider output is not complete",
                     failure_category="provider_incomplete" if item["status"] == "incomplete" else None,
@@ -1539,6 +1554,8 @@ class OpenAIDraftExtractor:
         attempted_methods: list[str],
     ) -> Dict[str, Any]:
         payload = json.loads(output_schema_hint(source_type))
+        if isinstance(payload.get("care_evidence"), dict):
+            payload["care_evidence"].pop("certificate", None)
         payload.update({
             "draft_only": True,
             "review_required": True,
@@ -1583,4 +1600,10 @@ EXTRACTORS = {"openai": OpenAIDraftExtractor}
 def build_extractor(model: str = DEFAULT_MODEL):
     """The extractor for the configured model. Unknown models get one that reads as not configured."""
     shape = shape_for(model)
-    return EXTRACTORS.get(shape.provider if shape else "openai", OpenAIDraftExtractor)(model=model)
+    extractor_class = EXTRACTORS.get(shape.provider) if shape else None
+    if extractor_class:
+        return extractor_class(model=model)
+    logger.error("OPENAI_EXTRACTION_MODEL names a model with no usable request shape, so drafts are refused: %r", model)
+    extractor = OpenAIDraftExtractor(model=model)
+    extractor.shape = None  # a provider with no class must not be sent to this one
+    return extractor

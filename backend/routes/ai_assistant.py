@@ -1575,7 +1575,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             raise HTTPException(404, "AI draft job not found")
         if job.get("workflow_id"):
             raise HTTPException(409, {"code": "workflow_cleanup_required", "message": "This File is governed by its workflow cleanup journal."})
-        if not isinstance(extractor, OpenAIDraftExtractor) or not extractor.configured():
+        if not isinstance(extractor, OpenAIDraftExtractor) or not extractor.can_delete():
             raise HTTPException(503, "Provider cleanup is unavailable; existing state is retained")
         try:
             current = await JobFileCleanup(db, job).attempt(body.request_id, extractor.delete_remote_file)

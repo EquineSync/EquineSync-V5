@@ -2,6 +2,10 @@
 service forward or back. No provider, network or Mongo."""
 import asyncio
 import json
+import os
+from pathlib import Path
+import subprocess
+import sys
 
 import pytest
 from fastapi.testclient import TestClient
@@ -95,13 +99,98 @@ def test_a_model_with_no_shape_reads_as_not_configured_and_nothing_is_sent():
     assert made.status_code == 503 and made.json()["detail"]["code"] == "ai_provider_not_configured"
 
 
+LUNA_BODY = {"id": "resp_1", "object": "response", "status": "completed", "model": "gpt-6-luna", "incomplete_details": None, "error": None,
+             "output": [{"id": "rs_1", "type": "reasoning", "summary": [], "status": None},
+                        {"id": "msg_1", "type": "message", "role": "assistant", "status": "completed",
+                         "content": [{"type": "output_text", "text": '{"care_evidence": {"observations": [{"text": "Two scoops"}]}, "review_questions": ["Which horse?"]}',
+                                      "annotations": []}]}],
+             "usage": {"input_tokens": 700, "output_tokens": 300, "output_tokens_details": {"reasoning_tokens": 120}}}
+
+
+@pytest.mark.parametrize("status", [None, "completed"], ids=["null", "completed"])
+def test_a_reasoning_item_does_not_stop_a_finished_draft(status):
+    body = json.loads(json.dumps(LUNA_BODY))
+    body["output"][0]["status"] = status
+    parsed = OpenAIDraftExtractor(api_key="synthetic-offline", model="gpt-6-luna")._parse_output(body, source_type="care_evidence")
+    assert parsed["care_evidence"]["observations"][0]["text"] == "Two scoops" and parsed["review_questions"] == ["Which horse?"]
+
+
+def test_a_reasoning_item_with_no_status_key_is_read_too():
+    body = json.loads(json.dumps(LUNA_BODY))
+    del body["output"][0]["status"]
+    assert OpenAIDraftExtractor(api_key="x", model="gpt-6-luna")._parse_output(body, source_type="care_evidence")["review_questions"]
+
+
+def test_an_unfinished_item_still_stops_the_draft():
+    from services.ai_draft_extractor import AIProviderResultNotReady
+    body = json.loads(json.dumps(LUNA_BODY))
+    body["output"][1]["status"] = "in_progress"
+    with pytest.raises(AIProviderResultNotReady):
+        OpenAIDraftExtractor(api_key="x", model="gpt-6-luna")._parse_output(body, source_type="care_evidence")
+
+
+def strict_instance(schema):
+    """The smallest value a strict schema allows: what a model is held to."""
+    if "anyOf" in schema:
+        return None
+    if schema.get("type") == "object":
+        return {key: strict_instance(value) for key, value in schema["properties"].items()}
+    return {"array": [], "string": "x", "number": 1, "boolean": False}[schema["type"]]
+
+
+@pytest.mark.parametrize("source_type", sorted(AI_SOURCE_TYPES))
+def test_output_a_strict_schema_allows_survives_the_normaliser_and_can_ask_a_question(source_type):
+    schema = schema_for(output_schema_hint(source_type))
+    assert schema["properties"]["review_questions"] == {"type": "array", "items": {"type": "string"}}
+    assert "review_questions" in schema["required"]
+    output = strict_instance(schema)
+    output["review_questions"] = ["Which horse?"]
+    assert "Which horse?" in normalize_draft_payload(output, source_type=source_type)["review_questions"]
+
+
+def test_a_photo_region_is_allowed_by_the_schema_and_kept():
+    candidate = schema_for(output_schema_hint("photo_inventory"))["properties"]["draft_inventory_candidates"]["items"]["properties"]
+    region = candidate["source_reference"]["properties"]["region_xywh"]
+    assert {"type": "array", "items": {"type": "number"}} in region["anyOf"] and {"type": "null"} in region["anyOf"]
+    assert {"type": "boolean"} in candidate["reorder_candidate"]["anyOf"]
+    kept = normalize_draft_payload({"draft_inventory_candidates": [{"name": "Hay", "source_reference": {"region_xywh": [0.1, 0.2, 0.3, 0.4], "description": None}}]},
+                                   source_type="photo_inventory")
+    assert kept["draft_inventory_candidates"][0]["source_reference"]["region_xywh"] == [0.1, 0.2, 0.3, 0.4]
+
+
+def test_the_certificate_type_is_a_closed_choice_in_the_schema():
+    certificate = schema_for(output_schema_hint("care_evidence"))["properties"]["care_evidence"]["properties"]["certificate"]
+    assert certificate["properties"]["type"]["anyOf"][0]["enum"] == ["coggins", "health_certificate"]
+
+
+def test_a_manual_review_payload_holds_no_example_certificate():
+    payload = OpenAIDraftExtractor(api_key="x")._manual_pdf_review_payload(source_type="care_evidence", attempted_methods=["openai_file"])
+    assert "certificate" not in payload["care_evidence"]
+
+
+def test_a_bad_model_name_stops_drafts_and_not_file_cleanup():
+    extractor = OpenAIDraftExtractor(api_key="synthetic-offline", model="gpt-typo")
+    assert not extractor.configured() and extractor.can_delete()
+    assert not OpenAIDraftExtractor(api_key="", model="gpt-6-luna").can_delete()
+    from services.ai_draft_extractor import ai_live_extraction_verification_snapshot as snapshot
+    env = {"OPENAI_API_KEY": "sk-synthetic", "RUN_AI_LIVE_EXTRACTION_PROOF": "1", "OPENAI_EXTRACTION_MODEL": "gpt-typo"}
+    assert snapshot(env=env)["ready_to_run_live_proof"] is False
+    assert snapshot(env={**env, "OPENAI_EXTRACTION_MODEL": "gpt-6-luna"})["ready_to_run_live_proof"] is True
+
+
+def test_every_model_with_a_shape_can_estimate_an_image():
+    assert all(supports_image_estimate(model=model, mime_type="image/jpeg") for model in SHAPES)
+
+
 def test_another_provider_is_a_shape_and_a_class(monkeypatch):
     class Other:
         def __init__(self, *, model):
             self.model = model
-    monkeypatch.setitem(SHAPES, "other-model", ModelShape("other", 2600, "high"))
+    monkeypatch.setitem(SHAPES, "other-model", ModelShape("other", 2600, "high", GPT_6_LUNA.image_rule))
+    monkeypatch.setitem(SHAPES, "no-class-model", ModelShape("nobody", 2600, "high", GPT_6_LUNA.image_rule))
     monkeypatch.setitem(extractors.EXTRACTORS, "other", Other)
     assert isinstance(build_extractor("other-model"), Other)
+    assert not build_extractor("no-class-model").configured()               # never sent to the wrong provider
     assert isinstance(build_extractor("gpt-6-luna"), OpenAIDraftExtractor)
     assert isinstance(build_extractor("gpt-typo"), OpenAIDraftExtractor) and not build_extractor("gpt-typo").configured()
 
@@ -134,7 +223,7 @@ def test_luna_has_its_own_image_rule_and_the_old_one_is_unchanged():
     assert all(supports_image_estimate(model=model, mime_type="image/png") for model in MODELS)
     assert not supports_image_estimate(model="gpt-6-luna", mime_type="image/png", detail="low")
     assert supports_image_estimate(model="gpt-6-luna", mime_type="image/png", detail="high")
-    from services.ai_usage_estimator import GPT_41_MINI as OLD, GPT_6_LUNA as LUNA
+    OLD, LUNA = GPT_41_MINI.image_rule, GPT_6_LUNA.image_rule
     assert image_input_tokens(320, 320, OLD) == 162 and image_input_tokens(320, 320) == 162
     assert image_input_tokens(320, 320, LUNA) == 120
     assert image_input_tokens(2048, 2048, LUNA) == 3000                 # 4096 patches, held to 2500
@@ -151,9 +240,13 @@ def test_a_luna_estimate_names_its_own_rule(monkeypatch):
     assert estimate["estimated_image_input_tokens"] == 5 and estimate["estimated_output_tokens"] == 2600
 
 
-def test_the_daily_budget_follows_the_configured_model():
-    from routes.ai_assistant import AI_OUTPUT_TOKEN_BUDGET
-    assert AI_OUTPUT_TOKEN_BUDGET == shape_for(extractors.DEFAULT_MODEL).max_output_tokens == 1800
+@pytest.mark.parametrize("model,budget", [("gpt-4.1-mini", 1800), ("gpt-6-luna", 2600), ("gpt-typo", 1800)])
+def test_the_daily_budget_follows_the_configured_model(model, budget):
+    backend = Path(__file__).resolve().parents[1]
+    env = {**os.environ, "OPENAI_EXTRACTION_MODEL": model, "PYTHONPATH": str(backend), "MONGO_URL": "mongodb://127.0.0.1:1", "DB_NAME": "x", "JWT_SECRET": "x"}
+    code = "from routes.ai_assistant import AI_OUTPUT_TOKEN_BUDGET as b, _ai_budget_config as c; print(b, c()['per_request_output_token_budget'])"
+    done = subprocess.run([sys.executable, "-c", code], env=env, capture_output=True, text=True, timeout=120)
+    assert done.stdout.split()[-2:] == [str(budget), str(budget)], done.stderr[-400:]
 
 
 def draft(certificate=None, *observations):
@@ -195,6 +288,35 @@ def test_an_ordinary_note_gets_no_question_and_no_new_field(certificate):
     result = draft(certificate, "Two scoops each morning; vet visit Tuesday")
     assert VET_NAME_QUESTION not in result["review_questions"]
     assert "certificate" not in result["care_evidence"]
+
+
+@pytest.mark.parametrize("words", ["Coggins due in March for Juniper", "Need Coggins and health certificate pulled for the show",
+                                   "Dr. Coggins left bute for Juniper", "Coggins Farm hay, 2 flakes", "Pull EIA for Juniper Friday", "Stall CVI hay net"])
+def test_the_models_neither_stands_when_a_note_only_mentions_the_words(words):
+    result = draft({"type": None, "veterinarian_name": None, "veterinarian_name_clear": False}, words)
+    assert VET_NAME_QUESTION not in result["review_questions"] and "certificate" not in result["care_evidence"]
+
+
+@pytest.mark.parametrize("given,kind", [("Coggins", "coggins"), ("COGGINS", "coggins"), ("Coggins test", "coggins"), ("health certificate", "health_certificate"),
+                                        ("health_certificate", "health_certificate"), ("CVI", "health_certificate"), ("ICVI", "health_certificate")])
+def test_the_model_may_name_the_certificate_loosely(given, kind):
+    assert draft({"type": given})["care_evidence"]["certificate"]["type"] == kind
+
+
+@pytest.mark.parametrize("given", [["coggins"], {"a": 1}, 7, True])
+def test_a_certificate_type_that_is_not_text_is_no_certificate(given):
+    assert "certificate" not in draft({"type": given})["care_evidence"]
+
+
+@pytest.mark.parametrize("words", ["ICVI 44-120", "Coggin test", "Coggin's test", "Health cert for Juniper", "VS Form 10-11 AGID negative",
+                                   "Certificate of Health Examination", "Certificate of\nVeterinary Inspection", "Equine  Infectious Anemia"])
+def test_the_words_catch_what_people_write_when_the_model_gave_no_answer(words):
+    assert "certificate" in draft(None, words)["care_evidence"]
+
+
+def test_the_example_text_is_not_a_vet_name():
+    name = draft({"type": "coggins", "veterinarian_name": "As written, or null", "veterinarian_name_clear": True}, "x")["care_evidence"]["certificate"]
+    assert name == {"type": "coggins", "veterinarian_name": None, "veterinarian_name_clear": False}
 
 
 def test_the_question_is_asked_once_and_nothing_else_is_lost():

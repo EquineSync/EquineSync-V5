@@ -7,35 +7,24 @@ or load tokenizer assets (which can cause an unexpected network fetch).
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
 from io import BytesIO
 import warnings
 
 from PIL import Image, UnidentifiedImageError
 
-from services.ai_model_shapes import shape_for
+from services.ai_model_shapes import GPT_41_MINI, ImageRule, shape_for
 
 
-@dataclass(frozen=True)
-class ImageRule:
-    multiplier_percent: int
-    patch_limit: int
-    version: str
-
-
-GPT_41_MINI = ImageRule(162, 6144, "gpt-4.1-mini-patches-2026-10-16-v1")
-# OpenAI's page states 1.2 and 2,500 patches for the Luna 5.6 family and gpt-6-astra, and nothing for gpt-6-luna.
-GPT_6_LUNA = ImageRule(120, 2500, "gpt-6-luna-patches-2026-11-07-v1")
-IMAGE_RULES = {"gpt-4.1-mini": GPT_41_MINI, "gpt-4.1-mini-2025-04-14": GPT_41_MINI, "gpt-6-luna": GPT_6_LUNA}
 IMAGE_FORMATS = {"image/jpeg": "JPEG", "image/png": "PNG", "image/webp": "WEBP"}
 
 
 def supports_image_estimate(*, model: str | None, mime_type: str, detail: str | None = None) -> bool:
     """``detail``, if given, must be the one the extractor sends this model."""
-    return model in IMAGE_RULES and mime_type in IMAGE_FORMATS and detail in (None, shape_for(model).image_detail)
+    shape = shape_for(model)
+    return shape is not None and mime_type in IMAGE_FORMATS and detail in (None, shape.image_detail)
 
 
-def image_input_tokens(width: int, height: int, rule: ImageRule = GPT_41_MINI) -> int:
+def image_input_tokens(width: int, height: int, rule: ImageRule = GPT_41_MINI.image_rule) -> int:
     if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
         raise ValueError("Invalid image dimensions")
     # These model/detail pairs fit within 2048 px. Round each scaled side upward for
@@ -54,7 +43,7 @@ def estimate_image_usage(*, file_bytes: bytes, mime_type: str, model: str,
                          request_text: str, output_token_budget: int) -> dict:
     if not supports_image_estimate(model=model, mime_type=mime_type):
         raise ValueError("Image estimate model is unsupported")
-    rule = IMAGE_RULES[model]
+    rule = shape_for(model).image_rule
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)

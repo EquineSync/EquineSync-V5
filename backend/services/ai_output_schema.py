@@ -7,8 +7,8 @@ about which fields exist:
 
 - every object lists all its keys as required, with ``additionalProperties: false``
   (both providers' strict modes require this);
-- an example ``None`` or number may be a string, a number or null; an example string may be
-  a string or null; booleans stay booleans;
+- an example ``None`` may be a string, a number or null; an example number may be a number or
+  null; an example string may be a string or null; booleans stay booleans;
 - a non-empty example list takes its first element's shape;
 - an empty example list has no shape to copy, so the few whose items are records get one
   below (line items, count estimates, expense, task and schedule candidates); the rest are
@@ -45,6 +45,16 @@ EMPTY_LIST_ITEMS = {
 }
 
 
+# Where an example can't show the real shape: strict mode refuses anything but what the schema allows, so a wrong guess
+# here doesn't fail, it silently takes the field away.
+KEY_SHAPES = {
+    "region_xywh": {"anyOf": [{"type": "array", "items": {"type": "number"}}, {"type": "null"}]},
+    "reorder_candidate": {"anyOf": [{"type": "boolean"}, {"type": "null"}]},
+    "certificate": _record(type={"anyOf": [{"type": "string", "enum": ["coggins", "health_certificate"]}, {"type": "null"}]},
+                           veterinarian_name=NULLABLE_STRING, veterinarian_name_clear={"type": "boolean"}),
+}
+
+
 def flatten(schema: Any) -> Any:
     """The same schema with every union replaced by a plain string."""
     if isinstance(schema, dict):
@@ -57,6 +67,8 @@ def flatten(schema: Any) -> Any:
 
 
 def derive(value: Any, key: str | None = None) -> Dict[str, Any]:
+    if key in KEY_SHAPES:
+        return KEY_SHAPES[key]
     if isinstance(value, dict):
         return {"type": "object", "properties": {k: derive(v, k) for k, v in value.items()},
                 "required": list(value), "additionalProperties": False}
@@ -76,4 +88,7 @@ def derive(value: Any, key: str | None = None) -> Dict[str, Any]:
 def schema_for(hint_json: str, flat: bool = False) -> Dict[str, Any]:
     """The schema for one source type, from ``output_schema_hint(source_type)``."""
     schema = derive(json.loads(hint_json))
+    # The instruction tells every draft to add a review_questions entry when unsure; a closed schema must leave room.
+    schema["properties"].setdefault("review_questions", {"type": "array", "items": {"type": "string"}})
+    schema["required"] = list(schema["properties"])
     return flatten(schema) if flat else schema
