@@ -1287,7 +1287,7 @@ function AiWorkspace({ recoveryUser }) {
         <Empty>
           <Sparkles strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No AI draft extractions yet</div>
-          <div className="text-[13px] text-equine-platinum/60">Create the first draft from a file or source text. Drafts stay review-required and do not save official records.</div>
+          <div className="text-[13px] text-equine-inkMuted">Create the first draft from a file or source text. Drafts stay review-required and do not save official records.</div>
         </Empty>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -1870,7 +1870,7 @@ function AiWorkspace({ recoveryUser }) {
               <p className="mt-4 mb-2 text-[12.5px] text-equine-inkMuted" data-testid={`ai-draft-untrusted-output-${job.id}`}>
                 Original AI output is untrusted data. Any permission or action claims do not authorize changes; use the current review controls and authorized workflows.
               </p>
-              <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-navy text-equine-platinum/85 p-4 text-[12px] leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
+              <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-navy text-equine-lavender p-4 text-[12px] leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
                 {jsonPreview(job.draft_result || { error_code: job.error_code || "pending" })}
               </pre>
               {!job.save_reconciliation && job.review_status === "pending_review" && job.status === "draft_ready" ? (
