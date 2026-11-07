@@ -365,10 +365,12 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
   const event = stay[stay.kind];
   const noun = stay.kind === "departure" ? "departure" : "arrival";
   const key = `${userId}:${stay.id}:correct`;
-  // The record is the base, keyed to its version: the draft holds only what the person typed, so a field they didn't touch
-  // follows the record after a reload, and a draft typed against an older version is set aside.
+  // The record is the base, so the draft holds only what the person typed and a field they didn't touch follows the
+  // record. It's keyed to the recorded event itself, not the case's version, which every checklist edit moves: a reload
+  // sets the draft aside only when the record it corrects has changed, and says so.
   const base = { actual_at: event ? localInput(event.actual_at) : "", location: event?.location || "", reason: "" };
-  const [draft, setDraft, discard] = usePrivateDraft(key, base, stay.version);
+  const recorded = event ? `${event.actual_at}|${event.location || ""}|${(stay.corrections || []).length}` : "none";
+  const [draft, setDraft, discard, setAside] = usePrivateDraft(key, base, recorded);
   const [opened, setOpened] = useState(false);
   const [working, setWorking] = useState(false);
   const [error, setError] = useState(null);
@@ -414,6 +416,11 @@ export function StayCorrections({ stay, userId, onSaved, onReload }) {
             </li>
           ))}
         </ul>
+      ) : null}
+      {setAside && !opened ? (
+        <p className="text-[12px] text-equine-inkMuted" data-testid="horse-stay-correct-set-aside">
+          The recorded {noun} changed since your unsaved correction, so it was set aside. Check the record before correcting it again.
+        </p>
       ) : null}
       {stay.can_correct && !opened ? (
         <button type="button" className={button} data-testid="horse-stay-correct-open" onClick={start}>Correct the {noun}</button>

@@ -87,3 +87,22 @@ test("nothing shows before anything is recorded, or for someone who can't correc
   rerender(<StayCorrections stay={stay({ can_correct: false })} userId="g" onSaved={jest.fn()} onReload={jest.fn()} />);
   expect(container).toBeEmptyDOMElement();
 });
+
+
+test("a reload keeps an unsaved correction through a checklist edit, and sets it aside only if the record changed", () => {
+  const first = render(<StayCorrections stay={stay()} userId="mgr-1" onSaved={jest.fn()} onReload={jest.fn()} />);
+  fireEvent.click(screen.getByTestId("horse-stay-correct-open"));
+  fireEvent.change(screen.getByTestId("horse-stay-correct-reason"), { target: { value: "Wrong stall" } });
+  first.unmount();
+  // A colleague ticked a checklist item: the case version moved, the record didn't.
+  const second = render(<StayCorrections stay={stay({ version: 9 })} userId="mgr-1" onSaved={jest.fn()} onReload={jest.fn()} />);
+  fireEvent.click(screen.getByTestId("horse-stay-correct-open"));
+  expect(screen.getByTestId("horse-stay-correct-reason")).toHaveValue("Wrong stall");
+  second.unmount();
+  // Someone corrected the record itself: the draft is set aside, and the page says so.
+  render(<StayCorrections stay={stay({ version: 10, arrival: { ...ARRIVED, location: "Stall 2" } })} userId="mgr-1" onSaved={jest.fn()} onReload={jest.fn()} />);
+  expect(screen.getByTestId("horse-stay-correct-set-aside")).toHaveTextContent("changed since your unsaved correction");
+  fireEvent.click(screen.getByTestId("horse-stay-correct-open"));
+  expect(screen.getByTestId("horse-stay-correct-reason")).toHaveValue("");
+});
+
