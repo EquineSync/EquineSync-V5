@@ -531,6 +531,13 @@ def register_lifecycle(app, *, send_nudges):
             await db.horse_ledger_audit.create_index(
                 [("actor_user_id", 1), ("ts", -1)]
             )
+            # core/trainer_elsewhere.py reads a trainer's lessons across barns on each offer and booking,
+            # so no barn_id leads these: one index for each way a lesson names its trainer.
+            for trainer_field in ("trainer_id", "trainer_user_id", "substitute_trainer_id"):
+                await db.lessons.create_index(
+                    [(trainer_field, 1), ("start_time", 1)],
+                    name=f"lessons_by_{trainer_field}_start",
+                )
             runtime_state.mark_index_block("horse_ledger", True)
         except Exception:
             logger.exception("HorseOps-1A index creation failed (non-fatal in dev)")

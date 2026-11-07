@@ -323,6 +323,24 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     return await _shown(db, await _opening(db, user, opening_id))
 
 
+async def _standing_elsewhere(db, opening: Dict[str, Any], starts_on: str) -> bool:
+    """Whether another barn already holds this trainer every week at this time, over the next 13 weeks of this hold. A
+    lesson there doesn't stop a standing hold, as one here doesn't: it clashes on one date, which the offer sees."""
+    from core import barn_clock, trainer_elsewhere
+    zone = await barn_clock.barn_zone(db, opening["barn_id"])
+    hours, minutes = (int(part) for part in opening["start"].split(":"))
+    on = date.fromisoformat(starts_on)
+    on += timedelta(days=(opening["weekday"] - on.weekday()) % 7)
+    first = datetime.combine(on, time(hours, minutes), tzinfo=zone).astimezone(timezone.utc)
+    away = await trainer_elsewhere.read(db, [opening["trainer_user_id"]], opening["barn_id"],
+                                        *trainer_elsewhere.days_around(first, first + timedelta(weeks=13)), lessons=False)
+    for week in range(13):
+        start = datetime.combine(on + timedelta(weeks=week), time(hours, minutes), tzinfo=zone).astimezone(timezone.utc)
+        if trainer_elsewhere.busy(away, opening["trainer_user_id"], start, start + timedelta(minutes=opening["duration_min"]), ()):
+            return True
+    return False
+
+
 async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
     """Hold a rider in this opening every week from ``starts_on``."""
     te = _te()
@@ -343,6 +361,8 @@ async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, A
     today = await _barn_today(db, opening["barn_id"])
     if starts_on < today:
         raise HTTPException(422, "starts_on cannot be in the past.")
+    if await _standing_elsewhere(db, opening, starts_on):
+        raise te._changed("opening_taken", "That time is no longer open.")
     now = te._now()
     row = {"id": te._new("lsc"), "barn_id": opening["barn_id"], "opening_id": opening["id"], "rider_id": rider_id, "version": 1,
            "status": "active", "starts_on": starts_on, "ends_on": None, "created_by_user_id": user.get("id"),

@@ -132,9 +132,132 @@ def test_a_lesson_at_this_barn_is_still_read_once(client, guest):
 
 def test_a_booked_lesson_warns_a_manager_that_the_trainer_is_busy_and_names_nothing(client, guest):
     elsewhere(guest)
-    start = at_ten()
-    made = client.post("/api/lessons", headers=h("manager_br"), json={"rider_id": "r_a", "trainer_id": GUEST, "start_time": start, "duration_min": 45})
-    assert OTHER not in made.text and SECRET not in made.text
+    made = ok(client.post("/api/lessons", headers=h("manager_br"), json={"rider_id": "r_a", "trainer_id": GUEST, "start_time": at_ten(), "duration_min": 45}))
+    assert made["overlaps"] == [{"subject": "trainer", "state": "recorded_conflict", "with": ["lesson"]}]
+    assert OTHER not in str(made) and SECRET not in str(made)
+
+
+def test_a_reschedule_is_refused_the_same_way_wherever_the_clash_is(client, guest):
+    start = f"{(br.DAY3 + timedelta(days=1)).isoformat()}T10:00:00+00:00"
+    guest.lessons.insert_one({"id": "l_move", "barn_id": br.BARN, "trainer_id": GUEST, "rider_id": "r_a", "start_time": start, "duration_min": 45, "status": "scheduled"})
+    elsewhere(guest)
+    there = client.post("/api/lessons/l_move/reschedule", headers=h("manager_br"), json={"start_time": at_ten(), "reason": "Move"})
+    guest.lessons.delete_many({"id": "l_elsewhere"})
+    guest.lessons.insert_one({"id": "l_here", "barn_id": br.BARN, "trainer_id": GUEST, "rider_id": "r_b", "start_time": at_ten(), "duration_min": 45})
+    here = client.post("/api/lessons/l_move/reschedule", headers=h("manager_br"), json={"start_time": at_ten(), "reason": "Move"})
+    assert there.status_code == here.status_code == 409
+    assert there.json()["detail"].keys() == here.json()["detail"].keys(), "the shape can't say which barn it was"
+
+
+def standing(database, *, barn=OTHER, trainer=GUEST, day=None, start="10:00", starts_on=None, ends_on=None):
+    day = day or br.DAY3
+    database.barns.update_one({"id": barn}, {"$setOnInsert": {"name": "Other", "status": "active", "timezone": "UTC"}}, upsert=True)
+    database.lesson_openings.insert_one({"id": "o_there", "barn_id": barn, "trainer_user_id": trainer, "status": "active", "weekday": day.weekday(),
+                                         "start": start, "duration_min": 45, "valid_from": (br.TODAY - timedelta(days=30)).isoformat()})
+    database.lesson_standing_commitments.insert_one({"id": "c_there", "barn_id": barn, "opening_id": "o_there", "rider_id": "r_elsewhere", "status": "active",
+                                                     "starts_on": starts_on or (br.TODAY - timedelta(days=7)).isoformat(), "ends_on": ends_on})
+
+
+def test_a_standing_hold_at_another_barn_isn_t_offered_here(client, guest):
+    ok(publish(client))
+    standing(guest)
+    assert br.DAY3.isoformat() not in times(client)
+
+
+@pytest.mark.parametrize("kwargs", [{"ends_on": "PAST"}, {"starts_on": "FUTURE"}, {"start": "15:00"}], ids=["ended", "not-begun", "another-time"])
+def test_a_standing_hold_that_doesn_t_reach_this_time_leaves_it_offered(client, guest, kwargs):
+    values = {"PAST": (br.TODAY - timedelta(days=1)).isoformat(), "FUTURE": (br.DAY3 + timedelta(days=60)).isoformat()}
+    ok(publish(client))
+    standing(guest, **{key: values.get(value, value) for key, value in kwargs.items()})
+    assert br.DAY3.isoformat() in times(client)
+
+
+def test_a_standing_hold_at_another_barn_refuses_a_request_and_an_approval(client, guest):
+    opening = ok(publish(client))
+    request = ok(ask(client, opening))
+    standing(guest)
+    assert code(ask(client, opening, rid="br-ask-2")) == "time_taken"
+    assert code(decide(client, request, user="manager_br", decision="approve")) == "trainer_busy"
+
+
+def commit(client, opening, rider="r_a", rid="commit-1"):
+    return client.post(f"/api/lesson-openings/{opening['id']}/commitments", headers=h("manager_br"), json={
+        "request_id": rid, "rider_id": rider, "starts_on": br.DAY3.isoformat()})
+
+
+def test_a_trainer_can_t_be_held_every_week_at_two_barns(client, guest):
+    opening = ok(publish(client))
+    standing(guest)
+    refused = commit(client, opening)
+    assert refused.status_code == 409 and code(refused) == "opening_taken"
+    assert OTHER not in refused.text
+
+
+def test_a_later_standing_hold_elsewhere_stops_a_new_one_too(client, guest):
+    opening = ok(publish(client))
+    standing(guest, starts_on=(br.DAY3 + timedelta(weeks=3)).isoformat())
+    assert commit(client, opening).status_code == 409
+
+
+def test_a_single_lesson_elsewhere_doesn_t_stop_a_standing_hold(client, guest):
+    opening = ok(publish(client))
+    elsewhere(guest)
+    ok(commit(client, opening))
+
+
+def test_a_barn_they_no_longer_work_at_doesn_t_keep_them_busy(client, guest):
+    ok(publish(client))
+    guest.users.update_one({"id": GUEST}, {"$set": {"barn_id": br.BARN}})
+    guest.account_memberships.delete_many({"user_id": GUEST})
+    elsewhere(guest, barn="barn_they_left")
+    standing(guest, barn="barn_they_left", start="10:00")
+    assert br.DAY3.isoformat() in times(client)
+
+
+def test_a_barn_they_work_at_by_membership_keeps_them_busy(client, guest):
+    from test_training_member_checks import membership
+    ok(publish(client))
+    guest.account_memberships.insert_one({**membership(barn_id="barn_third"), "id": "m_third"})
+    elsewhere(guest, barn="barn_third")
+    assert br.DAY3.isoformat() not in times(client)
+
+
+def test_a_lesson_finished_early_elsewhere_frees_the_time(client, guest):
+    ok(publish(client))
+    elsewhere(guest, completed=True)
+    assert br.DAY3.isoformat() in times(client)
+
+
+def test_a_lesson_naming_the_trainer_the_old_way_counts(client, guest):
+    ok(publish(client))
+    elsewhere(guest, trainer=None, trainer_user_id=GUEST)
+    assert br.DAY3.isoformat() not in times(client)
+
+
+def test_a_time_stored_on_the_far_side_of_the_date_line_is_read(client, guest):
+    opening = ok(publish(client))
+    elsewhere(guest, start=f"{(br.DAY3 + timedelta(days=1)).isoformat()}T00:00:00+14:00")  # 10:00 UTC on the day of the opening
+    assert code(ask(client, opening)) == "time_taken"
+
+
+def test_one_trainer_s_full_read_doesn_t_hide_another_trainer_s_times(client, guest, monkeypatch):
+    from core import trainer_elsewhere
+    from test_training_member_checks import membership
+    ok(publish(client))
+    guest.users.insert_one({"id": "busy_tr", "email": "busy@example.test", "full_name": "Busy", "role": "trainer", "barn_id": OTHER,
+                            "email_verified": True, "account_status": "active", "role_status": "active"})
+    guest.account_memberships.insert_one({**membership(user_id="busy_tr"), "id": "m_busy"})
+    ok(publish(client, trainer="busy_tr", rid="tm-open-2"))
+    monkeypatch.setattr(trainer_elsewhere, "ROW_LIMIT", 1)
+    for number in (1, 2):
+        elsewhere(guest, lesson_id=f"l_b{number}", trainer="busy_tr", start=f"{br.DAY3.isoformat()}T1{number + 4}:00:00+00:00")
+    trainers = [t["opening_id"] for t in offered(client)]
+    assert len(set(trainers)) == 1, "only the trainer whose read filled up loses their times"
+
+
+def test_a_booking_at_the_edge_of_the_calendar_is_unknown_not_a_500(client, guest):
+    made = client.post("/api/lessons", headers=h("manager_br"), json={"rider_id": "r_a", "trainer_id": GUEST, "start_time": "9999-12-30T12:00:00+00:00", "duration_min": 45})
+    assert made.status_code != 500, made.text
 
 
 def test_two_barns_share_one_fence_for_a_trainer():

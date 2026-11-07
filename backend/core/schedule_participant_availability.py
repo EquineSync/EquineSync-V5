@@ -6,7 +6,8 @@ use the same person or horse in the proposed window?
 
 Only recorded schedule rows are evidence. EquineSync keeps no personal
 availability calendar, so "no recorded conflict" never means "available",
-and anything that cannot be read is "unknown", never clear:
+and anything that cannot be read is "unknown", never clear. A trainer teaching at
+another barn counts as a clash here (core/trainer_elsewhere.py), named as a lesson and nothing more:
 
 * a lesson has ``start_time`` and ``duration_min`` (default 60, as LessonIn)
   and is checked for overlap;
@@ -158,7 +159,7 @@ def malformed_participants(record: Dict[str, Any]) -> set:
 def classify(proposed: Window, day: date, participants: Dict[str, Optional[str]],
              rows: List[Tuple[str, Dict[str, Any]]], zone: ZoneInfo, *, truncated: bool = False,
              malformed: frozenset = frozenset(), explain: bool = False,
-             last_day: Optional[date] = None) -> Tuple[Dict[str, Any], list]:
+             last_day: Optional[date] = None, elsewhere: Optional[str] = None) -> Tuple[Dict[str, Any], list]:
     """Pure classification of (collection, row) pairs; returns (view, deciding rows). ``explain`` adds ``"with"``
     to a conflicting subject: the kinds of booking it overlaps (KIND), never which one or whose."""
     def initial(subject):
@@ -186,7 +187,26 @@ def classify(proposed: Window, day: date, participants: Dict[str, Optional[str]]
         for entry in result.values():
             if entry["state"] == CLEAR:
                 entry["state"] = UNKNOWN
+    if elsewhere == CONFLICT:
+        entry = result["trainer"]
+        entry["state"], entry["conflict_count"] = CONFLICT, entry["conflict_count"] + 1
+        if explain:
+            entry["with"] = sorted({*entry.get("with", []), KIND["lessons"]})
+    elif elsewhere == UNKNOWN and result["trainer"]["state"] == CLEAR:
+        result["trainer"]["state"] = UNKNOWN
     return _view(result), deciding
+
+
+async def _elsewhere(db, actor: Dict[str, Any], trainer: Optional[str], proposed: Window, day: date, last_day: date, session) -> Optional[str]:
+    """What another barn says of this trainer in this window: a clash, unknown, or nothing."""
+    from core import trainer_elsewhere
+    if not trainer:
+        return None
+    start, end = proposed
+    away = await trainer_elsewhere.read(db, [trainer], resolve_barn_id(actor), *trainer_elsewhere.days_around(start, end), session=session)
+    if away.clashes(trainer, start, end):
+        return CONFLICT
+    return UNKNOWN if trainer_elsewhere.busy(away, trainer, start, end, {day.isoformat(), last_day.isoformat()}) else None
 
 
 def _unknown() -> Dict[str, Any]:
@@ -249,12 +269,15 @@ async def assess(db, actor: Dict[str, Any], lesson: Dict[str, Any], arena_data: 
                     found = [row for row in found if row.get("id") != lesson.get("id")]
                 truncated = truncated or len(found) > ROW_LIMIT
                 rows.extend((collection, row) for row in found[:ROW_LIMIT])
+        elsewhere = await _elsewhere(db, actor, participants.get("trainer"), proposed, day, last_day, session)
         view, deciding = classify(proposed, day, participants, rows, zone, truncated=truncated,
-                                  malformed=frozenset(malformed_participants(lesson)), explain=explain, last_day=last_day)
+                                  malformed=frozenset(malformed_participants(lesson)), explain=explain, last_day=last_day,
+                                  elsewhere=elsewhere)
     except Exception as error:  # noqa: BLE001 - any failure (PyMongoError, BSON decode, bad zone) is "unknown", never clear
         from pymongo.errors import PyMongoError
         if session is not None and isinstance(error, PyMongoError):
             raise  # inside a booking's transaction: it retries or is not confirmed, never booked on "unknown"
         return _unknown()
-    material = {"participants": participants, "truncated": truncated, "rows": sorted(deciding, key=_sort_key)}
+    material = {"participants": participants, "truncated": truncated, "rows": sorted(deciding, key=_sort_key),
+                **({"elsewhere": elsewhere} if elsewhere else {})}  # a reviewed proposal goes stale when it changes, naming nothing
     return {"view": view, "version_material": material}

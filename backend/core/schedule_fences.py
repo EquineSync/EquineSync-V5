@@ -108,32 +108,12 @@ async def lesson_overlaps(db, user: Dict[str, Any], doc: Dict[str, Any], session
     if span is None:
         return unknown
     result = await participant_availability.assess(db, user, doc, span, session=session, explain=True)
-    elsewhere = await _trainer_elsewhere(db, user, doc, span, session)
     out = []
     for subject, entry in result["view"]["subjects"].items():
         if subject not in present:  # a booking with no horse (or no trainer) has none to warn about
             continue
-        state = entry["state"]
-        if subject == "trainer" and state != participant_availability.CONFLICT:
-            state = elsewhere or state
-        if state == participant_availability.CONFLICT:
-            out.append({"subject": subject, "state": state, "with": entry.get("with") or ["lesson"]})
-        elif state == participant_availability.UNKNOWN:
-            out.append({"subject": subject, "state": state})
+        if entry["state"] == participant_availability.CONFLICT:
+            out.append({"subject": subject, "state": entry["state"], "with": entry.get("with", [])})
+        elif entry["state"] == participant_availability.UNKNOWN:
+            out.append({"subject": subject, "state": entry["state"]})
     return out
-
-
-async def _trainer_elsewhere(db, user: Dict[str, Any], doc: Dict[str, Any], span: Dict[str, Any], session) -> Optional[str]:
-    """The state another barn gives the booking's trainer in its span: a clash, unknown (never clear, never a refusal, as
-    here) or None. Reported as any trainer clash: a lesson, and nothing more."""
-    from core import schedule_participant_availability as participant_availability
-    from core import trainer_elsewhere
-    trainer = participant_availability.effective_participants(doc).get("trainer")
-    if not trainer:
-        return None
-    start = datetime.fromisoformat(span["start_at"])
-    end = start + timedelta(minutes=span["minutes"])
-    away = await trainer_elsewhere.read(db, [trainer], resolve_barn_id(user), *trainer_elsewhere.days_around(start, end), session=session)
-    if away.clashes(trainer, start, end):
-        return participant_availability.CONFLICT
-    return participant_availability.UNKNOWN if trainer_elsewhere.busy(away, trainer, start, end, {span["date"], span["end_date"]}) else None
