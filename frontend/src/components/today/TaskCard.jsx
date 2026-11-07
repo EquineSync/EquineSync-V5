@@ -254,7 +254,7 @@ const TaskCard = ({
         {!completed && !bulkMode && evidence.length > 0 && (
           <div
             data-testid={`task-evidence-summary-${task.id}`}
-            className="mt-3 ml-[54px] rounded-lg border border-equine-lilac/25 bg-equine-lilac/8 px-3 py-2 text-[12px] text-equine-lavender"
+            className="mt-3 ml-[54px] rounded-lg border border-equine-lilac/25 bg-equine-lilac/10 px-3 py-2 text-[12px] text-equine-inkMuted"
           >
             {evidence.length} evidence file{evidence.length === 1 ? "" : "s"} preserved privately; bound to the task only after completion is recorded
           </div>

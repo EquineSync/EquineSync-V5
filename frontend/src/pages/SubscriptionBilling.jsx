@@ -327,7 +327,7 @@ function SubscriptionBillingWorkspace() {
       {isResumable && (
         <Card
           hover={false}
-          className="mb-6 border-equine-clay/40 bg-equine-clay/8"
+          className="mb-6 border-equine-clay/40 bg-equine-clay/10"
           data-testid="subscription-resume-card"
         >
           <div className="flex items-start gap-4 flex-wrap">
@@ -346,7 +346,7 @@ function SubscriptionBillingWorkspace() {
             </div>
             <div className="flex flex-wrap gap-2">
               {nativeShell && webSourcedInShell && (
-                <div data-testid="subscription-native-billing-note" className="text-[12px] text-equine-inkSoft">
+                <div data-testid="subscription-native-billing-note" className="text-[12px] text-equine-inkMuted">
                   {NATIVE_BILLING_NOTE}
                 </div>
               )}

@@ -31,11 +31,11 @@ function _resolveMeter(usage, kind) {
   const pct = Math.min(2, used / limit); // cap at 200% for layout sanity
   let tone, ringClass, barClass;
   if (used >= limit) {
-    tone = "clay"; ringClass = "border-equine-clay/40 bg-equine-clay/8"; barClass = "bg-equine-clay";
+    tone = "clay"; ringClass = "border-equine-clay/40 bg-equine-clay/10"; barClass = "bg-equine-clay";
   } else if (pct >= 0.8) {
-    tone = "amber"; ringClass = "border-equine-amber/40 bg-equine-amber/8"; barClass = "bg-equine-amber";
+    tone = "amber"; ringClass = "border-equine-amber/40 bg-equine-amber/10"; barClass = "bg-equine-amber";
   } else {
-    tone = "sage"; ringClass = "border-equine-lilac/30 bg-equine-lilac/8"; barClass = "bg-equine-sage";
+    tone = "sage"; ringClass = "border-equine-lilac/30 bg-equine-lilac/10"; barClass = "bg-equine-sage";
   }
   return { used, limit, pct, tone, ringClass, barClass };
 }
@@ -75,7 +75,7 @@ export function UsageMeter({ usage, kind, variant = "inline", className = "" }) 
           <span className="text-equine-ink font-medium" data-testid={`usage-meter-${kind}-count`}>
             {m.used}
           </span>
-          <span className="text-equine-inkSoft"> / {m.limit} </span>
+          <span> / {m.limit} </span>
           {KIND_LABEL[kind]?.toLowerCase()}
         </span>
       </div>
@@ -92,7 +92,7 @@ export function UsageMeter({ usage, kind, variant = "inline", className = "" }) 
         <div className="label-eyebrow">{KIND_LABEL[kind] || kind}</div>
         <div className="text-[12px] text-equine-inkMuted">
           <span className="text-equine-ink font-medium" data-testid={`usage-meter-${kind}-count`}>{m.used}</span>
-          <span className="text-equine-inkSoft"> / {m.limit}</span>
+          <span> / {m.limit}</span>
         </div>
       </div>
       <div className="h-1.5 rounded-full bg-equine-soft overflow-hidden">
@@ -104,7 +104,7 @@ export function UsageMeter({ usage, kind, variant = "inline", className = "" }) 
       </div>
       {showWarn && (
         <div
-          className={`mt-2 text-[11.5px] leading-snug ${m.tone === "clay" ? "text-equine-clay" : "text-equine-amber"}`}
+          className="mt-2 text-[11.5px] leading-snug text-equine-ink"
           data-testid={`usage-meter-${kind}-warn`}
         >
           {_thresholdCopy(kind, m.used, m.limit)}

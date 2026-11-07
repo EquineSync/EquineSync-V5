@@ -66,7 +66,7 @@ export default function DocusignCallback() {
             {error && (
               <div
                 data-testid="docusign-callback-error"
-                className="mt-4 rounded-lg border border-equine-clay/30 bg-equine-clay/8 p-3 text-[12.5px] text-equine-inkMuted"
+                className="mt-4 rounded-lg border border-equine-clay/30 bg-equine-clay/10 p-3 text-[12.5px] text-equine-inkMuted"
               >
                 <div className="font-medium text-equine-ink mb-1">{error}</div>
                 <div>{errorDescription || "No additional DocuSign error description was provided."}</div>
