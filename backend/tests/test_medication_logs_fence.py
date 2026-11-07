@@ -76,6 +76,7 @@ def test_someone_removed_from_a_horse_cant_change_or_void_its_medication_record(
                            json={"notes": "changed", "reason": "no longer theirs to change"})
     voided = client.post("/api/medication-logs/log_h_fenced/void", headers=people["removed_manager"], json={"reason": "same"})
     assert (changed.status_code, voided.status_code) == (404, 404)
+    assert changed.json()["detail"] == voided.json()["detail"] == "Medication log not found"  # as for any log that isn't there
     row = db.medication_logs.find_one({"id": "log_h_fenced"})
     assert (row["notes"], row["status"]) == ("note about h_fenced", "given")
 
@@ -85,3 +86,36 @@ def test_a_manager_who_wasnt_removed_still_writes(client, world):
     response = client.patch("/api/medication-logs/log_h_open", headers=people["removed_manager"],
                             json={"notes": "fine", "reason": "their horse to manage"})
     assert response.status_code == 200, response.text
+
+
+def _held(db, horse_id="h_fenced"):
+    db.sync_conflicts.insert_one({"id": f"sc_{horse_id}", "barn_id": BARN, "horse_id": horse_id, "kind": "medication_log", "status": "open",
+                                  "incoming": {"medication_id": f"med_{horse_id}", "notes": "held note", "scheduled_time": "2026-09-04T08:00:00+00:00"},
+                                  "queued_by_user_id": "someone", "queued_at": _iso(), "created_at": _iso()})
+
+
+def test_someone_removed_from_a_horse_doesnt_see_its_held_writes(client, world):
+    db, people = world
+    _held(db)
+    _held(db, "h_open")
+    listed = client.get("/api/sync-conflicts", headers=people["removed_manager"]).json()
+    assert [row["id"] for row in listed["items"]] == ["sc_h_open"]
+    asked = client.get("/api/sync-conflicts", headers=people["removed_manager"], params={"horse_id": "h_fenced"}).json()
+    assert asked == {"items": [], "count": 0}
+
+
+def test_someone_removed_from_a_horse_cant_write_its_held_dose_in(client, world):
+    db, people = world
+    _held(db)
+    response = client.post("/api/sync-conflicts/sc_h_fenced/resolve", headers=people["removed_manager"], json={"decision": "write_incoming"})
+    assert response.status_code == 404
+    assert db.medication_logs.count_documents({"medication_id": "med_h_fenced"}) == 1
+    assert db.sync_conflicts.find_one({"id": "sc_h_fenced"})["status"] == "open"
+
+
+def test_staff_who_werent_removed_still_resolve_a_held_write(client, world):
+    db, people = world
+    _held(db, "h_open")
+    response = client.post("/api/sync-conflicts/sc_h_open/resolve", headers=people["removed_manager"], json={"decision": "write_incoming"})
+    assert response.status_code == 200, response.text
+    assert db.medication_logs.count_documents({"medication_id": "med_h_open"}) == 2

@@ -266,6 +266,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Medication not found")
         return med
 
+    async def _require_log_medication(user, log: Dict) -> Dict:
+        """The medication behind a log, answering as a missing log does: a fenced one mustn't confirm it exists."""
+        try:
+            return await _require_medication(user, log.get("medication_id"))
+        except HTTPException as exc:
+            if exc.status_code == 404:
+                raise HTTPException(404, "Medication log not found")
+            raise
+
     def _medication_log_conflict_row(row: Dict[str, Any]) -> Dict[str, Any]:
         return {
             "id": row.get("id"),
@@ -567,7 +576,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
         if not existing:
             raise HTTPException(404, "Medication log not found")
-        med = await _require_medication(user, existing.get("medication_id"))
+        med = await _require_log_medication(user, existing)
         _require_med_log_amender(user, existing)
         incoming = body.model_dump(exclude_unset=True)
         updates = {}
@@ -617,7 +626,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         existing = await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
         if not existing:
             raise HTTPException(404, "Medication log not found")
-        med = await _require_medication(user, existing.get("medication_id"))
+        med = await _require_log_medication(user, existing)
         _require_med_log_amender(user, existing)
         if existing.get("status") == "voided":
             return existing
