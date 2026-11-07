@@ -233,6 +233,16 @@ def test_provider_medication_logs_are_scoped_by_medication_and_barn():
     assert [row["id"] for row in by_medication.json()] == ["log-own"]
 
 
+def test_a_provider_reads_a_medication_log_as_it_stands():
+    client, db = _client({"id": "farrier-1", "barn_id": "barn-1", "role": "farrier", "full_name": "Fran Farrier"})
+    row = next(r for r in db.medication_logs.rows if r["id"] == "log-own")
+    row.update(corrections=[{"reason": "wrong words"}], void_reason="wrong horse")
+
+    for params in ({}, {"medication_id": "med-collide"}):
+        [seen] = client.get("/api/medication-logs", params=params).json()
+        assert seen["id"] == "log-own" and "corrections" not in seen and "void_reason" not in seen
+
+
 def test_provider_visit_note_requires_granted_horse_and_stamps_provider():
     # Visit notes are a Service Provider Premium capability (founder
     # decision, 8 Sep 2026; core/provider_entitlements.py). A Free provider

@@ -16,7 +16,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
-from pydantic import BaseModel, EmailStr, FiniteFloat
+from pydantic import BaseModel, EmailStr, Field, FiniteFloat
 
 from core.provider_access import (
     grant_care_filter,
@@ -111,15 +111,19 @@ class MedLogIn(BaseModel):
     queued_at: Optional[str] = None
 
 
+MED_LOG_NOTE_LIMIT = 5000
+
+
 class MedLogPatchIn(BaseModel):
-    scheduled_time: Optional[str] = None
+    scheduled_time: Optional[str] = Field(None, max_length=64)
     status: Optional[str] = None
     notes: Optional[str] = None
     allow_schedule_conflict: bool = False
+    reason: Optional[str] = Field(None, max_length=500)
 
 
 class MedLogVoidIn(BaseModel):
-    reason: Optional[str] = None
+    reason: Optional[str] = Field(None, max_length=500)
 
 
 class VetRecordIn(BaseModel):
@@ -232,6 +236,45 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if existing_log.get("completed_by") == user.get("id"):
             return
         raise HTTPException(403, "Only the author or a manager may amend.")
+
+    def _med_log_correction_reason(value: Optional[str]) -> str:
+        reason = (value or "").strip()
+        if not reason:
+            raise HTTPException(422, "Say why this medication record is being corrected.")
+        return reason
+
+    def _med_log_correction(existing: Dict, user, *, action: str, reason: str, after: Dict) -> Dict:
+        """FF-10-R003: what changed, kept beside the record it changed, so a correction never loses what was first written."""
+        return {"id": new_id(), "action": action, "reason": reason, "at": _iso(_now_utc()), "by_user_id": user.get("id"),
+                "before": {key: existing.get(key) for key in after}, "after": after}
+
+    def _med_log_for_reader(row: Dict, user) -> Dict:
+        """How a record changed is for barn staff and the owner side (founder, 31 Oct 2026; FD-28; see list_med_logs). Anyone
+        else who reads the record, such as a provider, a rider or a lessee, reads it as it stands."""
+        if barn_scope.is_barn_staff(user):
+            return row
+        return {k: v for k, v in row.items() if k not in ("corrections", "void_reason")}
+
+    async def _owner_side_medication_ids(user, meds: List[Dict]) -> set:
+        """Of these medications, those on a horse this person speaks for: riding or leasing it doesn't make them one."""
+        from core import care_item_instructions as ci  # read when used: harnesses stub core modules
+        ids = sorted({m["horse_id"] for m in meds if m.get("horse_id")})
+        horses = await db.horses.find({"id": {"$in": ids}}, {"_id": 0}).to_list(len(ids) or 1)
+        own = {h["id"] for h in horses if await ci.speaks_for_horse(db, user, h, h.get("barn_id") or "")}
+        return {m["id"] for m in meds if m.get("id") and m.get("horse_id") in own}
+
+    def _med_log_note_fits(note: Optional[str], existing: Dict) -> None:
+        """A correction stores a note twice, so a row can't grow without limit. A longer note already on the record can
+        still be corrected: fixing a word mustn't mean cutting a clinical record."""
+        if len(note or "") > max(MED_LOG_NOTE_LIMIT, len(existing.get("notes") or "")):
+            raise HTTPException(422, f"Keep this note under {MED_LOG_NOTE_LIMIT} characters.")
+
+    async def _write_med_log_correction(user, existing: Dict, op: Dict) -> None:
+        """Against the version read: two corrections made at once can't each record a stale "before"."""
+        done = await db.medication_logs.update_one(
+            barn_filter(user, {"id": existing["id"], "amended_at": existing.get("amended_at")}), op)
+        if not done.matched_count:
+            raise HTTPException(409, {"code": "medication_log_changed", "message": "This record just changed. Reload it and try again."})
 
     def _med_log_field_paths(body: Dict) -> List[str]:
         return [f"medication_logs.{key}" for key in sorted(body.keys())]
@@ -454,20 +497,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if is_provider_user(user):
             if medication_id:
                 med = await _require_medication(user, medication_id)
-                return await list_collection("medication_logs", {"medication_id": medication_id, "barn_id": med.get("barn_id")}, sort_field="scheduled_time")
+                rows = await list_collection("medication_logs", {"medication_id": medication_id, "barn_id": med.get("barn_id")}, sort_field="scheduled_time")
+                return [_med_log_for_reader(row, user) for row in rows]
             meds = await db.medications.find(await _care_scope(user), {"_id": 0, "id": 1, "barn_id": 1}).to_list(1000)
             if not meds:
                 return []
-            return await list_collection("medication_logs", _provider_medication_log_filter(meds), sort_field="scheduled_time")
+            rows = await list_collection("medication_logs", _provider_medication_log_filter(meds), sort_field="scheduled_time")
+            return [_med_log_for_reader(row, user) for row in rows]
         if not barn_scope.is_barn_staff(user):
             # Audit finding 12: a log row carries no horse id, so a non-staff
             # reader is scoped through the medications of their own horses.
-            own_meds = await db.medications.find(await care_read_filter(db, user), {"_id": 0, "id": 1}).to_list(1000)
+            own_meds = await db.medications.find(await care_read_filter(db, user), {"_id": 0, "id": 1, "horse_id": 1}).to_list(1000)
             ids = [m["id"] for m in own_meds if m.get("id")]
             if medication_id and medication_id not in ids:
                 return []
-            return await list_collection(
+            rows = await list_collection(
                 "medication_logs", barn_filter(user, {"medication_id": medication_id or {"$in": ids}}), sort_field="scheduled_time")
+            owner_side = await _owner_side_medication_ids(user, own_meds)
+            return [row if row.get("medication_id") in owner_side else _med_log_for_reader(row, user) for row in rows]
         # Phase 6C: optional barn-scoped medication_id filter (parity with the
         # horse_id filter on the other care lists). A foreign/unknown id simply
         # returns an empty array (barn_filter scopes it) — no 404, no leak.
@@ -562,6 +609,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         med = await _require_medication(user, existing.get("medication_id"))
         _require_med_log_amender(user, existing)
         incoming = body.model_dump(exclude_unset=True)
+        reason = _med_log_correction_reason(incoming.get("reason"))
+        _med_log_note_fits(incoming.get("notes"), existing)
         updates = {}
         unset = {}
         if "scheduled_time" in incoming:
@@ -589,19 +638,22 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 updates[key] = incoming[key]
         if not updates:
             raise HTTPException(422, "No editable fields supplied")
+        changed = ("status", "scheduled_time", "notes", "schedule_conflict_state", "schedule_conflict_details")
+        correction = _med_log_correction(existing, user, action="corrected", reason=reason,
+                                         after={k: updates.get(k) for k in changed if k in updates or k in existing and k in unset})
         updates["amended_at"] = _iso(_now_utc())
         updates["amended_by_user_id"] = user.get("id")
-        op = {"$set": updates}
+        op = {"$set": updates, "$push": {"corrections": correction}}
         if unset:
             op["$unset"] = unset
-        await db.medication_logs.update_one(barn_filter(user, {"id": log_id}), op)
+        await _write_med_log_correction(user, existing, op)
         await _emit_med_log_audit(
             med,
             user,
             action="updated",
             field_paths=_med_log_field_paths(updates),
         )
-        return await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
+        return _med_log_for_reader(await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0}), user)
 
     @router.post("/medication-logs/{log_id}/void")
     async def void_med_log(log_id: str, body: MedLogVoidIn, user=Depends(get_current_user)):
@@ -612,23 +664,25 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         med = await _require_medication(user, existing.get("medication_id"))
         _require_med_log_amender(user, existing)
         if existing.get("status") == "voided":
-            return existing
+            return _med_log_for_reader(existing, user)
+        reason = _med_log_correction_reason(body.reason)
         updates = {
             "status": "voided",
             "voided_at": _iso(_now_utc()),
             "voided_by_user_id": user.get("id"),
-            "void_reason": (body.reason or "").strip() or None,
+            "void_reason": reason,
             "amended_at": _iso(_now_utc()),
             "amended_by_user_id": user.get("id"),
         }
-        await db.medication_logs.update_one(barn_filter(user, {"id": log_id}), {"$set": updates})
+        correction = _med_log_correction(existing, user, action="voided", reason=reason, after={"status": "voided"})
+        await _write_med_log_correction(user, existing, {"$set": updates, "$push": {"corrections": correction}})
         await _emit_med_log_audit(
             med,
             user,
             action="voided",
             field_paths=_med_log_field_paths({"status": "voided", "void_reason": None}),
         )
-        return await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0})
+        return _med_log_for_reader(await db.medication_logs.find_one(barn_filter(user, {"id": log_id}), {"_id": 0}), user)
 
     # ---------------- Feed Tasks (legacy collection — kept for back-compat) ----------------
 
