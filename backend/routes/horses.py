@@ -191,14 +191,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         raise HTTPException(409, {"code": "horse_changed",
                                   "message": "This horse changed while saving. Reload it and try again."})
 
-    async def _record_lifecycle_event(user: Dict[str, Any], event: Dict[str, Any]) -> Dict[str, Any]:
+    async def _record_lifecycle_event(user: Dict[str, Any], event: Dict[str, Any], *, session=None) -> Dict[str, Any]:
         event.update({
             "id": new_id(),
             "barn_id": user.get("barn_id") or "primary",
             "actor_user_id": user.get("id"),
             "created_at": _iso(_now_utc()),
         })
-        await db.horse_lifecycle_events.insert_one(event)
+        await db.horse_lifecycle_events.insert_one(event, **({"session": session} if session else {}))
         return event
 
     async def _for_reader(user, rows):
@@ -768,10 +768,26 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
         row = await _pending_request(horse, request_id)
         note = authority.clean_note(body.note) or None
-        await _close_request(request_id, requests.DECLINED, user, note=note)
-        await _record_lifecycle_event(user, {"horse_id": horse_id, "event_type": "horse.identity_request_declined",
-                                             "payload": {"source": "identity_request", "request_id": request_id,
-                                                         "fields": row.get("fields"), "reason": note}})
+
+        async def decline(session):
+            # FF-06-R007: the close and its history entry land together, or neither does.
+            await _close_request(request_id, requests.DECLINED, user, note=note, session=session)
+            await _record_lifecycle_event(user, {"horse_id": horse_id, "event_type": "horse.identity_request_declined",
+                                                 "payload": {"source": "identity_request", "request_id": request_id,
+                                                             "fields": row.get("fields"), "reason": note}}, session=session)
+
+        from pymongo.errors import PyMongoError
+        from pymongo.read_concern import ReadConcern
+        from pymongo.write_concern import WriteConcern
+        try:
+            async with await db.client.start_session() as session:
+                await session.with_transaction(decline, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"),
+                                               max_commit_time_ms=10000)
+        except PyMongoError as exc:
+            if exc.has_error_label("UnknownTransactionCommitResult"):
+                raise HTTPException(409, {"code": "identity_decline_unknown", "message": "The decline may or may not have been "
+                                          "saved. Check the request before trying again."}) from None
+            raise HTTPException(409, {"code": "identity_decline_retry", "message": "The decline was not saved. Try again."}) from None
         await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome="declined", now=_iso(_now_utc())))
         return {"id": request_id, "status": requests.DECLINED}
 
@@ -784,6 +800,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if row.get("requester_user_id") != user.get("id"):
             raise HTTPException(403, "Only the person who asked can withdraw this.")
         await _close_request(request_id, requests.WITHDRAWN, user)
+        await _tell_quietly(requests.tell_the_decider_it_was_withdrawn(db, row, horse, now=_iso(_now_utc())))
         return {"id": request_id, "status": requests.WITHDRAWN}
 
     @router.post(
