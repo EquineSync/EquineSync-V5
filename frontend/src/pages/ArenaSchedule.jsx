@@ -81,6 +81,7 @@ export default function ArenaSchedule() {
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
   const [lessons, setLessons] = useState([]);
+  const [linking, setLinking] = useState(null);  // { id, lesson_id, was }: the block whose lesson is being changed
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
   const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
   const savingId = actionEditor.busy ? "pending" : null;
@@ -96,12 +97,12 @@ export default function ArenaSchedule() {
 
 
   useEffect(() => {
-    if (!addOpen || !board?.lesson_links || !LESSON_ROLES.includes(user?.role)) return undefined;
+    if ((!addOpen && !linking) || !board?.lesson_links || !LESSON_ROLES.includes(user?.role)) return undefined;
     const current = capture();
     api.get("/lessons", requestConfig).then(({ data }) => { if (current()) setLessons(lessonOptions(data)); })
       .catch(() => { if (current()) setLessons([]); });  // the field is optional: the block can still be added
     return undefined;
-  }, [addOpen, board?.lesson_links, capture, requestConfig, user?.role]);
+  }, [addOpen, Boolean(linking), board?.lesson_links, capture, requestConfig, user?.role]);  // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -190,6 +191,20 @@ export default function ArenaSchedule() {
       load();
     } catch (err) {
       toast.error(err?.response?.data?.detail || "Could not update arena block");
+    }
+  };
+
+  const saveLesson = async (row) => {
+    if (!canManage || !linking) return;
+    try {
+      const response = await actionEditor.execute("update", { target_id: row.id, data: blockData({ lesson_id: linking.lesson_id, status: row.status || "open" }) });
+      if (!response) return;
+      toast.success(linking.lesson_id ? "Lesson linked" : "Lesson removed");
+      setLinking(null);
+      load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(detail?.message || (typeof detail === "string" ? detail : "Could not change the lesson"));
     }
   };
 
@@ -334,6 +349,22 @@ export default function ArenaSchedule() {
                             <button type="button" onClick={() => setStatus(row, "lesson")} className="btn-primary text-[12px] py-2 px-4 inline-flex items-center gap-1" disabled={status === "lesson"}>
                               <CheckCircle2 className="w-3.5 h-3.5" /> Lesson
                             </button>
+                            {board?.lesson_links && LESSON_ROLES.includes(user?.role) && linking?.id !== row.id && (
+                              <button type="button" onClick={() => setLinking({ id: row.id, lesson_id: row.lesson_id || "", was: row.lesson_id || "" })} className="btn-secondary text-[12px] py-2 px-4" data-testid={`arena-row-link-lesson-${row.id}`}>
+                                {row.lesson_id ? "Change lesson" : "Link a lesson"}
+                              </button>
+                            )}
+                            {linking?.id === row.id && (
+                              <span className="inline-flex items-center gap-2 flex-wrap">
+                                <select aria-label="Lesson for this block" value={linking.lesson_id} onChange={(e) => setLinking({ ...linking, lesson_id: e.target.value })} className="bg-equine-soft border border-equine-graphite/60 rounded-lg px-2 py-2 text-[12px]" data-testid={`arena-row-lesson-pick-${row.id}`}>
+                                  <option value="">No lesson</option>
+                                  {linking.was && !lessons.some((o) => o.v === linking.was) && <option value={linking.was}>Current lesson</option>}
+                                  {lessons.map((o) => <option key={o.v} value={o.v}>{o.l}</option>)}
+                                </select>
+                                <button type="button" onClick={() => saveLesson(row)} disabled={savingId !== null || linking.lesson_id === linking.was} className="btn-primary text-[12px] py-2 px-4 disabled:opacity-40" data-testid={`arena-row-lesson-save-${row.id}`}>Save lesson</button>
+                                <button type="button" onClick={() => setLinking(null)} className="btn-secondary text-[12px] py-2 px-4">Cancel</button>
+                              </span>
+                            )}
                             <button type="button" onClick={() => archiveRecord(row)} className="text-[12px] text-equine-clay hover:text-equine-ink px-2">Archive</button>
                           </div>
                         )}

@@ -5,29 +5,35 @@ import { MemoryRouter } from "react-router-dom";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1", role: "barn_manager" } }) }));
-jest.mock("../hooks/useOperationalRecovery", () => ({ __esModule: true, default: () => ({ busy: false, capture: () => () => true, requestConfig: {}, refreshSource: async () => {} }) }));
-jest.mock("../hooks/useWorkspaceEditor", () => ({ __esModule: true, default: () => ({ busy: false, refreshSource: async () => {} }) }));
+const mockRecovery = { busy: false, capture: () => () => true, requestConfig: {}, refreshSource: async () => {} };  // stable: the page's effects depend on these
+jest.mock("../hooks/useOperationalRecovery", () => ({ __esModule: true, default: () => mockRecovery }));
+const mockExecute = jest.fn();
+const mockEditor = { busy: false, refreshSource: async () => {}, execute: (...args) => mockExecute(...args) };
+jest.mock("../hooks/useWorkspaceEditor", () => ({ __esModule: true, default: () => mockEditor }));
 jest.mock("../components/onboarding/OperationalRecoveryStatus", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/CareEditorStatus", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/ArenaResourcesCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../components/QuickAddSheet", () => ({ __esModule: true, default: ({ open, fields, transform }) => (open
   ? <ul data-testid="sheet" data-saved={JSON.stringify(transform({ status: "open", lesson_id: "l1" }))}>{fields.map((f) => <li key={f.key} data-testid={`field-${f.key}`}>{(f.opts || []).map((o) => o.l || o).join("|")}</li>)}</ul> : null) }));
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import ArenaSchedule, { blockData, lessonOptions } from "./ArenaSchedule";
 
 const NOW = new Date("2026-11-04T12:00:00Z");
 const lesson = (id, start_time, extra) => ({ id, start_time, ...extra });
 
-const serve = ({ links = true, lessons = [lesson("l1", "2099-01-02T10:00:00Z", { rider_name: "Riley", horse_name: "Ace" })] } = {}) =>
+const serve = ({ links = true, lessons = [lesson("l1", "2099-01-02T10:00:00Z", { rider_name: "Riley", horse_name: "Ace" })], blocks = [] } = {}) =>
   api.get.mockImplementation((url) => {
     if (url === "/lessons") return lessons ? Promise.resolve({ data: lessons }) : Promise.reject(new Error("offline"));
     if (url === "/arena-schedule-share") return Promise.resolve({ data: { share: {}, blocks: [], ...(links ? { lesson_links: true } : {}) } });
-    return Promise.resolve({ data: { records: [] } });
+    return Promise.resolve({ data: { records: blocks } });
   });
 const openSheet = async () => {
   fireEvent.click((await screen.findAllByRole("button", { name: /Add (first )?block/ }))[0]);
   await screen.findByTestId("sheet");
 };
+
+const BLOCK = { id: "b1", data: { arena_name: "Indoor", title: "Lesson block", date: "2099-01-02", status: "open" } };
 
 beforeEach(() => { jest.resetAllMocks(); });
 
@@ -71,3 +77,48 @@ test("if lessons can't be read, a block can still be added without one", async (
   expect(screen.getByTestId("field-arena_name")).toBeInTheDocument();
   expect(screen.queryByTestId("field-lesson_id")).not.toBeInTheDocument();
 });
+
+test("a lesson can be linked to a block already on the board, and an open block becomes a lesson block", async () => {
+  serve({ blocks: [BLOCK] });
+  mockExecute.mockResolvedValue({ ok: true });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("arena-row-link-lesson-b1"));
+  const pick = await screen.findByTestId("arena-row-lesson-pick-b1");
+  await screen.findByRole("option", { name: /Riley · Ace/ });
+  expect(screen.getByTestId("arena-row-lesson-save-b1")).toBeDisabled();
+  fireEvent.change(pick, { target: { value: "l1" } });
+  fireEvent.click(screen.getByTestId("arena-row-lesson-save-b1"));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("update", { target_id: "b1", data: { lesson_id: "l1", status: "lesson" } }));
+});
+
+test("a linked lesson can be cleared, keeping the block's status", async () => {
+  serve({ blocks: [{ id: "b1", data: { ...BLOCK.data, status: "reserved", lesson_id: "l9" } }] });
+  mockExecute.mockResolvedValue({ ok: true });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("arena-row-link-lesson-b1"));
+  const pick = await screen.findByTestId("arena-row-lesson-pick-b1");
+  expect(pick).toHaveValue("l9");                                   // already past, so not in the list: still shown as current
+  fireEvent.change(pick, { target: { value: "" } });
+  fireEvent.click(screen.getByTestId("arena-row-lesson-save-b1"));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("update", { target_id: "b1", data: { lesson_id: "", status: "reserved" } }));
+});
+
+test("a refused lesson says why and leaves the choice open", async () => {
+  serve({ blocks: [BLOCK] });
+  mockExecute.mockRejectedValue({ response: { data: { detail: { code: "lesson_unavailable", message: "That lesson is not a current lesson in this barn." } } } });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("arena-row-link-lesson-b1"));
+  await screen.findByRole("option", { name: /Riley · Ace/ });
+  fireEvent.change(screen.getByTestId("arena-row-lesson-pick-b1"), { target: { value: "l1" } });
+  fireEvent.click(screen.getByTestId("arena-row-lesson-save-b1"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("That lesson is not a current lesson in this barn."));
+  expect(screen.getByTestId("arena-row-lesson-pick-b1")).toBeInTheDocument();
+});
+
+test("with lesson links off, a block has no lesson control", async () => {
+  serve({ links: false, blocks: [BLOCK] });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await screen.findByText("Lesson block");
+  expect(screen.queryByTestId("arena-row-link-lesson-b1")).not.toBeInTheDocument();
+});
+

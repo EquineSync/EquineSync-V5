@@ -625,3 +625,10 @@ def test_the_arena_form_saves_its_raw_fields_to_recovery(field, value):
     """FF-19-R005, R007: these are on the form but not the display registry, so a draft holding one failed to sync."""
     recovery.validate_payload("quick_add_arena_schedule", {"form": {"arena_name": "Indoor", field: value}, "submission": None})
 
+
+def test_a_lesson_change_on_an_existing_block_saves_to_recovery():
+    """FF-19-R005: the update editor keeps its form in a draft too, checked against the module's fields."""
+    from core import recovery_workspace
+    recovery_workspace.validate_payload("workspace_module", {"form": {"target_id": "b1", "data": {"lesson_id": "l1", "status": "lesson"}}},
+                                        {"subject_id": "arena-schedule"})
+
