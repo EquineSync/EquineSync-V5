@@ -114,3 +114,17 @@ def test_a_stale_typed_age_doesnt_refuse_an_adult(client, isolated_app_database,
     _rider(db, "grown", age=16, **({"student_profile_id": "stu_grown"} if with_profile else {}), **fields)
     assert _edit(client, horse, "grown").status_code == 200
 
+
+@pytest.mark.parametrize("fields,profile", [
+    ({"minor_status": "unknown"}, {"status": "archived"}), ({"minor_status": "teen"}, {"status": "archived"}),
+    ({"minor_status": None, "birthdate": "03/14/2011"}, {"status": "archived"}),
+    ({"minor_status": None}, {"minor_status": None})])
+def test_a_typed_age_counts_where_nothing_live_has_one(client, isolated_app_database, fields, profile):
+    """Legacy rows: a live rider of 15 beside an ended profile, or a live one with no age on it."""
+    db = isolated_app_database
+    _seed(db, client)
+    horse = _owner(db)
+    _profile(db, "grown", user_id=None, **{"minor_status": "minor_13_to_17", **profile})
+    _rider(db, "grown", age=15, student_profile_id="stu_grown", **fields)
+    assert _edit(client, horse, "grown").status_code == 403
+

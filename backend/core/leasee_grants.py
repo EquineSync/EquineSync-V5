@@ -288,10 +288,13 @@ async def _known_minor(db, uid: str, barn_id: str) -> bool:
                     rows.append(behind)
                 if is_live_record(rider):
                     rows += [rider, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id, rider=rider)]
-                    # A typed age speaks only where nothing better does: the ended profile that used to carry it is
-                    # gone, and a stale age beside a live profile or a recorded status mustn't refuse an adult.
-                    if not (behind and is_live_record(behind)) and not str(rider.get("minor_status") or "").strip():
-                        rows.append({"minor_status": minor_status_for_rider_fields(rider.get("age"), rider.get("birthdate"))})
+                    # A typed age speaks only where no live record has an age: the ended profile that used to carry it
+                    # is gone, and a stale age beside a recorded one mustn't refuse an adult. An unreadable date says nothing.
+                    says_nothing = ms.normalize_minor_status(rider.get("minor_status")) == ms.MINOR_STATUS_UNKNOWN \
+                        and not (behind and is_live_record(behind) and ms.minor_status_for_student(behind) != ms.MINOR_STATUS_UNKNOWN)
+                    if says_nothing:
+                        readable = rider.get("birthdate") if ms._parse_birthdate(rider.get("birthdate")) else None
+                        rows.append({"minor_status": minor_status_for_rider_fields(rider.get("age"), readable)})
     rows = [account, *[r for r in rows[1:] if r and is_live_record(r)]]
     if any(says_minor(r) for r in rows):
         return True
