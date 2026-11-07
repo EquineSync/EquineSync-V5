@@ -1803,7 +1803,7 @@ async def _normalize_training_plan_identity_data(
         normalized["horse_name"] = horse.get("name") or horse["id"]
 
     trainer_user_id = normalized.get("trainer_user_id")
-    from core.training_plan_notes import MANAGEMENT_ROLES
+    from core.training_plan_notes import MANAGEMENT_ROLES, plan_holder
     role = (user.get("role") or "").strip().lower()
     manages = role in MANAGEMENT_ROLES  # anyone else with training:write holds it by delegation
     holder = (previous or {}).get("trainer_user_id")
@@ -1812,11 +1812,15 @@ async def _normalize_training_plan_identity_data(
     if role == "trainer":
         if trainer_user_id and trainer_user_id != user.get("id"):
             raise HTTPException(403, "Trainer can only assign their own trainer id")
-        if holder not in (None, "", user.get("id")):
+        if plan_holder(previous or {}) not in (None, "", user.get("id")):
             raise HTTPException(403, "This plan belongs to another trainer. Barn management can move it.")
         trainer_user_id = user.get("id")
         normalized["trainer_user_id"] = trainer_user_id
-    elif not manages and previous is not None and (trainer_user_id or None) != (holder or None):
+    elif not manages and previous is None:
+        from core.training_programs import _delegated_trainers  # call time: harnesses stub core modules
+        if not isinstance(trainer_user_id, str) or trainer_user_id not in await _delegated_trainers(db, user):
+            raise HTTPException(403, "A plan can only be created for a trainer who delegated to you.")
+    elif not manages and (trainer_user_id or None) != (holder or None):
         raise HTTPException(403, "Barn management can move this plan.")
     if trainer_user_id:
         trainer = await _trainer_user_lookup(db, user, trainer_user_id)
@@ -1838,8 +1842,8 @@ async def _normalize_training_plan_identity_data(
         if previous is not None and not previous.get("trainer_user_id") and previous.get("trainer_name"):
             normalized["trainer_name"] = previous["trainer_name"]
 
-    # The legacy trainer id decides who a plan's trainer is, so a request can't write one. It stays until management
-    # names a verified trainer, which replaces it; a trainer stamping their own id leaves the legacy trainer in place.
+    # With no verified trainer named, the legacy id says who holds a plan, so a request can't write one. It stays until
+    # management names a verified trainer, which replaces it.
     normalized.pop("trainer_id", None)
     replaced = manages and trainer_user_id and trainer_user_id != holder
     if previous is not None and previous.get("trainer_id") and not replaced:
@@ -1974,14 +1978,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         financial_automation = module_key == automation_access.MODULE and automation_access.require_write(user, body.data)
         data = await _normalize_staff_identity_data(db, user, module_key, body.data, creating=True)
-        data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
+        from core.quick_add_commands import refusal_writes_nothing
+        async with refusal_writes_nothing():  # it only reads, so a Quick Add claim isn't left held
+            data = await _normalize_training_plan_identity_data(db, user, module_key, data, creating=True)
         data = _normalize_group_message_data(module_key, data)
         data = await _apply_group_message_minor_rules(db, user, module_key, data)
         data = _normalize_digital_form_data(module_key, data)
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
-        from core.quick_add_commands import refusal_writes_nothing
         async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
             _require_finite_numbers(mod, data)
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
@@ -2118,6 +2123,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                                   previous=existing.get("data") or {}, archive=True)
         # FF-25-R004 (tack_loans): an item out on loan stays until its return is recorded.
         await tack_loans.check_archive(db, existing["barn_id"], module_key, record_id)
+        if module_key == "training-plans":  # the workspace editor's archive doesn't serve this module
+            from core.training_plan_notes import check_archive
+            await check_archive(db, user, existing)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
@@ -3669,11 +3677,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 allowed = {field["key"] for field in mod["fields"]}
                 if set(parsed.data) - allowed: raise HTTPException(422, "This editor cannot change those fields.")
                 _validate_record(mod, {**target.get("data", {}), **parsed.data})
-                if context["subject_id"] == "arena-schedule" and "lesson_id" in parsed.data:
-                    from core import arena_requests  # FF-19-R005: it only reads, so a refusal holds no receipt
-                    if arena_requests.enabled():
-                        await arena_requests.link_lesson(db, target["barn_id"], {**target.get("data", {}), **parsed.data},
-                                                         previous=target.get("data") or {})
+                if context["subject_id"] == "arena-schedule":
+                    # The save's own checks, which only read: their refusals come before the receipt is claimed, with
+                    # their reason, instead of holding every action on the page. The save still checks in its transaction.
+                    from core import arena_admission
+                    await arena_admission.classify(db, target["barn_id"], {**target.get("data", {}), **parsed.data}, None,
+                                                   exclude_record_id=target["id"], previous=target.get("data") or {})
                 if stalls:  # FF-18-R006 refusals come before the receipt is claimed
                     await facility_locations.check_assignment(db, target["barn_id"], {**target.get("data", {}), **parsed.data}, existing=target)
             elif stalls:

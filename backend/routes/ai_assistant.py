@@ -29,6 +29,7 @@ from services.ai_draft_extractor import (
     AIProviderOutcomeUnknown,
     AIProviderResultNotReady,
     AI_PROVIDER_FAILURE_CATEGORIES,
+    AI_TEXT_MIME,
     normalize_source_type,
     private_ai_storage_key,
     validate_ai_source,
@@ -1000,6 +1001,10 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 raise HTTPException(422, "A voice transcript is typed or dictated text")
             body = body.model_copy(update={"source_text": await redact_intake(db, user, body.source_text),
                                            "prompt": await redact_intake(db, user, body.prompt, INTAKE_PROMPT_MAX) if body.prompt else body.prompt})
+        from core.ai_minor_names import LANE_MASKED, withheld_draft, withheld_upload
+        if body.source_type not in LANE_MASKED:
+            source_text, prompt, requested_output = await withheld_draft(db, user, body.source_text, body.prompt, body.requested_output)
+            body = body.model_copy(update={"source_text": source_text, "prompt": prompt, "requested_output": requested_output})
         if body.capture_origin:
             from core import ai_features
             if not ai_features.enabled(ai_features.VOICE_CAPTURE) or body.source_type not in {"voice_transcript", "barn_walk"} or body.source_id:
@@ -1240,7 +1245,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 source_type=body.source_type,
                 prompt=body.prompt or body.requested_output,
                 text=source_text,
-                file_bytes=file_bytes,
+                file_bytes=await withheld_upload(db, user, file_bytes) if file_bytes is not None and mime_type in AI_TEXT_MIME else file_bytes,
                 mime_type=mime_type,
                 filename=filename,
                 **lifecycle_kwargs,

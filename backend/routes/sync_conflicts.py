@@ -22,6 +22,7 @@ from pydantic import BaseModel
 
 from core import audit
 from core.field_reliability import SYNC_CONFLICTS, SYNC_CONFLICT_DECISIONS, now_iso
+from core.horse_scope import fenced_horse_ids
 from core.tenancy import barn_filter, resolve_barn_id
 
 _LIST_ROLES = {"admin", "barn_manager", "barn_owner", "groom", "working_student", "trainer", "staff", "vet"}
@@ -46,8 +47,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         q: Dict[str, Any] = barn_filter(user, {})
         if status in ("open", "resolved"):
             q["status"] = status
+        fenced = await fenced_horse_ids(db, user)  # FD-27: a held write shows the record it's about
+        if horse_id in fenced:
+            return {"items": [], "count": 0}
         if horse_id:
             q["horse_id"] = horse_id
+        elif fenced:
+            q["horse_id"] = {"$nin": fenced}
         limit = max(1, min(int(limit or 50), 200))
         rows = await db[SYNC_CONFLICTS].find(q, {"_id": 0}).sort("created_at", -1).to_list(limit)
         return {"items": rows, "count": len(rows)}
@@ -104,7 +110,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if body.decision not in SYNC_CONFLICT_DECISIONS:
             raise HTTPException(422, f"decision must be one of {list(SYNC_CONFLICT_DECISIONS)}")
         conflict = await db[SYNC_CONFLICTS].find_one(barn_filter(user, {"id": conflict_id}), {"_id": 0})
-        if not conflict:
+        if not conflict or conflict.get("horse_id") in await fenced_horse_ids(db, user):
             raise HTTPException(404, "Sync conflict not found.")
         if conflict.get("status") != "open":
             raise HTTPException(409, "Sync conflict already resolved.")
