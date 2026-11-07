@@ -27,7 +27,17 @@ class Db:
                    {"id": "h-moved", "barn_id": "barn-b"},
                    {"id": "h-kept", "barn_id": "barn-c", "owner_id": "u-a"},
                    {"id": "h-same", "barn_id": "barn-c", "owner_id": "u-a", "merged_into_horse_id": "h-kept"},
-                   {"id": "h-other", "barn_id": "barn-c", "owner_id": "u-b", "merged_into_horse_id": "h-kept"}])
+                   {"id": "h-other", "barn_id": "barn-c", "owner_id": "u-b", "merged_into_horse_id": "h-kept"},
+                   # The same person in another field, and a merged horse with no owner, aren't disputes.
+                   {"id": "h-field", "barn_id": "barn-c", "primary_owner_id": "u-a", "merged_into_horse_id": "h-kept"},
+                   {"id": "h-none", "barn_id": "barn-c", "merged_into_horse_id": "h-kept"},
+                   # Different owners with no owner_id on either, a co-owner, and a malformed list.
+                   {"id": "h-kept2", "barn_id": "barn-d", "primary_owner_id": "u-a"},
+                   {"id": "h-primary", "barn_id": "barn-d", "primary_owner_id": "u-b", "merged_into_horse_id": "h-kept2"},
+                   {"id": "h-co", "barn_id": "barn-d", "primary_owner_id": "u-a", "secondary_owner_ids": ["u-b"],
+                    "merged_into_horse_id": "h-kept2"},
+                   {"id": "h-bad", "barn_id": "barn-d", "owner_user_ids": "not-a-list", "owner_id": ["x"],
+                    "merged_into_horse_id": "h-kept2"}])
     medications = Rows([
         {"id": "m-a", "barn_id": "barn-a", "horse_id": "h-a"},
         {"id": "m-b", "barn_id": "barn-b", "horse_id": "h-b"},
@@ -62,6 +72,7 @@ def test_each_log_counts_once_and_the_totals_add_up():
     assert result["barns"]["unknown"]["medication_other_barn"] == 2  # neither names a barn, so neither is the same one
     assert result["totals"]["logs"] == 12
     assert result["barns"]["barn-c"]["merges_across_owners"] == 1
+    assert result["barns"]["barn-d"]["merges_across_owners"] == 2
 
 
 def test_the_output_is_barn_ids_and_counts_only():

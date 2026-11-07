@@ -20,9 +20,11 @@ Per barn, each log counts in ``logs`` and in exactly one of the next seven:
   the horse's new barn won't read it.
 ``stamp_disagrees`` is on top of those: a stamped log whose medication names a different horse.
 
-``merges_across_owners`` counts horses, not logs: a merged horse whose owner differs from the horse it was merged into.
-The merge route only refuses that since 3 Nov 2026 (#1089). A merge moves the medications to the kept horse, so a backfill
-would put the merged horse's old logs in front of the kept horse's owner. Any of these need a decision before a backfill.
+``merges_across_owners`` counts horses, not logs: a merged horse and the horse it was merged into both name owners, and
+not the same ones, across the five owner fields. The merge route only refuses that since 3 Nov 2026 (#1089). A merge moves
+the medications to the kept horse, so a backfill would put the merged horse's old logs in front of the kept horse's owner.
+Any of these need a decision before a backfill. The route also resolves owner records to people and this can't, so one
+person named as an owner record on one horse and a user on the other counts here. That over-counts, and never misses one.
 """
 from __future__ import annotations
 
@@ -35,10 +37,20 @@ from collections import defaultdict
 OUTCOMES = ("already_stamped", "would_stamp", "medication_missing", "medication_other_barn", "medication_no_horse",
             "horse_missing", "horse_in_other_barn")
 COUNTS = ("logs", *OUTCOMES, "stamp_disagrees", "merges_across_owners")
+OWNER_FIELDS = ("owner_id", "primary_owner_id", "owner_user_id")
+OWNER_LIST_FIELDS = ("secondary_owner_ids", "owner_user_ids")
 
 
 def _key(value):
     return value if isinstance(value, str) and value else None
+
+
+def owners_named(horse):
+    named = [horse.get(field) for field in OWNER_FIELDS]
+    for field in OWNER_LIST_FIELDS:
+        value = horse.get(field)
+        named += value if isinstance(value, list) else []
+    return {item for item in named if _key(item)}
 
 
 def outcome(log, medication, horses):
@@ -60,7 +72,8 @@ def outcome(log, medication, horses):
 def count(db):
     medications = {row["id"]: row for row in db.medications.find({}, {"_id": 0, "id": 1, "barn_id": 1, "horse_id": 1})
                    if _key(row.get("id"))}
-    rows = db.horses.find({}, {"_id": 0, "id": 1, "barn_id": 1, "owner_id": 1, "merged_into_horse_id": 1})
+    rows = db.horses.find({}, {"_id": 0, "id": 1, "barn_id": 1, "merged_into_horse_id": 1,
+                               **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}})
     horses = {row["id"]: row for row in rows if _key(row.get("id"))}
     out = defaultdict(lambda: defaultdict(int))
     for log in db.medication_logs.find({}, {"_id": 0, "barn_id": 1, "medication_id": 1, "horse_id": 1}):
@@ -72,7 +85,8 @@ def count(db):
         out[barn]["stamp_disagrees"] += bool(_key(log.get("horse_id")) and named and named != log.get("horse_id"))
     for horse in horses.values():
         kept = horses.get(_key(horse.get("merged_into_horse_id")))
-        if kept and _key(horse.get("owner_id")) != _key(kept.get("owner_id")):
+        one, other = owners_named(horse), owners_named(kept or {})
+        if one and other and one != other:
             out[_key(horse.get("barn_id")) or "unknown"]["merges_across_owners"] += 1
     return {"barns": {barn: {k: counts[k] for k in COUNTS} for barn, counts in sorted(out.items())},
             "totals": {k: sum(c[k] for c in out.values()) for k in COUNTS}}
