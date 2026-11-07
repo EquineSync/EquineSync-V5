@@ -304,6 +304,29 @@ def test_lengthening_a_held_opening_meets_a_hold_elsewhere(client, guest, valid_
     assert refused.status_code == 409 and code(refused) == "opening_taken"
 
 
+def test_lengthening_a_held_opening_waits_for_a_booking_going_through_at_another_barn(client, guest):
+    import threading
+    import time
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    opening = short_opening(client)
+    ok(commit(client, opening))
+    held = ok(client.get("/api/lesson-openings", headers=h("manager_br")))["openings"][0]
+    fence = schedule_fences._key({"barn_id": OTHER}, "trainers", GUEST)
+    guest.lesson_subject_fences.update_one({"_id": fence}, {"$setOnInsert": {"revision": 0}}, upsert=True)
+    result = {}
+    with guest.client.start_session() as session:
+        session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
+        guest.lesson_subject_fences.update_one({"_id": fence}, {"$inc": {"revision": 1}}, session=session)
+        worker = threading.Thread(target=lambda: result.update(answer=change(client, held, valid_to=None)))
+        worker.start()
+        time.sleep(1.5)
+        assert worker.is_alive(), "waiting on the trainer's fence"
+        session.commit_transaction()
+    worker.join(30)
+    assert result["answer"].status_code == 200, result["answer"].text
+
+
 def test_lengthening_an_opening_nobody_holds_needs_no_check(client, guest):
     opening = short_opening(client)
     standing(guest, starts_on=(br.DAY3 + timedelta(weeks=5)).isoformat())
