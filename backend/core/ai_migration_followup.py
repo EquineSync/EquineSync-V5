@@ -5,6 +5,7 @@ never chooses a horse, changes a plan, or records care as performed.
 """
 import json
 
+from core.ai_minor_names import barn_minor_names, redactor, withheld_fields
 from core.ai_original_sources import _open, _removed
 
 
@@ -39,7 +40,9 @@ async def prepare(db, workflow, source, payload, session):
     result = job.get("draft_result") or {}
     # The displayed excerpt is context, not authoritative instructions. Full
     # prior jobs remain available under their own current authorization gates.
-    excerpt = json.dumps({k: result.get(k) for k in ("review_summary", "review_questions", "care_evidence")}, ensure_ascii=False)[:350]
+    clean = redactor(await barn_minor_names(db, {"id": workflow["user_id"], "barn_id": workflow["barn_id"]}))
+    excerpt = clean(json.dumps(withheld_fields({k: result.get(k) for k in ("review_summary", "review_questions", "care_evidence")}, clean),
+                               ensure_ascii=False), 350)
     prompt = ("Help migrate only this supplied source. Preserve uncertain handwriting, units and conflicting instructions. "
               "Do not access email, select a horse/dose, change plans or record performed care. "
               "Previous AI response excerpt (unverified, may be incomplete): " + excerpt +

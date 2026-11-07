@@ -49,6 +49,15 @@ def test_a_removed_trainer_doesnt_regain_what_stayed_in_the_old_barn():
     assert _meds(db, TR_A1) == []
 
 
+def test_the_medication_logs_stay_hidden_too():
+    """A log row carries no horse id, so they're fenced through the medication, which stayed behind with them."""
+    db = _db()
+    _horse(db)[REMOVED_FIELD] = [TR_A1["id"]]
+    _moved(db)
+    assert _care(db, TR_A1).get("/api/medication-logs").json() == []
+    assert [row["id"] for row in _care(db, MGR_A).get("/api/medication-logs").json()] == ["log-1"]
+
+
 def test_the_old_barn_keeps_its_records_for_everyone_else():
     db = _db()
     _horse(db)[REMOVED_FIELD] = [TR_A1["id"]]

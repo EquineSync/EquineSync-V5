@@ -16,8 +16,9 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from core.ai_cited_summaries import Spec, fail, text
+from core.ai_cited_summaries import Spec, fail
 from core.ai_features import ASSISTANT_DAY_PLAN
+from core.ai_minor_names import barn_minor_names, redactor, scrub
 from core.barn_scope import BARN_MANAGEMENT_ROLES, role_of
 from core.tenancy import resolve_barn_id
 
@@ -81,20 +82,21 @@ async def sources(db, reader):
     earlier = await db.tasks.find(earlier_q, {"_id": 0}).sort(by_time).limit(EARLIER_TASKS).to_list(EARLIER_TASKS)
     omitted = await _left_out(db.tasks, today_q, today) + await _left_out(db.tasks, earlier_q, earlier)
     names = await _horse_names(db, barn_id, {h for t in today + earlier for h in (t.get("linked_horse_ids") or [])})
+    clean = redactor(await barn_minor_names(db, reader))
     rows = []
     # Earlier days' open work first (oldest first), then today's in time order.
     for task, earlier_day in [(t, True) for t in earlier] + [(t, False) for t in today]:
         # The Today page's own status, derived from the task's window.
         status = TaskEngine._derive_status(task, now)
-        values = {key: text(task.get(key), 300) for key in TASK_FIELDS if task.get(key) not in (None, "")}
+        values = {key: clean(task.get(key), 300) for key in TASK_FIELDS if task.get(key) not in (None, "")}
         values.update(status=status, overdue=status == "overdue", earlier_day=earlier_day,
                       horses=[names[h] for h in (task.get("linked_horse_ids") or []) if h in names])
-        rows.append({"id": "task:" + task["id"], "kind": "open_task", "label": text(task.get("title"), 120) or "Open task",
+        rows.append({"id": "task:" + task["id"], "kind": "open_task", "label": clean(task.get("title"), 120) or "Open task",
                      "values": values, "as_of": task.get("updated_at")})
     scope = {"barn_day": start.astimezone(zone).date().isoformat(), "timezone": str(zone.key),
              "view": "assigned_tasks" if own_only else "whole_barn"}
     if own_only:
-        return {"scope": scope, "sources": rows, "omitted": omitted}
+        return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": omitted}
 
     if role_of(reader) in CARE_READERS:
         miss_q, order_q = {"barn_id": barn_id, "acknowledged_at": None}, {"barn_id": barn_id, "ended_at": None}
@@ -105,16 +107,16 @@ async def sources(db, reader):
         omitted += await _left_out(db.care_misses, miss_q, misses) + await _left_out(db.stall_rest_orders, order_q, orders)
         names = await _horse_names(db, barn_id, {h for m in misses for h in (m.get("horse_ids") or [])} | {o.get("horse_id") for o in orders if o.get("horse_id")})
         for miss in misses:
-            rows.append({"id": "miss:" + miss["id"], "kind": "missed_care", "label": text(f"Missed: {miss.get('task_title') or miss.get('category') or 'care'}", 120),
-                         "values": {"category": text(miss.get("category"), 100), "scheduled_at": miss.get("scheduled_at"),
+            rows.append({"id": "miss:" + miss["id"], "kind": "missed_care", "label": clean(f"Missed: {miss.get('task_title') or miss.get('category') or 'care'}", 120),
+                         "values": {"category": clean(miss.get("category"), 100), "scheduled_at": miss.get("scheduled_at"),
                                     "missed_at": miss.get("missed_at"),
                                     "horses": [names[h] for h in (miss.get("horse_ids") or []) if h in names]},
                          "as_of": miss.get("missed_at")})
         for order in orders:
             horse = names.get(order.get("horse_id")) or order.get("horse_name")
-            rows.append({"id": "stall_rest:" + order["id"], "kind": "stall_rest", "label": text(f"Stall rest: {horse or 'a horse'}", 120),
-                         "values": {"horse": horse, "reason": text(order.get("reason"), 300), "review_date": order.get("review_date"),
-                                    "turnout": text((order.get("restrictions") or {}).get("turnout"), 100),
+            rows.append({"id": "stall_rest:" + order["id"], "kind": "stall_rest", "label": clean(f"Stall rest: {horse or 'a horse'}", 120),
+                         "values": {"horse": horse, "reason": clean(order.get("reason"), 300), "review_date": order.get("review_date"),
+                                    "turnout": clean((order.get("restrictions") or {}).get("turnout"), 100),
                                     "started_at": order.get("started_at")},
                          "as_of": order.get("created_at")})
     if can(reader, "staff:read"):
@@ -124,10 +126,10 @@ async def sources(db, reader):
         for row in handoffs:
             data = row.get("data") or {}
             rows.append({"id": "handoff:" + row["id"], "kind": "recorded_handoff",
-                         "label": text(f"Handoff {data.get('area') or ''}".strip(), 120),
-                         "values": {key: text(data.get(key), 1000) for key in HANDOFF_FIELDS if data.get(key) not in (None, "")},
+                         "label": clean(f"Handoff {data.get('area') or ''}".strip(), 120),
+                         "values": {key: clean(data.get(key), 1000) for key in HANDOFF_FIELDS if data.get(key) not in (None, "")},
                          "as_of": row.get("updated_at") or row.get("created_at")})
-    return {"scope": scope, "sources": rows, "omitted": omitted}
+    return {"scope": scrub(scope, clean), "sources": [scrub(row, clean) for row in rows], "omitted": omitted}
 
 
 SPEC = Spec(
