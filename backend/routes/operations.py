@@ -2645,6 +2645,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     care_editors.bind(router, db, get_current_user, "incident", "escalate", escalate_incident, model=IncidentEscalateIn, arguments={"incident_id": "subject_id"}, validator=incident_escalate_authority)
     care_editors.bind(router, db, get_current_user, "incident", "resolve", resolve_incident, model=IncidentResolveIn, arguments={"incident_id": "subject_id"}, validator=incident_resolve_authority)
     care_editors.bind(router, db, get_current_user, "incident", "evidence", add_incident_evidence, model=IncidentEvidenceIn, arguments={"incident_id": "subject_id"}, validator=incident_evidence_authority)
+    async def incident_care_exception_authority(body, user, context):
+        barn_scope.require_barn_staff(user)  # the same check as the direct route, which the editor doesn't run
+    care_editors.bind(router, db, get_current_user, "incident", "care_exception", record_care_exception,
+                      model=IncidentCareExceptionIn, arguments={"incident_id": "subject_id"},
+                      validator=incident_care_exception_authority,
+                      project_result=lambda row: {"ok": True, "id": row["id"], "care_exception": row["care_exception"]})
     care_editors.bind(router, db, get_current_user, "incident", "preserve", preserve_incident_evidence, arguments={"incident_id": "subject_id"}, validator=incident_resolve_authority,
                       project_result=lambda row: {"ok": True, "id": row["id"], "preserved_evidence_count": row.get("preserved_evidence_count", 0)})
 

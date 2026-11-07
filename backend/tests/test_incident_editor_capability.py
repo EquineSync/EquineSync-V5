@@ -80,3 +80,29 @@ def test_escalate_through_the_editor_checks_its_own_capability_not_only_evidence
     assert r.status_code == 403, r.text[:300]
     assert not db.incidents.find_one({"id": "inc_ie"}).get("escalations")
     assert command(client, "groom_ie", "evidence", EVIDENCE, "ie-groom-evidence-narrowed").status_code == 200
+
+
+def _dose(db):
+    db.tasks.insert_one({"id": "t_ie", "tenant_id": "default", "barn_id": BARN, "title": "Bute", "category": "medication",
+                         "status": "scheduled", "scheduled_at": "2026-10-31T08:00:00+00:00", "linked_horse_ids": ["h_ie"],
+                         "priority": "normal"})
+
+
+EXCEPTION = {"task_id": "t_ie", "reason": "Vet said hold it", "substitute_action": "Cold hosed"}
+
+
+@pytest.mark.parametrize("user", ["groom_ie", "mgr_ie"])
+def test_staff_record_a_care_exception_through_the_editor(client, db, user):
+    _dose(db)
+    r = command(client, user, "care_exception", EXCEPTION, f"ie-{user}-exception")
+    assert r.status_code == 200, r.text[:300]
+    assert db.tasks.find_one({"id": "t_ie"})["status"] == "skipped"
+    assert db.incident_care_exceptions.find_one({"incident_id": "inc_ie"})["substitute_action"] == "Cold hosed"
+
+
+@pytest.mark.parametrize("user", ["owner_ie", "rider_ie", "parent_ie", "farrier_ie", "bowner_ie"])
+def test_others_can_t_record_a_care_exception_through_the_editor(client, db, user):
+    _dose(db)
+    r = command(client, user, "care_exception", EXCEPTION, f"ie-{user}-exception")
+    assert r.status_code == 403, (user, r.status_code, r.text[:200])
+    assert db.tasks.find_one({"id": "t_ie"})["status"] == "scheduled"
