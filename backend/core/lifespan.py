@@ -661,6 +661,23 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_HORSE_MERGE_SWEEP", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_horse_merge_sweep_loop())
 
+        # A sale to another barn whose history copy failed is finished with nobody watching (an accepted transfer
+        # has no Accept to press again).
+        async def _sale_arrival_sweep_loop():
+            while True:
+                await asyncio.sleep(120)
+                try:
+                    from core import horse_moves
+                    arrival_counts = await horse_moves.sweep_sale_arrivals(db)
+                    if arrival_counts["failed"]:
+                        runtime_state.mark_job_failure("sale_arrival_sweep")
+                except Exception:
+                    logger.exception("Sale arrival sweep failed")
+                    runtime_state.mark_job_failure("sale_arrival_sweep")
+
+        if os.environ.get("DISABLE_SALE_ARRIVAL_SWEEP", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_sale_arrival_sweep_loop())
+
         # FF-15-R010 slice 5b (lead D6): lesson notices still owed are retried, oldest first in a bounded batch,
         # with their fixed ids; a no-op unless TRAINING_FEATURES names lesson_notices.
         async def _lesson_notice_retry_loop():

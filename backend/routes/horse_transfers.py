@@ -7,7 +7,7 @@ docs/HORSE_PASSPORT_TRANSFER_POLICY.md for the governing policy.
 """
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set, Tuple
 import logging
 import uuid
@@ -793,7 +793,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if arrived_from:
             from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
             await care_ledger_turnout.horse_moved(db, transfer["horse_id"])
-            await _arrive(transfer_id, transfer["horse_id"], arrived_from, transfer["destination_barn_id"], now)
         await audit.record(
             action="horse_transfer.accepted",
             user=user,
@@ -812,6 +811,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         # Last, after the equipment and the audit row; a retry finishes it if it fails.
         await transfer_grant_review.hold_prior_owner_grants(
             db, horse=horse, transfer_id=transfer_id, new_owner_id=transfer["to_owner_user_id"], issued_before=now)
+        if arrived_from:
+            # After the audit row and the hold: the acceptance is committed, so a failing copy doesn't fail it.
+            # The sale-arrival sweep (or the new owner's retry) finishes what this pass couldn't.
+            try:
+                await _arrive(transfer_id, transfer["horse_id"], arrived_from, transfer["destination_barn_id"], now)
+            except Exception:
+                logger.exception("Transfer %s: carrying the horse's history failed; the sweep retries", transfer_id)
         updated = await db[TRANSFER_REQUEST_COLLECTION].find_one({"id": transfer_id}, {"_id": 0})
         await _notify_accepted(updated, user)
         return _transfer_projection(updated)
@@ -846,26 +852,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 {"id": transfer["id"], "acceptance_notices": "due"}, {"$set": {"acceptance_notices": "sent"}})
 
     async def _arrive(transfer_id: str, horse_id: str, source: str, destination: str, now: str) -> None:
-        """A sale to another barn carries what a move carries: the health history's cleaned copies (the originals stay)
-        and the equipment. One pass at a time claims it, so overlapping retries don't copy twice; a claim left by a pass
-        that died is taken over after ten minutes, and a finished arrival isn't scanned again."""
-        from core.horse_moves import carry_health_history
-        stale = (datetime.now(timezone.utc) - timedelta(minutes=10)).isoformat()
-        claimed = await db[TRANSFER_REQUEST_COLLECTION].update_one(
-            {"id": transfer_id, "$or": [{"arrival": "due"}, {"arrival": "carrying", "arrival_claimed_at": {"$lt": stale}}]},
-            {"$set": {"arrival": "carrying", "arrival_claimed_at": now}})
-        if not claimed.modified_count:
-            return
-        try:
-            await carry_health_history(db, horse_id, source, destination, now=now, stamp={"carried_from_transfer_id": transfer_id})
-            await db.horse_equipment.update_many({"horse_id": horse_id, "barn_id": source, "status": {"$ne": "retired"}},
-                                                 {"$set": {"barn_id": destination, "updated_at": now}})
-        except Exception:
-            # A failed pass hands its claim back, so the next retry finishes the copy instead of waiting ten minutes.
-            await db[TRANSFER_REQUEST_COLLECTION].update_one(
-                {"id": transfer_id, "arrival": "carrying", "arrival_claimed_at": now}, {"$set": {"arrival": "due"}})
-            raise
-        await db[TRANSFER_REQUEST_COLLECTION].update_one({"id": transfer_id}, {"$set": {"arrival": "done", "arrival_done_at": now}})
+        from core.horse_moves import arrive_after_sale
+        await arrive_after_sale(db, transfer_id, horse_id, source, destination, now)
 
     async def _finish_arrival(transfer: Dict[str, Any], user: Dict[str, Any]) -> None:
         """A retry by the new owner finishes an arrival a failure cut short, while this transfer is the horse's latest."""

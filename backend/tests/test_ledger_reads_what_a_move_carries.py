@@ -93,29 +93,87 @@ def _sell_across(client, db):
     return sale.json()["id"]
 
 
-def test_a_retry_finishes_carrying_the_history_a_failure_cut_short(client, isolated_app_database, monkeypatch):
+def _motor(db, work):
+    async def run():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await work(mongo[db.name])
+        finally:
+            mongo.close()
+    return asyncio.run(run())
+
+
+def _accept_with_a_failing_copy(client, db, monkeypatch, request_id):
     from core import horse_moves
-    db = isolated_app_database
-    _seed(db, client)
     tid = _sell_across(client, db)
     real = horse_moves.carry_health_history
 
     async def cut_short(*args, **kwargs):
         raise RuntimeError("lost the database mid-copy")
     monkeypatch.setattr(horse_moves, "carry_health_history", cut_short)
-    with pytest.raises(RuntimeError):
-        client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0002"})
-    assert db.horse_transfer_requests.find_one({"id": tid})["status"] == "accepted"
-    assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": OLD})
+    accepted = client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": request_id})
     monkeypatch.setattr(horse_moves, "carry_health_history", real)
-    client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0002"})
+    return tid, accepted
+
+
+def _settled(db, tid):  # the sweep leaves a just-accepted transfer a moment
+    db.horse_transfer_requests.update_one({"id": tid}, {"$set": {"accepted_at": "2026-01-01T00:00:00+00:00"}})
+
+
+def test_a_failed_copy_leaves_the_acceptance_whole_and_the_sweep_finishes_it(client, isolated_app_database, monkeypatch):
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db, client)
+    tid, accepted = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0002")
+    assert accepted.status_code == 200, accepted.text            # the acceptance is committed; the copy is owed
+    row = db.horse_transfer_requests.find_one({"id": tid})
+    assert row["status"] == "accepted" and row["arrival"] == "due"
+    assert db.audit_log.find_one({"action": "horse_transfer.accepted", "resource_id": tid})
+    assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": OLD})
+    assert _motor(db, horse_moves.sweep_sale_arrivals)["arrived"] == 0   # just accepted: left a moment
+    _settled(db, tid)
+    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 1, "superseded": 0, "failed": 0}
     copies = list(db.vet_records.find({"horse_id": "h_adult", "barn_id": OLD}))
-    assert len(copies) == 1 and copies[0]["carried_from_transfer_id"] == tid
+    assert len(copies) == 1 and copies[0]["carried_from_transfer_id"] == tid and "cost" not in copies[0]
     assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "done"
     db.vet_records.insert_one({"id": "vet_after", "barn_id": BARN, "horse_id": "h_adult", "title": "Old barn's late entry",
                                "date": "2026-11-02"})
+    assert _motor(db, horse_moves.sweep_sale_arrivals)["arrived"] == 0
     client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0002"})
     assert db.vet_records.count_documents({"horse_id": "h_adult", "barn_id": OLD}) == 1   # never twice, nor rescanned
+
+
+def test_the_new_owners_retry_also_finishes_a_copy_a_failure_cut_short(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    tid, accepted = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0005")
+    assert accepted.status_code == 200, accepted.text
+    client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0005"})
+    assert db.vet_records.count_documents({"horse_id": "h_adult", "barn_id": OLD, "carried_from_transfer_id": tid}) == 1
+    assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "done"
+
+
+def test_the_sweep_closes_an_arrival_whose_horse_has_gone_elsewhere(client, isolated_app_database, monkeypatch):
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db, client)
+    tid, _ = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0006")
+    _settled(db, tid)
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"barn_id": "barn_elsewhere"}})
+    assert _motor(db, horse_moves.sweep_sale_arrivals) == {"arrived": 0, "superseded": 1, "failed": 0}
+    assert db.horse_transfer_requests.find_one({"id": tid})["arrival"] == "superseded"
+    assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": {"$ne": BARN}})
+
+
+def test_a_stale_claim_is_taken_over(client, isolated_app_database, monkeypatch):
+    from core import horse_moves
+    db = isolated_app_database
+    _seed(db, client)
+    tid, _ = _accept_with_a_failing_copy(client, db, monkeypatch, "sale-0007")
+    _settled(db, tid)
+    db.horse_transfer_requests.update_one({"id": tid}, {"$set": {"arrival": "carrying", "arrival_claimed_at": "2026-01-01T00:00:00+00:00"}})
+    assert _motor(db, horse_moves.sweep_sale_arrivals)["arrived"] == 1
+    assert db.vet_records.count_documents({"horse_id": "h_adult", "barn_id": OLD}) == 1
 
 
 def test_a_pass_already_carrying_isnt_doubled_by_an_overlapping_retry(client, isolated_app_database):
@@ -128,6 +186,10 @@ def test_a_pass_already_carrying_isnt_doubled_by_an_overlapping_retry(client, is
     db.horse_transfer_requests.update_one({"id": tid}, {"$set": {"arrival": "carrying", "arrival_claimed_at": datetime.now(timezone.utc).isoformat()}})
     client.post(f"/api/horse-transfers/{tid}/accept", headers=_headers("buyer"), json={"request_id": "sale-0004"})
     assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": OLD})   # the live pass owns it
+    from core import horse_moves
+    _settled(db, tid)
+    assert _motor(db, horse_moves.sweep_sale_arrivals)["arrived"] == 0          # nor does the sweep take a live claim
+    assert not db.vet_records.find_one({"horse_id": "h_adult", "barn_id": OLD})
 
 
 def test_a_share_after_a_sale_shows_each_record_once_without_what_stayed_behind(client, isolated_app_database):
@@ -147,3 +209,36 @@ def test_a_share_after_a_sale_shows_each_record_once_without_what_stayed_behind(
     assert [r["title"] for r in shared["health"]["vet_records"]] == ["Spring vaccines"]
     assert "cost" not in shared["health"]["vet_records"][0]
 
+
+
+def test_a_share_after_a_move_reads_only_what_the_new_barn_holds(client, isolated_app_database):
+    """The share matches the owner's own ledger: the old barn's checks, open alerts, equipment and provider
+    assignments are its working notes and stay with it."""
+    db = isolated_app_database
+    _seed(db, client)
+    _moved(db)
+    db.horse_daily_check_logs.insert_one({"id": "dc_old", "barn_id": OLD, "horse_id": "h_adult", "checked_at": "2026-10-01T08:00:00Z"})
+    db.horse_ledger_alerts.insert_one({"id": "al_old", "barn_id": OLD, "horse_id": "h_adult", "status": "open"})
+    db.horse_equipment.insert_one({"id": "eq_old", "barn_id": OLD, "horse_id": "h_adult", "status": "active", "label": "Old barn's rug"})
+    db.injuries.insert_many([{"id": "inj_old", "barn_id": OLD, "horse_id": "h_adult", "title": "Heel cut", "treatment_cost": 90},
+                             {"id": "inj_copy", "barn_id": BARN, "horse_id": "h_adult", "title": "Heel cut", "carried_origin_id": "inj_old"}])
+    db.wellness.insert_one({"id": "w_old", "barn_id": OLD, "horse_id": "h_adult", "created_at": "2026-10-01T08:00:00Z"})
+    horse = db.horses.find_one({"id": "h_adult"}, {"_id": 0})
+    shared = _motor(db, lambda m: hlg.compose_granted_view(m, horse, {"id": "g2", "category": "provider", "redactions": []}))
+    assert [r["id"] for r in shared["health"]["medications"]] == ["med_copy"]
+    assert [r["id"] for r in shared["health"]["vet_records"]] == ["vet_copy"]
+    assert [r["id"] for r in shared["health"]["injuries"]] == ["inj_copy"]
+    assert shared["health"]["wellness"] == []
+    for section in ("daily_checks", "alerts", "equipment", "service_providers"):
+        assert shared[section] == [], section
+
+
+def test_the_ai_week_reads_what_the_new_barn_holds(client, isolated_app_database):
+    from core import ai_horse_week
+    db = isolated_app_database
+    _seed(db, client)
+    _moved(db)
+    reader = db.users.find_one({"id": "adult"}, {"_id": 0})
+    found = _motor(db, lambda m: ai_horse_week.sources(m, reader, "h_adult"))
+    ids = {row["id"] for row in found["sources"]}
+    assert "medication:med_copy" in ids and "medication:med_old" not in ids

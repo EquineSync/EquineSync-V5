@@ -582,13 +582,13 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
                          db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)
     checks = await capped("daily_checks", db.horse_daily_check_logs.find(
         # A grant recipient reads the recorded check, never the AI review behind it (staff working material).
-        {"horse_id": horse_id}, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
+        here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
                                  "notes_review": 0}).sort("checked_at", -1), 20)  # the barn's note review is staff-side
     alerts = await capped("alerts", db.horse_ledger_alerts.find(
-        {"horse_id": horse_id, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
+        {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
     equipment = await capped("equipment", db.horse_equipment.find(
-        {"horse_id": horse_id, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
-    providers = await capped("service_providers", db.horse_provider_assignments.find({"horse_id": horse_id}, {"_id": 0}), 100)
+        {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
+    providers = await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0}), 100)
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),
