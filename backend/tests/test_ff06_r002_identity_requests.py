@@ -395,6 +395,15 @@ def test_ff06_r007_withdrawing_tells_whoever_was_asked_to_decide(client, isolate
     assert not db.notifications.find_one({"user_id": TRAINER, "event_type": "horse_identity.withdrawn"})
 
 
+def test_ff06_r007_with_no_owner_a_withdrawal_tells_management(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, owner=None)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
+    told = db.notifications.find_one({"user_id": ADMIN, "event_type": "horse_identity.withdrawn"})
+    assert told and told["link"] == "/horses/h_comet?tab=identity"
+
+
 def test_ff06_r007_a_decline_and_its_history_land_together_or_not_at_all(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
