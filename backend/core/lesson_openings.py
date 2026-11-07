@@ -300,7 +300,8 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     if merged.get("valid_to") and merged["valid_to"] < merged["valid_from"]:
         raise HTTPException(422, "valid_to cannot be before valid_from.")
     today = await _barn_today(db, row["barn_id"])
-    # A later end, or none, lengthens every hold on the opening, so it meets the trainer's shared fence as a new hold does.
+    # A later end, or none, lets the opening's running holds reach further, so it meets the trainer's shared fence as a new
+    # hold does. It checks the opening's weeks, not each hold's, so a hold already ended can only make it refuse more often.
     lengthens = "valid_to" in sets and (not sets["valid_to"] or (row.get("valid_to") and sets["valid_to"] > row["valid_to"]))
     from core import schedule_fences
     trainer_fence = [("trainers", row["trainer_user_id"])]
