@@ -12,6 +12,7 @@ each masks its own fields, because it knows which are ids and which it reads bac
 from __future__ import annotations
 
 import asyncio
+import codecs
 import json
 import re
 import unicodedata
@@ -222,6 +223,9 @@ def redactor(riders, *, ordinary=frozenset()):
     before it is shortened, so a cut name cannot leave a fragment behind. The placeholder is left alone, so
     a name part such as "Rider" cannot catch it on a second pass; it reads the same either way."""
     bounded, single, free, titled = set(), set(), set(), set()
+    # A rider whose whole stored name is one of these words is still that rider.
+    ordinary = ordinary - {plain(name.strip()).lower() for rider in riders for name in (rider.get("full_name"), rider.get("preferred_name"),
+                                                                                        rider.get("name")) if isinstance(name, str)}
     for rider in riders:
         for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name"), *rider.get("other_names", ())):
             if isinstance(name, str) and name.strip():
@@ -474,7 +478,7 @@ def _dumped(value):
 def _withheld_text(text, clean):
     """Typed or uploaded text, read as JSON too in case it is: the plain reading cannot see past an escape, the parsed
     one cannot see a key the parser dropped. Text with nothing to withhold is kept byte for byte."""
-    words = clean(text, None)
+    words = "".join(clean(line, None) for line in text.splitlines(keepends=True))
     try:
         parsed = json.loads(text)
         masked = _leaves(parsed, clean) if isinstance(parsed, (dict, list, str)) else parsed
@@ -497,23 +501,28 @@ async def withheld_draft(db, reader, source_text, prompt, requested_output):
     return words, instructions, clean(requested_output, None) if requested_output else requested_output
 
 
+def _cp1252_byte(error):
+    return error.object[error.start:error.end].decode("cp1252", errors="replace"), error.end
+
+
+codecs.register_error("ai_minor_names_cp1252", _cp1252_byte)
+
+
 def _read_text(data):
     """Text as it was written, since a name can only be found in the letters: a spreadsheet's "Unicode Text" is UTF-16,
-    with a NUL between them, and an older export is often cp1252."""
-    for mark, codec in ((b"\xef\xbb\xbf", "utf-8-sig"), (b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"),
-                        (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+    with a NUL between them, and an older export is often cp1252. A stray byte is read alone, so it costs a mixed file
+    nothing: read as a whole, one bad byte would turn every "José" in the file into "JosÃ©"."""
+    for mark, codec in ((b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
         if data.startswith(mark):
             return data.decode(codec, errors="replace")
-    data = data.replace(b"\x00", b"")
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        return data.decode("cp1252", errors="replace")
+    data = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
+    return data.replace(b"\x00", b"").decode("utf-8", errors="ai_minor_names_cp1252")
 
 
 async def withheld_upload(db, reader, file_bytes):
     """An uploaded text file as it may reach the provider, as UTF-8. The stored file and its hash stay as uploaded. It is
-    not capped: the upload's own size limit has already run. Off the event loop, since a file can be large."""
+    not capped: the upload's own size limit has already run. In a thread, line by line in _withheld_text: a regex holds
+    the GIL for the whole of a call, so one call over a large file would stall every other request."""
     clean = redactor(await barn_minor_names(db, reader))
     words = await asyncio.to_thread(_withheld_text, _read_text(file_bytes), clean)
     return words.encode("utf-8", errors="replace")

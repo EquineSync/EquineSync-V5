@@ -92,8 +92,11 @@ def test_an_uploaded_text_file_is_masked_and_the_stored_file_is_not(mime, raw):
 
 @pytest.mark.parametrize("raw", ["Mia Lowe rode Juniper".encode("utf-16"), "Mia Lowe rode".encode("utf-32"), "Mia Lowe rode".encode("utf-16-le"),
                                  "\ufeff{\"note\": \"Hay\\nMia rode\"}".encode("utf-8"), "Jos\u00e9 \u00d1\u00fa\u00f1ez rode".encode("cp1252"),
-                                 b'{"note":"Hay\\nMia rode"}\n{"note":"ok"}\n', b'"Hay\\nMia",x\n'],
-                         ids=["utf-16", "utf-32", "utf-16 with no mark", "utf-8 with a mark", "cp1252", "json lines", "csv cell"])
+                                 b'{"note":"Hay\\nMia rode"}\n{"note":"ok"}\n', b'"Hay\\nMia",x\n',
+                                 "Jos\u00e9 \u00d1\u00fa\u00f1ez rode ".encode("utf-8") + b"caf\xe9",
+                                 b"\xef\xbb\xbf" + "Jos\u00e9 \u00d1\u00fa\u00f1ez rode ".encode("utf-8") + b"caf\xe9"],
+                         ids=["utf-16", "utf-32", "utf-16 with no mark", "utf-8 with a mark", "cp1252", "json lines", "csv cell",
+                              "one stray byte", "a mark and a stray byte"])
 def test_an_uploaded_text_file_is_read_in_its_own_encoding(raw):
     db = FakeDb()
     db.riders.rows = [dict(row) for row in MINORS] + [{"id": "r-j", "barn_id": "barn", "full_name": "Jos\u00e9 \u00d1\u00fa\u00f1ez", "age": 10}]
@@ -390,4 +393,9 @@ def test_a_briefing_naming_a_young_rider_still_reads_as_current_and_keeps_its_po
     assert [point["source_ids"] for point in view["briefing"]["points"]] == [["handoff:h1", "task:t1"]]
     assert [row["id"] for row in view["original"]["sources"]] == ["handoff:h1", "task:t1"]
     assert "Mia" not in json.dumps(view["original"])
+
+
+def test_a_stray_byte_costs_a_utf8_file_nothing_else():
+    db = FakeDb()
+    assert run(withheld_upload(db, USER, "caf\u00e9 ".encode("utf-8") + b"caf\xe9")).decode("utf-8") == "caf\u00e9 caf\u00e9"
 

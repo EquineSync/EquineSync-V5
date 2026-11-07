@@ -60,7 +60,8 @@ BOUNDARY = {"review_aid": True, "legal_advice": False, "binding": False, "effect
 MAX_SOURCE_CHARS = 15000  # the draft-job source_text limit is 16000
 # In lower case these are the document's words, whoever else has that name. A capitalised one is withheld.
 DOCUMENT_WORDS = frozenset("""will may shall must can bill case grant lease law mark note page pay rent rule sue term art hope
-rose grace joy dawn faith drew frank rich long young white black brown green best""".split())
+rose grace joy dawn faith drew frank rich long young white black brown green best day date price fee field hill bell lane
+cash stone ward reed""".split())
 
 
 def enabled() -> bool:

@@ -455,6 +455,22 @@ def test_an_ordinary_word_stays_only_in_lower_case(words, expected):
     assert redactor([{"full_name": "Will Lowe"}, {"full_name": "May Lowe"}], ordinary=frozenset({"will", "may"}))(words, None) == expected
 
 
+def test_a_rider_whose_whole_name_is_an_ordinary_word_is_still_that_rider():
+    assert redactor([{"full_name": "Rose"}], ordinary=frozenset({"rose"}))("minor rose signs", None) == "minor the rider signs"
+    assert redactor([{"full_name": "Rose Lowe"}], ordinary=frozenset({"rose"}))("the rose garden", None) == "the rose garden"
+
+
+def test_lines_are_masked_one_at_a_time_and_kept_as_they_were():
+    from core.ai_minor_names import _withheld_text
+    calls = []
+
+    def clean(value, limit):
+        calls.append(value)
+        return value.replace("Mia", THE_RIDER)
+    assert _withheld_text("Mia rode\r\nHay first\n\nMia again", clean) == "the rider rode\r\nHay first\n\nthe rider again"
+    assert len(calls) == 4
+
+
 def test_a_name_glued_to_another_name_is_found_once_that_one_has_gone():
     washed = redactor([{"full_name": "Mia"}, {"full_name": "\u82b1\u5b50Smith"}])
     assert washed("\u82b1\u5b50SmithMia", None) == "the rider the rider"
