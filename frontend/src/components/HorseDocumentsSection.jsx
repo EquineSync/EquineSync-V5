@@ -24,6 +24,13 @@ const reviewText = (d) => {
   return "Not reviewed";
 };
 
+// Founder, 7 Nov 2026 (D-V11): who filed a document for the owner is never hidden from them.
+export const addedBy = (d) => {
+  if (d.uploaded_by_role === "provider") return ` · added by ${d.uploaded_by_name || "a provider"}`;
+  if (d.uploaded_by_role === "facility") return ` · filed by ${d.uploaded_by_name || "barn staff"} (barn staff${d.uploaded_by_barn_name ? `, ${d.uploaded_by_barn_name}` : ""})`;
+  return "";
+};
+
 export default function HorseDocumentsSection(props) {
   const {user}=useAuth();const barn=activeBarn?.get?.()||user?.barn_id||user?.primary_barn_id;
   return <HorseDocumentsWorkspace key={JSON.stringify([user?.id,barn,props.horseId,user?.role])} {...props} />;
@@ -261,7 +268,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                   {data?.review_required && !d.issued_at ? " · issue date not given" : ""}
                   {data?.review_required && !d.expires_at ? (d.expiry === "unknown" ? " · expiry unknown" : " · expiry not given") : ""}
                   {d.status !== "uploaded" ? " · upload not finished" : ""}
-                  {d.uploaded_by_role === "provider" ? ` · added by ${d.uploaded_by_name || "a provider"}` : ""}
+                  {addedBy(d)}
                 </div>
                 {data?.review_required && d.status === "uploaded" && <div className="text-[11.5px] text-equine-lilac" data-testid={`${testid}-review-${d.id}`}>{reviewText(d)}</div>}
               </div>
@@ -281,7 +288,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                 {data?.can_revoke && (d.status === "uploaded" || d.status === "declined") && (
                   <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "revoke" }); setReason(""); }} data-testid={`${testid}-revoke-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted border border-equine-silver/15 rounded">Revoke</button>
                 )}
-                {data?.can_correct && (d.status === "uploaded" || d.status === "declined") && (
+                {data?.can_correct && (d.status === "uploaded" || d.status === "declined") && (!data.can_correct_staff_filed_only || d.uploaded_by_role === "facility") && (
                   <button type="button" onClick={() => { setCorrecting(d); setCorrectionReason(""); }} data-testid={`${testid}-correct-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded">Correct</button>
                 )}
                 {data?.can_archive && (
@@ -306,7 +313,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           <div className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted mb-1">History</div>
           {history.map((d) => (
             <div key={d.id} className="text-[11.5px] text-equine-inkMuted py-1" data-testid={`${testid}-history-${d.id}`}>
-              {d.title || d.kind_label} · {d.status === "revoked" ? `revoked${d.revoked_by_name ? ` by ${d.revoked_by_name}` : ""}: ${d.revoke_reason}` : `replaced by a correction${d.superseded_at ? ` on ${fmtDate(d.superseded_at)}` : ""}`}
+              {d.title || d.kind_label}{addedBy(d)} · {d.status === "revoked" ? `revoked${d.revoked_by_name ? ` by ${d.revoked_by_name}` : ""}: ${d.revoke_reason}` : `replaced by a correction${d.superseded_at ? ` on ${fmtDate(d.superseded_at)}` : ""}`}
             </div>
           ))}
         </div>

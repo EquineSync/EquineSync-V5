@@ -1,0 +1,169 @@
+"""D-V11 staff filing (founder, 7 Nov 2026), behind CARE_STAFF_CERTIFICATE_FILING_ENABLED: barn staff may file a
+client's certificate on the owner's behalf, and the care provider and their details are never hidden from the owner.
+
+Each path that shows the owner a horse document is checked for who issued it and who filed it, in which role and barn:
+the list, the history, the download, the export manifest and the notice the owner is sent. The editor's attach path
+is checked with the private-file harness, including a vet name the staff member typed for an AI draft.
+"""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+BACKEND = Path(__file__).resolve().parents[1]
+for p in (BACKEND, BACKEND / "tests"):
+    if str(p) not in sys.path:
+        sys.path.insert(0, str(p))
+from test_horse_documents_a9 import PDF, _upload, world  # noqa: E402,F401  (world is a fixture)
+
+from core import horse_documents as hdocs  # noqa: E402
+
+VET = "Dr. Ines Calder, DVM"
+STAFF_NAME = "A9 horse_owner"   # _signup names every account by its signup role; the world then makes this one a manager
+FILED = {"uploaded_by_role": "facility", "uploaded_by_name": STAFF_NAME, "uploaded_by_barn_name": "A9 Barn"}
+
+
+@pytest.fixture
+def on(monkeypatch):
+    monkeypatch.setenv(hdocs.STAFF_FILING_ENV, "true")
+
+
+def _owner_notices(db, owner_id):
+    return list(db.notifications.find({"user_id": owner_id, "event_type": hdocs.FILED_FOR_OWNER_EVENT}, {"_id": 0}))
+
+
+def _shown(row):
+    return {k: row.get(k) for k in (*FILED, "issuer", "issuer_entry")}
+
+
+def test_off_barn_staff_cannot_file_and_see_no_upload_controls(client, world, monkeypatch):
+    monkeypatch.delenv(hdocs.STAFF_FILING_ENV, raising=False)
+    hid = world["hid"]
+    listing = client.get(f"/api/horses/{hid}/documents", headers=world["mgr"]).json()
+    assert listing["viewer"] == "facility" and listing["can_upload"] is False and listing["can_correct"] is False
+    assert "can_correct_staff_filed_only" not in listing
+    r = client.post(f"/api/horses/{hid}/documents/upload-intent", json={**PDF, "kind": "cvi"}, headers=world["mgr"])
+    assert r.status_code == 403 and "provider on the owner's behalf" in r.text
+
+
+def test_staff_file_and_the_owner_sees_who_filed_and_who_issued_on_every_path(client, world, on, monkeypatch):
+    db, hid = world["db"], world["hid"]
+    monkeypatch.setenv("COMMS_FEATURES", "media_export")
+    mgr_listing = client.get(f"/api/horses/{hid}/documents", headers=world["mgr"]).json()
+    assert mgr_listing["can_upload"] is True and mgr_listing["can_correct"] is True
+    assert mgr_listing["can_correct_staff_filed_only"] is True and mgr_listing["can_archive"] is False
+
+    doc = _upload(client, world["mgr"], hid, title="Coggins 2026", issuer=VET)
+    assert doc["owner_user_id"] == world["owner_id"], "the document is the owner's, whoever filed it"
+    expected = {**FILED, "issuer": VET, "issuer_entry": "typed"}
+    assert _shown(doc) == expected
+
+    # the list
+    listing = client.get(f"/api/horses/{hid}/documents", headers=world["owner"]).json()
+    assert listing["viewer"] == "owner" and "can_correct_staff_filed_only" not in listing
+    assert [_shown(d) for d in listing["items"]] == [expected]
+    # the download
+    read = client.get(f"/api/horses/{hid}/documents/{doc['id']}/download", headers=world["owner"])
+    assert read.status_code == 200 and _shown(read.json()["document"]) == expected
+    # the export manifest
+    manifest = client.get(f"/api/horses/{hid}/documents/export-manifest", headers=world["owner"])
+    assert manifest.status_code == 200, manifest.text
+    assert [_shown(e) for e in manifest.json()["included"] if e["id"] == doc["id"]] == [expected]
+    # the notice: the owner, never the staff member who filed it
+    (notice,) = _owner_notices(db, world["owner_id"])
+    assert notice["title"] == "Coggins 2026 filed for Paper" and notice["event_id"] == doc["id"]
+    assert notice["summary"] == f"{STAFF_NAME} (barn staff, A9 Barn) filed it for you. Issued by {VET} (as typed)."
+    assert db.notifications.count_documents({"event_type": hdocs.FILED_FOR_OWNER_EVENT}) == 1
+    # a repeated confirmation tells the owner nothing new
+    again = client.post(f"/api/horses/{hid}/documents/{doc['id']}/confirm", json={"byte_size": PDF["byte_size"]}, headers=world["mgr"])
+    assert again.status_code == 200 and len(_owner_notices(db, world["owner_id"])) == 1
+
+
+def test_staff_correct_only_what_staff_filed_and_the_owner_sees_the_filer_in_history(client, world, on):
+    db, hid = world["db"], world["hid"]
+    owners = _upload(client, world["owner"], hid, title="Owner's Coggins")
+    providers = _upload(client, world["prov"], hid, kind="vaccination_certificate", title="Spring vaccinations")
+    staffs = _upload(client, world["mgr"], hid, kind="cvi", title="CVI for the show", issuer=VET)
+    for prior in (owners, providers):
+        r = client.post(f"/api/horses/{hid}/documents/upload-intent", headers=world["mgr"],
+                        json={**PDF, "kind": prior["kind"], "supersedes_document_id": prior["id"], "correction_reason": "Clearer scan"})
+        assert r.status_code == 403 and "only a document barn staff filed" in r.text, prior["title"]
+    fixed = _upload(client, world["mgr"], hid, kind="cvi", supersedes_document_id=staffs["id"], correction_reason="Wrong date", issuer=VET)
+    listing = client.get(f"/api/horses/{hid}/documents", headers=world["owner"]).json()
+    assert {d["id"]: d["uploaded_by_role"] for d in listing["items"]} == {
+        fixed["id"]: "facility", providers["id"]: "provider", owners["id"]: "owner"}
+    history = {d["id"]: d for d in listing["history"]}
+    assert history[staffs["id"]]["status"] == "superseded"
+    assert _shown(history[staffs["id"]]) == {**FILED, "issuer": VET, "issuer_entry": "typed"}
+    # each staff filing told the owner once; the owner's and the provider's own uploads did not
+    assert sorted(n["event_id"] for n in _owner_notices(db, world["owner_id"])) == sorted([staffs["id"], fixed["id"]])
+    # the provider and the owner correct as before, without the staff-only flag
+    for who in ("owner", "prov"):
+        body = client.get(f"/api/horses/{hid}/documents", headers=world[who]).json()
+        assert body["can_correct"] is True and "can_correct_staff_filed_only" not in body, who
+
+
+def test_a_staff_filing_with_no_issuer_says_so(client, world, on):
+    _upload(client, world["mgr"], world["hid"], kind="vaccination_certificate")
+    (notice,) = _owner_notices(world["db"], world["owner_id"])
+    assert notice["title"] == "Vaccination certificate filed for Paper"
+    assert notice["summary"] == f"{STAFF_NAME} (barn staff, A9 Barn) filed it for you. No issuer was entered."
+
+
+def test_only_staff_who_read_and_write_health_records_may_file(monkeypatch):
+    staff = {"id": "s", "role": "barn_manager"}
+    no_health = {"id": "n", "role": "horse_owner"}   # a facility viewer only through review, holding neither capability
+    monkeypatch.delenv(hdocs.STAFF_FILING_ENV, raising=False)
+    assert not hdocs.may_upload(staff, hdocs.VIEWER_FACILITY)
+    assert hdocs.may_upload(no_health, hdocs.VIEWER_OWNER) and hdocs.may_upload(no_health, hdocs.VIEWER_PROVIDER)
+    monkeypatch.setenv(hdocs.STAFF_FILING_ENV, "true")
+    assert hdocs.may_upload(staff, hdocs.VIEWER_FACILITY)
+    assert not hdocs.may_upload(no_health, hdocs.VIEWER_FACILITY)
+    assert not hdocs.may_upload(staff, hdocs.VIEWER_MINOR_OWNER)
+    with pytest.raises(hdocs.HTTPException) as refused:
+        hdocs.require_uploader(hdocs.VIEWER_FACILITY, no_health)
+    assert refused.value.status_code == 403 and "barn health staff" in refused.value.detail
+
+
+def test_staff_attach_through_the_editor_tells_the_owner_and_spends_their_typed_vet_name(monkeypatch):
+    """The editor's attach path (private file, receipt), as barn staff: the owner's notice names the filer, the barn and
+    the vet the staff member typed for their own AI draft, and that draft's name is spent on the document."""
+    from unittest.mock import AsyncMock
+    from routes import horse_documents as routes
+    from test_private_attachments_custody import scenario, setup_file
+
+    async def run(c, db, actor):
+        actor["full_name"] = "Sam Staff"
+        await db.barns.insert_one({"id": "barn", "name": "Willow Barn"})
+        await db.horses.insert_one({"id": "horse", "barn_id": "barn", "owner_id": "owner-1", "name": "Valencia"})
+        await db.users.insert_one(dict(actor))
+        c._transport.app.include_router(routes.build_router(db=db, get_current_user=lambda: actor), prefix="/api")
+        monkeypatch.setattr(routes.audit, "record", AsyncMock())
+        monkeypatch.setenv(hdocs.STAFF_FILING_ENV, "true")   # staff open the upload box only while filing is on
+        opened, attachment, _, _, _ = await setup_file(c, "document_editor_upload", "horse", source="everyday-editor:v1")
+        await db.ai_draft_jobs.insert_one({"id": "staff-job", "user_id": actor["id"], "barn_id": "barn", "source_id": "scan",
+                                           "source_type": "care_evidence",
+                                           "certificate_answer": {"veterinarian_name": VET, "typed_at": "2026-11-07T00:00:00+00:00"}})
+        body = {"request_id": "staff-attach", "base_version": "new", "context": {"subject_id": "horse", "source_version": "everyday-editor:v1"},
+                "data": {"kind": "coggins_eia", "private_draft_id": opened["draft_id"], "private_attachment_id": attachment,
+                         "issuer": VET, "certificate_job_id": "staff-job"}}
+        monkeypatch.delenv(hdocs.STAFF_FILING_ENV, raising=False)
+        refused = await c.post("/api/editor-commands/document_editor_upload/attach", json={**body, "request_id": "while-off"})
+        assert refused.status_code == 403, refused.text
+        monkeypatch.setenv(hdocs.STAFF_FILING_ENV, "true")
+        result = await c.post("/api/editor-commands/document_editor_upload/attach", json=body)
+        assert result.status_code == 200 and result.json()["state"] == "completed", result.text
+        docid = result.json()["result"]["id"]
+        filed = await db.horse_documents.find_one({"id": docid})
+        assert (filed["uploaded_by_role"], filed["uploaded_by_name"], filed["uploaded_by_barn_name"], filed["owner_user_id"]) == (
+            "facility", "Sam Staff", "Willow Barn", "owner-1")
+        notices = await db.notifications.find({"event_type": hdocs.FILED_FOR_OWNER_EVENT}).to_list(10)
+        assert [(n["user_id"], n["summary"]) for n in notices] == [
+            ("owner-1", f"Sam Staff (barn staff, Willow Barn) filed it for you. Issued by {VET} (as typed).")]
+        assert (await db.ai_draft_jobs.find_one({"id": "staff-job"}))["certificate_filed"] == {"document_id": docid, "veterinarian_name": VET}
+        replay = await c.post("/api/editor-commands/document_editor_upload/attach", json=body)
+        assert replay.json()["state"] == "completed"
+        assert await db.notifications.count_documents({"event_type": hdocs.FILED_FOR_OWNER_EVENT}) == 1
+    scenario(run)
