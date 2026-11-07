@@ -34,6 +34,11 @@ def settings(database, barn=BARN):
 
 
 @pytest.fixture(autouse=True)
+def switched_on(db, monkeypatch):  # noqa: F811 (after db, which sets the same variable)
+    monkeypatch.setenv("TRAINING_FEATURES", "zone_notice")
+
+
+@pytest.fixture(autouse=True)
 def real_pass(client):
     """Whichever test built the router last owns the pass, and some build it on a fake store. This one is the app's."""
     import server
@@ -63,6 +68,18 @@ def test_the_managers_are_told_once_and_can_act_on_it(client, no_zone):
     assert "time zone" in row["title"] and "overdue" in row["summary"]
     run_pass(client)
     assert len(notices(no_zone)) == 1
+
+
+def test_off_by_default_it_writes_nothing_and_turning_it_on_tells_the_barn(client, no_zone, monkeypatch):
+    monkeypatch.delenv("TRAINING_FEATURES")
+    assert run_pass(client)["barns"] == 1
+    assert notices(no_zone) == [] and "zone_notice_at" not in settings(no_zone)
+    monkeypatch.setenv("TRAINING_FEATURES", "lessons,practice")
+    run_pass(client)
+    assert notices(no_zone) == []
+    monkeypatch.setenv("TRAINING_FEATURES", "zone_notice")
+    run_pass(client)
+    assert [r["user_id"] for r in notices(no_zone)] == ["manager_br"]
 
 
 def test_everyone_who_can_set_the_zone_is_told(client, no_zone):

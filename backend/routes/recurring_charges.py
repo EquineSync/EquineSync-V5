@@ -167,8 +167,12 @@ async def _tell_managers_no_zone(db, barn: Dict[str, Any]) -> None:
     zone is set later, and this pass has no review step where the screen's warning would be read.
 
     The ids are stable, so a pass that stopped between the two writes can't tell anyone twice. A private workspace has
-    no clock to set, so it isn't told to set one.
+    no clock to set, so it isn't told to set one. Off unless ``TRAINING_FEATURES`` names ``zone_notice``: it messages real
+    managers, which waits on the founder's OK. Off, nothing is written, so turning it on tells the barns that need it.
     """
+    from core import training_features
+    if not training_features.enabled(training_features.ZONE_NOTICE):
+        return
     barn_id = barn.get("id")
     if (barn.get("billing_settings") or {}).get("zone_notice_at") or str(barn_id).startswith("acct_owner_"):
         return
