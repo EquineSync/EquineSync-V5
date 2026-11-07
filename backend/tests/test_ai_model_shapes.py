@@ -189,6 +189,7 @@ def test_another_provider_is_a_shape_and_a_class(monkeypatch):
     monkeypatch.setitem(SHAPES, "other-model", ModelShape("other", 2600, "high", GPT_6_LUNA.image_rule))
     monkeypatch.setitem(SHAPES, "no-class-model", ModelShape("nobody", 2600, "high", GPT_6_LUNA.image_rule))
     monkeypatch.setitem(extractors.EXTRACTORS, "other", Other)
+    monkeypatch.setenv("OPENAI_API_KEY", "synthetic-offline")
     assert isinstance(build_extractor("other-model"), Other)
     assert not build_extractor("no-class-model").configured()               # never sent to the wrong provider
     assert isinstance(build_extractor("gpt-6-luna"), OpenAIDraftExtractor)
