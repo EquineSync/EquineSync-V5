@@ -441,7 +441,10 @@ ACTIONS: Tuple[Action, ...] = (
                               "POST /api/horses/{horse_id}/care-requests/{rid}/end-review",
                               "GET /api/care-requests/review-required"),
            switched_authority="submit, receipts and withdraw: the horse's owner, linked owner record or a minor "
-                              "owner's verified guardian (never the minor), on their own requests; read: that "
+                              "owner's verified guardian (never the minor), on their own requests; with "
+                              "CARE_LESSEE_CARE_REQUESTS_ENABLED, also a lessee whose lease in effect grants "
+                              "care requests (lease_terms.permits care_request; care change and service only, "
+                              "the owner told of each); read: that "
                               "owner side's own requests, barn_scope.is_barn_management, or the horse's "
                               "assigned trainer (leasee_grants.is_assigned_trainer); cancel and messages: "
                               "management or the assigned trainer (the owner side starting a message is held); "
