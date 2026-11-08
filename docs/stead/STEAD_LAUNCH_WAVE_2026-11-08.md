@@ -13,7 +13,7 @@ What the answer covers, as proposed to the founder just before:
 
 On NAV-FD-008: the founder ruled on 20 Sep 2026 that the rule is about the campaign yellow field, not the mascot (`STEAD_V5_ACCESSION_EVIDENCE_2026-09-20.md`). The wave frames have the yellow removed, as the badge does, so no campaign yellow reaches the shell. The founder also approved the launch use explicitly.
 
-Still open: launch screen option A or B (the still screen). The wave's background is white, to match the launch screen the shell has today. When the still screen changes, the background in `stead-launch-wave.css` changes with it.
+Launch screen: the founder chose option B, the medallion, on 8 Nov 2026 at about 22:29Z. B sits on the brand guide's Sidebar Gradient, `#232734` at the top to `#2E3550` at the bottom. The wave's background in `stead-launch-wave.css` is that same gradient, so the hand-off from launch screen to wave doesn't flash. B is built separately. Until it ships, the shell's launch screen is still plain white, so the wave's switch should stay off until B is live. If either background changes, change both together.
 
 ## Frames
 
@@ -23,7 +23,7 @@ The source is the accessioned strip `docs/stead/v0.3.1/Equine Sync Stead Wave.jp
 3. Places each figure so its hind hooves and ground line land on the same point, so the horse stays planted and only the foreleg moves.
 4. Writes 360 px PNGs.
 
-The output is byte-stable for the pinned Pillow and numpy on one platform. `backend/tests/test_service_register_and_stead.py` re-derives it on every CI run and compares pixels, within one level per channel. It compares pixels rather than file bytes because PNG compression can differ between platforms and Pillow builds. The 1.1.0 accession pins the shipped bytes themselves.
+The output is byte-stable for the pinned Pillow and numpy on one platform. `backend/tests/test_service_register_and_stead.py` re-derives it on every CI run and compares premultiplied pixels, within two levels per channel. It compares pixels rather than file bytes because PNG compression can differ between platforms and Pillow builds. The 1.1.0 accession pins the shipped bytes themselves.
 
 Three of the four poses ship:
 

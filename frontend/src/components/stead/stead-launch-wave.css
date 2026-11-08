@@ -1,6 +1,8 @@
 /* EquineSync Stead launch wave: one short wave over the app after the still
-   launch screen, then a fade. The background matches the launch screen
-   (white today; change both together). No fade under reduced motion. */
+   launch screen, then a fade. The background matches launch screen B, the
+   founder's choice on 8 Nov 2026: the brand guide's Sidebar Gradient,
+   #232734 at the top to #2E3550 at the bottom (change both together).
+   No fade under reduced motion. */
 .stead-launch-wave {
   position: fixed;
   inset: 0;
@@ -8,7 +10,8 @@
   display: flex;
   align-items: center;
   justify-content: center;
-  background: #ffffff;
+  background: #2e3550;
+  background: linear-gradient(180deg, #232734 0%, #2e3550 100%);
   opacity: 1;
   transition: opacity 240ms ease-out;
   user-select: none;

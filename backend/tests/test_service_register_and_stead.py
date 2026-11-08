@@ -209,7 +209,7 @@ def test_wave_frames_are_derived_from_the_accessioned_strip(tmp_path):
     """The three launch-wave poses in the component directory are what
     backend/scripts/stead_wave_frames.py derives from the accessioned V0.3.1
     wave strip, so the shipped frames trace to the founder's artwork. Pixels
-    are compared premultiplied (colour weighted by alpha), within one level,
+    are compared premultiplied (colour weighted by alpha), within two levels
     not file bytes: PNG compression may differ by platform or Pillow build
     while the image does not, and un-premultiplied colour at near-transparent
     edge pixels would turn a one-level drift into a large one. The shipped
@@ -227,7 +227,8 @@ def test_wave_frames_are_derived_from_the_accessioned_strip(tmp_path):
         made = np.asarray(Image.open(tmp_path / name).convert("RGBa"), dtype=np.int16)
         shipped = np.asarray(Image.open(component / name).convert("RGBa"), dtype=np.int16)
         assert made.shape == shipped.shape == (360, 360, 4), name
-        assert int(np.abs(made - shipped).max()) <= 1, name
+        # two: one level of drift in both colour and alpha moves a premultiplied value by two
+        assert int(np.abs(made - shipped).max()) <= 2, name
 
 
 def test_accession_record_is_byte_exact_and_stable(tmp_path):
