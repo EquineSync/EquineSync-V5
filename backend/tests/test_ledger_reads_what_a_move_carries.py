@@ -314,6 +314,22 @@ def test_a_share_after_a_move_reads_only_what_the_new_barn_holds(client, isolate
         assert shared[section] == [], section
 
 
+def test_equinesync_support_still_reads_every_barns_rows(client, isolated_app_database):
+    """Support's horse view (platform_assist) is the whole ledger: it reads what each barn holds, the old barn's
+    originals included, as it did before the current-barn scoping. Only that caller asks for every barn."""
+    from core import platform_assist
+    db = isolated_app_database
+    _seed(db, client)
+    _moved(db)
+    view = _motor(db, lambda m: platform_assist.horse_view(m, "h_adult"))
+    assert {r["id"] for r in view["ledger"]["health"]["vet_records"]} == {"vet_old", "vet_copy"}
+    assert {r["id"] for r in view["ledger"]["health"]["medications"]} == {"med_old", "med_copy"}
+    assert [r["id"] for r in view["ledger"]["service_providers"]] == ["pa_old"]
+    horse = db.horses.find_one({"id": "h_adult"}, {"_id": 0})
+    shared = _motor(db, lambda m: hlg.compose_granted_view(m, horse, {"id": "g3", "category": "provider", "redactions": []}))
+    assert [r["id"] for r in shared["health"]["vet_records"]] == ["vet_copy"]
+
+
 def test_the_ai_week_reads_what_the_new_barn_holds(client, isolated_app_database):
     from core import ai_horse_week
     db = isolated_app_database

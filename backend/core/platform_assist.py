@@ -282,8 +282,10 @@ async def horse_view(db, horse_id: str) -> Optional[Dict[str, Any]]:
     if not horse:
         return None
     # The whole ledger, no redaction: the granted-view composer with an
-    # empty redaction list is exactly that.
-    ledger = await hlg.compose_granted_view(db, horse, {"id": None, "category": "equinesync_admin", "redactions": []})
+    # empty redaction list and every barn's rows (support sees what each barn
+    # holds, including an old barn's originals after a move or a sale).
+    ledger = await hlg.compose_granted_view(db, horse, {"id": None, "category": "equinesync_admin", "redactions": []},
+                                            every_barn=True)
     owner = await hlg.horse_owner_user(db, horse)
     trainer = (await db.users.find_one({"id": horse.get("trainer_id")}, SUMMARY_PROJECTION)
                if horse.get("trainer_id") else None)
