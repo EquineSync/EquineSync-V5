@@ -9,6 +9,7 @@ jest.mock('../components/TrainerPackagesPanel',()=>()=>null);
 jest.mock('../components/ScheduleChangeProposalPanel',()=>()=>null);
 jest.mock('../components/LessonRequestQueue',()=>()=>null);
 jest.mock('../components/LessonOpeningsEditor',()=>()=>null);
+jest.mock('../components/LessonHorseChoices',()=>()=>null);
 jest.mock('../components/QuickAddSheet',()=>()=>null);
 const mockSaved=new Map();
 const mockPreserve=jest.fn();
