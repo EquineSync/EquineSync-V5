@@ -2,6 +2,7 @@
   "appId": "com.equinesync.app",
   "appName": "EquineSync",
   "webDir": "build",
+  "backgroundColor": "#232734",
   "server": {
     "hostname": "www.equine-sync.com",
     "androidScheme": "https"
