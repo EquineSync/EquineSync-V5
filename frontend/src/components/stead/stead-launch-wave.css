@@ -15,7 +15,7 @@
   -webkit-user-select: none;
   -webkit-tap-highlight-color: transparent;
 }
-.stead-launch-wave--leaving { opacity: 0; }
+.stead-launch-wave--leaving { opacity: 0; pointer-events: none; }
 .stead-launch-wave__pose {
   position: absolute;
   width: min(48vw, 220px);

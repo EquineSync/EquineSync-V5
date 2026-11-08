@@ -8,6 +8,21 @@ import SteadLaunchWave, {
   FADE_MS, FRAME_MS, LAUNCH_WAVE_DAY_KEY, STILL_MS, WAVE_SEQUENCE, decideLaunchWave, localDay,
 } from "./stead/SteadLaunchWave";
 
+// The shell's push plugin: the test holds every notification-tap listener
+// (a listener from an earlier test's unmounted wave may land late; calling it
+// is harmless).
+// Plain functions, not jest.fn: CRA resets mock implementations before each test.
+let mockTapListeners = [];
+let mockRemoved = 0;
+jest.mock("@capacitor-firebase/messaging", () => ({
+  FirebaseMessaging: {
+    addListener: async (event, fn) => {
+      if (event === "notificationActionPerformed") mockTapListeners.push(fn);
+      return { remove: () => { mockRemoved += 1; } };
+    },
+  },
+}));
+
 const ON = { REACT_APP_ENABLE_STEAD: "true", REACT_APP_ENABLE_STEAD_LAUNCH_WAVE: "true" };
 let reduced = false;
 
@@ -22,6 +37,8 @@ function setPath(path) {
 beforeEach(() => {
   jest.useFakeTimers();
   window.localStorage.clear();
+  mockTapListeners = [];
+  mockRemoved = 0;
   reduced = false;
   window.matchMedia = jest.fn().mockImplementation((q) => ({ matches: reduced && q.includes("reduced-motion"), media: q }));
   setShell(true);
@@ -94,10 +111,44 @@ test("reduced motion shows the still rest pose briefly, with no frames and no fa
   expect(screen.queryByTestId("stead-launch-wave")).toBeNull();
 });
 
-test("a tap ends it at once", () => {
+test("a tap ends it at once, and nothing comes back when its timers would have run", () => {
   render(<SteadLaunchWave env={ON} />);
+  act(() => { jest.advanceTimersByTime(FRAME_MS * 2); });
   fireEvent.click(screen.getByTestId("stead-launch-wave"));
   expect(screen.queryByTestId("stead-launch-wave")).toBeNull();
+  // step past every moment a leftover timer would fire: frames, fade start, end
+  for (let t = FRAME_MS * 2; t < WAVE_SEQUENCE.length * FRAME_MS + FADE_MS + 100; t += 20) {
+    act(() => { jest.advanceTimersByTime(20); });
+    expect(screen.queryByTestId("stead-launch-wave")).toBeNull();
+  }
+});
+
+test("opening the app from a notification ends it at once", async () => {
+  mockTapListeners = [];
+  const { unmount } = render(<SteadLaunchWave env={ON} />);
+  for (let i = 0; i < 5 && mockTapListeners.length === 0; i += 1) {
+    await act(async () => { await Promise.resolve(); });
+  }
+  expect(mockTapListeners.length).toBeGreaterThan(0);
+  expect(screen.getByTestId("stead-launch-wave")).toBeInTheDocument();
+  act(() => { mockTapListeners.forEach((fn) => fn({ actionId: "tap" })); });
+  expect(screen.queryByTestId("stead-launch-wave")).toBeNull();
+  for (let t = 0; t < WAVE_SEQUENCE.length * FRAME_MS + FADE_MS + 100; t += 20) {
+    act(() => { jest.advanceTimersByTime(20); });
+    expect(screen.queryByTestId("stead-launch-wave")).toBeNull();
+  }
+  unmount();
+  expect(mockRemoved).toBeGreaterThan(0);
+});
+
+test("a store that refuses writes means no wave, not a wave on every start", () => {
+  const spy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
+  try {
+    render(<SteadLaunchWave env={ON} />);
+    expect(screen.queryByTestId("stead-launch-wave")).toBeNull();
+  } finally {
+    spy.mockRestore();
+  }
 });
 
 test.each([

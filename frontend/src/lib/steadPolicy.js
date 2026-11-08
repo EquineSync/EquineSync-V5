@@ -61,6 +61,11 @@ export function routeDenied(route) {
 // inside the native shell, and only when the web view starts at the shell's
 // start path. Any other first path is a link into the app or a reload
 // somewhere in it, and gets no wave. The once-a-day cap lives in the component.
+// The denied routes and denied state keys do not apply: the wave plays before
+// any screen or data has loaded, so there is nothing to classify yet. That is
+// a stated exception to NAV-REQ-017 (unknown classification means
+// suppression), approved by the founder for this one surface; it covers the
+// app for at most about 1.3 s and ends at once on a tap or a notification open.
 export const STEAD_LAUNCH_WAVE_FLAG = "REACT_APP_ENABLE_STEAD_LAUNCH_WAVE";
 export const LAUNCH_WAVE_START_PATHS = Object.freeze(["/"]);
 

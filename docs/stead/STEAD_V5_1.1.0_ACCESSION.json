@@ -1,5 +1,5 @@
 {
-  "accessioned_at": "2026-11-08T21:53:27.002588+00:00",
+  "accessioned_at": "2026-11-08T22:18:14.171346+00:00",
   "artifact_root": "frontend/src/components/stead",
   "component": "Stead",
   "decision": "FD-2026-09-09-04",
@@ -11,9 +11,9 @@
       "sha256": "a7eb17893f63df1e98fbdc2b6d5dfbf54b801c98b997e01f48479726087dea7e"
     },
     {
-      "bytes": 4031,
+      "bytes": 6108,
       "path": "SteadLaunchWave.jsx",
-      "sha256": "54ca689d3f0b7de3de4cd5f639867b20d87ab18b7a6a31bca2ddf37a104778d0"
+      "sha256": "b3b89040f1b9998988c1688ae4df82c74f435dbc5ac5d295c702001e889be6ec"
     },
     {
       "bytes": 111409,
@@ -21,9 +21,9 @@
       "sha256": "766c8f6a73617a5fd17d192719a36868f720ee8f3a3d3199d6809d01864512c5"
     },
     {
-      "bytes": 883,
+      "bytes": 905,
       "path": "stead-launch-wave.css",
-      "sha256": "0a86fab12cb3b81470b228a0023e2996ea989b5529ab5d4d49c704ef033b046d"
+      "sha256": "8e9760bf9b488edc52b88ad5610231f8b424034e157c974d8ae9d12b0c18d6d4"
     },
     {
       "bytes": 126119,
@@ -46,9 +46,9 @@
       "sha256": "875652d1a1e299553d03abdfde24adad21bc4ed4034027dcb1b1c5dc0cb0ad9d"
     }
   ],
-  "manifest_sha256": "ef62b2a0d2f5bafd66327863e9ef7cffbebd4be56135a6418024b0b2be54ac5f",
+  "manifest_sha256": "af710ae8986271348a03994328c0d185d404d4a8717ed80d289641ff97e0da0b",
   "note": "Accessioned by exact bytes per FD-2026-09-09-04; any change to the artifact is a new accession.",
   "supersession": "lifted",
-  "total_bytes": 498805,
+  "total_bytes": 500904,
   "version": "1.1.0"
 }

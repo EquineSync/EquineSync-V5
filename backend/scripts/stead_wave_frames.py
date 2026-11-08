@@ -28,7 +28,8 @@ the horse jump; the last standing pose is the rest frame instead:
 - ``stead-wave-reach.png``: pose 3, foreleg out in the wave
 
 It reads one file and writes three; it never touches the network. The output
-is byte-stable for the pinned Pillow and numpy, and the test re-derives it.
+is byte-stable for the pinned Pillow and numpy on one platform; the test
+re-derives it on every CI run and compares pixels.
 
     python backend/scripts/stead_wave_frames.py \\
         --source "docs/stead/v0.3.1/Equine Sync Stead Wave.jpeg" \\
