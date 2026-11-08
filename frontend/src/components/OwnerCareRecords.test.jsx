@@ -136,12 +136,12 @@ test('the medication given shows who, what, how much, when and the note, without
 test('a list cut short by the server says so, and a full one does not',async()=>{
   route({checks:{items:[]},open:{items:[]},closed:{items:[]},doses:{...doses,more:true}});
   const {unmount}=render(<OwnerCareRecords horseId='h1'/>);
-  expect(await screen.findByText('These are the latest 50 doses. Earlier doses in the last 30 days are not shown here.')).toBeInTheDocument();
+  expect(await screen.findByText('Not every dose from the last 30 days is shown here: these are the latest.')).toBeInTheDocument();
   unmount();
   route({checks:{items:[]},open:{items:[]},closed:{items:[]},doses});
   render(<OwnerCareRecords horseId='h1'/>);
   await screen.findByTestId('owner-dose-d1');
-  expect(screen.queryByText(/latest 50 doses/)).toBeNull();
+  expect(screen.queryByText(/Not every dose/)).toBeNull();
 });
 
 test('no medication recorded says so, and a list the server leaves out is not shown',async()=>{

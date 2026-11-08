@@ -144,7 +144,7 @@ export default function OwnerCareRecords({ horseId }) {
       )}
       <Section title="Medication given" testid="owner-medications-given" state={doses} reload={reloadDoses}
         empty="No medication is recorded for this horse in the last 30 days."
-        more="These are the latest 50 doses. Earlier doses in the last 30 days are not shown here.">
+        more="Not every dose from the last 30 days is shown here: these are the latest.">
         {(doses.rows || []).map((d) => <DoseRow key={d.id} d={d} />)}
       </Section>
       <Section title="Daily checks" testid="owner-daily-checks" state={checks} reload={reloadChecks}

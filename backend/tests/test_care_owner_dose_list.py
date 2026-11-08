@@ -191,23 +191,52 @@ def test_the_profile_type_is_the_signup_type_for_the_role_held_else_the_roles_na
     db = _world()
     db.users.rows += [{"id": "fm-1", "role": "barn_owner", "barn_id": "barn-1", "full_name": "Fran",
                        "profile_type": "equine_facility_manager"},
+                      {"id": "other-1", "role": "horse_owner", "barn_id": "barn-1", "full_name": "Pat",
+                       "profile_type": "other"},
                       {"id": "moved-1", "role": "groom", "barn_id": "barn-1", "full_name": "Moe",
                        "profile_type": "equine_facility_manager"},
                       {"id": "odd-1", "role": "super_admin", "barn_id": "barn-1", "full_name": "Ozzie"}]
-    for cid, by in (("fm", "fm-1"), ("moved", "moved-1"), ("odd", "odd-1")):
+    for cid, by in (("fm", "fm-1"), ("moved", "moved-1"), ("odd", "odd-1"), ("other", "other-1")):
         _dose(db, cid, by=by)
     rows = _items(db, OWNER)
     assert rows["fm"]["given_by"]["profile_type"] == "Equine Facility Manager"
     assert rows["moved"]["given_by"]["profile_type"] == "Groom"  # the signup type no longer matches the role held
     assert rows["odd"]["given_by"] == {"name": "Ozzie", "profile_type": None}
+    assert rows["other"]["given_by"]["profile_type"] == "Horse Owner"  # not the signup type "Other"
 
 
-def test_a_community_help_dose_names_the_member_who_gave_it_not_the_approver():
+def test_a_community_help_dose_names_the_member_on_its_report_not_the_approver():
     db = _world()
     _dose(db, "ch", by="mgr-1")
-    db.task_completions.rows[-1]["payload_actual"] = {"community_help": {"reported_by_user_id": "groom-1",
-                                                                         "approved_by_user_id": "mgr-1"}}
+    db.community_help_reports.rows.append({"id": "rep-1", "barn_id": "barn-1", "completion_id": "ch",
+                                           "reported_by_user_id": "groom-1"})
     assert _items(db, OWNER)["ch"]["given_by"]["name"] == "Gina Groom"
+
+
+def test_a_reporter_named_only_in_the_completions_payload_is_not_believed():
+    db = _world()
+    db.users.rows.append({"id": "elsewhere-1", "role": "groom", "barn_id": "barn-9", "full_name": "PRIVATE Elsewhere"})
+    _dose(db, "forged", by="groom-1")
+    db.task_completions.rows[-1]["payload_actual"] = {"community_help": {"reported_by_user_id": "elsewhere-1"}}
+    _dose(db, "other-barn-report", by="groom-1")
+    db.community_help_reports.rows.append({"id": "rep-9", "barn_id": "barn-9", "completion_id": "other-barn-report",
+                                           "reported_by_user_id": "elsewhere-1"})
+    rows = _items(db, OWNER)
+    assert rows["forged"]["given_by"]["name"] == "Gina Groom"
+    assert rows["other-barn-report"]["given_by"]["name"] == "Gina Groom"
+    assert "PRIVATE" not in str(rows)
+
+
+def test_someone_who_is_not_of_this_barn_is_never_named():
+    db = _world()
+    db.users.rows.append({"id": "elsewhere-1", "role": "groom", "barn_id": "barn-9", "full_name": "PRIVATE Elsewhere"})
+    _dose(db, "c1", by="elsewhere-1")
+    assert _items(db, OWNER)["c1"]["given_by"] == {"name": None, "profile_type": None}
+
+
+def test_the_report_collection_name_matches_community_help():
+    from core.community_help import REPORTS_COLLECTION
+    assert care_dose_list.REPORTS_COLLECTION == REPORTS_COLLECTION
 
 
 def test_a_dose_that_is_not_a_finite_number_is_not_shown_as_one():
@@ -224,13 +253,24 @@ def test_a_lessee_is_not_offered_the_list():
     assert r.status_code == 403 and "not offered to a lessee" in r.text
 
 
-def test_a_vet_admitted_by_the_check_gate_reads_the_owners_view_not_the_staff_one():
-    vet = {"id": "vet-1", "role": "vet", "barn_id": "barn-1", "full_name": "Val Vet"}
+def test_a_role_the_check_gate_admits_but_that_is_not_barn_staff_is_refused():
+    for role in ("vet", "staff"):
+        person = {"id": f"{role}-1", "role": role, "barn_id": "barn-1", "full_name": "Val"}
+        db = _world()
+        db.users.rows.append(dict(person))
+        _dose(db, "c1", notes="PRIVATE note")
+        r = _client(db, person).get(PATH)
+        assert r.status_code == 403 and "PRIVATE" not in r.text, role
+
+
+def test_more_says_the_read_stopped_short_only_when_it_did(monkeypatch):
+    monkeypatch.setattr(care_dose_list, "READ_LIMIT", 3)
     db = _world()
-    db.users.rows.append(dict(vet))
-    _dose(db, "c1", outcome="refused", reason="PRIVATE reason", notes="PRIVATE note")
-    row = _items(db, vet)["c1"]
-    assert row["outcome"] == "refused" and "PRIVATE" not in str(row)
+    for i in range(3):
+        _dose(db, f"c{i}", hours_ago=i + 1)
+    assert "more" not in _client(db, OWNER).get(PATH).json()  # exactly the cap, all read
+    _dose(db, "c3", hours_ago=10)
+    assert _client(db, OWNER).get(PATH).json()["more"] is True
 
 
 def test_someone_who_speaks_for_the_horse_reads_the_owner_view(monkeypatch):
