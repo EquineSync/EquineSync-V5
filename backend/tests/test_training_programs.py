@@ -489,3 +489,88 @@ def test_a_delegate_discards_only_their_own_draft_and_an_archived_program_takes_
     assert _dd(client, pending, "tp-dd-other", "discard", user="groom_2").status_code == 403
     db.training_programs.update_one({"id": live["id"]}, {"$set": {"status": "archived"}})  # archived with a draft left on it
     assert code(_dd(client, pending, "tp-dd-arch", "apply")) == "program_archived"
+
+
+# ---------------------------------------------------------------- founder item 11a: owner or current trainer ends it
+
+@pytest.fixture
+def owner_or_trainer(monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "programs,enrollment_handover")
+
+
+def _person(db, uid, role, **extra):
+    ROLES.setdefault(uid, role)
+    db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult", **extra})
+
+
+def _end(client, enr, user, rid="tp-end-11a"):
+    return client.post(f"/api/training-enrollments/{enr['id']}/end", headers=h(user), json={
+        "request_id": rid, "version": enr["version"], "effective_to": "2026-12-01", "reason": "Season over"})
+
+
+@pytest.fixture
+def accepted(client, db, owner_or_trainer):
+    _person(db, "barn_owner_tp", "barn_owner")
+    _person(db, "admin_tp", "admin")
+    yield ok(decide(client, ok(propose(client, ok(program(client))))))
+    for uid in ("barn_owner_tp", "admin_tp"):
+        ROLES.pop(uid, None)
+
+
+@pytest.mark.parametrize("user", ["manager_tp", "barn_owner_tp", "admin_tp", "trainer_2", "groom_tp", "owner_other"])
+def test_only_the_owner_or_the_current_trainer_ends_it(client, db, accepted, user):
+    refused = _end(client, accepted, user)
+    assert refused.status_code == 403
+    assert refused.json()["detail"] == "Only the horse's owner or its current trainer can end this training."
+    assert db.training_enrollments.find_one({"id": accepted["id"]})["state"] == "accepted"
+
+
+@pytest.mark.parametrize("user", ["owner_tp", "trainer_tp"])
+def test_the_owner_or_the_current_trainer_ends_it(client, db, accepted, user):
+    ended = ok(_end(client, accepted, user))
+    assert ended["state"] == "ended" and ended["end_reason"] == "Season over"
+    assert ok(_end(client, accepted, user))["version"] == ended["version"]   # an exact replay
+
+
+def test_management_that_owns_the_horse_ends_it_as_its_owner(client, db, accepted):
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "barn_owner_tp"}})
+    assert ok(_end(client, accepted, "barn_owner_tp"))["state"] == "ended"
+
+
+def test_a_trainer_no_longer_current_here_cannot_end_it_and_the_owner_still_can(client, db, accepted):
+    # Still signed in, but their trainer role here is suspended: core/barn_members doesn't count them as current.
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"role_status": "suspended"}})
+    refused = _end(client, accepted, "trainer_tp")
+    assert refused.status_code == 403 and refused.json()["detail"] == "Only the horse's owner or its current trainer can end this training."
+    assert ok(_end(client, accepted, "owner_tp", rid="tp-end-11a-owner"))["state"] == "ended"
+
+
+def test_a_non_adult_owner_still_cannot_end_it(client, db, owner_or_trainer):
+    enr = ok(propose(client, ok(program(client)), horse="h2"))
+    refused = _end(client, enr, "owner_minor")
+    assert refused.status_code == 403 and refused.json()["detail"] == "Ending a training commitment needs a current adult account."
+
+
+def test_a_trainer_who_owns_the_horse_ends_it_in_another_trainers_program(client, db, owner_or_trainer):
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "trainer_tp"}})
+    theirs = ok(program(client, rid="tp-mgr", user="manager_tp", trainer_user_id="trainer_2"))
+    enr = ok(propose(client, theirs, user="manager_tp"))
+    assert ok(_end(client, enr, "trainer_tp"))["state"] == "ended"
+
+
+def test_a_proposal_is_ended_by_the_same_two(client, db, owner_or_trainer):
+    enr = ok(propose(client, ok(program(client))))
+    assert _end(client, enr, "manager_tp").status_code == 403
+    assert ok(_end(client, enr, "trainer_tp"))["state"] == "ended"
+
+
+def test_a_manager_who_is_the_programs_trainer_ends_it_and_another_manager_cannot(client, db, owner_or_trainer):
+    _person(db, "manager_2", "barn_manager")
+    try:
+        theirs = ok(program(client, rid="tp-mgr-own", user="manager_tp", trainer_user_id="manager_tp"))
+        enr = ok(propose(client, theirs, user="manager_tp"))
+        assert _end(client, enr, "manager_2").status_code == 403
+        assert ok(_end(client, enr, "manager_tp"))["state"] == "ended"
+    finally:
+        ROLES.pop("manager_2", None)

@@ -426,7 +426,8 @@ async def apply(db, user: Dict[str, Any], barn_id: str, body: Dict[str, Any], re
     if cut & MOVABLE_COLLECTIONS and not refused and replacement:
         refused.append({"kind": "more", "id": None, "label": "More work than one run reads", "code": "more_than_limit",
                         "message": "Run again with the same request id to move the rest."})
-    left.extend({**w, "how": LEFT_HOW[w["kind"]]} for w in work + scheduled + enrollments if w["kind"] in LEFT_HOW)
+    how = {**LEFT_HOW, "training_enrollment": so.enrollments_note(one=True)}
+    left.extend({**w, "how": how[w["kind"]]} for w in work + scheduled + enrollments if w["kind"] in how)
     left.extend({**g, "how": LEFT_HOW["provider_assignment"]} for g in access["received"]
                 if g["kind"] == "provider_assignment")
     if refused and not body.get("end_even_if_refused"):
