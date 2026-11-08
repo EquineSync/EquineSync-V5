@@ -2,11 +2,13 @@
 from typing import Optional, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import model_validator, BaseModel, ConfigDict, Field
 from pymongo.errors import PyMongoError
 
-from core.input_recovery import MAX_BYTES, RecoveryStore, fail
+from core.input_recovery import COLLECTION as RECOVERY_COLLECTION, MAX_BYTES, RecoveryStore, fail
+
+TRANSFER_EDITOR = "care_editor_transfer"
 
 
 class OpenRecovery(BaseModel):
@@ -60,6 +62,16 @@ def build_router(*, db, get_current_user):
     router = APIRouter(prefix="/recovery-drafts", tags=["private-input-recovery"])
     store = RecoveryStore(db)
 
+    async def _only_a_transfer_draft(user, adapter) -> None:
+        """FF-07-R007: the gate lets these through on a read-only barn for the transfer editor's drafts, and nothing else."""
+        from core.tenancy import READ_ONLY_DETAIL, read_only_for
+        if adapter != TRANSFER_EDITOR and await read_only_for(db, user):
+            raise HTTPException(403, READ_ONLY_DETAIL)
+
+    async def _adapter_of(draft_id: str, user) -> Optional[str]:
+        row = await db[RECOVERY_COLLECTION].find_one({"draft_id": draft_id, "user_id": user.get("id")}, {"_id": 0, "adapter": 1})
+        return (row or {}).get("adapter")
+
     async def respond(response, action):
         response.headers["Cache-Control"] = "no-store, private"
         response.headers["Pragma"] = "no-cache"
@@ -70,6 +82,7 @@ def build_router(*, db, get_current_user):
 
     @router.post("/open")
     async def open_recovery(body: OpenRecovery, response: Response, user=Depends(get_current_user)):
+        await _only_a_transfer_draft(user, body.adapter)
         return await respond(response, store.open(user, body.model_dump(mode="json")))
 
     @router.get("")
@@ -157,10 +170,12 @@ def build_router(*, db, get_current_user):
 
     @router.put("/{draft_id}")
     async def save_recovery(draft_id: UUID, body: SaveRecovery, response: Response, user=Depends(get_current_user)):
+        await _only_a_transfer_draft(user, await _adapter_of(str(draft_id), user))
         return await respond(response, store.save(str(draft_id), user, body.model_dump()))
 
     @router.delete("/{draft_id}")
     async def discard_recovery(draft_id: UUID, response: Response, expected_revision: int = Query(..., ge=0), user=Depends(get_current_user)):
+        await _only_a_transfer_draft(user, await _adapter_of(str(draft_id), user))
         return await respond(response, store.discard(str(draft_id), user, expected_revision))
 
     return router

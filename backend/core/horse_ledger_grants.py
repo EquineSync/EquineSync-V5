@@ -548,6 +548,11 @@ def _identity(horse: Dict[str, Any]) -> Dict[str, Any]:
     return {k: horse.get(k) for k in keys if k in horse}
 
 
+# FF-06-R008: who at the barn recorded a clinical entry is the barn's own record, not part of a share, which keeps a
+# reviewed projection's shape as it was.
+_NOT_SHARED = {"created_by_user_id": 0, "created_by_name": 0}
+
+
 async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any]) -> Dict[str, Any]:
     """What a grantee sees: the horse's ledger with only the grant's identity
     redactions applied. Every material record section is always present
@@ -569,9 +574,9 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         sections[name] = {"shown": min(len(rows), cap), "truncated": len(rows) > cap, "cap": cap}
         return rows[:cap]
 
-    meds = await capped("medications", db.medications.find({"horse_id": horse_id}, {"_id": 0}), 200)
-    vet_records = await capped("vet_records", db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1), 100)
-    injuries = await capped("injuries", db.injuries.find({"horse_id": horse_id}, {"_id": 0}), 200)
+    meds = await capped("medications", db.medications.find({"horse_id": horse_id}, {"_id": 0, **_NOT_SHARED}), 200)
+    vet_records = await capped("vet_records", db.vet_records.find({"horse_id": horse_id}, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100)
+    injuries = await capped("injuries", db.injuries.find({"horse_id": horse_id}, {"_id": 0, **_NOT_SHARED}), 200)
     wellness = await capped("wellness", db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 20)
     farrier = await capped("farrier_history", db.farrier_history.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1), 100)
     notes = await capped("provider_visit_notes",

@@ -300,12 +300,23 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
     if merged.get("valid_to") and merged["valid_to"] < merged["valid_from"]:
         raise HTTPException(422, "valid_to cannot be before valid_from.")
     today = await _barn_today(db, row["barn_id"])
+    # A later end, or none, lets the opening's running holds reach further, so it meets the trainer's shared fence as a new
+    # hold does. It checks the opening's weeks, not each hold's, so a hold already ended can only make it refuse more often.
+    lengthens = "valid_to" in sets and (not sets["valid_to"] or (row.get("valid_to") and sets["valid_to"] > row["valid_to"]))
+    from core import schedule_fences
+    trainer_fence = [("trainers", row["trainer_user_id"])]
+    if lengthens:
+        await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
 
     async def run(session):
         current = await _opening(db, user, opening_id, session=session)
         if current["version"] != row["version"]:
             raise te._changed("opening_changed", "This opening changed. Review it again.")
         holding = await _holding(db, current, today, session=session)
+        if holding and lengthens:
+            await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
+            if await _standing_elsewhere(db, merged, max(today, row.get("valid_to") or today), session=session):
+                raise te._changed("opening_taken", "That time is no longer open.")
         if holding:
             refused = (any(k in sets for k in FIXED) or sets.get("status") == "archived"
                        or any(not _includes(merged["audience"], c["rider_id"]) for c in holding)
@@ -321,6 +332,28 @@ async def change_opening(db, user, opening_id: str, body: Dict[str, Any]) -> Dic
             raise te._changed("opening_changed", "This opening changed. Review it again.")
     await te._transaction(db, run)
     return await _shown(db, await _opening(db, user, opening_id))
+
+
+STANDING_WEEKS = 53  # a year of this hold's weeks, so a hold elsewhere starting later, or a clock change in either zone, is seen
+
+
+async def _standing_elsewhere(db, opening: Dict[str, Any], starts_on: str, session=None) -> bool:
+    """Whether another barn holds this trainer at this time in any week of this hold's next year, up to the opening's own
+    last date. A lesson there doesn't stop a standing hold, as one here doesn't: it clashes on one date, which the offer sees."""
+    from core import barn_clock, trainer_elsewhere
+    zone = await barn_clock.barn_zone(db, opening["barn_id"])
+    hours, minutes = (int(part) for part in opening["start"].split(":"))
+    on = date.fromisoformat(starts_on)
+    on += timedelta(days=(opening["weekday"] - on.weekday()) % 7)
+    weeks = [on + timedelta(weeks=week) for week in range(STANDING_WEEKS)]
+    weeks = [day for day in weeks if not opening.get("valid_to") or day.isoformat() <= opening["valid_to"]]
+    if not weeks:
+        return False
+    starts = [datetime.combine(day, time(hours, minutes), tzinfo=zone).astimezone(timezone.utc) for day in weeks]
+    away = await trainer_elsewhere.read(db, [opening["trainer_user_id"]], opening["barn_id"],
+                                        *trainer_elsewhere.days_around(starts[0], starts[-1]), session=session, lessons=False)
+    return any(trainer_elsewhere.busy(away, opening["trainer_user_id"], start, start + timedelta(minutes=opening["duration_min"]), ())
+               for start in starts)
 
 
 async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -343,6 +376,9 @@ async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, A
     today = await _barn_today(db, opening["barn_id"])
     if starts_on < today:
         raise HTTPException(422, "starts_on cannot be in the past.")
+    from core import schedule_fences
+    trainer_fence = [("trainers", opening["trainer_user_id"])]  # shared by every barn, so a hold or booking elsewhere meets this one
+    await schedule_fences.prepare_subject_fences(db, user, trainer_fence)
     now = te._now()
     row = {"id": te._new("lsc"), "barn_id": opening["barn_id"], "opening_id": opening["id"], "rider_id": rider_id, "version": 1,
            "status": "active", "starts_on": starts_on, "ends_on": None, "created_by_user_id": user.get("id"),
@@ -365,6 +401,9 @@ async def commit(db, user, opening_id: str, body: Dict[str, Any]) -> Dict[str, A
         # Any commitment still holding a week from this start on keeps the opening taken.
         if any(not c.get("ends_on") or c["ends_on"] >= starts_on for c in await _holding(db, current, today, session=session)):
             raise te._changed("opening_taken", "Another rider holds weeks of this opening from that date.")
+        await schedule_fences.bump_subject_fences(db, user, trainer_fence, session)
+        if await _standing_elsewhere(db, current, starts_on, session=session):
+            raise te._changed("opening_taken", "That time is no longer open.")
         await _bump(db, current, user, session)
         await db[COMMITMENTS].insert_one(dict(row), session=session)
     from pymongo.errors import DuplicateKeyError
@@ -484,6 +523,8 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
         # Filed under every barn-local day it touches, so an overlap across midnight is still seen.
         for local_day in {start.astimezone(zone).date(), (span[1] - timedelta(microseconds=1)).astimezone(zone).date()}:
             busy.setdefault((teacher, local_day.isoformat()), []).append(span)
+    from core import trainer_elsewhere  # a trainer teaching at another barn is busy here too; it names nothing of that barn
+    away = await trainer_elsewhere.read(db, trainer_ids, barn_id, *trainer_elsewhere.days_around(now, window_end))
     times = []
     for opening in openings:
         earliest = now + timedelta(hours=opening.get("notice_hours") or 0)
@@ -509,7 +550,8 @@ async def find(db, user, days: Any = 14) -> Dict[str, Any]:
                         times.append({**entry, "standing_for_rider_id": own[0], "for_rider_ids": own})
                 elif (audience and earliest <= start <= latest and not holders and (opening["trainer_user_id"], iso) not in blocked
                       and not any(s < end and start < e for key in {iso, last_iso}
-                                  for s, e in busy.get((opening["trainer_user_id"], key), []))):
+                                  for s, e in busy.get((opening["trainer_user_id"], key), []))
+                      and not trainer_elsewhere.busy(away, opening["trainer_user_id"], start, end, {iso, last_iso})):
                     times.append({**entry, "standing_for_rider_id": None, "for_rider_ids": audience})
             day += timedelta(days=7)
     times.sort(key=lambda t: (t["start_time"], t["opening_id"]))
@@ -552,6 +594,10 @@ async def occurrence(db, opening: Dict[str, Any], day: str) -> Dict[str, Any]:
             continue
         length = lesson.get("duration_min") if type(lesson.get("duration_min")) is int and lesson["duration_min"] > 0 else 60
         busy = busy or (at < end and start < at + timedelta(minutes=length))
+    from core import trainer_elsewhere  # a trainer teaching at another barn is busy here too; it names nothing of that barn
+    away = await trainer_elsewhere.read(db, [opening["trainer_user_id"]], opening["barn_id"], *trainer_elsewhere.days_around(start, end))
+    days = {day, (end - timedelta(microseconds=1)).astimezone(zone).date().isoformat()}
+    busy = busy or trainer_elsewhere.busy(away, opening["trainer_user_id"], start, end, days)
     blackout = day in (await trainer_blackouts(db, opening["barn_id"], [opening["trainer_user_id"]])).get(opening["trainer_user_id"], set())
     return {"runs": runs, "blackout": blackout, "start": start, "end": end,
             "holders": holders, "trainer_busy": busy, "zone": zone}

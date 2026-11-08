@@ -24,7 +24,7 @@ from services.ai_draft_extractor import (  # noqa: E402  (needs the path above)
     output_schema_hint,
 )
 
-from schema import schema_for  # noqa: E402
+from services.ai_output_schema import schema_for  # noqa: E402
 
 DOCS = HERE / "documents"
 EXTENSIONS = {"image/jpeg": ".jpg", "application/pdf": ".pdf"}

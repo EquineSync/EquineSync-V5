@@ -34,12 +34,12 @@ export default function RiderBirthdatePrompt() {
     <div className="mx-5 lg:mx-10 mt-4 mb-2">
       <form
         onSubmit={submit}
-        className="bg-brand-slate border-l-4 border-brand-lilac p-4 flex flex-wrap items-end gap-3 text-brand-disabled text-sm tracking-wide rounded-r-md"
+        className="bg-brand-slate border-l-4 border-brand-lilac p-4 flex flex-wrap items-end gap-3 text-equine-lavender text-sm tracking-wide rounded-r-md"
         data-testid="rider-birthdate-prompt"
       >
         <div className="flex-1 min-w-[220px]">
           <div className="font-medium text-white mb-0.5">Add your date of birth</div>
-          <div className="text-equine-platinum/85 text-[13px]">
+          <div className="text-equine-lavender text-[13px]">
             Your barn needs your age before it can message you directly. Riders under 18 are reached through a parent or guardian.
           </div>
         </div>

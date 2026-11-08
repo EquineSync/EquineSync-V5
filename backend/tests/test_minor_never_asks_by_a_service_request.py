@@ -125,13 +125,16 @@ def portal(monkeypatch):
     async def allow(*_args, **_kwargs):
         return None
 
+    async def a_horse_of_someone_elses(*_args, **_kwargs):
+        return {"id": "h_adult"}
+
     async def route(horse_id, data, user):
         sent.append(data)
         return {"id": "osr_1"}
 
     monkeypatch.setattr(service_editor_commands, "register_editor_command", lambda *_a, **kw: handlers.update(kw))
     monkeypatch.setattr(service_editor_commands, "verify_source", allow)
-    monkeypatch.setattr(service_editor_commands, "authorize_horse", allow)
+    monkeypatch.setattr(service_editor_commands, "authorize_horse", a_horse_of_someone_elses)
     service_editor_commands.register_owner(None, None, None, route, None)
     return handlers, sent, allow
 

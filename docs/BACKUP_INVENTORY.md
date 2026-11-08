@@ -16,7 +16,7 @@ an environment value, a database or an object.
 
 | Store | What the inventory lists | In a `mongodump` of the app database? |
 | --- | --- | --- |
-| MongoDB `DB_NAME` on `MONGO_URL` | Collections the code names: `db.<name>`, `db["<name>"]`, `*_COLLECTION` constants, constants used as `db[NAME]` | Yes, every collection that exists |
+| MongoDB `DB_NAME` on `MONGO_URL` | Collections the code names: `db.<name>`, `db["<name>"]`, `*_COLLECTION` constants, constants used as `db[NAME]`, a name passed to a helper method right after the database handle (`ledger.claim(db, "<name>", ...)`), `collection=` / `collections=` keyword arguments, and the entries of module-level `*COLLECTIONS` and `NAME_ONLY` tuples, lists and sets (not dicts) | Yes, every collection that exists |
 | File object store | `STORAGE_*` configuration names | No |
 | AI source object store | `AI_STORAGE_*` configuration names | No |
 | Environment and vault | Names read through `os.environ`, `os.getenv`, environment-mapping helpers and same-named constants, split into secret references and plain configuration by name. A name read another way can be missed | No |
@@ -25,7 +25,11 @@ an environment value, a database or an object.
 | Private-recovery keyrings | R39 custody | No |
 
 Many reads take the collection name from a variable (`db[collection]`), so
-a static scan cannot list every collection. Run
+a static scan cannot list every collection. Restore rehearsal Run 1 (7 Nov
+2026) found seven collections the scan then missed, all named as strings;
+the string forms above were added for them. Still missed: dict-valued or
+class-level name constants, names built by concatenation, and a database
+handle under another name (`store`). Run
 `backup_inventory.py --compare-dump <dump dir>/<db>` against a real dump. It
 reads file names only. It lists collections the dump holds that the code does
 not name, and code-named collections the dump lacks. A collection that was

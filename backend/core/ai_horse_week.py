@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 from core.ai_cited_summaries import Spec, fail
 from core.ai_features import ASSISTANT_HORSE_WEEK
-from core.ai_minor_names import barn_minor_names, redactor, scrub
+from core.ai_minor_names import barn_minor_names, day, redactor, scrub
 from core.barn_scope import role_of
 
 FEATURE = ASSISTANT_HORSE_WEEK
@@ -127,7 +127,7 @@ async def sources(db, reader, horse_id):
                                                           "date": {"$gte": first, "$lte": last}}), {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take([r for r in training if not (r.get("cancelled") or r.get("status") == "cancelled")]):
         shared = owner_training_summary(row, horse)
-        rows.append({"id": "training:" + row["id"], "kind": "shared_training", "label": clean(f"Training {str(shared.get('date') or '')[:10]}", 120),
+        rows.append({"id": "training:" + row["id"], "kind": "shared_training", "label": clean(f"Training {day(shared.get('date'))}", 120),
                      "values": {key: clean(shared.get(key), 500) for key in ("date", "discipline", "exercises", "homework", "trainer_name")
                                 if shared.get(key) not in (None, "")}, "as_of": shared.get("shared_at")})
 
@@ -138,14 +138,14 @@ async def sources(db, reader, horse_id):
         updates = await owner_update_readers.visible_to_minor(db, updates, author_field="author_user_id", kind="ai_week",
                                                               barn_id=horse.get("barn_id"))
     for row in take(updates):
-        rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {str(row.get('published_at') or '')[:10]}", 120),
+        rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {day(row.get('published_at'))}", 120),
                      "values": {"kind": clean(row.get("kind"), 50), "body": clean(row.get("body"), 1500), "published_at": row.get("published_at")},
                      "as_of": row.get("published_at")})
 
     # The horse ledger owner summary's health sections (owner-safe fields), within the week where dated.
     vets = await db.vet_records.find({"horse_id": horse["id"], "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take(vets):
-        rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {str(row.get('date') or '')[:10]}", 120),
+        rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {day(row.get('date'))}", 120),
                      "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})
     meds = await db.medications.find({"horse_id": horse["id"], "active": {"$ne": False}}, {"_id": 0}).sort([("name", 1), ("id", 1)]).to_list(100)
     for row in take(meds):
@@ -159,7 +159,7 @@ async def sources(db, reader, horse_id):
     wellness = await db.wellness.find({"horse_id": horse["id"], "created_at": {"$gte": since}}, {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
     for row in take(wellness):
         # No score: a number that reads like a health score never reaches the AI.
-        rows.append({"id": "wellness:" + row["id"], "kind": "wellness", "label": clean(f"Wellness check {str(row.get('created_at') or '')[:10]}", 120),
+        rows.append({"id": "wellness:" + row["id"], "kind": "wellness", "label": clean(f"Wellness check {day(row.get('created_at'))}", 120),
                      "values": {"status": clean(row.get("status"), 50), "summary": clean(row.get("summary"), 500)}, "as_of": row.get("created_at")})
 
     from core import horse_documents as hdocs
@@ -168,9 +168,10 @@ async def sources(db, reader, horse_id):
                                             "status": {"$in": list(hdocs.LISTED_STATUSES)}, "created_at": {"$gte": since}},
                                            {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
     for row in take(documents):
-        # The document's description only; the file itself is not read.
+        # The document's description only; the file itself is not read. Who issued it stays out: that is a name someone
+        # typed, often a vet's the model could not read, and it does not go back to the model.
         rows.append({"id": "document:" + row["id"], "kind": "horse_document", "label": clean(f"Document: {row.get('title') or row.get('kind') or 'added'}", 120),
-                     "values": {"title": clean(row.get("title"), 200), "kind": clean(row.get("kind"), 60), "issuer": clean(row.get("issuer"), 120),
+                     "values": {"title": clean(row.get("title"), 200), "kind": clean(row.get("kind"), 60),
                                 "issued_at": row.get("issued_at"), "expires_at": row.get("expires_at")}, "as_of": row.get("created_at")})
 
     scope = {"horse_id": horse["id"], "horse": name, "from": first, "to": today.isoformat(), "days": DAYS}

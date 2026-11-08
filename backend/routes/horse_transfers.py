@@ -455,7 +455,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return [h["id"] for h in rows]
 
     @router.get("/pending")
-    async def pending_transfers(user=Depends(get_current_user)):
+    async def pending_transfers(horse_id: Optional[str] = None, user=Depends(get_current_user)):
+        """FF-07-R009: ``horse_id`` narrows the list to one horse, as its page links here. It never widens what's shown."""
         uid = user.get("id")
         role = _role(user)
         clauses: List[Dict[str, Any]] = [
@@ -481,7 +482,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         open_states = [{"status": {"$in": sorted(ACTIVE_TRANSFER_STATUSES)}},
                        {"status": "accepted", "continuity.state": continuity.HELD}]
         rows = await db[TRANSFER_REQUEST_COLLECTION].find(
-            {"$and": [{"$or": open_states}, {"$or": clauses}]},
+            {"$and": [{"$or": open_states}, {"$or": clauses}, *([{"horse_id": horse_id}] if horse_id else [])]},
             {"_id": 0},
         ).sort("created_at", -1).to_list(100)
         rows = [r for r in rows if await _can_view_transfer(user, r)]

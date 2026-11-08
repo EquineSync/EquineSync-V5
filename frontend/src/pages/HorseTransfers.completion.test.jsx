@@ -1,6 +1,7 @@
 // UI behavior fixtures only. These spies are not source authority, registered
 // adapters, Identity/shared proofs, HTTP integration or family acceptance.
 import React, { StrictMode } from "react";
+import { MemoryRouter } from "react-router-dom";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import HorseTransfers, { HorseOwnershipCompletion, HorseOwnershipCompletionControls,
   freezeOwnershipCompletionOperation, ownershipCompletionTransport, ownershipCompletionResult,
@@ -429,7 +430,7 @@ test.each([
 
 test("shipped transfer page does not mount or activate the dormant editor", async () => {
   api.get.mockResolvedValue({ data: { items: [{ id: "transfer-a", horse_id: "horse-a", status: "pending_acceptance" }] } });
-  render(<HorseTransfers />);
+  render(<MemoryRouter initialEntries={["/horse-transfers"]}><HorseTransfers /></MemoryRouter>);
   await screen.findByTestId("horse-transfer-card-transfer-a");
   expect(useRegisteredEditor).not.toHaveBeenCalled();
   expect(screen.queryByRole("button", { name: "Accept ownership" })).not.toBeInTheDocument();

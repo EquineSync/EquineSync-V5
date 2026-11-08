@@ -24,6 +24,7 @@ import OwnerHorses from "./pages/OwnerHorses";
 import HorseProfile from "./pages/HorseProfile";
 import OwnerCareLedger from "./pages/OwnerCareLedger";
 import HorseTransfers from "./pages/HorseTransfers";
+import GrantedLedgerView from "./pages/GrantedLedgerView";
 import Riders from "./pages/Riders";
 import Owners from "./pages/Owners";
 import Lessons from "./pages/Lessons";
@@ -103,9 +104,8 @@ import Support from "./pages/Support";
 import RoleHome from "./pages/RoleHome";
 import RoleIntake from "./pages/RoleIntake";
 import { resolvePostLoginPath, SETUP_ROUTE } from "./lib/roleLanding";
-import { api } from "./lib/api";
+import { activeBarn, api } from "./lib/api";
 import { EVENTS, track, trackPage } from "./lib/analytics";
-import { activeBarn } from "./lib/api";
 import { NavigationOriginTracker, originIdentity } from "./lib/navigationOrigin";
 import DashboardResolver from "./features/dashboards/DashboardResolver";
 import FacilityDashboard from "./features/dashboards/FacilityDashboard";
@@ -160,7 +160,7 @@ import PurchaseOrders from "./pages/PurchaseOrders";
 
 const Protected = ({ children }) => {
   const { user, loading } = useAuth();
-  if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-platinum/60">Loading…</div>;
+  if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-inkMuted">Loading…</div>;
   if (!user) return <LoginRedirect />;
   return children;
 };
@@ -195,7 +195,7 @@ const SetupProtected = ({ children }) => {
   if (!user) return <LoginRedirect />;
   if (state.loading) {
     return (
-      <div className="min-h-[40vh] flex items-center justify-center text-equine-platinum/60">
+      <div className="min-h-[40vh] flex items-center justify-center text-equine-inkMuted">
         Checking setup readiness…
       </div>
     );
@@ -205,7 +205,7 @@ const SetupProtected = ({ children }) => {
   }
   if (state.error) {
     return (
-      <div data-testid="setup-readiness-error" className="max-w-3xl mx-auto rounded-2xl border border-equine-rose/30 bg-equine-rose/8 p-5 text-equine-ivory">
+      <div data-testid="setup-readiness-error" className="max-w-3xl mx-auto rounded-2xl border border-equine-clay/30 bg-equine-clay/10 p-5 text-equine-ivory">
         Setup readiness could not load. Please refresh and try again.
       </div>
     );
@@ -327,6 +327,15 @@ function App() {
               element={
                 <Protected>
                   {permit(<OwnerCareLedger />, ["horse_owner", "parent", "rider", "admin", "barn_manager"])}
+                </Protected>
+              }
+            />
+            <Route
+              path="/horses/:horseId/ledger-view"
+              element={
+                <Protected>
+                  {/* FF-07-R009: whoever holds a ledger share, or previews one; the server decides what each sees. */}
+                  {permit(<GrantedLedgerView />, ["horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student", "service_provider", "veterinarian", "farrier"])}
                 </Protected>
               }
             />

@@ -4,7 +4,7 @@ A booking (a lesson today; a lessee's planned ride later, FF-07-R002 slice R) ru
 bump the subjects' fences, re-check active safety stops, read overlaps, refuse what the caller refuses, insert.
 
 * **Fences.** One small document per subject in ``lesson_subject_fences``, ``_id`` ``"<barn>:<collection>:<id>"``
-  with collection ``riders``, ``horses`` or ``trainers``. A booking and a safety stop on a subject both bump it
+  with collection ``riders`` or ``horses``, or ``"person:trainers:<id>"`` for a trainer at any barn. A booking and a safety stop on a subject both bump it
   inside their transactions, so two of them conflict and the later one retries and sees the other: snapshot reads
   alone never conflict, and two bookings insert different documents. Seed with :func:`prepare_subject_fences`
   outside the transaction (nothing can be created inside one), bump with :func:`bump_subject_fences` inside it.
@@ -41,6 +41,8 @@ def lesson_subjects(doc: Dict[str, Any]) -> Subjects:
 
 
 def _key(user: Dict[str, Any], collection: str, subject_id: str) -> str:
+    if collection == "trainers":  # a person teaches at more than one barn, so two barns' bookings for them must meet here
+        return f"person:{collection}:{subject_id}"
     return f"{resolve_barn_id(user)}:{collection}:{subject_id}"
 
 

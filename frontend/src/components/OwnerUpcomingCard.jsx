@@ -55,17 +55,17 @@ export default function OwnerUpcomingCard() {
       </div>
 
       {items === null && (
-        <div className="py-8 text-center text-equine-inkSoft text-[13px]">Checking the calendar…</div>
+        <div className="py-8 text-center text-equine-inkMuted text-[13px]">Checking the calendar…</div>
       )}
 
       {error && items !== null && (
-        <div className="py-8 text-center text-equine-inkSoft text-[13px]" data-testid="owner-upcoming-error">
+        <div className="py-8 text-center text-equine-inkMuted text-[13px]" data-testid="owner-upcoming-error">
           We couldn&apos;t load your schedule right now. Please try again shortly.
         </div>
       )}
 
       {!error && items !== null && items.length === 0 && (
-        <div className="py-8 text-center text-equine-inkSoft text-[13px]" data-testid="owner-upcoming-empty">
+        <div className="py-8 text-center text-equine-inkMuted text-[13px]" data-testid="owner-upcoming-empty">
           Nothing scheduled in the coming weeks.
         </div>
       )}

@@ -65,6 +65,9 @@ class _Collection:
                 row.update((update or {}).get("$set", {}))
                 return
 
+    async def count_documents(self, query, **kwargs):
+        return sum(1 for row in self.rows if all(row.get(k) == v for k, v in (query or {}).items()))
+
     def find(self, query, projection=None, **kwargs):
         return _Cursor([
             _project(row, projection)
@@ -111,6 +114,12 @@ class _Db(dict):
             self[name] = _Collection()
         return dict.__getitem__(self, name)
 
+    def __getattr__(self, name):
+        # db.riders as well as db["riders"], as Motor allows (young-rider name withholding reads riders).
+        if name != "riders":
+            raise AttributeError(name)
+        return self[name]
+
 
 def _project(row, projection):
     out = dict(row)
@@ -153,7 +162,7 @@ def main() -> int:
     if not snapshot["ready_to_run_live_proof"]:
         print(json.dumps({
             "status": "blocked",
-            "reason": "Set RUN_AI_LIVE_EXTRACTION_PROOF=1 and OPENAI_API_KEY to run the live proof.",
+            "reason": "Set RUN_AI_LIVE_EXTRACTION_PROOF=1 and OPENAI_API_KEY, with a model the app has a request shape for, to run the live proof.",
             "snapshot": snapshot,
         }, indent=2, sort_keys=True))
         return 0

@@ -8,11 +8,11 @@ import { ChevronRight } from "lucide-react";
  * calm — they're a glance, not a dashboard.
  */
 const ACCENT = {
-  lilac:    { bg: "from-equine-lilac/15 to-equine-lilac/5",  border: "border-equine-lilac/30",      val: "text-equine-lavender" },
-  sage:     { bg: "from-equine-sage/10 to-transparent",       border: "border-equine-sage/25",       val: "text-equine-sage" },
-  warning:  { bg: "from-equine-amber/12 to-transparent",      border: "border-equine-amber/30",      val: "text-equine-amber" },
-  critical: { bg: "from-equine-clay/12 to-transparent",       border: "border-equine-clay/30",       val: "text-equine-clay" },
-  info:     { bg: "from-equine-lilac/8 to-transparent",       border: "border-equine-graphite/40",   val: "text-equine-ivory" },
+  lilac:    { bg: "from-equine-lilac/15 to-equine-lilac/5",  border: "border-equine-lilac/30",      val: "text-equine-ink" },
+  sage:     { bg: "from-equine-sage/10 to-transparent",       border: "border-equine-sage/25",       val: "text-equine-ink" },
+  warning:  { bg: "from-equine-amber/10 to-transparent",      border: "border-equine-amber/30",      val: "text-equine-ink" },
+  critical: { bg: "from-equine-clay/10 to-transparent",       border: "border-equine-clay/30",       val: "text-equine-clay" },
+  info:     { bg: "from-equine-lilac/10 to-transparent",       border: "border-equine-graphite/40",   val: "text-equine-ivory" },
 };
 
 const ActionTile = ({ icon: Icon, label, value, caption, tone, to, testid }) => {
@@ -32,7 +32,7 @@ const ActionTile = ({ icon: Icon, label, value, caption, tone, to, testid }) => 
       </div>
       <div className="label-eyebrow mb-2">{label}</div>
       <div className={`font-display text-[44px] leading-none ${a.val}`}>{value}</div>
-      <div className="text-[12px] text-equine-platinum/60 mt-2 tracking-wide">{caption}</div>
+      <div className="text-[12px] text-equine-inkMuted mt-2 tracking-wide">{caption}</div>
     </Link>
   );
 };

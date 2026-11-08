@@ -19,6 +19,9 @@ from typing import Any, Dict, Optional
 from fastapi import HTTPException
 
 FIELDS = {"cancel": "cancel_request", "complete": "complete_request", "reopen": "reopen_request"}
+# A cancel writes only if none of these moved since it read the lesson, whoever is cancelling.
+CANCEL_FENCE = ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id",
+                "substitution_state")
 _SHAPE = re.compile(r"[A-Za-z0-9_.:-]{8,128}")
 
 

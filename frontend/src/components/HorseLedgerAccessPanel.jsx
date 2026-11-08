@@ -1,11 +1,17 @@
 import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "./CareEditorStatus";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
+import { Link, useInRouterContext } from "react-router-dom";
+
+// FF-07-R009: the ledger view opens in the app, signed in. Outside a router (a component test) it's a plain link.
+function InAppLink({ to, ...rest }) {
+  return useInRouterContext() ? <Link to={to} {...rest} /> : <a href={to} {...rest} />;
+}
 
 // FD-2026-09-09-27 / FD-2026-09-09-28 — who may read this horse's ledger.
 // The owner, the assigned trainer, or a barn owner/manager grants providers
@@ -72,10 +78,12 @@ function ShareReview({ review, muted, text }) {
   );
 }
 
-export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
+export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUnavailable = false }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
+  const [failed, setFailed] = useState(false);   // a first read that failed for another reason, where the page asked to be told
+  const shown = useRef(false);                     // a list is on screen: a later failed re-read says so in a toast, as before
   const [showForm, setShowForm] = useState(false);
   const [form, setFormState] = useState(EMPTY_GRANT);
   // The review is never part of the saved draft: it holds the horse's records.
@@ -114,15 +122,27 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const read = editor.read;
   const load = useCallback(() => {
     return read(`/horses/${horseId}/ledger-access`)
-      .then((r) => { setData(r.data); setForbidden(false); })
+      .then((r) => { shown.current = true; setData(r.data); setForbidden(false); setFailed(false); })
       .catch((e) => {
         if (e?.response?.status === 403 || e?.response?.status === 404) setForbidden(true);
+        else if (showUnavailable && !shown.current) setFailed(true);
         else toast.error(e?.response?.data?.detail || "Could not load ledger access.");
       });
-  }, [horseId, read]);
+  }, [horseId, read, showUnavailable]);
 
   useEffect(() => { load(); }, [load]);
 
+  if (failed && showUnavailable && !data) {
+    return (
+      <p className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-failed">
+        This horse&apos;s ledger access couldn&apos;t be loaded.{" "}
+        <button type="button" className="underline min-h-[44px]" onClick={() => { setFailed(false); load(); }}>Try again</button>
+      </p>
+    );
+  }
+  if (forbidden && showUnavailable) {
+    return <p className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
+  }
   if (forbidden || !data) return null;
 
   const light = tone === "light";
@@ -277,9 +297,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
-          {peopleShown && <a href={`/api/horses/${horseId}/ledger-view?grant_id=${grant.id}`} target="_blank" rel="noreferrer" className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
+          {peopleShown && <InAppLink to={`/horses/${encodeURIComponent(horseId)}/ledger-view?grant_id=${encodeURIComponent(grant.id)}`} className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
             preview
-          </a>}
+          </InAppLink>}
           {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
             history
           </button>}
@@ -317,7 +337,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
             {row.successor_user_id ? ` · new authorized party: ${named(row.successor, row.successor_user_id)}` : ""}
           </div>
           {row.status === "blocked_account_standing" && row.account_standing?.remedy && (
-            <div className="text-[12px] text-equine-rose/80 mt-1" data-testid={`custodian-removal-remedy-${row.id}`}>{row.account_standing.remedy}</div>
+            <div className="text-[12px] text-equine-clay mt-1" data-testid={`custodian-removal-remedy-${row.id}`}>{row.account_standing.remedy}</div>
           )}
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
@@ -343,7 +363,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         <div className="mt-3 space-y-2">
           {impact && (
             <div className={`text-[12.5px] ${muted} space-y-1`} data-testid="custodian-removal-impact">
-              {impact.stale && <div className="text-equine-rose/80" data-testid="custodian-removal-stale">{impact.stale_message}</div>}
+              {impact.stale && <div className="text-equine-clay" data-testid="custodian-removal-stale">{impact.stale_message}</div>}
               <div>{impact.effect}</div>
               {impact.trainer_handover && <div>{impact.trainer_handover}</div>}
               {impact.issued_grants?.length > 0 && (
@@ -528,7 +548,7 @@ export function MyLedgerAccessCard({ className = "" }) {
         {items.map((g) => (
           <li key={g.id} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-ledger-grant-${g.id}`}>
             <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
-            <a href={`/api/horses/${g.horse_id}/ledger-view?grant_id=${g.id}`} target="_blank" rel="noreferrer" className="text-equine-inkMuted underline">open ledger view</a>
+            <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>
           </li>
         ))}
       </ul>

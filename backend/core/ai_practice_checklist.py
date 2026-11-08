@@ -32,7 +32,7 @@ from typing import Any, Dict, List, Optional
 
 from core.ai_cited_summaries import CONTEXT_KEY, SOURCE_TYPE, Spec, Summaries, current_summary_actor, fail
 from core.ai_features import ASSISTANT_PRACTICE_CHECKLIST
-from core.ai_minor_names import THE_RIDER, barn_minor_names, redactor, scrub
+from core.ai_minor_names import THE_RIDER, barn_minor_names, day, redactor, scrub
 from core.barn_scope import role_of
 from core.tenancy import resolve_barn_id
 
@@ -130,7 +130,7 @@ async def sources(db, reader, lesson_id):
     ).sort([("start_time", -1), ("id", 1)]).limit(HISTORY).to_list(HISTORY)
     for row in earlier:
         rows.append({"id": "lesson_notes:" + row["id"], "kind": "earlier_lesson_notes",
-                     "label": clean(f"Notes, {str(row.get('start_time') or '')[:10]}", 120),
+                     "label": clean(f"Notes, {day(row.get('start_time'))}", 120),
                      "values": {"focus": clean(row.get("focus"), 300), "notes": clean(row.get("notes"), 800)},
                      "as_of": row.get("updated_at") or row.get("created_at")})
     scope = {"lesson_id": lesson["id"], "start_time": lesson.get("start_time"), "rider": rider_label, "rider_name_withheld": minor}

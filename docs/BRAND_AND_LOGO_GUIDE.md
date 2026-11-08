@@ -54,9 +54,26 @@ Visual language combines: elite stable aesthetics, refined modern SaaS design, u
 ### Status Colors
 | Name | Hex | Usage |
 |---|---|---|
-| Success | `#7FA98B` | Muted sage — completed tasks, confirmations, wellness |
-| Warning | `#D7B67A` | Warm warning state — attention-needed, upcoming care, moderate alerts |
-| Critical | `#B46A6A` | Muted oxblood — urgent alerts, health warnings, critical care |
+| Success | `#7FA98B` | Muted sage — completed tasks, confirmations, wellness. Status labels use their own palette below |
+| Warning | `#D7B67A` | Warm warning state — attention-needed, upcoming care, moderate alerts. Status labels use their own palette below |
+| Critical | `#B46A6A` | Muted oxblood — serious states and health warnings. Status labels use their own palette below |
+
+### Status Labels (the jewel ladder)
+Approved by the founder on 7 Nov 2026 as a status palette outside the colours above. Every label is a tinted pill in its own deep ink, and only urgency adds weight: what a person must act on now is the one solid label, and what needs attention soon has an amber edge. The words always carry the meaning; the icon and dots only support them. Only the urgent label has an icon, because the other tones are used for different meanings on different screens.
+
+| Tone | Fill | Words | Mark | Use |
+|---|---|---|---|---|
+| Urgent | `#9E2B3A` (solid) | `#FFFFFF` | Warning triangle | Someone must act now: overdue, missed, vet called |
+| Warning | `#FCE9BF`, edge `#9A6B00` | `#6E4600` | Dot | Needs attention: pending, in review, low stock, a behaviour note |
+| Critical | `#FADDE0` | `#8E2233` | Dot | Serious or negative without the urgent fill: expired, declined, stall rest |
+| Success | `#DDF2E7` | `#17603F` | Dot | Done, current or switched on |
+| Info | `#E1E9FB` | `#274690` | Dot | Planned or informational |
+| Brass | `#E2E5F0` | `#2E3550` | Dot | Navy category label |
+| Saddle | `#ECE4F9` | `#5B3A9E` | Dot | Lilac category label, such as lessons |
+| Neutral | `#ECEEF2` | `#4F5664` | Dot | Draft, inactive or unknown |
+
+- Words on every fill read at 6.3:1 or better. The urgent fill and the warning edge each reach 3:1 or better against a card, the tinted panel and Frost White.
+- On a navy panel marked `surface="dark"`, the urgent label gets a 1px Frost White ring. Over a photo marked `surface="photo"`, every label gets that ring.
 
 ### Gradient System
 - **Sidebar:** `#232734 → #2E3550` — sidebar bg, hero panels, premium cards

@@ -22,7 +22,7 @@ from datetime import datetime, timedelta, timezone
 
 from core.ai_cited_summaries import Spec, fail
 from core.ai_features import ASSISTANT_OWNER_UPDATE
-from core.ai_minor_names import barn_minor_names, redactor, scrub
+from core.ai_minor_names import barn_minor_names, day, redactor, scrub
 from core.barn_scope import role_of
 
 FEATURE = ASSISTANT_OWNER_UPDATE
@@ -72,7 +72,7 @@ async def sources(db, reader, horse_id):
     for row in found[:CAP]:
         shared = owner_training_summary(row, horse)
         rows.append({"id": "training:" + row["id"], "kind": "shared_training",
-                     "label": clean(f"Training {str(shared.get('date') or '')[:10]}", 120),
+                     "label": clean(f"Training {day(shared.get('date'))}", 120),
                      "values": {key: clean(shared.get(key), 500) for key in SHARED if shared.get(key) not in (None, "")},
                      "as_of": row.get("owner_shared_at") or row.get("created_at")})
     scope = {"horse_id": horse["id"], "horse": name, "from": first, "to": today.isoformat(), "days": DAYS}

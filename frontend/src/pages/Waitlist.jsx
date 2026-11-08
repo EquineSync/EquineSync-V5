@@ -9,7 +9,7 @@ import { canManageWaitlist, canReadWaitlist } from "../lib/operationalResources"
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const STATUSES = ["new", "contacted", "offered", "scheduled", "closed"];
-const PRIORITY_TONE = { high: "critical", normal: "info", low: "neutral" };
+const PRIORITY_TONE = { high: "urgent", normal: "info", low: "neutral" };
 
 const ADD_FIELDS = [
   { key: "client_name", label: "Client", required: true, placeholder: "Client name", full: true },
@@ -162,7 +162,7 @@ function WaitlistWorkspace() {
                           <div className="font-display text-xl leading-none text-equine-ink truncate">{data.client_name}</div>
                           <div className="text-[12.5px] text-equine-inkMuted mt-1 truncate">{data.horse_name || "Horse TBD"}</div>
                         </div>
-                        <StatusPill tone={PRIORITY_TONE[data.priority] || "info"}>{data.priority || "normal"}</StatusPill>
+                        <StatusPill tone={data.priority === "high" && status === "closed" ? "critical" : PRIORITY_TONE[data.priority] || "info"}>{data.priority || "normal"}</StatusPill>
                       </div>
                       <div className="text-[12px] text-equine-inkMuted space-y-1">
                         <div>{(data.service_type || "board").replace(/_/g, " ")}</div>

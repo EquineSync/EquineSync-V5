@@ -6,7 +6,7 @@ import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 
 const STATUSES = ["expired", "due", "scheduled", "complete"];
-const STATUS_TONE = { expired: "critical", due: "warning", scheduled: "info", complete: "success" };
+const STATUS_TONE = { expired: "urgent", due: "warning", scheduled: "info", complete: "success" };
 
 const ADD_FIELDS = [
   { key: "horse_name", label: "Horse", required: true, placeholder: "Horse name" },
@@ -101,7 +101,7 @@ export default function HealthReminders() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading reminders…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading reminders…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -114,7 +114,7 @@ export default function HealthReminders() {
         <Empty>
           <CalendarClock strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No reminders yet</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add a vaccine or Coggins due date to start tracking.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add a vaccine or Coggins due date to start tracking.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="health-reminders-empty-add">
             <Plus className="w-4 h-4" /> Add first reminder
           </button>
@@ -125,7 +125,7 @@ export default function HealthReminders() {
             <Card key={status} hover={false} className="p-4" data-testid={`health-reminders-${status}`}>
               <div className="flex items-center justify-between mb-3">
                 <div className="label-eyebrow capitalize">{status}</div>
-                <StatusPill tone={STATUS_TONE[status]}>{grouped[status].length}</StatusPill>
+                <StatusPill tone={grouped[status].length ? STATUS_TONE[status] : "neutral"}>{grouped[status].length}</StatusPill>
               </div>
               <div className="space-y-3">
                 {grouped[status].map((record) => {

@@ -16,7 +16,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
     <div data-testid={`med-dose-row-${task.id}`} className="flex items-center gap-3 py-3 hairline">
       <div className="font-display text-xl text-equine-lilac w-20 flex-shrink-0">
         <span className="inline-flex items-center gap-1.5">
-          <Clock className="w-3 h-3 text-equine-inkSoft" /> {fmtTime(task.scheduled_at)}
+          <Clock className="w-3 h-3 text-equine-inkMuted" /> {fmtTime(task.scheduled_at)}
         </span>
       </div>
       <div className="flex-1 min-w-0">
@@ -90,9 +90,9 @@ export default function Medications() {
         <Card data-testid="med-today-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Today's doses</h2>
           {loading && tasks.length === 0 ? (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">Loading…</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>
           ) : tasks.length === 0 ? (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">No doses scheduled today.</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No doses scheduled today.</div>
           ) : (
             tasks.map((t) => (
               <DoseRow
@@ -111,7 +111,7 @@ export default function Medications() {
         <Card data-testid="med-prescriptions-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Active prescriptions</h2>
           {activeTemplates.length === 0 ? (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">No active medication templates.</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No active medication templates.</div>
           ) : (
             activeTemplates.map((m) => {
               const p = m.payload_defaults || {};

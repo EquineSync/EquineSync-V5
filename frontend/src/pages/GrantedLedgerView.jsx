@@ -1,0 +1,161 @@
+// FF-07-R009: a ledger share opens here, signed in, instead of the raw API address (which has no token and answers 401).
+// The server decides what's shown, redactions included: this page lays out every section it's given, empty ones too, as
+// the no-hide rule says material records are always part of a share, and never fills a gap.
+import React, { useEffect, useState } from "react";
+import { useParams, useSearchParams } from "react-router-dom";
+import { api, fmtDate } from "../lib/api";
+import BackLink from "../components/BackLink";
+import UnavailableState from "../components/UnavailableState";
+
+// core/horse_ledger_grants.REDACTIONS: the only things a grantor may withhold.
+const REDACTION_LABELS = { owner_identity: "Owner identity", billing_identity: "Billing and insurance identity",
+  emergency_contacts: "Emergency contacts" };
+// [heading, the view's rows, the key of its entry in view.sections]
+const LISTS = [
+  ["Medications", (v) => v.health?.medications, "medications"],
+  ["Vet records", (v) => v.health?.vet_records, "vet_records"],
+  ["Injuries", (v) => v.health?.injuries, "injuries"],
+  ["Wellness checks", (v) => v.health?.wellness, "wellness"],
+  ["Farrier history", (v) => v.farrier_history, "farrier_history"],
+  ["Provider visit notes", (v) => v.provider_visit_notes, "provider_visit_notes"],
+  ["Daily checks", (v) => v.daily_checks, "daily_checks"],
+  ["Open alerts", (v) => v.alerts, "alerts"],
+  ["Equipment", (v) => v.equipment, "equipment"],
+  ["Service providers", (v) => v.service_providers, "service_providers"],
+];
+const TITLE_FIELDS = ["name", "title", "label", "item_name", "provider_name", "alert_type", "check_type", "service_type", "type", "category", "kind"];
+const DATE_FIELDS = ["date", "checked_at", "last_seen_at", "first_seen_at", "created_at", "start_date", "occurred_at",
+  "last_service_date"];
+const DETAIL_FIELDS = ["severity", "brand", "size", "dosage", "frequency", "description", "notes", "summary", "status", "vet_name", "farrier_name"];
+// A wellness check's scores, which have no title of their own.
+const SCORE_FIELDS = ["appetite", "water_intake", "energy", "coat_quality"];
+const first = (row, fields) => fields.map((f) => row?.[f]).find((value) => typeof value === "string" && value.trim());
+// A stored code ("owner_identity", "hoof_check") reads as words.
+const words = (text) => (/^[a-z][a-z0-9_]*$/.test(text) ? (text.charAt(0).toUpperCase() + text.slice(1)).replace(/_/g, " ") : text);
+// Each field keeps its name, and a switch reads as its name when on and is left out when off.
+const describe = (value) => {
+  if (value == null || value === "" || value === false) return "";
+  if (value === true) return "Yes";
+  if (typeof value !== "object") return words(String(value));
+  if (Array.isArray(value)) return value.map(describe).filter(Boolean).join(", ");
+  return Object.entries(value).map(([key, inner]) => {
+    if (inner === true) return words(key);
+    const text = describe(inner);
+    return text ? `${words(key)}: ${text}` : "";
+  }).filter(Boolean).join(" · ");
+};
+const SHARE_STATE_COPY = {
+  revoked: "This share has ended, so the person you shared it with no longer sees it. This is what it showed.",
+  expired: "This share has expired, so the person you shared it with no longer sees it. This is what it showed.",
+  pending: "This share hasn't started yet, so nobody sees it until the person accepts. This is what they'll see.",
+  not_listed: "The horse isn't listed now, so this buyer's share is paused until it is. This is what they'll see.",
+};
+
+function Row({ row }) {
+  const title = words(first(row, TITLE_FIELDS) || "Record");
+  const when = first(row, DATE_FIELDS);
+  const due = typeof row?.next_due_date === "string" && row.next_due_date ? `next due ${fmtDate(row.next_due_date)}` : null;
+  const scores = SCORE_FIELDS.filter((f) => typeof row?.[f] === "number").map((f) => `${words(f)} ${row[f]}`);
+  const details = [...DETAIL_FIELDS.filter((f) => typeof row?.[f] === "string" && row[f].trim() && words(row[f]) !== title)
+    .map((f) => words(row[f])), ...scores, ...(due ? [due] : [])];
+  return (
+    <li className="py-2 border-b border-equine-hairline last:border-0">
+      <div className="text-equine-ink">{title}{when ? <span className="text-equine-inkMuted"> · {fmtDate(when)}</span> : null}</div>
+      {details.length > 0 && <div className="text-[13px] text-equine-inkMuted">{details.join(" · ")}</div>}
+    </li>
+  );
+}
+
+function Section({ title, testid, children }) {
+  return (
+    <section className="equine-card p-4" data-testid={testid}>
+      <h2 className="font-display text-xl text-equine-ink mb-2">{title}</h2>
+      {children}
+    </section>
+  );
+}
+
+const testidOf = (label) => `ledger-view-${label.toLowerCase().replace(/ /g, "-")}`;
+const NONE = <p className="text-[13px] text-equine-inkMuted">None recorded.</p>;
+
+export default function GrantedLedgerView() {
+  const { horseId } = useParams();
+  const [params] = useSearchParams();
+  const grantId = params.get("grant_id");
+  const [view, setView] = useState(null);
+  const [state, setState] = useState("loading");   // loading | ready | unavailable | failed
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    let live = true;
+    setState("loading");
+    api.get(`/horses/${encodeURIComponent(horseId)}/ledger-view`, grantId ? { params: { grant_id: grantId } } : undefined)
+      .then((r) => { if (live) { setView(r.data); setState("ready"); } })
+      .catch((e) => { if (live) setState([403, 404].includes(e?.response?.status) ? "unavailable" : "failed"); });
+    return () => { live = false; };
+  }, [horseId, grantId, attempt]);
+
+  if (state === "loading") return <div className="p-6 text-equine-inkMuted" data-testid="ledger-view-loading">Loading…</div>;
+  if (state === "unavailable") {
+    return <div className="max-w-3xl mx-auto px-4 py-8"><BackLink /><UnavailableState testid="ledger-view-unavailable"
+      message="This ledger share has ended, or it isn't yours to open." /></div>;
+  }
+  if (state === "failed") {
+    return (
+      <div className="max-w-3xl mx-auto px-4 py-8 space-y-3" data-testid="ledger-view-failed">
+        <BackLink />
+        <p role="alert" className="text-equine-ink">This ledger couldn&apos;t be loaded.</p>
+        <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+      </div>
+    );
+  }
+  const name = view?.identity?.name || "This horse";
+  const hidden = (view?.redactions_applied || []).map((key) => REDACTION_LABELS[key] || words(key));
+  const profile = Object.entries(view?.care_profile || {}).filter(([, value]) => describe(value));
+  const allergies = view?.health?.allergies || [];
+  return (
+    <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="ledger-view-page">
+      <BackLink />
+      <header className="space-y-1">
+        <div className="label-eyebrow">{view?.preview ? "Preview of a ledger share" : "Shared ledger"}</div>
+        <h1 className="text-3xl font-serif text-equine-ink">{name}</h1>
+        {view?.preview && (
+          <p className="text-[13px] text-equine-inkMuted" data-testid="ledger-view-preview">
+            {SHARE_STATE_COPY[view.share_state] || "This is what the person you shared it with sees."}
+          </p>
+        )}
+        {view?.generated_at && <p className="text-[13px] text-equine-inkMuted">As of {fmtDate(view.generated_at)}</p>}
+      </header>
+      <div className="equine-card p-4 text-[13px] text-equine-ink space-y-1" data-testid="ledger-view-notice">
+        <p>{view?.material_records_notice}</p>
+        <p className="text-equine-inkMuted">{hidden.length ? `Hidden in this share: ${hidden.join(", ")}.` : "Nothing is hidden in this share."}</p>
+      </div>
+      <Section title="Care profile" testid="ledger-view-care-profile">
+        {profile.length ? (
+          <dl className="space-y-1 text-[13px]">
+            {profile.map(([key, value]) => (
+              <div key={key}><dt className="inline text-equine-ink">{words(key)}: </dt><dd className="inline text-equine-inkMuted">{describe(value)}</dd></div>
+            ))}
+          </dl>
+        ) : NONE}
+      </Section>
+      <Section title="Allergies" testid="ledger-view-allergies">
+        {allergies.length ? <p className="text-[13px] text-equine-ink">{describe(allergies)}</p> : NONE}
+      </Section>
+      {LISTS.map(([label, pick, key]) => {
+        const rows = pick(view || {});
+        const section = view?.sections?.[key];
+        return (
+          <Section key={label} title={label} testid={testidOf(label)}>
+            {Array.isArray(rows) && rows.length ? <ul>{rows.map((row, i) => <Row key={row?.id || i} row={row} />)}</ul> : NONE}
+            {section?.truncated && (
+              <p className="text-[13px] text-equine-inkMuted mt-2" data-testid={`${testidOf(label)}-truncated`}>
+                Showing {section.shown} records. More are recorded than this share shows.
+              </p>
+            )}
+          </Section>
+        );
+      })}
+    </div>
+  );
+}

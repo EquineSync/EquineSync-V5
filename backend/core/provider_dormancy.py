@@ -198,13 +198,18 @@ async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
     everyone = sorted(set().union(accounts, *own_of.values())) if own_of else []
     minors = {m.get("user_id") for m in await resolve_minor_recipients(
         db, barn_id=horse.get("barn_id") or "", user_ids=everyone)} if everyone else set()
+    stopped = minors
+    from core import hlc_features
+    if hlc_features.known_minors_only():     # an account holder as Care reads them
+        from core.leasee_grants import known_minor
+        stopped = {i for i in accounts if await known_minor(db, i, horse.get("barn_id") or "")}
     for rec in records:
         own = own_of[rec.get("id")]
         people.update(own)
         account = rec.get("account_user_id")
         # An adult's record, held by an adult account (Care's rule). A minor account holder has no say, and
         # neither do their guardians: Care's speaks_for_horse and _require_owner_side refuse both.
-        if not (own & minors) and isinstance(account, str) and account and account not in minors:
+        if not (own & minors) and isinstance(account, str) and account and account not in stopped:
             people.add(account)
     # Only accounts decide: an id that names neither an owner record nor a user is nobody's to be told.
     return sorted(await db.users.distinct("id", {"id": {"$in": sorted(people)}})) if people else []
@@ -221,7 +226,15 @@ async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     ids = await without_terminated_principals(db, await _owner_people(db, horse))
     minors = await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "", user_ids=ids) if ids else []
     young = {m.get("user_id"): m for m in minors}
-    out: Dict[str, Optional[str]] = {i: None for i in ids if i not in young}
+    alone = [i for i in ids if i not in young]
+    from core import hlc_features
+    if hlc_features.known_minors_only():     # as the owner side reads it: one parent gets one answer
+        from core.care_item_instructions import _wards_who_count
+        from core.leasee_grants import known_minor
+        barn_id = horse.get("barn_id") or ""
+        alone = [i for i in ids if not await known_minor(db, i, barn_id)]
+        young = {m.get("user_id"): m for m in await _wards_who_count(db, minors, barn_id)}
+    out: Dict[str, Optional[str]] = {i: None for i in alone}
     # The message path's guardians have an active link only; a decider's link must also stand (not suspended,
     # disputed, expired, restricted or unscoped: lead, 1 Nov 2026), checked as Care's owner side checks it.
     from core.care_item_instructions import guardian_stands_for_minor  # read when used: harnesses stub core modules

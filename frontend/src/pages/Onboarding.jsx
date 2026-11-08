@@ -254,10 +254,10 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                     onClick={() => reachable && leave(() => setCurrent(item.step_id))}
                     disabled={!reachable || navigating}
                     data-testid={`setup-blocker-${item.step_id}`}
-                    className="text-left rounded-xl border border-equine-rose/25 bg-equine-rose/8 px-3 py-2 enabled:hover:border-equine-rose/50 disabled:cursor-default"
+                    className="text-left rounded-xl border border-equine-clay/25 bg-equine-clay/10 px-3 py-2 enabled:hover:border-equine-clay/50 disabled:cursor-default"
                   >
-                    <div className="text-[11px] uppercase tracking-[0.16em] text-equine-rose/80">{item.label || item.step_id}</div>
-                    <div className="text-[13px] text-equine-platinum/75 mt-1">{item.reason || item.message}</div>
+                    <div className="text-[11px] uppercase tracking-[0.16em] text-equine-ink">{item.label || item.step_id}</div>
+                    <div className="text-[13px] text-equine-inkMuted mt-1">{item.reason || item.message}</div>
                   </button>
                 );
               })}

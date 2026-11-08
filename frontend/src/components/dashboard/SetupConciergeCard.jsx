@@ -58,8 +58,8 @@ const SetupConciergeCard = ({ progress, steps }) => {
           const isDone = status === "complete";
           const isSkipped = status === "skipped";
           const isInProgress = status === "in_progress";
-          const tone = isDone ? "border-equine-sage/40 bg-equine-sage/8"
-            : isInProgress ? "border-equine-lilac/40 bg-equine-lilac/8"
+          const tone = isDone ? "border-equine-sage/40 bg-equine-sage/10"
+            : isInProgress ? "border-equine-lilac/40 bg-equine-lilac/10"
             : isSkipped ? "border-equine-graphite/40 bg-equine-soft"
             : "border-equine-graphite/30 bg-equine-soft/60";
           return (
@@ -79,7 +79,7 @@ const SetupConciergeCard = ({ progress, steps }) => {
                 <div className="text-[12.5px] text-equine-ivory truncate">
                   {STEP_META[s.id]?.label || s.label}
                 </div>
-                <div className="text-[9.5px] uppercase tracking-[0.18em] text-equine-lilac/65">
+                <div className="text-[9.5px] uppercase tracking-[0.18em] text-equine-inkMuted">
                   {status.replace("_", " ")}
                 </div>
               </div>

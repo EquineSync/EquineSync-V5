@@ -27,13 +27,42 @@ def _plan_trainers(row: Dict[str, Any]) -> set:
     return {v for v in (data.get("trainer_user_id"), data.get("trainer_id")) if v}
 
 
+def plan_holder(data: Dict[str, Any]) -> Any:
+    """Who a plan's data says holds it: the verified trainer, or the legacy id when none is named.
+
+    A legacy id under a named trainer changes nothing here. Until #1142 a request could write
+    one, so it can't be told from a forged claim, and the plan stays with the named trainer.
+    It still lists the plan for that id (the trainer's own plan list), for reading only.
+    """
+    return data.get("trainer_user_id") or data.get("trainer_id")
+
+
 def may_set(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     role = ((user or {}).get("role") or "").strip().lower()
     if role in MANAGEMENT_ROLES:
         return True
-    # A trainer must be the plan's only recorded trainer, so stamping one's own id
-    # onto a legacy plan through the generic editor never takes another trainer's notes.
+    # A trainer must be the plan's only recorded trainer, so a row another trainer stamped
+    # before the editor refused it never hands over the legacy trainer's notes.
     return role == "trainer" and bool(user.get("id")) and _plan_trainers(row) == {user.get("id")}
+
+
+async def check_archive(db, user: Dict[str, Any], row: Dict[str, Any]) -> None:
+    """A plan is archived by management, its holder, or a delegate of its holder.
+
+    A trainer may archive a plan nobody holds, as they may stamp one. A delegate acts for a
+    trainer who delegated to them, so a plan nobody holds isn't theirs to end.
+    """
+    role = ((user or {}).get("role") or "").strip().lower()
+    if role in MANAGEMENT_ROLES:
+        return
+    holder = plan_holder(row.get("data") or {})
+    if role == "trainer":
+        if holder not in (None, "", user.get("id")):
+            raise HTTPException(403, "This plan belongs to another trainer. Barn management can archive it.")
+        return
+    from core.training_programs import _delegated_trainers  # call time: harnesses stub core modules
+    if not isinstance(holder, str) or holder not in await _delegated_trainers(db, user):
+        raise HTTPException(403, "Only the plan's trainer or barn management can archive it.")
 
 
 def reassignment_reset(existing: Dict[str, Any], new_data: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:

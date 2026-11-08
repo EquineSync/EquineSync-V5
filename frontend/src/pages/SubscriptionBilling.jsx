@@ -327,7 +327,7 @@ function SubscriptionBillingWorkspace() {
       {isResumable && (
         <Card
           hover={false}
-          className="mb-6 border-equine-clay/40 bg-equine-clay/8"
+          className="mb-6 border-equine-clay/40 bg-none bg-equine-clay/10"
           data-testid="subscription-resume-card"
         >
           <div className="flex items-start gap-4 flex-wrap">
@@ -346,7 +346,7 @@ function SubscriptionBillingWorkspace() {
             </div>
             <div className="flex flex-wrap gap-2">
               {nativeShell && webSourcedInShell && (
-                <div data-testid="subscription-native-billing-note" className="text-[12px] text-equine-inkSoft">
+                <div data-testid="subscription-native-billing-note" className="text-[12px] text-equine-inkMuted">
                   {NATIVE_BILLING_NOTE}
                 </div>
               )}
@@ -361,7 +361,7 @@ function SubscriptionBillingWorkspace() {
                 </button>
               )}
               {!nativeShell && storeSourced && (
-                <div data-testid="subscription-store-managed-resume-note" className="text-[12px] text-equine-inkSoft max-w-[260px]">
+                <div data-testid="subscription-store-managed-resume-note" className="text-[12px] text-equine-inkMuted max-w-[260px]">
                   {storeManagedNote(sub?.manage_through)}
                 </div>
               )}
@@ -378,7 +378,7 @@ function SubscriptionBillingWorkspace() {
                         className={
                           i === 0
                             ? "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
-                            : "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                            : "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-ink hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                         }
                         title={ok ? `Resume on the ${CYCLE_SENTENCE[c]} cycle` : `${CYCLE_TITLE[c]} cycle is unavailable for this plan`}
                       >
@@ -391,7 +391,7 @@ function SubscriptionBillingWorkspace() {
               {!nativeShell && !storeSourced && resumePending && (
                 <div
                   data-testid="subscription-resume-billing-setup-pending"
-                  className="text-[12px] text-equine-amber bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
+                  className="text-[12px] text-equine-ink bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
                 >
                   <AlertTriangle className="w-3.5 h-3.5" /> Billing setup pending — contact support to resume
                 </div>

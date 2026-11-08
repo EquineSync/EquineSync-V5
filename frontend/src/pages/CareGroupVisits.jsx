@@ -18,8 +18,8 @@ const STATUS = { draft: "Taking sign-ups", sent: "Sent to the provider", cancell
 const REQUEST_STATUS = { open: "Waiting for the provider", accepted: "Planned by the provider",
   declined: "Declined by the provider", withdrawn: "Withdrawn", expired: "Past its reply date" };
 
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-platinum/85";
+const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-inkMuted";
 const card = "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
 
 const errorText = (e, fallback) => {
@@ -49,7 +49,7 @@ export function timingText(timing) {
 function Unavailable() {
   return (
     <div className="max-w-2xl mx-auto px-4 py-10" data-testid="group-visits-unavailable">
-      <p className="text-equine-platinum/75">Group provider visits are not available here.</p>
+      <p className="text-equine-inkMuted">Group provider visits are not available here.</p>
     </div>
   );
 }
@@ -111,7 +111,7 @@ function CreateForm({ onMade }) {
   return (
     <form onSubmit={submit} className={`${card} grid gap-3`} data-testid="group-visit-create">
       <h2 className="font-serif text-xl text-equine-silver">New group visit</h2>
-      <label className="grid gap-1 text-[12px] text-equine-platinum/70">Provider
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Provider
         <select className={input} value={form.provider_user_id} onChange={set("provider_user_id")} required
           data-testid="group-visit-provider">
           <option value="">Choose a provider</option>
@@ -119,20 +119,20 @@ function CreateForm({ onMade }) {
         </select>
       </label>
       {providersFailed ? (
-        <p role="alert" className="text-[12px] text-equine-platinum/80">Could not load the barn's providers. Reload to try again.</p>
+        <p role="alert" className="text-[12px] text-equine-inkMuted">Could not load the barn's providers. Reload to try again.</p>
       ) : !providers.length ? (
-        <p className="text-[12px] text-equine-platinum/60">Only providers in the barn's directory who have an account can be chosen.</p>
+        <p className="text-[12px] text-equine-inkMuted">Only providers in the barn's directory who have an account can be chosen.</p>
       ) : null}
-      <label className="grid gap-1 text-[12px] text-equine-platinum/70">Kind of visit
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Kind of visit
         <select className={input} value={form.category} onChange={set("category")} data-testid="group-visit-category">
           {Object.entries(CATEGORIES).map(([k, label]) => <option key={k} value={k}>{label}</option>)}
         </select>
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-platinum/70">Service
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Service
         <input className={input} value={form.service} onChange={set("service")} required maxLength={200}
           data-testid="group-visit-service" />
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-platinum/70">When
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">When
         <select className={input} value={form.mode} onChange={set("mode")} data-testid="group-visit-mode">
           <option value="day">A day</option><option value="window">A window</option><option value="exact">An exact time</option>
         </select>
@@ -146,17 +146,17 @@ function CreateForm({ onMade }) {
         </div>
       ) : null}
       {form.mode === "exact" ? <input type="datetime-local" className={input} value={form.at} onChange={set("at")} required aria-label="At" /> : null}
-      <label className="grid gap-1 text-[12px] text-equine-platinum/70">Where at the barn (optional)
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Where at the barn (optional)
         <input className={input} value={form.location} onChange={set("location")} maxLength={200} />
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-platinum/70">Sign-up closes (optional)
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Sign-up closes (optional)
         <input type="datetime-local" className={input} value={form.signup_deadline} onChange={set("signup_deadline")}
           data-testid="group-visit-deadline" />
       </label>
-      <label className="grid gap-1 text-[12px] text-equine-platinum/70">Note for the provider (optional)
+      <label className="grid gap-1 text-[12px] text-equine-inkMuted">Note for the provider (optional)
         <textarea className={input} value={form.note} onChange={set("note")} maxLength={2000} rows={2} />
       </label>
-      {error ? <p role="alert" className="text-equine-platinum/80">{error}</p> : null}
+      {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
       <div><button type="submit" className={button} disabled={saving} data-testid="group-visit-create-submit">Create</button></div>
     </form>
   );
@@ -174,7 +174,7 @@ export function GroupVisitsList() {
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visits-page">
       <Header eyebrow={management ? "Care" : "My horses"} title="Group provider visits" />
-      <p className="text-equine-platinum/65 text-[13px]">
+      <p className="text-equine-inkMuted text-[13px]">
         {management
           ? "Gather horses for one provider visit, open sign-up for their owners, and send the checked horses to the provider as one request."
           : "Visits the barn is gathering horses for. Sign your horse up while sign-up is open; the barn sends the visit to the provider."}
@@ -183,10 +183,10 @@ export function GroupVisitsList() {
         creating ? <CreateForm onMade={(g) => navigate(`${HOME}/${g.id}`)} />
           : <button type="button" className={button} onClick={() => setCreating(true)} data-testid="group-visit-new">New group visit</button>
       ) : null}
-      {state.loading ? <p className="text-equine-platinum/55">Loading…</p> : null}
-      {state.error && !state.loading ? <p role="alert" className="text-equine-platinum/75">{state.error}</p> : null}
+      {state.loading ? <p className="text-equine-inkMuted">Loading…</p> : null}
+      {state.error && !state.loading ? <p role="alert" className="text-equine-inkMuted">{state.error}</p> : null}
       {!state.loading && !state.error && !items.length ? (
-        <p className="text-equine-platinum/65" data-testid="group-visits-empty">No group visits yet.</p>
+        <p className="text-equine-inkMuted" data-testid="group-visits-empty">No group visits yet.</p>
       ) : null}
       <ul className="grid gap-3">
         {items.map((g) => (
@@ -194,7 +194,7 @@ export function GroupVisitsList() {
             <button type="button" onClick={() => open(g.id)} className={`${card} w-full text-left hover:bg-equine-silver/5`}
               data-testid={`group-visit-row-${g.id}`}>
               <div className="text-equine-silver font-serif text-lg">{g.service}</div>
-              <div className="text-[12px] text-equine-platinum/60 mt-1">
+              <div className="text-[12px] text-equine-inkMuted mt-1">
                 {CATEGORIES[g.category] || g.category} · {timingText(g.timing)} · {STATUS[g.status] || g.status}
                 {management ? ` · ${(g.roster || []).filter((r) => r.checked).length} horses checked` : ""}
               </div>
@@ -213,23 +213,23 @@ function PrepPanel({ gid }) {
   const [error, setError] = useState(null);
   const load = () => api.get(`${HOME}/${gid}/prep`).then((r) => setState(r.data))
     .catch((e) => setError(errorText(e, "Could not load the preparation.")));
-  if (error) return <p role="alert" className="text-equine-platinum/75">{error}</p>;
+  if (error) return <p role="alert" className="text-equine-inkMuted">{error}</p>;
   if (!state) return <button type="button" className={button} onClick={load} data-testid="group-visit-prep-load">Show preparation</button>;
-  if (!state.prep_available) return <p className="text-equine-platinum/65" data-testid="group-visit-prep-off">Visit preparation lists are not switched on here.</p>;
+  if (!state.prep_available) return <p className="text-equine-inkMuted" data-testid="group-visit-prep-off">Visit preparation lists are not switched on here.</p>;
   return (
     <div className="grid gap-3" data-testid="group-visit-prep">
-      <p className="text-[12px] text-equine-platinum/60">The provider's preparation lists for {fmtDate(state.day)}. Read only: the provider and the people they assigned record on them.</p>
+      <p className="text-[12px] text-equine-inkMuted">The provider's preparation lists for {fmtDate(state.day)}. Read only: the provider and the people they assigned record on them.</p>
       {state.horses.map((h) => (
         <div key={h.horse_id} className={card} data-testid={`group-visit-prep-${h.horse_id}`}>
           <div className="font-serif text-equine-silver">{h.horse_name || h.horse_id}</div>
           {h.missing.map((m, i) => (
-            <p key={i} className="text-[12px] text-equine-platinum/80" data-testid="group-visit-prep-missing">
+            <p key={i} className="text-[12px] text-equine-inkMuted" data-testid="group-visit-prep-missing">
               {m.kind === "no_list" ? "No preparation list from the provider for this day."
                 : m.kind === "task_unassigned" ? `Nobody is assigned: ${m.label}` : `Not recorded yet: ${m.label}`}
             </p>
           ))}
           {h.lists.map((l) => (
-            <ul key={l.id} className="mt-2 text-[12px] text-equine-platinum/70 grid gap-1">
+            <ul key={l.id} className="mt-2 text-[12px] text-equine-inkMuted grid gap-1">
               {l.tasks.map((t) => <li key={t.key}>{t.label}: {t.outcome ? t.outcome.replace("_", " ") : "open"}</li>)}
               {l.readiness.map((r) => <li key={r.key}>{r.label}: {r.answer || "not answered"}</li>)}
               {l.reminders.map((r) => <li key={r.key}>{r.label}</li>)}
@@ -258,7 +258,7 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
           {horseName}
         </label>
         {row.late ? (
-          <span className="text-[11px] text-equine-platinum/80" data-testid={`group-visit-late-${row.horse_id}`}>
+          <span className="text-[11px] text-equine-inkMuted" data-testid={`group-visit-late-${row.horse_id}`}>
             {row.review ? `Late sign-up, ${row.review}` : "Late sign-up: include or decline it before sending"}
           </span>
         ) : null}
@@ -267,11 +267,11 @@ function RosterRow({ row, horseName, closed, busy, onSet, onRemove }) {
             data-testid={`group-visit-decline-${row.horse_id}`}>Decline</button>
         ) : null}
         {row.provider_access === false ? (
-          <span className="text-[11px] text-equine-platinum/80" data-testid={`group-visit-noaccess-${row.horse_id}`}>
+          <span className="text-[11px] text-equine-inkMuted" data-testid={`group-visit-noaccess-${row.horse_id}`}>
             The provider has no access to this horse, so it is not sent.
           </span>
         ) : null}
-        {row.on_request ? <span className="text-[11px] text-equine-platinum/60">On the request as sent</span> : null}
+        {row.on_request ? <span className="text-[11px] text-equine-inkMuted">On the request as sent</span> : null}
       </div>
       <div className="flex flex-wrap gap-2 items-center">
         <input className={`${input} sm:max-w-sm`} value={need} disabled={closed}
@@ -323,8 +323,8 @@ function GroupVisitPage({ gid }) {
     return ok;
   };
   const g = state.data;
-  if (state.loading) return <p className="max-w-4xl mx-auto px-4 py-8 text-equine-platinum/55">Loading…</p>;
-  if (!g) return <p role="alert" className="max-w-4xl mx-auto px-4 py-8 text-equine-platinum/75">{state.error}</p>;
+  if (state.loading) return <p className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">Loading…</p>;
+  if (!g) return <p role="alert" className="max-w-4xl mx-auto px-4 py-8 text-equine-inkMuted">{state.error}</p>;
   const planned = Boolean(g.request?.visit_id);
   const closed = g.status === "cancelled" || planned;
   const onRoster = new Set((g.roster || []).map((r) => r.horse_id));
@@ -333,25 +333,25 @@ function GroupVisitPage({ gid }) {
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="group-visit-page">
       <Link to={HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
       <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
-      <div className={`${card} grid gap-1 text-[13px] text-equine-platinum/75`}>
+      <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
         {g.location ? <div>Where: {g.location}</div> : null}
         <div>Sign-up: {g.signup_deadline ? `closes ${fmtDateTime(g.signup_deadline)}` : "no deadline"}{g.signup_opened_at ? " (owners told)" : ""}</div>
         <div data-testid="group-visit-status">{STATUS[g.status] || g.status}{g.request ? ` · ${REQUEST_STATUS[g.request.status] || g.request.status}` : ""}</div>
       </div>
-      {g.resend_needed ? <p className="text-equine-platinum/85" data-testid="group-visit-resend">Changes since it was sent wait for you to send it again.</p> : null}
-      {g.held_changes_not_sent ? <p className="text-equine-platinum/85" data-testid="group-visit-held">The provider planned the visit before your later changes were sent; those changes did not reach them.</p> : null}
+      {g.resend_needed ? <p className="text-equine-inkMuted" data-testid="group-visit-resend">Changes since it was sent wait for you to send it again.</p> : null}
+      {g.held_changes_not_sent ? <p className="text-equine-inkMuted" data-testid="group-visit-held">The provider planned the visit before your later changes were sent; those changes did not reach them.</p> : null}
       {(g.unsettled_sends || []).length ? (
-        <p className="text-equine-platinum/85" data-testid="group-visit-unsettled">
+        <p className="text-equine-inkMuted" data-testid="group-visit-unsettled">
           A send could not be confirmed. Check with the provider whether they received a request for this visit.
         </p>
       ) : null}
-      {message ? <p role="status" className="text-equine-platinum/80">{message}</p> : null}
-      {error ? <p role="alert" className="text-equine-platinum/85">{error}</p> : null}
+      {message ? <p role="status" className="text-equine-inkMuted">{message}</p> : null}
+      {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
 
       <section className="space-y-3">
         <h2 className="font-serif text-xl text-equine-silver">Horses</h2>
-        {!(g.roster || []).length ? <p className="text-equine-platinum/65">No horses yet.</p> : null}
+        {!(g.roster || []).length ? <p className="text-equine-inkMuted">No horses yet.</p> : null}
         <ul className="grid gap-2">
           {(g.roster || []).map((row) => (
             <RosterRow key={row.horse_id} row={row} horseName={names[row.horse_id] || row.horse_id}
@@ -382,7 +382,7 @@ function GroupVisitPage({ gid }) {
               Open sign-up
             </button>
           ) : null}
-          <label className="grid gap-1 text-[12px] text-equine-platinum/70 sm:max-w-xs">Provider replies by
+          <label className="grid gap-1 text-[12px] text-equine-inkMuted sm:max-w-xs">Provider replies by
             <input type="datetime-local" className={input} value={respondBy} onChange={(e) => setRespondBy(e.target.value)}
               data-testid="group-visit-respond-by" />
           </label>
@@ -449,8 +449,8 @@ function OwnerGroupVisitPage({ gid }) {
   const [message, setMessage] = useState(null);
   const [error, setError] = useState(null);
   const g = state.data;
-  if (state.loading) return <p className="max-w-3xl mx-auto px-4 py-8 text-equine-platinum/55">Loading…</p>;
-  if (!g) return <p role="alert" className="max-w-3xl mx-auto px-4 py-8 text-equine-platinum/75">{state.error}</p>;
+  if (state.loading) return <p className="max-w-3xl mx-auto px-4 py-8 text-equine-inkMuted">Loading…</p>;
+  if (!g) return <p role="alert" className="max-w-3xl mx-auto px-4 py-8 text-equine-inkMuted">{state.error}</p>;
   const signUp = async () => {
     if (busy) return;
     setBusy(true); setError(null); setMessage(null);
@@ -472,20 +472,20 @@ function OwnerGroupVisitPage({ gid }) {
     <div className="max-w-3xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="owner-group-visit-page">
       <Link to={OWNER_HOME} className="text-equine-lilac text-[13px]">All group visits</Link>
       <Header eyebrow={`${CATEGORIES[g.category] || g.category} visit`} title={g.service} />
-      <div className={`${card} grid gap-1 text-[13px] text-equine-platinum/75`}>
+      <div className={`${card} grid gap-1 text-[13px] text-equine-inkMuted`}>
         <div>When: {timingText(g.visit?.timing || g.timing)}</div>
         {g.location ? <div>Where: {g.location}</div> : null}
         <div>{STATUS[g.status] || g.status}{g.visit ? " · Planned by the provider" : ""}</div>
         {g.status === "draft" ? <div>Sign-up {g.signup_deadline ? `closes ${fmtDateTime(g.signup_deadline)}` : "has no deadline"}</div> : null}
       </div>
-      {message ? <p role="status" className="text-equine-platinum/80">{message}</p> : null}
-      {error ? <p role="alert" className="text-equine-platinum/85">{error}</p> : null}
+      {message ? <p role="status" className="text-equine-inkMuted">{message}</p> : null}
+      {error ? <p role="alert" className="text-equine-inkMuted">{error}</p> : null}
       <section className="space-y-2">
         <h2 className="font-serif text-xl text-equine-silver">Your horses on this visit</h2>
-        {!(g.roster || []).length ? <p className="text-equine-platinum/65">None of your horses are on it yet.</p> : null}
+        {!(g.roster || []).length ? <p className="text-equine-inkMuted">None of your horses are on it yet.</p> : null}
         <ul className="grid gap-2">
           {(g.roster || []).map((r) => (
-            <li key={r.horse_id} className={`${card} text-[13px] text-equine-platinum/80`} data-testid={`owner-group-visit-horse-${r.horse_id}`}>
+            <li key={r.horse_id} className={`${card} text-[13px] text-equine-inkMuted`} data-testid={`owner-group-visit-horse-${r.horse_id}`}>
               <div className="font-serif text-equine-silver">{r.horse_name || r.horse_id}</div>
               <div data-testid={`owner-group-visit-line-${r.horse_id}`}>{ownerLine(g, r)}</div>
               {r.need ? <div>Needs: {r.need}</div> : null}
