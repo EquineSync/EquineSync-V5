@@ -826,6 +826,7 @@ async def record_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any
         metadata={"horse_id": grant_row.get("horse_id"), "version": version + 1,
                   "riding": (rights.get("riding") or {}).get("mode"), "lessons": rights.get("lessons"),
                   "compete_and_haul": rights.get("compete_and_haul"),
+                  **({"care_requests": rights["care_requests"]} if "care_requests" in rights else {}),
                   "cost_categories": (needs.get("costs") or {}).get("categories"),
                   "show_disclosure_agreed": bool(agree_show_disclosure)},
     )

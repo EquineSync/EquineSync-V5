@@ -149,11 +149,10 @@ def clean(raw: Any) -> Dict[str, Any]:
                          "named_user_ids": _strings(others, "named_user_ids", "rights.other_riders", limit=64, count=10)},
         "no_sublease": _bool(r, "no_sublease", "rights", default=True),
     }
-    care_requests = _bool(r, "care_requests", "rights")
     if care_requests_offered():
-        rights["care_requests"] = care_requests
-    elif care_requests:
-        raise TermsError("rights.care_requests is not offered yet")
+        rights["care_requests"] = _bool(r, "care_requests", "rights")
+    elif "care_requests" in r:   # not offered: refused as any unknown term, as before
+        raise TermsError("Unknown rights terms: care_requests")
 
     q = _obj(raw.get("requirements"), "requirements")
     costs = _obj(q.get("costs"), "requirements.costs")
@@ -303,7 +302,10 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None,
     if use == "care_request":
         # Granted, never assumed: only the person's own lease in effect, only where its terms say so. A guardian's
         # lease does not make its minors senders (a minor's request is made by their guardian).
-        own = [lease_answer(r, use) for r in in_effect if r.get("grantee_user_id") == person_user_id]
+        horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, "barn_id": 1}) or {}
+        # Only a lease at the horse's barn now: one left from a barn it moved from grants nothing.
+        own = [lease_answer(r, use) for r in in_effect
+               if r.get("grantee_user_id") == person_user_id and r.get("barn_id") == horse.get("barn_id")]
         if not own:
             return {"restricted": True, "allowed": False, "reason": "not_the_lessee"}
         best = next((a for a in own if a["allowed"]), own[0])

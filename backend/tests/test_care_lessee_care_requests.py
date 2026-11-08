@@ -56,12 +56,12 @@ def _care_change(db, user=LESSEE, **extra):
 
 # ---------------- the lease right ----------------
 
-def test_the_switch_starts_off_and_the_right_cannot_be_given_while_it_is(monkeypatch):
+def test_the_switch_starts_off_and_the_right_is_an_unknown_term_while_it_is(monkeypatch):
     monkeypatch.delenv(lease_terms.CARE_REQUESTS_ENV, raising=False)
-    assert lease_terms.care_requests_offered({}) is False
-    with pytest.raises(lease_terms.TermsError, match="not offered"):
-        lease_terms.clean(_terms(care_requests=True))
-    assert "care_requests" not in lease_terms.clean(_terms(care_requests=False))["rights"]  # stored as before
+    assert lease_terms.care_requests_offered() is False
+    for value in (True, False, "yes"):   # refused exactly as before the term existed
+        with pytest.raises(lease_terms.TermsError, match="^Unknown rights terms: care_requests$"):
+            lease_terms.clean(_terms(care_requests=value))
     assert "care_requests" not in lease_terms.clean(_terms())["rights"]
 
 
@@ -89,10 +89,18 @@ def test_permits_grants_care_requests_only_where_a_lease_in_effect_says_so(on):
         assert _permits(_leased(_db(), **lapsed))["allowed"] is False, lapsed
 
 
-def test_riding_answers_are_unchanged_by_the_new_use(on):
+def test_riding_answers_are_unchanged_by_the_new_use(on, monkeypatch):
     db = _leased(_db(), v2=False)
     ride = asyncio.run(lease_terms.permits(db, horse_id="horse-2", person_user_id=LESSEE["id"], use="ride"))
     assert ride == {"restricted": False, "allowed": True}  # no lease here carries terms: nothing limits riding
+    granted = _leased(_db())
+    answers = {}
+    for flag in ("1", ""):
+        monkeypatch.setenv(lease_terms.CARE_REQUESTS_ENV, flag)
+        answers[flag] = {use: asyncio.run(lease_terms.permits(granted, horse_id="horse-2", person_user_id=LESSEE["id"],
+                                                              use=use)) for use in ("ride", "lesson", "compete", "visit")}
+    assert answers["1"] == answers[""]  # the right changes no other use
+    assert answers["1"]["ride"]["allowed"] is True and answers["1"]["lesson"]["allowed"] is False
 
 
 def test_the_lease_editor_is_offered_the_right_only_while_on(monkeypatch):
@@ -181,3 +189,83 @@ def test_when_the_lease_stops_granting_it_the_lessee_loses_the_list_and_their_re
     assert cancelled.status_code == 200, cancelled.text
     told = {n["user_id"] for n in db.notifications.rows}
     assert LESSEE["id"] not in told and OWNER["id"] in told  # the owner is still told; the former lessee is not
+
+
+# ---------------- review findings ----------------
+
+def test_a_lessee_the_owner_removed_has_no_standing_and_is_not_told(on):
+    db = _leased(_db())
+    rid = _care_change(db).json()["request"]["id"]
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["removed_custodian_user_ids"] = [LESSEE["id"]]
+    db.notifications.rows.clear()
+    assert _client(db, MANAGER).post(f"{URL}/{rid}/cancel", json={"reason": "PRIVATE barn reason"}).status_code == 200
+    assert LESSEE["id"] not in {n["user_id"] for n in db.notifications.rows}
+    assert _care_change(db, request_id="req-000002").status_code == 404
+
+
+def test_the_barn_sees_a_lessees_request_as_one(on, monkeypatch):
+    audits = []
+
+    async def record(**kwargs):
+        audits.append(kwargs)
+    monkeypatch.setattr("core.audit.record", record)
+    db = _leased(_db())
+    _care_change(db)
+    rows = _client(db, MANAGER).get(URL).json()["items"]
+    assert rows[0]["requested_as"] == "lessee"
+    told = {n["user_id"]: n for n in db.notifications.rows}
+    assert "(who leases Bella)" in told[MANAGER["id"]]["summary"]
+    assert audits[0]["metadata"]["requested_as"] == "lessee"
+    _care_change(db, OWNER, request_id="req-owner-1")
+    owners = {r["id"]: r for r in _client(db, OWNER).get(URL).json()["items"]}
+    assert sum("requested_as" not in r for r in owners.values()) == 1  # the owner's own carries none
+
+
+def test_the_owner_reads_what_the_lessee_asked_and_the_barn_cannot_write_to_the_lessee_yet(on):
+    db = _leased(_db())
+    rid = _care_change(db).json()["request"]["id"]
+    owner_sees = _client(db, OWNER).get(URL).json()["items"]
+    assert [r["id"] for r in owner_sees] == [rid] and "fly sheet" in owner_sees[0]["details"]
+    assert _client(db, OWNER).post(f"{URL}/{rid}/withdraw").status_code in (403, 404)  # reading is not acting
+    held = _client(db, MANAGER).get(f"{URL}/{rid}/messages/draft")
+    assert held.status_code == 409 and held.json()["detail"]["code"] == "lessee_request_messages_held"
+
+
+def test_the_owner_is_told_of_a_cancel_and_an_end_review_while_the_lease_stands(on):
+    db = _leased(_db())
+    rid = _care_change(db).json()["request"]["id"]
+    db.notifications.rows.clear()
+    assert _client(db, MANAGER).post(f"{URL}/{rid}/cancel", json={"reason": "PRIVATE barn reason"}).status_code == 200
+    told = {n["user_id"]: n for n in db.notifications.rows}
+    assert told[OWNER["id"]]["title"] == "Care request cancelled for Bella" and "PRIVATE" not in told[OWNER["id"]]["summary"]
+    assert told[LESSEE["id"]]["title"] == "The barn cancelled your care request"
+
+
+def test_a_minor_owners_verified_guardian_is_told_in_their_place(on, monkeypatch):
+    async def routed(db, *, barn_id, user_ids, exclude=()):
+        assert list(user_ids) == [OWNER["id"]]
+        return [("guardian-1", True)]
+    monkeypatch.setattr("core.hlc_notices.routed", routed)
+    db = _leased(_db())
+    db.users.rows.append({"id": "guardian-1", "role": "parent", "barn_id": "barn-1", "full_name": "Gwen"})
+    _care_change(db)
+    told = {n["user_id"] for n in db.notifications.rows}
+    assert "guardian-1" in told and OWNER["id"] not in told
+
+
+def test_a_guardians_lease_does_not_make_its_minor_a_sender_nor_another_horses_lease_or_barn(on):
+    db = _leased(_db())
+    assert _permits(db, person="minor-1")["reason"] == "not_the_lessee"
+    db[grants.COLLECTION].rows[0]["horse_id"] = "horse-1"   # the lease is on another horse
+    assert _permits(db)["allowed"] is False
+    moved = _leased(_db())
+    moved[grants.COLLECTION].rows[0]["barn_id"] = "barn-old"  # a lease left at a barn the horse moved from
+    assert _permits(moved)["allowed"] is False
+
+
+def test_turning_the_switch_off_closes_the_lessees_list_and_receipts(on, monkeypatch):
+    db = _leased(_db())
+    rid = _care_change(db).json()["request"]["id"]
+    monkeypatch.delenv(lease_terms.CARE_REQUESTS_ENV)
+    assert _client(db, LESSEE).get(URL).status_code == 404
+    assert _client(db, LESSEE).post(f"{URL}/{rid}/withdraw").status_code == 404

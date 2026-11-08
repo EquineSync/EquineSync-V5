@@ -141,7 +141,7 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
           {check("Use in lessons", r.lessons, (v) => setRights({ lessons: v }), "terms-lessons")}
           {check("Compete and haul", r.compete_and_haul, (v) => setRights({ compete_and_haul: v }), "terms-compete")}
           {check("Visit at will", r.visit_at_will, (v) => setRights({ visit_at_will: v }), "terms-visit")}
-          {careRequestsOffered && check("Send care requests to the barn (you are told of each)", r.care_requests,
+          {careRequestsOffered && check("Send care requests to the barn (the owner is told of each)", r.care_requests,
             (v) => setRights({ care_requests: v }), "terms-care-requests")}
           {check("No sub-leasing", r.no_sublease, (v) => setRights({ no_sublease: v }), "terms-no-sublease")}
         </div>
