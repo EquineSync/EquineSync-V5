@@ -197,9 +197,10 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
     ("POST", "/api/staff-portal/time-clock/clock-in"),
     ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
-    # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns, transfers for a
-    # minor owner and departures go ahead while the barn is read-only for nonpayment. Each route keeps its own check of
-    # who may act; this only stops the barn's nonpayment refusing it. The editor routes are the same create and cancel, as the owner's page sends them.
+    # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns,
+    # transfers for a minor owner and departures go ahead while the barn is read-only for nonpayment. Each route keeps
+    # its own check of who may act; this only stops the barn's nonpayment refusing it. The editor routes are the same
+    # create and cancel, as the owner's page sends them.
     ("POST", "/api/horse-transfers"),
     ("POST", "/api/horse-stays"),
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create"),
