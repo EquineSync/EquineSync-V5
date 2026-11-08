@@ -2420,8 +2420,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
                 raise HTTPException(403, "The medication list is not offered to a lessee.")  # not answered
         if reader is None and not barn_scope.is_barn_staff(user):
-            # Another role the check gate admits (vet, staff): the list is the owner's page and the barn's.
-            raise HTTPException(403, "The medication list is for the horse's owner and the barn's staff.")
+            # Another role the check gate admits (vet, staff): the list is the owner's page and the barn's, so they
+            # read it only as the horse's owner.
+            if not fd08.is_owner_of(user, horse):
+                raise HTTPException(403, "The medication list is for the horse's owner and the barn's staff.")
+            reader = "owner"
         page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, days=days, limit=limit)
         return _scrub_strings(page)
 

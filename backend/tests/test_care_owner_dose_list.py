@@ -209,8 +209,25 @@ def test_a_community_help_dose_names_the_member_on_its_report_not_the_approver()
     db = _world()
     _dose(db, "ch", by="mgr-1")
     db.community_help_reports.rows.append({"id": "rep-1", "barn_id": "barn-1", "completion_id": "ch",
-                                           "reported_by_user_id": "groom-1"})
+                                           "reported_by_user_id": "groom-1", "status": "approved"})
     assert _items(db, OWNER)["ch"]["given_by"]["name"] == "Gina Groom"
+
+
+def test_a_report_staff_overtook_never_credits_the_member():
+    db = _world()
+    for cid, extra in (("superseded", {"status": "superseded_by_staff"}),
+                       ("lost-race", {"status": "approved", "superseded_by_staff_completion": True}),
+                       ("pending", {"status": "pending_community_review"})):
+        _dose(db, cid, by="mgr-1")
+        db.community_help_reports.rows.append({"id": f"rep-{cid}", "barn_id": "barn-1", "completion_id": cid,
+                                               "reported_by_user_id": "groom-1", **extra})
+    _dose(db, "twice", by="mgr-1")
+    for i in (1, 2):
+        db.community_help_reports.rows.append({"id": f"rep-twice-{i}", "barn_id": "barn-1", "completion_id": "twice",
+                                               "reported_by_user_id": f"groom-{i}", "status": "approved"})
+    rows = _items(db, OWNER)
+    assert {cid: rows[cid]["given_by"]["profile_type"] for cid in rows} == {
+        cid: "Barn Manager" for cid in ("superseded", "lost-race", "pending", "twice")}
 
 
 def test_a_reporter_named_only_in_the_completions_payload_is_not_believed():
@@ -220,7 +237,7 @@ def test_a_reporter_named_only_in_the_completions_payload_is_not_believed():
     db.task_completions.rows[-1]["payload_actual"] = {"community_help": {"reported_by_user_id": "elsewhere-1"}}
     _dose(db, "other-barn-report", by="groom-1")
     db.community_help_reports.rows.append({"id": "rep-9", "barn_id": "barn-9", "completion_id": "other-barn-report",
-                                           "reported_by_user_id": "elsewhere-1"})
+                                           "reported_by_user_id": "elsewhere-1", "status": "approved"})
     rows = _items(db, OWNER)
     assert rows["forged"]["given_by"]["name"] == "Gina Groom"
     assert rows["other-barn-report"]["given_by"]["name"] == "Gina Groom"
@@ -234,9 +251,10 @@ def test_someone_who_is_not_of_this_barn_is_never_named():
     assert _items(db, OWNER)["c1"]["given_by"] == {"name": None, "profile_type": None}
 
 
-def test_the_report_collection_name_matches_community_help():
-    from core.community_help import REPORTS_COLLECTION
+def test_the_report_names_match_community_help():
+    from core.community_help import REPORT_APPROVED, REPORTS_COLLECTION
     assert care_dose_list.REPORTS_COLLECTION == REPORTS_COLLECTION
+    assert care_dose_list.REPORT_APPROVED == REPORT_APPROVED
 
 
 def test_a_dose_that_is_not_a_finite_number_is_not_shown_as_one():
@@ -261,6 +279,16 @@ def test_a_role_the_check_gate_admits_but_that_is_not_barn_staff_is_refused():
         _dose(db, "c1", notes="PRIVATE note")
         r = _client(db, person).get(PATH)
         assert r.status_code == 403 and "PRIVATE" not in r.text, role
+
+
+def test_a_vet_who_owns_the_horse_reads_it_as_its_owner():
+    vet_owner = {"id": "owner-1", "role": "vet", "barn_id": "barn-1", "full_name": "Olive"}  # owner-1 owns Bella
+    db = _world()
+    _dose(db, "c1", outcome="refused", reason="PRIVATE reason", notes="PRIVATE legacy")
+    row = _items(db, vet_owner)["c1"]  # 200: the owner's view, not the staff one
+    assert row["outcome"] == "refused" and "PRIVATE" not in str(row)
+    stranger = {**vet_owner, "id": "vet-9"}
+    assert _client(db, stranger).get(PATH).status_code == 403
 
 
 def test_more_says_the_read_stopped_short_only_when_it_did(monkeypatch):

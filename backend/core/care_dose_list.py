@@ -18,8 +18,10 @@ only. Barn staff read every note and reason. The medication and dose come from t
 recorded (the event's snapshot), for every outcome: the founder asked for them (the timeline names only given doses).
 
 The giver is the person who gave the dose: on a community-help report, the member who reported it, not the staff
-member who approved it, read from the report row that names this completion (routes/community_help writes it), never
-from the completion's client-written payload. They are named only if they belong to this barn (their home barn, or an
+member who approved it, read from the approved report row that names this completion (routes/community_help writes
+it), never from the completion's client-written payload. A report closed because staff did the task (superseded, or
+an approval that found a staff completion already standing) names the staff completion but gives the member no
+credit (FD-2026-10-09-52), so it is not read; nor is any report when two name the same completion. They are named only if they belong to this barn (their home barn, or an
 active membership row there, core.barn_members); anyone else is shown without a name. Their profile type is their role
 there by its name (core.constants.ROLE_LABELS), or the facility signup type that holds it (an Equine Facility Manager
 holds barn_owner); a role outside that list shows none. That is
@@ -49,8 +51,10 @@ EXTRA_ROLE_LABELS = {"barn_owner": "Barn Owner", "vet": "Veterinarian", "staff":
 # The signup types whose label says more than the role: a facility's owner and its manager both hold barn_owner.
 # Others (an owner's "Other", a rider's age bracket) are not shown.
 SIGNUP_LABELS = frozenset({"equine_facility_owner", "equine_facility_manager"})
-# core.community_help.REPORTS_COLLECTION, named here so this read imports nothing that writes (a test pins the two).
+# core.community_help.REPORTS_COLLECTION and REPORT_APPROVED, named here so this read imports nothing that writes
+# (a test pins them).
 REPORTS_COLLECTION = "community_help_reports"
+REPORT_APPROVED = "approved"
 TEXT_LIMIT = 2000
 
 
@@ -119,10 +123,15 @@ def giver_id(completion: Dict[str, Any], reporters: Dict[str, str]) -> Optional[
 async def _reporters(db, barn_id: str, completion_ids: List[str]) -> Dict[str, str]:
     if not completion_ids:
         return {}
-    rows = await db[REPORTS_COLLECTION].find({"barn_id": barn_id, "completion_id": {"$in": completion_ids}},
-                                             {"_id": 0, "completion_id": 1, "reported_by_user_id": 1}).to_list(None)
-    return {r["completion_id"]: r["reported_by_user_id"] for r in rows
-            if isinstance(r.get("completion_id"), str) and isinstance(r.get("reported_by_user_id"), str)}
+    rows = await db[REPORTS_COLLECTION].find(
+        {"barn_id": barn_id, "completion_id": {"$in": completion_ids}, "status": REPORT_APPROVED,
+         "superseded_by_staff_completion": {"$ne": True}},
+        {"_id": 0, "completion_id": 1, "reported_by_user_id": 1}).to_list(None)
+    found: Dict[str, List[str]] = {}
+    for r in rows:
+        if isinstance(r.get("completion_id"), str) and isinstance(r.get("reported_by_user_id"), str):
+            found.setdefault(r["completion_id"], []).append(r["reported_by_user_id"])
+    return {cid: ids[0] for cid, ids in found.items() if len(ids) == 1}   # two reports for one dose: neither
 
 
 def profile_type(role: str, signup_type: Any) -> Optional[str]:
