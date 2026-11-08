@@ -42,6 +42,46 @@ def test_inventory_names_the_stores_and_never_a_value():
     assert "AI_STORAGE_BUCKET" in inv["stores"]["object_storage"]["ai_storage"]
 
 
+def test_inventory_names_collections_passed_as_strings():
+    """Restore rehearsal Run 1 (7 Nov 2026) found these seven in a production
+    copy while the inventory missed them: the code names them as string
+    arguments or tuple entries, not as `db.<name>`. Pin them so the gap stays shut."""
+    collections = set(bi.inventory()["stores"]["mongodb"]["collections"])
+    run1_gap = {
+        "ai_work_repair_tickets",          # collections=(...) keyword in core/ai_workflows.py
+        "integration_connections",         # SOFT_DELETE_COLLECTIONS in core/retention.py
+        "medication_administration_logs",  # COLLECTIONS frozenset in core/health_module_fence.py
+        "offline_sync_queue",              # SOFT_DELETE_COLLECTIONS in core/retention.py
+        "provider_billing_events",         # ledger.claim(db, "...") in routes/service_provider_payments.py
+        "trainer_package_billing_events",  # ledger.claim(db, "...") in routes/trainer_billing_packages.py
+        "waitlist_entries",                # NAME_ONLY in core/horse_merge_registry.py
+    }
+    assert run1_gap <= collections, sorted(run1_gap - collections)
+
+
+def test_string_forms_and_their_limits():
+    source = '''
+SOFT_DELETE_COLLECTIONS: tuple = ("alpha_rows", "beta_rows")
+COLLECTIONS = frozenset({"gamma_rows"})
+NAME_ONLY: Tuple[str, ...] = ("delta_rows",)
+ACTIONS = ("not_a_collection",)
+
+async def f(db, self):
+    await ledger.claim(db, "epsilon_events", event)
+    await te.reserve_creation(self.db, "zeta_claims", key)
+    await run(collection="eta_rows")
+    await run(collections=("theta_rows", WORKFLOWS))
+    getattr(db, "_private_flag", None)
+    await resolve_plan(db, "free")
+    await audit.record(db, "horse.create")
+    await helper.go(other, "iota_rows")
+'''
+    found = bi._ast_collections(source)
+    assert found == {"alpha_rows", "beta_rows", "gamma_rows", "delta_rows", "epsilon_events", "zeta_claims",
+                     "eta_rows", "theta_rows"}, sorted(found)
+    assert bi._ast_collections("def broken(:\n") == set()
+
+
 def test_inventory_hash_covers_its_content():
     inv = bi.inventory()
     body = {k: v for k, v in inv.items() if k != "sha256"}
