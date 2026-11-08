@@ -67,6 +67,7 @@ COLLECTION = "provider_visit_requests"
 MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")
 MAX_RESPOND_DAYS = 30
 OPEN, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "open", "accepted", "declined", "withdrawn", "expired"
+CLOSED = "closed"   # a guardian's open request whose asker no longer speaks for its horses (C20; fails closed)
 OWNER, MANAGEMENT = "owner", "management"   # requested_as
 SOURCE_KINDS = ("care_group_visit",)
 # The minor_safety authority scope that lets a minor owner's guardian ask a provider for a visit: a care decision,
@@ -161,6 +162,8 @@ async def _speaks(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
 
 async def _through_guardian(db, user: Dict[str, Any], horses: List[Dict[str, Any]]) -> bool:
     from core import care_item_instructions as cii
+    if guardian_scope() is None:   # off, no one asks as a guardian
+        return False
     return any([await _basis(db, user, horse) == cii.OWNER_SIDE_GUARDIAN for horse in horses])
 
 
@@ -179,6 +182,29 @@ async def _still_speaks(db, user: Dict[str, Any], row: Dict[str, Any]) -> bool:
 
 async def _still_acts(db, user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     return _may_act(user, row) and await _still_speaks(db, user, row)
+
+
+async def _asker_stands(db, row: Dict[str, Any]) -> bool:
+    if row.get("requested_through") != THROUGH_GUARDIAN:
+        return True
+    me = await db.users.find_one({"id": row.get("requested_by")}, {"_id": 0}) if row.get("requested_by") else None
+    return bool(me) and principal_is_current(me) and await _still_speaks(db, me, row)
+
+
+async def _close_if_lapsed(db, row: Dict[str, Any]) -> Dict[str, Any]:
+    """A guardian's open request whose asker no longer speaks for its horses (the link suspended, disputed, expired or
+    restricted since, or the switch off) is closed when the provider reads or answers it: no one may still act for
+    the minor's horse through it, and nobody else can withdraw an owner's request (fails closed, lead 2 Nov 2026)."""
+    if status_of(row) != OPEN or await _asker_stands(db, row):
+        return row
+    now = _now().isoformat()
+    await db[COLLECTION].update_one({"id": row["id"], "status": OPEN, "version": row.get("version")},
+                                    {"$set": {"status": CLOSED, "decided_at": now, "closed_reason": "asker_no_longer_speaks"},
+                                     "$inc": {"version": 1}})
+    row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+    if status_of(row) == CLOSED:
+        await _cancel_unfinished(db, row)
+    return row
 
 
 async def _may_request(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
@@ -441,7 +467,7 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         raise HTTPException(403, "Service provider account required")
     rows = await db[COLLECTION].find({"provider_user_id": user.get("id")}, {"_id": 0}) \
         .sort("created_at", -1).to_list(500)
-    return [_view(r) for r in rows]
+    return [_view(await _close_if_lapsed(db, r)) for r in rows]
 
 
 async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -473,10 +499,12 @@ async def _tell_requester(db, row: Dict[str, Any], event: str, title: str, summa
     if row.get("requested_as") == MANAGEMENT and not await _still_management(db, row.get("requested_by"),
                                                                              row.get("barn_id")):
         return
-    if row.get("requested_through") == THROUGH_GUARDIAN:
-        me = await db.users.find_one({"id": row.get("requested_by")}, {"_id": 0}) or {}
-        if not principal_is_current(me) or not await _still_speaks(db, me, row):
+    try:   # the answer has landed; a failed check here tells no one rather than failing the provider's call
+        if not await _asker_stands(db, row):
             return
+    except Exception:
+        logging.getLogger(__name__).exception("Could not check a guardian requester for %s", row.get("id"))
+        return
     await _notify(db, row["requested_by"], row, event, title, summary, link)
 
 
@@ -509,7 +537,7 @@ async def _own_open(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]
     row = await db[COLLECTION].find_one({"id": request_id, "provider_user_id": user.get("id")}, {"_id": 0})
     if not row:
         raise HTTPException(404, "Request not found")
-    return row
+    return await _close_if_lapsed(db, row)
 
 
 def _operation(row: Dict[str, Any]) -> str:

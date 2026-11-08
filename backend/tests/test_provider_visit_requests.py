@@ -609,7 +609,8 @@ def test_a_guardian_asks_only_with_the_switch_and_the_scope_and_a_leasee_never(c
         monkeypatch.setenv("PROVIDER_FEATURES", ON)
         out = ask(client, guard, service="As the guardian")
         assert out.status_code == 201, out.text
-        assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "owner"
+        row = db.provider_visit_requests.find_one({"id": out.json()["id"]})
+        assert row["requested_as"] == "owner" and row["requested_through"] == "guardian"
     finally:
         for uid in (kid, guard, lessee):
             ROLES.pop(uid, None)
@@ -635,26 +636,39 @@ def test_a_guardian_asks_only_for_a_ward_known_to_be_a_minor(client, isolated_ap
             ROLES.pop(uid, None)
 
 
+@pytest.mark.parametrize("lapse", ["suspended", "disputed", "switched_off"])
 def test_a_guardians_request_is_theirs_only_while_their_link_still_stands(client, isolated_app_database, enabled,
-                                                                        monkeypatch):
-    # Fails closed (lead, 2 Nov 2026): a link suspended since ends what the request it made lets them read or do.
+                                                                        monkeypatch, lapse):
+    # Fails closed (lead, 2 Nov 2026): once the link stops standing, or the switch goes off, the guardian no longer
+    # reads, lists, withdraws or hears about it, and the provider finds it closed rather than open to accept.
+    ON = "visit_requests,provider_visits,guardian_visit_requests"
     db = seed(isolated_app_database)
     kid, guard = _minor_and_guardian(db)
     try:
-        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,guardian_visit_requests")
+        monkeypatch.setenv("PROVIDER_FEATURES", ON)
         db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]}})
         db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": kid}})
+        answered = ask(client, guard, service="Answered while standing").json()["id"]
+        assert accept(client, answered).status_code == 200
+        told = {"user_id": guard, "event_type": {"$regex": "^provider_visit_request"}}
+        assert db.notifications.count_documents(told) == 1                       # standing, the guardian is told
         rid = ask(client, guard).json()["id"]
+        listed_only = ask(client, guard, service="Only listed").json()["id"]
         assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(guard)).status_code == 200
-        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"status": "suspended"}})
+        if lapse == "switched_off":
+            monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
+        else:
+            db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"status": "suspended"} if lapse == "suspended"
+                                                             else {"disputed": True}})
         assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(guard)).status_code == 404
         assert client.get("/api/me/provider-visit-requests", headers=h(guard)).json()["items"] == []
         assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(guard)).status_code == 409
-        assert accept(client, rid).status_code == 200                                  # the provider still answers
-        assert db.notifications.count_documents({"user_id": guard, "event_type": {"$regex": "^provider_visit_request"}}) == 0
-        # Standing again, it's theirs again.
-        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"status": "active"}})
-        assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(guard)).status_code == 200
+        assert accept(client, rid).status_code == 409                            # answering finds it closed
+        listed = {r["id"]: r["status"] for r in client.get("/api/service-provider/visit-requests", headers=h(VET)).json()["items"]}
+        assert listed[rid] == "closed" and listed[answered] == "accepted"       # and the list says so
+        assert listed[listed_only] == "closed"                                   # reading the list closes it too
+        assert db.provider_visits.count_documents({"operation_id": f"visit-request-{rid}"}) == 0
+        assert db.notifications.count_documents(told) == 1                       # nothing more to the guardian
     finally:
         for uid in (kid, guard):
             ROLES.pop(uid, None)
@@ -716,7 +730,7 @@ def _minor_and_guardian(db, kid="vq-kid2", guard="vq-guard2"):
 
 
 def test_a_record_person_who_also_guards_a_minor_co_owner_asks_in_their_own_right(client, isolated_app_database,
-                                                                                 enabled):
+                                                                                 enabled, monkeypatch):
     # Care's #906: owner_side_basis checks owner records before guardianship, so own authority wins and the
     # refusal of guardian-initiated requests (lead R1; C20's switch off) does not catch them.
     from core import provider_visit_requests as vr
@@ -730,6 +744,12 @@ def test_a_record_person_who_also_guards_a_minor_co_owner_asks_in_their_own_righ
         assert out.status_code == 201, out.text
         row = db.provider_visit_requests.find_one({"id": out.json()["id"]})
         assert row["requested_as"] == "owner" and row["requested_by"] == guard
+        # With the switch on too, their own authority comes first: not a guardian's request.
+        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,guardian_visit_requests")
+        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]}})
+        out = ask(client, guard, service="Switched on")
+        assert out.status_code == 201, out.text
+        assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_through"] is None
     finally:
         for uid in (kid, guard):
             ROLES.pop(uid, None)
