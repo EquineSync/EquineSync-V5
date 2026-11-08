@@ -569,10 +569,10 @@ def test_a_guardian_asks_only_with_the_switch_and_the_scope_and_a_leasee_never(c
         assert ask(client, guard, service="Farrier check").status_code == 201   # the scope back, so the guardian asks
         monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits")
         assert ask(client, guard, service="Switched off").status_code == 404    # the switch off again
-        # A horse the guardian owns outright does not carry the minor's horse with it in one request.
+        ON, OFF = "visit_requests,provider_visits,guardian_visit_requests", "visit_requests,provider_visits"
+        first = db.provider_visit_requests.find_one({"requested_by": guard, "service": "Farrier check"})
+        assert first["requested_as"] == "owner" and first["requested_through"] == "guardian"   # kept: made as guardian
         db.horses.update_one({"id": "vq-h2"}, {"$set": {"owner_id": guard}})
-        assert ask(client, guard, horses=("vq-h2",), service="Own horse").status_code == 201
-        assert ask(client, guard, horses=("vq-h2", "vq-h1"), service="Both").status_code == 404
 
         import asyncio
         import os
@@ -586,16 +586,77 @@ def test_a_guardian_asks_only_with_the_switch_and_the_scope_and_a_leasee_never(c
                 return await vr.is_owner_request(mdb, {"id": guard, "role": "parent", "barn_id": BARN}, [minors], BARN)
             finally:
                 motor.close()
-        assert asyncio.run(classify()) is False                      # not an owner's request for the guardian either
-        # A guardian who is also the barn's management asks as the barn, as any manager does.
+        # Switch off: the guardian speaks for their own horse only, and the ward's isn't an owner's request of theirs.
+        own = ask(client, guard, horses=("vq-h2",), service="Own horse")
+        assert own.status_code == 201 and db.provider_visit_requests.find_one({"id": own.json()["id"]})["requested_through"] is None
+        assert ask(client, guard, horses=("vq-h2", "vq-h1"), service="Both").status_code == 404
+        assert asyncio.run(classify()) is False
+        # Switch on: they speak for the ward's horse as for their own, in one request with both.
+        monkeypatch.setenv("PROVIDER_FEATURES", ON)
+        both = ask(client, guard, horses=("vq-h2", "vq-h1"), service="Both")
+        assert both.status_code == 201, both.text
+        assert db.provider_visit_requests.find_one({"id": both.json()["id"]})["requested_through"] == "guardian"
+        assert asyncio.run(classify()) is True
+        # A guardian who is also the barn's management: off, they ask for the ward's horse as the barn, as any manager
+        # does; on, the horse is one they speak for, so it's their own request, as for a manager who owns the horse.
+        monkeypatch.setenv("PROVIDER_FEATURES", OFF)
         db.users.update_one({"id": guard}, {"$set": {"role": "barn_manager"}})
         db.account_memberships.update_one({"user_id": guard}, {"$set": {"role": "barn_manager"}})
         ROLES[guard] = ("barn_manager", BARN)
         out = ask(client, guard, service="As the barn")
         assert out.status_code == 201, out.text
         assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "management"
+        monkeypatch.setenv("PROVIDER_FEATURES", ON)
+        out = ask(client, guard, service="As the guardian")
+        assert out.status_code == 201, out.text
+        assert db.provider_visit_requests.find_one({"id": out.json()["id"]})["requested_as"] == "owner"
     finally:
         for uid in (kid, guard, lessee):
+            ROLES.pop(uid, None)
+
+
+def test_a_guardian_asks_only_for_a_ward_known_to_be_a_minor(client, isolated_app_database, enabled, monkeypatch):
+    # As a guardian grants access (leasee_grants.owner_standing, known_only): a ward whose age isn't known answers for
+    # their own horse, and the guardian doesn't ask in their place.
+    db = seed(isolated_app_database)
+    kid, guard = _minor_and_guardian(db)
+    try:
+        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,guardian_visit_requests")
+        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]}})
+        db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": kid}})
+        db.student_profiles.update_one({"id": "s_vq2"}, {"$set": {"minor_status": "unknown"}})
+        db.users.update_one({"id": kid}, {"$unset": {"minor_status": ""}})
+        assert ask(client, guard).status_code == 404
+        db.student_profiles.update_one({"id": "s_vq2"}, {"$set": {"minor_status": "minor_13_to_17"}})
+        db.users.update_one({"id": kid}, {"$set": {"minor_status": "minor_13_to_17"}})
+        assert ask(client, guard).status_code == 201
+    finally:
+        for uid in (kid, guard):
+            ROLES.pop(uid, None)
+
+
+def test_a_guardians_request_is_theirs_only_while_their_link_still_stands(client, isolated_app_database, enabled,
+                                                                        monkeypatch):
+    # Fails closed (lead, 2 Nov 2026): a link suspended since ends what the request it made lets them read or do.
+    db = seed(isolated_app_database)
+    kid, guard = _minor_and_guardian(db)
+    try:
+        monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,guardian_visit_requests")
+        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"authority_scopes": ["RELATIONSHIP_ADMINISTRATION"]}})
+        db.horses.update_one({"id": "vq-h1"}, {"$set": {"owner_id": kid}})
+        rid = ask(client, guard).json()["id"]
+        assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(guard)).status_code == 200
+        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"status": "suspended"}})
+        assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(guard)).status_code == 404
+        assert client.get("/api/me/provider-visit-requests", headers=h(guard)).json()["items"] == []
+        assert client.post(f"/api/me/provider-visit-requests/{rid}/withdraw", headers=h(guard)).status_code == 409
+        assert accept(client, rid).status_code == 200                                  # the provider still answers
+        assert db.notifications.count_documents({"user_id": guard, "event_type": {"$regex": "^provider_visit_request"}}) == 0
+        # Standing again, it's theirs again.
+        db.guardian_links.update_one({"id": "gl_vq2"}, {"$set": {"status": "active"}})
+        assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(guard)).status_code == 200
+    finally:
+        for uid in (kid, guard):
             ROLES.pop(uid, None)
 
 
