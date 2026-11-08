@@ -34,7 +34,8 @@ TRANSFER_FINISHED = frozenset({"horse_transfer.accepted", "horse_transfer.accept
 
 
 HANDOVER_TO_OWNERS = frozenset({"provider_succession.requested", "provider_succession.accepted_by_owner",
-                                "provider_succession.declined_by_owner"})
+                                "provider_succession.declined_by_owner", "provider_succession.name_requested",
+                                "provider_succession.named_by_owner"})
 
 
 def _horse_page(notification: Dict[str, Any], role: str) -> Tuple[str, str]:

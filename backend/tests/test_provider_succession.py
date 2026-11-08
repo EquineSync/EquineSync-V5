@@ -1493,3 +1493,11 @@ def test_a_horse_owned_through_an_owner_record_gets_its_request(client, isolated
     row = db.provider_succession_requests.find_one({"horse_id": "su-h3"})
     assert row["owner_user_id"] == OWNER
     assert decide(client, OWNER, row["id"]).status_code == 200
+
+
+def test_naming_notices_open_the_horses_handover_panel_for_an_owner():
+    from core.notification_links import link_for
+    for event in ("provider_succession.name_requested", "provider_succession.named_by_owner"):
+        sent = {"event_type": event, "link": None, "subject_horse_ids": ["su-h1"]}   # a guardian's copy carries none
+        for role in ("horse_owner", "parent"):
+            assert link_for(sent, {"role": role}) == ("/owner/horses/su-h1#provider-handover", "Review"), (event, role)
