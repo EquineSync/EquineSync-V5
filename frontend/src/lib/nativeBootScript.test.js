@@ -14,9 +14,13 @@ const script = html.match(/<script id="es-native-boot">([\s\S]*?)<\/script>/)[1]
 const BOOT = "es-native-boot";
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 
+// index.html's own #root and fallback, so a change to the fallback's markup
+// (the script keys on its <main>) fails here instead of in the shell.
+const fallbackRoot = html.match(/<div id="root">[\s\S]*?<\/main>\s*<\/div>/)[0];
+
 function parseFallback() {
   // What the HTML parser inserts after the head script has run.
-  document.body.innerHTML = '<div id="root"><main>EquineSync fallback</main></div>';
+  document.body.innerHTML = fallbackRoot;
 }
 
 function reactMounts() {
@@ -50,7 +54,7 @@ test("on the web (no Capacitor bridge) the script changes nothing", async () => 
   await flush();
   expect(document.documentElement.classList.contains(BOOT)).toBe(false);
   expect(document.documentElement.getAttribute("style")).toBeNull();
-  expect(document.querySelector("#root main").textContent).toBe("EquineSync fallback");
+  expect(document.querySelector("#root main").textContent).toContain("Every Horse. Every Task. In Sync.");
   document.body.innerHTML = "";
   expect(document.documentElement.outerHTML).toBe(before);
 });
