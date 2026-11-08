@@ -45,6 +45,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 from datetime import datetime, timedelta, timezone
@@ -71,8 +72,14 @@ EMERGENCY_ENV = "CARE_HELP_EMERGENCY_NUMBER_ENABLED"
 # A phone number as people write it: digits with spaces, dots, dashes or brackets, an optional leading +.
 _PHONE = re.compile(r"^\+?[0-9(][0-9 ().-]*$")
 # Pasted text: a no-break space for a space, typographic dashes for a hyphen.
-_PASTED = str.maketrans({"\u00a0": " ", "\u202f": " ", "\u2010": "-", "\u2011": "-", "\u2012": "-",
-                         "\u2013": "-", "\u2014": "-", "\u2015": "-"})
+_PASTED = str.maketrans({"\u00a0": " ", "\u202f": " ", "\u2009": " ", "\u3000": " ", "\u2010": "-",
+                         "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2015": "-", "\u2212": "-"})
+# An international number's country code, then the national trunk zero in brackets: +44 (0)20 7946 0958.
+_TRUNK_IN_BRACKETS = re.compile(r"^(\+[0-9]{1,3})[ .-]*\(0\)")
+# The trunk zero written as the first digit after the country code's group: +44 020 7946 0958.
+_TRUNK_BARE = re.compile(r"^\+[0-9]{1,3}[ .()-]+0")
+_REFUSED = "The emergency number must be a phone number of 7 to 15 digits"
+logger = logging.getLogger(__name__)
 
 
 def emergency_number_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -81,16 +88,22 @@ def emergency_number_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def emergency_number(value: Optional[str]) -> Optional[Dict[str, str]]:
-    """The number as written and as dialled (tel:), or None to clear it. 7 to 15 digits (E.164 allows 15). An
-    international number written with its national trunk zero, +44 (0)20 ..., is dialled without it."""
+    """The number as written and as dialled (tel:), or None to clear it. 7 to 15 digits (E.164 allows 15). Anything
+    that could dial a different number than the one shown is refused rather than guessed: unpaired brackets, an
+    empty pair, a trunk zero after a country code (except the usual "+44 (0)20 ...", dialled without it), or "(0)"
+    anywhere else."""
     value = (value or "").translate(_PASTED).strip()
     if not value:
         return None
     international = value.startswith("+")
-    dialled = re.sub(r"\(0\)", "", value) if international else value
+    dialled = _TRUNK_IN_BRACKETS.sub(r"\1", value) if international else value
     digits = re.sub(r"[^0-9]", "", dialled)
-    if not _PHONE.match(value) or not 7 <= len(digits) <= 15 or (international and digits.startswith("0")):
-        raise HTTPException(422, "The emergency number must be a phone number of 7 to 15 digits")
+    if (not _PHONE.match(value) or not 7 <= len(digits) <= 15 or value.count("(") != value.count(")")
+            or "()" in value.replace(" ", "") or "(0)" in dialled.replace(" ", "")):
+        raise HTTPException(422, _REFUSED)
+    if international and (digits.startswith("0") or _TRUNK_BARE.match(dialled)):
+        raise HTTPException(422, "Write an international emergency number without its leading 0 after the "
+                                 "country code, for example +44 20 7946 0958")
     return {"display": value, "tel": ("+" if international else "") + digits}
 
 
@@ -275,6 +288,8 @@ async def with_emergency_number(db, barn_id: str, out: Dict[str, Any]) -> Dict[s
         try:
             number = (await settings(db, barn_id)).get("emergency_phone")
         except Exception:  # the request is saved and its people named: a failed read never turns that into an error
+            logger.warning("Need help: the barn emergency number could not be read for barn %s", barn_id,
+                           exc_info=True)
             number = None
         if number:
             out["call_now_number"] = number

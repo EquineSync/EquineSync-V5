@@ -97,6 +97,8 @@ def test_a_save_without_the_number_keeps_it_and_null_or_blank_clears_it(_require
     ("(555) 010-2000", "5550102000"), ("555.010.2000", "5550102000"), ("+1 555 010 2000", "+15550102000"),
     ("+44 (0)20 7946 0958", "+442079460958"),  # the national trunk zero is not dialled from abroad
     ("555\u00a0010\u20132000", "5550102000"),   # pasted: a no-break space and an en dash
+    ("555\u2009010\u22122000", "5550102000"),   # a thin space and a minus sign
+    ("+20 2 2345 6789", "+20223456789"),        # a country code with a 0 in it is not a trunk zero
 ])
 def test_numbers_as_people_write_them_are_saved_and_dialled_correctly(_require_mongo, number_on, written, tel):
     async def scenario(db, call):
@@ -107,7 +109,9 @@ def test_numbers_as_people_write_them_are_saved_and_dialled_correctly(_require_m
 
 
 @pytest.mark.parametrize("bad", ["call the office", "555 01", "1234567890123456", "555+0102000", "-5550102000",
-                                 "+0 555 010 2000", "x" * 33])
+                                 "+0 555 010 2000", "+44 020 7946 0958", "+44 (00)20 7946 0958",
+                                 "+44 20 (0)7946 0958", "(0)555 010 2000", "()555 010 2000", "(555 010 2000",
+                                 "555) 010 2000", "x" * 33])
 def test_a_value_that_is_not_a_phone_number_is_refused(_require_mongo, number_on, bad):
     async def scenario(db, call):
         r = await _save(call, emergency_phone=bad)
@@ -126,6 +130,7 @@ def test_only_barn_management_saves_it(_require_mongo, number_on):
 
 
 def test_the_audit_says_whether_a_number_is_saved_only_while_on(_require_mongo, monkeypatch):
+    monkeypatch.delenv(help_.EMERGENCY_ENV, raising=False)
     seen = []
 
     async def record(**kwargs):
@@ -157,6 +162,10 @@ def test_a_failed_settings_read_after_the_request_still_answers_call_now(_requir
         monkeypatch.setattr(help_, "settings", flaky)
         sent = await call(JO, "POST", "/api/care-help/requests", json=_help())
         assert sent.status_code == 200 and "call_now" in sent.json() and "call_now_number" not in sent.json()
+        assert calls["n"] == 2  # the request's own read, then the number's read, which failed
+        monkeypatch.setattr(help_, "settings", real)
+        control = (await call(JO, "POST", "/api/care-help/requests", json=_help(operation_id="op-help-9"))).json()
+        assert control["call_now_number"]["tel"] == "5550102000"
     _run(scenario)
 
 
