@@ -48,13 +48,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="care.need_help.settings_saved", user=user, barn_id=barn_id, request=request,
                            resource_type="care_help_settings", resource_id=barn_id,
                            metadata={"need_help_enabled": body.need_help_enabled,
-                                     "recipient_count": len(result["recipients"])})
+                                     "recipient_count": len(result["recipients"]),
+                                     **({"emergency_number_saved": bool(result.get("emergency_phone"))}
+                                        if help_.emergency_number_enabled() else {})})
         return result
 
     @router.post("/care-help/requests")
     async def request_help(body: help_.HelpRequestIn, request: Request, user=Depends(get_current_user)):
         _staff(user)
-        result = await help_.request_help(db, user=user, barn_id=resolve_barn_id(user), body=body)
+        result = await help_.with_emergency_number(db, resolve_barn_id(user), await help_.request_help(db, user=user, barn_id=resolve_barn_id(user), body=body))
         return await _audit(request, user, "care.need_help.requested", result, "care_help_request")
 
     @router.post("/care-help/requests/{request_id}/acknowledge")
@@ -66,13 +68,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/care-help/requests/{request_id}/take")
     async def take(request_id: str, request: Request, user=Depends(get_current_user)):
         _staff(user)
-        result = await help_.take(db, user=user, barn_id=resolve_barn_id(user), request_id=request_id)
+        result = await help_.with_emergency_number(db, resolve_barn_id(user), await help_.take(db, user=user, barn_id=resolve_barn_id(user), request_id=request_id))
         return await _audit(request, user, "care.need_help.taken", result, "care_help_request")
 
     @router.post("/care-help/requests/{request_id}/close")
     async def close(request_id: str, body: help_.CloseIn, request: Request, user=Depends(get_current_user)):
         _staff(user)
-        result = await help_.close(db, user=user, barn_id=resolve_barn_id(user), request_id=request_id, body=body)
+        result = await help_.with_emergency_number(db, resolve_barn_id(user), await help_.close(db, user=user, barn_id=resolve_barn_id(user), request_id=request_id, body=body))
         return await _audit(request, user, "care.need_help.closed", result, "care_help_request")
 
     @router.get("/care-help/requests")

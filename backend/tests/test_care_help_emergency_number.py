@@ -1,0 +1,110 @@
+"""Founder, 8 Nov 2026 (item 9, FF-41-R003): "Call now" dials the barn's own emergency number.
+
+Barn management saves the number with the Need help settings; an urgent request nobody has taken answers
+``call_now_number`` beside ``call_now``. Behind CARE_HELP_EMERGENCY_NUMBER_ENABLED, off: the setting is refused and
+never shown. Runs against real MongoDB.
+"""
+from __future__ import annotations
+
+import pytest
+
+from core import care_help as help_
+
+from .test_care_help import BARN, JO, MANAGER, TRAINER, _help, _quiet_audit, _run, _turn_on  # noqa: F401
+
+NUMBER = {"display": "+1 (555) 010-2000", "tel": "+15550102000"}
+
+
+async def _save(call, user=MANAGER, **body):
+    return await call(user, "PUT", "/api/care-help/settings",
+                      json={"need_help_enabled": True, "recipient_user_ids": ["mgr", "tri"], **body})
+
+
+@pytest.fixture
+def number_on(monkeypatch):
+    monkeypatch.setenv(help_.EMERGENCY_ENV, "1")
+
+
+def test_the_switch_starts_off():
+    assert help_.emergency_number_enabled({}) is False
+    assert help_.emergency_number_enabled({help_.EMERGENCY_ENV: "on"}) is True
+
+
+def test_while_off_the_number_is_refused_never_shown_and_never_dialled(_require_mongo, monkeypatch):
+    monkeypatch.delenv(help_.EMERGENCY_ENV, raising=False)
+
+    async def scenario(db, call):
+        refused = await _save(call, emergency_phone="555 010 2000")
+        assert refused.status_code == 422, refused.text
+        await _turn_on(call, "mgr", "tri")
+        # A number saved while the switch was on stays dormant, in the row and its history.
+        await db[help_.SETTINGS].update_one({"barn_id": BARN}, {"$set": {"emergency_phone": NUMBER},
+                                                                "$push": {"history": {"emergency_phone": NUMBER}}})
+        shown = (await call(TRAINER, "GET", "/api/care-help/settings")).json()
+        assert "555" not in str(shown) and "emergency_phone" not in shown
+        sent = (await call(JO, "POST", "/api/care-help/requests", json=_help())).json()
+        assert "call_now" in sent and "call_now_number" not in sent
+    _run(scenario)
+
+
+def test_barn_management_saves_the_number_and_call_now_dials_it_until_someone_takes_it(_require_mongo, number_on):
+    async def scenario(db, call):
+        saved = await _save(call, emergency_phone=" +1 (555) 010-2000 ")
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["emergency_phone"] == NUMBER and saved.json()["missing_configuration"] == []
+        assert (await call(TRAINER, "GET", "/api/care-help/settings")).json()["emergency_phone"] == NUMBER
+        sent = (await call(JO, "POST", "/api/care-help/requests", json=_help())).json()
+        assert sent["call_now_number"] == NUMBER and [c["user_id"] for c in sent["call_now"]] == ["mgr", "tri"]
+        again = (await call(JO, "POST", "/api/care-help/requests", json=_help())).json()
+        assert again["replayed"] is True and again["call_now_number"] == NUMBER  # a retry is told too
+        routine = (await call(JO, "POST", "/api/care-help/requests",
+                              json=_help(operation_id="op-help-2", urgency="routine"))).json()
+        assert "call_now_number" not in routine
+        rid = sent["record"]["id"]
+        taken = (await call(MANAGER, "POST", f"/api/care-help/requests/{rid}/take")).json()
+        assert "call_now" not in taken and "call_now_number" not in taken
+    _run(scenario)
+
+
+def test_a_save_without_the_number_keeps_it_and_null_or_blank_clears_it(_require_mongo, number_on):
+    async def scenario(db, call):
+        await _save(call, emergency_phone="555-010-2000")
+        kept = (await _save(call)).json()
+        assert kept["emergency_phone"] == {"display": "555-010-2000", "tel": "5550102000"}
+        for empty in (None, "  "):
+            await _save(call, emergency_phone="555-010-2000")
+            cleared = (await _save(call, emergency_phone=empty)).json()
+            assert cleared["emergency_phone"] is None
+            assert cleared["missing_configuration"] == [
+                "No barn emergency number is saved, so Call now has no number to dial"]
+        sent = (await call(JO, "POST", "/api/care-help/requests", json=_help())).json()
+        assert "call_now" in sent and "call_now_number" not in sent
+    _run(scenario)
+
+
+@pytest.mark.parametrize("bad", ["call the office", "555 01", "1234567890123456", "555+0102000", "-5550102000",
+                                 "x" * 33])
+def test_a_value_that_is_not_a_phone_number_is_refused(_require_mongo, number_on, bad):
+    async def scenario(db, call):
+        r = await _save(call, emergency_phone=bad)
+        assert r.status_code == 422, (bad, r.text)
+        assert await db[help_.SETTINGS].find_one({"barn_id": BARN}) is None  # nothing saved
+    _run(scenario)
+
+
+def test_only_barn_management_saves_it(_require_mongo, number_on):
+    async def scenario(db, call):
+        for user in (TRAINER, JO):
+            assert (await _save(call, user=user, emergency_phone="555 010 2000")).status_code == 403
+    _run(scenario)
+
+
+def test_the_history_records_each_change_of_number(_require_mongo, number_on):
+    async def scenario(db, call):
+        await _save(call, emergency_phone="555 010 2000")
+        await _save(call)
+        await _save(call, emergency_phone=None)
+        row = await db[help_.SETTINGS].find_one({"barn_id": BARN})
+        assert [("emergency_phone" in h, h.get("emergency_phone")) for h in row["history"]] == [
+            (True, {"display": "555 010 2000", "tel": "5550102000"}), (False, None), (True, None)]
+    _run(scenario)
