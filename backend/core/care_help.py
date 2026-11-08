@@ -102,8 +102,11 @@ def emergency_number(value: Optional[str]) -> Optional[Dict[str, str]]:
             or "()" in value.replace(" ", "") or "(0)" in dialled.replace(" ", "")):
         raise HTTPException(422, _REFUSED)
     if international and (digits.startswith("0") or _TRUNK_BARE.match(dialled)):
-        raise HTTPException(422, "Write an international emergency number without its leading 0 after the "
-                                 "country code, for example +44 20 7946 0958")
+        # Usually a trunk zero (+44 020 ...), which dials a wrong number from abroad. A few countries keep their 0
+        # (+39 06 ... for Rome): those can be saved written without spaces after the code. Known limit: +4402...
+        # written with no separator is not caught, since +20... (Egypt) looks the same without a country table.
+        raise HTTPException(422, "Check the emergency number is written as it is dialled from abroad: most countries "
+                                 "drop the 0 after the country code, for example +44 20 7946 0958")
     return {"display": value, "tel": ("+" if international else "") + digits}
 
 
