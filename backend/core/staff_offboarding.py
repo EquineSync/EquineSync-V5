@@ -39,8 +39,9 @@ LIMIT = 200
 # (founder item 11a, 8 Nov 2026) management can't end them; once this trainer has left, the horse's owner can.
 ENROLLMENTS_STAY = ("These stay in place. Ending their access doesn't end them.",
                     "This stays in place. Ending their access doesn't end it.")
-ENROLLMENTS_OWNER_ENDS = ("These stay in place. Ending their access doesn't end them. Each horse's owner can end theirs.",
-                          "This stays in place. Ending their access doesn't end it. The horse's owner can end it.")
+ENROLLMENTS_OWNER_ENDS = (
+    "These stay in place. Ending their access doesn't end them. Each horse's owner, or a minor owner's guardian, can end theirs.",
+    "This stays in place. Ending their access doesn't end it. The horse's owner, or a minor owner's guardian, can end it.")
 
 
 def enrollments_note(one: bool = False) -> str:

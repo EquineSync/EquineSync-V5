@@ -478,17 +478,22 @@ END_REFUSED = "Only the horse's owner or its current trainer can end this traini
 
 
 async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:
-    """Founder item 11a (lead session, 8 Nov 2026 ~22:29Z): "only an owner or trainer currently assigned". The horse's
-    owner, as a current adult, or the enrollment's own trainer while they are a current trainer here (TRAINER_ROLES,
-    so a manager who is the program's trainer counts). Barn owners, managers and admins are refused otherwise."""
+    """Founder item 11a (lead session, 8 Nov 2026 ~22:29Z): "only an owner or trainer currently assigned".
+
+    The enrollment's own trainer while they are a current trainer here (TRAINER_ROLES, so a manager who is the
+    program's trainer counts), checked first so a trainer who is also an owner isn't held to the owner's rule. Or
+    whoever acts as the horse's owner (leasee_grants.acts_as_owner: named on it, a person on its owner record, or a
+    minor owner's guardian through a link that stands, never a known minor), as a current adult. Barn owners,
+    managers and admins are refused otherwise."""
     from core import billing_age
-    if _is_owner(user, horse):
+    from core import leasee_grants
+    if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
+        return
+    if await leasee_grants.acts_as_owner(db, user, horse):
         if not await billing_age.eligible(db, user):
             raise HTTPException(403, "Ending a training commitment needs a current adult account.")
         return
-    if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
-        return
-    raise HTTPException(403, END_REFUSED)
+    raise HTTPException(403, leasee_grants.MINOR_OWNER_MESSAGE if _is_owner(user, horse) else END_REFUSED)
 
 
 async def _may_end_staff_or_owner(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:
