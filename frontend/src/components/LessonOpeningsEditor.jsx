@@ -174,7 +174,13 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
   // FF-15-R001 standing holds: hold a rider in this opening every week from a date, or record a hold's last week. Both move
   // the opening's version, so they wait while the row's change form is open, as days off do.
   const holdable = (row) => (row.audience?.kind === "riders" ? riders.filter((rider) => (row.audience.rider_ids || []).includes(rider.id)) : riders);
-  const holdDraft = (row) => ({ rider_id: holdable(row)[0]?.id || "", starts_on: "", ...(holding[row.id] || {}) });
+  const holdDraft = (row) => {
+    const draft = { starts_on: "", ...(holding[row.id] || {}) };
+    const listed = holdable(row);
+    return { ...draft, rider_id: listed.some((rider) => rider.id === draft.rider_id) ? draft.rider_id : listed[0]?.id || "" };
+  };
+  // A hold or end on this row waiting on Send again may have landed and moved the version, so Change waits for it.
+  const holdUnsure = (row) => Boolean(unsure[`hold:${row.id}`]) || (row.commitments || []).some((held) => unsure[`end-hold:${held.id}`]);
   const hold = (row) => {
     const draft = holdDraft(row);
     send(`hold:${row.id}`, (payload) => api.post(`/lesson-openings/${encodeURIComponent(row.id)}/commitments`, payload, requestConfig),
@@ -184,7 +190,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
   const endHold = (held) => {
     const endsOn = ending[held.id];
     send(`end-hold:${held.id}`, (payload) => api.post(`/lesson-standing-commitments/${encodeURIComponent(held.id)}/end`, payload, requestConfig),
-      { version: held.version, ends_on: endsOn }, `Hold ended. ${riderName(held.rider_id)}'s last week is ${day(endsOn)}.`,
+      { version: held.version, ends_on: endsOn }, `Hold ended. ${riderName(held.rider_id)} is held until ${day(endsOn)}.`,
       () => setEnding((all) => without(all, held.id)));
   };
 
@@ -208,7 +214,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
               {(row.commitments || []).map((held) => <div key={held.id} className="mt-1" data-testid={`lesson-hold-${held.id}`}>
                 <p className="text-sm">Held every week for {riderName(held.rider_id)} from {day(held.starts_on)}{held.ends_on ? ` until ${day(held.ends_on)}` : ""}.</p>
                 {!held.ends_on && <div className="mt-1">
-                  <label className="inline-block"><span className="text-sm text-equine-inkMuted">Last week held</span>
+                  <label className="inline-block"><span className="text-sm text-equine-inkMuted">Hold until</span>
                     <input className="block mt-1" type="date" min={held.starts_on} value={ending[held.id] || ""} disabled={Boolean(unsure[`end-hold:${held.id}`])}
                       onChange={(event) => { const value = event.target.value; setEnding((all) => ({ ...all, [held.id]: value })); }} /></label>
                   <button className="btn-secondary ml-2" type="button"
@@ -216,19 +222,19 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                     onClick={() => endHold(held)}>{unsure[`end-hold:${held.id}`] ? "Send again" : "End hold"}</button>
                 </div>}
               </div>)}
-              {(row.commitments || []).length > 0 && <p className="text-sm text-equine-inkMuted">While a rider holds it, its day, time and length can't change and it can't be archived. Weeks after a hold's last week open up again.</p>}
-              {holdable(row).length > 0 && <fieldset className="mt-3" disabled={Boolean(unsure[`hold:${row.id}`])}>
+              {(row.commitments || []).length > 0 && <p className="text-sm text-equine-inkMuted">While a rider holds it, its day, time and length can't change and it can't be archived. Times after a hold's last day open up again.</p>}
+              {(holdable(row).length > 0 || unsure[`hold:${row.id}`]) && <fieldset className="mt-3" disabled={Boolean(unsure[`hold:${row.id}`])}>
                 <legend className="text-sm text-equine-inkMuted">Hold a rider every week. Only one rider holds it at a time. Other families don't see a held time; the rider's own family sees it under Your standing times.</legend>
                 <label className="inline-block mt-1"><span className="text-sm text-equine-inkMuted">Rider to hold</span>
                   <select className="block mt-1" value={holdDraft(row).rider_id}
                     onChange={(event) => { const value = event.target.value; setHolding((all) => ({ ...all, [row.id]: { ...holdDraft(row), rider_id: value } })); }}>
                     {holdable(row).map((rider) => <option key={rider.id} value={rider.id}>{rider.full_name}</option>)}
                   </select></label>
-                <label className="inline-block mt-1 ml-2"><span className="text-sm text-equine-inkMuted">First week</span>
+                <label className="inline-block mt-1 ml-2"><span className="text-sm text-equine-inkMuted">Hold from</span>
                   <input className="block mt-1" type="date" min={row.valid_from} max={row.valid_to || undefined} value={holdDraft(row).starts_on}
                     onChange={(event) => { const value = event.target.value; setHolding((all) => ({ ...all, [row.id]: { ...holdDraft(row), starts_on: value } })); }} /></label>
               </fieldset>}
-              {holdable(row).length > 0 && <button className="btn-secondary mt-2" type="button"
+              {(holdable(row).length > 0 || unsure[`hold:${row.id}`]) && <button className="btn-secondary mt-2" type="button"
                 disabled={busy || Boolean(editing[row.id]) || (!unsure[`hold:${row.id}`] && !(holdDraft(row).rider_id && holdDraft(row).starts_on))}
                 onClick={() => hold(row)}>{unsure[`hold:${row.id}`] ? "Send again" : "Hold weekly"}</button>}
               <div className="mt-3">
@@ -253,7 +259,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                 <button className="btn-secondary mt-3 ml-2" type="button" disabled={busy} onClick={() => stopEditing(row.id)}>Cancel</button>
               </form>
                 : <div className="mt-3">
-                  <button className="btn-secondary" type="button" disabled={busy} onClick={() => setEditing((all) => ({ ...all, [row.id]: { base: row, form: fromRow(row) } }))}>Change</button>
+                  <button className="btn-secondary" type="button" disabled={busy || holdUnsure(row)} onClick={() => setEditing((all) => ({ ...all, [row.id]: { base: row, form: fromRow(row) } }))}>Change</button>
                   {archiving === row.id ? <span className="ml-2">Families will no longer see it, and its days off stop applying.
                     <button className="btn-primary ml-2" type="button" disabled={busy} onClick={() => archive(row)}>Archive it</button>
                     <button className="btn-secondary ml-2" type="button" onClick={() => setArchiving(null)}>Keep it</button></span>
