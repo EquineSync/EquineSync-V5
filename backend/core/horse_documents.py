@@ -278,6 +278,20 @@ def filed_for_owner_notice(row: Dict[str, Any], horse: Dict[str, Any]) -> Dict[s
             "summary": f"{row.get('uploaded_by_name') or 'Barn staff'} (barn staff{barn}) filed it for you.{issued}"[:240]}
 
 
+# Lead, 7 Nov 2026: whoever filed a document never accepts or declines it. Fixed text, naming no one.
+FILER_REVIEW_REFUSAL = "Someone other than the person who filed this document must review it."
+
+
+def filed_by(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """Read from the uploader stored on the row, never from anything the request says."""
+    return bool(row.get("uploaded_by_user_id")) and row.get("uploaded_by_user_id") == (user or {}).get("id")
+
+
+def refuse_filer_review(user: Dict[str, Any], row: Dict[str, Any]) -> None:
+    if filed_by(user, row):
+        raise HTTPException(403, {"code": "document_filer_review", "message": FILER_REVIEW_REFUSAL})
+
+
 def owners_told_of_filing(horse: Dict[str, Any], row: Dict[str, Any]) -> List[str]:
     return [uid for uid in owner_user_ids(horse) if uid != row.get("uploaded_by_user_id")]
 
@@ -456,6 +470,7 @@ async def decline_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
     if viewer != VIEWER_FACILITY or not has_capability(user, "health:write"):
         raise HTTPException(403, "Only barn staff can decline a horse document.")
     row = await _document_on_horse(db, horse, document_id)
+    refuse_filer_review(user, row)
     from core.document_editor_effects import ensure_idle
     ensure_idle(row)
     if row.get("status") != STATUS_UPLOADED:

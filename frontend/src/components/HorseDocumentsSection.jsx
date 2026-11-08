@@ -279,10 +279,10 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                     {data?.viewer !== "minor_owner" && <button type="button" onClick={() => share(d)} data-testid={`${testid}-share-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1"><LinkIcon className="w-3 h-3" />Share link</button>}
                   </>
                 )}
-                {data?.can_review && d.status === "uploaded" && d.review?.state !== "accepted" && (
+                {data?.can_review && d.status === "uploaded" && d.review?.state !== "accepted" && !d.filed_by_viewer && (
                   <button type="button" disabled={Boolean(accepting)} onClick={() => accept(d)} data-testid={`${testid}-accept-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-sage border border-equine-sage/30 rounded disabled:opacity-40">Accept</button>
                 )}
-                {data?.can_decline && d.status === "uploaded" && (
+                {data?.can_decline && d.status === "uploaded" && !d.filed_by_viewer && (
                   <button type="button" onClick={() => { setReasonFor({ id: d.id, action: "decline" }); setReason(""); }} data-testid={`${testid}-decline-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-clay border border-equine-silver/15 rounded">Decline</button>
                 )}
                 {data?.can_revoke && (d.status === "uploaded" || d.status === "declined") && (

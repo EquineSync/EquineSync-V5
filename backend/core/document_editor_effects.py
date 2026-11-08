@@ -95,6 +95,7 @@ async def reason_source(db,user,horse,viewer,body,action):
     collection=docs.REQUESTS_COLLECTION if action=='cancel' else docs.COLLECTION
     row=await db[collection].find_one({'id':body.document_id,'horse_id':horse['id'],'archived_at':{'$exists':False}})
     if not row:raise HTTPException(404,'Document or request unavailable.')
+    if action=='decline':docs.refuse_filer_review(user,row)   # the filer never declines what they filed
     ensure_idle(row)
     allowed={'decline':{docs.STATUS_UPLOADED},'revoke':{docs.STATUS_UPLOADED,docs.STATUS_DECLINED},'cancel':{'open'}}[action]
     if row.get('status') not in allowed:raise HTTPException(409,'This document or request changed; review its current status.')

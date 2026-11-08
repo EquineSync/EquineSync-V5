@@ -62,6 +62,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         items = await hdocs.list_for_horse(db, horse, include_pending_for=user.get("id") if viewer != hdocs.VIEWER_FACILITY else None)
         staff_writer = viewer == hdocs.VIEWER_FACILITY and hdocs.has_capability(user, "health:write") and not review_only
         may_file = hdocs.may_upload(user, viewer) and not review_only
+        if viewer == hdocs.VIEWER_FACILITY:
+            # Lead, 7 Nov 2026: the screen offers no accept or decline on what this reader filed.
+            items = [{**d, "filed_by_viewer": True} if hdocs.filed_by(user, d) else d for d in items]
         if may_file and viewer == hdocs.VIEWER_FACILITY:
             # D-V11: which of these barn staff may correct, so the screen offers Correct only where it will be accepted.
             items = [{**d, "staff_may_correct": hdocs.staff_may_correct(d, horse)} for d in items]
