@@ -71,15 +71,19 @@ async def f(db, self):
     await te.reserve_creation(self.db, "zeta_claims", key)
     await run(collection="eta_rows")
     await run(collections=("theta_rows", WORKFLOWS))
-    getattr(db, "_private_flag", None)
-    await resolve_plan(db, "free")
-    await audit.record(db, "horse.create")
-    await helper.go(other, "iota_rows")
+    getattr(db, "_private_flag", None)        # a bare function: not counted
+    await resolve_plan(db, "free")            # a bare function: not counted
+    await helper.go(other, "iota_rows")       # not a database handle: not counted
+    await audit.record(db, "horse.create")    # not a collection-shaped name: not counted
 '''
     found = bi._ast_collections(source)
     assert found == {"alpha_rows", "beta_rows", "gamma_rows", "delta_rows", "epsilon_events", "zeta_claims",
                      "eta_rows", "theta_rows"}, sorted(found)
-    assert bi._ast_collections("def broken(:\n") == set()
+
+
+def test_an_unparsable_file_adds_nothing_and_says_so(capsys):
+    assert bi._ast_collections("def broken(:\n", "core/broken.py") == set()
+    assert "skipped string forms in core/broken.py" in capsys.readouterr().err
 
 
 def test_inventory_hash_covers_its_content():
