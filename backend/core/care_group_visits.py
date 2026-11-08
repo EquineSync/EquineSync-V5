@@ -672,8 +672,9 @@ async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str,
                    "group_visit_no_access")
     horses = [await _horse_in_barn(db, barn_id, h) for h in to_send]
     if await pvr.is_owner_request(db, user, horses, barn_id):
-        raise _bad("Every horse to send is your own: ask the provider from your horse's page instead.", 422,
-                   "group_visit_own_horses")
+        # True whether the sender owns them or is a minor owner's guardian (Providers C20: is_owner_request).
+        raise _bad("Every horse in this send is one you decide for as owner or guardian: ask the provider from "
+                   "the horse's page instead.", 422, "group_visit_own_horses")
     state = await _request_state(db, user, row)
     if state and state.get("visit_id"):
         raise _planned_meanwhile()
