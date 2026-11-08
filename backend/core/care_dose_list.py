@@ -9,22 +9,27 @@ A dose given on the Medications screen is a Task Engine completion of a medicati
 on the horse, each joined to its completion, which is the one record of the dose. A void removes a dose from the
 list, and an outcome correction (core.care_task_outcomes) changes the outcome shown, with nothing to keep in step.
 
-Typed text follows the owner timeline's rule (task_engine.owner_timeline_view): a given dose's note was always shown to
-owners there, and the note on a refused, skipped or partial dose waits for the reviewed notes release
-(core.care_note_release), which shows "under review" while the barn reviews it. One rule is stricter than the
-timeline's: a note the barn moved to a staff note (T5) never reaches the owner side, even on a given dose. The
-founder ruled on 1 Nov 2026 05:14Z that the owner is never told of the move. The name and dose come from the task as it
-stood when the dose was recorded (the event's snapshot), not from a task edited since.
+Typed text: the owner side reads exactly the note the owner timeline shows (task_engine.owner_timeline_view), the
+event's own note: a given dose's note as written, and the note on a refused, skipped or partial dose once the reviewed
+notes release lets it through (core.care_note_release), "under review" while the barn reviews it. A note the barn moved
+to a staff note (T5) never reaches the owner side and leaves no placeholder (founder, 1 Nov 2026 05:14Z). A refusal's
+or skip's reason is kept on the completion, where neither the release nor the barn's review reads it, so it is staff
+only. Barn staff read every note and reason. The medication and dose come from the task as it stood when the dose was
+recorded (the event's snapshot), for every outcome: the founder asked for them (the timeline names only given doses).
 
-The giver is named by their name and their profile type at this barn: their home role there, else their first active
-membership row's (core.barn_members). That is the role they hold now. A completion does not record the role held
-when the dose was given. An email address is never used as a name.
+The giver is the person who gave the dose: on a community-help report, the member who reported it, not the staff
+member who approved it. They are named by their name and their profile type at this barn: their role there (their home
+role, else their first active membership row's, core.barn_members), shown as their signup profile type where that is
+the role they hold, else by the role's name (core.constants.ROLE_LABELS); a role outside that list shows none. That is
+the role they hold now: a completion does not record the role held when the dose was given. An email address is never
+used as a name.
 
 The CARE_OWNER_DOSE_LIST_ENABLED switch starts off. While it is off, the route answers 404 and the owner's page leaves
 the section out.
 """
 from __future__ import annotations
 
+import math
 import os
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
@@ -37,12 +42,8 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 100
 # The dose facts read from the task's payload (Medications.jsx, the medication templates' payload_defaults).
 DOSE_KEYS = (("med_name", "medication"), ("dose", "dose"), ("unit", "unit"), ("route", "route"))
-# Owner-facing names for the profile types a person holds at a barn (core.barn_scope's roles and the owner roles).
-PROFILE_TYPES = {
-    "admin": "Barn admin", "barn_owner": "Barn owner", "barn_manager": "Barn manager", "trainer": "Trainer",
-    "groom": "Groom", "working_student": "Working student", "vet": "Vet", "staff": "Barn staff",
-    "farrier": "Farrier", "horse_owner": "Owner", "rider": "Rider",
-}
+# Barn roles core.constants.ROLE_LABELS does not name. Any other role shows no profile type.
+EXTRA_ROLE_LABELS = {"barn_owner": "Barn Owner", "vet": "Veterinarian", "staff": "Barn Staff"}
 TEXT_LIMIT = 2000
 
 
@@ -62,28 +63,33 @@ def _fact(value: Any) -> Optional[str]:
     if isinstance(value, bool):
         return None
     if isinstance(value, (int, float)):
-        return format(value, "g")
+        return format(value, "g") if math.isfinite(value) else None
     return _text(value)
 
 
-def _texts(event: Dict[str, Any], completion: Dict[str, Any]) -> Dict[str, str]:
-    """What was typed with the dose: its note, and a refusal's or skip's reason."""
-    raw = event.get("payload_snapshot") or {}
-    actual = completion.get("payload_actual") if isinstance(completion.get("payload_actual"), dict) else {}
+def _actual(completion: Dict[str, Any]) -> Dict[str, Any]:
+    actual = completion.get("payload_actual")
+    return actual if isinstance(actual, dict) else {}
+
+
+def staff_text(event: Dict[str, Any], completion: Dict[str, Any]) -> Dict[str, str]:
+    """Everything typed with the dose, for barn staff: the event's note and a refusal's or skip's reason."""
     out = {}
-    if _text(raw.get("notes")):
-        out["notes"] = _text(raw.get("notes"))
-    if _text(actual.get("reason")):
-        out["reason"] = _text(actual.get("reason"))
+    if _text((event.get("payload_snapshot") or {}).get("notes")):
+        out["notes"] = _text(event["payload_snapshot"]["notes"])
+    if _text(_actual(completion).get("reason")):
+        out["reason"] = _text(_actual(completion)["reason"])
     return out
 
 
-def owner_text(event: Dict[str, Any], texts: Dict[str, str]) -> Dict[str, Any]:
-    """The typed text the owner side reads for one dose: the texts, the held state, or nothing."""
+def owner_text(event: Dict[str, Any]) -> Dict[str, Any]:
+    """The typed text the owner side reads for one dose: the event's note, its held state, or nothing."""
     from core import care_note_release as release
     from task_engine import OWNER_VISIBLE_CATEGORIES
-    if not texts:
+    note = _text((event.get("payload_snapshot") or {}).get("notes"))
+    if not note:
         return {}
+    texts = {"notes": note}
     if ((event.get(release.REVIEW_FIELD) or {}).get("state")) == "moved":
         return {}  # kept as a staff note: no marker, no placeholder (founder, 1 Nov 2026 05:14Z)
     if event.get("event_type") == "task.completed" and event.get("category") in OWNER_VISIBLE_CATEGORIES:
@@ -96,32 +102,56 @@ def owner_text(event: Dict[str, Any], texts: Dict[str, str]) -> Dict[str, Any]:
     return {"notes_state": state} if state else {}
 
 
+def giver_id(completion: Dict[str, Any]) -> Optional[str]:
+    """Who gave the dose: a community-help report's member (routes/community_help completes it as the approver)."""
+    helper = _actual(completion).get("community_help")
+    reported = helper.get("reported_by_user_id") if isinstance(helper, dict) else None
+    if isinstance(reported, str) and reported:
+        return reported
+    by = completion.get("completed_by_user_id")
+    return by if isinstance(by, str) and by else None
+
+
+def profile_type(role: str, signup_type: Any) -> Optional[str]:
+    """The owner-facing name of the role a person holds at the barn: their signup profile type where it is that
+    role (an Equine Facility Manager holds barn_owner), else the role's name; None for a role outside the list."""
+    from core import signup_profile_types
+    from core.constants import ROLE_LABELS
+    chosen = signup_profile_types.get(signup_type) if isinstance(signup_type, str) and signup_type else None
+    if chosen is not None and chosen.role == role:
+        return chosen.label
+    return {**ROLE_LABELS, **EXTRA_ROLE_LABELS}.get(role)
+
+
 async def _givers(db, barn_id: str, user_ids: List[str]) -> Dict[str, Dict[str, Optional[str]]]:
     from core import barn_members
     from core.tenancy import resolve_barn_id
     if not user_ids:
         return {}
     people = await db.users.find({"id": {"$in": sorted(set(user_ids))}},
-                                 {"_id": 0, "id": 1, "full_name": 1, "display_name": 1, "role": 1, "barn_id": 1}
-                                 ).to_list(None)
+                                 {"_id": 0, "id": 1, "full_name": 1, "display_name": 1, "role": 1, "barn_id": 1,
+                                  "profile_type": 1}).to_list(None)
     first = await barn_members.first_rows(db, barn_id, [p["id"] for p in people if p.get("id")])
     out: Dict[str, Dict[str, Optional[str]]] = {}
     for person in people:
-        if resolve_barn_id(person) == barn_id:
-            role = person.get("role")
-        else:
-            role = (first.get(person["id"]) or {}).get("role")
+        home = resolve_barn_id(person) == barn_id
+        role = person.get("role") if home else (first.get(person["id"]) or {}).get("role")
         role = str(role or "").strip().lower()
         out[person["id"]] = {"name": _text(person.get("display_name")) or _text(person.get("full_name")),
-                             "profile_type": PROFILE_TYPES.get(role) or (role.replace("_", " ").capitalize() or None)}
+                             # A signup profile type describes the home account, so it names only the home role.
+                             "profile_type": profile_type(role, person.get("profile_type") if home else None)}
     return out
 
 
+READ_LIMIT = MAX_LIMIT * 4
+
+
 async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int = DEFAULT_DAYS,
-                          limit: int = DEFAULT_LIMIT, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+                          limit: int = DEFAULT_LIMIT, now: Optional[datetime] = None) -> Dict[str, Any]:
     """The doses recorded for ``horse`` in the last ``days`` days, newest first, as ``staff`` or the owner side reads
-    them. Each row: the medication, dose, unit and route; the outcome as it stands now; when it was given and
-    recorded; who gave it; and the typed text this reader may read."""
+    them: {"items": [...]}, with "more": true when the window holds doses past ``limit`` (or more entries than one
+    read takes), so a short list is never read as everything. Each row: the medication, dose, unit and route; the
+    outcome as it stands now; when it was given and recorded; who gave it; and the typed text this reader may read."""
     from task_engine import DEFAULT_TENANT_ID, timeline_order
     days = max(1, min(int(days or DEFAULT_DAYS), MAX_DAYS))
     limit = max(1, min(int(limit or DEFAULT_LIMIT), MAX_LIMIT))
@@ -131,19 +161,21 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
         {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "subject_horse_ids": horse["id"],
          "category": "medication", "event_type": {"$in": list(EVENT_TYPES)},
          "occurred_at": {"$gte": since.isoformat()}},
-        {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(MAX_LIMIT * 4)
+        {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(READ_LIMIT)
     ids = [e["payload_snapshot"]["completion_id"] for e in events
            if isinstance((e.get("payload_snapshot") or {}).get("completion_id"), str)]
     completions = {c["id"]: c for c in await db.task_completions.find(
         {"id": {"$in": ids}, "barn_id": barn_id, "voided": {"$ne": True}}, {"_id": 0}).to_list(None)}
-    givers = await _givers(db, barn_id, [c.get("completed_by_user_id") for c in completions.values()
-                                         if isinstance(c.get("completed_by_user_id"), str)])
-    rows, seen = [], set()
+    givers = await _givers(db, barn_id, [g for g in map(giver_id, completions.values()) if g])
+    rows, seen, more = [], set(), len(events) >= READ_LIMIT
     for event in timeline_order(events):
         completion_id = (event.get("payload_snapshot") or {}).get("completion_id")
         completion = completions.get(completion_id)
         if completion is None or completion_id in seen:
             continue  # voided, or a second event for the same dose
+        if len(rows) >= limit:
+            more = True  # one more dose than the page holds
+            break
         seen.add(completion_id)
         payload = (event.get("payload_snapshot") or {}).get("payload")
         payload = payload if isinstance(payload, dict) else {}
@@ -157,11 +189,8 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
         row["given_at"] = event.get("happened_at")
         row["recorded_at"] = event.get("entered_at")
         row["time_known"] = event.get("time_known")
-        giver = givers.get(completion.get("completed_by_user_id")) or {}
+        giver = givers.get(giver_id(completion)) or {}
         row["given_by"] = {"name": giver.get("name"), "profile_type": giver.get("profile_type")}
-        texts = _texts(event, completion)
-        row.update(texts if staff else owner_text(event, texts))
+        row.update(staff_text(event, completion) if staff else owner_text(event))
         rows.append(row)
-        if len(rows) >= limit:
-            break
-    return rows
+    return {"items": rows, **({"more": True} if more else {})}

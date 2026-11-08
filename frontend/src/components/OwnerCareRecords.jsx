@@ -40,7 +40,8 @@ function useList(read, horseId, path, params) {
       const { data } = await read(`/horse-ledger/${encodeURIComponent(horseId)}/${path}`, { params: JSON.parse(key) });
       if (attempt !== epoch.current) return;
       if (!Array.isArray(data?.items)) throw new Error("not a list");
-      setState({ rows: data.items, hidden: false, failed: false, retrying: false, offer: data.notes_available === true });
+      setState({ rows: data.items, hidden: false, failed: false, retrying: false, offer: data.notes_available === true,
+                 more: data.more === true });
     } catch (err) {
       if (attempt !== epoch.current) return;
       const status = err?.response?.status;
@@ -53,7 +54,7 @@ function useList(read, horseId, path, params) {
   return [state, load, clear];
 }
 
-function Section({ title, testid, state, reload, empty, children }) {
+function Section({ title, testid, state, reload, empty, more, children }) {
   if (state.hidden || (!state.rows && !state.failed)) return null;  // left out, or still loading
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-2" data-testid={testid}>
@@ -65,6 +66,7 @@ function Section({ title, testid, state, reload, empty, children }) {
       </div>}
       {state.rows && state.rows.length === 0 && <p className="text-sm text-equine-inkMuted" role="status">{empty}</p>}
       {state.rows && state.rows.length > 0 && <ul className="text-sm divide-y divide-equine-hairline">{children}</ul>}
+      {state.rows && state.more && more && <p className="text-sm text-equine-inkMuted" role="status">{more}</p>}
     </section>
   );
 }
@@ -141,7 +143,8 @@ export default function OwnerCareRecords({ horseId }) {
         </div>
       )}
       <Section title="Medication given" testid="owner-medications-given" state={doses} reload={reloadDoses}
-        empty="No medication is recorded for this horse in the last 30 days.">
+        empty="No medication is recorded for this horse in the last 30 days."
+        more="These are the latest 50 doses. Earlier doses in the last 30 days are not shown here.">
         {(doses.rows || []).map((d) => <DoseRow key={d.id} d={d} />)}
       </Section>
       <Section title="Daily checks" testid="owner-daily-checks" state={checks} reload={reloadChecks}

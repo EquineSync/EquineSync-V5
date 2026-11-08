@@ -2418,9 +2418,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if reader == "owner_side":
             from core.care_item_instructions import speaks_for_horse
             if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
-                raise HTTPException(403, "The medication list is not offered to a lessee.")
-        rows = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, days=days, limit=limit)
-        return _scrub_strings({"items": rows})
+                raise HTTPException(403, "The medication list is not offered to a lessee.")  # not answered
+        # Barn staff read every note and reason; another role the check gate admits (vet, staff) reads the owner's
+        # view, as on the task timeline.
+        page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None and barn_scope.is_barn_staff(user),
+                                                    days=days, limit=limit)
+        return _scrub_strings(page)
 
     @router.patch("/horse-ledger/{horse_id}/alerts/{alert_id}")
     async def patch_alert(horse_id: str, alert_id: str,

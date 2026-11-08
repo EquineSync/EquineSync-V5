@@ -60,6 +60,7 @@ def _items(db, user):
 def _on(monkeypatch):
     monkeypatch.setenv(care_dose_list.ENV, "1")
     monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)  # the notes release is off unless a test sets it
+    monkeypatch.delenv(care_note_release.REVIEW_ENV, raising=False)
 
 
 def test_the_switch_starts_off_and_answers_404_for_everyone(monkeypatch):
@@ -85,29 +86,44 @@ def test_a_supplement_or_untitled_dose_falls_back_to_the_task_title():
     assert row["medication"] == "Evening bute" and row["dose"] == "1 scoop" and row["unit"] is None
 
 
-def test_a_refusal_is_listed_and_its_typed_text_waits_for_the_notes_release():
+def test_a_refusal_is_listed_with_its_dose_and_its_typed_text_waits_for_the_notes_release():
     db = _world()
     _dose(db, "c1", outcome="refused", reason="Spat it out", notes="PRIVATE note")
     row = _items(db, OWNER)["c1"]
-    assert row["outcome"] == "refused"
+    assert row["outcome"] == "refused" and row["medication"] == "Bute" and row["dose"] == "2"
     assert "notes" not in row and "reason" not in row and "notes_state" not in row
     assert "PRIVATE" not in str(row) and "Spat" not in str(row)
 
 
-def test_after_the_release_a_current_refusal_shows_its_reason_and_a_legacy_one_is_under_review(monkeypatch):
+def test_after_the_release_a_current_refusal_shows_its_note_and_a_legacy_one_is_under_review(monkeypatch):
     monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", _at(5))
     db = _world()
-    _dose(db, "new", outcome="refused", reason="Spat it out", hours_ago=1)
-    _dose(db, "old", outcome="refused", reason="PRIVATE legacy", hours_ago=30)
+    _dose(db, "new", outcome="refused", notes="Spat it out", hours_ago=1)
+    _dose(db, "old", outcome="refused", notes="PRIVATE legacy", hours_ago=30)
     rows = _items(db, OWNER)
-    assert rows["new"]["reason"] == "Spat it out"
+    assert rows["new"]["notes"] == "Spat it out"
     assert rows["old"].get("notes_state") == care_note_release.UNDER_REVIEW and "PRIVATE" not in str(rows["old"])
 
 
-def test_a_note_the_barn_kept_as_a_staff_note_never_reaches_the_owner_even_on_a_given_dose(monkeypatch):
+def test_a_reason_is_staff_only_because_neither_the_release_nor_the_barns_review_reads_it(monkeypatch):
+    # The Medications screen's refusal carries reason "Horse refused" on the completion, never on the event: an owner
+    # would otherwise see a review placeholder the barn has no item to clear, or a reason nobody reviewed.
     monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", _at(50))
     db = _world()
-    _dose(db, "c1", notes="PRIVATE kept", **{care_note_release.REVIEW_FIELD: {"state": "moved"}})
+    _dose(db, "legacy", outcome="refused", reason="PRIVATE Horse refused", hours_ago=60)
+    _dose(db, "current", outcome="refused", reason="PRIVATE spat it out", hours_ago=1)
+    _dose(db, "issue", outcome="issue", reason="PRIVATE typed by an API client")
+    rows = _items(db, OWNER)
+    assert "PRIVATE" not in str(rows) and not any("notes_state" in r for r in rows.values())
+    assert _items(db, MANAGER)["legacy"]["reason"] == "PRIVATE Horse refused"
+
+
+def test_a_note_the_barn_kept_as_a_staff_note_never_reaches_the_owner(monkeypatch):
+    monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", _at(5))
+    monkeypatch.setenv(care_note_release.REVIEW_ENV, "1")
+    db = _world()
+    _dose(db, "c1", outcome="refused", notes="PRIVATE kept", hours_ago=30,
+          **{care_note_release.REVIEW_FIELD: {"state": "moved"}})
     row = _items(db, OWNER)["c1"]
     assert "PRIVATE" not in str(row) and "notes_state" not in row
     assert _items(db, MANAGER)["c1"]["notes"] == "PRIVATE kept"  # staff keep it
@@ -146,7 +162,9 @@ def test_only_this_horses_medication_in_the_window_newest_first():
     assert [row["id"] for row in r.json()["items"]] == ["recent", "earlier"]
     assert [row["id"] for row in _client(db, OWNER).get(PATH, params={"days": 40}).json()["items"]] == [
         "recent", "earlier", "too-old"]
-    assert [row["id"] for row in _client(db, OWNER).get(PATH, params={"limit": 1}).json()["items"]] == ["recent"]
+    one = _client(db, OWNER).get(PATH, params={"limit": 1}).json()
+    assert [row["id"] for row in one["items"]] == ["recent"] and one["more"] is True
+    assert "more" not in r.json() and "more" not in _client(db, OWNER).get(PATH, params={"limit": 2}).json()
 
 
 def test_a_dose_synced_late_is_placed_when_it_was_given():
@@ -169,9 +187,50 @@ def test_a_giver_working_here_by_membership_is_named_by_their_role_here_and_an_e
     assert "secret@x.test" not in str(rows)
 
 
+def test_the_profile_type_is_the_signup_type_for_the_role_held_else_the_roles_name_else_none():
+    db = _world()
+    db.users.rows += [{"id": "fm-1", "role": "barn_owner", "barn_id": "barn-1", "full_name": "Fran",
+                       "profile_type": "equine_facility_manager"},
+                      {"id": "moved-1", "role": "groom", "barn_id": "barn-1", "full_name": "Moe",
+                       "profile_type": "equine_facility_manager"},
+                      {"id": "odd-1", "role": "super_admin", "barn_id": "barn-1", "full_name": "Ozzie"}]
+    for cid, by in (("fm", "fm-1"), ("moved", "moved-1"), ("odd", "odd-1")):
+        _dose(db, cid, by=by)
+    rows = _items(db, OWNER)
+    assert rows["fm"]["given_by"]["profile_type"] == "Equine Facility Manager"
+    assert rows["moved"]["given_by"]["profile_type"] == "Groom"  # the signup type no longer matches the role held
+    assert rows["odd"]["given_by"] == {"name": "Ozzie", "profile_type": None}
+
+
+def test_a_community_help_dose_names_the_member_who_gave_it_not_the_approver():
+    db = _world()
+    _dose(db, "ch", by="mgr-1")
+    db.task_completions.rows[-1]["payload_actual"] = {"community_help": {"reported_by_user_id": "groom-1",
+                                                                         "approved_by_user_id": "mgr-1"}}
+    assert _items(db, OWNER)["ch"]["given_by"]["name"] == "Gina Groom"
+
+
+def test_a_dose_that_is_not_a_finite_number_is_not_shown_as_one():
+    db = _world()
+    _dose(db, "nan", payload={"med_name": "Bute", "dose": float("nan"), "unit": "g"})
+    _dose(db, "inf", payload={"med_name": "Bute", "dose": float("inf"), "unit": "g"})
+    rows = _items(db, OWNER)
+    assert rows["nan"]["dose"] is None and rows["inf"]["dose"] is None
+
+
 def test_a_lessee_is_not_offered_the_list():
     db = _leased(_world("c1"), "h-bella")
-    assert _client(db, LESSEE).get(PATH).status_code == 403
+    r = _client(db, LESSEE).get(PATH)
+    assert r.status_code == 403 and "not offered to a lessee" in r.text
+
+
+def test_a_vet_admitted_by_the_check_gate_reads_the_owners_view_not_the_staff_one():
+    vet = {"id": "vet-1", "role": "vet", "barn_id": "barn-1", "full_name": "Val Vet"}
+    db = _world()
+    db.users.rows.append(dict(vet))
+    _dose(db, "c1", outcome="refused", reason="PRIVATE reason", notes="PRIVATE note")
+    row = _items(db, vet)["c1"]
+    assert row["outcome"] == "refused" and "PRIVATE" not in str(row)
 
 
 def test_someone_who_speaks_for_the_horse_reads_the_owner_view(monkeypatch):
