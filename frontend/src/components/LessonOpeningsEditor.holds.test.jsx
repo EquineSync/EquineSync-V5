@@ -43,6 +43,7 @@ test("holding a rider sends the rider and first week, and offers only the openin
     { request_id: expect.any(String), rider_id: "r1", starts_on: "2026-11-24" }, expect.anything());
   expect(await screen.findByRole("status")).toHaveTextContent("Held every week for Ada from Nov 24, 2026.");
   expect(await within(item).findByText("Held every week for Ada from Nov 24, 2026.")).toBeInTheDocument();
+  expect(firstWeek(item)).toHaveValue("");                          // the next hold starts from a blank form
   expect(within(item).getByText(/Other families don't see a held time; the rider's own family sees it under Your standing times\./)).toBeInTheDocument();
 });
 
@@ -154,6 +155,7 @@ test("holding and ending wait while the row's change form is open, and while any
   api.post.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
   await userEvent.click(holdButton(item));
   expect(within(item).getByRole("button", { name: "End hold" })).toBeDisabled();
+  expect(holdButton(item)).toBeDisabled();                          // its own send is out too
   answer({ data: {} });
   await screen.findByRole("status");
 });

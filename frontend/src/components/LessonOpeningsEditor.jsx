@@ -207,7 +207,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
               </p>
               {(row.commitments || []).map((held) => <div key={held.id} className="mt-1" data-testid={`lesson-hold-${held.id}`}>
                 <p className="text-sm">Held every week for {riderName(held.rider_id)} from {day(held.starts_on)}{held.ends_on ? ` until ${day(held.ends_on)}` : ""}.</p>
-                {held.status === "active" && !held.ends_on && <div className="mt-1">
+                {!held.ends_on && <div className="mt-1">
                   <label className="inline-block"><span className="text-sm text-equine-inkMuted">Last week held</span>
                     <input className="block mt-1" type="date" min={held.starts_on} value={ending[held.id] || ""} disabled={Boolean(unsure[`end-hold:${held.id}`])}
                       onChange={(event) => { const value = event.target.value; setEnding((all) => ({ ...all, [held.id]: value })); }} /></label>
@@ -217,7 +217,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                 </div>}
               </div>)}
               {(row.commitments || []).length > 0 && <p className="text-sm text-equine-inkMuted">While a rider holds it, its day, time and length can't change and it can't be archived. Weeks after a hold's last week open up again.</p>}
-              {row.status === "active" && holdable(row).length > 0 && <fieldset className="mt-3" disabled={Boolean(unsure[`hold:${row.id}`])}>
+              {holdable(row).length > 0 && <fieldset className="mt-3" disabled={Boolean(unsure[`hold:${row.id}`])}>
                 <legend className="text-sm text-equine-inkMuted">Hold a rider every week. Only one rider holds it at a time. Other families don't see a held time; the rider's own family sees it under Your standing times.</legend>
                 <label className="inline-block mt-1"><span className="text-sm text-equine-inkMuted">Rider to hold</span>
                   <select className="block mt-1" value={holdDraft(row).rider_id}
@@ -228,7 +228,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
                   <input className="block mt-1" type="date" min={row.valid_from} max={row.valid_to || undefined} value={holdDraft(row).starts_on}
                     onChange={(event) => { const value = event.target.value; setHolding((all) => ({ ...all, [row.id]: { ...holdDraft(row), starts_on: value } })); }} /></label>
               </fieldset>}
-              {row.status === "active" && holdable(row).length > 0 && <button className="btn-secondary mt-2" type="button"
+              {holdable(row).length > 0 && <button className="btn-secondary mt-2" type="button"
                 disabled={busy || Boolean(editing[row.id]) || (!unsure[`hold:${row.id}`] && !(holdDraft(row).rider_id && holdDraft(row).starts_on))}
                 onClick={() => hold(row)}>{unsure[`hold:${row.id}`] ? "Send again" : "Hold weekly"}</button>}
               <div className="mt-3">
