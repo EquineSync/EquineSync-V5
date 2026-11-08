@@ -69,7 +69,10 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 EMERGENCY_ENV = "CARE_HELP_EMERGENCY_NUMBER_ENABLED"
 # A phone number as people write it: digits with spaces, dots, dashes or brackets, an optional leading +.
-_PHONE = re.compile(r"^\+?[0-9][0-9 ().-]*$")
+_PHONE = re.compile(r"^\+?[0-9(][0-9 ().-]*$")
+# Pasted text: a no-break space for a space, typographic dashes for a hyphen.
+_PASTED = str.maketrans({"\u00a0": " ", "\u202f": " ", "\u2010": "-", "\u2011": "-", "\u2012": "-",
+                         "\u2013": "-", "\u2014": "-", "\u2015": "-"})
 
 
 def emergency_number_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -78,14 +81,17 @@ def emergency_number_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def emergency_number(value: Optional[str]) -> Optional[Dict[str, str]]:
-    """The number as written and as dialled (tel:), or None to clear it. 7 to 15 digits (E.164 allows 15)."""
-    value = (value or "").strip()
+    """The number as written and as dialled (tel:), or None to clear it. 7 to 15 digits (E.164 allows 15). An
+    international number written with its national trunk zero, +44 (0)20 ..., is dialled without it."""
+    value = (value or "").translate(_PASTED).strip()
     if not value:
         return None
-    digits = re.sub(r"[^0-9]", "", value)
-    if not _PHONE.match(value) or not 7 <= len(digits) <= 15:
+    international = value.startswith("+")
+    dialled = re.sub(r"\(0\)", "", value) if international else value
+    digits = re.sub(r"[^0-9]", "", dialled)
+    if not _PHONE.match(value) or not 7 <= len(digits) <= 15 or (international and digits.startswith("0")):
         raise HTTPException(422, "The emergency number must be a phone number of 7 to 15 digits")
-    return {"display": value, "tel": ("+" if value.startswith("+") else "") + digits}
+    return {"display": value, "tel": ("+" if international else "") + digits}
 
 
 def _instant(value: str) -> str:
@@ -215,7 +221,9 @@ async def current_recipients(db, barn_id: str, user_ids: List[str]) -> List[Dict
 async def status(db, barn_id: str) -> Dict[str, Any]:
     """Settings plus what is missing, for coordinators and the notice table."""
     row = await settings(db, barn_id)
-    if not emergency_number_enabled():
+    if emergency_number_enabled():
+        row.setdefault("emergency_phone", None)  # present means the setting is offered; null means none saved
+    else:
         row.pop("emergency_phone", None)  # dormant: shaped as before, the number in no field or history entry
         if isinstance(row.get("history"), list):
             row["history"] = [{k: v for k, v in h.items() if k != "emergency_phone"} if isinstance(h, dict) else h
@@ -264,7 +272,10 @@ async def save_settings(db, *, user, barn_id: str, body: SettingsIn, now: Option
 async def with_emergency_number(db, barn_id: str, out: Dict[str, Any]) -> Dict[str, Any]:
     """An answer that says call now also says which number: the barn's emergency number, where one is saved."""
     if "call_now" in out and emergency_number_enabled():
-        number = (await settings(db, barn_id)).get("emergency_phone")
+        try:
+            number = (await settings(db, barn_id)).get("emergency_phone")
+        except Exception:  # the request is saved and its people named: a failed read never turns that into an error
+            number = None
         if number:
             out["call_now_number"] = number
     return out

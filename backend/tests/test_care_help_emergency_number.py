@@ -34,8 +34,9 @@ def test_while_off_the_number_is_refused_never_shown_and_never_dialled(_require_
     monkeypatch.delenv(help_.EMERGENCY_ENV, raising=False)
 
     async def scenario(db, call):
-        refused = await _save(call, emergency_phone="555 010 2000")
-        assert refused.status_code == 422, refused.text
+        for value in ("555 010 2000", None):  # even an explicit null: the field itself is not offered
+            refused = await _save(call, emergency_phone=value)
+            assert refused.status_code == 422 and "cannot be saved here yet" in refused.text, refused.text
         await _turn_on(call, "mgr", "tri")
         # A number saved while the switch was on stays dormant, in the row and its history.
         await db[help_.SETTINGS].update_one({"barn_id": BARN}, {"$set": {"emergency_phone": NUMBER},
@@ -44,6 +45,16 @@ def test_while_off_the_number_is_refused_never_shown_and_never_dialled(_require_
         assert "555" not in str(shown) and "emergency_phone" not in shown
         sent = (await call(JO, "POST", "/api/care-help/requests", json=_help())).json()
         assert "call_now" in sent and "call_now_number" not in sent
+        await _turn_on(call, "mgr", "tri")  # a save without the field keeps the dormant number
+        monkeypatch.setenv(help_.EMERGENCY_ENV, "1")
+        assert (await call(TRAINER, "GET", "/api/care-help/settings")).json()["emergency_phone"] == NUMBER
+    _run(scenario)
+
+
+def test_while_on_the_setting_is_always_present_and_null_until_saved(_require_mongo, number_on):
+    async def scenario(db, call):
+        fresh = (await call(TRAINER, "GET", "/api/care-help/settings")).json()
+        assert "emergency_phone" in fresh and fresh["emergency_phone"] is None
     _run(scenario)
 
 
@@ -82,8 +93,21 @@ def test_a_save_without_the_number_keeps_it_and_null_or_blank_clears_it(_require
     _run(scenario)
 
 
+@pytest.mark.parametrize("written, tel", [
+    ("(555) 010-2000", "5550102000"), ("555.010.2000", "5550102000"), ("+1 555 010 2000", "+15550102000"),
+    ("+44 (0)20 7946 0958", "+442079460958"),  # the national trunk zero is not dialled from abroad
+    ("555\u00a0010\u20132000", "5550102000"),   # pasted: a no-break space and an en dash
+])
+def test_numbers_as_people_write_them_are_saved_and_dialled_correctly(_require_mongo, number_on, written, tel):
+    async def scenario(db, call):
+        r = await _save(call, emergency_phone=written)
+        assert r.status_code == 200, (written, r.text)
+        assert r.json()["emergency_phone"]["tel"] == tel
+    _run(scenario)
+
+
 @pytest.mark.parametrize("bad", ["call the office", "555 01", "1234567890123456", "555+0102000", "-5550102000",
-                                 "x" * 33])
+                                 "+0 555 010 2000", "x" * 33])
 def test_a_value_that_is_not_a_phone_number_is_refused(_require_mongo, number_on, bad):
     async def scenario(db, call):
         r = await _save(call, emergency_phone=bad)
@@ -94,8 +118,45 @@ def test_a_value_that_is_not_a_phone_number_is_refused(_require_mongo, number_on
 
 def test_only_barn_management_saves_it(_require_mongo, number_on):
     async def scenario(db, call):
+        await _save(call, emergency_phone="555 010 2000")
         for user in (TRAINER, JO):
-            assert (await _save(call, user=user, emergency_phone="555 010 2000")).status_code == 403
+            assert (await _save(call, user=user, emergency_phone="555 999 0000")).status_code == 403
+        assert (await db[help_.SETTINGS].find_one({"barn_id": BARN}))["emergency_phone"]["tel"] == "5550102000"
+    _run(scenario)
+
+
+def test_the_audit_says_whether_a_number_is_saved_only_while_on(_require_mongo, monkeypatch):
+    seen = []
+
+    async def record(**kwargs):
+        seen.append(kwargs["metadata"])
+    monkeypatch.setattr("core.audit.record", record)
+
+    async def scenario(db, call):
+        await _turn_on(call, "mgr", "tri")
+        monkeypatch.setenv(help_.EMERGENCY_ENV, "1")
+        await _save(call, emergency_phone="555 010 2000")
+        await _save(call, emergency_phone=None)
+        assert "emergency_number_saved" not in seen[0]
+        assert [m["emergency_number_saved"] for m in seen[1:]] == [True, False]
+        assert "555" not in str(seen)  # the number itself is not audited
+    _run(scenario)
+
+
+def test_a_failed_settings_read_after_the_request_still_answers_call_now(_require_mongo, number_on, monkeypatch):
+    async def scenario(db, call):
+        await _save(call, emergency_phone="555 010 2000")
+        real = help_.settings
+        calls = {"n": 0}
+
+        async def flaky(db_, barn_id):
+            calls["n"] += 1
+            if calls["n"] > 1:  # the request's own settings read works; the number's read fails
+                raise RuntimeError("settings unavailable")
+            return await real(db_, barn_id)
+        monkeypatch.setattr(help_, "settings", flaky)
+        sent = await call(JO, "POST", "/api/care-help/requests", json=_help())
+        assert sent.status_code == 200 and "call_now" in sent.json() and "call_now_number" not in sent.json()
     _run(scenario)
 
 
