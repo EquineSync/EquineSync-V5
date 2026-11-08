@@ -1,0 +1,159 @@
+import React from "react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import LessonOpeningsEditor from "./LessonOpeningsEditor";
+import { api } from "../lib/api";
+
+// FF-15-R001 standing holds: hold a rider in an opening every week, and record a hold's last week.
+jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), patch: jest.fn() }, activeBarn: { get: () => null } }));
+
+const riders = [{ id: "r2", full_name: "Ben" }, { id: "r1", full_name: "Ada" }];
+const trainer = { id: "t1", role: "trainer" };
+const opening = { id: "lop_1", version: 4, trainer_user_id: "t1", trainer_name: "Tess", weekday: 1, start: "16:00", duration_min: 45,
+  valid_from: "2026-11-10", valid_to: null, audience: { kind: "riders", rider_ids: ["r1"] }, notice_hours: 24, horizon_days: 14,
+  status: "active", blackout_dates: [], commitments: [] };
+const held = { id: "lsc_1", version: 2, rider_id: "r1", starts_on: "2026-11-17", ends_on: null, status: "active" };
+let listed;
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  listed = [opening];
+  api.get.mockImplementation(() => Promise.resolve({ data: { openings: listed } }));
+});
+
+async function row() {
+  render(<LessonOpeningsEditor riders={riders} staff={[]} user={trainer} />);
+  return screen.findByTestId("lesson-opening-lop_1");
+}
+
+const holdButton = (item) => within(item).getByRole("button", { name: /Hold weekly|Send again/ });
+const firstWeek = (item) => within(item).getByLabelText("First week");
+
+test("holding a rider sends the rider and first week, and offers only the opening's riders", async () => {
+  const item = await row();
+  const select = within(item).getByLabelText("Rider to hold");
+  expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Ada"]);
+  expect(holdButton(item)).toBeDisabled();                          // no first week yet
+  expect(firstWeek(item)).toHaveAttribute("min", "2026-11-10");
+  fireEvent.change(firstWeek(item), { target: { value: "2026-11-24" } });
+  api.post.mockResolvedValue({ data: {} });
+  listed = [{ ...opening, version: 5, commitments: [{ ...held, starts_on: "2026-11-24" }] }];
+  await userEvent.click(holdButton(item));
+  expect(api.post).toHaveBeenCalledWith("/lesson-openings/lop_1/commitments",
+    { request_id: expect.any(String), rider_id: "r1", starts_on: "2026-11-24" }, expect.anything());
+  expect(await screen.findByRole("status")).toHaveTextContent("Held every week for Ada from Nov 24, 2026.");
+  expect(await within(item).findByText("Held every week for Ada from Nov 24, 2026.")).toBeInTheDocument();
+  expect(within(item).getByText(/Other families don't see a held time; the rider's own family sees it under Your standing times\./)).toBeInTheDocument();
+});
+
+test("an opening for every rider offers every rider, and the choice is sent", async () => {
+  listed = [{ ...opening, audience: { kind: "all_riders" }, valid_to: "2027-03-02" }];
+  const item = await row();
+  const select = within(item).getByLabelText("Rider to hold");
+  expect(within(select).getAllByRole("option").map((option) => option.textContent)).toEqual(["Ben", "Ada"]);
+  expect(firstWeek(item)).toHaveAttribute("max", "2027-03-02");
+  await userEvent.selectOptions(select, "r1");
+  fireEvent.change(firstWeek(item), { target: { value: "2026-11-24" } });
+  api.post.mockResolvedValue({ data: {} });
+  await userEvent.click(holdButton(item));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1].rider_id).toBe("r1");
+});
+
+test("an opening whose named riders aren't listed here offers no hold", async () => {
+  listed = [{ ...opening, audience: { kind: "riders", rider_ids: ["r9"] } }];
+  const item = await row();
+  expect(within(item).queryByLabelText("Rider to hold")).not.toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "Hold weekly" })).not.toBeInTheDocument();
+});
+
+test("a lost reply freezes the hold and sends it again unchanged; a refusal ends it", async () => {
+  const item = await row();
+  fireEvent.change(firstWeek(item), { target: { value: "2026-11-24" } });
+  api.post.mockRejectedValueOnce(new Error("Network Error"));
+  await userEvent.click(holdButton(item));
+  expect(await screen.findByRole("alert")).toHaveTextContent("We could not confirm that. Send it again; it will not be done twice.");
+  expect(firstWeek(item)).toBeDisabled();
+  expect(within(item).getByLabelText("Rider to hold")).toBeDisabled();
+  expect(holdButton(item)).toHaveTextContent("Send again");
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: "opening_taken", message: "Another rider holds weeks of this opening from that date." } } } });
+  await userEvent.click(holdButton(item));
+  const alert = await screen.findByText("Another rider holds weeks of this opening from that date.");
+  expect(alert).toHaveClass("text-equine-clay");
+  const [first, second] = api.post.mock.calls.map(([, body]) => body);
+  expect(second).toEqual(first);
+  await waitFor(() => expect(firstWeek(item)).toBeEnabled());
+  expect(holdButton(item)).toHaveTextContent("Hold weekly");
+  api.post.mockResolvedValue({ data: {} });
+  await userEvent.click(holdButton(item));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[2][1].request_id).not.toBe(first.request_id);   // a new try is a new request
+});
+
+test("ending a hold sends its version and last week", async () => {
+  listed = [{ ...opening, commitments: [held] }];
+  const item = await row();
+  const hold = within(item).getByTestId("lesson-hold-lsc_1");
+  const end = within(hold).getByRole("button", { name: "End hold" });
+  const last = within(hold).getByLabelText("Last week held");
+  expect(end).toBeDisabled();
+  expect(last).toHaveAttribute("min", "2026-11-17");
+  fireEvent.change(last, { target: { value: "2026-11-10" } });     // before the hold starts
+  expect(end).toBeDisabled();
+  fireEvent.change(last, { target: { value: "2026-12-15" } });
+  api.post.mockResolvedValue({ data: {} });
+  listed = [{ ...opening, version: 5, commitments: [{ ...held, version: 3, status: "ended", ends_on: "2026-12-15" }] }];
+  await userEvent.click(end);
+  expect(api.post).toHaveBeenCalledWith("/lesson-standing-commitments/lsc_1/end",
+    { request_id: expect.any(String), version: 2, ends_on: "2026-12-15" }, expect.anything());
+  expect(await screen.findByRole("status")).toHaveTextContent("Hold ended. Ada's last week is Dec 15, 2026.");
+  expect(await within(item).findByText("Held every week for Ada from Nov 17, 2026 until Dec 15, 2026.")).toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "End hold" })).not.toBeInTheDocument();   // an ended hold has nothing to end
+});
+
+test("the first week of a hold can be its last", async () => {
+  listed = [{ ...opening, commitments: [held] }];
+  const item = await row();
+  fireEvent.change(within(item).getByLabelText("Last week held"), { target: { value: "2026-11-17" } });
+  expect(within(item).getByRole("button", { name: "End hold" })).toBeEnabled();
+});
+
+test("a lost reply freezes the end and sends it again unchanged", async () => {
+  listed = [{ ...opening, commitments: [held] }];
+  const item = await row();
+  fireEvent.change(within(item).getByLabelText("Last week held"), { target: { value: "2026-12-15" } });
+  api.post.mockRejectedValueOnce({ response: { status: 503 } });
+  await userEvent.click(within(item).getByRole("button", { name: "End hold" }));
+  await screen.findByText(/it will not be done twice/);
+  expect(within(item).getByLabelText("Last week held")).toBeDisabled();
+  api.post.mockResolvedValue({ data: {} });
+  await userEvent.click(within(item).getByRole("button", { name: "Send again" }));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1]).toEqual(api.post.mock.calls[0][1]);
+});
+
+test("a hold with a last week already set, or ended, offers no end", async () => {
+  listed = [{ ...opening, commitments: [{ ...held, ends_on: "2027-01-05" }, { ...held, id: "lsc_2", status: "ended", ends_on: "2027-02-02", starts_on: "2027-01-12" }] }];
+  const item = await row();
+  expect(within(item).getByText("Held every week for Ada from Nov 17, 2026 until Jan 5, 2027.")).toBeInTheDocument();
+  expect(within(item).queryByRole("button", { name: "End hold" })).not.toBeInTheDocument();
+  expect(within(item).getByText(/Weeks after a hold's last week open up again\./)).toBeInTheDocument();
+});
+
+test("holding and ending wait while the row's change form is open, and while anything is being sent", async () => {
+  listed = [{ ...opening, audience: { kind: "all_riders" }, commitments: [held] }];
+  const item = await row();
+  fireEvent.change(firstWeek(item), { target: { value: "2027-01-05" } });
+  fireEvent.change(within(item).getByLabelText("Last week held"), { target: { value: "2026-12-15" } });
+  await userEvent.click(within(item).getByRole("button", { name: "Change" }));
+  expect(holdButton(item)).toBeDisabled();
+  expect(within(item).getByRole("button", { name: "End hold" })).toBeDisabled();
+  await userEvent.click(within(item).getByRole("button", { name: "Cancel" }));
+  expect(holdButton(item)).toBeEnabled();
+  let answer;
+  api.post.mockImplementation(() => new Promise((resolve) => { answer = resolve; }));
+  await userEvent.click(holdButton(item));
+  expect(within(item).getByRole("button", { name: "End hold" })).toBeDisabled();
+  answer({ data: {} });
+  await screen.findByRole("status");
+});
