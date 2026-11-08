@@ -1,0 +1,192 @@
+"""Founder, 8 Nov 2026 (item 10): the owner's care page lists the medication given, with "who (name and profile type),
+name of medication or supplement, dose size, timestamp, and any notes (if added)". Read from the task path
+(core.care_dose_list), behind CARE_OWNER_DOSE_LIST_ENABLED; an active lessee is not offered it (not answered).
+Fake DB, no network, no Mongo.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from core import care_dose_list, care_note_release
+from test_owner_side_lessee import LESSEE, _leased
+from test_owner_sees_everything import MANAGER, OWNER, REMOVED_TRAINER, _client, _db
+
+PATH = "/api/horse-ledger/h-bella/medications-given"
+GROOM = {"id": "groom-1", "role": "groom", "barn_id": "barn-1", "email": "gina@x.test", "full_name": "Gina Groom"}
+VISITOR = {"id": "vis-1", "role": "horse_owner", "barn_id": "barn-2", "email": "vic@x.test", "full_name": "Vic Visiting"}
+NO_NAME = {"id": "anon-1", "role": "groom", "barn_id": "barn-1", "email": "secret@x.test"}
+
+
+def _at(hours_ago: float) -> str:
+    return (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+
+
+def _dose(db, cid, *, outcome="done", hours_ago=2.0, notes=None, reason=None, by="groom-1", horse="h-bella",
+          event_type=None, category="medication", payload=None, voided=False, corrected=False, **event_extra):
+    event_type = event_type or ("task.skipped" if outcome in ("skipped", "refused") else "task.completed")
+    when = _at(hours_ago)
+    db.task_events.rows.append({
+        "id": f"ev-{cid}", "tenant_id": "default", "barn_id": "barn-1", "event_type": event_type,
+        "task_id": f"task-{cid}", "category": category, "actor_user_id": by, "subject_horse_ids": [horse],
+        "occurred_at": when, **event_extra,
+        "payload_snapshot": {"title": "Evening bute", "priority": "normal", "scheduled_at": when,
+                             "payload": payload if payload is not None else
+                             {"med_name": "Bute", "dose": 2, "unit": "g", "route": "oral"},
+                             "outcome": outcome, "completion_id": cid, "notes": notes, "completed_at": when}})
+    db.task_completions.rows.append({
+        "id": cid, "tenant_id": "default", "barn_id": "barn-1", "task_id": f"task-{cid}", "completed_by_user_id": by,
+        "completed_at": when, "outcome": "done" if corrected else outcome, "notes": notes,
+        "payload_actual": {"reason": reason} if reason else {}, "voided": voided,
+        **({"corrected_at": when, "original_outcome": outcome} if corrected else {})})
+
+
+def _world(*doses, **kwargs):
+    db = _db()
+    db.users.rows += [dict(GROOM), dict(VISITOR), dict(NO_NAME)]
+    for cid in doses:
+        _dose(db, cid, **kwargs)
+    return db
+
+
+def _items(db, user):
+    r = _client(db, user).get(PATH)
+    assert r.status_code == 200, r.text
+    return {row["id"]: row for row in r.json()["items"]}
+
+
+@pytest.fixture(autouse=True)
+def _on(monkeypatch):
+    monkeypatch.setenv(care_dose_list.ENV, "1")
+    monkeypatch.delenv("CARE_NOTES_RELEASE_FROM", raising=False)  # the notes release is off unless a test sets it
+
+
+def test_the_switch_starts_off_and_answers_404_for_everyone(monkeypatch):
+    monkeypatch.delenv(care_dose_list.ENV)
+    db = _world("c1")
+    for user in (OWNER, MANAGER):
+        assert _client(db, user).get(PATH).status_code == 404
+    assert care_dose_list.enabled({}) is False
+
+
+def test_the_owner_sees_who_what_how_much_when_and_the_note():
+    row = _items(_world("c1", notes="Took it in applesauce"), OWNER)["c1"]
+    assert row["medication"] == "Bute" and row["dose"] == "2" and row["unit"] == "g" and row["route"] == "oral"
+    assert row["given_by"] == {"name": "Gina Groom", "profile_type": "Groom"}
+    assert row["outcome"] == "done" and row["corrected"] is False and row["time_known"] is True
+    assert row["given_at"] and row["recorded_at"] and row["notes"] == "Took it in applesauce"
+
+
+def test_a_supplement_or_untitled_dose_falls_back_to_the_task_title():
+    db = _world()
+    _dose(db, "c1", payload={"dose": "1 scoop"})
+    row = _items(db, OWNER)["c1"]
+    assert row["medication"] == "Evening bute" and row["dose"] == "1 scoop" and row["unit"] is None
+
+
+def test_a_refusal_is_listed_and_its_typed_text_waits_for_the_notes_release():
+    db = _world()
+    _dose(db, "c1", outcome="refused", reason="Spat it out", notes="PRIVATE note")
+    row = _items(db, OWNER)["c1"]
+    assert row["outcome"] == "refused"
+    assert "notes" not in row and "reason" not in row and "notes_state" not in row
+    assert "PRIVATE" not in str(row) and "Spat" not in str(row)
+
+
+def test_after_the_release_a_current_refusal_shows_its_reason_and_a_legacy_one_is_under_review(monkeypatch):
+    monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", _at(5))
+    db = _world()
+    _dose(db, "new", outcome="refused", reason="Spat it out", hours_ago=1)
+    _dose(db, "old", outcome="refused", reason="PRIVATE legacy", hours_ago=30)
+    rows = _items(db, OWNER)
+    assert rows["new"]["reason"] == "Spat it out"
+    assert rows["old"].get("notes_state") == care_note_release.UNDER_REVIEW and "PRIVATE" not in str(rows["old"])
+
+
+def test_a_note_the_barn_kept_as_a_staff_note_never_reaches_the_owner_even_on_a_given_dose(monkeypatch):
+    monkeypatch.setenv("CARE_NOTES_RELEASE_FROM", _at(50))
+    db = _world()
+    _dose(db, "c1", notes="PRIVATE kept", **{care_note_release.REVIEW_FIELD: {"state": "moved"}})
+    row = _items(db, OWNER)["c1"]
+    assert "PRIVATE" not in str(row) and "notes_state" not in row
+    assert _items(db, MANAGER)["c1"]["notes"] == "PRIVATE kept"  # staff keep it
+
+
+def test_staff_read_every_dose_with_its_text():
+    db = _world()
+    _dose(db, "c1", outcome="refused", reason="Spat it out", notes="Try again at 8")
+    row = _items(db, MANAGER)["c1"]
+    assert row["reason"] == "Spat it out" and row["notes"] == "Try again at 8"
+
+
+def test_a_voided_dose_is_left_out_and_a_corrected_one_shows_its_outcome_now():
+    db = _world()
+    _dose(db, "void", voided=True)
+    _dose(db, "fixed", outcome="refused", corrected=True)
+    rows = _items(db, OWNER)
+    assert "void" not in rows
+    assert rows["fixed"]["outcome"] == "done" and rows["fixed"]["corrected"] is True
+
+
+def test_a_partial_dose_is_listed_as_partial():
+    db = _world()
+    _dose(db, "c1", outcome="partial", event_type="task.partial_recorded")
+    assert _items(db, OWNER)["c1"]["outcome"] == "partial"
+
+
+def test_only_this_horses_medication_in_the_window_newest_first():
+    db = _world()
+    _dose(db, "recent", hours_ago=1)
+    _dose(db, "earlier", hours_ago=10)
+    _dose(db, "too-old", hours_ago=24 * 31)
+    _dose(db, "other-horse", horse="h-other")
+    _dose(db, "feed", category="feed")
+    r = _client(db, OWNER).get(PATH)
+    assert [row["id"] for row in r.json()["items"]] == ["recent", "earlier"]
+    assert [row["id"] for row in _client(db, OWNER).get(PATH, params={"days": 40}).json()["items"]] == [
+        "recent", "earlier", "too-old"]
+    assert [row["id"] for row in _client(db, OWNER).get(PATH, params={"limit": 1}).json()["items"]] == ["recent"]
+
+
+def test_a_dose_synced_late_is_placed_when_it_was_given():
+    db = _world()
+    _dose(db, "late", hours_ago=0.5)
+    db.task_events.rows[-1]["payload_snapshot"]["completed_at"] = _at(20)  # given 20h ago, sent just now
+    _dose(db, "mid", hours_ago=5)
+    assert [row["id"] for row in _client(db, OWNER).get(PATH).json()["items"]] == ["mid", "late"]
+
+
+def test_a_giver_working_here_by_membership_is_named_by_their_role_here_and_an_email_is_never_a_name():
+    db = _world()
+    db.account_memberships.rows.append({"_id": 1, "user_id": "vis-1", "barn_id": "barn-1", "account_type": "facility",
+                                        "membership_status": "active", "role": "trainer", "source": "invite"})
+    _dose(db, "by-visitor", by="vis-1")
+    _dose(db, "by-anon", by="anon-1")
+    rows = _items(db, OWNER)
+    assert rows["by-visitor"]["given_by"] == {"name": "Vic Visiting", "profile_type": "Trainer"}
+    assert rows["by-anon"]["given_by"] == {"name": None, "profile_type": "Groom"}
+    assert "secret@x.test" not in str(rows)
+
+
+def test_a_lessee_is_not_offered_the_list():
+    db = _leased(_world("c1"), "h-bella")
+    assert _client(db, LESSEE).get(PATH).status_code == 403
+
+
+def test_someone_who_speaks_for_the_horse_reads_the_owner_view(monkeypatch):
+    async def speaks(db, user, horse, barn_id):
+        return user["id"] == LESSEE["id"]
+    monkeypatch.setattr("core.care_item_instructions.speaks_for_horse", speaks)
+    db = _world()
+    db.users.rows.append(dict(LESSEE))
+    _dose(db, "c1", outcome="refused", reason="PRIVATE")
+    rows = _items(db, LESSEE)
+    assert rows["c1"]["outcome"] == "refused" and "PRIVATE" not in str(rows)
+
+
+def test_a_removed_custodian_and_another_barn_get_404():
+    db = _world("c1")
+    assert _client(db, REMOVED_TRAINER).get(PATH).status_code == 404
+    outsider = {**MANAGER, "id": "mgr-9", "barn_id": "barn-2"}
+    assert _client(db, outsider).get(PATH).status_code == 404
