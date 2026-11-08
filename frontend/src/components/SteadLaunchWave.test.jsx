@@ -141,6 +141,29 @@ test("opening the app from a notification ends it at once", async () => {
   expect(mockRemoved).toBeGreaterThan(0);
 });
 
+test("the notification listener is removed as soon as the wave is over", async () => {
+  mockTapListeners = [];
+  render(<SteadLaunchWave env={ON} />);
+  for (let i = 0; i < 5 && mockTapListeners.length === 0; i += 1) {
+    await act(async () => { await Promise.resolve(); });
+  }
+  expect(mockTapListeners.length).toBe(1);
+  expect(mockRemoved).toBe(0);
+  act(() => { jest.advanceTimersByTime(WAVE_SEQUENCE.length * FRAME_MS + FADE_MS); });
+  expect(screen.queryByTestId("stead-launch-wave")).toBeNull();
+  expect(mockRemoved).toBe(1);
+});
+
+test("a wave that is gone before the plugin loads adds no listener", async () => {
+  mockTapListeners = [];
+  const { unmount } = render(<SteadLaunchWave env={ON} />);
+  unmount();
+  for (let i = 0; i < 5; i += 1) {
+    await act(async () => { await Promise.resolve(); });
+  }
+  expect(mockTapListeners.length).toBe(0);
+});
+
 test("a store that refuses writes means no wave, not a wave on every start", () => {
   const spy = jest.spyOn(Storage.prototype, "setItem").mockImplementation(() => { throw new Error("full"); });
   try {

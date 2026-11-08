@@ -209,9 +209,11 @@ def test_wave_frames_are_derived_from_the_accessioned_strip(tmp_path):
     """The three launch-wave poses in the component directory are what
     backend/scripts/stead_wave_frames.py derives from the accessioned V0.3.1
     wave strip, so the shipped frames trace to the founder's artwork. Pixels
-    are compared, within one level per channel, not file bytes: PNG
-    compression may differ by platform or Pillow build while the image does
-    not. The shipped bytes themselves are pinned by the 1.1.0 accession."""
+    are compared premultiplied (colour weighted by alpha), within one level,
+    not file bytes: PNG compression may differ by platform or Pillow build
+    while the image does not, and un-premultiplied colour at near-transparent
+    edge pixels would turn a one-level drift into a large one. The shipped
+    bytes themselves are pinned by the 1.1.0 accession."""
     import numpy as np
     from PIL import Image
     from scripts import stead_wave_frames
@@ -222,8 +224,8 @@ def test_wave_frames_are_derived_from_the_accessioned_strip(tmp_path):
     assert names == ["stead-wave-rest.png", "stead-wave-lift.png", "stead-wave-reach.png"]
     assert sorted(p.name for p in tmp_path.iterdir()) == sorted(names)
     for name in names:
-        made = np.asarray(Image.open(tmp_path / name).convert("RGBA"), dtype=np.int16)
-        shipped = np.asarray(Image.open(component / name).convert("RGBA"), dtype=np.int16)
+        made = np.asarray(Image.open(tmp_path / name).convert("RGBa"), dtype=np.int16)
+        shipped = np.asarray(Image.open(component / name).convert("RGBa"), dtype=np.int16)
         assert made.shape == shipped.shape == (360, 360, 4), name
         assert int(np.abs(made - shipped).max()) <= 1, name
 

@@ -64,10 +64,10 @@ function markPlayed(day) {
 // wave itself, or it will never see the cold-start tap.
 // Resolve with the listener handle, never the plugin object (a Capacitor
 // plugin is a thenable-looking Proxy; see native/pushRegistration.js).
-async function listenForNotificationTap(onTap) {
+async function listenForNotificationTap(onTap, stillWanted) {
   try {
     const mod = await import("@capacitor-firebase/messaging");
-    if (!mod || !mod.FirebaseMessaging) return null;
+    if (!mod || !mod.FirebaseMessaging || !stillWanted()) return null;
     const handle = await mod.FirebaseMessaging.addListener("notificationActionPerformed", onTap);
     return handle && typeof handle.remove === "function" ? { remove: () => handle.remove() } : null;
   } catch {
@@ -84,6 +84,12 @@ export function decideLaunchWave({ env = process.env, native, initialPath, now =
   return prefersReducedMotion() ? "still" : "wave";
 }
 
+function dropTapListener(ref) {
+  const h = ref.current;
+  ref.current = null;
+  if (h) h.remove();
+}
+
 function initialPathname() {
   try { return window.location.pathname; } catch { return ""; }
 }
@@ -93,6 +99,8 @@ export default function SteadLaunchWave({ env = process.env } = {}) {
   const [frame, setFrame] = useState(0);
   const [phase, setPhase] = useState(mode ? "playing" : "done");
   const timers = useRef([]);
+  const tapHandle = useRef(null);
+  const finished = useRef(mode === null);
 
   const end = useCallback(() => {
     timers.current.forEach(clearTimeout);
@@ -113,17 +121,25 @@ export default function SteadLaunchWave({ env = process.env } = {}) {
       later(() => setPhase("done"), finish + FADE_MS);
     }
     let cancelled = false;
-    let handle = null;
-    listenForNotificationTap(() => end()).then((h) => {
-      if (cancelled) { if (h) h.remove(); } else { handle = h; }
+    const wanted = () => !cancelled && !finished.current;
+    listenForNotificationTap(() => end(), wanted).then((h) => {
+      if (!h) return;
+      if (wanted()) tapHandle.current = h; else h.remove();
     });
     return () => {
       cancelled = true;
-      if (handle) handle.remove();
+      dropTapListener(tapHandle);
       timers.current.forEach(clearTimeout);
       timers.current = [];
     };
   }, [mode, end]);
+
+  // Once the wave is over, a later notification tap has nothing to end.
+  useEffect(() => {
+    if (phase !== "done") return;
+    finished.current = true;
+    dropTapListener(tapHandle);
+  }, [phase]);
 
   if (phase === "done") return null;
   const pose = mode === "still" ? "rest" : WAVE_SEQUENCE[frame];
