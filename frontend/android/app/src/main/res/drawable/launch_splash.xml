@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+Launch screen B on Android 11 and earlier. The theme's android:background is
+stretched to the window with no aspect lock, so @drawable/splash carries only
+the vertical gradient (which survives stretching) and the medallion is a
+fixed-size layer on top: the same 288dp splash_icon, 184dp disc, that the
+Android 12+ system splash shows.
+-->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:drawable="@drawable/splash" />
+    <item
+        android:width="288dp"
+        android:height="288dp"
+        android:gravity="center"
+        android:drawable="@drawable/splash_icon" />
+</layer-list>

@@ -18,15 +18,17 @@
 
     <!--
     Launch screen B (founder, 8 Nov 2026): the medallion.
-    Android 11 and earlier draw @drawable/splash, the Midnight Graphite to Slate
-    Navy gradient with the medallion. Android 12 and later always draw the system
-    splash instead, which takes one colour and one icon; without these items it
-    was ?android:colorBackground (white in light mode) and the default icon.
+    Android 11 and earlier draw android:background, @drawable/launch_splash:
+    the Midnight Graphite to Slate Navy gradient with the medallion layered on
+    top at a fixed size. Android 12 and later draw the system splash instead,
+    which takes one colour and one icon from the two items below; without them
+    it showed the platform window background (white in light mode) and the
+    launcher icon. BridgeActivity switches to AppTheme.NoActionBar itself and
+    nothing calls installSplashScreen(), so postSplashScreenTheme is not set.
     -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:background">@drawable/splash</item>
+        <item name="android:background">@drawable/launch_splash</item>
         <item name="windowSplashScreenBackground">@color/launch_background</item>
         <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>
-        <item name="postSplashScreenTheme">@style/AppTheme.NoActionBar</item>
     </style>
 </resources>
