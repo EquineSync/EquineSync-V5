@@ -4,7 +4,8 @@ behind PROVIDER_FEATURES=visit_requests (accepting also needs provider_visits).
 A visit request is never an access request (core/provider_client_requests.py
 handles those): the provider must already hold a grant on every requested
 horse. The horse's owner side (a direct owner or an owner-record person; a
-minor owner's guardian only once ``GUARDIAN_VISIT_REQUEST_SCOPE`` is named), or
+minor owner's guardian through a standing link that grants ``GUARDIAN_VISIT_REQUEST_SCOPE``, while
+``PROVIDER_FEATURES`` names ``guardian_visit_requests``: founder C20, 8 Nov 2026), or
 the barn's management in the horse's barn, asks a provider for a service, with preferred timing (the visit timing shapes:
 exact, window or day) and a date by which to answer. The provider accepts,
 which plans the visit (core/provider_visits.plan, once, under the operation id
@@ -69,9 +70,17 @@ OPEN, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "open", "accepted", "declined", "
 OWNER, MANAGEMENT = "owner", "management"   # requested_as
 SOURCE_KINDS = ("care_group_visit",)
 # The minor_safety authority scope that lets a minor owner's guardian ask a provider for a visit: a care decision,
-# not messaging (lead, 1 Nov 2026, R1). None while minor_safety has no care or decision scope: a guardian then
-# cannot ask; the barn or an adult owner can. The founder names the scope.
-GUARDIAN_VISIT_REQUEST_SCOPE: Optional[str] = None
+# not messaging (lead, 1 Nov 2026, R1). Founder C20 (8 Nov 2026): a guardian may ask. It is the scope a guardian
+# already acts as the owner under for grants (leasee_grants.GUARDIAN_GRANT_AUTHORITY_SCOPE, founder C104), and it
+# counts only while PROVIDER_FEATURES names guardian_visit_requests; off, a guardian cannot ask, and the barn or an
+# adult owner can.
+GUARDIAN_FEATURE = "guardian_visit_requests"
+GUARDIAN_VISIT_REQUEST_SCOPE = "RELATIONSHIP_ADMINISTRATION"
+
+
+def guardian_scope(env=None) -> Optional[str]:
+    """The scope a guardian's link must grant to ask, or None while guardians can't ask (the switch is off)."""
+    return GUARDIAN_VISIT_REQUEST_SCOPE if provider_features.enabled(GUARDIAN_FEATURE, env) else None
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,120}$")
 
 
@@ -127,13 +136,13 @@ def _is_management(user: Dict[str, Any], barn_id: Any) -> bool:
 async def _speaks(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     """On the horse's owner side for asking (founder, 31 Oct 2026; lead, 1 Nov): a direct owner or an owner-record
     person (core/care_item_instructions.owner_side_basis); a minor owner's guardian only through a link that stands
-    and grants GUARDIAN_VISIT_REQUEST_SCOPE, and not at all while that scope is unnamed (lead, R1)."""
+    and grants GUARDIAN_VISIT_REQUEST_SCOPE, and not at all while the guardian switch is off (lead, R1; C20)."""
     from core import care_item_instructions as cii   # at call time: test harnesses stub core modules
-    basis = await cii.owner_side_basis(db, user, horse, horse.get("barn_id") or "",
-                                       guardian_scope=GUARDIAN_VISIT_REQUEST_SCOPE)
+    scope = guardian_scope()
+    basis = await cii.owner_side_basis(db, user, horse, horse.get("barn_id") or "", guardian_scope=scope)
     if basis in (cii.OWNER_SIDE_OWNER, cii.OWNER_SIDE_RECORD):
         return True
-    return basis == cii.OWNER_SIDE_GUARDIAN and GUARDIAN_VISIT_REQUEST_SCOPE is not None
+    return basis == cii.OWNER_SIDE_GUARDIAN and scope is not None
 
 
 async def _may_request(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
