@@ -54,6 +54,23 @@ export function routeDenied(route) {
   return DENIED_ROUTE_PREFIXES.some((prefix) => path === prefix || path.startsWith(prefix));
 }
 
+// The launch wave (founder answer, 8 Nov 2026: "Yes, once a day"): the
+// four-pose wave plays once as the app's first screen after the still launch
+// screen. It has its own switch, off by default, on top of the Stead switch.
+// It is never a route surface: it plays over the app while the app loads, only
+// inside the native shell, and only when the web view starts at the shell's
+// start path. Any other first path is a link into the app or a reload
+// somewhere in it, and gets no wave. The once-a-day cap lives in the component.
+export const STEAD_LAUNCH_WAVE_FLAG = "REACT_APP_ENABLE_STEAD_LAUNCH_WAVE";
+export const LAUNCH_WAVE_START_PATHS = Object.freeze(["/"]);
+
+export function steadLaunchWaveAllowed({ native, initialPath } = {}, env = process.env) {
+  if (!steadEnabled(env)) return false;
+  if (String((env && env[STEAD_LAUNCH_WAVE_FLAG]) || "").trim().toLowerCase() !== "true") return false;
+  if (native !== true) return false;
+  return LAUNCH_WAVE_START_PATHS.includes(String(initialPath || ""));
+}
+
 export function steadAllowed({ surface, route, state } = {}, env = process.env) {
   if (!steadEnabled(env)) return false;
   if (!STEAD_SURFACES.includes(surface)) return false;

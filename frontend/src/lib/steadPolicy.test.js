@@ -75,3 +75,20 @@ test("the state denylist names stale, conflict, held writes and every serious co
     expect(steadAllowed(ok("dashboard_empty_state", { [must]: true }), ON)).toBe(false);
   }
 });
+
+test("the launch wave needs both switches, the native shell and the start path", () => {
+  const { steadLaunchWaveAllowed, STEAD_LAUNCH_WAVE_FLAG, LAUNCH_WAVE_START_PATHS } = require("./steadPolicy");
+  const both = { ...ON, [STEAD_LAUNCH_WAVE_FLAG]: "true" };
+  expect(STEAD_LAUNCH_WAVE_FLAG).toBe("REACT_APP_ENABLE_STEAD_LAUNCH_WAVE");
+  expect(LAUNCH_WAVE_START_PATHS).toEqual(["/"]);
+  expect(steadLaunchWaveAllowed({ native: true, initialPath: "/" }, both)).toBe(true);
+  expect(steadLaunchWaveAllowed({ native: true, initialPath: "/" }, ON)).toBe(false);
+  expect(steadLaunchWaveAllowed({ native: true, initialPath: "/" }, { [STEAD_LAUNCH_WAVE_FLAG]: "true" })).toBe(false);
+  expect(steadLaunchWaveAllowed({ native: true, initialPath: "/" }, { ...both, [STEAD_LAUNCH_WAVE_FLAG]: "1" })).toBe(false);
+  expect(steadLaunchWaveAllowed({ native: false, initialPath: "/" }, both)).toBe(false);
+  expect(steadLaunchWaveAllowed({ initialPath: "/" }, both)).toBe(false);
+  for (const path of ["/login", "/medications", "/dashboard", "", undefined]) {
+    expect(steadLaunchWaveAllowed({ native: true, initialPath: path }, both)).toBe(false);
+  }
+  expect(steadLaunchWaveAllowed(undefined, both)).toBe(false);
+});

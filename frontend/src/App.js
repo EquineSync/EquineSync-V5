@@ -3,6 +3,7 @@ import BillingResponsibilities from "./pages/BillingResponsibilities";
 import TrainerBillingAgreements from "./pages/TrainerBillingAgreements";
 import { InputRecoveryProvider } from "./context/InputRecoveryContext";
 import { isNativeShell } from "./lib/nativeShell";
+import SteadLaunchWave from "./components/stead/SteadLaunchWave";
 import React, { useEffect, useRef, useState } from "react";
 import "./App.css";
 import "./index.css";
@@ -301,6 +302,7 @@ const BN17D_DIRECT_ROUTE_ROLES = {
 function App() {
   return (
     <div className="App">
+      <SteadLaunchWave />
       <BrowserRouter>
         <AuthProvider>
           <InputRecoveryProvider>

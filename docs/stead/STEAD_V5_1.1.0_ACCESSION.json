@@ -1,0 +1,54 @@
+{
+  "accessioned_at": "2026-11-08T21:53:27.002588+00:00",
+  "artifact_root": "frontend/src/components/stead",
+  "component": "Stead",
+  "decision": "FD-2026-09-09-04",
+  "file_count": 8,
+  "files": [
+    {
+      "bytes": 2499,
+      "path": "Stead.jsx",
+      "sha256": "a7eb17893f63df1e98fbdc2b6d5dfbf54b801c98b997e01f48479726087dea7e"
+    },
+    {
+      "bytes": 4031,
+      "path": "SteadLaunchWave.jsx",
+      "sha256": "54ca689d3f0b7de3de4cd5f639867b20d87ab18b7a6a31bca2ddf37a104778d0"
+    },
+    {
+      "bytes": 111409,
+      "path": "stead-default.png",
+      "sha256": "766c8f6a73617a5fd17d192719a36868f720ee8f3a3d3199d6809d01864512c5"
+    },
+    {
+      "bytes": 883,
+      "path": "stead-launch-wave.css",
+      "sha256": "0a86fab12cb3b81470b228a0023e2996ea989b5529ab5d4d49c704ef033b046d"
+    },
+    {
+      "bytes": 126119,
+      "path": "stead-wave-lift.png",
+      "sha256": "6cb620480aed60fed8129ef8e3c5cc88a33787df9a01ed0b3522ef4d99b161ee"
+    },
+    {
+      "bytes": 125441,
+      "path": "stead-wave-reach.png",
+      "sha256": "4f58fa03fad64d68182f524e1ae86b789a5b490fe6235cfe86a59f2ca6250aa5"
+    },
+    {
+      "bytes": 127761,
+      "path": "stead-wave-rest.png",
+      "sha256": "98a1a78c439e30f7b3afacaa867fb6edb39609ad29a89733bff681906b75d4db"
+    },
+    {
+      "bytes": 662,
+      "path": "stead.css",
+      "sha256": "875652d1a1e299553d03abdfde24adad21bc4ed4034027dcb1b1c5dc0cb0ad9d"
+    }
+  ],
+  "manifest_sha256": "ef62b2a0d2f5bafd66327863e9ef7cffbebd4be56135a6418024b0b2be54ac5f",
+  "note": "Accessioned by exact bytes per FD-2026-09-09-04; any change to the artifact is a new accession.",
+  "supersession": "lifted",
+  "total_bytes": 498805,
+  "version": "1.1.0"
+}
