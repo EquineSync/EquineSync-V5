@@ -150,7 +150,7 @@ export default function Integrations() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading integrations...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading integrations...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -174,7 +174,7 @@ export default function Integrations() {
                     </div>
                     <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                   </div>
-                  <div className="text-[12px] text-equine-inkSoft mb-4 capitalize">Provider state: {labelFor(item.status)}</div>
+                  <div className="text-[12px] text-equine-inkMuted mb-4 capitalize">Provider state: {labelFor(item.status)}</div>
                   {item.provider === "google_calendar" && (
                     // FF-40-R003: export is the only direction built; nothing is read back.
                     <div className="text-[12px] text-equine-inkMuted -mt-2 mb-4" data-testid="integrations-google-calendar-direction">
@@ -221,7 +221,7 @@ export default function Integrations() {
             <Empty>
               <Plug strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
               <div className="font-display text-2xl text-equine-ivory mb-1">No connection records</div>
-              <div className="text-[13px] text-equine-platinum/60 mb-4">Add a provider record when a barn is ready to configure credentials with its provider.</div>
+              <div className="text-[13px] text-equine-inkMuted mb-4">Add a provider record when a barn is ready to configure credentials with its provider.</div>
               <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="integrations-empty-add">
                 <Plus className="w-4 h-4" /> Add first connection
               </button>
