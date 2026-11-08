@@ -181,8 +181,15 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
   };
   // A hold or end on this row waiting on Send again may have landed and moved the version, so Change waits for it.
   const holdUnsure = (row) => Boolean(unsure[`hold:${row.id}`]) || (row.commitments || []).some((held) => unsure[`end-hold:${held.id}`]);
+  const shownHold = (row) => (unsure[`hold:${row.id}`] && attempts.current[`hold:${row.id}`]) || holdDraft(row);
+  const holdChoices = (row) => {
+    const shown = shownHold(row);
+    const listed = holdable(row);
+    return shown.rider_id && !listed.some((rider) => rider.id === shown.rider_id)
+      ? [...listed, { id: shown.rider_id, full_name: riderName(shown.rider_id) }] : listed;
+  };
   const hold = (row) => {
-    const draft = holdDraft(row);
+    const draft = shownHold(row);
     send(`hold:${row.id}`, (payload) => api.post(`/lesson-openings/${encodeURIComponent(row.id)}/commitments`, payload, requestConfig),
       { rider_id: draft.rider_id, starts_on: draft.starts_on }, `Held every week for ${riderName(draft.rider_id)} from ${day(draft.starts_on)}.`,
       () => setHolding((all) => without(all, row.id)));
@@ -213,7 +220,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
               </p>
               {(row.commitments || []).map((held) => <div key={held.id} className="mt-1" data-testid={`lesson-hold-${held.id}`}>
                 <p className="text-sm">Held every week for {riderName(held.rider_id)} from {day(held.starts_on)}{held.ends_on ? ` until ${day(held.ends_on)}` : ""}.</p>
-                {!held.ends_on && <div className="mt-1">
+                {(!held.ends_on || unsure[`end-hold:${held.id}`]) && <div className="mt-1">
                   <label className="inline-block"><span className="text-sm text-equine-inkMuted">Hold until</span>
                     <input className="block mt-1" type="date" min={held.starts_on} value={ending[held.id] || ""} disabled={Boolean(unsure[`end-hold:${held.id}`])}
                       onChange={(event) => { const value = event.target.value; setEnding((all) => ({ ...all, [held.id]: value })); }} /></label>
@@ -226,12 +233,12 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
               {(holdable(row).length > 0 || unsure[`hold:${row.id}`]) && <fieldset className="mt-3" disabled={Boolean(unsure[`hold:${row.id}`])}>
                 <legend className="text-sm text-equine-inkMuted">Hold a rider every week. Only one rider holds it at a time. Other families don't see a held time; the rider's own family sees it under Your standing times.</legend>
                 <label className="inline-block mt-1"><span className="text-sm text-equine-inkMuted">Rider to hold</span>
-                  <select className="block mt-1" value={holdDraft(row).rider_id}
+                  <select className="block mt-1" value={shownHold(row).rider_id}
                     onChange={(event) => { const value = event.target.value; setHolding((all) => ({ ...all, [row.id]: { ...holdDraft(row), rider_id: value } })); }}>
-                    {holdable(row).map((rider) => <option key={rider.id} value={rider.id}>{rider.full_name}</option>)}
+                    {holdChoices(row).map((rider) => <option key={rider.id} value={rider.id}>{rider.full_name}</option>)}
                   </select></label>
                 <label className="inline-block mt-1 ml-2"><span className="text-sm text-equine-inkMuted">Hold from</span>
-                  <input className="block mt-1" type="date" min={row.valid_from} max={row.valid_to || undefined} value={holdDraft(row).starts_on}
+                  <input className="block mt-1" type="date" min={row.valid_from} max={row.valid_to || undefined} value={shownHold(row).starts_on}
                     onChange={(event) => { const value = event.target.value; setHolding((all) => ({ ...all, [row.id]: { ...holdDraft(row), starts_on: value } })); }} /></label>
               </fieldset>}
               {(holdable(row).length > 0 || unsure[`hold:${row.id}`]) && <button className="btn-secondary mt-2" type="button"
