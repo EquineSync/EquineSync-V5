@@ -193,7 +193,7 @@ export default function LessonOpeningsEditor({ riders = [], staff = [], user }) 
               {(row.commitments || []).length > 0 && <p className="text-sm text-equine-inkMuted">While a rider holds it, its day, time and length can't change and it can't be archived.</p>}
               <div className="mt-3">
                 <p className="text-sm text-equine-inkMuted">A day off here hides {row.trainer_name || "this trainer"}'s times that day, and stops new requests for it,
-                  across all their openings while this one is active. A request already waiting isn't changed.</p>
+                  across all their openings while this one is active. A request already waiting for that day can't be approved while the day off stands.</p>
                 {(row.blackout_dates || []).length > 0 && <ul className="mt-1">
                   {row.blackout_dates.map((date) => <li key={date}>{day(date)} <button className="underline ml-2" type="button" disabled={busy || Boolean(editing[row.id])}
                     aria-label={`Remove day off ${day(date)}`} onClick={() => removeDayOff(row, date)}>Remove</button></li>)}
