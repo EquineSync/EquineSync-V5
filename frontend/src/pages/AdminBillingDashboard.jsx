@@ -2,8 +2,7 @@
 // ---------------------------------------------------------------------------
 // Read-only operational view over the Phase 15 subscription estate. Gated at
 // the route level by ROLE_GROUPS.admin and at every API call by the backend
-// `admin:access` capability. No mutating actions live here (role-elevation
-// has its own surface inside AdminReviewQueue.jsx).
+// `admin:access` capability. No mutating actions live here.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { RefreshCw, AlertTriangle, Search, ChevronRight, X } from "lucide-react";
