@@ -1,8 +1,8 @@
 // Phase 15.E — Platform-admin Billing Dashboard
 // ---------------------------------------------------------------------------
-// Read-only operational view over the Phase 15 subscription estate. Gated at
-// the route level by ROLE_GROUPS.admin and at every API call by the backend
-// `admin:access` capability. No mutating actions live here.
+// Read-only operational view over the Phase 15 subscription estate. Not routed:
+// /admin/billing redirects to /admin/portal/billing. Every API call it makes is
+// gated by the backend `admin:access` capability. No mutating actions live here.
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { RefreshCw, AlertTriangle, Search, ChevronRight, X } from "lucide-react";
