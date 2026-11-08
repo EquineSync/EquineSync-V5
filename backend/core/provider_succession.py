@@ -301,14 +301,17 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
 
 
 async def mine(db, user: Dict[str, Any]) -> Dict[str, Any]:
-    """The provider's own handovers, with each request's state (no owner ids)."""
+    """The provider's own handovers, with each request's state (no owner ids), and whether START is offered: with
+    succession_naming on, while none is open or taking effect and they hold horse grants to hand over."""
     rows = await db[SUCCESSIONS].find({"predecessor_user_id": user.get("id")}, {"_id": 0, "open_key": 0}) \
         .sort("created_at", -1).to_list(50)
     out = []
     for row in rows:
         reqs = await db[REQUESTS].find({"succession_id": row["id"]}, {"_id": 0}).to_list(1000)
         out.append({**row, "requests": [_request_view(r) for r in reqs]})
-    return {"items": out}
+    busy = any(row.get("status") in (OPEN, HANDING_OVER) for row in rows)
+    can_start = naming_enabled() and is_provider_user(user) and not busy and bool(await provider_grants(db, user))
+    return {"items": out, "can_start": can_start}
 
 
 async def received(db, user: Dict[str, Any]) -> Dict[str, Any]:

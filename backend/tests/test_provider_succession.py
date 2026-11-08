@@ -1501,3 +1501,17 @@ def test_naming_notices_open_the_horses_handover_panel_for_an_owner():
         sent = {"event_type": event, "link": None, "subject_horse_ids": ["su-h1"]}   # a guardian's copy carries none
         for role in ("horse_owner", "parent"):
             assert link_for(sent, {"role": role}) == ("/owner/horses/su-h1#provider-handover", "Review"), (event, role)
+
+
+def test_start_is_offered_only_with_naming_on_nothing_open_and_horses_to_hand_over(client, isolated_app_database, enabled,
+                                                                                   monkeypatch):
+    db = seed(isolated_app_database)
+    offered = lambda uid=VET: client.get(START, headers=h(uid)).json()["can_start"]
+    assert offered() is False                                                        # naming off
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession,succession_naming")
+    assert offered() is True
+    assert offered(NEXT) is False                                                     # nothing to hand over
+    made = unnamed(client).json()
+    assert offered() is False                                                         # one is open
+    client.post(f"{START}/{made['id']}/cancel", headers=h(VET))
+    assert offered() is True
