@@ -327,3 +327,39 @@ def test_the_owners_attribution_takes_the_raw_author_fields_off_the_row(client, 
     (row,) = page.json()["visible_sections"]["health"]["vet_records_recent"]
     assert row["attribution"]["role"] == "barn_manager"
     assert not set(authorship.AUTHOR_FIELDS) & set(row), row
+
+
+def test_the_recording_barns_own_manager_never_reads_the_role_or_organisation(client, isolated_app_database, monkeypatch):
+    """Switch on, the barn that recorded the rows keeps the id and name as before, and nothing new."""
+    db = isolated_app_database
+    _seed(db, client)
+    _signed_everywhere(db, "h_adult")
+    monkeypatch.setenv("HLC_FEATURES", authorship.FEATURE)
+    staff = _headers("manager", "barn_manager")
+    responses = [client.get("/api/horse-ledger/h_adult", headers=staff),
+                 client.get("/api/horse-ledger/h_adult/owner-summary", headers=staff),
+                 *[client.get(f"/api/{p}?horse_id=h_adult", headers=staff) for p in ("medications", "vet-records", "injuries")]]
+    for response in responses:
+        assert response.status_code == 200, response.text
+        assert "Mia Manager" in response.text   # their own barn's rows keep the name, as before 14d
+        assert "created_by_org" not in response.text and "created_by_role" not in response.text
+        assert "attribution" not in response.text
+
+
+def test_a_second_move_keeps_the_first_barns_author(client, isolated_app_database, monkeypatch):
+    """A to B to C: the copy at B has no author, so the copy at C reads the one kept at the first move."""
+    db = isolated_app_database
+    _seed(db, client)
+    _move(db)   # A (BARN) to B (NEW_BARN), the owner and horse now at B
+    db.barns.insert_one({"id": "barn_c103_c", "name": "Third", "status": "active", "timezone": "America/Denver"})
+    _motor(db, lambda m: horse_moves.carry_health_history(m, "h_adult", NEW_BARN, "barn_c103_c",
+                                                          now="2026-12-01T00:00:00+00:00", stamp={}))
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"barn_id": "barn_c103_c"}})
+    db.users.update_one({"id": "adult"}, {"$set": {"barn_id": "barn_c103_c"}})
+    assert db[authorship.AUTHORS].count_documents({"horse_id": "h_adult"}) == 3
+    monkeypatch.setenv("HLC_FEATURES", authorship.FEATURE)
+    page = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_at("adult", "horse_owner", "barn_c103_c"))
+    assert page.status_code == 200, page.text
+    health = page.json()["visible_sections"]["health"]
+    rows = [*health["medications"], *health["vet_records_recent"], *health["injuries_active"]]
+    assert len(rows) == 3 and all(r["attribution"]["org"] == "C103" for r in rows), rows
