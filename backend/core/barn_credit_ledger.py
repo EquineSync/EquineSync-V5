@@ -105,12 +105,16 @@ LESS_THAN = "The payer's credit with this barn is less than that amount"
 
 
 async def _consume(db, session, wid: str, cents: int, *, lot_id: Optional[str] = None,
-                   short: str = LESS_THAN, clawing_back: bool = False) -> List[Dict[str, Any]]:
+                   short: str = LESS_THAN, clawing_back: Optional[str] = None) -> List[Dict[str, Any]]:
     """Inside a transaction: take ``cents`` from the wallet's lots, oldest first, or from one named lot
     (a refund by that payment's method, a clawback of that payment). A lot whose payment came back and is
-    being clawed back is spent by nothing but that clawback. Returns what came from each lot."""
+    being clawed back is spent by nothing but that clawback: ``clawing_back`` is that attempt's stamp, so
+    a hold released meanwhile is not spent, and taking the credit marks the hold as taken.
+    Returns what came from each lot."""
     query = {"wallet_id": wid, "kind": {"$in": list(LOT_KINDS)}, "remaining_cents": {"$gt": 0}}
-    if not clawing_back:
+    if clawing_back:
+        query["claw_back.attempt_at"] = clawing_back
+    else:
         query["claw_back"] = {"$exists": False}
     if lot_id:
         query["id"] = lot_id
@@ -120,8 +124,11 @@ async def _consume(db, session, wid: str, cents: int, *, lot_id: Optional[str] =
         if left <= 0:
             break
         take = min(left, int(lot["remaining_cents"]))
-        changed = await db[ENTRIES].update_one({"id": lot["id"], "remaining_cents": lot["remaining_cents"]},
-                                               {"$inc": {"remaining_cents": -take}}, session=session)
+        taken = {"$set": {"claw_back.taken_at": _now()}} if clawing_back else {}
+        changed = await db[ENTRIES].update_one(
+            {"id": lot["id"], "remaining_cents": lot["remaining_cents"],
+             **({"claw_back.attempt_at": clawing_back} if clawing_back else {})},
+            {"$inc": {"remaining_cents": -take}, **taken}, session=session)
         if changed.matched_count != 1:
             raise HTTPException(409, "The payer's credit changed meanwhile; repeat the same request")
         parts.append({"lot_id": lot["id"], "cents": take, "payment_method": lot.get("payment_method"),
@@ -142,7 +149,7 @@ async def _restore(db, session, parts: List[Dict[str, Any]]) -> None:
 
 async def _entry(db, session, *, barn_id: str, payer_user_id: str, kind: str, delta: int, source_ref: str,
                  at: str, actor_id: Optional[str], lot_id: Optional[str] = None, restore_lots=None,
-                 short: str = LESS_THAN, clawing_back: bool = False, **fields) -> Dict[str, Any]:
+                 short: str = LESS_THAN, clawing_back: Optional[str] = None, **fields) -> Dict[str, Any]:
     """Inside a transaction: one entry, its wallet change and its lots. ``delta`` is signed; a spend never
     takes the wallet (or a lot) below zero. Credit that comes in is a lot; a spend takes from lots oldest
     first (FF-34-R004 B2, lead 2 Nov) or from one named lot; a give-back restores exactly what its
@@ -685,28 +692,31 @@ async def claw_back(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dic
     if clawed is None:
         # Hold the lot first: from here nothing but this clawback spends it, so credit an unwound application
         # gives back cannot be spent, refunded or transferred before it is taken (#957 review).
-        # Every attempt stamps the hold, so a release can tell a stopped clawback from a running one.
+        # Every attempt stamps the hold in one write (keeping when it was first held), so a release can tell a
+        # stopped clawback from a running one, and the attempt goes on only while the hold carries its stamp.
         now = _now()
-        held = await db[ENTRIES].update_one({"id": lot["id"], "claw_back": {"$exists": False}},
-                                            {"$set": {"claw_back": {"payment_entry_id": payment["id"], "at": now,
-                                                                    "attempt_at": now}}})
+        held = await db[ENTRIES].update_one(
+            {"id": lot["id"], "$or": [{"claw_back": {"$exists": False}}, {"claw_back.payment_entry_id": payment["id"]}]},
+            [{"$set": {"claw_back.payment_entry_id": payment["id"], "claw_back.at": {"$ifNull": ["$claw_back.at", now]},
+                       "claw_back.attempt_at": now}}])
         if held.matched_count != 1:
-            await db[ENTRIES].update_one({"id": lot["id"], "claw_back.payment_entry_id": payment["id"]},
-                                         {"$set": {"claw_back.attempt_at": now}})
-        users =await db[ENTRIES].find({"lots.lot_id": lot["id"]}, {"_id": 0}).sort("at", -1).to_list(1000)
+            raise HTTPException(409, "This payment's credit changed meanwhile; repeat the same request")
+        users = await db[ENTRIES].find({"lots.lot_id": lot["id"]}, {"_id": 0}).sort("at", -1).to_list(1000)
         gone = [e for e in users if e["kind"] in ("transferred_out", "refunded")]
         if gone:
-            # Nothing has been unwound (this is checked before every unwind, and nothing leaves a held lot):
-            # release the hold and change nothing.
-            await db[ENTRIES].update_one({"id": lot["id"]}, {"$unset": {"claw_back": ""}})
+            # This attempt has unwound nothing (checked before every unwind, and nothing leaves a held lot), so
+            # it lets go of its hold and changes nothing. Applications an attempt unwound before a release
+            # stay unwound.
+            await db[ENTRIES].update_one({"id": lot["id"], "claw_back.attempt_at": now}, {"$unset": {"claw_back": ""}})
             raise HTTPException(409, NOT_CLAWED_BACK.format(what=", ".join(sorted({e["kind"].replace("_", " ") for e in gone}))))
         for applied in (e for e in users if e["kind"] == "applied"):
+            if not await db[ENTRIES].find_one({"id": lot["id"], "claw_back.attempt_at": now}, {"_id": 1}):
+                raise HTTPException(409, RELEASED_MEANWHILE)
             await _unapply(db, user, applied, body, record_on=record_on, current_of=current_of)
         clawed = await _write(db, barn_id=lot["barn_id"], payer_user_id=lot["payer_user_id"], kind="clawed_back",
                               delta=-int(lot["amount_cents"]), source_ref=f"clawback:{lot['id']}", at=_now(),
-                              actor_id=user["id"], lot_id=lot["id"], clawing_back=True, invoice_id=invoice["id"],
-                              payment_entry_id=payment["id"], reason=body["reason"],
-                              short="This payment's credit changed meanwhile; repeat the same request")
+                              actor_id=user["id"], lot_id=lot["id"], clawing_back=now, invoice_id=invoice["id"],
+                              payment_entry_id=payment["id"], reason=body["reason"], short=RELEASED_MEANWHILE)
         changed = True
     if returned is None:
         await record_on(invoice["id"], {"request_id": body["request_id"], "kind": "payment_returned",
@@ -719,6 +729,8 @@ async def claw_back(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dic
 
 CLAWBACK_LEASE_MINUTES = 15
 NOT_HELD = "This payment's credit is not held for a return"
+RELEASED_MEANWHILE = ("This payment's credit was released or changed meanwhile; repeat the same request to hold it "
+                      "again")
 ALREADY_TAKEN = ("This payment's credit has already been taken back; repeat the same return to finish it. "
                  "Nothing was changed.")
 
@@ -733,11 +745,11 @@ async def release_hold(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
     payment, lot, returned = await _surplus_payment(db, invoice, body["payment_entry_id"])
     if user["id"] in _beneficiaries(lot):
         raise HTTPException(403, PAYS_THEMSELVES)
-    reopened = await _reopened_by(db, lot["id"])
     done = next((r for r in lot.get("hold_releases") or []
                  if r.get("request_id") == body["request_id"] and r.get("actor_id") == user["id"]), None)
-    if done:
-        return {"state": "released", "credit": view(lot), "reopened_invoice_ids": reopened, "changed": False}
+    if done:  # the state now: a return repeated since may have held the credit again
+        return {"state": "held_again" if lot.get("claw_back") else "released", "credit": view(lot),
+                "reopened_invoice_ids": done.get("reopened_invoice_ids") or [], "changed": False}
     if returned is not None or await db[ENTRIES].find_one({"source_ref": f"clawback:{lot['id']}"}, {"_id": 1}):
         raise HTTPException(409, ALREADY_TAKEN)
     hold = lot.get("claw_back")
@@ -751,10 +763,12 @@ async def release_hold(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
                                  f"release it after {free_at:%H:%M} UTC")
     stamp = {"claw_back.attempt_at": hold["attempt_at"]} if hold.get("attempt_at") else {
         "claw_back.at": hold.get("at"), "claw_back.attempt_at": {"$exists": False}}
+    reopened = await _reopened_by(db, lot["id"])
     release = {"request_id": body["request_id"], "actor_id": user["id"], "at": _now(), "reason": body["reason"],
                "evidence_reference": body["evidence_reference"], "payment_entry_id": payment["id"],
                "held_since": hold.get("at"), "reopened_invoice_ids": reopened}
-    changed = await db[ENTRIES].update_one({"id": lot["id"], "claw_back.payment_entry_id": payment["id"], **stamp},
+    changed = await db[ENTRIES].update_one({"id": lot["id"], "claw_back.payment_entry_id": payment["id"],
+                                            "claw_back.taken_at": {"$exists": False}, **stamp},
                                            {"$unset": {"claw_back": ""}, "$push": {"hold_releases": release}})
     if changed.matched_count != 1:
         raise HTTPException(409, "A return of this payment was tried again meanwhile; nothing was released")

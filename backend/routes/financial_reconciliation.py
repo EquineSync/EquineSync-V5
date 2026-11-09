@@ -425,7 +425,8 @@ def build_router(*, db, get_current_user, payment_guard):
         await audit.record(action='barn_credit.hold_released', user=user, request=request, resource_type='invoice',
                            resource_id=row['id'], metadata={'payment_entry_id': body.payment_entry_id,
                                                             'credit_entry_id': result['credit']['id'],
-                                                            'reopened_invoice_ids': result['reopened_invoice_ids']}, _db=db)
+                                                            'reopened_invoice_ids': result['reopened_invoice_ids'],
+                                                            'reason': body.reason, 'evidence_reference': body.evidence_reference}, _db=db)
         return result
 
     @router.post('/invoices/{invoice_id}/barn-credit-transfers')
