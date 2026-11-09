@@ -194,6 +194,7 @@ def test_a_minor_owner_is_never_named_only_their_guardian(monkeypatch):
     db.users.rows.append({"id": "guardian-1", "role": "parent", "barn_id": "barn-1", "full_name": "Gwen Guardian"})
     owners = [(k, n) for k, n in _names(_items(db, MANAGER)) if k.startswith("owner")]
     assert owners == [("owner_guardian", "Gwen Guardian")]
+    assert "owner_note" not in _client(db, LESSEE).get(PATH).json()   # someone is named: no note
 
 
 def test_a_minor_owners_verified_guardian_is_listed_in_their_place(monkeypatch):
