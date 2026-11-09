@@ -130,3 +130,16 @@ test('a save beside it re-reads the version and keeps what is being typed',async
   fireEvent.click(await screen.findByTestId('identity-save'));
   await waitFor(()=>expect(api.post.mock.calls[0][1]).toEqual({version:4,updates:{name:'Star'},note:''}));
 });
+
+test('founder 14b: Change requests keeps the decided ones, and an asker can open My Requests',async()=>{
+  mockActor={id:'trainer',role:'trainer',barn_id:'barn'};
+  api.get.mockResolvedValue(reading({acting:null,authority:Object.fromEntries(fields.map(f=>[f,'request'])),requests:[],
+    closed_requests:[{id:'hir_9',status:'declined',fields:['breed'],updates:{breed:'Arabian'},previous:{breed:'Morgan'},reason:'Paper',
+      created_at:'2026-11-01',decided_at:'2026-11-02',decision_note:'No'}]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  const list=await screen.findByTestId('identity-change-requests');
+  expect(list).toHaveTextContent('Change breed from Morgan to Arabian.');
+  expect(screen.getByTestId('identity-receipt-status-hir_9')).toHaveTextContent('Declined');
+  expect(screen.getByTestId('identity-my-requests-link')).toHaveAttribute('href','/my-requests');
+  mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
+});
