@@ -585,11 +585,15 @@ function KycPayoutsTab() {
       .catch((e) => setErr(e?.response?.data?.detail || "Could not load the KYC roster."));
   }, [reloads]);
 
+  useEffect(() => { setDetail(null); }, [selected]);  // never show one account while the next one loads
+
   useEffect(() => {
-    if (!selected) { setDetail(null); return; }
+    if (!selected) return undefined;
+    let current = true;  // an answer for an account no longer open is dropped
     api.get(`/admin/billing/kyc/accounts/${selected.kind}/${selected.id}`)
-      .then((r) => setDetail(r.data))
-      .catch((e) => setErr(e?.response?.data?.detail || "Could not load the account."));
+      .then((r) => { if (current) setDetail(r.data); })
+      .catch((e) => { if (current) setErr(e?.response?.data?.detail || "Could not load the account."); });
+    return () => { current = false; };
   }, [selected, reloads]);
 
   if (err) return <div className="text-[13px] text-red-700" data-testid="admin-billing-kyc-error">{String(err)}</div>;
@@ -645,7 +649,8 @@ function KycPayoutsTab() {
             </div>
             <button type="button" className="text-[12px] underline" onClick={() => setSelected(null)}>Close</button>
           </div>
-          {detail.resync_enabled && <KycResync account={selected} onDone={() => setReloads((n) => n + 1)} />}
+          {detail.resync_enabled && <KycResync key={`${selected.kind}-${selected.id}`} account={selected}
+                                               onDone={() => setReloads((n) => n + 1)} />}
           <table className="w-full">
             <thead><tr><th className={th}>Payout</th><th className={th}>Status</th><th className={th}>Amount</th><th className={th}>Arrives</th><th className={th}>Destination</th><th className={th}>Failure</th></tr></thead>
             <tbody>

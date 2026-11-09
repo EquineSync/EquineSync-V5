@@ -94,3 +94,18 @@ test("a step-up request or Stripe's refusal is said plainly and nothing is claim
   await userEvent.click(screen.getByTestId("admin-billing-kyc-resync-submit"));
   expect(await screen.findByText("Stripe could not be read; nothing was changed. Try again.")).toBeInTheDocument();
 });
+
+test("opening another account starts the read-again form afresh", async () => {
+  const other = { id: "u2", full_name: "Sam Shoes", status: "not_started", payout_summary: {}, payouts: [], resync_enabled: true };
+  await openAccount({ ...detail, resync_enabled: true });
+  api.get.mockImplementation((url) => {
+    if (url === "/admin/billing/kyc/accounts") return Promise.resolve({ data: roster });
+    if (url === "/admin/billing/kyc/accounts/individual/u1") return Promise.resolve({ data: { ...detail, resync_enabled: true } });
+    if (url === "/admin/billing/kyc/accounts/individual/u2") return Promise.resolve({ data: other });
+    return Promise.resolve({ data: { items: [], total: 0, next_cursor: null } });
+  });
+  await userEvent.type(screen.getByTestId("admin-billing-kyc-resync-reason"), "For Casey");
+  await userEvent.click(screen.getByTestId("admin-billing-kyc-open-u2"));
+  expect(await screen.findByText(/Sam Shoes · not_started/)).toBeInTheDocument();
+  expect(screen.getByTestId("admin-billing-kyc-resync-reason")).toHaveValue("");
+});

@@ -1082,3 +1082,49 @@ def test_a_webhook_during_the_read_wins_and_the_resync_writes_nothing(monkeypatc
     assert row["payout_eligibility"]["history"][-1]["source"] == "stripe.account.updated"
     assert row["payout_eligibility"]["stripe_status"] != kyc.ELIGIBLE  # the webhook's state stands
     assert db.billing_actions.rows == [] and not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+
+
+def test_a_webhook_that_lands_inside_the_write_still_wins(monkeypatch):
+    """#1308 review: the freshness check is part of the write itself, not a read before it."""
+    captured = _capture_audit(monkeypatch)
+    db = _DB()
+    _seed_vet(db, _account(requirements={"currently_due": ["individual.id_number"]}))
+    recipients = kyc.recipients_for
+    landed = []
+
+    async def webhook_first(db_, target, row):  # runs inside apply_account_update, after its own read
+        if not landed:
+            landed.append(True)
+            await kyc.apply_account_update(db_, _account(payouts_enabled=False, requirements={
+                "disabled_reason": "requirements.past_due"}), now=NOW + timedelta(minutes=1))
+        return await recipients(db_, target, row)
+    monkeypatch.setattr(kyc, "recipients_for", webhook_first)
+    admin = _resync_client(monkeypatch, db, _RetrieveStripe(_account()))
+    r = admin.post(RESYNC, json={"reason": "Read it"})
+    assert landed and r.status_code == 409 and "while it was being read" in r.json()["detail"]
+    row = _vet_row(db)
+    assert row["payout_eligibility"]["history"][-1]["source"] == "stripe.account.updated"
+    assert row["payout_eligibility"]["stripe_status"] != kyc.ELIGIBLE and row["stripe_connect_status"] != "active"
+    assert db.billing_actions.rows == [] and not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+
+
+def test_a_resync_keeps_an_admin_hold_and_logs_a_hold_placed_during_the_read(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    _seed_vet(db, _account(requirements={"currently_due": ["individual.id_number"]}))
+    admin = _resync_client(monkeypatch, db, _RetrieveStripe(_account()))
+    assert admin.post(HOLD, json={"action": "hold", "reason": "Identity mismatch reported by a barn"}).status_code == 200
+    r = admin.post(RESYNC, json={"reason": "Read it"})
+    assert r.status_code == 200 and (r.json()["previous_status"], r.json()["status"]) == (kyc.ADMIN_HOLD, kyc.ADMIN_HOLD)
+    elig = _vet_row(db)["payout_eligibility"]
+    assert elig["status"] == kyc.ADMIN_HOLD and elig["stripe_status"] == kyc.ELIGIBLE  # Stripe's view, the hold kept
+    assert admin.post(HOLD, json={"action": "lift", "reason": "Cleared"}).status_code == 200
+
+    def hold_now():  # another operator places a hold while Stripe is being read
+        row = _vet_row(db)
+        row["payout_eligibility"] = kyc.place_hold(row["payout_eligibility"], reason="Second report", actor_id="other",
+                                                   action_id="ba_other", expires_at=None, now=NOW)
+    held = _resync_client(monkeypatch, db, _RetrieveStripe(_account(), during=hold_now))
+    r = held.post(RESYNC, json={"reason": "Read it again"})
+    assert r.status_code == 200 and r.json()["previous_status"] == kyc.ADMIN_HOLD
+    assert db.billing_actions.rows[-1]["previous_status"] == kyc.ADMIN_HOLD

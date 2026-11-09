@@ -1805,12 +1805,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not owner or owner[0]["collection"] != target["collection"] or owner[1].get("id") != row.get("id"):
             raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
         now_dt = datetime.now(timezone.utc)
-        before = kyc.effective_status(row.get("payout_eligibility") or {}, now_dt)
-        current = await db[target["collection"]].find_one({"id": row["id"]}, {"_id": 0, "stripe_connect_updated_at": 1})
-        if (current or {}).get("stripe_connect_updated_at") != seen:
+        # The status as it stands now, after Stripe answered (an admin hold may have moved meanwhile).
+        before = kyc.effective_status(owner[1].get("payout_eligibility") or {}, now_dt)
+        try:
+            # Written only while the row still carries what it had before Stripe was read: a webhook that
+            # landed meanwhile, at any point up to the write, wins.
+            elig = await kyc.apply_account_update(db, snapshot, now=now_dt, request=request, source="stripe.resync",
+                                                  expected_updated_at=seen)
+        except kyc.StaleSnapshot:
             raise HTTPException(409, "Stripe updated this account while it was being read; nothing was changed. "
-                                     "Open it again to see Stripe's latest.")
-        elig = await kyc.apply_account_update(db, snapshot, now=now_dt, request=request, source="stripe.resync")
+                                     "Open it again to see Stripe's latest.") from None
         if elig is None:
             raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
         after = kyc.effective_status(elig, now_dt)
