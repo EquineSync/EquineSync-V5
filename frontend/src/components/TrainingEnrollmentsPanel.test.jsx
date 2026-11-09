@@ -116,6 +116,22 @@ test("End on a proposal that hasn't started yet offers its first day, never a da
   expect(screen.getByTestId("training-enrollment-end-date")).toHaveValue("2099-01-01");
 });
 
+test("End on running training with no last day offers today, the viewer's date", async () => {
+  listing([{ ...running, effective_from: "2020-01-01", effective_to: null }]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-end-ten_2"));
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  expect(screen.getByTestId("training-enrollment-end-date")).toHaveValue(today);
+});
+
+test("the toggles keep their disclosure marker", async () => {
+  listing([running, ended]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await screen.findByTestId("training-enrollment-ten_2");
+  for (const summary of document.querySelectorAll("summary")) expect(summary.className).not.toMatch(/\bflex\b/);
+});
+
 test("End on training whose last day has passed offers that last day", async () => {
   listing([{ ...running, effective_from: "2020-01-01", effective_to: "2020-06-30" }]);
   render(<TrainingEnrollmentsPanel horseId="h1" />);

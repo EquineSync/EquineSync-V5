@@ -149,7 +149,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
         )}
         {item.state === "ended" && item.end_reason && <div className="text-[12px] mt-1">Ended: {item.end_reason}</div>}
         {item.state === "proposed" ? <Terms terms={item.terms} /> : (
-          <details className="mt-1 text-[12px]"><summary className="min-h-[44px] flex items-center cursor-pointer">Terms</summary>
+          <details className="mt-1 text-[12px]"><summary className="min-h-[44px] py-3 cursor-pointer">Terms</summary>
             <Terms terms={item.terms} /></details>
         )}
         <div className="mt-2 flex flex-wrap gap-4 text-[13px]">
@@ -208,7 +208,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
       {live.length > 0 && <ul className="space-y-2" data-testid="training-enrollments-live">{live.map(row)}</ul>}
       {earlier.length > 0 && (
         <details className="mt-3 text-[12px]">
-          <summary className="min-h-[44px] flex items-center cursor-pointer">Earlier training ({earlier.length})</summary>
+          <summary className="min-h-[44px] py-3 cursor-pointer">Earlier training ({earlier.length})</summary>
           <ul className="space-y-2 mt-2" data-testid="training-enrollments-earlier">{earlier.map(row)}</ul>
         </details>
       )}

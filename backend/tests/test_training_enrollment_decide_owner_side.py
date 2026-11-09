@@ -155,6 +155,32 @@ def test_an_owner_sent_hand_over_is_offered_to_its_owner_side_to_decline_not_to_
     assert code(decide(client, new, rid="tp-dec-again")) == "already_accepted"   # what accepting again would meet
 
 
+def _handed(client, sender, rid="tp-ho-t"):
+    old = ok(decide(client, _proposed(client)))
+    target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
+    return ok(client.post(f"/api/training-enrollments/{old['id']}/handover", headers=h(sender), json={
+        "request_id": rid, "version": old["version"], "program_id": target["id"],
+        "terms_version": target["terms_version"], "effective_from": "2099-01-01", "reason": "Moving to jumping"}))["to"]
+
+
+def test_a_trainer_sent_hand_over_is_offered_to_the_owner_side_to_accept(client, db, switch):
+    new = _handed(client, "trainer_tp")
+    item = next(i for i in ok(_listed(client, "owner_tp"))["items"] if i["id"] == new["id"])
+    assert item["can"] == {"accept": True, "decline": True, "end": True}
+
+
+def test_accept_is_offered_again_once_the_owner_agreement_it_held_has_lapsed(client, db, switch):
+    new = _handed(client, "owner_tp")
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["owner_other"]}})   # co-owner who stays
+    db.users.update_one({"id": "owner_tp"}, {"$set": {"account_status": "closed"}})     # the one who agreed leaves
+    waiting = ok(client.post(f"/api/training-enrollments/{new['id']}/handover-decision", headers=h("trainer_2"), json={
+        "request_id": "tp-hd-lapse", "version": new["version"], "decision": "accept",
+        "terms_version": new["terms_version"]}))
+    assert waiting["state"] == "proposed" and not waiting["owner_accepted_at"]
+    item = next(i for i in ok(_listed(client, "owner_other"))["items"] if i["id"] == new["id"])
+    assert item["can"] == {"accept": True, "decline": True, "end": True}
+
+
 def test_an_owner_side_reader_sees_the_owner_view_never_staff_fields(client, db, switch, person):
     _kid_horse(client, db, person)
     item = ok(_listed(client, "parent_tp", horse="h4"))["items"][0]
