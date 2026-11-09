@@ -174,7 +174,7 @@ function WaitlistWorkspace() {
                           <button
                             type="button"
                             onClick={() => changeRecord(record, nextStatus)}
-                            className="text-[12px] text-equine-navy hover:underline inline-flex items-center gap-1 min-h-[44px]"
+                            className="text-[12px] text-equine-navy underline inline-flex items-center gap-1 min-h-[44px]"
                             data-testid={`waitlist-advance-${record.id}`}
                           >
                             Move to {nextStatus} <ArrowRight className="w-3 h-3" />

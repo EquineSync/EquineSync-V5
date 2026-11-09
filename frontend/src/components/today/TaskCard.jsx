@@ -138,8 +138,8 @@ const TaskCard = ({
       )}
 
       <div
-        className={`relative bg-equine-card border border-equine-hairline rounded-2xl px-4 py-3.5 transition-transform duration-150 ease-out
-          ${completed ? "opacity-60" : ""}
+        className={`relative border rounded-2xl px-4 py-3.5 transition-transform duration-150 ease-out
+          ${completed ? "bg-equine-soft/60 border-dashed border-equine-graphite/40" : "bg-equine-card border-equine-hairline"}
           ${selected ? "ring-2 ring-equine-lavender" : ""}`}
         style={{ transform: `translateX(${dx}px)` }}
         onTouchStart={onTouchStart}
@@ -158,7 +158,7 @@ const TaskCard = ({
               {selected && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
             </button>
           ) : (
-            <div className="w-10 h-10 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center flex-shrink-0">
+            <div className={`w-10 h-10 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center flex-shrink-0 ${completed ? "opacity-60" : ""}`}>
               <Icon strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
             </div>
           )}

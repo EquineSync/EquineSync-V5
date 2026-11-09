@@ -119,7 +119,7 @@ export default function BarnAccess() {
           <h3 className="font-display text-2xl text-equine-ivory">My requests</h3>
           {access.requests.map((r) => (
             <div key={r.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`barn-access-request-${r.id}`}>
-              <div className="text-[13.5px] text-equine-inkMuted">{r.barn_name}{r.decline_reason ? <span className="text-equine-inkMuted"> · {r.decline_reason}</span> : null}</div>
+              <div className="text-[13.5px] text-equine-ink">{r.barn_name}{r.decline_reason ? <span className="text-equine-inkMuted"> · {r.decline_reason}</span> : null}</div>
               <div className="flex items-center gap-2">
                 <StatusPill tone={TONE[r.status] || "neutral"}>{STATUS[r.status] || r.status}</StatusPill>
                 {r.status === "pending" && <button type="button" disabled={editor.disabled} onClick={() => withdraw(r)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-access-withdraw-${r.id}`}>Withdraw</button>}

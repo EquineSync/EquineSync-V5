@@ -134,17 +134,17 @@ export default function StaffTasks() {
                       {data.handoff_notes && <div className="text-[12.5px] text-equine-inkMuted mt-2 leading-relaxed">{data.handoff_notes}</div>}
                       <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                         {status !== "in_progress" && (
-                          <button type="button" onClick={() => setStatus(record, "in_progress")} className="text-[12px] text-equine-navy hover:underline inline-flex items-center gap-1">
+                          <button type="button" onClick={() => setStatus(record, "in_progress")} className="text-[12px] text-equine-navy underline inline-flex items-center gap-1">
                             <PlayCircle className="w-3.5 h-3.5" /> Start
                           </button>
                         )}
                         {status !== "complete" && (
-                          <button type="button" onClick={() => setStatus(record, "complete")} className="text-[12px] text-equine-navy hover:underline inline-flex items-center gap-1">
+                          <button type="button" onClick={() => setStatus(record, "complete")} className="text-[12px] text-equine-navy underline inline-flex items-center gap-1">
                             <CheckCircle2 className="w-3.5 h-3.5" /> Complete
                           </button>
                         )}
                         {status !== "blocked" && (
-                          <button type="button" onClick={() => setStatus(record, "blocked")} className="text-[12px] text-equine-navy hover:underline inline-flex items-center gap-1">
+                          <button type="button" onClick={() => setStatus(record, "blocked")} className="text-[12px] text-equine-navy underline inline-flex items-center gap-1">
                             <PauseCircle className="w-3.5 h-3.5" /> Block
                           </button>
                         )}
