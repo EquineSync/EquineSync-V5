@@ -249,3 +249,20 @@ def test_a_cancelled_lease_no_longer_reads_as_awaiting_and_a_lost_race_sends_no_
     started = [n for n in db.notifications.rows if n.get("user_id") == "lessee-1"
                and "has started" in (n.get("title") or "")]
     assert len(started) == 1
+
+
+
+def test_after_the_horse_moves_the_new_barns_management_does_not_read_the_old_lease(agreement_on, storage):
+    """FF-31-R006: the signed copy belongs to the barn the lease was made in; the owner and the lessee keep it."""
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    assert _signed_copy(db, MANAGER, gid).status_code == 200
+    for horse in db.horses.rows:
+        if horse["id"] == "h-bella":
+            horse["barn_id"] = "barn-2"
+    new_manager = {**MANAGER, "id": "mgr-2", "barn_id": "barn-2"}
+    url = f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy"
+    refused = fd08t._client(db, new_manager).get(url)
+    assert refused.status_code == 403 and "management" in refused.json()["detail"]
+    moved_owner = {**OWNER, "barn_id": "barn-2"}                     # the owner moved with their horse
+    assert fd08t._client(db, moved_owner).get(url).status_code == 200

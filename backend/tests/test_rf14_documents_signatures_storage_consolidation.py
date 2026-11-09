@@ -351,3 +351,5 @@ def test_document_scan_prepare_upload_is_upload_intent_only():
     assert body["storage_claim"] == "upload_intent_only_no_external_file_mutation_by_rf14"
     assert body["upload"]["upload_url"]
     assert body["message"].startswith("Upload intent only.")
+    # FF-31-R006: no durable unsigned address is handed out or saved with the scan.
+    assert "public_url" not in body["upload"] and body["draft_record"]["file_url"] is None

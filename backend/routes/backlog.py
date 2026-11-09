@@ -2680,7 +2680,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         draft_record = {
             "document_type": body.document_type,
             "horse_name": body.horse_name or "",
-            "file_url": intent.public_url,
+            # FF-31-R006: never a durable, unsigned public address for a scan (it could not be revoked); the
+            # saved scan is read through an access-checked route.
+            "file_url": None,
             "linked_module": body.linked_module or "document-scans",
             "scan_status": "captured",
             "notes": body.notes or f"Prepared upload for {body.filename}.",
@@ -2696,7 +2698,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "media_id": intent.media_id,
                 "upload_url": intent.upload_url,
                 "upload_method": intent.upload_method,
-                "public_url": intent.public_url,
                 "storage_key": intent.storage_key,
                 "expires_at": intent.expires_at,
             },

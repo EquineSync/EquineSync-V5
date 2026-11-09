@@ -212,8 +212,12 @@ async def start_from_signed_request(db, request_doc: Dict[str, Any]) -> bool:
 
 
 def may_read(user: Dict[str, Any], horse: Dict[str, Any], grant_row: Dict[str, Any], *, owner: bool) -> bool:
+    """The owner, the lessee, or management of the barn the lease was made in while the horse is still there
+    (FF-31-R006: after a horse moves, the new barn's management does not read the old barn's lease contract). A
+    legacy grant with no barn is read as the horse's."""
+    lease_barn = grant_row.get("barn_id") or horse.get("barn_id")
     return owner or user.get("id") == grant_row.get("grantee_user_id") or (
-        grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id"))
+        grants.has_oversight(user) and resolve_barn_id(user) == horse.get("barn_id") == lease_barn)
 
 
 async def read_url(db, grant_row: Dict[str, Any]) -> Dict[str, Any]:
