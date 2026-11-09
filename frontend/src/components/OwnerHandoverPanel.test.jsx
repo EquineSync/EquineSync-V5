@@ -349,6 +349,24 @@ test("a provider leaving without naming anyone asks the owner to name one, now o
   expect(item).not.toHaveTextContent("expires");                                  // nothing named expires
 });
 
+// Lead, 9 Nov 2026: a provider who names a co-owner (or the only person deciding) still leaves, and the horse isn't
+// handed to them; the page says so, as the notice does, instead of "they haven't named anyone".
+const notHandedRow = routes.owner_handovers_not_handed.items[0];
+const notHanded = (over = {}) => ({ items: [{ ...notHandedRow, ...over }] });
+
+test.each([
+  [{}, `They named a co-owner of ${notHandedRow.horse_name}, so it isn't handed to them. You can name a provider, now or later.`],
+  [{ named_you: true }, `They named you, and you own ${notHandedRow.horse_name}, so it isn't handed to you.`],
+  [{ named_you: true, not_handed_as: "decider" }, `They named you, and you decide for ${notHandedRow.horse_name}, so it isn't handed to you.`],
+])("a handover that names someone it isn't handed to says so (%o)", async (over, said) => {
+  serve(notHanded(over));
+  show();
+  const item = await screen.findByTestId(`owner-handover-${notHandedRow.id}`);
+  expect(screen.getByTestId(`owner-handover-unnamed-${notHandedRow.id}`)).toHaveTextContent(said);
+  expect(item).not.toHaveTextContent("haven't named anyone");
+  expect(screen.getByTestId(`owner-handover-name-${notHandedRow.id}`)).toBeInTheDocument();
+});
+
 test("naming finds the provider by email, shows their name and what they get, and names them only on yes", async () => {
   const onDecided = jest.fn();
   serve(unnamed());

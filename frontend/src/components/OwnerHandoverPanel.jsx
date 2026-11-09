@@ -19,6 +19,18 @@ const STATE = {
 export const closesAt = (at) => new Date(at).toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 const decidedOn = (at) => new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" });
 
+// Why nobody is named yet. A provider who named someone who owns the horse, or the only person deciding for it, still
+// leaves: the horse isn't handed to them (lead, 9 Nov 2026), and the page says so, as the notice did.
+function notHanded(item, horse) {
+  if (item.not_handed_as && item.named_you) {
+    return item.not_handed_as === "owner"
+      ? `They named you, and you own ${horse}, so it isn't handed to you.`
+      : `They named you, and you decide for ${horse}, so it isn't handed to you.`;
+  }
+  if (item.not_handed_as) return `They named a co-owner of ${horse}, so it isn't handed to them.`;
+  return `They haven't named anyone to take over ${horse}.`;
+}
+
 function Terms({ item }) {
   const successor = item.successor_name || "The new provider";
   return (
@@ -79,7 +91,7 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
       {item.note && <p className="mt-2 text-[13px] text-equine-ivory whitespace-pre-wrap break-words">{item.note}</p>}
       {pending && (
         <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-unnamed-${item.id}`}>
-          They haven't named anyone to take over {horse}.{item.can_name ? " You can name a provider, now or later." : ""}
+          {notHanded(item, horse)}{item.can_name ? " You can name a provider, now or later." : ""}
           {item.access_ends_on ? ` ${predecessor}'s own access to ${horse} is set to end on ${dayLabel(item.access_ends_on)}.` : ""}
         </p>
       )}

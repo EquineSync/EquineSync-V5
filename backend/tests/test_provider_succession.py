@@ -992,10 +992,13 @@ def test_a_successor_who_owns_the_horse_on_an_owner_record_gets_no_request_for_i
     assert db.provider_succession_requests.count_documents({"horse_id": "su-h1"}) == 0
     for uid in (NEXT, OWNER):
         assert [n for n in _named(db, uid, "provider_succession.requested") if "su-h1" in n["subject_horse_ids"]] == []
-    # The other owner is told, before the date, that Bella's provider leaves and isn't replaced; the successor isn't.
+    # Every owner is told, before the date, that Bella's provider leaves and isn't replaced: the successor too, as an
+    # owner (no owner loses a provider's access without being told).
     [told] = _named(db, OWNER, ps.OWNED_NOTICE)
     assert told["subject_horse_ids"] == ["su-h1"] and "won't hand Bella to the co-owner they named" in told["summary"]
-    assert _named(db, NEXT, ps.OWNED_NOTICE) == [] and _named(db, OWNER2, ps.OWNED_NOTICE) == []
+    [theirs] = _named(db, NEXT, ps.OWNED_NOTICE)
+    assert "won't hand Bella to you, as you own it" in theirs["summary"]
+    assert _named(db, OWNER2, ps.OWNED_NOTICE) == []
 
 
 def test_the_successors_notice_keeps_a_hidden_owner_hidden(client, isolated_app_database, enabled):
@@ -1915,9 +1918,13 @@ def test_with_naming_on_the_other_owners_name_a_provider_for_a_horse_the_success
     assert "won't hand Bella to the co-owner they named" in told["summary"] and "now or later" in told["summary"]
     assert "hasn't named anyone" not in told["summary"]                              # they did name someone
     assert told["link"] == "/owner/horses/su-h1#provider-handover"
-    assert _named(db, NEXT, "provider_succession.name_requested") == []              # the other deciders, not them
+    [told_them] = _named(db, NEXT, "provider_succession.name_requested")             # told as an owner, too
+    assert "won't hand Bella to you, as you own it" in told_them["summary"]
     [theirs] = [r for r in requests_for(client, NEXT) if r["horse_id"] == "su-h1"]   # an owner's page shows it, as any owner's
     assert theirs["needs_name"] is True and theirs["successor_name"] is None
+    # The page says why, per reader, and never carries the successor's id.
+    assert (theirs["not_handed_as"], theirs["named_you"]) == ("owner", True)
+    assert (mine["not_handed_as"], mine["named_you"]) == ("owner", False) and NEXT not in str(mine)
     assert db.notifications.count_documents({"event_type": ps.OWNED_NOTICE}) == 0    # asked, so not also just told
     other = _third_provider(db)
     assert name_one(client, OWNER, mine["id"], NEXT).status_code == 409              # still an owner, still not its provider
@@ -2003,3 +2010,13 @@ def test_a_successor_selling_their_share_doesnt_end_the_other_owners_request(cli
     db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": OWNER, "secondary_owner_ids": []}})   # NEXT sells out
     [bella] = [r for r in requests_for(client, OWNER) if r["horse_id"] == "su-h1"]
     assert bella["status"] == "pending" and bella["can_name"] is True
+
+
+def test_the_date_message_promises_naming_only_while_naming_is_on(client, isolated_app_database, naming, staff,
+                                                                   monkeypatch):
+    db = seed(isolated_app_database)
+    unnamed(client, handover_on=today())
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession")                          # naming switched off since
+    run(client)
+    [told] = _named(db, VET, "provider_succession.handed_over")
+    assert "ended on" in told["summary"] and "can still name" not in told["summary"]
