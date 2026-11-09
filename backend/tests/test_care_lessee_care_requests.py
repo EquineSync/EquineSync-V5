@@ -322,3 +322,14 @@ def test_a_minor_owner_told_only_through_their_guardian_does_not_read_it_either(
     _care_change(db)
     assert db[cor.COLLECTION].rows[0]["relayed_to"] == ["guardian-1"]
     assert _client(db, OWNER).get(URL).json()["items"] == []  # owner-1 stands in for the minor here
+
+
+def test_a_request_nobody_on_the_owner_side_can_be_told_of_is_not_made(on, monkeypatch):
+    async def nobody(db, *, barn_id, user_ids, exclude=()):
+        return []   # e.g. an owner record with no account, or a minor owner whose guardians no longer stand
+    monkeypatch.setattr("core.hlc_notices.routed", nobody)
+    db = _leased(_db())
+    r = _care_change(db)
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "care_request_owner_unreachable"
+    assert db[cor.COLLECTION].rows == [] and db.notifications.rows == []
+    assert _client(db, LESSEE).get(f"{URL}/receipts/req-000001").json()["state"] == "unknown"

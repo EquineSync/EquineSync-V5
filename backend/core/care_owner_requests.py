@@ -321,6 +321,10 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
                                   "message": "Who sees this horse's information is the owner's to change."})
     # Who is told is fixed before anything is written: a request a lessee makes is always relayed to the owner.
     relayed = await _owners_to_tell(db, horse, exclude=[user["id"]]) if basis == LESSEE else None
+    if basis == LESSEE and not relayed:   # nobody on the owner side can be told: the request is not made
+        raise HTTPException(409, {"code": "care_request_owner_unreachable",
+                                  "message": "The horse's owner can't be told of this request yet, so it was not sent. "
+                                             "Ask the barn directly."})
     clean = await _clean(db, user, horse, barn_id, body)
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     row = {"_id": key, "id": key, "barn_id": barn_id, "horse_id": horse_id, **clean, "status": "submitted",
