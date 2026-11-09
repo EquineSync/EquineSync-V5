@@ -592,10 +592,12 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
     rider_health_purge_failed_at, which stops the retries and shows support
     "purge failed" (admin Alerts and the user drawer). A success clears the
     step and the counters. A given-up account that no longer holds any rows
-    (finished by hand) is cleared the same way, so its alert ends; unsetting
-    the stamp re-arms the retries. Dry run with ``apply=False``."""
+    (finished by hand) is purged once more, which with no rows left only
+    records the revoke events the ledger needs, and on success is cleared
+    the same way, so its alert ends; unsetting the stamp re-arms the
+    retries. Dry run with ``apply=False``."""
     from core import rider_health as rh
-    now = now or datetime.now(timezone.utc)
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
     at, cutoff = now.isoformat(), (now - RIDER_HEALTH_PURGE_GAP).isoformat()
     has_collections = await rh._has_collections(db)  # never stored anything here: no rows can be left
 
@@ -623,7 +625,15 @@ async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[dat
     clear = {"$pull": {"deletion_cleanup_incomplete": RIDER_HEALTH_STEP},
              "$unset": {mark: "" for mark in _RIDER_HEALTH_PURGE_MARKS}}
     for uid in sorted(resolved):
-        await db.users.update_one({"id": uid, "rider_health_purge_failed_at": {"$exists": True}}, clear)
+        # The rows are gone, but the revokes may not be: a purge that deleted and then failed on the ledger, or rows
+        # removed by hand. Purging again writes only what is missing (the revokes are idempotent by request id).
+        try:
+            await rh.purge_for_account(db, uid, at=at)
+            await db.users.update_one({"id": uid, "rider_health_purge_failed_at": {"$exists": True}}, clear)
+        except Exception:
+            logger.exception("Rider health purge for deleted account %s: ledger not finished", uid)
+            counts["resolved"] -= 1
+            counts["failed"] += 1
     for uid in due:
         try:
             await rh.purge_for_account(db, uid, at=at)

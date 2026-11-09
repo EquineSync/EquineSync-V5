@@ -165,11 +165,16 @@ def test_a_purge_that_keeps_failing_stops_after_the_bound_and_support_sees_it():
             if seen.status_code == 200:
                 assert not [a for a in seen.json()["items"] if a["key"] == "rider_health_purge_failed"], role
 
-        # Engineering removes the rows by hand: the next pass clears the mark and the alert ends.
+        # Engineering removes the rows by hand: the next pass records the revokes the failed purges never wrote,
+        # clears the mark, and the alert ends.
         await db[rh.SESSIONS].delete_many({"user_id": "stuck"})
         await db[rh.SAMPLES].delete_many({"user_id": "stuck"})
+        assert await db[rh.CONSENT_EVENTS].count_documents({"subject_user_id": "stuck"}) == 0
         counts = await lifecycle.retry_rider_health_purges(db, now=T0 + 11 * HOUR)
         assert counts["resolved"] == 1 and counts["due"] == 0
+        for data_type in rh.DATA_TYPES:
+            assert await db[rh.CONSENT_EVENTS].count_documents(
+                {"subject_user_id": "stuck", "action": "revoke", "data_type": data_type}) == 1, data_type
         row = await db.users.find_one({"id": "stuck"})
         assert not any(k.startswith("rider_health_purge_") for k in row) and row["deletion_cleanup_incomplete"] == []
         with patch.object(audit, "db", db):
@@ -212,4 +217,26 @@ def test_no_rider_health_collections_means_no_scan_and_a_flag_is_cleared():
         counts = await lifecycle.retry_rider_health_purges(db, now=T0)
         assert counts == {"due": 1, "purged": 1, "failed": 0, "stopped": 0, "resolved": 0}
         assert (await db.users.find_one({"id": "never"}))["deletion_cleanup_incomplete"] == []
+        # The per-account scan is skipped when the collections are reported absent: a row it would find is not looked for.
+        await db.users.insert_one({"id": "unflagged", "role": "rider", "account_status": "deleted"})
+        await _rows(db, "unflagged")
+
+        async def absent(_db):
+            return False
+        with patch.object(rh, "_has_collections", absent):
+            assert (await lifecycle.retry_rider_health_purges(db, apply=False, now=T0))["due"] == 0
+        assert (await lifecycle.retry_rider_health_purges(db, apply=False, now=T0))["due"] == 1
+    with_db(check)
+
+
+def test_a_resolved_account_whose_ledger_cannot_be_written_stays_marked():
+    async def check(db):
+        await db.users.insert_one({"id": "half", "role": "rider", "account_status": "deleted",
+                                   "deletion_cleanup_incomplete": ["rider_health"], "rider_health_purge_attempts": 5,
+                                   "rider_health_purge_failed_at": AT})
+        await db[rh.CONSENT_EVENTS].insert_one({"id": "seed", "kind": "consent", "subject_user_id": "other"})
+        with patch.object(rh, "purge_for_account", _broken):
+            counts = await lifecycle.retry_rider_health_purges(db, now=T0)
+        assert counts["resolved"] == 0 and counts["failed"] == 1
+        assert (await db.users.find_one({"id": "half"}))["rider_health_purge_failed_at"] == AT
     with_db(check)
