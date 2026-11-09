@@ -767,6 +767,11 @@ def build_router(
             # under-13 -- should never reach here given the create-time block,
             # but this is the defense-in-depth backstop for it.
             raise HTTPException(status_code=422, detail=creation_gate["message"])
+        # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every new account carries a date of birth, and a
+        # child's own login takes the profile's, so a profile with only an age band records the date first.
+        from core import signup_birthdate
+        if signup_birthdate.enabled() and not str(student.get("birthdate") or "").strip():
+            raise HTTPException(status_code=422, detail="Record this rider's date of birth before giving them a login.")
 
         gate = await _guard_student_workflow(
             db=db,

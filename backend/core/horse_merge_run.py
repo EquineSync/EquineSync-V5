@@ -15,7 +15,11 @@ writes a run, and this job moves the records afterwards:
 - **Generators first.** Templates and schedules move before anything else, so no new rows land on the duplicate.
 - **A clash stays put.** A booking that would overlap one on the kept horse, a row a unique index refuses, or one the database
   won't take is listed for a person and doesn't stop the run. A one-per-horse record the kept horse already has stays where it is.
-- **Everyone hears, late if need be.** The history entry commits with the finish, and the sweep retries a notice that failed.
+- **A key that names the horse follows it** (registry ``KEYED_BY_HORSE``), journalled like the reference. Where the kept
+  horse already holds that key, the moved row closes into the holder instead, also journalled, and its module tells
+  whoever it concerns once the move commits.
+- **Everyone hears, late if need be.** The history entry commits with the finish, and the sweep retries a notice that failed,
+  the run's own and a keyed close's.
 """
 from __future__ import annotations
 
@@ -105,6 +109,42 @@ def rewrite_row(row: Dict[str, Any], fields: Tuple[str, ...], source: str, targe
     return changes
 
 
+async def _key_changes(db, collection: str, row: Dict[str, Any], keyed: Dict[str, Any], source: str, target: str,
+                       session) -> Tuple[List[Dict[str, Any]], bool]:
+    """The key's own change, or the close into the row already holding it on the kept horse: (changes, closed)."""
+    field = keyed["key"]
+    key = row.get(field)
+    if not isinstance(key, str):
+        return [], False   # nothing holds a key (a closed row)
+    parts = key.split(":")
+    if source not in parts:
+        raise _Stays("its key doesn't name the horse")
+    after = ":".join(target if part == source else part for part in parts)
+    held = await db[collection].find_one({field: after}, {"_id": 1, "id": 1}, session=session)
+    if not held:
+        return [{"path": field, "before": key, "after": after}], False
+    fill = {registry.HELD: held.get("id"), registry.NOW: _now().isoformat()}
+    # A snapshot read alone doesn't conflict with a later write: writing the holder does, so if it closes meanwhile the
+    # transaction is retried and this row moves with its own key. Not a reference, so not journalled.
+    touched = await db[collection].update_one(
+        {"_id": held["_id"], field: after},
+        {"$set": {name: fill.get(value, value) for name, value in keyed["touch_held"].items()}}, session=session)
+    if touched.matched_count != 1:
+        raise _Stays("the open record on the kept horse changed during the move")
+    closing = [{"path": name, "before": row.get(name), "after": fill.get(value, value)} for name, value in keyed["close"].items()]
+    return [{"path": field, "before": key, "after": None}, *closing], True
+
+
+async def _tell_closed(db, keyed: Dict[str, Any], record_id: Any) -> None:
+    """After the commit, and from the sweep for a close still untold. The close stands either way: a notice that fails is
+    logged, never a failed move, and the told module marks the row told only once its notice is written."""
+    import importlib
+    try:
+        await importlib.import_module(keyed["told"]).tell_merged(db, record_id)
+    except Exception:  # noqa: BLE001
+        logger.exception("merge close notice failed for %s %s", keyed["told"], record_id)
+
+
 async def _commit(db, apply) -> None:
     async with await db.client.start_session() as session:
         await session.with_transaction(apply, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
@@ -141,17 +181,24 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     stays as evidence, and a second worker finds nothing left to do."""
     source, target = run["source_horse_id"], run["target_horse_id"]
     entry = {"merge_id": run["merge_id"], "barn_id": run["barn_id"], "collection": collection, "row_id": row_id}
-    moved = [False]
+    moved, closed = [False], [None]
     reads = None if collection == "lessons" else {field.replace("[]", ""): 1 for field in fields}   # the overlap check reads a lesson's times
+    keyed = registry.KEYED_BY_HORSE.get(collection)
+    if keyed and reads is not None:
+        reads.update({"id": 1, keyed["key"]: 1, **{name: 1 for name in keyed["close"]}})
 
     async def apply(session):
-        moved[0] = False
+        moved[0], closed[0] = False, None
         row = await db[collection].find_one({**query, "_id": row_id}, reads, session=session)
         if not row:
             return
         changes = rewrite_row(row, fields, source, target)
         if not changes:
             raise _Stays("its reference to the horse couldn't be read")
+        if keyed:
+            extra, closes = await _key_changes(db, collection, row, keyed, source, target, session)
+            changes = [*changes, *extra]
+            closed[0] = row.get("id") if closes else None
         if collection == "lessons":
             clash = await _booking_clash(db, run, {**row, **{c["path"]: c["after"] for c in changes}}, user, session)
             if clash:
@@ -169,6 +216,8 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
             from core import schedule_fences
             await schedule_fences.prepare_subject_fences(db, user, [("horses", target)])   # seeded outside the transaction
         await _commit(db, apply)
+        if moved[0] and closed[0] is not None:
+            await _tell_closed(db, keyed, closed[0])
         return True if moved[0] else None
     except _Stays as stays:
         reason = stays.reason
@@ -320,4 +369,7 @@ async def sweep(db) -> Dict[str, int]:
     for run in untold:
         if not (await _tell_people(db, run)).get("told_at"):
             failed += 1
+    for collection, keyed in registry.KEYED_BY_HORSE.items():   # a keyed close whose notice was lost (or held while off)
+        for row in await db[collection].find({keyed["untold"]: False}, {"_id": 0, "id": 1}).to_list(20):
+            await _tell_closed(db, keyed, row.get("id"))
     return {"runs": len(rows), "failed": failed}

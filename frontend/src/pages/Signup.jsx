@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useNavigate, useSearchParams, Link } from "react-router-dom";
+import { GUARDIAN_SIGNUP, selfSignupRefusal } from "../lib/signupBirthdate";
 import { useAuth } from "../context/AuthContext";
 import { api, tokens } from "../lib/api";
 import { Logo } from "../components/Logo";
@@ -264,6 +265,16 @@ const describeSignupError = (detail) => {
   return detail.message || "Could not create your account.";
 };
 
+// An age refusal names who can act and where (lead, 9 Nov 2026): never a dead end.
+export const SignupError = ({ err, next }) => (err ? (
+  <div className="mt-5 text-[13px]" data-testid="signup-error">
+    <div className="text-equine-clay">{err}</div>
+    {next?.path && (
+      <a href={next.path} className="mt-2 inline-block text-equine-lavender underline" data-testid="signup-error-next">{next.label}</a>
+    )}
+  </div>
+) : null);
+
 const STEPS = ["Account", "Profile", "Membership"];
 
 export default function Signup() {
@@ -327,6 +338,8 @@ export default function Signup() {
   // hides the catalog UI and lets the user proceed on Free.
   const [plans, setPlans] = useState([]);
   const [err, setErr] = useState("");
+  // Where someone else can act on a refusal, kept with the words it belongs to, so it never shows under another error.
+  const [errNext, setErrNext] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   const role = ROLE_OPTIONS.find((r) => r.id === form.role);
@@ -334,7 +347,18 @@ export default function Signup() {
   const limitedAccess = !!enrollmentContext?.limitedAccess;
   // FD-30: a profile type decides the fields; the legacy enrollment ids keep theirs.
   const profileType = enrollmentContext && PROFILE_TYPE_BY_ID[enrollmentContext.id] ? enrollmentContext : null;
-  const needsBirthdate = !!profileType?.requiresBirthdate || form.role === "rider";
+  // IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every sign-up gives a date of birth; the server's
+  // profile-type catalog says whether it is on, and refuses a sign-up without one either way.
+  const [birthdateRequired, setBirthdateRequired] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    Promise.resolve().then(() => api.get("/auth/signup/profile-types"))
+      .then((r) => { if (alive) setBirthdateRequired(r?.data?.birthdate_required === true); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const needsBirthdate = birthdateRequired || !!profileType?.requiresBirthdate || form.role === "rider";
+  const ageRefusal = birthdateRequired ? selfSignupRefusal(form.birthdate) : null;
   const profileFields = useMemo(
     () => (profileType
       ? PROFILE_TYPE_PROFILE_FIELDS[profileType.id] || []
@@ -371,9 +395,10 @@ export default function Signup() {
       !!form.role;
     if (!basics) return false;
     if (needsBirthdate && !form.birthdate) return false;
+    if (ageRefusal) return false;
     if (!requiresDecidedFields) return true;
     return form.phone.trim().length >= 7 && form.country.trim().length >= 2 && form.state.trim().length >= 2;
-  }, [form, needsBirthdate, requiresDecidedFields]);
+  }, [form, needsBirthdate, requiresDecidedFields, ageRefusal]);
 
   const missingProfileFields = useMemo(
     () => profileFields.filter((f) => profileFieldMissing(f, profile)),
@@ -416,6 +441,12 @@ export default function Signup() {
       return data;
     } catch (e) {
       setErr(describeSignupError(e?.response?.data?.detail));
+      const detail = e?.response?.data?.detail;
+      const next = detail?.next;
+      setErrNext(next && typeof next.path === "string" && next.path.startsWith("/signup?")
+        ? { ...next, forErr: describeSignupError(detail) } : null);
+      // The catalog read can fail; the server still asks for the date, so show the field when it says so.
+      if (Array.isArray(detail?.missing) && detail.missing.includes("birthdate")) setBirthdateRequired(true);
       throw e;
     } finally {
       setSubmitting(false);
@@ -730,7 +761,17 @@ export default function Signup() {
                       className={inputCls}
                       data-testid="signup-birthdate"
                     />
-                    <div className="mt-1 text-[11.5px] text-white/45">Riders sign up directly only when over 18; younger riders join through a parent or guardian.</div>
+                    {ageRefusal && (
+                      <div className="mt-2 text-[13px]" role="alert" data-testid="signup-age-refusal">
+                        <div className="text-white">{ageRefusal}</div>
+                        <a href={GUARDIAN_SIGNUP.path} className="mt-1 inline-block text-equine-lavender underline" data-testid="signup-age-refusal-next">{GUARDIAN_SIGNUP.label}</a>
+                      </div>
+                    )}
+                    <div className="mt-1 text-[11.5px] text-equine-lavender" data-testid="signup-birthdate-hint">
+                      {birthdateRequired
+                        ? "Every account gives a date of birth. You sign up yourself only when you are 18 or over; anyone younger joins through a parent or guardian."
+                        : "Riders sign up directly only when over 18; younger riders join through a parent or guardian."}
+                    </div>
                   </Field>
                 )}
                 <Field label="Password" required full>
@@ -774,7 +815,7 @@ export default function Signup() {
                 </div>
               </div>
 
-              {err && <div className="mt-5 text-equine-clay text-[13px]" data-testid="signup-error">{err}</div>}
+              <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between">
                 <Link to="/login" className="text-[13px] text-white/60 hover:text-white" data-testid="signup-have-account">
@@ -928,7 +969,7 @@ export default function Signup() {
                 </label>
               </div>
 
-              {err && <div className="mt-5 text-equine-clay text-[13px]" data-testid="signup-error">{err}</div>}
+              <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between">
                 <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
@@ -968,7 +1009,7 @@ export default function Signup() {
                 </div>
               </div>
 
-              {err && <div className="mt-5 text-equine-clay text-[13px]" data-testid="signup-error">{err}</div>}
+              <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
                 <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
@@ -1084,7 +1125,7 @@ export default function Signup() {
                 })}
               </div>
 
-              {err && <div className="mt-5 text-equine-clay text-[13px]" data-testid="signup-error">{err}</div>}
+              <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
                 <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">

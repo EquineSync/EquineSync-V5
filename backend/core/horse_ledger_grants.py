@@ -143,6 +143,11 @@ REDACTIONS: Dict[str, Dict[str, Any]] = {
     },
 }
 REDACTION_KEYS = tuple(REDACTIONS)
+# Who a redaction hides can also sit inside an object on the horse: the owner who set the emergency veterinary
+# authorization (routes/safeguarding.py, owner-only) is named on it. Dropped with the redaction, and the object kept.
+NESTED_REDACTIONS: Dict[str, Dict[str, tuple]] = {
+    "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id")},
+}
 
 # What can never be withheld from a granted view (FD-27 no-hide rule). These
 # names are the sections of ``compose_granted_view``; a redaction request that
@@ -333,8 +338,14 @@ def redacted_fields(redactions: Iterable[str]) -> List[str]:
 
 
 def redact_horse(horse: Dict[str, Any], redactions: Iterable[str]) -> Dict[str, Any]:
+    redactions = list(redactions or [])
     drop = set(redacted_fields(redactions))
-    return {k: v for k, v in (horse or {}).items() if k not in drop}
+    out = {k: v for k, v in (horse or {}).items() if k not in drop}
+    for key in redactions:
+        for parent, inner in NESTED_REDACTIONS.get(key, {}).items():
+            if isinstance(out.get(parent), dict):
+                out[parent] = {k: v for k, v in out[parent].items() if k not in inner}
+    return out
 
 
 # --- documents --------------------------------------------------------------------------------
