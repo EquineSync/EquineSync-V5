@@ -158,6 +158,17 @@ function UserDetailBody({
                   Created {formatTs(u.created_at)}
                   {u.last_login_at && <> · Last login {formatTs(u.last_login_at)}</>}
                 </div>
+                {u.rider_health_purge_failed_at && (
+                  <div
+                    data-testid="admin-user-rider-health-purge-failed"
+                    role="status"
+                    className="rounded-lg border border-equine-clay/40 bg-equine-clay/10 px-3 py-2 text-[12.5px] text-equine-clay"
+                  >
+                    Ride health purge failed. This deleted account's ride health data could not be removed
+                    after {u.rider_health_purge_attempts || "several"} tries, and automatic retries stopped
+                    on {formatTs(u.rider_health_purge_failed_at)}. Ask engineering to finish the deletion.
+                  </div>
+                )}
               </div>
 
               {/* Mutation buttons — visibility = permission */}

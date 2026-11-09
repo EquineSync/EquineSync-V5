@@ -16,6 +16,7 @@ const ALERT_LABEL = {
   payment_failure: "Failed payment",
   pending_user_approval_stale: "Pending user approval > 48h",
   denied_admin_access_pattern: "Denied admin access spike",
+  rider_health_purge_failed: "Ride health purge failed (deleted account)",
 };
 
 const formatTs = (iso) => {

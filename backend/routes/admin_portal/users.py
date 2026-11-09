@@ -71,6 +71,8 @@ _USER_SAFE_FIELDS = {
     "review_note": 1, "review_decided_at": 1, "review_decided_by": 1,
     "info_requested_at": 1, "suspended_at": 1, "reactivated_at": 1,
     "membership_tier": 1, "subscription_status": 1,
+    # A deleted account's rider-health purge that failed and stopped retrying (FF-48-R005): support finishes it.
+    "rider_health_purge_failed_at": 1, "rider_health_purge_attempts": 1,
 }
 
 # Note cap to keep audit metadata bounded + prevent free-text abuse.

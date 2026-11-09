@@ -569,6 +569,63 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
     return {"open_connections": len(due), "revoked": revoked, "failed": failed}
 
 
+RIDER_HEALTH_STEP = "rider_health"
+# Lead, 9 Nov 2026 (consent draft section 7.3): a failed purge is retried at most this many times per account, one
+# try per hourly pass; after that the account is marked and support finishes it by hand.
+RIDER_HEALTH_PURGE_ATTEMPTS = 5
+RIDER_HEALTH_PURGE_BATCH = 100
+
+
+async def retry_rider_health_purges(db, *, apply: bool = True) -> Dict[str, Any]:
+    """Finish deleting the rider-health sessions and readings of deleted accounts (FF-48-R005).
+
+    Selected: a deleted account whose deletion recorded the rider_health step
+    as incomplete, or that still holds rider-health sessions or samples, and
+    that has not been given up on. Each account is tried on its own, in id
+    order, at most RIDER_HEALTH_PURGE_BATCH per pass. A failed
+    try is counted on the user row; the try that reaches
+    RIDER_HEALTH_PURGE_ATTEMPTS stamps rider_health_purge_failed_at, which
+    stops the retries and shows support "purge failed" in the admin user
+    drawer. A success clears the step and the counters. Dry run with
+    ``apply=False``."""
+    from core import rider_health as rh
+    due = []
+    async for user in db.users.find({"account_status": "deleted", "rider_health_purge_failed_at": {"$exists": False}},
+                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1}):
+        if RIDER_HEALTH_STEP in (user.get("deletion_cleanup_incomplete") or []):
+            due.append(user["id"])
+        elif (await db[rh.SESSIONS].find_one({"user_id": user["id"]}, {"_id": 1})
+              or await db[rh.SAMPLES].find_one({"user_id": user["id"]}, {"_id": 1})):
+            due.append(user["id"])
+    due = sorted(due)[:RIDER_HEALTH_PURGE_BATCH]
+    counts = {"due": len(due), "purged": 0, "failed": 0, "stopped": 0}
+    if not apply:
+        return counts
+    for uid in due:
+        now = datetime.now(timezone.utc).isoformat()
+        try:
+            await rh.purge_for_account(db, uid, at=now)
+            await db.users.update_one({"id": uid}, {"$pull": {"deletion_cleanup_incomplete": RIDER_HEALTH_STEP},
+                                                    "$unset": {"rider_health_purge_attempts": "",
+                                                               "rider_health_purge_last_failed_at": ""}})
+            counts["purged"] += 1
+        except Exception:
+            logger.exception("Rider health purge for deleted account %s not finished", uid)
+            counts["failed"] += 1
+            try:
+                await db.users.update_one({"id": uid}, {"$inc": {"rider_health_purge_attempts": 1},
+                                                        "$set": {"rider_health_purge_last_failed_at": now},
+                                                        "$addToSet": {"deletion_cleanup_incomplete": RIDER_HEALTH_STEP}})
+                stopped = await db.users.update_one(
+                    {"id": uid, "rider_health_purge_attempts": {"$gte": RIDER_HEALTH_PURGE_ATTEMPTS},
+                     "rider_health_purge_failed_at": {"$exists": False}},
+                    {"$set": {"rider_health_purge_failed_at": now}})
+                counts["stopped"] += int(getattr(stopped, "modified_count", 0) or 0)
+            except Exception:
+                logger.exception("Rider health purge for deleted account %s: could not record the failed try", uid)
+    return counts
+
+
 async def anonymize_and_deactivate_user(
     db,
     user: Dict[str, Any],
@@ -690,7 +747,7 @@ async def anonymize_and_deactivate_user(
         # FF-48-R005: rider health data does not outlive the account.
         from core.rider_health import purge_for_account
         await purge_for_account(db, uid, at=now)
-    await _step("rider_health", _rider_health)
+    await _step(RIDER_HEALTH_STEP, _rider_health)  # retry_rider_health_purges finishes it
 
     async def _owner_tack():
         # B7 phase 1: a person's own tack list is their personal data, with no ledger role: it goes with them.

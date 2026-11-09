@@ -213,6 +213,25 @@ def register(router, ctx) -> None:
                     "drill_in": None,
                 })
 
+        # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings
+        # could not be removed and whose automatic retries stopped (FF-48-R005; consent draft 7.3).
+        if not scoped:
+            rows = await db.users.find(
+                {"account_status": "deleted", "rider_health_purge_failed_at": {"$exists": True}},
+                {"_id": 0, "id": 1, "rider_health_purge_failed_at": 1},
+            ).to_list(length=500)
+            for r in rows:
+                alerts.append({
+                    "alert_ref": _alert_ref("rider_health_purge_failed", [r["id"]]),
+                    "key": "rider_health_purge_failed",
+                    "severity": "warning",
+                    "facility_id": None, "facility_name": None,
+                    "count": 1,
+                    "oldest_at": r.get("rider_health_purge_failed_at"),
+                    "newest_at": r.get("rider_health_purge_failed_at"),
+                    "drill_in": {"kind": "user", "admin_ref": r["id"]},
+                })
+
         # Resolve facility names in batch (no Stripe IDs).
         facility_labels = await _facility_label_map(
             [a.get("facility_id") for a in alerts]
