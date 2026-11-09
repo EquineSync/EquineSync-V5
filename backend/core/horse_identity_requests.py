@@ -75,6 +75,41 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
     return row
 
 
+# Stored names that are the date of birth a request asks about (horse_identity_authority.clean_updates).
+BIRTH_KEYS = frozenset({"date_of_birth", "dob", "age_range", "date_of_birth_precision"})
+
+
+def requested_fields_changed(changed: Iterable[str]) -> List[str]:
+    """The request fields a change touches: a change to any stored birth key is a change to date_of_birth."""
+    changed = set(changed or ())
+    out = changed & set(authority.FIELDS)
+    if changed & BIRTH_KEYS:
+        out.add("date_of_birth")
+    return sorted(out)
+
+
+async def stale_on_change(db, horse: Dict[str, Any], changed: Iterable[str], *, by_user_id: Optional[str], now: str,
+                          session=None) -> List[Dict[str, Any]]:
+    """Founder 14b: "If the underlying field changes while a request is pending, require renewed review before applying
+    that request." A pending request about a detail that just changed goes stale now, not at accept, so nobody is left
+    waiting on a request that can no longer apply. Returns the requests it closed, for their requesters to be told."""
+    fields = requested_fields_changed(changed)
+    if not fields:
+        return []
+    rows = await db[COLLECTION].find({"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING,
+                                      "fields": {"$in": fields}}, {"_id": 0}, session=session).to_list(LIST_LIMIT)
+    staled = []
+    for row in rows:
+        hit = sorted(set(row.get("fields") or []) & set(fields))
+        closed = await db[COLLECTION].update_one(
+            {"id": row["id"], "status": PENDING},
+            {"$set": {"status": STALE, "decided_at": now, "decided_by_user_id": by_user_id, "stale_fields": hit}},
+            session=session)
+        if closed.modified_count:
+            staled.append({**row, "status": STALE, "stale_fields": hit})
+    return staled
+
+
 def stale_fields(row: Dict[str, Any], current: Dict[str, Any]) -> List[str]:
     """The fields that have changed since the request was made."""
     return [f for f in row.get("fields") or [] if _value_of(current, f) != (row.get("previous") or {}).get(f)]
