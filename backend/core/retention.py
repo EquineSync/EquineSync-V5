@@ -121,9 +121,11 @@ LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     "recurring_billing_rules": "created_at",
     "time_clock_entries": "created_at",
     # Rider-health consent ledger (FF-48-R005): grants, revokes and deletion records, ids and text versions only,
-    # no readings. A consent record in the register's legal class (lead, 9 Nov 2026; consent draft 7.4). It outlives
-    # the account, which keeps the proof of what was agreed and when.
-    "rider_health_consent_events": "created_at",
+    # no readings. A consent record in the register's legal class (lead, 9 Nov 2026; consent draft 7.4), kept seven
+    # years from when it stopped being relied on: core/rider_health stamps retention_from on a revoke or a deletion
+    # record when it is made, and on a grant only when a later event replaces it. A grant still in force has no
+    # retention_from, so the $lte window never selects it. The ledger outlives the account.
+    "rider_health_consent_events": "retention_from",
 }
 
 # Safeguarding evidence: never purged by this job and never deleted by any

@@ -164,6 +164,31 @@ async def _apply_state(db, event: Dict[str, Any]) -> None:
         # Another event created the state doc first. It may be older (a racing
         # first grant) or newer; the guarded update decides, now without upsert.
         await db[CONSENT_STATE].update_one(guard, change)
+    await _stamp_retention_from(db, key)
+
+
+async def _stamp_retention_from(db, key: Dict[str, Any]) -> None:
+    """Mark when each consent event stops being relied on (core/retention keeps the ledger seven years from it).
+
+    A revoke authorizes nothing, so it counts from when it was made. A grant is
+    relied on until the next event for the same person, type and purpose (in
+    seq order, whatever order the writes landed in) replaces it; a grant still
+    in force has no retention_from and is never a retention candidate. Each
+    stamp is written once and never moved."""
+    rows = await db[CONSENT_EVENTS].find(
+        {**key, "kind": "consent"}, {"_id": 0, "id": 1, "seq": 1, "action": 1, "created_at": 1, "retention_from": 1},
+    ).sort("seq", 1).to_list(None)
+    for i, row in enumerate(rows):
+        if row.get("retention_from"):
+            continue
+        if row.get("action") == "grant":
+            if i + 1 >= len(rows):
+                continue  # still in force
+            stamp = rows[i + 1]["created_at"]
+        else:
+            stamp = row["created_at"]
+        await db[CONSENT_EVENTS].update_one({"id": row["id"], "retention_from": {"$exists": False}},
+                                            {"$set": {"retention_from": stamp}})
 
 
 async def record_consent(db, person: Dict[str, Any], *, request_id: str, data_type: str, action: str,
@@ -385,9 +410,10 @@ async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> 
     await ensure_indexes(db)
     from pymongo.errors import DuplicateKeyError
     key = {"subject_user_id": person["id"], "kind": "delete", "request_id": request_id}
+    at = now()
     event = {"id": "rhd_" + uuid.uuid4().hex, **key, "action": "delete_data", "data_types": chosen,
              "purpose": PURPOSE, "granted_by_user_id": person["id"], "relation": "self",
-             "state": "started", "created_at": now()}
+             "state": "started", "created_at": at, "retention_from": at}  # a deletion record counts from when it ran
     try:
         await db[CONSENT_EVENTS].insert_one(dict(event))
     except DuplicateKeyError:
