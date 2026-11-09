@@ -1,14 +1,15 @@
 // FF-23-R009, "Visible entry and safe return". The real Community Help page under the app's own origin tracker
 // (FF-01-R002, #829): Back goes to the page it was opened from, filters and all; switching between its own views keeps
-// that origin; opened directly it is its feature home and offers no Back; its title opens the feature home from any
-// view; an unknown ?view= value shows the member's own board. A role outside the page's group gets the Forbidden page,
-// which offers a home link and reads nothing from Community Help.
+// that origin; opened directly it is its feature home and offers no Back; clicking its title on another
+// view opens the feature home; an unknown ?view= value shows the member's own board. A role outside the page's group fails its guard, and the
+// Forbidden page sends them to their own home.
 jest.mock("../hooks/useCareRead", () => ({ __esModule: true, default: () => require("../lib/api").api.get }));
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => ({
   disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {},
   capture: () => () => true, guardLeave: (action) => action(), execute: jest.fn() }) }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "owner-1", role: "horse_owner", barn_id: "barn-1" } }) }));
+let mockUser = { id: "owner-1", role: "horse_owner", barn_id: "barn-1" };
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: mockUser }) }));
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn(), post: jest.fn(), put: jest.fn() } }));
 import React from "react";
 import { fireEvent, render, screen } from "@testing-library/react";
@@ -18,6 +19,7 @@ import { NavigationOriginTracker, resetNavigationOrigins } from "../lib/navigati
 import CommunityHelp from "./CommunityHelp";
 import Forbidden from "./Forbidden";
 import { ROLE_GROUPS, canAccessRole } from "../lib/permissions";
+import { resolvePostLoginPath } from "../lib/roleLanding";
 
 const settings = {
   facility: { enabled: true }, trainer_programs: [], my_trainer_program: null,
@@ -47,6 +49,7 @@ function App({ initial }) {
 }
 
 beforeEach(() => {
+  mockUser = { id: "owner-1", role: "horse_owner", barn_id: "barn-1" };
   resetNavigationOrigins();
   api.get.mockImplementation((url) => Promise.resolve({ data:
     url === "/community-help/settings" ? settings
@@ -85,22 +88,25 @@ test("an unknown view value shows the member's own board, not another view", asy
   for (const v of ["mine", "helped"]) expect(screen.queryByTestId(`community-help-view-${v}`)).toBeNull();
 });
 
-test("from any view, the page title opens the feature home", async () => {
+test("on another view, clicking the page title opens the feature home without the view", async () => {
   render(<App initial={["/my-work"]} />);
   fireEvent.click(screen.getByText("Community help"));
   fireEvent.click(await screen.findByTestId("community-help-tab-mine"));
   expect(await screen.findByTestId("community-help-view-mine")).toBeInTheDocument();
-  expect(screen.getByTestId("feature-home-title")).toHaveAttribute("href", "/community-help");
+  fireEvent.click(screen.getByTestId("feature-home-title"));
+  expect(screen.getByTestId("where")).toHaveTextContent(/^\/community-help$/);
+  expect(await screen.findByTestId("community-help-board")).toBeInTheDocument();
 });
 
-test("a role outside Community Help's group is turned away to a page with a home link that reads nothing from it", () => {
-  // App.js guards the route with RoleProtected: canAccessRole(user, ROLE_GROUPS.communityHelp), else <Forbidden />.
+test("a role outside Community Help's group fails its guard, and the Forbidden page sends them to their own home", () => {
+  // App.js routes /community-help through permit(<CommunityHelp />, ROLE_GROUPS.communityHelp), whose RoleProtected
+  // returns <Forbidden /> when canAccessRole fails, before the page mounts. RoleProtected isn't exported, so this pins
+  // the group and the Forbidden page, not the route's choice of group.
   expect(canAccessRole({ role: "groom" }, ROLE_GROUPS.communityHelp)).toBe(false);
   expect(canAccessRole({ role: "horse_owner" }, ROLE_GROUPS.communityHelp)).toBe(true);
-  api.get.mockClear();
+  mockUser = { id: "groom-1", role: "groom", barn_id: "barn-1" };
   render(<MemoryRouter initialEntries={["/community-help"]}><Forbidden /></MemoryRouter>);
   expect(screen.getByTestId("forbidden-page")).toHaveTextContent("This page is not available for your role.");
-  expect(screen.getByTestId("forbidden-home")).toHaveAttribute("href");
-  expect(api.get).not.toHaveBeenCalled();
-  expect(screen.queryByText(/Valencia|Morning feed/)).toBeNull();
+  expect(screen.getByTestId("forbidden-home")).toHaveAttribute("href", resolvePostLoginPath(mockUser));
+  expect(resolvePostLoginPath(mockUser)).not.toBe("/community-help");
 });
