@@ -182,3 +182,78 @@ def test_every_clinical_writer_takes_the_snapshot():
     assert 'ctx.lookups["author"] = await author_snapshot(db, user, barn_id=ctx.barn_id)' in (
         backend / "core" / "onboarding_import_kinds.py").read_text()
     assert "rec.update(await author_snapshot(self.db, user, barn_id=barn_id))" in (backend / "task_engine.py").read_text()
+
+
+def _signed_row(db, coll="vet_records", horse="h_adult", rid="vet_here"):
+    db[coll].insert_one({"id": rid, "horse_id": horse, "barn_id": BARN, "title": "Exam", "date": "2026-11-01",
+                         "created_at": "2026-11-01T10:00:00+00:00", **AUTHOR})
+
+
+def test_with_the_switch_off_the_owner_summary_has_no_new_fields(client, isolated_app_database, monkeypatch):
+    """Off, the owner's page reads as before 14d: the role and organisation stored since never reach it."""
+    db = isolated_app_database
+    _seed(db, client)
+    _signed_row(db)
+    monkeypatch.delenv("HLC_FEATURES", raising=False)
+    page = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("adult"))
+    assert page.status_code == 200, page.text
+    (row,) = page.json()["visible_sections"]["health"]["vet_records_recent"]
+    assert "created_by_role" not in row and "created_by_org" not in row and "attribution" not in row
+    assert row["created_by_name"] == "Mia Manager"   # as before 14d
+
+
+def test_a_lessee_reads_no_attribution(client, isolated_app_database, monkeypatch):
+    """Founder 14d names the owner. An active lessee reads the owner's page (FD-08) but not who recorded entries."""
+    db = isolated_app_database
+    _seed(db, client)
+    _signed_row(db)
+    db.horse_access_grants.insert_one({"id": "g_lease", "horse_id": "h_adult", "barn_id": BARN, "grant_type": "lessee",
+                                       "status": "active", "grantee_user_id": "buyer"})
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"lessee_user_ids": ["buyer"]}})
+    monkeypatch.setenv("HLC_FEATURES", authorship.FEATURE)
+    page = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("buyer"))   # an adult horse_owner leasing it
+    assert page.status_code == 200, page.text
+    (row,) = page.json()["visible_sections"]["health"]["vet_records_recent"]
+    assert "attribution" not in row and "created_by_role" not in row
+    owner = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("adult"))
+    assert owner.json()["visible_sections"]["health"]["vet_records_recent"][0]["attribution"]["org"] == "C103"
+
+
+def test_a_guardian_acting_for_a_minor_owner_reads_it(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    _signed_row(db, horse="h_minor", rid="vet_minor")
+    monkeypatch.setenv("HLC_FEATURES", authorship.FEATURE)
+    page = client.get("/api/horse-ledger/h_minor/owner-summary", headers=_headers("guardian", "parent"))
+    assert page.status_code == 200, page.text
+    (row,) = page.json()["visible_sections"]["health"]["vet_records_recent"]
+    assert row["attribution"]["name"] == "Mia Manager"
+
+
+def test_a_duplicate_merge_takes_the_kept_authors_to_the_kept_horse(client, isolated_app_database, monkeypatch):
+    """The kept author belongs to the horse, not a barn: a merge moves it with the carried copies, so the owner of
+    the kept horse still reads who recorded them (core/horse_merge_registry MOVE_SCOPES no_barn)."""
+    db = isolated_app_database
+    _seed(db, client)
+    monkeypatch.setenv("HLC_FEATURES", f"merge_moves_records,{authorship.FEATURE}")
+    db.users.update_one({"id": "manager"}, {"$set": {"role": "admin"}})
+    db.horses.insert_one({"id": "h_dup", "barn_id": BARN, "name": "adult's", "status": "active", "owner_id": "adult"})
+    db.vet_records.insert_one({"id": "vet_copy", "horse_id": "h_dup", "barn_id": BARN, "title": "Carried", "date": "2026-10-01",
+                               "created_at": "2026-10-01T10:00:00+00:00", "carried_origin_id": "vet_far"})
+    _motor(db, lambda m: authorship.keep_for_the_owner(m, "vet_records", "h_dup", "vet_far",
+                                                       {"created_at": "2026-10-01T10:00:00+00:00", **AUTHOR}, now="2026-11-01"))
+    admin = _headers("manager", "admin")
+    version = client.get("/api/horses/h_adult/merge-preview?source_horse_id=h_dup", headers=admin).json()["version"]
+    started = client.post("/api/horses/h_adult/merge", headers=admin,
+                          json={"source_horse_id": "h_dup", "reason": "Entered twice", "preview_version": version})
+    assert started.status_code == 200, started.text
+    run = started.json()["run"]
+    for _ in range(20):
+        if run["state"] != "running":
+            break
+        run = client.post(f"/api/horses/h_adult/merge-runs/{run['id']}/continue", headers=admin).json()
+    assert run["state"] == "completed", run
+    assert db[authorship.AUTHORS].find_one({"origin_id": "vet_far"})["horse_id"] == "h_adult"
+    page = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("adult"))
+    rows = {r["title"]: r for r in page.json()["visible_sections"]["health"]["vet_records_recent"]}
+    assert rows["Carried"]["attribution"]["name"] == "Mia Manager"

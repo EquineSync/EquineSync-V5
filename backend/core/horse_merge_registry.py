@@ -59,6 +59,7 @@ MOVE_SCOPES: Dict[str, Dict] = {
     "training_enrollments": {"only": {"live_key": "live"}},
     "recurring_orders": {"no_barn": True},
     "private_document_share_links": {"no_barn": True},
+    "clinical_record_authors": {"no_barn": True},   # kept for the horse, not a barn: it follows the horse's identity
 }
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
                                   "care_instruction_heads")

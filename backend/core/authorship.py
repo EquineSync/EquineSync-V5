@@ -15,6 +15,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from core import hlc_features
 
 AUTHOR_FIELDS = ("created_by_user_id", "created_by_name", "created_by_role", "created_by_org")
+SNAPSHOT_FIELDS = ("created_by_role", "created_by_org")   # new with 14d: an owner read without the switch never has them
 AUTHORS = "clinical_record_authors"
 FEATURE = hlc_features.HISTORICAL_ATTRIBUTION
 
@@ -33,6 +34,11 @@ async def author_snapshot(db, user: Dict[str, Any], *, barn_id: Optional[str] = 
         org = (barn or {}).get("name") or None
     return {"created_by_user_id": user.get("id"), "created_by_name": user.get("full_name") or None,
             "created_by_role": user.get("role") or None, "created_by_org": org}
+
+
+def without_snapshot(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The owner's rows as they read before 14d, for a reader the switch or the relationship doesn't reach."""
+    return [{k: v for k, v in row.items() if k not in SNAPSHOT_FIELDS} for row in rows]
 
 
 def has_author(row: Dict[str, Any]) -> bool:

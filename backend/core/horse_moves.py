@@ -430,9 +430,10 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
             new = {k: old[k] for k in fields if k in old}
             new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
                         "created_at": old.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
-            await db[name].insert_one(new)
-            # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py).
+            # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py). Kept
+            # first, so a copy is never left without it: a repeat keeps the first.
             await authorship.keep_for_the_owner(db, name, horse_id, origin, old, now=now)
+            await db[name].insert_one(new)
             copied += 1
         carried[name] = copied
     return carried
