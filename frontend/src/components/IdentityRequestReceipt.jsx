@@ -19,6 +19,9 @@ export const STATUS = {
 export const NOT_NOTIFIED = "Request saved. The owner has not been notified.";
 export const NOT_NOTIFIED_WHY = {
   no_account: "The owner doesn't have an EquineSync account we can reach yet. Ask the barn to invite them, then try again.",
+  no_guardian: "The owner is under 18 and no guardian who can decide for them is linked yet. Ask the barn to link their guardian, then try again.",
+  owner_inactive: "The owner's EquineSync account isn't active. Ask the barn to reach them, then try again.",
+  no_decider: "There's no owner on file and nobody at the barn who can decide this yet. Ask the barn to record the owner, then try again.",
   delivery_failed: "The notice couldn't be sent. Try again.",
 };
 export function NotNotified({ row, onRetry, busy }) {

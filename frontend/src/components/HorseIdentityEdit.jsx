@@ -75,6 +75,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
     try {
       const r = await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests/${encodeURIComponent(row.id)}/notify`);
       if (r?.data?.notification?.state === "notified") toast.success("Sent to the owner");
+      else toast.error(NOT_NOTIFIED);
       await load();
     } catch (err) { setError(message(err)); await load(); }
     finally { setBusy(false); }

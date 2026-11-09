@@ -6,8 +6,8 @@ HLC_FEATURES=identity_authority. Real app and Mongo.
 from __future__ import annotations
 
 from core import horse_identity_requests as requests
-from test_ff06_r002_identity_requests import (BARN, OWNER, URL, _admin, _ask, _owner, _rid, _seed, _trainer,
-                                              switched_on)  # noqa: F401 (switched_on is a fixture)
+from test_ff06_r002_identity_requests import (ADMIN, BARN, OWNER, URL, _admin, _ask, _minor_owned, _owner, _rid, _seed,
+                                              _trainer, switched_on)  # noqa: F401 (switched_on is a fixture)
 
 
 def _row(db, rid):
@@ -80,6 +80,10 @@ def test_only_the_requester_tries_again_and_only_while_it_waits(client, isolated
     assert client.post(f"{URL}/requests/{rid}/notify", headers=_admin()).status_code == 403
     assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
     assert client.post(f"{URL}/requests/{rid}/notify", headers=_trainer()).status_code == 409
+    _seed_decided = _rid(_ask(client, _trainer(), {"age": 10}))
+    db.owners.update_one({"id": "own_rec"}, {"$set": {"user_id": OWNER}})
+    assert client.post(f"{URL}/requests/{_seed_decided}/decline", json={}, headers=_owner()).status_code == 200
+    assert client.post(f"{URL}/requests/{_seed_decided}/notify", headers=_trainer()).status_code == 409   # decided
 
 
 def test_my_requests_shows_whether_the_owner_was_told(client, isolated_app_database):
@@ -88,3 +92,37 @@ def test_my_requests_shows_whether_the_owner_was_told(client, isolated_app_datab
     rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
     mine = {r["id"]: r for r in client.get("/api/me/identity-requests", headers=_trainer()).json()["items"]}
     assert mine[rid]["notification"]["reason"] == "no_account"
+
+
+def test_a_minor_owner_told_alone_is_not_someone_who_decides(client, isolated_app_database, monkeypatch):
+    """A 13-17 owner whose guardian link no longer stands is told "your guardian decides this": nobody who can decide was
+    reached, so the request isn't notified, and the requester is told a guardian is missing."""
+    db = isolated_app_database
+    _minor_owned(db, "minor_13_to_17")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    db.guardian_links.update_one({"id": "gl-kid"}, {"$set": {"status": "revoked"}})
+    body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
+    assert body["notification"]["state"] == "not_notified" and body["notification"]["reason"] == "no_guardian"
+
+
+def test_a_minor_owners_standing_guardian_is_someone_who_decides(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _minor_owned(db, "minor_13_to_17")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    assert _ask(client, _trainer(), {"breed": "Arabian"}).json()["notification"]["state"] == "notified"
+
+
+def test_an_owner_whose_account_is_not_active_is_not_notified(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.users.update_one({"id": OWNER}, {"$set": {"account_status": "suspended"}})
+    body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
+    assert body["notification"] == {"state": "not_notified", "reason": "owner_inactive", "at": body["notification"]["at"]}
+
+
+def test_no_owner_on_file_and_nobody_at_the_barn_to_decide(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, owner=None)
+    db.users.delete_one({"id": ADMIN})   # the barn's only management account
+    body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
+    assert body["notification"]["reason"] == "no_decider"
