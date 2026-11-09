@@ -38,6 +38,10 @@ on:
         description: "Upload to TestFlight (off: archive and check only)"
         type: boolean
         default: false
+      stead_wave:
+        description: "Stead and its once-a-day launch wave in this build (the phone app bundles the web build, so it's set per build)"
+        type: boolean
+        default: false
 
 concurrency:
   group: ios-testflight
@@ -89,6 +93,9 @@ jobs:
       - name: Web build
         env:
           REACT_APP_BACKEND_URL: ${{ inputs.backend == 'production' && 'https://api.equine-sync.com' || 'https://equinesync-api-app-development.onrender.com' }}
+          # Both are needed for the wave (steadPolicy.js); only the exact string "true" turns either on.
+          REACT_APP_ENABLE_STEAD: ${{ inputs.stead_wave && 'true' || 'false' }}
+          REACT_APP_ENABLE_STEAD_LAUNCH_WAVE: ${{ inputs.stead_wave && 'true' || 'false' }}
         run: npm run build
 
       - name: Sync the iOS shell
