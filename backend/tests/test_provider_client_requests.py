@@ -168,12 +168,14 @@ def test_expired_waiting_request_does_not_attach(monkeypatch):
     assert db.provider_client_requests.rows[0]["owner_user_id"] is None
 
 
-def test_signup_routes_and_invite_acceptance_call_the_attach_hook():
+def test_verification_and_invite_acceptance_call_the_attach_hook():
+    # Lead, 9 Nov 2026: attached when the email is verified, or on accepting an emailed invite; never at signup.
     here = os.path.dirname(__file__)
     auth_src = open(os.path.join(here, "..", "routes", "auth.py")).read()
     invites_src = open(os.path.join(here, "..", "routes", "invites.py")).read()
-    assert auth_src.count("provider_client_requests.attach_pending_requests(db, user)") == 2
-    assert "provider_client_requests.attach_pending_requests(db, accepted_user)" in invites_src
+    assert "provider_client_requests.attach_pending_requests(db, user)" not in auth_src
+    assert auth_src.index("provider_client_requests.attach_pending_requests(db, u)") > auth_src.index('@router.post("/auth/verify-email")')
+    assert "provider_client_requests.attach_pending_requests(db, accepted_user, via_invite=True)" in invites_src
 
 
 def test_owner_approves_choosing_horses_and_grants_are_created(monkeypatch):

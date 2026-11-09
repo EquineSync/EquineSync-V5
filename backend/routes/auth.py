@@ -501,11 +501,8 @@ def build_router(db) -> APIRouter:
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
         await db.users.insert_one(user)
-        # FD-08: a leasee grant issued to this email before the account
-        # existed becomes active now (same barn only).
-        await leasee_grants.activate_pending_grants(db, user)
-        await horse_ledger_grants.activate_pending_grants(db, user)  # FD-27
-        await provider_client_requests.attach_pending_requests(db, user)  # FD-2026-09-28-38 item 3, Phase B
+        # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
+        # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
         # Issue + send an email-verification token (best-effort; never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
@@ -682,11 +679,8 @@ def build_router(db) -> APIRouter:
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
         await db.users.insert_one(user)
-        # FD-08: a leasee grant issued to this email before the account
-        # existed becomes active now (same barn only).
-        await leasee_grants.activate_pending_grants(db, user)
-        await horse_ledger_grants.activate_pending_grants(db, user)  # FD-27
-        await provider_client_requests.attach_pending_requests(db, user)  # FD-2026-09-28-38 item 3, Phase B
+        # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
+        # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
         # Best-effort verification email (never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
@@ -1270,8 +1264,14 @@ def build_router(db) -> APIRouter:
         )
         u = await db.users.find_one(
             {"id": rec["user_id"]},
-            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1},
+            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1, "email_verified": 1},
         )
+        if u:
+            # The inbox is proven now: what was addressed to this email binds to this account (FD-08, FD-27,
+            # provider requests). Each is idempotent, so a second verification binds nothing twice.
+            await leasee_grants.activate_pending_grants(db, u)
+            await horse_ledger_grants.activate_pending_grants(db, u)
+            await provider_client_requests.attach_pending_requests(db, u)
         if u and u.get("email"):
             await _send_email_verified_app_download(u)
         await audit.record(

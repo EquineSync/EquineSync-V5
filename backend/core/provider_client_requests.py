@@ -151,14 +151,19 @@ async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: 
     return {**row, "status": STATUS_APPROVED, "horse_ids": list(horse_ids), "grant_ids": grant_ids, "decided_at": ts}
 
 
-async def attach_pending_requests(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
+async def attach_pending_requests(db, user: Dict[str, Any], *, now: Optional[datetime] = None,
+                                  via_invite: bool = False) -> int:
     """Phase B: a client who signs up with the email a provider requested by
-    finds the request waiting. Called from both signup routes and from invite
-    acceptance for a new user. Expired requests are left alone. Returns the
-    number attached."""
+    finds the request waiting. Called when the account verifies its email
+    (never at signup: an unverified account gets nothing yet, ``config.inbox_proven``)
+    and from invite acceptance, whose emailed link proves the inbox. Expired
+    requests are left alone. Returns the number attached."""
+    from core.config import inbox_proven
     email = (user.get("email") or "").strip().lower()
     uid = user.get("id")
     if not email or not uid:
+        return 0
+    if not via_invite and not inbox_proven(user):
         return 0
     current = now or now_utc()
     try:

@@ -37,6 +37,9 @@ CAN_NOW_ACCEPT = ("You can accept the transfer of {name} now", "Review it and ac
 CAN_NOW_ACCEPT_FOR_THEM = ("A transfer to a young rider you look after", "You can accept it for them now, in Transfers.")
 
 
+# An FD-27 removal ends someone's view of the horse's records, not their standing as a child's guardian. A guardian copy
+# carries only the generic guardian title and summary, never the notice's own text, and every read it leads to stays
+# fenced (lead, 9 Nov 2026, from Care's #1243). So this applies no horse's removal list.
 async def routed(db, *, barn_id: Optional[str], user_ids: Iterable[Any],
                  exclude: Iterable[Any] = ()) -> List[tuple]:
     """(person, as_guardian) for everyone a notice reaches once the minor rules

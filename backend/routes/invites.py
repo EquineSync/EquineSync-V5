@@ -402,9 +402,10 @@ def build_router(
             )
             # FD-08: leasee grants issued to this email on horses in the
             # invite's barn become active once the account is in that barn.
-            await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})
-            await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})
-            await provider_client_requests.attach_pending_requests(db, accepted_user)  # FD-2026-09-28-38 item 3, Phase B
+            # The invite reached this email, so accepting it proves the inbox, verified flag or not.
+            await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+            await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+            await provider_client_requests.attach_pending_requests(db, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
             await db.invites.update_one(
                 {"id": inv["id"]},
                 {"$set": {"status": "accepted",
