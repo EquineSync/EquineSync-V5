@@ -26,7 +26,7 @@ function InAppLink({ to, ...rest }) {
 
 const STATUS_TONE = { active: "success", pending: "warning", revoked: "neutral", expired: "neutral" };
 const REMOVAL_TONE = {
-  pending_owner_approval: "warning", blocked_account_standing: "critical", approving: "warning", approved: "success", cancelled: "neutral",
+  pending_owner_approval: "warning", blocked_account_standing: "critical", approving: "warning", approved: "success", cancelled: "neutral", undone: "neutral",
 };
 const LISTING_LABEL = {
   not_listed: "Not listed", for_sale: "For sale", for_lease: "For lease", for_sale_or_lease: "For sale or lease",
@@ -167,7 +167,13 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
   const removals = data.custodian_removals || [];
   const openRemovals = removals.filter((r) => r.status === "pending_owner_approval" || r.status === "blocked_account_standing" || r.status === "approving");
-  const closedRemovals = removals.filter((r) => r.status === "approved" || r.status === "cancelled");
+  const closedRemovals = removals.filter((r) => r.status === "approved" || r.status === "cancelled" || r.status === "undone");
+  // Founder, 8 Nov (item 2): the owner may undo an approved removal. Only that person's block lifts; the transfer of care stays.
+  const canUndo = isOwner && peopleShown && data.removal_undo === true;
+  // An undo cut short after its claim: the request says undone, the person is still listed, and no other removal of
+  // theirs keeps them there. Undoing again finishes it, as "finish transfer of care" does for an approval.
+  const undoUnfinished = (row) => row.status === "undone" && (data.removed_custodian_user_ids || []).includes(row.target_user_id)
+    && !removals.some((r) => r.id !== row.id && r.target_user_id === row.target_user_id && (r.status === "approved" || r.status === "approving"));
   const candidates = data.custodian_candidates;
   const PeoplePick = ({ value, onChange, people, placeholder, testid, optional }) => (candidates ? (
     <select disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => onChange(e.target.value)} className={input} data-testid={testid}>
@@ -272,6 +278,8 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
   };
 
   const cancelRemoval = (row) => run(() => editor.execute("cancel_removal", { removal_id: row.id }), "Request cancelled.");
+  const undoRemoval = (row) => run(() => editor.execute("undo_removal", { removal_id: row.id }),
+    "Removal undone. They see what their role gives them again; the transfer of care stays.");
 
   const toggleRedaction = (key) => setForm((f) => ({
     ...f, redactions: f.redactions.includes(key) ? f.redactions.filter((k) => k !== key) : [...f.redactions, key],
@@ -350,6 +358,16 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
           {isOwner && row.status === "approving" && (
             <button type="button" disabled={saving || editor.disabled} className={`text-[11px] ${muted} underline`} onClick={() => run(() => editor.execute("approve_removal", { removal_id: row.id, successor_user_id: row.successor_user_id }), "Transfer of care finished.")} data-testid={`custodian-removal-finish-${row.id}`}>
               finish transfer of care
+            </button>
+          )}
+          {canUndo && row.status === "approved" && (
+            <button type="button" disabled={saving || editor.disabled} className="text-[11px] text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-undo-${row.id}`}>
+              undo removal
+            </button>
+          )}
+          {canUndo && undoUnfinished(row) && (
+            <button type="button" disabled={saving || editor.disabled} className="text-[11px] text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-finish-undo-${row.id}`}>
+              finish undo
             </button>
           )}
           {peopleShown && (isOwner || row.initiated_by_user_id === user?.id) && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (

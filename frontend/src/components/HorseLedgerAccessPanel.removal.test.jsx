@@ -88,3 +88,52 @@ test("a proposed successor the picker cannot show is never submitted unseen", as
   expect(mockExecute).not.toHaveBeenCalled();
   expect(toast.error).toHaveBeenCalledWith("Name the new authorized party.");
 });
+
+// Founder, 8 Nov 2026 (item 2): the owner may undo an approved removal, behind HLC_FEATURES=removal_undo.
+const approved = { ...removal, id: "hcr_2", status: "approved", approved_at: "2026-11-02" };
+const withApproved = (extra) => (url) => Promise.resolve(url.endsWith("/impact") ? impact()
+  : panel({ custodian_removals: [approved], ...extra }));
+
+test("an owner can undo an approved removal when the switch is on", async () => {
+  api.get.mockImplementation(withApproved({ removal_undo: true }));
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("custodian-removal-undo-hcr_2"));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalled());
+  expect(mockExecute.mock.calls[0]).toEqual(["undo_removal", { removal_id: "hcr_2" }]);
+});
+
+test("no undo is offered with the switch off, or to someone who isn't the owner", async () => {
+  api.get.mockImplementation(withApproved({ removal_undo: false }));
+  const { unmount } = render(<HorseLedgerAccessPanel horseId="h1" />);
+  expect(await screen.findByTestId("custodian-removal-hcr_2")).toBeInTheDocument();
+  expect(screen.queryByTestId("custodian-removal-undo-hcr_2")).toBeNull();
+  unmount();
+  api.get.mockImplementation(withApproved({ removal_undo: true, owner_controls: false }));
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  expect(await screen.findByTestId("custodian-removal-hcr_2")).toBeInTheDocument();
+  expect(screen.queryByTestId("custodian-removal-undo-hcr_2")).toBeNull();
+});
+
+test("an undone removal is listed with the past requests, with nothing more to do", async () => {
+  api.get.mockImplementation(withApproved({ removal_undo: true, custodian_removals: [{ ...approved, status: "undone" }] }));
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  expect(await screen.findByTestId("custodian-removal-hcr_2")).toHaveTextContent(/undone/i);
+  expect(screen.queryByTestId("custodian-removal-undo-hcr_2")).toBeNull();
+});
+
+test("an undo cut short offers to finish it, and only then", async () => {
+  const undone = { ...approved, status: "undone" };
+  api.get.mockImplementation(withApproved({ removal_undo: true, custodian_removals: [undone],
+                                            removed_custodian_user_ids: ["trainer-1"] }));
+  const { unmount } = render(<HorseLedgerAccessPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("custodian-removal-finish-undo-hcr_2"));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalled());
+  expect(mockExecute.mock.calls[0]).toEqual(["undo_removal", { removal_id: "hcr_2" }]);
+  unmount();
+  // Another approved removal of the same person keeps them listed: nothing is left to finish.
+  api.get.mockImplementation(withApproved({ removal_undo: true, removed_custodian_user_ids: ["trainer-1"],
+                                            custodian_removals: [undone, { ...approved, id: "hcr_3" }] }));
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  expect(await screen.findByTestId("custodian-removal-hcr_2")).toBeInTheDocument();
+  expect(screen.queryByTestId("custodian-removal-finish-undo-hcr_2")).toBeNull();
+});

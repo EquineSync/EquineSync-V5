@@ -34,6 +34,9 @@ SETUP_STEP_ASSIGNMENT = "setup_step_assignment"
 # Founder C103, read alignment: a guardian link counts only for a ward known to be a minor (core/care_item_instructions.py).
 # Read through known_minors_only(), as a parent must have a way to record the age.
 KNOWN_MINOR_GUARDIANS = "known_minor_guardians"
+# Founder, 8 Nov 22:29Z (item 2, #1187): an owner may undo a removal they made on a horse (core/horse_ledger_grants.py
+# undo_removal; the owner's access panel shows "undo removal" on an approved one).
+REMOVAL_UNDO = "removal_undo"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
