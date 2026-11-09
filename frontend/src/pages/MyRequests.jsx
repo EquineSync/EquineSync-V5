@@ -11,11 +11,12 @@ export default function MyRequests() {
   const wanted = query.get("request");
   const [items, setItems] = useState(undefined);
   const [failed, setFailed] = useState(false);
+  const [more, setMore] = useState(false);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     setFailed(false);
-    api.get("/me/identity-requests").then((r) => { if (live) setItems(r.data?.items || []); })
+    api.get("/me/identity-requests").then((r) => { if (live) { setItems(r.data?.items || []); setMore(Boolean(r.data?.truncated)); } })
       .catch((err) => { if (!live) return; if (err?.response?.status === 404) setItems([]); else setFailed(true); });
     return () => { live = false; };
   }, [attempt]);
@@ -35,7 +36,10 @@ export default function MyRequests() {
       </div>
         : items === undefined ? <p role="status" className="text-sm">Loading…</p>
           : items.length === 0 ? <p className="text-sm" data-testid="my-requests-empty">You haven't asked for any changes.</p>
-            : <ul className="space-y-3">{items.map((row) => <IdentityRequestReceipt key={row.id} row={row} highlight={row.id === wanted} />)}</ul>}
+            : <>
+              <ul className="space-y-3">{items.map((row) => <IdentityRequestReceipt key={row.id} row={row} highlight={row.id === wanted} />)}</ul>
+              {more && <p className="text-sm text-equine-inkMuted" data-testid="my-requests-truncated">Only your most recent requests are shown. Ask the barn for older ones.</p>}
+            </>}
     </main>
   );
 }

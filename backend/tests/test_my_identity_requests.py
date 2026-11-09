@@ -56,8 +56,11 @@ def test_nobody_reads_anyone_elses_requests(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)
     rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    db.users.insert_one({"id": "r002_trainer2", "email": "t2@example.com", "full_name": "Second", "role": "trainer", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
     assert rid not in _mine(client, _admin())
     assert _mine(client, _owner()) == {}
+    assert _mine(client, _headers("r002_trainer2", "trainer")) == {}
 
 
 def test_the_horses_change_requests_keep_the_decided_ones_for_the_same_readers(client, isolated_app_database):
@@ -72,3 +75,32 @@ def test_the_horses_change_requests_keep_the_decided_ones_for_the_same_readers(c
     trainer_view = client.get(f"{URL}/authority", headers=_trainer()).json()
     assert [r["id"] for r in trainer_view["closed_requests"]] == [mine]   # a trainer sees what they asked
     assert trainer_view["requests"] == []   # nothing pending
+
+
+def test_a_horse_that_moved_or_merged_leaves_a_limited_receipt(client, isolated_app_database):
+    """The whole receipt belongs to the barn the request was made at, as the horse's own Change requests do: after the
+    horse moves, someone who can read it at the new barn reads only their own request there; a merged horse likewise."""
+    db = isolated_app_database
+    _seed(db)
+    rid = _rid(_ask(client, _admin(), {"breed": "Arabian"}))
+    assert client.post(f"{URL}/requests/{rid}/decline", json={"note": "The old barn's reason"}, headers=_owner()).status_code == 200
+    db.barns.insert_one({"id": "barn_new", "name": "New", "status": "active", "timezone": "America/Denver"})
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"barn_id": "barn_new"}})
+    db.users.update_one({"id": ADMIN}, {"$set": {"barn_id": "barn_new"}})
+    from core.auth import create_token
+    moved = _mine(client, {"Authorization": f"Bearer {create_token(ADMIN, 'admin', 'barn_new')}"})[rid]
+    assert moved["access"] == "ended" and "decision_note" not in moved and "previous" not in moved
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"barn_id": BARN, "lifecycle_state": "merged"}})
+    db.users.update_one({"id": ADMIN}, {"$set": {"barn_id": BARN}})
+    assert _mine(client, _admin())[rid]["access"] == "ended"
+
+
+def test_older_receipts_left_off_are_said_to_be(client, isolated_app_database, monkeypatch):
+    from core import horse_identity_requests as requests
+    db = isolated_app_database
+    _seed(db)
+    _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    _rid(_ask(client, _trainer(), {"age": 10}))
+    monkeypatch.setattr(requests, "RECEIPT_LIMIT", 1)
+    page = client.get(ME, headers=_trainer()).json()
+    assert len(page["items"]) == 1 and page["truncated"] is True

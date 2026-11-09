@@ -644,14 +644,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if not authority.enabled():
             raise HTTPException(404, "Not found")
 
-        async def can_read(horse_id: str) -> bool:
+        async def readable_at(horse_id: str) -> Optional[str]:
+            """The barn the horse is at, when this person can read its identity there (as _identity_reader)."""
             horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
             if not horse or horse.get("lifecycle_state") == "merged":
-                return False
+                return None
             acting = await authority.standing(db, user, horse, horse.get("barn_id"))
-            return bool(acting) or "request" in authority.field_authority(None, user).values()
+            readable = bool(acting) or "request" in authority.field_authority(None, user).values()
+            return (horse.get("barn_id") or "") if readable else None
 
-        return {"items": await requests.mine(db, user, can_read)}
+        items, more = await requests.mine(db, user, readable_at)
+        return {"items": items, "truncated": more}
 
     @router.post("/horses/{horse_id}/identity/edit")
     async def edit_identity(horse_id: str, body: HorseIdentityEditIn, user=Depends(get_current_user),

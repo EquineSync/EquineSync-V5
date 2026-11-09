@@ -99,22 +99,24 @@ async def history_for(db, horse: Dict[str, Any], *, user_id: Optional[str] = Non
 LIMITED = ("id", "status", "fields", "updates", "reason", "created_at", "decided_at", "horse_name")
 
 
-async def mine(db, user: Dict[str, Any], can_read) -> List[Dict[str, Any]]:
-    """Founder 14b: the requester's receipts, newest first, every status. ``can_read(horse_id)`` says whether they can
-    still read the horse: then the whole receipt, with the horse's values then and the owner's explanation; otherwise a
-    limited one, only what they asked and what came of it."""
-    rows = await db[COLLECTION].find({"requester_user_id": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(RECEIPT_LIMIT)
-    access: Dict[str, bool] = {}
+async def mine(db, user: Dict[str, Any], readable_at) -> Tuple[List[Dict[str, Any]], bool]:
+    """Founder 14b: the requester's receipts, newest first, every status, and whether older ones were left off.
+    ``readable_at(horse_id)`` is the barn the horse is at when they can still read its identity, else None. The whole
+    receipt (the horse's values then and the owner's explanation) only while that is the barn the request was made at,
+    as on the horse's own Change requests; otherwise a limited one, only what they asked and what came of it."""
+    rows = await db[COLLECTION].find({"requester_user_id": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(RECEIPT_LIMIT + 1)
+    more = len(rows) > RECEIPT_LIMIT
+    at: Dict[str, Optional[str]] = {}
     out = []
-    for row in rows:
+    for row in rows[:RECEIPT_LIMIT]:
         hid = row.get("horse_id")
-        if hid not in access:
-            access[hid] = bool(hid) and await can_read(hid)
-        if access[hid]:
+        if hid not in at:
+            at[hid] = await readable_at(hid) if hid else None
+        if at[hid] is not None and at[hid] == row.get("barn_id"):
             out.append({**public(row), "horse_id": hid, "horse_name": row.get("horse_name"), "access": "current"})
         else:
             out.append({**{k: row.get(k) for k in LIMITED}, "access": "ended"})
-    return out
+    return out, more
 
 
 async def owner_people(db, horse: Dict[str, Any]) -> List[str]:

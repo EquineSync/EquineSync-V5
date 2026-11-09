@@ -14,7 +14,7 @@ const open=(path='/my-requests')=>render(<MemoryRouter initialEntries={[path]}><
 beforeEach(()=>{jest.clearAllMocks();Element.prototype.scrollIntoView=jest.fn();});
 
 test('a whole receipt shows the change, reason, status, decision date and explanation',async()=>{
-  api.get.mockResolvedValue({data:{items:[whole]}});
+  api.get.mockResolvedValue({data:{items:[whole],truncated:false}});
   open();
   const row=await screen.findByTestId('identity-receipt-hir_1');
   expect(row).toHaveTextContent('Comet');
@@ -51,4 +51,10 @@ test('with the switch off (404) there is nothing to show, and a failure says so 
   api.get.mockRejectedValueOnce({response:{status:500}});
   open();
   expect(await screen.findByTestId('my-requests-failed')).toHaveTextContent('Try again');
+});
+
+test('when older receipts were left off, the page says so',async()=>{
+  api.get.mockResolvedValue({data:{items:[whole],truncated:true}});
+  open();
+  expect(await screen.findByTestId('my-requests-truncated')).toHaveTextContent('Only your most recent requests are shown');
 });
