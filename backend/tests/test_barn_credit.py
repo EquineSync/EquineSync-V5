@@ -1149,8 +1149,14 @@ def test_an_abandoned_application_is_given_back_only_once_its_maker_cannot_finis
                      if a.kwargs.get("action") == "admin.billing.barn_credit.application_given_back"]
             assert len(given) == 1 and given[0]["metadata"]["evidence_reference"] == "ticket-4411"
             audit.record.reset_mock()
+            from core import invoice_financial_commands as commands
+            revision = (await db.invoices.find_one({"id": "second"}))["financial_revision"]
+            claims = await db[commands.COLLECTION].count_documents({})
             again = await admin.post(_give_back_url(applied["id"]), json=GIVE_BACK)
             assert again.status_code == 200 and again.json()["state"] == "given_back"
+            # A replay touches nothing: no new claim on the invoice, no revision bump.
+            assert (await db.invoices.find_one({"id": "second"}))["financial_revision"] == revision
+            assert await db[commands.COLLECTION].count_documents({}) == claims
             assert await _balance(db, "payer") == 5000 and not [
                 a for a in audit.record.await_args_list if a.kwargs.get("action") == "admin.billing.barn_credit.application_given_back"]
         # The return it blocked now goes through.
