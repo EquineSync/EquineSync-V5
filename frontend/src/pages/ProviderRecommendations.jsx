@@ -10,7 +10,7 @@ import { Card, PageHeader, StatusPill } from "../components/Primitives";
 const URL = "/service-provider/recommendations";
 const STATUS = { open: ["neutral", "Waiting for a decision"], accepted: ["success", "Accepted"],
   declined: ["warning", "Declined"], withdrawn: ["neutral", "Withdrawn"],
-  merged: ["neutral", "Combined with your open one after a horse merge"] };
+  merged: ["neutral", "Combined with your other one after a horse merge"] };
 const FIELD = "w-full rounded-md border border-equine-hairline bg-white px-3 py-2 text-sm text-equine-ink";
 const LABEL = "block text-[13px] text-equine-ink";
 const EMPTY = { horse_id: "", kind: "", text: "", name: "", dosage: "", frequency: "", start_date: "" };
