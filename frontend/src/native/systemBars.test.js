@@ -22,12 +22,17 @@ const { BOOT_CLASS, followBootScreenForSystemBars } = require("./systemBars");
 
 const html = document.documentElement;
 const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
+// What Capacitor's SystemBars injects: the real inset when the page draws under the bars, 0 when it pads.
+const insetTop = (value) => html.style.setProperty("--safe-area-inset-top", value);
 
+beforeEach(() => insetTop("24px"));
 afterEach(() => {
   mockNative = true;
   mockSetStyle.mockReset();
   mockSetStyle.mockImplementation(async () => undefined);
   html.classList.remove(BOOT_CLASS);
+  html.style.removeProperty("--safe-area-inset-top");
+  jest.restoreAllMocks();
 });
 
 test("the shell starts with light bar icons from its config", () => {
@@ -72,4 +77,34 @@ test("a failed call leaves the bars as they are and does not throw", async () =>
   await expect(followBootScreenForSystemBars()).resolves.toBe(false);
   expect(mockSetStyle).toHaveBeenCalledTimes(1);
   warn.mockRestore();
+});
+
+test.each([["0px"], [""], ["not a length"]])(
+  "padded (inset %p) keeps the light icons: no call is made", async (inset) => {
+    insetTop(inset);
+    html.classList.add(BOOT_CLASS);
+    const switched = followBootScreenForSystemBars();
+    html.classList.remove(BOOT_CLASS);
+    await expect(switched).resolves.toBe(false);
+    expect(mockSetStyle).not.toHaveBeenCalled();
+  });
+
+test("the inset is read once, when the boot screen clears", async () => {
+  insetTop("0px");                                     // padded while the boot screen shows
+  html.classList.add(BOOT_CLASS);
+  const switched = followBootScreenForSystemBars();
+  insetTop("24px");                                    // the page draws under the bars by the time it clears
+  html.classList.remove(BOOT_CLASS);
+  await expect(switched).resolves.toBe(true);
+  insetTop("0px");                                     // later changes are not followed
+  html.classList.add(BOOT_CLASS);
+  html.classList.remove(BOOT_CLASS);
+  await flush();
+  expect(mockSetStyle).toHaveBeenCalledTimes(1);
+});
+
+test("if the inset cannot be read, the light icons stay", async () => {
+  jest.spyOn(window, "getComputedStyle").mockImplementation(() => { throw new Error("no style"); });
+  await expect(followBootScreenForSystemBars()).resolves.toBe(false);
+  expect(mockSetStyle).not.toHaveBeenCalled();
 });

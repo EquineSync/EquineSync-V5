@@ -15,8 +15,10 @@
     bar insets: a WebView older than 140, or before the page is ready. It was
     the light platform window, so the bars were light around the graphite boot
     screen. The bar icons are light from launch (capacitor.config.json
-    SystemBars "style": "DARK") until src/native/systemBars.js switches them
-    to the default when the boot screen clears.
+    SystemBars "style": "DARK"). When the boot screen clears,
+    src/native/systemBars.js switches them to the default only if the page
+    draws under the bars; where the WebView is padded they stay light on this
+    graphite.
     -->
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="windowActionBar">false</item>

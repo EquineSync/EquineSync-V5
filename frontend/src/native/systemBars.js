@@ -8,12 +8,18 @@
 //   window background of AppTheme.NoActionBar where the WebView is padded by
 //   the bar insets (WebView older than 140, or before the page is ready).
 // - When the boot screen clears (public/index.html removes the es-native-boot
-//   class from <html>), one call switches to "DEFAULT": dark icons over our
-//   light pages in light mode, which a WebView 140+ draws under the bars.
+//   class from <html>), the page's top safe-area inset is read once. Capacitor
+//   injects it as --safe-area-inset-top: non-zero when the page draws under
+//   the bars (WebView 140+ with viewport-fit=cover), 0 when it pads the WebView
+//   instead. Only when it is non-zero does one call switch to "DEFAULT": dark
+//   icons over our light pages in light mode. Padded, or unreadable, the bars
+//   stay light-on-graphite (lead, 9 Nov).
 //
-// Known limit: the few dark screens (admin login, reset password) then get
-// dark icons on dark. A failed or missing plugin leaves the bars as they are.
-// Nothing here runs in a plain browser.
+// Known limits: the few dark screens (admin login, reset password) get dark
+// icons on dark where the switch is made; a WebView that updates past 140
+// during a session keeps light icons until the app restarts. A failed or
+// missing plugin leaves the bars as they are. Nothing here runs in a plain
+// browser.
 import { isNativeShell } from "../lib/nativeShell";
 
 export const BOOT_CLASS = "es-native-boot";
@@ -44,16 +50,30 @@ const switchToDefaultStyle = async () => {
   }
 };
 
-// Returns a promise for whether the switch was made; resolves false on the web.
+// True only when the page is known to draw under the bars. Any failure to read reads as padded.
+export const pageDrawsUnderBars = (doc) => {
+  try {
+    const view = doc.defaultView;
+    const raw = view.getComputedStyle(doc.documentElement).getPropertyValue("--safe-area-inset-top");
+    const top = parseFloat(String(raw).trim());
+    return Number.isFinite(top) && top > 0;
+  } catch {
+    return false;
+  }
+};
+
+const afterBootScreen = (doc) => (pageDrawsUnderBars(doc) ? switchToDefaultStyle() : Promise.resolve(false));
+
+// Returns a promise for whether the switch was made; resolves false on the web and in the padded case.
 export const followBootScreenForSystemBars = (doc = typeof document !== "undefined" ? document : null) => {
   if (!doc || !isNativeShell()) return Promise.resolve(false);
   const html = doc.documentElement;
-  if (!html.classList.contains(BOOT_CLASS)) return switchToDefaultStyle();
+  if (!html.classList.contains(BOOT_CLASS)) return afterBootScreen(doc);
   return new Promise((resolve) => {
     const observer = new MutationObserver(() => {
       if (html.classList.contains(BOOT_CLASS)) return;
       observer.disconnect();
-      switchToDefaultStyle().then(resolve);
+      afterBootScreen(doc).then(resolve);
     });
     observer.observe(html, { attributes: true, attributeFilter: ["class"] });
   });
