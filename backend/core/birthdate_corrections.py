@@ -1,0 +1,306 @@
+"""Correcting a recorded date of birth (lead, 9 Nov 2026 19:58Z), behind IDENTITY_FEATURES=birthdate_required.
+
+With the switch on every account records its own date once (core.signup_birthdate; POST /me/birthdate never
+replaces one), so a mistyped year needs a way back. The lead's rules:
+
+- EquineSync's platform admins only (super_admin, platform_admin, support_admin: support is who the app names for a
+  wrong date), on a privileged session with a fresh step-up; no barn or self-service route;
+- a reason is required and audited with the old date, the new date and who changed it: a required intent row is
+  written before the change (core.audit.required_action), so no correction happens unaudited;
+- moving someone from under 18 to 18 or over also needs a written evidence note (the safeguarding direction), judged
+  from the age the app actually reads for them, not only the stored band;
+- the account holder is told, and so is every guardian who may be told about them.
+
+Refused: your own account; an ended account; another platform account unless you are a super_admin; and an account
+whose age a barn record holds (that record is corrected from the rider's record, by the barn).
+
+Who is told follows the app's own rules (lead's rule within founder C47): while the minor-sender policy is in effect
+the holder's notice goes through the one in-app writer (core.in_app_notices), which routes a minor's notice to their
+guardians by the C47 rules; otherwise the holder is told and each guardian who stands (link current, account current,
+not withheld by an open protected report, HLF-115) gets their own notice.
+"""
+from __future__ import annotations
+
+import logging
+import re
+import uuid
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from core.minor_safety import (AGE_BASIS_BIRTHDATE, AGE_BASIS_FIELD, MINOR_STATUS_ADULT, MINOR_STATUS_UNDER_13,
+                               MINOR_STATUS_UNKNOWN, STUDENT_PROFILE_COLLECTION, minor_status_for_student,
+                               minor_status_from_birthdate, normalize_minor_status)
+
+logger = logging.getLogger(__name__)
+
+SUPPORT = "EquineSync support (support@equine-sync.com)"
+AUDIT_ACTION = "account.birthdate_corrected"
+CORRECTION_ROLES = ("super_admin", "platform_admin", "support_admin")
+MIN_REASON = 10
+MIN_EVIDENCE = 10
+MAX_TEXT = 500            # the audit store keeps 500 characters of a metadata string (core.audit)
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ENDED = {"deleted", "disabled", "suspended"}
+
+
+def _clean(text: Optional[str]) -> str:
+    return " ".join(str(text or "").split())
+
+
+def refuse_target(caller: Dict[str, Any], target: Optional[Dict[str, Any]]) -> None:
+    """Accounts this route never corrects."""
+    if not target or target.get("deleted_at") or target.get("disabled") or \
+            str(target.get("account_status") or "active").strip().lower() in _ENDED:
+        raise HTTPException(404, "Account not found")
+    if str(target.get("id")) == str(caller.get("id")):
+        raise HTTPException(403, "Another member of EquineSync support corrects your own date of birth.")
+    if target.get("platform_role") and caller.get("platform_role") != "super_admin":
+        raise HTTPException(403, "Only a super admin corrects a platform account's date of birth.")
+
+
+async def _age_from_a_correction(db, profile: Dict[str, Any]) -> bool:
+    """A profile with no date whose "adult" a support correction wrote (come_of_age, directly or through the adulthood
+    case it opened): support's own entry, not the barn's, so support may correct it again."""
+    if not profile or str(profile.get("birthdate") or "").strip():
+        return False
+    source = profile.get("minor_status_source")
+    if source == "birthdate_correction":
+        return True
+    if source == "adulthood_transition":
+        from core import adulthood
+        case = await adulthood.case_for(db, str(profile.get("id") or ""))
+        return any(h.get("reason") == "birthdate_correction" for h in (case or {}).get("history") or [])
+    return False
+
+
+async def barn_record_holds_age(db, target: Dict[str, Any]) -> bool:
+    """Any barn record naming this account that holds an age: its own student profile, every profile or rider row
+    naming it, and the profile each such rider row links (every record the age readers read, as
+    minor_communication.no_age_on_file does). Such a record speaks for the person's age, so correcting the account
+    alone would leave the readers disagreeing."""
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS, _holds_age
+    uid = str(target.get("id") or "")
+    match = [{field: uid} for field in _STUDENT_USER_FIELDS]
+    if target.get("student_profile_id"):
+        match.append({"id": str(target["student_profile_id"])})
+    for profile in await db[STUDENT_PROFILE_COLLECTION].find({"$or": match}, {"_id": 0}).to_list(50):
+        if _holds_age(profile) and not await _age_from_a_correction(db, profile):
+            return True
+    for rider in await db.riders.find({"$or": [{field: uid} for field in _RIDER_USER_FIELDS]}, {"_id": 0}).to_list(50):
+        linked = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0}) \
+            if rider.get("student_profile_id") else None
+        from_correction = bool(linked) and await _age_from_a_correction(db, linked)
+        # A rider row whose only age is the "adult" the adulthood transition settled onto it after a correction
+        # (no date or age of its own, its profile support's own entry) is support's too.
+        settled = (from_correction and not str(rider.get("birthdate") or "").strip() and rider.get("age") is None
+                   and normalize_minor_status(rider.get("minor_status")) in (MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN))
+        if _holds_age(rider) and not settled:
+            return True
+        if _holds_age(linked) and not from_correction:
+            return True
+    return False
+
+
+def plan(target: Dict[str, Any], *, birthdate: str, reason: str, evidence_note: Optional[str]) -> Dict[str, Any]:
+    """What a correction would change, or the refusal (422/409) in words that say what is missing."""
+    raw = str(birthdate or "").strip()
+    new_status = minor_status_from_birthdate(raw) if _DATE.match(raw) else MINOR_STATUS_UNKNOWN
+    if new_status == MINOR_STATUS_UNKNOWN:
+        raise HTTPException(422, "Enter a valid date of birth as YYYY-MM-DD.")
+    reason = _clean(reason)
+    if len(reason) < MIN_REASON:
+        raise HTTPException(422, "Say why the date is being corrected.")
+    old_birthdate = str(target.get("birthdate") or "").strip() or None
+    if old_birthdate and old_birthdate[:10] == raw:
+        raise HTTPException(409, "That is already the date on record.")
+    # The safeguarding direction is judged from the age the app reads for them (a minor date wins over a stale
+    # "adult" band), not the stored band alone.
+    old_effective = minor_status_for_student(target)
+    to_adult = old_effective != MINOR_STATUS_ADULT and new_status == MINOR_STATUS_ADULT
+    evidence = _clean(evidence_note)
+    if to_adult and len(evidence) < MIN_EVIDENCE:
+        raise HTTPException(422, "Moving someone from under 18 to 18 or over needs a written note of the evidence seen.")
+    return {"old_birthdate": old_birthdate, "old_status": normalize_minor_status(target.get("minor_status")),
+            "old_effective_status": old_effective, "birthdate": raw, "minor_status": new_status, "reason": reason,
+            "evidence_note": evidence or None, "to_adult": to_adult}
+
+
+async def apply(db, target: Dict[str, Any], change: Dict[str, Any]) -> bool:
+    """Write the new date only if the account still holds the date and band that were read (no lost update)."""
+    update: Dict[str, Any] = {"birthdate": change["birthdate"], "minor_status": change["minor_status"]}
+    ops: Dict[str, Any] = {"$set": update}
+    if change["minor_status"] == MINOR_STATUS_UNDER_13:
+        update[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE
+    else:
+        ops["$unset"] = {AGE_BASIS_FIELD: ""}
+    query = {"id": target["id"], "birthdate": target.get("birthdate"), "minor_status": target.get("minor_status")}
+    result = await db.users.update_one(query, ops)
+    return result.matched_count == 1
+
+
+async def linked_profile_ids(db, target: Dict[str, Any]) -> List[str]:
+    """The student profiles linked to this account (the fields minor routing reads, and rider rows)."""
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
+    uid = str(target.get("id") or "")
+    match = [{field: uid} for field in _STUDENT_USER_FIELDS]
+    if target.get("student_profile_id"):
+        match.append({"id": str(target["student_profile_id"])})
+    profile_ids = [str(p["id"]) for p in await db[STUDENT_PROFILE_COLLECTION].find({"$or": match}, {"_id": 0, "id": 1}).to_list(20)]
+    for rider in await db.riders.find({"$or": [{field: uid} for field in _RIDER_USER_FIELDS]},
+                                      {"_id": 0, "student_profile_id": 1}).to_list(20):
+        if rider.get("student_profile_id") and str(rider["student_profile_id"]) not in profile_ids:
+            profile_ids.append(str(rider["student_profile_id"]))
+    return profile_ids
+
+
+async def come_of_age(db, target: Dict[str, Any], *, today=None) -> List[Dict[str, Any]]:
+    """A correction that moves someone to 18 or over does what their 18th birthday would (lead, 9 Nov 2026): for each
+    student profile linked to the account, the adulthood transition (core.adulthood, IDENTITY_FEATURES=
+    adulthood_transition) completes now, using the profile's case if one is open (so a guardian's choice to continue
+    for billing or horse care is honoured) or a case opened today; with that switch off, the profile reads adult and
+    the app's own release ends its guardians' active links (core.minor_safety.release_adult_guardian_links), as it
+    does for anyone who turns 18. Returns what each did."""
+    from core import minor_safety
+    today = today or minor_safety._today_utc()
+    done: List[Dict[str, Any]] = []
+    try:
+        profile_ids = await linked_profile_ids(db, target)
+    except Exception as exc:   # noted (uncertain) like a profile's failure; the notices still go out
+        logger.exception("linked profiles for %s could not be read after a birthdate correction", target.get("id"))
+        return [{"student_profile_id": None, "error": type(exc).__name__}]
+    for profile_id in profile_ids:
+        try:
+            done.append(await _come_of_age_one(db, profile_id, today=today))
+        except Exception as exc:   # one profile never stops the others; the outcome names it (uncertain)
+            logger.exception("adulthood for profile %s after a birthdate correction did not complete", profile_id)
+            done.append({"student_profile_id": profile_id, "error": type(exc).__name__})
+    return [row for row in done if row]
+
+
+async def _come_of_age_one(db, profile_id: str, *, today) -> Optional[Dict[str, Any]]:
+    from core import adulthood, minor_safety
+    profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": profile_id}, {"_id": 0})
+    if not profile:
+        return None
+    if adulthood.enabled():
+        case = await adulthood.case_for(db, profile_id)
+        stamp = datetime.now(timezone.utc).isoformat()
+        if case is None:
+            await adulthood._ensure_indexed(db)
+            age, version = adulthood.majority_age(profile.get("jurisdiction"))
+            row = {"id": f"adt_{uuid.uuid4().hex[:16]}", "student_profile_id": profile_id, "barn_id": profile.get("barn_id"),
+                   "majority_age": age, "threshold_version": version, "adult_on": today.isoformat(),
+                   "status": adulthood.SCHEDULED, "notices": {}, "continuations": {}, "created_at": stamp,
+                   "history": [{"action": "opened", "at": stamp, "reason": "birthdate_correction"}]}
+            await db[adulthood.COLLECTION].update_one({"student_profile_id": profile_id}, {"$setOnInsert": row}, upsert=True)
+            case = await adulthood.case_for(db, profile_id)
+        elif case.get("status") == adulthood.SCHEDULED:
+            await db[adulthood.COLLECTION].update_one(
+                {"id": case["id"], "status": adulthood.SCHEDULED},
+                {"$set": {"adult_on": today.isoformat()},
+                 "$push": {"history": {"action": "brought_forward", "reason": "birthdate_correction", "at": stamp}}})
+        outcome = await adulthood.complete(db, case["id"], today=today) if case else None
+        # None: another run holds the case ("completing") and the sweep finishes it.
+        return {"student_profile_id": profile_id, "adulthood_case_id": (case or {}).get("id"),
+                "outcome": outcome if outcome is not None else "already_completing"}
+    now = datetime.now(timezone.utc).isoformat()
+    await db[STUDENT_PROFILE_COLLECTION].update_one(
+        {"id": profile_id}, {"$set": {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "birthdate_correction",
+                                      "updated_at": now}})
+    revoked = await minor_safety.release_adult_guardian_links(db, {**profile, "minor_status": MINOR_STATUS_ADULT})
+    return {"student_profile_id": profile_id, "guardian_links_ended": revoked}
+
+
+async def guardians_who_may_be_told(db, target: Dict[str, Any]) -> List[str]:
+    """The guardians who stand for the student profiles linked to this account (the fields minor routing reads),
+    each checked as minor routing checks them: an active link (a link the C48/HLF-115 rule withholds, for an open or
+    withholding protected report about that guardian, is left out), a current guardian account
+    (without_terminated_principals), and the link itself standing in full (not restricted, disputed, suspended or
+    expired: care_item_instructions.guardian_stands_for_minor). Profiles are read directly, because a correction
+    reaches only accounts whose age no barn record holds, and minor routing then stands in for the profile."""
+    from core.care_item_instructions import guardian_stands_for_minor
+    from core.minor_communication import without_terminated_principals
+    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
+    from core.safeguarding import guardian_notice_exceptions
+    uid = str(target.get("id") or "")
+    out: List[str] = []
+    for profile_id in await linked_profile_ids(db, target):
+        links = await db[GUARDIAN_LINK_COLLECTION].find(
+            {"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0, "guardian_user_id": 1}).to_list(50)
+        candidates = sorted({str(l["guardian_user_id"]) for l in links if l.get("guardian_user_id")} - {uid})
+        withheld = await guardian_notice_exceptions(db, profile_id)
+        for guardian_id in await without_terminated_principals(db, candidates):
+            if guardian_id in withheld or guardian_id in out:
+                continue
+            if await guardian_stands_for_minor(db, guardian_id, {"student_profile_id": profile_id}):
+                out.append(guardian_id)
+    return out
+
+
+async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_before: List[str]) -> int:
+    """The holder's notice, then one for each guardian who may be told (checked before and after the change). While the
+    minor-sender policy (C47) is in effect the holder's row goes through the one in-app writer, which routes a minor's
+    notice by C47; each checked guardian still gets their own row (an adult told about their ward, so C47 is kept),
+    unless the writer already copied them. Returns how many rows reached someone; a held one is audited."""
+    from core import in_app_notices
+    from core.minor_sender_policy import in_effect
+    now = datetime.now(timezone.utc).isoformat()
+    name = (target.get("full_name") or "this account").strip()
+
+    def row(user_id: str, title: str, summary: str) -> Dict[str, Any]:
+        return {"id": uuid.uuid4().hex, "user_id": user_id, "event_id": f"birthdate_correction:{target['id']}",
+                "event_type": AUDIT_ACTION, "category": "account", "title": title, "summary": summary,
+                "task_id": None, "subject_horse_ids": [], "occurred_at": now, "created_at": now, "read_at": None}
+
+    async def send(doc: Dict[str, Any], routed: bool):
+        try:
+            return await in_app_notices.insert_one(db, doc, already_routed=routed)
+        except Exception:
+            logger.exception("birthdate correction notice for %s was not written", doc["user_id"])
+            return None
+
+    holder = row(str(target["id"]), "Your date of birth was corrected",
+                 f"EquineSync support corrected the date of birth on your account to {change['birthdate']}. "
+                 f"If this is wrong, contact {SUPPORT}.")
+    c47 = in_effect()
+    told, held, guardians_told = 0, [], 0
+    result = await send(holder, not c47)
+    if result is not None:
+        state = in_app_notices.outcome(result)
+        if state == in_app_notices.HELD:
+            held.append(holder["user_id"])     # C47: a minor with no guardian it may copy; nobody got the holder's row
+        elif state is None:
+            told += 1                          # the holder's own row was written
+    copied = set()
+    if c47 and result is not None:
+        rows = await db.notifications.find({"guardian_copy_for": holder["user_id"],
+                                            "id": {"$regex": "^" + re.escape(holder["id"]) + ":guardian:"}},
+                                           {"_id": 0, "user_id": 1}).to_list(50)
+        copied = {str(r["user_id"]) for r in rows}
+        told += len(copied)
+        guardians_told += len(copied)
+    after = await guardians_who_may_be_told(db, {**target, **change})
+    for guardian_id in dict.fromkeys([*guardians_before, *after]):
+        if guardian_id in copied:
+            continue
+        from core import adulthood
+        ended = ""
+        if change.get("to_adult"):
+            ended = f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18"
+            ended += (", unless you chose to continue for billing or horse care." if adulthood.enabled() else ".")
+        if await send(row(guardian_id, f"{name}'s date of birth was corrected",
+                          f"EquineSync support corrected the date of birth on {name}'s account to "
+                          f"{change['birthdate']}.{ended} If this is wrong, contact {SUPPORT}."), True) is not None:
+            told += 1
+            guardians_told += 1
+    if held:
+        # Lead, 9 Nov 2026: support can see that the person was not told, and why.
+        from core import audit
+        await audit.record(action=f"{AUDIT_ACTION}.notice_held", resource_type="user", resource_id=str(target["id"]),
+                           outcome="held", metadata={
+                               "held_for": held, "guardians_told": guardians_told,
+                               "reason": ("C47: the account holder is a minor and the in-app writer found no guardian it "
+                                          "may copy, so the holder's own notice reached nobody")})
+    return told
