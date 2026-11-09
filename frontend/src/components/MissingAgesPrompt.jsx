@@ -8,6 +8,10 @@ import { useAuth } from "../context/AuthContext";
 // management and trainers are asked to record the barn's riders' ages, and a guardian their child's. The list
 // 404s (and this shows nothing) until COMMS_FEATURES opens it. A rider record's age is saved through that
 // record's own route.
+//
+// Founder item 14 (9 Nov 2026), with IDENTITY_FEATURES=under_13_guardian_profiles: a profile with no login of its
+// own may be recorded as "under 13" with no date (the list marks it can_record_under_13), and a child recorded that
+// way is listed to their guardian with under_13_without_date, so the date can be added once.
 const HIDE_KEY = "missing-ages-prompt-hidden";
 
 function hiddenThisSession() {
@@ -17,6 +21,19 @@ function hiddenThisSession() {
 export function AgeRow({ item, onSaved }) {
   const [birthdate, setBirthdate] = useState("");
   const [saving, setSaving] = useState(false);
+  const recordUnder13 = async () => {
+    setSaving(true);
+    try {
+      await api.put(`/me/ages-to-record/${encodeURIComponent(item.kind)}/${encodeURIComponent(item.target_id)}/under-13`);
+      toast.success(`Recorded ${item.name} as under 13.`);
+      onSaved();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Could not record this rider as under 13");
+    } finally {
+      setSaving(false);
+    }
+  };
   const save = async (e) => {
     e.preventDefault();
     if (!birthdate) return;
@@ -38,6 +55,7 @@ export function AgeRow({ item, onSaved }) {
     <form onSubmit={save} className="flex flex-wrap items-center gap-2" data-testid={`missing-age-row-${item.target_id}`}>
       <label htmlFor={id} className="flex-1 min-w-[160px] text-equine-ivory">
         {item.name}{item.relation === "rider" && !item.has_guardian ? " · no guardian linked" : ""}
+        {item.under_13_without_date ? " · recorded as under 13, date of birth needed" : ""}
       </label>
       <input id={id} type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} required
         aria-label={`${item.name}'s date of birth`} data-testid={`missing-age-input-${item.target_id}`}
@@ -45,6 +63,12 @@ export function AgeRow({ item, onSaved }) {
       <button type="submit" disabled={saving || !birthdate} className="btn-primary disabled:opacity-60" data-testid={`missing-age-save-${item.target_id}`}>
         {saving ? "Saving…" : "Save"}
       </button>
+      {item.can_record_under_13 && (
+        <button type="button" onClick={recordUnder13} disabled={saving} className="btn-secondary disabled:opacity-60"
+          aria-label={`Record ${item.name} as under 13 without a date of birth`} data-testid={`missing-age-under13-${item.target_id}`}>
+          Under 13
+        </button>
+      )}
     </form>
   );
 }

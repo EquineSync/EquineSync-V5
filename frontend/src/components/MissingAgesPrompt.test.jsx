@@ -62,3 +62,41 @@ test("a refused save says why, and Later hides the prompt", async () => {
   fireEvent.click(screen.getByTestId("missing-ages-later"));
   expect(screen.queryByTestId("missing-ages-prompt")).toBeNull();
 });
+
+
+// Founder item 14 (9 Nov 2026): "under 13" without a date, where the list allows it.
+test("a profile the list allows is recorded as under 13 with no date", async () => {
+  api.get.mockResolvedValue({ data: { items: [
+    { kind: "student_profile", target_id: "sp-9", user_id: null, name: "Dot", relation: "rider", has_guardian: false, can_record_under_13: true },
+    { kind: "account", target_id: "acct-1", user_id: "acct-1", name: "Ava Rider", relation: "rider", has_guardian: false },
+  ] } });
+  render(<MissingAgesPrompt />);
+  fireEvent.click(await screen.findByTestId("missing-ages-toggle"));
+  expect(screen.queryByTestId("missing-age-under13-acct-1")).toBeNull();          // an account never offers the band
+  fireEvent.click(screen.getByTestId("missing-age-under13-sp-9"));
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/me/ages-to-record/student_profile/sp-9/under-13"));
+  expect(toast.success).toHaveBeenCalledWith("Recorded Dot as under 13.");
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+});
+
+test("without the switch the list carries no flag and no Under 13 button shows", async () => {
+  api.get.mockResolvedValue({ data: { items: [{ kind: "student_profile", target_id: "sp-1", user_id: null, name: "Cara", relation: "guardian", has_guardian: true }] } });
+  render(<MissingAgesPrompt />);
+  fireEvent.click(await screen.findByTestId("missing-ages-toggle"));
+  expect(screen.queryByTestId("missing-age-under13-sp-1")).toBeNull();
+  expect(screen.getByTestId("missing-age-row-sp-1")).not.toHaveTextContent("under 13");
+});
+
+test("a guardian is asked for the date of a child recorded as under 13, and the refusal reason shows", async () => {
+  api.get.mockResolvedValue({ data: { items: [{ kind: "student_profile", target_id: "sp-2", user_id: null, name: "Eli", relation: "guardian",
+    has_guardian: true, under_13_without_date: true, can_record_under_13: false }] } });
+  api.put.mockRejectedValue({ response: { data: { detail: "This rider's profile is linked to a login." } } });
+  render(<MissingAgesPrompt />);
+  fireEvent.click(await screen.findByTestId("missing-ages-toggle"));
+  expect(screen.getByTestId("missing-age-row-sp-2")).toHaveTextContent("Eli · recorded as under 13, date of birth needed");
+  expect(screen.queryByTestId("missing-age-under13-sp-2")).toBeNull();
+  fireEvent.change(screen.getByTestId("missing-age-input-sp-2"), { target: { value: "2016-02-02" } });
+  fireEvent.click(screen.getByTestId("missing-age-save-sp-2"));
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/me/ages-to-record/student_profile/sp-2", { birthdate: "2016-02-02" }));
+  expect(toast.error).toHaveBeenCalledWith("This rider's profile is linked to a login.");
+});
