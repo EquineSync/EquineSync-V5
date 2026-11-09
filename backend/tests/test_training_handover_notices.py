@@ -210,6 +210,22 @@ def test_the_owner_now_is_asked_when_the_agreement_it_held_has_lapsed(client, db
     assert set(_told(db, "handed_over")) == {"trainer_2", "trainer_tp"}
 
 
+def test_an_owner_whose_membership_here_ended_is_told_not_asked(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    # Since agreeing, their home barn is elsewhere and their facility membership here is suspended: a request they
+    # made here would be refused, so their agreement lapses and they aren't asked to give it again.
+    db.users.update_one({"id": "owner_tp"}, {"$set": {"barn_id": "barn_tp_other"}})
+    db.account_memberships.insert_one({"id": "m_ho", "user_id": "owner_tp", "barn_id": BARN, "account_id": BARN,
+                                       "account_type": "facility", "membership_status": "active", "source": "invite",
+                                       "role": "horse_owner", "role_status": "suspended"})
+    ok(_trainer(client, new))
+    row = _told(db, "owner_needed")["owner_tp"]
+    title, summary = _words("proposed", new)
+    # Their home barn is elsewhere now, so the one notice writer names this barn (in_app_notices._named).
+    assert (row["title"], row["summary"]) == (f"TP Barn: {title}", f"TP Barn: {summary}")
+
+
 # ---------------------------------------------------------------- closed once the start passed (L3)
 
 @pytest.mark.parametrize("sender", ["owner_tp", "trainer_tp"])

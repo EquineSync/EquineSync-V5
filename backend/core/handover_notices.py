@@ -12,9 +12,11 @@ Who is told, in fixed words that carry no reason (the screen shows the reason to
   both sides agreed (lead, 9 Nov 2026, L3), the training it would move from stopped running (ended, or handed over
   elsewhere), or someone ended it while it waited (withdrawn). For a passed start, whoever sent it reads that they may
   send it again while they still may: hand-overs on, the old training running, nothing else holding the horse's place
-  in that program, and they still the owner side or the old training's trainer here. A close owed by a refused request
-  (an acceptance after the start) or inside another request (a proposal that frees the place) is delivered by the
-  retry job.
+  in that program, and they still the owner side or the old training's trainer here. A request delivers what its own
+  enrollment owes; a close owed by a refused request (an acceptance after the start) or on another enrollment (the
+  hand-overs a proposal, a send, an /end of the old training or a finished hand-over closes) is delivered by the retry
+  job. A hand-over whose start has passed closes when someone next acts on it or on the horse's place in that program
+  (L3), not on a timer, so until then its earlier notices stand.
 
 Never the person whose request did it. Only someone who can act is asked to: an owner side that may agree as owner now
 (current here, and acting as the horse's owner: ``training_programs._owner_agrees``) reads "review it and accept or
@@ -74,9 +76,9 @@ CLOSED_RESEND_TEXT = ("Training hand-over closed for {horse}",
                       "The move of {horse}'s training to {program} from {date} was closed: that date passed before both "
                       "sides agreed. The current training carries on. Send it again with a new date if it's still "
                       "wanted.")
-CLOSED_SOURCE_TEXT = ("Training hand-over closed for {horse}",
-                      "The move of {horse}'s training to {program} was closed: the training it would move from has "
-                      "ended.")
+CLOSED_SOURCE_TEXT = ("Training hand-over closed for {horse}",   # ended as of a later date, or handed over elsewhere
+                      "The move of {horse}'s training to {program} was closed: the training it would move from now has "
+                      "an end date.")
 CLOSED_WITHDRAWN_TEXT = ("Training hand-over withdrawn for {horse}",
                          "The move of {horse}'s training to {program} was withdrawn before both sides agreed. The "
                          "current training carries on.")
@@ -132,9 +134,13 @@ async def _owners(db, horse: Dict[str, Any]) -> List[str]:
 
 
 async def _may_agree_as_owner(db, user_id: str, horse: Dict[str, Any]) -> bool:
+    """May act as the horse's owner here now: acting as its owner (``_owner_agrees``) and a member of this barn,
+    home or facility (barn_members.members), since someone whose membership here ended can't make a request here."""
     from core import training_programs
+    from core.barn_members import ANY_ROLE
     person = await db.users.find_one({"id": user_id}, {"_id": 0})
-    return bool(person) and await training_programs._owner_agrees(db, person, horse)
+    return (bool(person) and await _member(db, horse.get("barn_id"), user_id, ANY_ROLE)
+            and await training_programs._owner_agrees(db, person, horse))
 
 
 async def _may_send_again(db, row: Dict[str, Any], source: Optional[Dict[str, Any]], horse: Dict[str, Any]) -> bool:
@@ -144,7 +150,8 @@ async def _may_send_again(db, row: Dict[str, Any], source: Optional[Dict[str, An
     training's trainer while they hold a trainer role here."""
     from core import training_features, training_programs
     user_id = row.get("proposed_by_user_id")
-    if not (user_id and source and source.get("state") == "accepted"
+    if not (user_id and source and source.get("state") == "accepted"   # every hand-over route needs both switches
+            and training_features.enabled(training_features.PROGRAMS)
             and training_features.enabled(training_features.ENROLLMENT_HANDOVER)):
         return False
     taken = await db[ENROLLMENTS].find_one({"barn_id": row["barn_id"], "horse_id": row.get("horse_id"),
@@ -153,7 +160,7 @@ async def _may_send_again(db, row: Dict[str, Any], source: Optional[Dict[str, An
     person = None if taken else await _current(db, user_id)
     if not person:
         return False
-    if await training_programs._owner_agrees(db, person, horse):
+    if await _may_agree_as_owner(db, user_id, horse):
         return True
     return user_id == source.get("trainer_user_id") and await _member(db, row["barn_id"], user_id,
                                                                     training_programs.TRAINER_ROLES)
