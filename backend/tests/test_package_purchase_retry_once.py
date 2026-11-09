@@ -51,6 +51,7 @@ class _IdempotentStripe:
         self.calls: List[Dict[str, Any]] = []
         self.expired: List[str] = []
         self.expire_attempts: List[str] = []
+        self.retrieved: List[str] = []
         self.by_key: Dict[str, Dict[str, Any]] = {}
         self.sessions_made = 0
         self.fail_next: Exception | None = None
@@ -91,6 +92,7 @@ class _IdempotentStripe:
         return _FakeStripeObj({"id": session_id, "status": "expired"})
 
     def _retrieve(self, session_id, params=None, options=None):
+        self.retrieved.append(session_id)
         return _FakeStripeObj({"id": session_id, "status": self.session_status.get(session_id, "open")})
 
 
@@ -304,6 +306,68 @@ def test_an_old_session_that_was_just_paid_starts_nothing_new(world):
     r = _buy(db)
     assert r.status_code == 409 and "may have just gone through" in r.json()["detail"]
     assert len(_rows(db)) == 1 and fake.sessions_made == 1 and _rows(db)[0]["open_attempt_key"]
+
+
+# Inside the reuse window, a click asks Stripe whether the stored Session is still open
+# (Stripe sandbox check of #1316, 9 Nov: an early expiry with no webhook handed back a dead link).
+
+def test_a_session_expired_early_inside_the_reuse_window_starts_fresh_without_its_webhook(world):
+    db, fake = world
+    assert _buy(db).status_code == 200
+    old = _rows(db)[0]
+    fake.session_status[old["stripe_checkout_session_id"]] = "expired"  # expired from the dashboard; no webhook
+    r = _buy(db)
+    assert r.status_code == 200, r.text
+    assert r.json()["stripe_checkout_session_id"] != old["stripe_checkout_session_id"]
+    assert len(_rows(db)) == 2 and old["open_attempt_key"] is None and fake.sessions_made == 2
+    assert fake.expire_attempts == []  # already expired: nothing to expire
+
+
+def test_a_session_stripe_cannot_find_inside_the_reuse_window_starts_fresh(world):
+    db, fake = world
+    assert _buy(db).status_code == 200
+    old = _rows(db)[0]
+
+    def missing(session_id, params=None, options=None):
+        raise stripe.InvalidRequestError("No such checkout.session", "session", code="resource_missing",
+                                         http_status=404)
+
+    fake.checkout.sessions.retrieve = missing
+    r = _buy(db)
+    assert r.status_code == 200, r.text
+    assert len(_rows(db)) == 2 and old["open_attempt_key"] is None and fake.sessions_made == 2
+
+
+def test_a_session_paid_inside_the_reuse_window_is_never_handed_back_or_doubled(world):
+    """Paid, webhook not in yet: neither the paid Session's link nor a second payable Session."""
+    db, fake = world
+    assert _buy(db).status_code == 200
+    old = _rows(db)[0]
+    fake.session_status[old["stripe_checkout_session_id"]] = "complete"
+    r = _buy(db)
+    assert r.status_code == 409 and "may have just gone through" in r.json()["detail"]
+    assert len(_rows(db)) == 1 and fake.sessions_made == 1 and old["open_attempt_key"]
+
+
+def test_an_open_session_is_reused_after_one_status_read(world):
+    db, fake = world
+    first = _buy(db)
+    second = _buy(db)
+    assert first.json() == second.json() and fake.sessions_made == 1
+    assert fake.retrieved == [_rows(db)[0]["stripe_checkout_session_id"]]  # the first click read nothing
+
+
+def test_when_stripe_cannot_answer_the_open_session_is_reused_as_before(world):
+    db, fake = world
+    first = _buy(db)
+
+    def unreachable(session_id, params=None, options=None):
+        raise stripe.APIConnectionError("Network error")
+
+    fake.checkout.sessions.retrieve = unreachable
+    second = _buy(db)
+    assert second.status_code == 200 and second.json() == first.json()
+    assert len(_rows(db)) == 1 and fake.sessions_made == 1 and fake.expire_attempts == []
 
 
 def test_a_buyer_back_after_the_session_expired_buys_afresh(world):
