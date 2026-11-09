@@ -4,7 +4,7 @@ Every route answers 404 unless ``TRAINING_FEATURES`` names ``lessons``.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
@@ -12,7 +12,8 @@ from core import audit, training_features
 from core import lesson_openings as lo
 
 
-def build_router(*, db, get_current_user) -> APIRouter:
+def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
+    """``operations_router``: the operations router, whose lesson booking an approval uses (core/lesson_booking_writer.py)."""
     router = APIRouter(tags=["lesson openings"])
 
     def _on() -> None:
@@ -57,7 +58,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("lesson_opening.standing_ended", user, request, view["id"], {"commitment_id": commitment_id})
         return view
 
-    # FF-15-R002: requests in approval mode and extra-lesson requests. Nothing here books a lesson.
+    # FF-15-R002: requests in approval mode and extra-lesson requests. Only an approval books a lesson (FF-15-R010 3b).
     @router.post("/my-lessons/booking-requests")
     async def ask(request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         from core import lesson_booking_requests as lbr
@@ -90,9 +91,38 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def decide(booking_request_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         from core import lesson_booking_requests as lbr
         _on()
-        view = await lbr.decide(db, user, booking_request_id, body)
+        view = await lbr.decide(db, user, booking_request_id, body, request=request, operations_router=operations_router)
         await _audit("lesson_request.decided", user, request, booking_request_id, {"status": view["status"], "lesson_id": view.get("lesson_id")})
         return view
+
+    # FF-15-R004: Select a lesson horse (QR-115/117), behind TRAINING_FEATURES naming lesson_horse_choice as well.
+    def _choice_on() -> None:
+        _on()
+        if not training_features.enabled(training_features.LESSON_HORSE_CHOICE):
+            raise HTTPException(404, "Not found")
+
+    @router.get("/lesson-horse-choices/{rider_id}")
+    async def horse_choices(rider_id: str, user=Depends(get_current_user)):
+        from core import lesson_horse_choice
+        _choice_on()
+        return await lesson_horse_choice.trainer_read(db, user, rider_id)
+
+    @router.put("/lesson-horse-choices/{rider_id}")
+    async def set_horse_choices(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        from core import lesson_horse_choice
+        _choice_on()
+        view = await lesson_horse_choice.trainer_set(db, user, rider_id, body)
+        await audit.record(action="lesson_horse_choice.set", user=user, request=request, resource_type="rider",
+                           resource_id=view["rider_id"], outcome="success", status_code=200,
+                           metadata={"enabled": view["enabled"], "horse_count": len(view["horse_ids"])}, _db=db)
+        return view
+
+    @router.get("/my-lessons/horse-choices")
+    async def my_horse_choices(rider_id: str, trainer_user_id: Optional[str] = None, opening_id: Optional[str] = None,
+                               user=Depends(get_current_user)):
+        from core import lesson_horse_choice
+        _choice_on()
+        return await lesson_horse_choice.family_read(db, user, rider_id, trainer_user_id, opening_id)
 
     @router.get("/my-lessons/find-a-time")
     async def find(days: int = 14, user=Depends(get_current_user)):

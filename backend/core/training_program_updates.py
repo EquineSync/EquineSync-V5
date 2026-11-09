@@ -143,6 +143,8 @@ async def publish(db, user, work_id: str, body: Dict[str, Any]) -> Dict[str, Any
            "cadence": shown["cadence"], "published_at": te._now(), "published_by_user_id": user.get("id"),
            "delivery": {"state": "published", "visible_in_app": True, "notice": shown.get("notice", NOTICE_NONE)},
            "request_id": request_id}
+    from core import owner_update_readers as readers  # C47 row 13: may the author reach a minor reader
+    doc.update(await readers.stamp(db, row["barn_id"], user.get("id")))
     try:
         await db[UPDATES].insert_one(dict(doc))
     except DuplicateKeyError:
@@ -180,23 +182,38 @@ def update_view(doc: Dict[str, Any], *, staff: bool, changed_since: bool = False
 
 
 async def owner_updates(db, user, horse_id: str) -> Dict[str, Any]:
-    """Published updates on a horse, for its current owners (read now) or staff."""
+    """Published updates on a horse, for its current owners (read now) or staff. With C47 on (row 13), also for a
+    guardian of a minor owner (the updates published to that minor, the child named), and never, for a minor owner,
+    one whose author may not message minors."""
     te, tp = _te(), _tp()
+    from core import owner_update_readers as readers  # call time: harnesses stub core modules
     horse = await tp._horse(db, user, horse_id)
     staff = te.is_staff(user)
-    if not staff and not tp._is_owner(user, horse):
-        raise HTTPException(404, "Horse not found")
+    owner = tp._is_owner(user, horse)
+    wards = []
+    if not staff and not owner:
+        owners = tp.owner_ids_of(horse)
+        wards = [w for w in (await readers.guardian_horses(db, user, care=False)).get(horse["id"], []) if w[0] in owners]
+        if not wards:   # always, with C47 off
+            raise HTTPException(404, "Horse not found")
     query = {"barn_id": horse["barn_id"], "horse_id": horse["id"]}
-    if not staff:  # current revisions only, and only those published to this owner
-        query.update({"superseded_by": None, "audience_user_ids": user.get("id")})
+    if not staff:  # current revisions only, and only those published to this owner (or the guardian's children)
+        query.update({"superseded_by": None,
+                      "audience_user_ids": {"$in": [uid for uid, _name in wards]} if wards else user.get("id")})
     rows = await db[UPDATES].find(query, {"_id": 0}).sort([("date", -1), ("revision", -1), ("id", 1)]).to_list(200)
+    if not staff and not wards and readers.in_effect() and await readers.is_minor_reader(db, user):
+        rows = await readers.visible_to_minor(db, rows, author_field="published_by_user_id", kind="training",
+                                              barn_id=horse["barn_id"])
     sessions = {w["id"]: w for w in await db[_work().WORK].find(
         {"barn_id": horse["barn_id"], "id": {"$in": sorted({r["work_id"] for r in rows})}}, {"_id": 0, "id": 1, "completion": 1}).to_list(len(rows) or 1)}
 
     def changed(r):  # the session was corrected after this was shared and not yet re-published
         brief = ((sessions.get(r["work_id"]) or {}).get("completion") or {}).get("brief_update") or {}
         return r.get("superseded_by") is None and (brief.get("stale") is True or brief.get("decided_at") != r.get("brief_decided_at"))
-    return {"horse_id": horse["id"], "items": [update_view(r, staff=staff, changed_since=changed(r)) for r in rows]}
+    items = [update_view(r, staff=staff, changed_since=changed(r)) for r in rows]
+    if wards:
+        items = [readers.for_child(i, wards, "text") for i in items]
+    return {"horse_id": horse["id"], "items": items}
 
 
 # ---------------------------------------------------------------- goal links (R009)

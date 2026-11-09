@@ -371,7 +371,11 @@ async def _apply_plan_in_session(db, *, session, plan):
         observed_request = await db.horse_transfer_requests.find_one(_filter(doc["transfer"]), session=session)
         if (not observed_request or _json(_observe(observed_request, _TRANSFER_FIELDS)) != _json(doc["transfer"])):
             raise OwnershipHeld("request_source_changed")
-    await _matched(db.horses, _filter(doc["horse"]), doc["horse_after"], session)
+    changes = doc["horse_after"]
+    removed = observed_horse.get("removed_custodian_user_ids") or []
+    if doc["target_owner_id"] in removed:   # FD-27: the owner removed them, and now they are the owner. Outside the frozen plan.
+        changes = {**changes, "removed_custodian_user_ids": [uid for uid in removed if uid != doc["target_owner_id"]]}
+    await _matched(db.horses, _filter(doc["horse"]), changes, session)
     proof = _proof(doc, plan.digest)
     if doc["transfer"]:
         request = _restore_row(doc["transfer"])

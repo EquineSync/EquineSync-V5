@@ -609,3 +609,55 @@ def test_the_batched_lookup_counts_legacy_staff_in_the_primary_barn(db):
             motor.close()
     one, many = asyncio.run(compare())
     assert many == one and set(many) == {"legacy_s", "blank_s"}
+
+
+# ------------------- founder C47 PR 2 + C78 (3 Nov): a minor staff member's notice goes with their guardians, and the
+# show response says what happened ("delivered" only when the staff member's own row was written)
+
+def _minor_groom(db, birthdate, status, guardian):
+    db.users.update_one({"id": "groom_s"}, {"$set": {"minor_status": status, **({"birthdate": birthdate} if birthdate else {})}})
+    if guardian:
+        db.users.insert_one({"id": "mom_s", "email": "mom_s@example.test", "full_name": "Mo Groom", "role": "parent",
+                             "barn_id": BARN, "account_status": "active", "birthdate": "1980-01-01", "minor_status": "adult"})
+        db.student_profiles.insert_one({"id": "sp_groom_s", "barn_id": BARN, "user_id": "groom_s", "birthdate": birthdate,
+                                        "minor_status": status})
+        db.guardian_links.insert_one({"id": "gl_groom_s", "barn_id": BARN, "student_profile_id": "sp_groom_s",
+                                      "guardian_user_id": "mom_s", "status": "active", "authority_scopes": ["COMMUNICATION"],
+                                      "version": 1})
+
+
+@pytest.mark.parametrize("birthdate,status,guardian,notice,readers", [
+    ("1990-05-01", "adult", False, "delivered", ["groom_s"]),                     # an adult is unchanged with C47 on
+    ("2011-05-01", "minor_13_to_17", True, "delivered", ["groom_s", "mom_s"]),   # C78: the teen keeps it, a copy to mom
+    ("2018-05-01", "under_13", True, "guardian_copies", ["mom_s"]),
+    (None, "unknown", False, "held", []),                                       # no guardian who may receive it
+])
+def test_a_minor_staff_members_notice_goes_with_their_guardians(client, db, lined, monkeypatch, birthdate, status, guardian,
+                                                                 notice, readers):
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    _minor_groom(db, birthdate, status, guardian)
+    shown = show(client, shared(client)).json()
+    assert shown["visible_to_employee"] is True and shown["notice"] == notice
+    rows = list(db.notifications.find({"event_type": "staff_review.visible"}, {"_id": 0}))
+    assert sorted(r["user_id"] for r in rows) == readers
+    assert all(r.get("guardian_copy_for") == "groom_s" for r in rows if r["user_id"] == "mom_s")
+
+
+def test_a_leavers_notices_include_their_guardians_copies(client, db, lined, monkeypatch):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    _minor_groom(db, "2011-05-01", "minor_13_to_17", True)
+    show(client, shared(client))
+    db.notifications.insert_one({"id": "other", "user_id": "mom_s", "barn_id": BARN, "event_type": "staff_review.visible",
+                                 "guardian_copy_for": "groom2_s"})      # another staff member's copy stays
+
+    async def clear():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await sr.clear_notices(motor[db.name], BARN, user_id="groom_s")
+        finally:
+            motor.close()
+    assert asyncio.run(clear()) == 2
+    assert [r["id"] for r in db.notifications.find({"event_type": "staff_review.visible"})] == ["other"]

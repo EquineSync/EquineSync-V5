@@ -1,0 +1,584 @@
+{
+ "coaching": {
+  "as_of": "2026-11-04T10:26:02.814087+00:00",
+  "barn_id": "barn-m",
+  "booked_lesson_minutes": {
+   "gone-1": {
+    "fact_kind": "booked",
+    "value": 60
+   },
+   "sam": {
+    "fact_kind": "booked",
+    "value": 135
+   }
+  },
+  "capped": false,
+  "complete": true,
+  "explicit_actual_minutes": {
+   "gone-1": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "sam": {
+    "missing": "no_telemetry",
+    "value": null
+   }
+  },
+  "metric": "trainer.coaching_time",
+  "names": {
+   "sam": "Sam Rivers"
+  },
+  "sessions_with_unknown_hours": {
+   "gone-1": {
+    "fact_kind": "recorded",
+    "value": 1
+   },
+   "sam": {
+    "fact_kind": "recorded",
+    "value": 2
+   }
+  },
+  "since": "2026-10-05T10:26:02.814087+00:00",
+  "skipped_records": 0,
+  "timezone": "America/Chicago",
+  "unattributed_sessions": 0,
+  "version": 1
+ },
+ "coaching_empty": {
+  "as_of": "2026-11-04T10:26:04.016786+00:00",
+  "barn_id": "barn-m",
+  "booked_lesson_minutes": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "capped": false,
+  "complete": true,
+  "explicit_actual_minutes": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "metric": "trainer.coaching_time",
+  "names": {},
+  "sessions_with_unknown_hours": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "since": "2026-10-05T10:26:04.016786+00:00",
+  "skipped_records": 0,
+  "timezone": "America/New_York",
+  "unattributed_sessions": 0,
+  "version": 1
+ },
+ "listed": {
+  "metrics": [
+   {
+    "aggregation": "count_distinct",
+    "cohort": "barn:manage, own active barn only",
+    "comparison_key": [],
+    "contains_personal_data": false,
+    "date_basis": "current state of each member's progress record at as_of",
+    "dedupe_key": [
+     "user_id"
+    ],
+    "denominator": "current single-barn setup-role members of this barn with a progress record in this barn",
+    "domain": "adoption",
+    "grain": "barn x onboarding step, as of the request time",
+    "id": "adoption.barn_setup_progress",
+    "missingness": "no_telemetry_is_null",
+    "numerator": null,
+    "observational_only": false,
+    "owner_group": "Communications",
+    "release_evidence": [
+     "backend/tests/test_metric_contracts.py"
+    ],
+    "retention": "derived on request from live records; nothing is stored",
+    "series": [
+     {
+      "fact_kind": "self_reported",
+      "name": "self_reported_steps"
+     },
+     {
+      "fact_kind": "confirmed",
+      "name": "confirmed_completion"
+     }
+    ],
+    "sources": [
+     {
+      "collection": "account_memberships",
+      "fact_kind": "recorded",
+      "field": "barn_id, role, membership_status",
+      "producer": "core/account_memberships.py",
+      "version": "membership-mirror-v1"
+     },
+     {
+      "collection": "onboarding_progress",
+      "fact_kind": "self_reported",
+      "field": "steps.<step_id>",
+      "producer": "routes/onboarding.py",
+      "version": "onboarding-steps-v1"
+     },
+     {
+      "collection": "onboarding_progress",
+      "fact_kind": "confirmed",
+      "field": "completed, completed_at",
+      "producer": "routes/onboarding.py",
+      "version": "onboarding-complete-readiness-v2"
+     }
+    ],
+    "title": "Barn setup progress",
+    "unit": "setup-role members of this barn with a progress record",
+    "version": 2
+   },
+   {
+    "aggregation": "sum",
+    "cohort": "setup roles (barn management), own active barn only",
+    "comparison_key": [],
+    "contains_personal_data": true,
+    "date_basis": "lesson start_time and training session date, within the window",
+    "dedupe_key": [
+     "lessons.id",
+     "training.id"
+    ],
+    "denominator": null,
+    "domain": "trainer",
+    "grain": "trainer, over the 30 days up to the request on the barn's clock (lesson start; training session date)",
+    "id": "trainer.coaching_time",
+    "missingness": "no_telemetry_is_null",
+    "numerator": null,
+    "observational_only": false,
+    "owner_group": "Communications",
+    "release_evidence": [],
+    "retention": "derived on request from live records; nothing is stored",
+    "series": [
+     {
+      "fact_kind": "booked",
+      "name": "booked_lesson_minutes"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "sessions_with_unknown_hours"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "explicit_actual_minutes"
+     }
+    ],
+    "sources": [
+     {
+      "collection": "lessons",
+      "fact_kind": "booked",
+      "field": "start_time, duration_min, completed, trainer_id, substitute_trainer_id",
+      "producer": "routes/operations.py",
+      "version": "lesson-schedule-v1"
+     },
+     {
+      "collection": "training",
+      "fact_kind": "recorded",
+      "field": "date, trainer_id",
+      "producer": "routes/operations.py",
+      "version": "training-session-day-v1"
+     },
+     {
+      "collection": "lessons",
+      "fact_kind": "recorded",
+      "field": "actual start and end (not recorded by any producer yet)",
+      "producer": "routes/operations.py",
+      "version": "none-v0"
+     },
+     {
+      "collection": "users",
+      "fact_kind": "recorded",
+      "field": "full_name, barn_id",
+      "producer": "routes/auth.py",
+      "version": "trainer-name-v1"
+     },
+     {
+      "collection": "account_memberships",
+      "fact_kind": "recorded",
+      "field": "barn_id, account_id, role_status, membership_status",
+      "producer": "core/account_memberships.py",
+      "version": "membership-placement-v1"
+     }
+    ],
+    "title": "Trainer coaching time: booked, unmeasured and actual kept apart",
+    "unit": "minutes (booked, actual) and sessions (unknown hours)",
+    "version": 1
+   },
+   {
+    "aggregation": "sum",
+    "cohort": "setup roles (barn management), own active barn only",
+    "comparison_key": [],
+    "contains_personal_data": false,
+    "date_basis": "recorded outbound and inbound move times; planned start and end are never read",
+    "dedupe_key": [
+     "pasture_schedules.id",
+     "horse_id",
+     "outbound move"
+    ],
+    "denominator": null,
+    "domain": "facility",
+    "grain": "horse, over the 30 days up to the request (recorded move times, UTC)",
+    "id": "facility.turnout_intervals",
+    "missingness": "no_telemetry_is_null",
+    "numerator": null,
+    "observational_only": false,
+    "owner_group": "Communications",
+    "release_evidence": [],
+    "retention": "derived on request from live records; nothing is stored",
+    "series": [
+     {
+      "fact_kind": "recorded",
+      "name": "turnout_minutes"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "ongoing_turnouts"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "conflicting_intervals"
+     },
+     {
+      "fact_kind": "recorded",
+      "name": "unknown_intervals"
+     }
+    ],
+    "sources": [
+     {
+      "collection": "pasture_schedules",
+      "fact_kind": "recorded",
+      "field": "move_history[].from, to, at, horse_ids",
+      "producer": "routes/backlog.py",
+      "version": "turnout-move-history-v1"
+     },
+     {
+      "collection": "pasture_schedules",
+      "fact_kind": "recorded",
+      "field": "horse_ids, data.status, archived_at",
+      "producer": "routes/backlog.py",
+      "version": "turnout-current-block-v1"
+     },
+     {
+      "collection": "horses",
+      "fact_kind": "recorded",
+      "field": "name, barn_id",
+      "producer": "routes/horses.py",
+      "version": "horse-name-at-barn-v1"
+     }
+    ],
+    "title": "Turnout intervals: actual, ongoing, conflicting and unknown kept apart",
+    "unit": "minutes (turnout) and intervals (ongoing, conflicting, unknown)",
+    "version": 1
+   }
+  ]
+ },
+ "setup": {
+  "accounts_with_progress": 1,
+  "as_of": "2026-11-04T10:26:02.833803+00:00",
+  "barn_id": "barn-m",
+  "confirmed_completion": {
+   "fact_kind": "confirmed",
+   "of": 1,
+   "value": 0
+  },
+  "metric": "adoption.barn_setup_progress",
+  "self_reported_steps": {
+   "barn": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 1,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 0,
+     "skipped": 0
+    }
+   },
+   "feed_templates": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   },
+   "horses": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   },
+   "inventory": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   },
+   "locations": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   },
+   "operations_setup": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   },
+   "owners": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   },
+   "review": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   },
+   "riders": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   },
+   "schedules": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   },
+   "staff": {
+    "fact_kind": "self_reported",
+    "of": 1,
+    "value": {
+     "complete": 0,
+     "in_progress": 0,
+     "other": 0,
+     "pending": 1,
+     "skipped": 0
+    }
+   }
+  },
+  "setup_members": 1,
+  "step_labels": {
+   "barn": "Barn Profile",
+   "feed_templates": "Feed Templates",
+   "horses": "Horse Profiles",
+   "inventory": "Inventory",
+   "locations": "Locations",
+   "operations_setup": "Operations & Sharing",
+   "owners": "Owners & Clients",
+   "review": "Review & Launch",
+   "riders": "Riders",
+   "schedules": "Recurring Schedules",
+   "staff": "Team & Staff"
+  },
+  "unattributable_multi_barn": 0,
+  "version": 2,
+  "without_progress_record": 0
+ },
+ "setup_empty": {
+  "accounts_with_progress": 0,
+  "as_of": "2026-11-04T10:26:04.033969+00:00",
+  "barn_id": "barn-m",
+  "confirmed_completion": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "metric": "adoption.barn_setup_progress",
+  "self_reported_steps": {
+   "barn": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "feed_templates": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "horses": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "inventory": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "locations": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "operations_setup": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "owners": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "review": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "riders": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "schedules": {
+    "missing": "no_telemetry",
+    "value": null
+   },
+   "staff": {
+    "missing": "no_telemetry",
+    "value": null
+   }
+  },
+  "setup_members": 0,
+  "step_labels": {
+   "barn": "Barn Profile",
+   "feed_templates": "Feed Templates",
+   "horses": "Horse Profiles",
+   "inventory": "Inventory",
+   "locations": "Locations",
+   "operations_setup": "Operations & Sharing",
+   "owners": "Owners & Clients",
+   "review": "Review & Launch",
+   "riders": "Riders",
+   "schedules": "Recurring Schedules",
+   "staff": "Team & Staff"
+  },
+  "unattributable_multi_barn": 0,
+  "version": 2,
+  "without_progress_record": 0
+ },
+ "turnout": {
+  "as_of": "2026-11-04T10:26:02.827538+00:00",
+  "barn_id": "barn-m",
+  "capped": false,
+  "complete": true,
+  "conflicting_intervals": {
+   "h1": {
+    "fact_kind": "recorded",
+    "value": 0
+   },
+   "h2": {
+    "fact_kind": "recorded",
+    "value": 0
+   }
+  },
+  "metric": "facility.turnout_intervals",
+  "names": {
+   "h1": "Halo",
+   "h2": "Mercury"
+  },
+  "ongoing_turnouts": {
+   "h1": {
+    "fact_kind": "recorded",
+    "value": 0
+   },
+   "h2": {
+    "fact_kind": "recorded",
+    "value": 1
+   }
+  },
+  "since": "2026-10-05T10:26:02.827538+00:00",
+  "turnout_minutes": {
+   "h1": {
+    "fact_kind": "recorded",
+    "value": 180
+   },
+   "h2": {
+    "missing": "no_telemetry",
+    "value": null
+   }
+  },
+  "undated_intervals": 0,
+  "unidentified_intervals": 0,
+  "unknown_intervals": {
+   "h1": {
+    "fact_kind": "recorded",
+    "value": 0
+   },
+   "h2": {
+    "fact_kind": "recorded",
+    "value": 0
+   }
+  },
+  "unresolved_now": {},
+  "version": 1
+ },
+ "turnout_empty": {
+  "as_of": "2026-11-04T10:26:04.026715+00:00",
+  "barn_id": "barn-m",
+  "capped": false,
+  "complete": true,
+  "conflicting_intervals": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "metric": "facility.turnout_intervals",
+  "names": {},
+  "ongoing_turnouts": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "since": "2026-10-05T10:26:04.026715+00:00",
+  "turnout_minutes": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "undated_intervals": 0,
+  "unidentified_intervals": 0,
+  "unknown_intervals": {
+   "missing": "no_telemetry",
+   "value": null
+  },
+  "unresolved_now": {},
+  "version": 1
+ }
+}

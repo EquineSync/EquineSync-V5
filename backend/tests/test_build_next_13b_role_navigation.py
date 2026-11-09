@@ -109,7 +109,6 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
     forbidden = [
         '"/staff"',
         '"/billing"',
-        '"/forms-signatures"',
         '"/admin',
         '"Staff"',
         '"Billing"',
@@ -117,6 +116,22 @@ def test_barn_owner_navigation_avoids_currently_forbidden_admin_routes():
     ]
     for text in forbidden:
         assert text not in barn_owner
+
+
+def test_a_barn_manager_can_reach_the_documents_the_backend_lets_them_manage():
+    # FF-30-R012: the route and DOCUMENT_MANAGER_ROLES admit a manager, and only the menu was missing.
+    src = _read(ROLE_NAV)
+    assert 'item("/forms-signatures", "Documents", "documents")' in _section(src, "MANAGER_NAVIGATION")
+    backend = (ROOT / "backend" / "routes" / "document_signatures.py").read_text(encoding="utf-8")
+    assert "DOCUMENT_MANAGER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES" in backend
+    assert '<Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.documents)} />' in _read(FRONTEND / "App.js")
+    assert 'documents: [...STAFF_ROLES, "barn_owner"]' in _read(FRONTEND / "lib" / "permissions.js")
+
+
+def test_a_barn_owner_runs_documents_too():
+    # The V4 navigation kept this link from a barn owner beside /staff and /billing, with no decision behind it. A facility
+    # owner is management (FD-2026-10-02-43), so they get the menu entry, the route and the backend's role list.
+    assert 'item("/forms-signatures", "Documents", "documents")' in _section(_read(ROLE_NAV), "BARN_OWNER_NAVIGATION")
 
 
 def test_trainer_navigation_avoids_admin_only_routes():

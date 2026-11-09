@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from core import care_owner_requests as cor
 from routes.care_owner_requests import build_router
 
-from .test_community_help import GROOM, MANAGER, OWNER, PARENT, RIDER, TRAINER, _capture_audit, _seeded_db, _user
+from .test_community_help import ADMIN, GROOM, MANAGER, OWNER, PARENT, RIDER, TRAINER, _capture_audit, _seeded_db, _user
 
 URL = "/api/horses/horse-2/care-requests"  # Bella, owned by owner-1
 
@@ -193,9 +193,10 @@ def test_a_removed_custodian_cannot_see_or_ask_about_the_horse(on):
     next(h for h in db.horses.rows if h["id"] == "horse-2")["removed_custodian_user_ids"] = ["manager-1", "trainer-1", "owner-1"]
     for who in (MANAGER, TRAINER):
         assert _client(db, who).get(URL).status_code == 404, who["id"]
-    assert _client(db, OWNER).get(URL).status_code == 404
-    assert _post(db, OWNER, request_id="req-000009", category="care_change", details="x").status_code == 404
-    assert _client(db, OWNER).get("/api/horses/horse-2/care-requests/receipts/req-000001").status_code == 404
+    # FD-27: the list never fences an owner, so one left on it keeps their requests.
+    assert _client(db, OWNER).get(URL).status_code == 200
+    assert _post(db, OWNER, request_id="req-000009", category="care_change", details="x").status_code == 200
+    assert _client(db, OWNER).get("/api/horses/horse-2/care-requests/receipts/req-000001").status_code == 200
 
 
 def test_a_resend_stays_a_replay_after_the_service_is_retired(on):
@@ -233,3 +234,22 @@ def test_monthly_items_are_not_requestable(on):
     for item in ("svc-board", "svc-fly", "svc-board-flipped"):  # recurring by kind, or a board level by category
         r = _post(db, request_id=f"req-{item}", category="service", details="x", service={"catalog_item_id": item})
         assert r.status_code == 422 and r.json()["detail"]["code"] == "care_request_unknown_service", item
+
+
+def test_a_manager_the_owner_removed_is_not_told_about_a_care_request(on):
+    db = _db()
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["removed_custodian_user_ids"] = ["manager-1"]
+    sent = _post(db, category="care_change", details="Half ration", duration="ongoing")
+    assert sent.status_code < 300, sent.text
+    told = {n["user_id"] for n in db.notifications.rows}
+    assert ADMIN["id"] in told and "manager-1" not in told   # management is told; never the one the owner removed
+
+
+def test_a_manager_on_the_removed_list_who_owns_the_horse_is_told_about_a_care_request(on):
+    db = _db()
+    horse = next(h for h in db.horses.rows if h["id"] == "horse-2")
+    horse["removed_custodian_user_ids"] = ["manager-1"]
+    horse["secondary_owner_ids"] = ["manager-1"]
+    sent = _post(db, category="care_change", details="Half ration", duration="ongoing")
+    assert sent.status_code < 300, sent.text
+    assert "manager-1" in {n["user_id"] for n in db.notifications.rows}

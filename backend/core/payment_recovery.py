@@ -163,7 +163,8 @@ async def _remind(db, invoice: Dict[str, Any], now: datetime, enrich) -> str:
     payer = {"id": fresh["owner_id"]}
     notice_id = f"payrecovery-{barn}-{invoice['id']}-{failure_raw}-{step}"
     at = now.isoformat()
-    await db.notifications.update_one({"_id": notice_id}, {"$setOnInsert": {
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.update_one(db, {"_id": notice_id}, {"$setOnInsert": {
         "id": notice_id, "user_id": payer["id"], "event_id": invoice["id"],
         "event_type": "invoice.payment_recovery_reminder", "category": "billing",
         "title": "A returned payment is still owed", "summary": _summary(fresh, projection, failure_at, owed, zone),

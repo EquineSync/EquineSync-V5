@@ -4,13 +4,19 @@ No name of any rider in the barn who is not known to be an adult
 (``training_event_guardians.adult_rider_ids``) is sent to the AI provider: whole
 names and their parts become "the rider", matched case- and accent-insensitively,
 before any text is shortened. The names are found in an accent-folded copy but replaced in
-the original, so the rest of the text keeps its accents and scripts. Used by every summary and
-draft that may read text naming riders.
+the original, so the rest of the text keeps its accents and scripts. Every draft passes the one
+route that reaches the provider (founder B21; lead, 4 Nov 2026), which withholds names from everything typed or
+uploaded as text, so a new lane is covered without asking. Only the lanes in ``LANE_MASKED`` are let through:
+each masks its own fields, because it knows which are ids and which it reads back. A photo or PDF is sent as it is.
 """
 from __future__ import annotations
 
+import asyncio
+import codecs
+import json
 import re
 import unicodedata
+from bisect import bisect_right
 
 from core.ai_cited_summaries import fail, text
 
@@ -20,17 +26,26 @@ MAX_RIDERS = 5000
 # (FF-38-R011 B2) and voice transcripts (Care's review, 31 Oct 2026). Typed or dictated text only: an uploaded
 # file reaches private storage before the server could withhold anything, so these sources take no file.
 INTAKE_REDACTED = frozenset({"barn_walk", "voice_transcript"})
+# The route refuses these source types without their lane's own context, so nothing typed can claim one.
+LANE_MASKED = frozenset({"agreement_explanation", "billing_context", "care_checklist", "cited_summary", "equipment_comparison",
+                         "incident_report", "owner_message", "shift_briefing", "training_log"})
 INTAKE_MAX = 16000  # DraftJobCreateIn.source_text: the redacted text must still fit
 INTAKE_PROMPT_MAX = 1200  # DraftJobCreateIn.prompt: the redacted instructions must still fit
 
 # Letters that do not decompose into a base letter plus an accent.
-_FOLD = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "æ": "ae", "Æ": "AE",
-                       "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "Th", "ı": "i"})
+_FOLD = str.maketrans({"ł": "l", "Ł": "L", "ø": "o", "Ø": "O", "đ": "d", "Đ": "D", "ß": "ss", "ẞ": "SS", "æ": "ae", "Æ": "AE",
+                       "œ": "oe", "Œ": "OE", "þ": "th", "Þ": "Th", "ı": "i", "ð": "d", "Ð": "D", "ħ": "h", "Ħ": "H",
+                       "ŋ": "n", "Ŋ": "N", "ŧ": "t", "Ŧ": "T"})
+
+
+def _kept(char: str) -> bool:
+    return not unicodedata.combining(char) and unicodedata.category(char) != "Cf"
 
 
 def plain(value: str) -> str:
-    """Accents removed, so "José" or "Søren" in a note matches a stored "Jose" or "Soren" and the reverse."""
-    return "".join(c for c in unicodedata.normalize("NFKD", value.translate(_FOLD)) if not unicodedata.combining(c))
+    """Accents and invisible characters removed, so "José", "Søren" or "M\u200bia" in a note matches a stored "Jose",
+    "Soren" or "Mia" and the reverse."""
+    return "".join(c for c in unicodedata.normalize("NFKD", value.translate(_FOLD)) if _kept(c))
 
 
 # Scripts written without spaces between words (Thai, Lao, Myanmar, Hangul, Khmer, Kana and halfwidth
@@ -52,9 +67,23 @@ _RUNS = re.compile("[\u3005-\u3007\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020
 # Between the parts of a name: spaces, hyphens, apostrophes, dots, commas, brackets, quotes and the
 # interpuncts (・ ･ · ‧ 、 「」『』). Split before and after folding, so a look-alike (´, ＇, －) separates too.
 _SEPARATORS = r"[\s\-'\u2019.,()\[\]\"\u201c\u201d\u00b7\u2027\u30fb\uff65\u3001\u300c-\u300f]+"
-# The edge a spaced-script name needs: a word character of a spaced script. Text in a no-space script is
-# not such an edge, so "Miaさん" or "Lowe先生" still withholds the name.
-_EDGE = f"[^\\W{_NO_SPACE_RANGES}]"
+# The edges a spaced-script name needs. Text in a no-space script is neither, so "Miaさん" or "Lowe先生" still
+# withholds the name. After a name a letter is an edge, and so are digits running into one: "Mia2" and "Mia_Lowe"
+# are names and "ed4a" is not. Before a name a digit is one too, so "3f1ed4a2", "1st" and "3mo" are left alone.
+_EDGE = f"[^\\W\\d_{_NO_SPACE_RANGES}]"
+_BEFORE = f"[^\\W_{_NO_SPACE_RANGES}]"
+# The placeholder standing as its own words, exactly as written here: "the rider" says nothing a replacement would
+# not, while "The Rider" or "bathe rider" may be a young rider's name and is read like any other text.
+_PLACEHOLDER = re.compile(f"(?<!{_EDGE}){re.escape(THE_RIDER)}(?!{_EDGE})")
+_ONE_WORD = THE_RIDER.replace(" ", "_")
+_ESCAPE = re.compile(r"\\[nrt]")
+_DAY = re.compile(r"\d{4}-\d{2}-\d{2}(?!\d)")
+_EDGE_CHAR = re.compile(_EDGE)
+# A word of a spaced script runs between spaces, or to a character of a script written without them.
+_LAST_STOP = re.compile(f"[\\s{_NO_SPACE_RANGES}][^\\s{_NO_SPACE_RANGES}]*\\Z")
+_WORD_END = re.compile(f"[^\\s{_NO_SPACE_RANGES}]*")
+_LETTERS_AT_END = re.compile(r"(?<![^\W\d_])[^\W\d_]{1,40}\Z")
+LONGEST_WORD = 40  # past this a run with no space is a link or a list, not a word a limit should drop whole
 # Personal honorifics written straight after a name (lead, 31 Oct). They attach only to people, so a
 # one-character name part followed by one is withheld together with it (花ちゃん, 김씨, 王先生), while the same
 # character anywhere else keeps its whole-word rule (花火 and 花が来た are left alone).
@@ -109,15 +138,16 @@ def _name_pieces(name: str):
     return {p for p in pieces if p and (p == name or _letters(p) >= 2 or NO_SPACE.search(plain(p)))}, titled
 
 
-def _folded(value: str):
+def _folded(value: str, keep_invisible=False):
     """``plain(value)`` and, for each of its characters, the index of the original character it came from.
 
     Folding is per character (a letter's own accents and compatibility forms), so a match found in the
-    folded text maps back to an exact span of the original."""
+    folded text maps back to an exact span of the original. An invisible character may hide a name ("M\u200bia") or
+    separate two ("Mia\u200bLowe"), so a text holding one is read both ways: ``keep_invisible`` is the second."""
     chars, owners = [], []
     for i, c in enumerate(value):
         for ch in unicodedata.normalize("NFKD", c.translate(_FOLD)):
-            if not unicodedata.combining(ch):
+            if _kept(ch) or (keep_invisible and unicodedata.category(ch) == "Cf"):
                 chars.append(ch)
                 owners.append(i)
     return "".join(chars), owners
@@ -131,18 +161,74 @@ def _alternatives(pieces):
     return f"(?={head})(?:" + "|".join(re.escape(p) for p in sorted(pieces, key=len, reverse=True)) + ")"
 
 
-def redactor(riders):
-    """Replaces the names of riders not known to be adults in free text.
+def _shortened(value, limit, names=lambda _: ()):
+    """``value``, its names already replaced, in at most ``limit`` characters. A word that does not fit goes whole,
+    and so does "the rider". Only text with no word to keep whole is cut where the limit falls: a script written
+    without spaces, or a run longer than any word. A cut can only change how the text ends, so that end is read
+    again: a shortened word can spell a name that was never in the text ("Miami" to "Mia"), and it stops before it."""
+    if not isinstance(value, str) or limit is None or len(value) <= limit:
+        return text(value, limit)
+    for match in _PLACEHOLDER.finditer(value, max(limit - len(THE_RIDER), 0), limit + len(THE_RIDER)):
+        if match.start() < limit < match.end():
+            limit = match.start()
+    words = _PLACEHOLDER.sub(_ONE_WORD, value)  # the same length, with no space inside it to stop at
+    stop = _LAST_STOP.search(words[:limit + 1])  # one more character: a word ending at the limit is whole
+    start = stop.start() + 1 if stop else 0
+    word = words[start:_WORD_END.match(words, limit).end()]  # all of it, not only what fits
+    cut = value[:limit if len(word) > LONGEST_WORD else min(start, limit)].rstrip()
+    while True:
+        ending = [left for left, right in names(cut) if right == len(cut)]
+        if not ending:
+            return cut
+        at = min(ending)
+        held = next((match for match in _PLACEHOLDER.finditer(cut) if match.start() < at < match.end()), None)
+        cut = cut[:held.end() if held else at].rstrip()
+
+
+def shorten(value, limit):
+    """A cap for text that is not masked yet, such as a field a staff screen also shows: no word is cut, so whatever
+    masking finds later is still whole. In a run longer than a word it stops after the last separator instead."""
+    cut = _shortened(value, limit)
+    if isinstance(value, str) and isinstance(cut, str) and len(cut) < len(value) and value[len(cut)].isalpha():
+        return _LETTERS_AT_END.sub("", cut).rstrip() or cut
+    return cut
+
+
+def day(value) -> str:
+    """The date at the start of a stored date or time, for a label. Nothing else from the field: cutting free text
+    to ten characters would leave part of a name that masking could not find."""
+    found = _DAY.match(str(value or ""))
+    return found.group(0) if found else ""
+
+
+def _written(out, words):
+    """Adds ``words`` to ``out``, keeping "the rider" apart from any letter or digit beside it ("Coach花子"), since
+    a second pass can only tell the placeholder when it stands as its own words."""
+    if not words:
+        return
+    if out and THE_RIDER in (out[-1], words) and _EDGE_CHAR.match(out[-1][-1]) and _EDGE_CHAR.match(words[0]):
+        out.append(" ")
+    out.append(words)
+
+
+def redactor(riders, *, ordinary=frozenset()):
+    """Replaces the names of riders not known to be adults in free text. ``ordinary`` is for a formal document: these
+    words are left alone in lower case, where "will" or "may" is the word and not the rider.
 
     Whole names and their parts are matched case- and accent-insensitively. A piece in a script written
     without spaces matches inside a word (its particle follows directly); any other piece, and a
     one-letter piece (a given name like 花 would otherwise take every 花), needs a word edge. Every
     match at every position is withheld, so an overlapping name never shields another. A one-character part
     followed directly by a personal honorific is withheld with it (花ちゃん). Text is redacted
-    before it is shortened, so a cut name cannot leave a fragment behind."""
+    before it is shortened, so a cut name cannot leave a fragment behind. The placeholder is left alone, so
+    a name part such as "Rider" cannot catch it on a second pass; it reads the same either way."""
+    riders = list(riders)
     bounded, single, free, titled = set(), set(), set(), set()
+    # A rider whose whole stored name is one of these words is still that rider.
+    ordinary = ordinary - {plain(name.strip()).lower() for rider in riders for name in (rider.get("full_name"), rider.get("preferred_name"),
+                                                                                        rider.get("name")) if isinstance(name, str)}
     for rider in riders:
-        for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name")):
+        for name in (rider.get("full_name"), rider.get("preferred_name"), rider.get("name"), *rider.get("other_names", ())):
             if isinstance(name, str) and name.strip():
                 pieces, parts = _name_pieces(name.strip())
                 titled.update(f for f in map(plain, parts) if f)
@@ -160,11 +246,11 @@ def redactor(riders):
     single -= free
     titled -= free
     if not bounded and not single and not free and not titled:
-        return lambda value, limit=1000: text(value, limit)
+        return lambda value, limit=1000: _shortened(value, limit)
     # Each a zero-width lookahead, so every start position is tried and overlapping matches all count.
     patterns = []
     if bounded:
-        patterns.append(re.compile(f"(?<!{_EDGE})(?=((?:{_alternatives(bounded)})(?!{_EDGE})))", re.IGNORECASE))
+        patterns.append(re.compile(f"(?<!{_BEFORE})(?=((?:{_alternatives(bounded)})(?!{_EDGE})(?!\\d+{_EDGE})))", re.IGNORECASE))
     if single:
         patterns.append(re.compile(f"(?<!\\w)(?=((?:{_alternatives(single)})(?!\\w)))", re.IGNORECASE))
     if free:
@@ -174,50 +260,178 @@ def redactor(riders):
         honorifics = "|".join(re.escape(plain(h)) for h in sorted(HONORIFICS, key=len, reverse=True))
         patterns.append(re.compile(f"(?=((?:{_alternatives(titled)})(?:{honorifics})))", re.IGNORECASE))
 
+    def names(value):
+        """The (start, end) of each name in ``value``, in order, in the original text."""
+        placeholders = [match.span() for match in _PLACEHOLDER.finditer(value)]
+        starts = [left for left, _ in placeholders]
+        forms = [_folded(value)]
+        if any(unicodedata.category(c) == "Cf" for c in value):
+            forms.append(_folded(value, keep_invisible=True))
+        if "\\" in value:  # an escape left in pasted text ("Hay\\nMia"): its letter is no part of the name after it
+            forms.append((_ESCAPE.sub("  ", forms[0][0]), forms[0][1]))
+        spans = set()
+        for folded, owners in forms:
+            for pattern in patterns:
+                for match in pattern.finditer(folded):
+                    if match.end(1) > match.start(1):
+                        start, end = owners[match.start(1)], owners[match.end(1) - 1] + 1
+                        while end < len(value) and not plain(value[end]):
+                            end += 1  # a mark written as its own character belongs to the name it follows
+                        inside = bisect_right(starts, start) - 1
+                        if (inside < 0 or end > placeholders[inside][1]) and value[start:end] not in ordinary:
+                            spans.add((start, end))
+        return sorted(spans)
+
     def clean(value, limit=1000):
         """Names are found in the folded text but replaced in the original, so everything else keeps its
         accents and scripts (an owner's "leçon" is sent as written, not "lecon")."""
         if not isinstance(value, str):
             return text(value, limit)
-        folded, owners = _folded(value)
-        spans = []
-        for pattern in patterns:
-            for match in pattern.finditer(folded):
-                if match.end(1) > match.start(1):
-                    start, end = owners[match.start(1)], owners[match.end(1) - 1] + 1
-                    while end < len(value) and unicodedata.combining(value[end]):
-                        end += 1  # an accent written as its own character belongs to the name it follows
-                    spans.append((start, end))
+        words = replaced(value)
+        if words != value:
+            words = replaced(words)  # a name glued to another one has an edge only once that one has gone
+        return _shortened(words, limit, names)
+
+    def replaced(value):
         out, at = [], 0
-        for start, end in sorted(spans):
+        for start, end in names(value):
             if start < at:
                 # Overlapping matches (two names sharing letters, or one character folding to letters of
                 # both, as ℅ to "c/o"): the replacement widens over both, so nothing of either survives.
                 at = max(at, end)
                 continue
-            out.append(value[at:start])
-            out.append(THE_RIDER)
+            _written(out, value[at:start])
+            _written(out, THE_RIDER)
             at = end
-        out.append(value[at:])
-        return text("".join(out), limit)
+        _written(out, value[at:])
+        return "".join(out)
     return clean
 
 
 async def barn_minor_names(db, reader, max_riders=None):
     """Every rider in the barn not known to be an adult. Their names are withheld
     from everything sent, wherever they appear (founder B21, applied barn-wide so a
-    name in any note, reason or title cannot slip through)."""
+    name in any note, reason or title cannot slip through). Adult means on every
+    record: a stale typed age under 18 keeps the name withheld (FF-16-R003 review)."""
+    from core.rider_access import adult_on_every_record
     from core.tenancy import barn_filter
     from core.training_event_guardians import adult_rider_ids
     everyone = barn_filter(reader, {})
     if await db.riders.count_documents(everyone) > (max_riders or MAX_RIDERS):
         # Never a partial list: a name the check could not cover must not be sent.
-        fail("This barn has too many riders to check names safely. Use the lesson records directly.", 422)
+        fail("This barn has too many riders to check names safely. Enter the details by hand.", 422)
     riders = await db.riders.find(everyone, {"_id": 0, "id": 1, "full_name": 1, "preferred_name": 1, "name": 1,
                                              "barn_id": 1, "student_profile_id": 1, "minor_status": 1,
                                              "age": 1, "birthdate": 1}).to_list((max_riders or MAX_RIDERS))
     adults = await adult_rider_ids(db, reader, [r["id"] for r in riders if r.get("id")])
-    return [r for r in riders if r.get("id") not in adults]
+    minors = [r for r in riders if r.get("id") not in adults or not await adult_on_every_record(db, r)]
+    known = await _other_names(db, reader, minors)
+    for rider in minors:
+        rider["other_names"] = sorted(known.get(rider.get("student_profile_id"), ()))
+    return minors
+
+
+# Every other record that names a rider (lead, 3 Nov 2026): the student profile, the rider's own account and its
+# rider profile, and the name a guardian typed on their minor-rider intake. Riders and guardians type some of these,
+# so each value is split at anything that is not a letter or a mark, in its own and its folded form, and only its
+# name parts are kept: no lone letter outside scripts written without spaces, no ordinary word ("the", "kid", "age",
+# "beginner", "Jr") and no word of the barn's horse names. "Emma (age 13)" keeps "Emma", "Ava13" keeps "Ava", "the
+# kid" keeps nothing, "pip" stays (case is not a test), and a nickname that is also a horse's name is left alone.
+# What is kept then goes through the redactor exactly like the rider's own names.
+_NAME_FIELDS = ("display_name", "full_name", "preferred_name", "name", "first_name", "nickname")
+_ACCOUNT_LINKS = ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")
+_NOT_NAMES = frozenset("""the a an and or of to in on at for with by from my our his her their your its this that
+age aged yrs years year old kid kids child children son daughter boy girl junior senior jr sr ii iii iv rider riders
+student horse pony beginner novice intermediate advanced level lesson lessons group class team mr mrs ms miss dr sir
+madam mum mom dad mother father parent guardian family""".split())
+
+
+def _parts(value):
+    """The runs of letters and marks in a typed value, in its own form and its folded form (as the redactor
+    reads names): a digit, "_", "/", "!", an emoji or a fullwidth bracket ends a part ("Ava13", "Pip/Pippa",
+    "Ava（13）"), while vowel signs and accents stay with their letters."""
+    parts = []
+    for form in (unicodedata.normalize("NFC", value), unicodedata.normalize("NFC", plain(value))):
+        run = []
+        for char in form + " ":
+            if unicodedata.category(char)[0] in "LM":
+                run.append(char)
+            elif run:
+                parts.append("".join(run))
+                run = []
+    return list(dict.fromkeys(parts))
+
+
+def _typed_name(value, blocked):
+    """The name parts of a typed value, as one name for the redactor, or None."""
+    if not isinstance(value, str):
+        return None
+    kept = []
+    for part in _parts(value):
+        word = plain(part).lower()
+        if _letters(part) < 2 and not NO_SPACE.search(plain(part)):
+            continue  # a lone Latin initial: "G", the "s" of "Tommy's"
+        if word not in _NOT_NAMES and word not in blocked:
+            kept.append(part)
+    return " ".join(kept) or None
+
+
+def _values(row, fields=_NAME_FIELDS):
+    return {row[f] for f in fields if isinstance(row.get(f), str) and row[f].strip()}
+
+
+async def _other_names(db, reader, minors):
+    """{student profile id: names} for the young riders' linked records, all read through this barn's student
+    profiles. Nothing is read when no rider links one."""
+    from core.tenancy import barn_filter
+    wanted = sorted({r["student_profile_id"] for r in minors if r.get("student_profile_id")})
+    if not wanted:
+        return {}
+    students = await db.student_profiles.find(
+        barn_filter(reader, {"id": {"$in": wanted}}),
+        {"_id": 0, "id": 1, **{f: 1 for f in (*_NAME_FIELDS, *_ACCOUNT_LINKS)}}).to_list(None)
+    raw = {s["id"]: _values(s) for s in students}
+    sids = sorted(raw)
+    if not sids:
+        return {}
+    accounts = {}  # account id -> the student profiles it is
+    for student in students:
+        for link in _ACCOUNT_LINKS:
+            if isinstance(student.get(link), str) and student[link]:
+                accounts.setdefault(student[link], set()).add(student["id"])
+    user_fields = {"_id": 0, "id": 1, "student_profile_id": 1, **{f: 1 for f in _NAME_FIELDS}}
+    for user in await db.users.find({"student_profile_id": {"$in": sids}}, user_fields).to_list(None):
+        accounts.setdefault(user["id"], set()).add(user["student_profile_id"])  # the account's own link back
+    if accounts:
+        for user in await db.users.find({"id": {"$in": sorted(accounts)}}, user_fields).to_list(None):
+            for sid in accounts[user["id"]]:
+                raw[sid] |= _values(user)
+        for profile in await db.rider_profiles.find({"user_id": {"$in": sorted(accounts)}},
+                                                    {"_id": 0, "user_id": 1, "preferred_name": 1, "full_name": 1}).to_list(None):
+            for sid in accounts[profile["user_id"]]:
+                raw[sid] |= _values(profile, ("preferred_name", "full_name"))
+    guardians = {}
+    links = await db.guardian_links.find(barn_filter(reader, {"student_profile_id": {"$in": sids}, "status": {"$ne": "revoked"}}),
+                                         {"_id": 0, "guardian_user_id": 1, "student_profile_id": 1}).to_list(None)
+    for link in links:
+        if link.get("guardian_user_id"):
+            guardians.setdefault(link["guardian_user_id"], set()).add(link["student_profile_id"])
+    if guardians:
+        for intake in await db.guardian_minor_rider_profiles.find({"guardian_user_id": {"$in": sorted(guardians)}},
+                                                                  {"_id": 0, "guardian_user_id": 1,
+                                                                   "minor_display_name": 1}).to_list(None):
+            for sid in guardians[intake["guardian_user_id"]]:
+                raw[sid] |= _values(intake, ("minor_display_name",))
+    blocked = set()
+    if any(raw.values()):
+        for horse in await db.horses.find(barn_filter(reader, {}), {"_id": 0, "name": 1, "barn_name": 1}).to_list(None):
+            for field in ("name", "barn_name"):
+                if isinstance(horse.get(field), str):
+                    blocked |= {plain(p).lower() for p in _parts(horse[field])}
+    names = {}
+    for sid, values in raw.items():
+        names[sid] = {name for name in (_typed_name(v, blocked) for v in values) if name}
+    return names
 
 
 async def redact_intake(db, reader, value, limit=INTAKE_MAX):
@@ -231,14 +445,99 @@ async def redact_intake(db, reader, value, limit=INTAKE_MAX):
     return words
 
 
+def _is_reference(key):
+    return isinstance(key, str) and (key in ("id", "ids", "kind", "subject") or key.endswith(("_id", "_ids", "_key", "sha256", "_version")))
+
+
+def _leaves(value, clean, *, references=False, key=None):
+    """Every string in a parsed value, keys too. ``references`` leaves alone a lane's server-built keys and what it cites
+    back; nothing typed gets that, since a typed key can say anything."""
+    if references and _is_reference(key):
+        return value
+    if isinstance(value, dict):  # a lane's keys are its own field names, and it reads them back
+        return {(k if references else clean(k, None)): _leaves(v, clean, references=references, key=k) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_leaves(v, clean, references=references, key=key) for v in value]
+    return clean(value, None) if isinstance(value, str) else value
+
+
+def withheld_fields(value, clean):
+    """A lane's own source, ids and hashes left alone. Mask before dumping: in dumped text an escaped newline hides the
+    name after it ("\\nMia")."""
+    return _leaves(value, clean, references=True)
+
+
+def _dumped(value):
+    text = json.dumps(value, sort_keys=True, ensure_ascii=False)
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # a lone surrogate from an escape in typed JSON
+        return json.dumps(value, sort_keys=True)
+    return text
+
+
+def _withheld_text(text, clean):
+    """Typed or uploaded text, read as JSON too in case it is: the plain reading cannot see past an escape, the parsed
+    one cannot see a key the parser dropped. Text with nothing to withhold is kept byte for byte."""
+    words = "".join(clean(line, None) for line in text.splitlines(keepends=True))
+    try:
+        parsed = json.loads(text)
+        masked = _leaves(parsed, clean) if isinstance(parsed, (dict, list, str)) else parsed
+    except (ValueError, RecursionError):
+        return words
+    if not isinstance(parsed, (dict, list, str)):
+        return words
+    return text if masked == parsed and words == text else _dumped(masked)
+
+
+async def withheld_draft(db, reader, source_text, prompt, requested_output):
+    """(source_text, prompt, requested_output) as they may reach the provider, before anything is hashed. Refused, not
+    shortened, if "the rider" pushes the text past its field's limit."""
+    from fastapi import HTTPException
+    clean = redactor(await barn_minor_names(db, reader))
+    words = _withheld_text(source_text, clean) if source_text else source_text
+    instructions = clean(prompt, None) if prompt else prompt
+    if (words and len(words) > INTAKE_MAX) or (instructions and len(instructions) > INTAKE_PROMPT_MAX):
+        raise HTTPException(422, {"code": "intake_too_long", "message": "This text is too long once young riders' names are withheld. Shorten it."})
+    return words, instructions, clean(requested_output, None) if requested_output else requested_output
+
+
+def _cp1252_byte(error):
+    return error.object[error.start:error.end].decode("cp1252", errors="replace"), error.end
+
+
+codecs.register_error("ai_minor_names_cp1252", _cp1252_byte)
+
+
+def _read_text(data):
+    """Text as it was written, since a name can only be found in the letters: a spreadsheet's "Unicode Text" is UTF-16,
+    with a NUL between them, and an older export is often cp1252. A stray byte is read alone, so it costs a mixed file
+    nothing: read as a whole, one bad byte would turn every "José" in the file into "JosÃ©"."""
+    for mark, codec in ((b"\xff\xfe\x00\x00", "utf-32"), (b"\x00\x00\xfe\xff", "utf-32"), (b"\xff\xfe", "utf-16"), (b"\xfe\xff", "utf-16")):
+        if data.startswith(mark):
+            return data.decode(codec, errors="replace")
+    data = data[3:] if data.startswith(b"\xef\xbb\xbf") else data
+    return data.replace(b"\x00", b"").decode("utf-8", errors="ai_minor_names_cp1252")
+
+
+async def withheld_upload(db, reader, file_bytes):
+    """An uploaded text file as it may reach the provider, as UTF-8. The stored file and its hash stay as uploaded. It is
+    not capped: the upload's own size limit has already run. In a thread, line by line in _withheld_text: a regex holds
+    the GIL for the whole of a call, so one call over a large file would stall every other request."""
+    clean = redactor(await barn_minor_names(db, reader))
+    words = await asyncio.to_thread(_withheld_text, _read_text(file_bytes), clean)
+    return words.encode("utf-8", errors="replace")
+
+
 def scrub(value, clean, key=None):
-    """Every string except record ids and kinds goes through clean."""
-    if key in ("id", "kind", "lesson_id"):
+    """Every string except record ids and kinds goes through clean. Nothing is cut here: "the rider" is longer
+    than most names, and a field's own cap has already run on its withheld text (the whole is held to MAX_TEXT)."""
+    if _is_reference(key):
         return value
     if isinstance(value, dict):
         return {k: scrub(v, clean, k) for k, v in value.items()}
     if isinstance(value, list):
         return [scrub(v, clean) for v in value]
     if isinstance(value, str):
-        return clean(value, max(len(value), 1))
+        return clean(value, None)
     return value

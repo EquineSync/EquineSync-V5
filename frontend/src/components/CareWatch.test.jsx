@@ -48,3 +48,14 @@ test("a groom sees the miss but has no acknowledge control", async () => {
   expect(screen.queryByTestId("care-miss-ack-m1")).not.toBeInTheDocument();
   expect(restrictionText({ turnout: "none" })).toBe("no turnout");
 });
+
+test("a barn owner acknowledges missed care (C75); a groom given the capability by delegation does too", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_owner" } });
+  mockLoads();
+  const { unmount } = render(<CareWatch />);
+  expect(await screen.findByTestId("care-miss-ack-m1")).toBeInTheDocument();
+  unmount();
+  useAuth.mockReturnValue({ user: { role: "groom", delegated_capabilities: ["care:acknowledge_miss"] } });
+  render(<CareWatch />);
+  expect(await screen.findByTestId("care-miss-ack-m1")).toBeInTheDocument();
+});

@@ -119,6 +119,8 @@ _STEP_UP_MONEY = {
 }
 _STEP_UP_MESSAGING = {
     ("POST", "/api/admin/subscriptions/email-pass"),
+    ("POST", "/api/admin/digest/run-now"),                 # emails every barn's owners (lead, 4 Nov 2026)
+    ("POST", "/api/admin/weekly-recap/run-now"),
     ("POST", "/api/admin/care-reminders/run"),
     ("POST", "/api/admin/billing/kyc/reminders/run"),
     ("POST", "/api/admin/provider-invoices/run"),          # materialises invoices and sends reminders
@@ -139,7 +141,6 @@ _STEP_UP_ACCESS_CHANGE = {
     ("POST", "/api/admin/portal/users/{user_id}/reject"),
     ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
     ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
-    ("POST", "/api/admin/users/{user_id}/grant-facility-access"),
     ("POST", "/api/admin/review-queue/{user_id}/approve"),
     ("POST", "/api/admin/review-queue/{user_id}/reject"),
     # Founder decision, 25 Oct 2026: a provider credential decision changes the
@@ -157,6 +158,7 @@ _STEP_UP_FINANCIAL_POLICY = {
 _STEP_UP_FINANCIAL_REPAIR = {
     ("POST", "/api/admin/billing/resync"),
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004 (Finance, 9 Nov 2026)
     ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),
     ("POST", "/api/admin/billing/payouts/backfill"),
 }

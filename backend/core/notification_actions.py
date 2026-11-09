@@ -103,21 +103,39 @@ async def _break_glass_review_overdue(db, items, user) -> Dict[str, bool]:
             for n in items}
 
 
-async def _provider_succession_requested(db, items, user) -> Dict[str, bool]:
+async def _provider_succession_requested(db, items, user, *, naming: bool = False) -> Dict[str, bool]:
     """A provider is handing over: one notice per horse (all share the
     succession id), so each waits while its own horse's request is pending
-    and the reader still owns that horse, as decide() requires
-    (core/provider_succession: a sale ends the request)."""
+    and the reader can still answer it, as decide() requires: any owner, or
+    a minor owner's guardian (core/provider_succession; a sale ends the request).
+    An adult named on the horse answers from the rows in hand, so this stays two
+    reads for them; anyone else costs reads only for the horses on their notices."""
+    from core import horse_ledger_grants as hlg
     from core import provider_succession as ps
     from core.leasee_grants import is_owner_of
     ids = _event_ids(items)
-    # Uncapped: every horse in a handover shares its succession id, so one
-    # handover can hold more rows than notifications (all are this reader's).
-    rows = await db[ps.REQUESTS].find({"succession_id": {"$in": ids}, "owner_user_id": user.get("id")},
-                                      {"_id": 0}).to_list(None)
+    named = sorted({h for n in items for h in n.get("subject_horse_ids") or [] if h})
+    everything = any(not n.get("subject_horse_ids") for n in items)   # an older notice names no horse
+    # Uncapped: a reader can have more of a handover's horses than notifications. The horses narrow the read because
+    # every owner's rows share the handover's id, and this runs on each poll of the bell.
+    query = {"succession_id": {"$in": ids}, "status": {"$in": [ps.PENDING, ps.ACCEPTING]},
+             **({} if everything else {"horse_id": {"$in": named}})}
+    rows = await db[ps.REQUESTS].find(query, {"_id": 0, "note": 0}).to_list(None)
     pending = [r for r in rows if ps.request_status(r) == ps.PENDING]
     horses = await _horses(db, [r.get("horse_id") for r in pending])
-    owned = [r for r in pending if is_owner_of(user, horses.get(r.get("horse_id")) or {})]
+    owned = []
+    for r in pending:
+        horse = horses.get(r.get("horse_id"))
+        if not horse or user.get("id") in (r.get("later_by") or []):   # "later" stops asking this reader
+            continue
+        if naming and not ps.naming_enabled():   # asking for a name only while naming is on (no reads: the page and
+            continue                             # the provider's panel close a request with nothing left to hand over)
+        asked = {"id": r.get("owner_user_id")}
+        if is_owner_of(asked, horse) and is_owner_of(user, horse) and not user.get("minor_status") and not user.get("student_profile_id"):
+            if user.get("id") != r.get("successor_user_id"):
+                owned.append(r)
+        elif await hlg.owns_in_own_right(db, asked, horse) and not await ps.answers_for(db, user, r, horse):
+            owned.append(r)
     out = {}
     for n in items:
         mine = [r for r in owned if r.get("succession_id") == n.get("event_id")]
@@ -132,6 +150,7 @@ RESOLVERS: Dict[str, BatchResolver] = {
     "trainer_package.expiry_refund_due": _trainer_refund_due,
     "break_glass_review_overdue": _break_glass_review_overdue,
     "provider_succession.requested": _provider_succession_requested,
+    "provider_succession.name_requested": lambda db, items, user: _provider_succession_requested(db, items, user, naming=True),
 }
 TRACKED = frozenset(RESOLVERS)
 

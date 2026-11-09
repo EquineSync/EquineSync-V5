@@ -5,7 +5,10 @@ Sending a message (core/provider_messaging.compose_message, the one send path
 for composed messages) queues one dispatcher event keyed by the message, so a
 retried send adds nothing, and dispatches it before the send returns
 (notifications.dispatch_now): the notices exist when the sender gets their
-answer, never later. The dispatcher delivers it to the inbox only, through the
+answer, never later, even when a background drain pass got to the event first,
+because the send waits for that pass. A pass stuck past the wait makes them
+late, and a failed dispatch leaves them to the drain's retries. The dispatcher
+delivers it to the inbox only, through the
 reader's own notification preferences (inbox_enabled); no email or push comes
 from it.
 
@@ -172,7 +175,7 @@ async def emit(db, message: Dict[str, Any], sender: Dict[str, Any], audience: Op
     await db.task_events.update_one({"id": eid}, {"$setOnInsert": event}, upsert=True)
     # Delivered in this request through the dispatcher's own path (readers
     # asked again, preferences, bell only), so the notices exist when the send
-    # returns and nothing lands later. A pass already holding it delivers it.
+    # returns and nothing lands later. A pass already holding it is waited for.
     import notifications
     await notifications.dispatch_now(db, eid)
     return eid

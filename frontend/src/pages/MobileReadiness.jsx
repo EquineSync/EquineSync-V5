@@ -251,7 +251,7 @@ function MobileWorkspace() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading mobile readiness...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading mobile readiness...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -317,7 +317,7 @@ function MobileWorkspace() {
                       type="file"
                       accept="application/pdf,image/jpeg,image/png"
                       disabled={!privateFiles.ready || privateFiles.busy} onChange={async event=>{const chosen=event.target.files?.[0];event.target.value="";if(chosen){try{setScanFile(await privateFiles.preserve(chosen));}catch(error){toast.error(error.message);}}}}
-                      className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
                       data-testid="document-upload-file"
                     />
                   </label>
@@ -326,7 +326,7 @@ function MobileWorkspace() {
                     <select
                       value={scanUploadForm.document_type}
                       onChange={(event) => setScanUploadForm((current) => ({ ...current, document_type: event.target.value }))}
-                      className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
                       data-testid="document-upload-type"
                     >
                       {["receipt", "coggins", "waiver", "insurance", "other"].map((type) => <option key={type} value={type}>{labelFor(type)}</option>)}
@@ -338,7 +338,7 @@ function MobileWorkspace() {
                       value={scanUploadForm.horse_name}
                       onChange={(event) => setScanUploadForm((current) => ({ ...current, horse_name: event.target.value }))}
                       placeholder="Horse name"
-                      className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink placeholder:text-equine-inkMuted"
                       data-testid="document-upload-horse"
                     />
                   </label>
@@ -347,7 +347,7 @@ function MobileWorkspace() {
                     <input
                       value={scanUploadForm.linked_module}
                       onChange={(event) => setScanUploadForm((current) => ({ ...current, linked_module: event.target.value }))}
-                      className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
                       data-testid="document-upload-linked-module"
                     />
                   </label>
@@ -357,7 +357,7 @@ function MobileWorkspace() {
                       value={scanUploadForm.notes}
                       onChange={(event) => setScanUploadForm((current) => ({ ...current, notes: event.target.value }))}
                       rows={2}
-                      className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
+                      className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink"
                       data-testid="document-upload-notes"
                     />
                   </label>
@@ -389,7 +389,7 @@ function MobileWorkspace() {
                         </div>
                         <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                       </div>
-                      {data.file_url?.startsWith("/api/recovery-files/")?<button type="button" className="underline" onClick={async()=>{const current=scope.capture();try{const response=await api.get(data.file_url.replace(/^\/api/,""),{...scope.requestConfig,responseType:"blob"});if(!current())return;const url=URL.createObjectURL(response.data);const link=document.createElement("a");link.href=url;link.download="document-scan";link.click();URL.revokeObjectURL(url);}catch{if(current())toast.error("Could not open this private scan.");}}}>Open document scan</button>:<a href={data.file_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac break-all">{data.file_url}</a>}
+                      {data.file_url?.startsWith("/api/recovery-files/")?<button type="button" className="underline" onClick={async()=>{const current=scope.capture();try{const response=await api.get(data.file_url.replace(/^\/api/,""),{...scope.requestConfig,responseType:"blob"});if(!current())return;const url=URL.createObjectURL(response.data);const link=document.createElement("a");link.href=url;link.download="document-scan";link.click();URL.revokeObjectURL(url);}catch{if(current())toast.error("Could not open this private scan.");}}}>Open document scan</button>:<a href={data.file_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-ink break-all">{data.file_url}</a>}
                       {data.notes && <div className="text-[13px] text-equine-inkMuted mt-2">{data.notes}</div>}
                       <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                         {status !== "reviewed" && <button type="button" onClick={() => updateStatus("document-scans", record, "scan_status", "reviewed")} className="btn-secondary text-[12px] py-2 px-4">Reviewed</button>}
@@ -434,7 +434,7 @@ function MobileWorkspace() {
                             </div>
                             <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
                           </div>
-                          <div className="text-[12px] text-equine-inkSoft mt-2 break-all">{data.qr_code}</div>
+                          <div className="text-[12px] text-equine-inkMuted mt-2 break-all">{data.qr_code}</div>
                           <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                             <button
                               type="button"
@@ -485,7 +485,7 @@ function MobileWorkspace() {
 }
 
 const Metric = ({ label, value, caption, icon: Icon }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="flex items-start justify-between gap-3">
       <div>
         <div className="label-eyebrow-muted mb-2">{label}</div>
@@ -516,7 +516,7 @@ const QueueRow = ({ row, local, onSync, onArchive }) => {
 };
 
 const SoftEmpty = ({ icon: Icon, text }) => (
-  <div className="rounded-xl border border-dashed border-equine-cloud bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
     <Icon className="w-6 h-6 mx-auto mb-2 text-equine-lilac" />
     {text}
   </div>
@@ -528,7 +528,7 @@ const QrPreview = ({ code }) => {
     return (c + i * 17) % 3 !== 0;
   });
   return (
-    <div className="grid grid-cols-7 gap-0.5 p-2 rounded-lg bg-white border border-equine-cloud w-24 h-24 flex-shrink-0" aria-label={`QR preview for ${code}`}>
+    <div className="grid grid-cols-7 gap-0.5 p-2 rounded-lg bg-white border border-equine-hairline w-24 h-24 flex-shrink-0" aria-label={`QR preview for ${code}`}>
       {bits.map((on, i) => (
         <span key={i} className={`rounded-[1px] ${on ? "bg-equine-ink" : "bg-white"}`} />
       ))}

@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { useLocation } from "react-router-dom";
+import { Link, useLocation } from "react-router-dom";
 import { api, fmtDate, activeBarn } from "../lib/api";
+import { isMergedHorse, withMergedHorses } from "../lib/ownerNeeded";
+import HorseIdentityEdit from "../components/HorseIdentityEdit";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Logo } from "../components/Logo";
 import CuratedTimeline from "../components/CuratedTimeline";
@@ -11,6 +13,8 @@ import { isBillingPayer } from "../lib/billingAccess";
 import TrainerPackagesShop from "../components/TrainerPackagesShop";
 import OwnerProviderInvoicesCard from "../components/OwnerProviderInvoicesCard";
 import OwnerClientRequestsCard from "../components/OwnerClientRequestsCard";
+import OwnerTackCard from "../components/OwnerTackCard";
+import { RecurringOrdersCard } from "../components/RecurringSuppliesCard";
 import OwnerCareRemindersCard from "../components/OwnerCareRemindersCard";
 import OwnerUpcomingCard from "../components/OwnerUpcomingCard";
 import { MyLeaseeAccessCard } from "../components/LeaseeGrantsPanel";
@@ -21,6 +25,7 @@ import { toast } from "sonner";
 import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import {useOperationalContext} from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "../components/onboarding/OperationalRecoveryStatus";
+import WardAgeNotice from "../components/WardAgeNotice";
 
 const DURATION_OPTIONS = [
   { value: "30_min", label: "30 minutes" },
@@ -45,7 +50,8 @@ const normalizeItems = (data) => (Array.isArray(data) ? data : data?.items || []
 export default function OwnerPortal() {const {user}=useAuth();return <OwnerPortalWorkspace key={JSON.stringify([user?.id,activeBarn.get(),user?.barn_id,user?.role])}/>;}
 function OwnerPortalWorkspace() {
   const { user } = useAuth();
-  const { hash } = useLocation();
+  const { hash, search } = useLocation();
+  const linkedHorse = new URLSearchParams(search).get("horse");
   useEffect(() => {
     if (hash === "#billing") {
       const target = document.getElementById("billing");
@@ -82,11 +88,13 @@ function OwnerPortalWorkspace() {
   const load = useCallback(() => {
     const currentScope=capture(),generation=++loadGeneration.current,current=()=>currentScope()&&generation===loadGeneration.current;
     const horseEndpoint = usesOwnerSafeHorseList ? "/owner-portal/horses" : "/horses";
-    api.get(horseEndpoint,requestConfig).then((r) => {
+    // A merged profile stays readable here, for requests still open on it, but is never picked for a new one.
+    api.get(horseEndpoint,withMergedHorses(requestConfig)).then((r) => {
       if(!current())return;
       const rows = normalizeItems(r.data);
       setHorses(rows);
-      if (rows.length && !activeHorseId) setActiveHorseId(rows[0].id);
+      // A notice names the horse it is about.
+      if (rows.length && !activeHorseId) setActiveHorseId((rows.find((h) => h.id === linkedHorse) || rows.find((h) => !isMergedHorse(h)) || rows[0]).id);
     });
     if (usesOwnerCareRequests) {
       const ledger = activeHorseId
@@ -101,7 +109,7 @@ function OwnerPortalWorkspace() {
     api.get("/arena-schedule-share",requestConfig)
       .then((r) => {if(current())setArenaBoard(r.data);})
       .catch(() => {if(current())setArenaBoard(null);});
-  }, [activeHorseId, usesOwnerCareRequests, usesOwnerSafeHorseList,capture,requestConfig]);
+  }, [linkedHorse, activeHorseId, usesOwnerCareRequests, usesOwnerSafeHorseList,capture,requestConfig]);
   useEffect(() => { load(); }, [load]);
 
   const editor=useWorkspaceEditor({adapter:"service_request_editor",form,setForm,emptyForm:{horse_id:"",type:"extra_ride",details:"",arena_name:"",requested_date:"",requested_time:"",rental_duration:"1_hour"},label:"Service request",onSuccess:()=>{if(form.horse_id)setActiveHorseId(form.horse_id);load();}});
@@ -125,6 +133,7 @@ function OwnerPortalWorkspace() {
         title="Owner Portal"
         subtitle="Curated updates from the barn — medications, vet visits, farrier work, rehab and feeding — all in one calm stream."
       />
+      {usesOwnerSafeHorseList && <WardAgeNotice onSaved={load} />}
 
       {/* ───── Daily Digest (owner only) ───────────────────────────────── */}
       {isOwner && <OwnerDigestCard />}
@@ -154,6 +163,9 @@ function OwnerPortalWorkspace() {
       {usesOwnerSafeHorseList && <MyLeaseeAccessCard className="equine-card p-6 mb-8" />}
       {usesOwnerSafeHorseList && <MyLedgerAccessCard className="equine-card p-6 mb-8" />}
 
+      {/* ───── B7-5: a guardian's tack and recurring orders, for themselves and a minor (/my-horses refuses parent) ─ */}
+      {user?.role === "parent" && <div className="mb-8 space-y-5"><OwnerTackCard className="" /><RecurringOrdersCard horses={horses.filter((h) => h.owned && !isMergedHorse(h))} /></div>}
+
       {/* ───── Arena schedule preview (owner only) ──────────────────────── */}
       {isOwner && arenaBoard && (
         <Card className="mb-8" data-testid="owner-arena-schedule-card">
@@ -177,7 +189,7 @@ function OwnerPortalWorkspace() {
             <div className="text-[13px] text-equine-inkMuted leading-relaxed mb-4">{arenaBoard.share.note}</div>
           )}
           {(arenaBoard.blocks || []).length === 0 ? (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">No arena blocks shared yet.</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No arena blocks shared yet.</div>
           ) : (
             <div className="space-y-3">
               {(arenaBoard.blocks || []).slice(0, 6).map((block) => (
@@ -210,10 +222,16 @@ function OwnerPortalWorkspace() {
             <div>
               <h2 className="font-display text-2xl text-equine-ink">Care Timeline</h2>
               <div className="text-[12.5px] text-equine-inkMuted">
-                Recorded care for your horse: every care task the barn schedules and records.
+                Recorded care for this horse: every care task the barn schedules and records.
               </div>
             </div>
           </div>
+          {activeHorse?.guarded && !isMergedHorse(activeHorse) && (
+            <Link to={`/owner/horses/${encodeURIComponent(activeHorse.id)}`} data-testid="guardian-horse-open"
+              className="inline-flex min-h-11 items-center text-[12.5px] underline text-equine-ink">
+              Documents and details for {activeHorse.name}
+            </Link>
+          )}
           {horses.length > 1 && (
             <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-luxe">
               {horses.map((h) => (
@@ -227,21 +245,21 @@ function OwnerPortalWorkspace() {
                       : "bg-equine-card text-equine-inkMuted border-equine-hairline hover:border-equine-graphite"
                   }`}
                 >
-                  {h.name}
+                  {h.name}{isMergedHorse(h) ? " (merged)" : ""}
                 </button>
               ))}
             </div>
           )}
         </div>
         {activeHorseId ? (
-          <CuratedTimeline horseId={activeHorseId} />
+          <><CuratedTimeline horseId={activeHorseId} />{!isOwner && <HorseIdentityEdit key={activeHorseId} horseId={activeHorseId} />}</>
         ) : (
-          <div className="text-equine-inkSoft text-[13px] py-8 text-center">
+          <div className="text-equine-inkMuted text-[13px] py-8 text-center">
             No horses linked yet.
           </div>
         )}
         {activeHorse && (
-          <div className="mt-6 pt-5 border-t border-equine-hairline text-[12px] text-equine-inkSoft text-center">
+          <div className="mt-6 pt-5 border-t border-equine-hairline text-[12px] text-equine-inkMuted text-center">
             Viewing care for <span className="text-equine-ink font-medium">{activeHorse.name}</span>
           </div>
         )}
@@ -261,7 +279,7 @@ function OwnerPortalWorkspace() {
               data-testid="sr-horse"
             >
               <option value="">Choose horse…</option>
-              {horses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+              {horses.filter((h) => !isMergedHorse(h)).map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select>
             <select
               value={form.type}
@@ -332,7 +350,7 @@ function OwnerPortalWorkspace() {
         <Card className="lg:col-span-2">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent updates & requests</h2>{canDecide&&<><OperationalRecoveryStatus editor={decisionEditor}/>{decisionEditor.sourceError&&<p role="alert">{decisionEditor.sourceError}</p>}</>}
           {requests.length === 0 && (
-            <div className="text-[13px] text-equine-inkSoft py-6 text-center">
+            <div className="text-[13px] text-equine-inkMuted py-6 text-center">
               No requests yet.
             </div>
           )}
@@ -349,7 +367,7 @@ function OwnerPortalWorkspace() {
                   {requestDetails} · {fmtDate(s.created_at)}
                 </div>
                 {requestType === "arena_use" && (
-                  <div className="text-[12.5px] text-equine-inkSoft mt-1">
+                  <div className="text-[12.5px] text-equine-inkMuted mt-1">
                     {s.arena_name || "Arena"} · {s.requested_date || "Date TBD"} {s.requested_time || ""} · {DURATION_LABEL[s.rental_duration] || "Duration TBD"}
                   </div>
                 )}
@@ -360,7 +378,7 @@ function OwnerPortalWorkspace() {
                   </div>
                 )}
                 {s.status === "declined" && s.decline_reason && (
-                  <div className="text-[12.5px] text-equine-inkSoft mt-1 italic">
+                  <div className="text-[12.5px] text-equine-inkMuted mt-1 italic">
                     Note from the barn: {s.decline_reason}
                   </div>
                 )}
@@ -403,7 +421,7 @@ function OwnerPortalWorkspace() {
           onClick={(e) => { if (e.target === e.currentTarget) decisionEditor.guardLeave(()=>setDeclineVisible(false)); }}
         >
           <div className="bg-equine-card border border-equine-hairline rounded-2xl shadow-xl max-w-md w-full p-6">
-            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkSoft mb-1">Decline request</div>
+            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkMuted mb-1">Decline request</div>
             <h3 className="font-display text-xl text-equine-ink mb-1">
               {declineFor.horse_name || activeHorse?.name || "Horse"} · <span className="capitalize">{(declineFor.type || declineFor.request_type || "request").replace(/_/g, " ")}</span>
             </h3>
@@ -418,7 +436,7 @@ function OwnerPortalWorkspace() {
               rows={3}
               maxLength={500}
               placeholder="e.g. Farrier visit scheduled the same morning — we'll book this for next week."
-              className="w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-[13.5px] text-equine-ink placeholder:text-equine-inkSoft focus:outline-none focus:border-equine-navy"
+              className="w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-[13.5px] text-equine-ink placeholder:text-equine-inkMuted focus:outline-none focus:border-equine-navy"
             />
             <div className="flex justify-end gap-2 mt-4">
               <button

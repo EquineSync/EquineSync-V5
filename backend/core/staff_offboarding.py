@@ -29,12 +29,25 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from core import barn_scope, facility_features
-from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, PRINCIPAL_STATUS_PROJECTION,
+from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
                                       membership_status_for_user)
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
 
 FEATURE = "offboarding"
 LIMIT = 200
+# What the preview and the apply say about open training enrollments. With TRAINING_FEATURES=enrollment_handover on
+# (founder item 11a, 8 Nov 2026) management can't end them; once this trainer has left, the horse's owner can.
+ENROLLMENTS_STAY = ("These stay in place. Ending their access doesn't end them.",
+                    "This stays in place. Ending their access doesn't end it.")
+ENROLLMENTS_OWNER_ENDS = (
+    "These stay in place. Ending their access doesn't end them. Once they've left, only each horse's owner or a minor owner's guardian may end theirs.",
+    "This stays in place. Ending their access doesn't end it. Once they've left, only the horse's owner or a minor owner's guardian may end it.")
+
+
+def enrollments_note(one: bool = False) -> str:
+    from core import training_features
+    owner_ends = training_features.enabled(training_features.ENROLLMENT_HANDOVER)
+    return (ENROLLMENTS_OWNER_ENDS if owner_ends else ENROLLMENTS_STAY)[1 if one else 0]
 # What happens to an item when the account is suspended or ends.
 UNUSABLE, PAUSED, KEEPS_RUNNING, UNCHANGED, ENDS = "unusable", "paused", "keeps_running", "unchanged", "ends"
 OPEN_TASK_STATUSES_EXCLUDED = ("completed", "skipped", "cancelled")  # task_engine.TERMINAL_TASK_STATUSES
@@ -57,15 +70,19 @@ async def _person(db, barn_id: str, staff_user_id: Any) -> Dict[str, Any]:
     row = await db.users.find_one({"id": staff_user_id},
                                   {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1, "barn_id": 1})
     role, here, status_here = None, "home_barn", None
-    if row and row.get("barn_id") == barn_id:
+    from core.barn_members import placed_at  # call time: harnesses stub core modules
+    from core.tenancy import resolve_barn_id
+    if row and resolve_barn_id(row) == barn_id:
         role = row.get("role")
     elif row:
+        # Every staff row placed here, not the first active one: apply ends them all, and an ended row is reported.
         rows = await db.account_memberships.find(
             {"user_id": staff_user_id, "account_type": "facility", "source": {"$ne": "users_mirror"},
-             "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}, "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+             "role": {"$in": sorted(STAFF_ASSIGNMENT_TARGET_ROLES)}, **placed_at(barn_id)},
             {"_id": 0, "role": 1, "membership_status": 1}).to_list(20)
-        # An active staff membership here wins over an ended one, whatever order they are read in.
-        membership = next((m for m in rows if m.get("membership_status") == MEMBERSHIP_STATUS_ACTIVE), rows[0] if rows else {})
+        # An active staff membership here wins, then any that hasn't ended, whatever order they are read in.
+        membership = next((m for m in rows if m.get("membership_status") == MEMBERSHIP_STATUS_ACTIVE),
+                          next((m for m in rows if m.get("membership_status") != MEMBERSHIP_STATUS_ENDED), rows[0] if rows else {}))
         role, here, status_here = membership.get("role"), "second_barn", membership.get("membership_status")
     if not row or role not in STAFF_ASSIGNMENT_TARGET_ROLES:
         raise HTTPException(404, "No staff member of this barn has that id.")
@@ -90,7 +107,8 @@ async def _find(db, collection: str, query: Dict[str, Any], cut: set) -> List[Di
 
 
 async def _access(db, barn_id: str, uid: str, cut: set) -> Dict[str, List[Dict[str, Any]]]:
-    from core import barn_grants, delegation, leasee_grants, trainer_billing_authority as billing, turnout_plans
+    from core import barn_grants, delegation, leasee_grants, trainer_authority, trainer_billing_authority as billing, \
+        trainer_clients, turnout_plans
     now = _now().isoformat()
     received, given = [], []
     for g in await _find(db, barn_grants.COLLECTION, {"barn_id": barn_id, "grantee_user_id": uid,
@@ -125,6 +143,12 @@ async def _access(db, barn_id: str, uid: str, cut: set) -> Dict[str, List[Dict[s
                                                             "status": "active"}, cut):
         received.append(_item("provider_assignment", g, "care provider for a horse", UNUSABLE, ENDS,
                               horse_id=g.get("horse_id")))
+    for g in await _find(db, trainer_authority.GRANTS, {"barn_id": barn_id, "trainer_user_id": uid, "active": True}, cut):
+        received.append(_item("trainer_horse_grant", g, trainer_authority.KINDS.get(g.get("kind")) or "horse owner's permission",
+                              UNUSABLE, ENDS, horse_id=g.get("horse_id")))
+    for g in await _find(db, trainer_clients.LINKS, {"barn_id": barn_id, "trainer_user_id": uid, "live": True}, cut):
+        received.append(_item("trainer_client_link", g, f"Client: {g.get('client_name') or 'a horse owner'}", UNUSABLE, ENDS,
+                              client_user_id=g.get("client_user_id"), state=g.get("state")))
     for g in await _find(db, turnout_plans.DESIGNEES, {"barn_id": barn_id, "user_id": uid, "revoked_at": None}, cut):
         received.append(_item("turnout_designation", {"id": g.get("designated_by")}, "turnout planning", UNUSABLE, ENDS,
                               designated_by=g.get("designated_by")))
@@ -207,6 +231,34 @@ async def _schedule(db, barn_id: str, uid: str, cut: set) -> List[Dict[str, Any]
     return out
 
 
+async def _enrollments(db, barn_id: str, uid: str, cut: set) -> List[Dict[str, Any]]:
+    """Training enrollments still open with this person: never ended here, because ending one touches neither billing
+    nor the owner, and a horse may need a new trainer rather than an end. Management decides each (Training, 4 Nov 2026),
+    or, with TRAINING_FEATURES=enrollment_handover on, the horse's owner (founder item 11a, 8 Nov 2026)."""
+    from core import training_programs as tp
+    today = _now().date().isoformat()
+    theirs = [p["id"] for p in await db[tp.PROGRAMS].find({"barn_id": barn_id, "trainer_user_id": uid},
+                                                          {"_id": 0, "id": 1}).to_list(None)]
+    rows = await _find(db, tp.ENROLLMENTS, {
+        "barn_id": barn_id, "state": {"$in": [tp.PROPOSED, tp.ACCEPTED]},
+        "$and": [{"$or": [{"trainer_user_id": uid}, {"trainer_user_id": {"$in": [None, ""]}, "program_id": {"$in": theirs}}]},
+                 {"$or": [{"effective_to": None}, {"effective_to": {"$gte": today}}]}]}, cut)
+    programs = {p["id"]: p for p in await db[tp.PROGRAMS].find(
+        {"id": {"$in": sorted({r.get("program_id") for r in rows if r.get("program_id")})}}, {"_id": 0}).to_list(None)}
+    horses = {h["id"]: h.get("name") for h in await db.horses.find(
+        {"id": {"$in": sorted({r.get("horse_id") for r in rows if r.get("horse_id")})}}, {"_id": 0, "id": 1, "name": 1}).to_list(None)}
+    out = []
+    for r in rows:
+        program = programs.get(r.get("program_id")) or {}
+        program_name = (program.get("terms") or {}).get("name") or program.get("name") or "Training program"
+        horse_name = horses.get(r.get("horse_id")) or "Horse"
+        out.append({"kind": "training_enrollment", "id": r.get("id"), "label": f"{program_name}: {horse_name}",
+                    "program_id": r.get("program_id"), "program_name": program_name, "horse_id": r.get("horse_id"),
+                    "horse_name": horse_name, "state": r.get("state"), "effective_from": r.get("effective_from"),
+                    "effective_to": r.get("effective_to")})
+    return out
+
+
 async def _candidates(db, barn_id: str, uid: str) -> List[Dict[str, Any]]:
     """Current staff of this barn who could take work over (the maintenance people list, without permissions)."""
     from core.facility_maintenance import MEMBERSHIPS, barn_principal
@@ -226,6 +278,29 @@ async def _candidates(db, barn_id: str, uid: str) -> List[Dict[str, Any]]:
     return sorted(out, key=lambda p: p["name"])
 
 
+async def people(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
+    """Whom management can offboard here: everyone _person admits who hasn't ended, so a suspended person is listed, and
+    someone with a staff row after an earlier non-staff one, as apply ends every staff row. Never the person asking."""
+    barn_scope.require_barn_management(user, "Only barn management may offboard staff.")
+    from core.barn_members import _home_query, placed_at  # call time: harnesses stub core modules
+    from core.tenancy import resolve_barn_id
+    roles = sorted(STAFF_ASSIGNMENT_TARGET_ROLES)
+    home = await db.users.find({**_home_query(barn_id), "role": {"$in": roles}}, {"_id": 0, "id": 1, "barn_id": 1}).to_list(None)
+    rows = await db.account_memberships.find(
+        {"account_type": "facility", "source": {"$ne": "users_mirror"}, "role": {"$in": roles},
+         "membership_status": {"$ne": MEMBERSHIP_STATUS_ENDED}, **placed_at(barn_id)}, {"_id": 0, "user_id": 1}).to_list(None)
+    ids = {r["id"] for r in home if r.get("id") and resolve_barn_id(r) == barn_id} | {r["user_id"] for r in rows if r.get("user_id")}
+    out = []
+    for uid in sorted(ids - {user.get("id")}):
+        try:
+            person = await _person(db, barn_id, uid)
+        except HTTPException:  # a row for someone whose home role here isn't staff: _person is the rule
+            continue
+        if person["membership_status"] != MEMBERSHIP_STATUS_ENDED:
+            out.append({k: person[k] for k in ("id", "name", "role", "membership_here", "membership_status")})
+    return sorted(out, key=lambda p: p["name"])
+
+
 async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) -> Dict[str, Any]:
     barn_scope.require_barn_management(user, "Only barn management may preview offboarding.")
     person = await _person(db, barn_id, staff_user_id)
@@ -234,10 +309,12 @@ async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) ->
     access = await _access(db, barn_id, uid, cut)
     work = await _work(db, barn_id, uid, cut)
     schedule = await _schedule(db, barn_id, uid, cut)
+    enrollments = await _enrollments(db, barn_id, uid, cut)
     # What was reviewed: apply refuses if any listed item has changed since (FF-22-R008 apply).
     listed = sorted([[i["kind"], str(i.get("id")), i.get("on_suspend")] for i in access["received"] + access["given"]]
                     + [[w["kind"], str(w.get("id")), str(w.get("status"))] for w in work]
-                    + [[s["kind"], str(s.get("id")), str(s.get("start"))] for s in schedule])
+                    + [[s["kind"], str(s.get("id")), str(s.get("start"))] for s in schedule]
+                    + [[e["kind"], str(e.get("id")), str(e.get("state"))] for e in enrollments])
     version = hashlib.sha256(json.dumps([person["membership_status"], listed]).encode()).hexdigest()[:24]
     return {
         "person": person,
@@ -245,6 +322,8 @@ async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) ->
         "access": access,
         "open_work": work,
         "scheduled": schedule,
+        "enrollments": enrollments,
+        "enrollments_note": enrollments_note(),
         "replacement_candidates": await _candidates(db, barn_id, uid),
         "counts": {"received": len(access["received"]), "given": len(access["given"]),
                    "open_work": len(work), "scheduled": len(schedule)},

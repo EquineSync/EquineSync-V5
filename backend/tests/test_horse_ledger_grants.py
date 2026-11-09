@@ -227,6 +227,7 @@ def test_redaction_is_identity_only_and_material_records_cannot_be_hidden():
     # The grantor previews exactly what the grantee sees; a stranger cannot.
     prev = _client(db, OWNER).get(f"/api/horses/h-bella/ledger-view?grant_id={g['id']}")
     assert prev.status_code == 200 and prev.json()["preview"] is True and "insurance" not in prev.json()["identity"]
+    assert "share_state" not in prev.json() and "share_state" not in body
     assert _client(db, BUYER).get(f"/api/horses/h-bella/ledger-view?grant_id={g['id']}").status_code == 404
     assert _client(db, FARRIER).get("/api/horses/h-bella/ledger-view").status_code == 404
 
@@ -300,6 +301,9 @@ def test_owner_ends_any_access_and_revocation_is_not_retroactive(_quiet_audit):
     assert _horse(db)["ledger_viewer_user_ids"] == []
     # Forward access ends; what the vet holds stays exactly as it was.
     assert _client(db, VET).get("/api/horses/h-bella/ledger-view").status_code == 404
+    # FF-07-R009: the owner can still preview what it showed, and the preview says it has ended.
+    ended = _client(db, OWNER).get(f"/api/horses/h-bella/ledger-view?grant_id={gid}")
+    assert ended.status_code == 200 and ended.json()["preview"] is True and ended.json()["share_state"] == "revoked"
     assert db.provider_visit_notes.rows[0]["note"] == "hoof abscess drained"
     assert db.provider_invoices.rows[0]["status"] == "due" and db.provider_invoices.rows[0]["amount_cents"] == 18000
     assert "provider_visit_notes" not in db.written and "provider_invoices" not in db.written
@@ -361,6 +365,30 @@ def test_owner_removes_a_trainer_with_a_reason_and_approves_the_transfer_of_care
     assert "stay with you" in kinds["trainer-1"] and "transfer of care to you" in kinds["trainer-2"]
     assert _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{row['id']}/cancel",
                                    json={}).status_code == 409
+
+
+def test_a_co_owner_who_is_also_a_custodian_cannot_be_removed(_quiet_audit):
+    db = _db()
+    row = _horse(db)
+    row["secondary_owner_ids"] = ["trainer-1"]
+    candidates = asyncio.run(hlg.custodian_candidates(db, row))
+    assert "trainer-1" not in [p["id"] for p in candidates["targets"]]
+    r = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program")
+    assert r.status_code == 409 and "owns this horse" in r.json()["detail"]
+    assert not (row.get("removed_custodian_user_ids") or [])
+
+
+def test_someone_who_came_to_own_the_horse_since_the_request_stays_off_the_list(_quiet_audit):
+    db = _db()
+    made = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving to a dressage program").json()["removal"]
+    _horse(db)["secondary_owner_ids"] = ["trainer-1"]
+    impact = _client(db, OWNER).get(f"/api/horses/h-bella/custodian-removals/{made['id']}/impact")
+    assert impact.json()["stale"] is True
+    r = _client(db, OWNER).post(f"/api/horses/h-bella/custodian-removals/{made['id']}/approve",
+                                json={"successor_user_id": "trainer-2"})
+    assert r.status_code == 409, r.text
+    assert "trainer-1" not in (_horse(db).get("removed_custodian_user_ids") or [])
+    assert _horse(db)["trainer_id"] == "trainer-1"   # nothing of the removal was applied
 
 
 def test_another_custodian_may_initiate_but_only_the_owner_finalises(_quiet_audit):

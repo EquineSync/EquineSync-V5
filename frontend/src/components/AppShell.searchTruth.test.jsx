@@ -8,6 +8,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ loading: false, u
 jest.mock("./Sidebar", () => () => <aside>Sidebar</aside>);
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
+jest.mock("./MissingAgesPrompt", () => () => null);
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), patch: jest.fn(), put: jest.fn(), delete: jest.fn() },
   // Explicit confirmed synthetic authority for this existing role/navigation fixture.
   sessionIdentity: {

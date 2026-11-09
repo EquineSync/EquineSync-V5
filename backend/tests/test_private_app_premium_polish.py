@@ -4,6 +4,7 @@ These source checks keep the PP-1/PP-2 pass focused on user-visible polish:
 role dashboards should read like product surfaces, support inputs should remain
 legible on light cards, and gated owner routing must stay gated.
 """
+import re
 from pathlib import Path
 
 
@@ -65,7 +66,8 @@ def test_support_form_uses_light_legible_private_app_fields():
     assert "const fieldClass =" in src
     assert "bg-white" in src
     assert "text-equine-ink" in src
-    assert "placeholder:text-equine-inkSoft" in src
+    assert "placeholder:text-equine-inkMuted" in src     # inkSoft measured under 3:1 (colour rule, 7 Nov 2026)
+    assert "equine-cloud" not in src                       # an undefined token: it emitted no CSS
     assert "bg-equine-navy/50" not in src
     assert "placeholder:text-equine-platinum/35" not in src
 
@@ -77,8 +79,17 @@ def test_approved_polish_tokens_are_defined_and_mapped():
     for token in ["ice:", "lilac:", "lavender:"]:
         assert token in tailwind
 
-    assert 'ice: "text-equine-icy"' in primitives
-    assert 'lilac: "text-equine-lilac"' in primitives
+    # The colour rule (founder, 7 Nov 2026) supersedes the PP-1/PP-2 accent colours: a Stat value is text, so every
+    # accent maps to ink, and only `clay` keeps a colour, for counts that need attention.
+    stat = primitives.split("export const Stat", 1)[1]
+    body = stat.split("const colors = {", 1)[1].split("};", 1)[0]
+    entries = re.findall(r"""["']?(\w+)["']?\s*:\s*["'`]([^"'`]*)["'`]""", body)
+    # Every key the map has must be one the parser read, so an entry written another way can't slip past.
+    assert len(re.findall(r"""["']?\w+["']?\s*:""", body)) == len(entries), body
+    accents = dict(entries)
+    assert {"ice", "lilac", "sage", "amber", "brass", "steel", "clay", "ivory", "neutral"} <= set(accents)
+    assert accents["clay"] == "text-equine-clay"
+    assert all(value in {"text-equine-ink", "text-equine-clay"} for value in accents.values()), accents
 
 
 def test_sample_state_seeders_use_premium_display_names():

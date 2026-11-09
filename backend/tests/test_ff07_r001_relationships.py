@@ -120,7 +120,7 @@ def test_who_may_read_the_relationships():
 
 def test_a_reader_who_does_not_act_sees_owners_and_custodians_only_and_no_minor_names():
     db = _world()
-    r001._minor_owned(db)
+    r001._minor_owned(db, authority_scopes=["COMMUNICATION"])
     db.users.rows.append({"id": "lessee-x", "role": "horse_owner", "barn_id": "barn-1", "full_name": "Lex"})
     fd27._grant(db, fd27.MANAGER, category="provider", user_id="vet-1")
     elsewhere = {**r001.DAD, "role": "barn_manager", "barn_id": "barn-9"}
@@ -194,7 +194,7 @@ def _accepted_transfer(db):
 
 def test_a_reader_who_does_not_act_sees_no_past_owners():
     db = _world()
-    r001._minor_owned(db)
+    r001._minor_owned(db, authority_scopes=["COMMUNICATION"])
     _accepted_transfer(db)
     elsewhere = {**r001.DAD, "role": "barn_manager", "barn_id": "barn-9"}
     next(u for u in db.users.rows if u["id"] == "dad-1").update(elsewhere)
@@ -246,3 +246,15 @@ def test_providers_linked_by_a_user_list_or_a_catalog_entry_are_named():
     items = {i["source_record"]: i for i in _read(db, fd27.OWNER).json()["items"]}
     assert items["provider_assignment:pa-list"]["person"]["name"] == "Fay"
     assert items["provider_assignment:pa-cat"]["person"]["name"] == "Hoof & Co"
+
+
+def test_a_removed_trainer_is_no_current_custodian_unless_the_horse_names_them_owner():
+    db = _world()
+    horse = next(h for h in db.horses.rows if h["id"] == "h-bella")
+    horse["removed_custodian_user_ids"] = ["trainer-1"]
+
+    def custodians():
+        return {c["person"]["id"] for c in _by(_read(db, fd27.OWNER).json()["items"], "custodian", "current")}
+    assert "trainer-1" not in custodians()
+    horse["secondary_owner_ids"] = ["trainer-1"]
+    assert "trainer-1" in custodians()

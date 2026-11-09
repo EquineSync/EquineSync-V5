@@ -19,7 +19,7 @@ _HHMM = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
 def zone_for(name: Optional[str]) -> ZoneInfo:
     try:
         return ZoneInfo(name or DEFAULT_TIMEZONE)
-    except (ZoneInfoNotFoundError, ValueError, TypeError):
+    except (ZoneInfoNotFoundError, ValueError, TypeError, OSError):  # a name like "America" is a folder of zones
         return ZoneInfo("UTC")
 
 
@@ -27,7 +27,7 @@ def valid_timezone(name: Optional[str]) -> bool:
     try:
         ZoneInfo(name or "")
         return True
-    except (ZoneInfoNotFoundError, ValueError, TypeError):
+    except (ZoneInfoNotFoundError, ValueError, TypeError, OSError):
         return False
 
 

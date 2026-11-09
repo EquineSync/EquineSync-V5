@@ -13,6 +13,7 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { useAuth } from "../context/AuthContext";
 import AiOriginalSource from "../components/AiOriginalSource";
+import CertificateVetName, { asksVetName, isVetNameQuestion } from "../components/CertificateVetName";
 import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
 import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import CareHandoffPanel from "../components/CareHandoffPanel";
@@ -1075,7 +1076,7 @@ function AiWorkspace({ recoveryUser }) {
       </Card>
 
       {usagePolicy && (
-        <Card hover={false} className="mb-6 border-equine-cloud bg-white/75" data-testid="ai-draft-budget-guardrail">
+        <Card hover={false} className="mb-6 border-equine-hairline bg-white/75" data-testid="ai-draft-budget-guardrail">
           <div className="flex items-start gap-3">
             <ShieldCheck className="w-5 h-5 text-equine-sage mt-0.5 flex-shrink-0" />
             <div className="min-w-0 flex-1">
@@ -1091,17 +1092,17 @@ function AiWorkspace({ recoveryUser }) {
                 </StatusPill>
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="rounded-lg border border-equine-cloud bg-equine-cloud/25 p-3" data-testid="ai-draft-budget-jobs">
+                <div className="rounded-lg border border-equine-hairline p-3" data-testid="ai-draft-budget-jobs">
                   <div className="label-eyebrow-muted mb-1">Jobs Today</div>
                   <div className="text-equine-ink font-semibold">{formatCount(usagePolicy.draft_jobs_created)} / {formatCount(usagePolicy.daily_job_limit)}</div>
                   <div className="text-[12px] text-equine-inkMuted">Remaining {formatCount(usagePolicy.remaining_jobs)}</div>
                 </div>
-                <div className="rounded-lg border border-equine-cloud bg-equine-cloud/25 p-3" data-testid="ai-draft-budget-tokens">
+                <div className="rounded-lg border border-equine-hairline p-3" data-testid="ai-draft-budget-tokens">
                   <div className="label-eyebrow-muted mb-1">Estimated Tokens</div>
                   <div className="text-equine-ink font-semibold">{formatCount(usagePolicy.estimated_tokens_used)} / {formatCount(usagePolicy.daily_estimated_token_limit)}</div>
                   <div className="text-[12px] text-equine-inkMuted">Remaining {formatCount(usagePolicy.remaining_estimated_tokens)}</div>
                 </div>
-                <div className="rounded-lg border border-equine-cloud bg-equine-cloud/25 p-3" data-testid="ai-draft-budget-source-bytes">
+                <div className="rounded-lg border border-equine-hairline p-3" data-testid="ai-draft-budget-source-bytes">
                   <div className="label-eyebrow-muted mb-1">Source Volume</div>
                   <div className="text-equine-ink font-semibold">{formatBytes(usagePolicy.source_bytes_processed)} / {formatBytes(usagePolicy.daily_source_byte_limit)}</div>
                   <div className="text-[12px] text-equine-inkMuted">Remaining {formatBytes(usagePolicy.remaining_source_bytes)}</div>
@@ -1167,19 +1168,19 @@ function AiWorkspace({ recoveryUser }) {
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-        <div className="rounded-lg border border-equine-cloud bg-white/70 p-4" data-testid="ai-draft-stat-pending">
+        <div className="rounded-lg border border-equine-hairline bg-white/70 p-4" data-testid="ai-draft-stat-pending">
           <div className="label-eyebrow-muted mb-2">Pending Review</div>
           <div className="font-display text-4xl text-equine-ink leading-none">{stats.pending}</div>
         </div>
-        <div className="rounded-lg border border-equine-cloud bg-white/70 p-4" data-testid="ai-draft-stat-reviewed">
+        <div className="rounded-lg border border-equine-hairline bg-white/70 p-4" data-testid="ai-draft-stat-reviewed">
           <div className="label-eyebrow-muted mb-2">Reviewed</div>
           <div className="font-display text-4xl text-equine-ink leading-none">{stats.reviewed}</div>
         </div>
-        <div className="rounded-lg border border-equine-cloud bg-white/70 p-4" data-testid="ai-draft-stat-rejected">
+        <div className="rounded-lg border border-equine-hairline bg-white/70 p-4" data-testid="ai-draft-stat-rejected">
           <div className="label-eyebrow-muted mb-2">Rejected</div>
           <div className="font-display text-4xl text-equine-ink leading-none">{stats.rejected}</div>
         </div>
-        <div className="rounded-lg border border-equine-cloud bg-white/70 p-4" data-testid="ai-draft-stat-failed">
+        <div className="rounded-lg border border-equine-hairline bg-white/70 p-4" data-testid="ai-draft-stat-failed">
           <div className="label-eyebrow-muted mb-2">Failed</div>
           <div className="font-display text-4xl text-equine-ink leading-none">{stats.failed}</div>
         </div>
@@ -1199,7 +1200,7 @@ function AiWorkspace({ recoveryUser }) {
             <AiPersistenceDisclosure />
             <label className="block text-[12px] uppercase tracking-[0.18em] text-equine-inkMuted mb-2">Source type</label>
             <select
-              className="w-full rounded-lg border border-equine-cloud bg-white px-3 py-2.5 text-[14px] text-equine-ink"
+              className="w-full rounded-lg border border-equine-hairline bg-white px-3 py-2.5 text-[14px] text-equine-ink"
               data-testid="ai-draft-source-type"
               disabled={creating || Boolean(pendingCreate)}
               onChange={(event) => onSourceTypeChange(event.target.value)}
@@ -1213,7 +1214,7 @@ function AiWorkspace({ recoveryUser }) {
             <div>
               <label className="block text-[12px] uppercase tracking-[0.18em] text-equine-inkMuted mb-2">Prompt</label>
               <textarea
-                className="w-full min-h-[84px] rounded-lg border border-equine-cloud bg-white px-3 py-2.5 text-[14px] text-equine-ink"
+                className="w-full min-h-[84px] rounded-lg border border-equine-hairline bg-white px-3 py-2.5 text-[14px] text-equine-ink"
                 data-testid="ai-draft-prompt"
                 disabled={creating || Boolean(pendingCreate)}
                 onChange={(event) => setPrompt(event.target.value)}
@@ -1235,7 +1236,7 @@ function AiWorkspace({ recoveryUser }) {
               <div>
                 <label className="block text-[12px] uppercase tracking-[0.18em] text-equine-inkMuted mb-2">Inline source text</label>
                 <textarea
-                  className="w-full min-h-[110px] rounded-lg border border-equine-cloud bg-white px-3 py-2.5 text-[14px] text-equine-ink"
+                  className="w-full min-h-[110px] rounded-lg border border-equine-hairline bg-white px-3 py-2.5 text-[14px] text-equine-ink placeholder:text-equine-inkMuted"
                   data-testid="ai-draft-source-text"
                   disabled={creating || Boolean(pendingCreate)}
                   onChange={(event) => setSourceText(event.target.value)}
@@ -1273,7 +1274,7 @@ function AiWorkspace({ recoveryUser }) {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading draft queue...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading draft queue...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -1286,7 +1287,7 @@ function AiWorkspace({ recoveryUser }) {
         <Empty>
           <Sparkles strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No AI draft extractions yet</div>
-          <div className="text-[13px] text-equine-platinum/60">Create the first draft from a file or source text. Drafts stay review-required and do not save official records.</div>
+          <div className="text-[13px] text-equine-inkMuted">Create the first draft from a file or source text. Drafts stay review-required and do not save official records.</div>
         </Empty>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -1326,7 +1327,7 @@ function AiWorkspace({ recoveryUser }) {
                   <div className="font-display text-2xl text-equine-ink truncate">{labelFor(job.source_type)}</div>
                   <div className="text-[12.5px] text-equine-inkMuted">{job.id}</div>
                   {provenanceLine(job.source) && (
-                    <div className="text-[12px] text-equine-inkSoft mt-0.5" data-testid={`ai-draft-provenance-${job.id}`}>
+                    <div className="text-[12px] text-equine-inkMuted mt-0.5" data-testid={`ai-draft-provenance-${job.id}`}>
                       Source: {provenanceLine(job.source)}
                     </div>
                   )}
@@ -1367,7 +1368,7 @@ function AiWorkspace({ recoveryUser }) {
               )}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mb-4">
                 {metadataRowsFor(job).map(([label, value]) => (
-                  <div key={label} className="rounded-lg border border-equine-cloud bg-equine-cloud/30 px-3 py-2">
+                  <div key={label} className="rounded-lg border border-equine-hairline px-3 py-2">
                     <div className="label-eyebrow-muted mb-1">{label}</div>
                     <div className="text-[12.5px] text-equine-ink truncate">{value}</div>
                   </div>
@@ -1392,7 +1393,7 @@ function AiWorkspace({ recoveryUser }) {
                         <StatusPill tone="critical" data-testid={`ai-health-no-clinical-action-${job.id}`}>No Clinical Action</StatusPill>
                       </div>
                       {healthScoreCandidateFor(job) && (
-                        <div className="mt-3 rounded-lg border border-equine-cloud bg-white/75 px-3 py-2" data-testid={`ai-health-score-candidate-${job.id}`}>
+                        <div className="mt-3 rounded-lg border border-equine-hairline bg-white/75 px-3 py-2" data-testid={`ai-health-score-candidate-${job.id}`}>
                           <div className="label-eyebrow-muted mb-1">Draft Health Score Candidate</div>
                           <div className="text-[12.5px] text-equine-ink">
                             {candidateFieldValue(healthScoreCandidateFor(job), "score", "Score needs review")}
@@ -1429,7 +1430,7 @@ function AiWorkspace({ recoveryUser }) {
                         <StatusPill tone="critical" data-testid={`ai-invoice-no-finalization-${job.id}`}>No Invoice Finalization</StatusPill>
                       </div>
                       {invoicePaymentReviewFor(job) && (
-                        <div className="mt-3 rounded-lg border border-equine-cloud bg-white/75 px-3 py-2" data-testid={`ai-invoice-payment-review-candidate-${job.id}`}>
+                        <div className="mt-3 rounded-lg border border-equine-hairline bg-white/75 px-3 py-2" data-testid={`ai-invoice-payment-review-candidate-${job.id}`}>
                           <div className="label-eyebrow-muted mb-1">Draft Payment Review Candidate</div>
                           <div className="text-[12.5px] text-equine-ink">
                             {candidateFieldValue(invoicePaymentReviewFor(job), "candidate_status", "Review required")}
@@ -1470,7 +1471,7 @@ function AiWorkspace({ recoveryUser }) {
                         <StatusPill tone="warning" data-testid={`ai-schedule-human-confirmation-required-${job.id}`}>Human Confirmation Required</StatusPill>
                         <StatusPill tone="warning" data-testid={`ai-schedule-privacy-review-required-${job.id}`}>Privacy Review Required</StatusPill>
                       </div>
-                      <div className="mt-3 rounded-lg border border-equine-cloud bg-white/75 px-3 py-2" data-testid={`ai-schedule-review-candidate-${job.id}`}>
+                      <div className="mt-3 rounded-lg border border-equine-hairline bg-white/75 px-3 py-2" data-testid={`ai-schedule-review-candidate-${job.id}`}>
                         <div className="label-eyebrow-muted mb-1">Draft Schedule Review Candidate</div>
                         <div className="text-[12.5px] text-equine-ink">
                           {candidateFieldValue(scheduleReviewBoundaryFor(job), "candidate_status", "Review required")}
@@ -1504,7 +1505,7 @@ function AiWorkspace({ recoveryUser }) {
                         <StatusPill tone="critical" data-testid={`ai-voice-no-participant-send-${job.id}`}>No Participant Send</StatusPill>
                         <StatusPill tone="critical" data-testid={`ai-voice-no-payment-calendar-medical-${job.id}`}>No Payment, Calendar, Or Medical Action</StatusPill>
                       </div>
-                      <div className="mt-3 rounded-lg border border-equine-cloud bg-white/75 px-3 py-2" data-testid={`ai-voice-review-candidate-${job.id}`}>
+                      <div className="mt-3 rounded-lg border border-equine-hairline bg-white/75 px-3 py-2" data-testid={`ai-voice-review-candidate-${job.id}`}>
                         <div className="label-eyebrow-muted mb-1">Draft Voice Review Candidate</div>
                         <div className="text-[12.5px] text-equine-ink">
                           {candidateFieldValue(voiceReviewBoundaryFor(job), "candidate_status", "Review required")}
@@ -1519,7 +1520,7 @@ function AiWorkspace({ recoveryUser }) {
               )}
               {sourceLanePreviewFor(job) && (
                 <div
-                  className="mb-4 rounded-lg border border-equine-cloud bg-white/75 p-3"
+                  className="mb-4 rounded-lg border border-equine-hairline bg-white/75 p-3"
                   data-testid={sourceLanePreviewFor(job).testId}
                 >
                   <div className="label-eyebrow-muted mb-2">{sourceLanePreviewFor(job).title}</div>
@@ -1527,7 +1528,7 @@ function AiWorkspace({ recoveryUser }) {
                     {sourceLanePreviewFor(job).items
                       .filter(([label, value]) => !label.toLowerCase().includes("candidates") || !Array.isArray(value) || value.length > 0)
                       .map(([label, value]) => (
-                      <div key={label} className="rounded-lg border border-equine-cloud bg-equine-cloud/25 px-3 py-2">
+                      <div key={label} className="rounded-lg border border-equine-hairline px-3 py-2">
                         <div className="label-eyebrow-muted mb-1">{label}</div>
                         <div className="text-[12.5px] text-equine-inkMuted leading-relaxed">
                           {displayListValue(value)}
@@ -1537,14 +1538,15 @@ function AiWorkspace({ recoveryUser }) {
                   </div>
                 </div>
               )}
-              {arrayValue(draftResultFor(job).review_questions).length > 0 && (
+              {arrayValue(draftResultFor(job).review_questions).filter((question) => !(asksVetName(job) && isVetNameQuestion(question))).length > 0 && (
                 <div className="mb-4 rounded-lg border border-equine-icy/25 bg-equine-icy/5 p-3">
                   <div className="label-eyebrow-muted mb-2">Questions Before Saving Elsewhere</div>
                   <ul className="space-y-1.5 text-[13px] text-equine-inkMuted leading-relaxed">
-                    {arrayValue(draftResultFor(job).review_questions).map((question) => <li key={question}>{question}</li>)}
+                    {arrayValue(draftResultFor(job).review_questions).filter((question) => !(asksVetName(job) && isVetNameQuestion(question))).map((question) => <li key={question}>{question}</li>)}
                   </ul>
                 </div>
               )}
+              <CertificateVetName key={job.id} job={job} />
               {(inventoryCandidatesFor(job).length > 0 || workCandidatesFor(job).length > 0) && !job.save_reconciliation && job.review_status === "pending_review" && job.status === "draft_ready" ? (
                 <div
                   className="mb-4 rounded-lg border border-equine-icy/35 bg-equine-icy/5 p-3"
@@ -1585,7 +1587,7 @@ function AiWorkspace({ recoveryUser }) {
                   </div>
                   {officialSaveConfirm?.jobId === job.id ? (
                     <div
-                      className="mt-4 rounded-lg border border-equine-cloud bg-white/85 p-3"
+                      className="mt-4 rounded-lg border border-equine-hairline bg-white/85 p-3"
                       data-testid={`ai-draft-official-save-confirm-${job.id}`}
                     >
                       <div className="font-semibold text-equine-ink mb-1">
@@ -1661,7 +1663,7 @@ function AiWorkspace({ recoveryUser }) {
                       if (row.mergedInto) {
                         const target = rows.find((other) => other.suffix === row.mergedInto);
                         return (
-                          <div key={editKey} className="rounded-lg border border-equine-cloud bg-white/60 p-3 text-[12.5px] text-equine-inkMuted"
+                          <div key={editKey} className="rounded-lg border border-equine-hairline bg-white/60 p-3 text-[12.5px] text-equine-inkMuted"
                             data-testid={`ai-draft-inventory-candidate-${job.id}-${index}`}>
                             <span data-testid={`ai-draft-inventory-merged-${job.id}-${index}`}>
                               {candidateFieldValue(display, "item_name", "Unnamed candidate")} is merged into {candidateFieldValue(target?.candidate || {}, "item_name", "another candidate")} as the same item.
@@ -1675,7 +1677,7 @@ function AiWorkspace({ recoveryUser }) {
                       return (
                         <div
                           key={editKey}
-                          className="rounded-lg border border-equine-cloud bg-white/80 p-3"
+                          className="rounded-lg border border-equine-hairline bg-white/80 p-3"
                           data-testid={`ai-draft-inventory-candidate-${job.id}-${index}`}
                         >
                           <div className="flex flex-wrap items-start justify-between gap-3 mb-3">
@@ -1711,7 +1713,7 @@ function AiWorkspace({ recoveryUser }) {
                               <label key={field} className="block">
                                 <span className="block text-[11px] uppercase tracking-[0.16em] text-equine-inkMuted mb-1">{label}</span>
                                 <input
-                                  className="w-full rounded-lg border border-equine-cloud bg-white px-3 py-2 text-[13px] text-equine-ink"
+                                  className="w-full rounded-lg border border-equine-hairline bg-white px-3 py-2 text-[13px] text-equine-ink"
                                   data-testid={`ai-draft-inventory-edit-${field}-${job.id}-${index}`}
                                   disabled={reviewLocked(job)}
                                   onChange={(event) => {
@@ -1792,7 +1794,7 @@ function AiWorkspace({ recoveryUser }) {
                               && rows.some((other) => other.suffix !== row.suffix && !other.mergedInto
                                 && !["rejected", "duplicate"].includes(candidateDisposition[other.key])) && (
                               <select
-                                className="rounded-lg border border-equine-cloud bg-white px-2 py-1.5 text-[12.5px] text-equine-ink"
+                                className="rounded-lg border border-equine-hairline bg-white px-2 py-1.5 text-[12.5px] text-equine-ink"
                                 aria-label={`Merge ${candidateFieldValue(display, "item_name", "this candidate")} into another candidate`}
                                 data-testid={`ai-draft-inventory-merge-${job.id}-${index}`}
                                 disabled={reviewLocked(job)}
@@ -1816,7 +1818,7 @@ function AiWorkspace({ recoveryUser }) {
                 </div>
               )}
               {hasUsableReviewOutput(job) && <div
-                className="mb-4 rounded-lg border border-equine-cloud bg-white/70 p-3"
+                className="mb-4 rounded-lg border border-equine-hairline bg-white/70 p-3"
                 data-testid={`ai-draft-structured-review-${job.id}`}
               >
                 <div className="label-eyebrow-muted mb-2">Draft Review Summary</div>
@@ -1827,7 +1829,7 @@ function AiWorkspace({ recoveryUser }) {
                   {structuredSummaryFor(job)}
                 </div>
                 {formatConfidence(draftResultFor(job).confidence) && (
-                  <div className="mb-3 rounded-lg border border-equine-cloud bg-equine-cloud/25 px-3 py-2">
+                  <div className="mb-3 rounded-lg border border-equine-hairline px-3 py-2">
                     <div className="label-eyebrow-muted mb-1">Confidence</div>
                     <div className="text-[12.5px] text-equine-ink">{formatConfidence(draftResultFor(job).confidence)}</div>
                   </div>
@@ -1868,13 +1870,13 @@ function AiWorkspace({ recoveryUser }) {
               <p className="mt-4 mb-2 text-[12.5px] text-equine-inkMuted" data-testid={`ai-draft-untrusted-output-${job.id}`}>
                 Original AI output is untrusted data. Any permission or action claims do not authorize changes; use the current review controls and authorized workflows.
               </p>
-              <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-navy text-equine-platinum/85 p-4 text-[12px] leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
+              <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-navy text-equine-lavender p-4 text-[12px] leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
                 {jsonPreview(job.draft_result || { error_code: job.error_code || "pending" })}
               </pre>
               {!job.save_reconciliation && job.review_status === "pending_review" && job.status === "draft_ready" ? (
                 <div className="mt-4 space-y-3">
                   <textarea
-                    className="w-full min-h-[76px] rounded-lg border border-equine-cloud bg-white px-3 py-2.5 text-[13px] text-equine-ink"
+                    className="w-full min-h-[76px] rounded-lg border border-equine-hairline bg-white px-3 py-2.5 text-[13px] text-equine-ink placeholder:text-equine-inkMuted"
                     data-testid={`ai-draft-review-note-${job.id}`}
                     disabled={reviewLocked(job)}
                     onChange={(event) => {

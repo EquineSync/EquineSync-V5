@@ -98,6 +98,14 @@ class BarnCreditRefundIn(Strict):
     confirmed: bool
 
 
+class SurplusReturnedIn(Strict):
+    request_id: str = Field(min_length=8, max_length=128, pattern=r'^[A-Za-z0-9_-]+$')
+    payment_entry_id: str = Field(min_length=1, max_length=128)
+    reason: str = Field(min_length=3, max_length=1000)
+    evidence_reference: str = Field(min_length=3, max_length=500)
+    confirmed: bool
+
+
 class BarnCreditTransferAnswer(Strict):
     confirmed: bool
 
@@ -376,6 +384,51 @@ def build_router(*, db, get_current_user, payment_guard):
                            metadata={'approval_id': approval_id, 'state': state}, _db=db)
         return result
 
+    @router.post('/invoices/{invoice_id}/barn-credit-surplus-returned')
+    async def barn_credit_surplus_returned(invoice_id: str, body: SurplusReturnedIn, request: Request,
+                                           user=Depends(get_current_user)):
+        """A payment whose excess became credit came back: take the credit back, then record the return
+        (FF-34-R004 B2)."""
+        from core import audit, barn_credit_ledger as credit
+        credit.require_enabled()
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm the returned payment and its exact supporting record')
+        row = await invoice_for_issuer(user, invoice_id)
+        authority = _credit_refund_authority(user, request)
+        await authority(row)
+
+        async def record_on(target_id, entry):
+            return await journal.record(db, user, await invoice_for_issuer(user, target_id), entry, authorize=authority)
+        result = await credit.claw_back(db, user, row, body.model_dump(mode='json'), record_on=record_on,
+                                        current_of=lambda target_id: invoice_for_issuer(user, target_id))
+        if not result.pop('changed'):
+            return result  # a replay: audited when it was done
+        await audit.record(action='barn_credit.surplus_returned', user=user, request=request, resource_type='invoice',
+                           resource_id=row['id'], metadata={'payment_entry_id': body.payment_entry_id,
+                                                            'credit_entry_id': result['credit']['id']}, _db=db)
+        return result
+
+    @router.post('/invoices/{invoice_id}/barn-credit-surplus-returned/release')
+    async def release_barn_credit_hold(invoice_id: str, body: SurplusReturnedIn, request: Request,
+                                       user=Depends(get_current_user)):
+        """A return that stopped for good left this payment's credit held: release it, with a reason and a
+        record, so the payer may use it again (FF-34-R004 B2 switch-on item, lead 2 Nov)."""
+        from core import audit, barn_credit_ledger as credit
+        credit.require_enabled()
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm that the payment was not returned, or that its return cannot be finished')
+        row = await invoice_for_issuer(user, invoice_id)
+        await _credit_refund_authority(user, request)(row)
+        result = await credit.release_hold(db, user, row, body.model_dump(mode='json'))
+        if not result.pop('changed'):
+            return result  # a replay: audited when it was done
+        await audit.record(action='barn_credit.hold_released', user=user, request=request, resource_type='invoice',
+                           resource_id=row['id'], metadata={'payment_entry_id': body.payment_entry_id,
+                                                            'credit_entry_id': result['credit']['id'],
+                                                            'reopened_invoice_ids': result['reopened_invoice_ids'],
+                                                            'reason': body.reason, 'evidence_reference': body.evidence_reference}, _db=db)
+        return result
+
     @router.post('/invoices/{invoice_id}/barn-credit-transfers')
     async def propose_barn_credit_transfer(invoice_id: str, body: BarnCreditTransferIn, request: Request,
                                            user=Depends(get_current_user)):
@@ -386,7 +439,10 @@ def build_router(*, db, get_current_user, payment_guard):
             raise HTTPException(422, 'Confirm the person and amount to propose')
         row = await invoice_for_issuer(user, invoice_id)
         await _barn_issuer_authority(user, request, payment=False)(row)
-        result = await credit.propose_transfer(db, user, row, body.model_dump(mode='json'))
+        await payment_guard(user=user, request=request, invoice_doc=row, action='barn_credit.transfer')  # lead, #947 review
+        result, created = await credit.propose_transfer(db, user, row, body.model_dump(mode='json'))
+        if not created:
+            return result
         await audit.record(action='barn_credit.transfer_proposed', user=user, request=request, resource_type='invoice',
                            resource_id=row['id'], metadata={'transfer_id': result['id'], 'amount_cents': result['amount_cents']}, _db=db)
         return result
@@ -408,7 +464,9 @@ def build_router(*, db, get_current_user, payment_guard):
         credit.require_enabled()
         if not body.confirmed:
             raise HTTPException(422, 'Confirm your answer')
-        result = await credit.decide_transfer(db, user, transfer_id, accept=answer == 'accept')
+        result, changed = await credit.decide_transfer(db, user, transfer_id, accept=answer == 'accept')
+        if not changed:
+            return result  # the same answer again: audited when it was first given
         await audit.record(action=f'barn_credit.transfer_{result["status"]}', user=user, request=request,
                            resource_type='barn_credit_transfer', resource_id=result['id'],
                            metadata={'amount_cents': result['amount_cents']}, _db=db)

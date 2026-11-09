@@ -13,6 +13,7 @@ from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pymongo.errors import DuplicateKeyError
 from pydantic import BaseModel, EmailStr
 
 from core import horse_ledger_grants, leasee_grants
@@ -21,6 +22,7 @@ from core.account_memberships import upsert_invite_membership
 from core import barn_joining
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
+from core.config import is_production
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 
 
@@ -174,13 +176,16 @@ def build_router(
                                       "status": mail.get("status"),
                                       "id": mail.get("id")}}},
             )
+            from core.minor_communication import tell_guardians_of_invite
+            await tell_guardians_of_invite(db, email=email_l, barn_name=barn.get("name") or "EquineSync", send=mailer_send,
+                                           source={"kind": "invite", "id": invite["id"]})
             await track("invite.sent",
                         {"invite_id": invite["id"], "role": body.role,
                          "dev_mode": mail.get("dev", False)},
                         user["id"])
             out = await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), {"_id": 0, "token_hash": 0})
             out["existing_user"] = bool(existing_user)
-            if mail.get("dev"):
+            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
                 action="invite.created", user=user, request=request,
@@ -228,9 +233,12 @@ def build_router(
                                       "id": mail.get("id"),
                                       "resend": True}}},
             )
+            from core.minor_communication import tell_guardians_of_invite
+            await tell_guardians_of_invite(db, email=inv["email"], barn_name=barn.get("name") or "EquineSync", send=mailer_send,
+                                           source={"kind": "invite", "id": invite_id})
             await track("invite.resent", {"invite_id": invite_id}, user["id"])
             out = await db.invites.find_one(scope, {"_id": 0, "token_hash": 0})
-            if mail.get("dev"):
+            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
                 action="invite.resent", user=user, request=request,
@@ -344,6 +352,17 @@ def build_router(
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
                     raise HTTPException(401, "Invalid email or password")
+                # Founder answer 13: a child's login a guardian now manages is refused here, after the password and
+                # before any membership, grant or invite change, with the words the sign-in page shows.
+                if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+                    from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
+                    if await guardian_managed(db, existing_user):
+                        await audit.record(
+                            action="invite.accept_blocked", user=existing_user, request=request,
+                            resource_type="invite", resource_id=inv["id"], outcome="denied", status_code=403,
+                            metadata={"reason_code": "guardian_managed"},
+                        )
+                        raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
                 accepted_user = existing_user
                 accepted_existing_user = True
             else:
@@ -395,9 +414,10 @@ def build_router(
             )
             # FD-08: leasee grants issued to this email on horses in the
             # invite's barn become active once the account is in that barn.
-            await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})
-            await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})
-            await provider_client_requests.attach_pending_requests(db, accepted_user)  # FD-2026-09-28-38 item 3, Phase B
+            # The invite reached this email, so accepting it proves the inbox, verified flag or not.
+            await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+            await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+            await provider_client_requests.attach_pending_requests(db, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
             await db.invites.update_one(
                 {"id": inv["id"]},
                 {"$set": {"status": "accepted",
@@ -408,19 +428,23 @@ def build_router(
             )
 
             has_setup_role = inv["role"] in ("admin", "barn_manager")
-            if not await db.onboarding_progress.find_one({"user_id": accepted_user["id"]}, {"_id": 0, "id": 1}):
-                progress = {
-                    "user_id": accepted_user["id"],
-                    "barn_id": invite_barn,
-                    "steps": {s["id"]: "pending" for s in onboarding_steps},
-                    "current_step": onboarding_steps[0]["id"],
-                    "data": {},
-                    "completed": not has_setup_role,
-                    "auto_launch": has_setup_role,
-                    "created_at": _iso(_now_utc()),
-                    "updated_at": _iso(_now_utc()),
-                }
-                await db.onboarding_progress.insert_one(progress)
+            # FF-05-R001: progress is per person and barn; joining this barn starts this barn's.
+            # Made only when missing, in one step, so a second accept or a setup read alongside never collides.
+            try:
+                await db.onboarding_progress.update_one(
+                    {"user_id": accepted_user["id"], "barn_id": invite_barn},
+                    {"$setOnInsert": {
+                        "steps": {s["id"]: "pending" for s in onboarding_steps},
+                        "current_step": onboarding_steps[0]["id"],
+                        "data": {},
+                        "completed": not has_setup_role,
+                        "auto_launch": has_setup_role,
+                        "created_at": _iso(_now_utc()),
+                        "updated_at": _iso(_now_utc()),
+                    }},
+                    upsert=True)
+            except DuplicateKeyError:
+                pass
 
             from core.session_epochs import user_epoch
             source_epoch = user_epoch(accepted_user)
@@ -492,13 +516,25 @@ def build_router(
                     if await db.invites.find_one(barn_filter(user, {"email": parsed.email.lower(), "status": "pending"})): raise HTTPException(409, "An invitation is already pending. Review that invitation.")
                 elif not await db.invites.find_one({**_invite_scope(user, parsed.target_id), "status": "pending"}): raise HTTPException(404, "No current pending invitation found.")
             async def execute(parsed, request, user, context, base, request_id):
-                await preflight(parsed, user, context, base)
-                if action == "create": return await create_invite_with_link(parsed, request, user)
-                # Bind the exact reviewed snapshot, not a newer target read.
-                snapshot = await workspace.invitation_source(db, user)
-                if base != commands.version(snapshot): raise HTTPException(409, "Invitations changed. Review the current list before acting.")
-                target = next((row for row in snapshot if row.get("id") == parsed.target_id and row.get("status") == "pending"), None)
-                if not target: raise HTTPException(404, "No current pending invitation found.")
+                if action == "create":
+                    await preflight(parsed, user, context, base)
+                    return await create_invite_with_link(parsed, request, user)
+                # Only reads; a refusal here (another manager withdrew it, the list changed) saved nothing. Its text is
+                # stored on the receipt and shown, so a refusal added here must be fixed text naming no one.
+                try:
+                    await preflight(parsed, user, context, base)
+                    # Bind the exact reviewed snapshot, not a newer target read.
+                    snapshot = await workspace.invitation_source(db, user)
+                    if base != commands.version(snapshot): raise HTTPException(409, "Invitations changed. Review the current list before acting.")
+                    target = next((row for row in snapshot if row.get("id") == parsed.target_id and row.get("status") == "pending"), None)
+                    if not target: raise HTTPException(404, "No current pending invitation found.")
+                except HTTPException as refusal:
+                    if not 400 <= refusal.status_code < 500: raise
+                    from core.editor_commands import ModuleActionNotApplied
+                    raise ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
+                        "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
+                        "effect": "not_recorded"}, refusal.detail) from refusal
+                # From here resend_invite and revoke_invite write and send mail, so any refusal in them stays held.
                 request.state.editor_invite_version = commands.version(target)
                 result = await (resend_invite(parsed.target_id, request, user) if action == "resend" else revoke_invite(parsed.target_id, request, user))
                 return {"id": parsed.target_id, **result}

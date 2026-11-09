@@ -186,16 +186,14 @@ async def check_review(db, barn_id: str, user: Dict[str, Any], action: str, repo
 
 
 async def _reporter_in_barn(db, barn_id: str, reporter: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-    """The reporter as they act in this barn: their home role there, or the
-    role an active membership gives them in a second barn (FD-50)."""
-    if reporter.get("barn_id") == barn_id:
+    """The reporter as they act in this barn: their home role there, or the role
+    their first active membership row gives them in a second barn (FD-50, core/barn_members.py)."""
+    from core import barn_members  # call time: harnesses stub core modules
+    from core.tenancy import resolve_barn_id
+    if resolve_barn_id(reporter) == barn_id:
         return reporter
-    membership = await db.account_memberships.find_one(
-        {"user_id": reporter.get("id"), "membership_status": "active", "account_type": "facility",
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}], "source": {"$ne": "users_mirror"}}, {"_id": 0, "role": 1})
-    if not membership:
-        return None
-    return {**reporter, "barn_id": barn_id, "role": membership.get("role") or reporter.get("role")}
+    role = (await barn_members.first_rows(db, barn_id, [reporter["id"]])).get(reporter["id"], {}).get("role")
+    return {**reporter, "barn_id": barn_id, "role": role} if role else None
 
 
 async def reporter_still_eligible(db, barn_id: str, report: Dict[str, Any]) -> Optional[str]:
@@ -209,7 +207,7 @@ async def reporter_still_eligible(db, barn_id: str, report: Dict[str, Any]) -> O
     reporter = await _reporter_in_barn(db, barn_id, reporter)
     if reporter is None:
         return "The member who reported this is no longer a member of this barn."
-    scope = await ch.resolve_member_scope(db, barn_id, reporter)
+    scope = await ch.resolve_member_scope(db, barn_id, reporter, writing=True)
     if not ch.scope_is_active(scope):
         return "The member who reported this has left community help."
     task = await db.tasks.find_one({"id": report.get("task_id"), "barn_id": barn_id}, {"_id": 0, "linked_horse_ids": 1})

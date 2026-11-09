@@ -236,7 +236,8 @@ async def _notify_refund_due(db, purchase: Dict[str, Any], entry: Dict[str, Any]
     try:
         # Keyed on _id (unique by definition), so two racing resends insert one notice;
         # readers drop _id and use `id`.
-        await db.notifications.update_one({"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
     except Exception:
         logger.exception("trainer package %s: refund-due notice not written; it is retried", purchase["id"])
         return False

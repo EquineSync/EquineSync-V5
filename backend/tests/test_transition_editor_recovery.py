@@ -36,9 +36,10 @@ def test_barn_creation_receipt_survives_intentional_facility_change(_require_mon
         descriptor={'adapter':'care_editor_barn_create','subject_id':'actor','record_id':None,'source_version':'everyday-editor:v1'}
         opened=await client.post('/recovery-drafts/open',json=descriptor);assert opened.status_code==200,opened.text
         draft=opened.json();saved=await client.put('/recovery-drafts/'+draft['draft_id'],json=encrypted(draft,{'form':{'name':'unfinished barn','kind':'training'},'baseVersion':'old','pendingCreate':None}));assert saved.status_code==200,saved.text
-        response,body=await command(client,'barn_create','create','actor',{'name':'Synthetic New Facility','facility_type':'training'})
+        response,body=await command(client,'barn_create','create','actor',{'name':'Synthetic New Facility','facility_type':'training','timezone':'America/Denver'})
         assert response.status_code==200,response.text
         assert response.json()['state']=='completed'
+        assert (await db.barns.find_one({'created_by':'actor'}))['timezone']=='America/Denver'
         assert (await db.users.find_one({'id':'actor'}))['workspace']=='barn'
         repeated=await client.post('/editor-commands/care_editor_barn_create/create',json=body);assert repeated.json()==response.json(),repeated.text
         receipt=await client.get('/editor-commands/care_editor_barn_create/create/transition-request');assert receipt.json()==response.json(),receipt.text

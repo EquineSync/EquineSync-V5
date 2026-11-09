@@ -32,6 +32,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_visits(user=Depends(get_current_user)):
         return {"items": await gv.list_for(db, user, resolve_barn_id(user))}
 
+    @router.get("/care/group-visits/providers")   # before /{gid}, so it is never read as a group id
+    async def providers(user=Depends(get_current_user)):
+        return {"items": await gv.provider_options(db, user, resolve_barn_id(user))}
+
     @router.get("/care/group-visits/{gid}")
     async def get_visit(gid: str, user=Depends(get_current_user)):
         return await gv.get(db, user, resolve_barn_id(user), gid)

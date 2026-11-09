@@ -203,6 +203,12 @@ test('a blocked proposal offers no apply button',async()=>{
  await screen.findByText(/cannot be applied while/);expect(screen.queryByText('Apply change')).not.toBeInTheDocument();
 });
 
+test('a proposal the lease refuses says the lease is why',async()=>{
+ withHistory({[root+'/proposal/apply']:()=>Promise.resolve({data:{...applyView,blockers:['rider_not_allowed_by_lease'],can_apply:false}})});
+ await openHistory();fireEvent.click(screen.getByText('Check before applying'));
+ await screen.findByText(/lease does not allow this rider in lessons/);expect(screen.queryByText('Apply change')).not.toBeInTheDocument();
+});
+
 test('with the switch off the trainer is told to use Reschedule',async()=>{
  withHistory();await openHistory();fireEvent.click(screen.getByText('Check before applying'));
  await screen.findByText(/Applying from here is not available/);expect(api.post).not.toHaveBeenCalled();

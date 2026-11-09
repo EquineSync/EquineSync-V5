@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState, useCallback, useRef } from "react"
 import { Link } from "react-router-dom";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import { api } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import {
   enqueueComplete, enqueueSkip, enqueueBulkComplete,
   subscribeSyncState, getPendingForTask,
@@ -25,6 +26,9 @@ import OperationalResources from "../components/OperationalResources";
 import { feedInstructionBinding } from "../hooks/useFeedInstructionReview";
 import DayPlanCard from "../components/DayPlanCard";
 import ShiftChangesCard from "../components/ShiftChangesCard";
+import RehabReviewItems from "../components/RehabReviewItems";
+import DocumentReviewQueue from "../components/DocumentReviewQueue";
+import { newlyRefused, useInstructionReviewHold, withoutRefused } from "../lib/instructionReviews";
 
 /**
  * Today — the unified operational hub. State + composition only; visual
@@ -55,6 +59,9 @@ export default function Today() {
   const scope = useOperationalContext(() => { setData(null); setHorses({}); setSelected(new Set()); setOptimistic({}); setQueueState({}); submissions.current.clear(); feedReviews.current.clear(); });
 
   const { capture, requestConfig } = scope;
+  // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off).
+  const instructionReviews = useInstructionReviewHold();
+  const reloadReviews = instructionReviews.reload;
   const reportFeedReview = useCallback((id,state)=>{
     const previous=feedReviews.current.get(id);
     if(previous?.binding===state.binding&&previous?.ready===state.ready)return;
@@ -70,7 +77,7 @@ export default function Today() {
     try {
       const [todayRes, horsesRes] = await Promise.all([
         api.get("/tasks/today", requestConfig),
-        api.get("/horses", requestConfig),
+        api.get("/horses", withMergedHorses(requestConfig)),
       ]);
       if (!current()) return;
       setData(todayRes.data);
@@ -94,11 +101,22 @@ export default function Today() {
   }, [reload]);
 
   // Subscribe to queue state for sync dots & detect when items synced (then reload).
+  // A newly failed completion may be the server's instruction-review hold (C65): read the reviews again so the flag
+  // shows what the server said.
   useEffect(() => {
     let lastSyncedCount = 0;
+    let lastFailed = null;   // the first snapshot sets the baseline, so failures already queued at mount reload nothing
     return subscribeSyncState((q) => {
       const map = {};
       let synced = 0;
+      const { failed, taskIds } = newlyRefused(q, lastFailed);
+      if (taskIds.size) {
+        reloadReviews();
+        // A record the server just refused is no longer shown as done: the task returns to its own group with its
+        // failed state (and any instruction-review flag). Only at the refusal, so a later attempt shows as before.
+        setOptimistic((prev) => withoutRefused(prev, taskIds));
+      }
+      lastFailed = failed;
       for (const item of q) {
         if (item.state === "synced") { synced += 1; continue; }
         const ids = item.kind === "bulk" ? (item.task_ids || []) : [item.task_id];
@@ -115,7 +133,7 @@ export default function Today() {
         reload();
       }
     });
-  }, [reload]);
+  }, [reload, reloadReviews]);
 
   const syncStateForTask = useCallback((id) => queueState[id], [queueState]);
 
@@ -147,6 +165,7 @@ export default function Today() {
   const onComplete = async (task, options = {}) => {
     if (scope.locked || submissions.current.has(task.id)) return false;
     if(!feedReady(task)){toast.error("Review the current feed instructions before recording completion.");return false;}
+    if(instructionReviews.isHeld(task, options.outcome || "done")){toast.error(instructionReviews.message([task], horses));return false;}
     submissions.current.add(task.id); const current = scope.capture();
     try {
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
@@ -186,6 +205,10 @@ export default function Today() {
     const ids = Array.from(selected); if (ids.some(id => submissions.current.has(id))) return;
     const chosen=GROUP_ORDER.flatMap(key=>data.groups[key]||[]).filter(task=>ids.includes(task.id));
     if(chosen.some(task=>!feedReady(task))){toast.error("Review the current feed instructions for each selected feeding task first.");return;}
+    if(chosen.some(task=>instructionReviews.isHeld(task))){toast.error(instructionReviews.message(chosen.filter(task=>instructionReviews.isHeld(task)), horses));return;}
+    // FF-10-R007 slice 2: a rehab session with limits in force records what was done, so it is logged on its own.
+    const observed=chosen.filter(task=>task.category==="rehab"&&task.current_limits);
+    if(observed.length){toast.error(`Log ${observed.map(task=>{const names=(task.linked_horse_ids||[]).map(id=>horses[id]?.name).filter(Boolean);return `${task.title||"the rehab session"}${names.length?` (${names.join(", ")})`:""}`;}).join(", ")} ${observed.length===1?"on its own":"one at a time"}, so what was done is recorded.`);return;}
     ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
     try {
       const turnoutRows = GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category));
@@ -309,12 +332,14 @@ export default function Today() {
       <SyncConflictsCard />
       {/* G1 WS-E (ES-FEAT-TASKS-013): tasks scheduled over a conflict, with the reason */}
       <ScheduleConflictsCard className="mb-6" />
+      <RehabReviewItems className="mb-6" />
+      <DocumentReviewQueue className="mb-6" />
       {/* G1 WS-E: missed care to acknowledge, horses on stall rest */}
       <CareWatch recoveryMissId={new URLSearchParams(window.location.search).get("missId")} />
       <LegacyNotesReview />
 
       {loading && !data ? (
-        <div className="grid place-items-center py-24 text-equine-inkSoft text-[13px]">
+        <div className="grid place-items-center py-24 text-equine-inkMuted text-[13px]">
           Composing today…
         </div>
       ) : grouped ? (
@@ -333,6 +358,7 @@ export default function Today() {
               syncStateForTask={syncStateForTask}
               onSelectGroup={selectGroup}
               onFeedReviewChange={reportFeedReview}
+              instructionReviews={instructionReviews.byHorse}
             />
           ))}
           {!totalActionable && (

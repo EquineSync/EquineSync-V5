@@ -1,6 +1,7 @@
 import React from "react";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { sealRecovery } from "../lib/recoveryLifecycle";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import HorseProfile from "./HorseProfile";
 import { api } from "../lib/api";
 
@@ -97,6 +98,14 @@ test("a record list shows loading until its read answers, then an empty read say
   expect(await screen.findByText("No records yet.")).toBeInTheDocument();
 });
 
+test("a behavior flag says it is one in words, beside the plain stall label", async () => {
+  serve({ "/horses/h-1": () => Promise.resolve({ data: { ...HORSE, stall: "Stall 12", behavior_flags: ["kicks", "food_aggression"] } }) });
+  mount();
+  expect(await screen.findByText("Behavior: kicks")).toHaveAttribute("data-tone", "warning");
+  expect(screen.getByText("Behavior: food aggression")).toBeInTheDocument();
+  expect(screen.getByText("Stall 12")).toHaveAttribute("data-tone", "neutral");
+});
+
 test("the overview's recent wellness shows a failed read rather than nothing", async () => {
   serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }), "/wellness": offline });
   mount();
@@ -117,3 +126,95 @@ test.each([
   expect(await screen.findByText(message)).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByTestId("horse-loading")).not.toBeInTheDocument());
 });
+
+test("an expired horse link offers a way back to the horse list as well as home", async () => {
+  serve({ "/horses/h-1": notFound });
+  mount();
+  expect(await screen.findByTestId("unavailable-feature-home")).toHaveAttribute("href", "/horses");
+  expect(screen.getByTestId("unavailable-home")).toBeInTheDocument();
+});
+
+test("a horse read that fails on the network says so, and Try again reads it again", async () => {
+  let horseCalls = 0;
+  serve({ "/horses/h-1": () => (++horseCalls === 1 ? offline() : Promise.resolve({ data: HORSE })) });
+  mount();
+  expect(await screen.findByText("This horse could not be loaded.")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-loading")).not.toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("horse-retry"));
+  expect(await screen.findByText("Bella")).toBeInTheDocument();
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+// The late answer itself is dropped by the capture()/current() guard; that drop cannot be seen in the
+// DOM, because a locked page returns before rendering the horse. This pins what the reader sees.
+test("a context lock while the horse is loading shows sign-in, and stays there when the late answer lands", async () => {
+  let answer;
+  serve({ "/horses/h-1": () => new Promise((resolve) => { answer = resolve; }) });
+  mount();
+  expect(await screen.findByTestId("horse-loading")).toBeInTheDocument();
+  await act(async () => { await sealRecovery(); });
+  expect(screen.getByText("Sign in again to view this horse.")).toBeInTheDocument();
+  await act(async () => { answer({ data: HORSE }); });
+  expect(screen.queryByText("Bella")).not.toBeInTheDocument();
+  expect(screen.getByText("Sign in again to view this horse.")).toBeInTheDocument();
+});
+
+test("FF-06-R002: a trainer has the Identity tab only while the server offers identity changes", async () => {
+  mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
+  serve({ "/horses/h-1/identity/authority": notFound, "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  const { unmount } = mount();
+  await screen.findByText("Bella");
+  await waitFor(() => expect(api.get.mock.calls.some(([url]) => url === "/horses/h-1/identity/authority")).toBe(true));
+  expect(screen.queryByTestId("tab-identity")).not.toBeInTheDocument();
+  unmount();
+  serve({ "/horses/h-1/identity/authority": () => Promise.resolve({ data: { authority: {} } }), "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mount();
+  expect(await screen.findByTestId("tab-identity")).toBeInTheDocument();
+});
+
+test("FF-06-R002: a tab chosen before the server answers stays chosen", async () => {
+  mockUser = { id: "t-1", role: "trainer", barn_id: "barn-a" };
+  let answer;
+  api.get.mockImplementation((url) => {
+    if (url === "/horses/h-1/identity/authority") return new Promise((resolve) => { answer = resolve; });
+    if (url.startsWith("/medications")) return Promise.resolve({ data: [{ id: "m1", name: "Bute", dosage: "1g", frequency: "daily", route: "oral" }] });
+    return url === "/horses/h-1" ? Promise.resolve({ data: HORSE }) : Promise.resolve({ data: [] });
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-medications"));
+  expect(await screen.findByText("Bute")).toBeInTheDocument();
+  await act(async () => { answer({ data: { authority: {} } }); });
+  expect(await screen.findByTestId("tab-identity")).toBeInTheDocument();
+  expect(screen.getByText("Bute")).toBeInTheDocument();   // still on Medications
+});
+
+
+function Where() {
+  const { search } = useLocation();
+  return <div data-testid="where">{search}</div>;
+}
+
+const mountAt = (path) => render(
+  <MemoryRouter initialEntries={[path]}>
+    <Routes><Route path="/horses/:id" element={<><HorseProfile /><Where /></>} /></Routes>
+  </MemoryRouter>,
+);
+
+test("FF-06-R009: a tab is part of the address, so a link can open it and Back keeps it", async () => {
+  serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=relationships");
+  expect(await screen.findByTestId("stub-relationships")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("tab-timeline"));
+  expect(screen.getByTestId("where")).toHaveTextContent("?tab=timeline");
+  expect(await screen.findByTestId("stub-timeline")).toBeInTheDocument();
+  fireEvent.click(screen.getByTestId("tab-overview"));
+  expect(screen.getByTestId("where")).toBeEmptyDOMElement();
+});
+
+test("FF-07-R009: management reaches the horse's transfers from its page", async () => {
+  serve({ "/horses/h-1": () => Promise.resolve({ data: HORSE }) });
+  mountAt("/horses/h-1?tab=owner");
+  expect(await screen.findByTestId("horse-transfers-link")).toHaveAttribute("href", "/horse-transfers?horse_id=h-1");
+});
+

@@ -489,3 +489,156 @@ def test_a_delegate_discards_only_their_own_draft_and_an_archived_program_takes_
     assert _dd(client, pending, "tp-dd-other", "discard", user="groom_2").status_code == 403
     db.training_programs.update_one({"id": live["id"]}, {"$set": {"status": "archived"}})  # archived with a draft left on it
     assert code(_dd(client, pending, "tp-dd-arch", "apply")) == "program_archived"
+
+
+# ---------------------------------------------------------------- founder item 11a: owner or current trainer ends it
+
+REFUSED_11A = "Only the horse's owner or its current trainer can end this training."
+
+
+@pytest.fixture
+def owner_or_trainer(monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "programs,enrollment_handover")
+
+
+@pytest.fixture
+def person(db, monkeypatch):
+    def add(uid, role, **extra):
+        monkeypatch.setitem(ROLES, uid, role)
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "barn_id": BARN,
+                             "email_verified": True, "account_status": "active", "role_status": "active",
+                             "minor_status": "adult", **extra})
+    return add
+
+
+def _end(client, enr, user, rid="tp-end-11a"):
+    return client.post(f"/api/training-enrollments/{enr['id']}/end", headers=h(user), json={
+        "request_id": rid, "version": enr["version"], "effective_to": "2026-12-01", "reason": "Season over"})
+
+
+@pytest.fixture
+def accepted(client, db, owner_or_trainer, person):
+    person("barn_owner_tp", "barn_owner")
+    person("admin_tp", "admin")
+    return ok(decide(client, ok(propose(client, ok(program(client))))))
+
+
+@pytest.mark.parametrize("user", ["manager_tp", "barn_owner_tp", "admin_tp", "trainer_2", "groom_tp", "owner_other"])
+def test_only_the_owner_or_the_current_trainer_ends_it(client, db, accepted, user):
+    refused = _end(client, accepted, user)
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED_11A
+    assert db.training_enrollments.find_one({"id": accepted["id"]})["state"] == "accepted"
+
+
+@pytest.mark.parametrize("user", ["owner_tp", "trainer_tp"])
+def test_the_owner_or_the_current_trainer_ends_it(client, db, accepted, user):
+    ended = ok(_end(client, accepted, user))
+    assert ended["state"] == "ended" and ended["end_reason"] == "Season over"
+    assert ok(_end(client, accepted, user))["version"] == ended["version"]   # an exact replay
+
+
+def test_management_that_owns_the_horse_ends_it_as_its_owner(client, db, accepted):
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "barn_owner_tp"}})
+    assert ok(_end(client, accepted, "barn_owner_tp"))["state"] == "ended"
+
+
+def test_a_trainer_no_longer_current_here_cannot_end_it_and_the_owner_still_can(client, db, accepted):
+    # Still signed in, but their trainer role here is suspended: core/barn_members doesn't count them as current.
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"role_status": "suspended"}})
+    refused = _end(client, accepted, "trainer_tp")
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED_11A
+    assert ok(_end(client, accepted, "owner_tp", rid="tp-end-11a-owner"))["state"] == "ended"
+
+
+def test_an_owner_whose_role_is_suspended_cannot_end_it_and_isnt_called_a_minor(client, db, accepted):
+    db.users.update_one({"id": "owner_tp"}, {"$set": {"role_status": "suspended"}})   # still signs in
+    refused = _end(client, accepted, "owner_tp")
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED_11A
+    assert db.training_enrollments.find_one({"id": accepted["id"]})["state"] == "accepted"
+
+
+def test_a_former_owner_cannot_end_it(client, db, accepted):
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_other"}})
+    refused = _end(client, accepted, "owner_tp")
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED_11A
+
+
+def test_an_owner_whose_age_is_not_on_file_ends_it_known_minors_only(client, db, owner_or_trainer):
+    enr = ok(propose(client, ok(program(client)), horse="h2"))   # owner_minor: no minor_status on file (founder C26)
+    assert ok(_end(client, enr, "owner_minor"))["state"] == "ended"
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_owner", "barn_manager"])
+def test_management_with_no_age_on_file_ends_training_on_a_horse_it_owns(client, db, accepted, person, role):
+    # Signup records no age for staff roles (routes/auth.py), and billing's age declaration is for owners and parents.
+    person("staff_owner", role, minor_status=None)
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "staff_owner"}})
+    assert ok(_end(client, accepted, "staff_owner"))["state"] == "ended"
+
+
+def test_a_person_on_the_horses_owner_record_ends_it(client, db, owner_or_trainer, person):
+    person("record_person", "horse_owner")
+    db.owners.insert_one({"id": "rec_tp", "barn_id": BARN, "full_name": "Record family", "user_id": "record_person"})
+    db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Cobble", "owner_id": "rec_tp"})
+    enr = ok(propose(client, ok(program(client)), horse="h3"))
+    assert ok(_end(client, enr, "record_person"))["state"] == "ended"
+
+
+def test_a_minor_owners_guardian_ends_it_and_the_minor_cannot(client, db, owner_or_trainer, person):
+    person("kid_tp", "horse_owner", minor_status="minor_13_to_17")
+    person("parent_tp", "parent")
+    db.student_profiles.insert_one({"id": "stu_kid", "barn_id": BARN, "full_name": "Kid", "birthdate": "2011-05-01",
+                                    "minor_status": "minor_13_17", "user_id": "kid_tp", "status": "lesson_ready",
+                                    "created_at": "2026-09-01T00:00:00+00:00"})
+    linked = client.post("/api/student-profiles/stu_kid/guardian-links", headers=h("manager_tp"),
+                         json={"guardian_user_id": "parent_tp", "relationship": "parent", "is_primary": True})
+    assert linked.status_code in (200, 201), linked.text
+    db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dapple", "owner_id": "kid_tp"})
+    enr = ok(propose(client, ok(program(client)), horse="h4"))
+    minor = _end(client, enr, "kid_tp", rid="tp-end-kid")
+    assert minor.status_code == 403 and minor.json()["detail"] == (
+        "A minor can't end this as an owner. Ask your guardian, or ask the barn to correct the age on file if it's wrong.")
+    assert ok(_end(client, enr, "parent_tp"))["state"] == "ended"
+    db.guardian_links.update_many({"guardian_user_id": "parent_tp"}, {"$set": {"status": "revoked"}})
+    again = ok(propose(client, ok(program(client, rid="tp-prog-2")), rid="tp-enr-kid-2", horse="h4", effective_from="2026-12-02"))
+    lapsed = _end(client, again, "parent_tp", rid="tp-end-lapsed")
+    assert lapsed.status_code == 403 and lapsed.json()["detail"] == REFUSED_11A
+
+
+def test_a_current_trainer_who_also_co_owns_ends_it_as_its_trainer(client, db, accepted):
+    # Recorded as a minor (so as an owner acts_as_owner refuses them); as the current trainer they still end it.
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_tp"]}})
+    assert ok(_end(client, accepted, "trainer_tp"))["state"] == "ended"
+
+
+def test_a_trainer_who_owns_the_horse_ends_it_in_another_trainers_program(client, db, owner_or_trainer):
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "trainer_tp"}})
+    theirs = ok(program(client, rid="tp-mgr", user="manager_tp", trainer_user_id="trainer_2"))
+    enr = ok(propose(client, theirs, user="manager_tp"))
+    assert ok(_end(client, enr, "trainer_tp"))["state"] == "ended"
+
+
+def test_a_proposal_is_ended_by_the_same_two(client, db, owner_or_trainer):
+    enr = ok(propose(client, ok(program(client))))
+    assert _end(client, enr, "manager_tp").status_code == 403
+    assert ok(_end(client, enr, "trainer_tp"))["state"] == "ended"
+
+
+def test_a_manager_who_is_the_programs_trainer_ends_it_and_another_manager_cannot(client, db, owner_or_trainer, person):
+    person("manager_2", "barn_manager")
+    theirs = ok(program(client, rid="tp-mgr-own", user="manager_tp", trainer_user_id="manager_tp"))
+    enr = ok(propose(client, theirs, user="manager_tp"))
+    assert _end(client, enr, "manager_2").status_code == 403
+    assert ok(_end(client, enr, "manager_tp"))["state"] == "ended"
+
+
+def test_a_delegate_of_the_trainer_cannot_end_it(client, db, accepted):
+    db.users.update_one({"id": "groom_tp"}, {"$set": {"delegated_capabilities": ["training:write"]}})
+    db.delegations.insert_one({"id": "dlg_11a", "from_user_id": "trainer_tp", "to_user_id": "groom_tp", "barn_id": BARN,
+                               "status": "active", "capabilities": ["training:write"],
+                               "starts_at": "2026-01-01T00:00:00+00:00", "ends_at": "2099-01-01T00:00:00+00:00"})
+    seen = ok(client.get("/api/training-programs", headers=h("groom_tp")))["items"]
+    assert [p["trainer_user_id"] for p in seen] == ["trainer_tp"]          # a delegate: reads the trainer's programs
+    refused = _end(client, accepted, "groom_tp")
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED_11A

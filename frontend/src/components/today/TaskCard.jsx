@@ -1,4 +1,5 @@
 import useCareEditor from "../../hooks/useCareEditor";
+import { InstructionReviewNotices } from "../InstructionReviewNotice";
 import usePrivateAttachments from "../../hooks/usePrivateAttachments";
 import CareEditorStatus from "../CareEditorStatus";
 import React, { useCallback, useRef, useState } from "react";
@@ -9,6 +10,8 @@ import { CATEGORY_META } from "../../lib/todayMeta";
 import { SyncDot } from "./SyncBadges";
 import FeedTaskInstructions from "../FeedTaskInstructions";
 import useFeedInstructionReview from "../../hooks/useFeedInstructionReview";
+import { limitLines, observationPayload } from "../../lib/rehabLimits";
+import RehabObservationForm, { emptyObservation } from "../RehabObservationForm";
 
 /**
  * TaskCard — swipe right/left on touch, button on desktop. Bulk-select
@@ -26,7 +29,7 @@ function InstructionsLink({ horseId, label }) {
 
 const TaskCard = ({
   task, horses, onComplete, onSkip, onSelectToggle,
-  selected, bulkMode, syncStateForTask, onFeedReviewChange,
+  selected, bulkMode, syncStateForTask, onFeedReviewChange, instructionReviews,
 }) => {
   const meta = CATEGORY_META[task.category] || CATEGORY_META.custom;
   const Icon = meta.icon;
@@ -37,6 +40,12 @@ const TaskCard = ({
 
   const [dx, setDx] = useState(0);
   const [evidence, setEvidence] = useState([]);
+  // FF-10-R007 slice 2 (CARE_REHAB_LIMITS_ENABLED): the limits in force, read with the task, as on the Rehab page.
+  // A rehab session with limits asks what was actually done before it is recorded; with none (or the lane off) a
+  // tap or a swipe records it as before.
+  const limits = limitLines(task.current_limits, horses);
+  const observes = task.category === "rehab" && Boolean(task.current_limits);
+  const [observing, setObserving] = useState(null);
   const startRef = useRef({ x: 0, t: 0, active: false });
   const completed = task.status === "completed" || task.status === "skipped";
   const feedReview = useFeedInstructionReview(task);
@@ -61,7 +70,7 @@ const TaskCard = ({
     } catch (error) { if (current()) setAttachmentError(error.message); }
     finally { selectionGate.current = false; }
   };
-  const completeWithEvidence = async () => {
+  const completeWithEvidence = async (extra = {}) => {
     if (selectionGate.current || files.busy || editor.locked) return;
     const instructionsCurrent = feedReview.capture();
     if (!instructionsCurrent()) return;
@@ -72,10 +81,15 @@ const TaskCard = ({
       if (!current() || !instructionsCurrent()) return;
       if (evidence.length) await editor.recovery.flush();
       if (!current() || !instructionsCurrent()) return;
-      const queued = await onComplete(task, { evidence_attachments: references });
+      const queued = await onComplete(task, { evidence_attachments: references, ...extra });
+      if (queued && current()) setObserving(null);
       if (queued && current() && evidence.length) { await editor.recovery.complete(); setEvidence([]); }
     } catch (error) { if (current()) setAttachmentError(error.message || "Evidence could not be preserved. The task was not submitted."); }
   };
+
+  // While the form is open another tap or swipe never clears what was typed.
+  const startComplete = () => (observes ? (observing || setObserving(emptyObservation())) : completeWithEvidence());
+  const recordObserved = () => completeWithEvidence({ payload_actual: observationPayload(task.current_limits, observing) });
 
   const onTouchStart = (e) => {
     if (completed || bulkMode) return;
@@ -94,7 +108,7 @@ const TaskCard = ({
     if (dx > 90) {
       if (!feedReview.capture()()) { setDx(0); return; }
       setDx(180);
-      setTimeout(() => { setDx(0); completeWithEvidence(); }, 180);
+      setTimeout(() => { setDx(0); startComplete(); }, 180);
     } else if (dx < -70) {
       setDx(-120);
       setTimeout(() => { setDx(0); onSkip(task); }, 180);
@@ -112,7 +126,7 @@ const TaskCard = ({
         <div className="absolute inset-y-0 left-0 right-0 rounded-2xl bg-equine-sage/15 flex items-center pl-5 pointer-events-none"
              style={{ opacity: swipeOpacity }}>
           <Check strokeWidth={2} className="w-5 h-5 text-equine-sage" />
-          <span className="ml-2 text-[12px] text-equine-sage font-medium tracking-wide">Complete</span>
+          <span className="ml-2 text-[12px] text-equine-ink font-medium tracking-wide">Complete</span>
         </div>
       )}
       {dx < -4 && (
@@ -124,8 +138,8 @@ const TaskCard = ({
       )}
 
       <div
-        className={`relative bg-equine-card border border-equine-hairline rounded-2xl px-4 py-3.5 transition-transform duration-150 ease-out
-          ${completed ? "opacity-60" : ""}
+        className={`relative border rounded-2xl px-4 py-3.5 transition-transform duration-150 ease-out
+          ${completed ? "bg-equine-soft/60 border-dashed border-equine-graphite/40" : "bg-equine-card border-equine-hairline"}
           ${selected ? "ring-2 ring-equine-lavender" : ""}`}
         style={{ transform: `translateX(${dx}px)` }}
         onTouchStart={onTouchStart}
@@ -144,7 +158,7 @@ const TaskCard = ({
               {selected && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
             </button>
           ) : (
-            <div className="w-10 h-10 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center flex-shrink-0">
+            <div className={`w-10 h-10 rounded-xl bg-equine-soft border border-equine-hairline flex items-center justify-center flex-shrink-0 ${completed ? "opacity-60" : ""}`}>
               <Icon strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
             </div>
           )}
@@ -160,11 +174,11 @@ const TaskCard = ({
             <div className="flex items-center gap-2 text-[12px] text-equine-inkMuted flex-wrap">
               <Clock className="w-3 h-3" />
               <span>{fmtTime(task.scheduled_at)}</span>
-              <span className="text-equine-inkSoft">·</span>
+              <span className="text-equine-inkMuted">·</span>
               <span className="truncate">{horsesLabel}</span>
               {task.assignee_role && (
                 <>
-                  <span className="text-equine-inkSoft">·</span>
+                  <span className="text-equine-inkMuted">·</span>
                   <span className="capitalize">{task.assignee_role.replace(/_/g, " ")}</span>
                 </>
               )}
@@ -174,7 +188,7 @@ const TaskCard = ({
           <div className="flex items-center gap-1.5 flex-shrink-0">
             {sync && <SyncDot state={sync} />}
             {completed ? (
-              <span className={`inline-flex items-center gap-1.5 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-sage"}`}>
+              <span className={`inline-flex items-center gap-1.5 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-ink"}`}>
                 {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" /> : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
                 <span>{task.status === "skipped" ? "Not completed" : "Recorded complete"}</span>
               </span>
@@ -182,7 +196,7 @@ const TaskCard = ({
               <>
                 <label
                   data-testid={`task-evidence-label-${task.id}`}
-                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl text-equine-lavender hover:bg-equine-lilac/10 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl text-equine-inkMuted hover:bg-equine-lilac/10 transition-colors cursor-pointer"
                   aria-label="Attach task evidence"
                   title="Attach task evidence"
                 >
@@ -205,7 +219,7 @@ const TaskCard = ({
                   <X className="w-4 h-4" strokeWidth={2} />
                 </button>
                 <button
-                  onClick={completeWithEvidence}
+                  onClick={startComplete}
                   disabled={files.busy || editor.locked || !feedReview.ready}
                   data-testid={`complete-btn-${task.id}`}
                   className="inline-flex items-center justify-center w-11 h-11 rounded-xl bg-equine-navy text-white shadow-sm hover:bg-equine-navyLift active:scale-95 transition-all"
@@ -218,6 +232,16 @@ const TaskCard = ({
           </div>
         </div>
         <FeedTaskInstructions task={task} horses={horses} onReviewChange={reportFeedReview}/>
+        {limits.length > 0 && (
+          <div className="mt-2 ml-[54px] space-y-0.5" data-testid={`task-limits-${task.id}`}>
+            {limits.map((l) => <div key={l.key} className="text-[12px] text-equine-inkMuted">{l.text}{l.notes ? ` · ${l.notes}` : ""}</div>)}
+          </div>
+        )}
+        {!completed && !bulkMode && observing && (
+          <RehabObservationForm value={observing} onChange={setObserving} onRecord={recordObserved} onCancel={() => setObserving(null)}
+            disabled={files.busy || editor.locked || !feedReview.ready} testPrefix="task-observe" taskId={task.id} className="mt-2 ml-[54px]" />
+        )}
+        {!completed && <InstructionReviewNotices task={task} horses={horses} reviews={instructionReviews} />}
         {/* FF-08-R009: the horse's current care plan, one tap from the task. */}
         {(task.linked_horse_ids || []).filter((id) => horses[id]).slice(0, 3).map((id) => (
           <InstructionsLink key={id} horseId={id}
@@ -230,7 +254,7 @@ const TaskCard = ({
         {!completed && !bulkMode && evidence.length > 0 && (
           <div
             data-testid={`task-evidence-summary-${task.id}`}
-            className="mt-3 ml-[54px] rounded-lg border border-equine-lilac/25 bg-equine-lilac/8 px-3 py-2 text-[12px] text-equine-lavender"
+            className="mt-3 ml-[54px] rounded-lg border border-equine-lilac/25 bg-equine-lilac/10 px-3 py-2 text-[12px] text-equine-inkMuted"
           >
             {evidence.length} evidence file{evidence.length === 1 ? "" : "s"} preserved privately; bound to the task only after completion is recorded
           </div>

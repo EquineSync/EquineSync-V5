@@ -35,13 +35,13 @@ function ProviderDocumentsWorkspace({horseId,testid="provider-documents-list",ti
         <FileText className="w-4 h-4 text-equine-lilac" />
         <div className="label-eyebrow">{title}</div>
       </div>
-      <p className="text-[12px] text-equine-platinum/60 mb-3">Reports and results your providers have filed on this horse. Only the provider who filed one can remove it.</p>
+      <p className="text-[12px] text-equine-inkMuted mb-3">Reports and results your providers have filed on this horse. Only the provider who filed one can remove it.</p>
       <ul className="space-y-1.5">
         {data.items.map((d) => (
           <li key={d.id} data-testid={`${testid}-row-${d.id}`} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px] py-2.5 border-b border-equine-silver/5 last:border-b-0">
             <div className="min-w-0">
               <div className="text-equine-ivory">{d.title || d.filename}</div>
-              <div className="text-[11.5px] text-equine-platinum/55">{KIND_LABEL[d.kind] || d.kind}{d.provider_name ? ` · ${d.provider_name}` : ""}{d.uploaded_at ? ` · ${fmtDate(d.uploaded_at)}` : ""}</div>
+              <div className="text-[11.5px] text-equine-inkMuted">{KIND_LABEL[d.kind] || d.kind}{d.provider_name ? ` · ${d.provider_name}` : ""}{d.uploaded_at ? ` · ${fmtDate(d.uploaded_at)}` : ""}</div>
             </div>
             <button type="button" onClick={() => open(d)} data-testid={`${testid}-open-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded inline-flex items-center gap-1 shrink-0"><Download className="w-3 h-3" />Open</button>
           </li>

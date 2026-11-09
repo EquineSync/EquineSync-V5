@@ -141,10 +141,13 @@ async def _decide_in_transaction(db, decide, request_id: str) -> Tuple[str, Opti
                                       "message": "This horse could not be saved just now. Try again."}) from None
 
 
-async def legacy_write(db, scope: Dict[str, Any], updates: Dict[str, Any]) -> None:
-    """A caller without request_id or base: the earlier behaviour, with the version still bumped."""
-    if updates:
-        await db.horses.update_one(scope, {"$set": updates, "$inc": {VERSION_FIELD: 1}})
+async def legacy_write(db, scope: Dict[str, Any], updates: Dict[str, Any]) -> bool:
+    """A caller without request_id or base: the earlier behaviour, with the version still bumped. Whether the
+    scope matched the horse (always True with nothing to write)."""
+    if not updates:
+        return True
+    result = await db.horses.update_one(scope, {"$set": updates, "$inc": {VERSION_FIELD: 1}})
+    return bool(getattr(result, "matched_count", 1))
 
 
 async def guarded_write(db, *, scope: Dict[str, Any], horse_id: str, user: Dict[str, Any],

@@ -85,9 +85,12 @@ def match_rows(rows: List[Dict[str, Any]], entries: List[Dict[str, Any]], divisi
     """Pure: one result per row. ``entries`` are the event's active entries.
 
     A row matches only an entered pair, and only when no other active entry
-    (entered or not) has the same rider, horse and division names.
+    (entered or not) has the same rider, horse and division names. ``names``
+    holds every entry's recorded names, so that holds whoever is reading; a row
+    touching a horse in ``names["fenced"]`` reads as unmatched to this person.
     """
     from core.training_events import ENTERED
+    fenced = names.get("fenced") or ()
     keyed: Dict[tuple, List[Dict[str, Any]]] = {}
     for entry in entries:
         rider = _norm(names["riders"].get(entry["rider_id"])) or UNREADABLE
@@ -102,7 +105,7 @@ def match_rows(rows: List[Dict[str, Any]], entries: List[Dict[str, Any]], divisi
             continue
         candidates = keyed.get((_norm(row["rider_name"]), _norm(row["horse_name"]) or NO_HORSE, _norm(row["division_name"])), [])
         entered = [c for c in candidates if c.get("state") == ENTERED]
-        if not entered:
+        if not entered or any(c.get("horse_id") in fenced for c in candidates):
             results.append({**row, "state": UNMATCHED, "entry_id": None})
         elif len(candidates) > 1:
             results.append({**row, "state": CONFLICTING, "entry_id": None, "candidates": len(candidates)})
@@ -147,7 +150,11 @@ async def _context(db, user, event, session=None):
     from core import training_events as te
     entries = await db[te.ENTRIES].find({"event_id": event["id"], "barn_id": event["barn_id"], "active": True}, {"_id": 0},
                                         session=session).to_list(5000)
-    names = await te._subject_names(db, user, entries)
+    # The same-name guard runs on what is recorded, so a fenced entry still holds a row; hiding it would let a row match
+    # the other entry. Only the outcome is fenced, and no name leaves here.
+    names = await te._subject_names(db, user, entries, as_recorded=True)
+    shown = await te._subject_names(db, user, entries)
+    names["fenced"] = set(names["horses"]) - set(shown["horses"])
     divisions = {d["id"]: d["name"] for d in event.get("divisions") or []}
     return entries, names, divisions
 

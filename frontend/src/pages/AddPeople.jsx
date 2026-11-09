@@ -2,6 +2,7 @@
 // program at any time, not only during setup. An invited account belongs to
 // the inviting barn from the moment it accepts (FD-2026-10-05-47).
 import React, { useCallback, useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { Send, UserPlus } from "lucide-react";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
@@ -9,6 +10,7 @@ import useWorkspaceEditor from "../hooks/useWorkspaceEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import { ADMIN_ROLES } from "../lib/permissions";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 const CLIENT_ROLES = [
@@ -35,10 +37,15 @@ export default function AddPeople() {
   const blank = { full_name: "", email: "", role: "horse_owner", message: "" };
   const [form, setForm] = useState(blank);
   const [invites, setInvites] = useState([]);
+  // A completed action reads every editor's version before the list (the hook reads its own first), so neither base is
+  // newer than the invitations shown: a change landing in between is refused, never acted on unseen.
   const editor = useWorkspaceEditor({ adapter: "workspace_invite", form, setForm, emptyForm: blank, label: "Invite a person",
-    onLock: () => setInvites([]), onSuccess: async result => { toast.success(`Invitation prepared · email ${result.mail_status || "status unavailable"}`); await load(); } });
+    onLock: () => setInvites([]), onSuccess: async result => { toast.success(`Invitation prepared · email ${result.mail_status || "status unavailable"}`); await actionEditor.refreshSource(); await load(); } });
   const [actionForm, setActionForm] = useState({target_id:""});
-  const actionEditor = useWorkspaceEditor({ adapter: "workspace_invite_action", form: actionForm, setForm: setActionForm, emptyForm: {target_id:""}, label: "Invitation action", onSuccess: async () => { await load(); await editor.refreshSource(); } });
+  const actionEditor = useWorkspaceEditor({ adapter: "workspace_invite_action", form: actionForm, setForm: setActionForm, emptyForm: {target_id:""}, label: "Invitation action", onSuccess: async () => { await editor.refreshSource(); await load(); },
+    // Released (nothing was saved), usually because the list changed: read both editors' versions, then the list, so
+    // the next action of either kind works from what is shown.
+    onRejected: async () => { await actionEditor.refreshSource(); await editor.refreshSource(); await load(); } });
   const busy = editor.busy || actionEditor.busy;
   const {capture, requestConfig} = editor;
 
@@ -48,7 +55,6 @@ export default function AddPeople() {
   const send = async e => {
     e.preventDefault();
     await editor.execute("create", {full_name:form.full_name.trim() || null,email:form.email.trim(),role:form.role,message:form.message.trim() || null});
-    await actionEditor.refreshSource();
   };
   const resend = async inv => { await actionEditor.execute("resend", {target_id:inv.id}); };
   const revoke = async inv => {
@@ -62,6 +68,12 @@ export default function AddPeople() {
         subtitle={isTrainer
           ? "Invite the owners, parents and riders you work with. They join this barn under your program as soon as they accept."
           : "Invite owners, parents, riders and staff at any time. Each person joins this barn as soon as they accept; nobody has to sign up separately."} />
+
+      {ADMIN_ROLES.includes(user?.role) && (
+        <p className="text-sm text-equine-inkMuted mb-4" data-testid="add-people-staff-link">
+          Already on your staff? Manage them on <Link to="/staff" className="underline">Staff</Link>.
+        </p>
+      )}
 
       <Card data-testid="add-people-form-card">
         <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><UserPlus className="w-5 h-5 text-equine-lilac" /> Send an invitation</h3>

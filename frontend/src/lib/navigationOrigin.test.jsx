@@ -110,6 +110,9 @@ test("the identity is unknown while the session is read, and names the user, rol
   expect(originIdentity({ user: null, loading: false })).toBeNull();
   expect(originIdentity({ user, loading: false })).toBe("u1:barn_owner:barn-x");
   expect(originIdentity({ user, loading: false, barnId: "barn-y" })).toBe("u1:barn_owner:barn-y");
+  // No barn on the record is the primary barn, so reading it with and without one isn't a change of user.
+  const legacy = { id: "u1", role: "barn_owner" };
+  expect(originIdentity({ user: legacy, loading: false })).toBe(originIdentity({ user: { ...legacy, barn_id: "primary" }, loading: false }));
 });
 
 test("Back to the page opened from goes back through history, adding no entry", () => {

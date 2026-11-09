@@ -51,3 +51,9 @@ test("the field once called staff-only warnings is named handling warnings, and 
     expect(label.nextElementSibling).toHaveTextContent("The horse's owner can read this.");
   }
 });
+
+test("the owner's view speaks of this horse, since a guardian reads it too", async () => {
+  api.get.mockResolvedValue({ data: { owner_view: true, changes: [] } });
+  render(<CarePlanChangesPanel horseId="h1" ownerView />);
+  expect(await screen.findByText(/Changes the barn made to this horse's routine/)).toBeInTheDocument();
+});

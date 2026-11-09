@@ -134,6 +134,11 @@ async def _life_status(db, horse: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _field(horse: Dict[str, Any], field: str) -> Any:
+    if field == "date_of_birth":   # founder C83: a date, or an age stated on a day
+        from core.horse_identity_authority import AGE_RANGE_FIELD, stated_birth
+        span = horse.get(AGE_RANGE_FIELD)
+        if isinstance(span, dict) and not horse.get("date_of_birth"):
+            return f"{stated_birth(horse)}, as of {span.get('as_of')}"
     for name in FIELD_ALIASES.get(field, (field,)):
         if not _blank(horse.get(name)):
             return horse.get(name)
@@ -162,6 +167,7 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
     passport = await db.horse_passports.find_one({"horse_id": horse_id, "barn_id": horse.get("barn_id")}, {"_id": 0})
     corrections = await db.horse_corrections.find(
         {"horse_id": horse_id, "status": "applied"}, {"_id": 0, "updates": 1, "created_at": 1}).sort("created_at", 1).to_list(500)
+    from core import horse_identity_authority as identity
     fields: Dict[str, Dict[str, Any]] = {}
     cleared_chip_conflict = False
     for field in IDENTITY_FIELDS:
@@ -174,7 +180,8 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
             if field in updates:
                 if _blank(updates[field]):
                     blanked_at = c.get("created_at") or ""
-                if updates[field] == value or (blanked_at is not None and _blank(value)):
+                stated = identity.stated_birth(horse) if field == "date_of_birth" else value   # a range says its day
+                if updates[field] == stated or (blanked_at is not None and _blank(value)):
                     source, as_of = "correction", c.get("created_at")
                 break
         # A microchip only the passport record carries; when a correction
@@ -192,10 +199,16 @@ async def compose(db, *, user: Dict[str, Any], horse_id: str, purpose: str) -> D
     if cleared_chip_conflict:
         disputes.setdefault("microchip_number", "The passport record still carries a microchip number that a profile "
                                                 "correction cleared; the barn has not reconciled them.")
+    if identity.enabled():   # founder C84: a value someone has asked the owner to change is disputed until they answer
+        from core import horse_identity_requests as requests
+        for row in await requests.open_fields(db, horse):
+            disputes.setdefault(row, "A change to this is waiting for the owner.")
     for field, entry in fields.items():
         entry.update({"disputed": field in disputes, "disputed_reason": disputes.get(field)})
+    recorded = identity.passport_recorded(passport)
     return {"horse_id": horse_id, "purpose": purpose, "generated_at": _now(), "fields": fields,
-            "notice": NOT_AUTHORITY_NOTICE, "passport_recorded": bool(passport),
-            "passport_record": {k: passport.get(k) for k in PASSPORT_META if k in passport} if passport else None,
+            "notice": NOT_AUTHORITY_NOTICE, "passport_recorded": recorded,
+            "passport_record": {k: passport.get(k) for k in PASSPORT_META if k in passport} if recorded else None,
+            "identity_notes": identity.notes_of(passport),
             "life": await _life_status(db, horse), "merged_into_horse_id": horse.get("merged_into_horse_id"),
             "corrections_count": len(corrections)}

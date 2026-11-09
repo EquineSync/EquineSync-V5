@@ -75,10 +75,15 @@ def test_paid_coverage_is_required_as_for_the_horse_week(on, plan, status):
     assert prepare(client).status_code == 403 and extractor.calls == []
 
 
-@pytest.mark.parametrize("horse_id", ["h2", "h-gone", "missing"])
+@pytest.mark.parametrize("horse_id", ["h2", "missing"])
 def test_only_a_horse_the_owner_owns(on, horse_id):
     _, extractor, client = setup()
     assert prepare(client, horse_id=horse_id).status_code == 404 and extractor.calls == []
+
+
+def test_an_owner_left_on_the_removed_list_keeps_their_horse(on):
+    _, _, client = setup()
+    assert prepare(client, horse_id="h-gone").status_code == 201   # FD-27: the list never fences an owner
 
 
 def test_the_draft_fills_only_a_subject_and_body_and_sends_nothing(on):

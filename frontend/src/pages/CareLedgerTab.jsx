@@ -40,6 +40,7 @@ import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
+import { visitBy } from "../lib/visitAttribution";
 
 const SECTION_LABELS = {
   feeding:           "Feeding",
@@ -78,7 +79,7 @@ const STATUS_LABELS = {
 
 const KV = ({ label, value }) => (
   <div className="py-1.5 flex gap-3 text-[13px]">
-    <div className="text-equine-platinum/55 min-w-[140px]">{label}</div>
+    <div className="text-equine-inkMuted min-w-[140px]">{label}</div>
     <div className="text-equine-silver">{value ?? "—"}</div>
   </div>
 );
@@ -88,7 +89,7 @@ const EditButton = ({ section, onClick }) => (
     type="button"
     onClick={onClick}
     data-testid={`horse-ledger-edit-${section}`}
-    className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/60 hover:text-equine-silver border border-equine-silver/15 px-2.5 py-1 rounded transition-colors"
+    className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-2.5 py-1 rounded transition-colors"
   >
     Edit
   </button>
@@ -115,7 +116,7 @@ const StructuredLegacyEnvelope = ({ envelope, renderStructured }) => {
       {structured && renderStructured ? renderStructured(structured) : null}
       {legacy && (
         <div className="mt-3 pt-3 border-t border-equine-silver/10">
-          <div className="text-[10.5px] tracking-[0.22em] uppercase text-equine-platinum/40 mb-1">
+          <div className="text-[10.5px] tracking-[0.22em] uppercase text-equine-inkMuted mb-1">
             Legacy value (from existing record)
           </div>
           <div className="text-[13px] text-equine-silver/70 whitespace-pre-wrap">
@@ -140,10 +141,53 @@ const renderFeedingStructured = (s) => (
   </>
 );
 
-const renderTurnoutStructured = (s) => (
+// C72: a turnout group or stall the Care Ledger held before the horse record became their one source, kept by the
+// switch-on migration where it differed (or for a moved horse). The server sends it to barn management only, at the
+// barn it was made at, with C72 on, while it differs from the horse record. It clears when the field's value changes
+// (a resent value keeps it), or when barn management dismisses it (lead, 3 Nov).
+const hasNote = (value) => value != null && value !== "";
+
+export function LedgerHadNote({ field, value, onDismiss }) {
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!hasNote(value)) return null;
+  const dismiss = async () => {
+    setBusy(true); setFailed(false);
+    try { await onDismiss(); } catch (e) { setFailed(true); } finally { setBusy(false); }
+  };
+  return (
+    <div className="pb-1.5 sm:pl-[152px] text-[12px] text-equine-inkMuted break-words" data-testid={`ledger-had-${field}`}>
+      Care Ledger had: <span className="text-equine-silver">{String(value)}</span>
+      <span className="block text-equine-inkMuted">Kept from before the horse record held this field. It clears when the field's value changes, or when you dismiss it.</span>
+      {onDismiss && (
+        <button type="button" disabled={busy} onClick={dismiss} data-testid={`ledger-had-dismiss-${field}`}
+                className="mt-1 min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-inkMuted hover:text-equine-ink disabled:opacity-40">
+          Dismiss note
+        </button>
+      )}
+      {failed && <span className="block text-equine-clay" role="alert">The note could not be dismissed. Try again.</span>}
+    </div>
+  );
+}
+
+export const renderTurnoutStructured = (s, onDismiss) => (
   <>
     {s.pasture_paddock_assignment && <KV label="Paddock" value={s.pasture_paddock_assignment} />}
     {s.turnout_group && <KV label="Group" value={s.turnout_group} />}
+    {hasNote(s.ledger_had?.turnout_group) && !s.turnout_group && <KV label="Group" value={null} />}
+    <LedgerHadNote field="turnout_group" value={s.ledger_had?.turnout_group}
+                   onDismiss={onDismiss && (() => onDismiss("turnout", "turnout_group"))} />
+  </>
+);
+
+export const renderStallStructured = (s, onDismiss) => (
+  <>
+    <KV label="Stall" value={s.stall_number} />
+    <LedgerHadNote field="stall_number" value={s.ledger_had?.stall_number}
+                   onDismiss={onDismiss && (() => onDismiss("stall_bedding", "stall_number"))} />
+    <KV label="Bedding type" value={s.bedding_type} />
+    <KV label="Depth" value={s.bedding_depth_preference} />
+    <KV label="Banked" value={s.banked_bedding_required ? "Required" : "—"} />
   </>
 );
 
@@ -178,7 +222,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
       <div className="h-full max-h-dvh w-full max-w-md bg-equine-black border-l border-equine-silver/15 shadow-2xl flex flex-col">
         <header className="shrink-0 px-5 py-4 border-b border-equine-silver/10 sticky top-0 bg-equine-black z-10 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <div className="label-eyebrow text-[10.5px] text-equine-platinum/55">{eyebrow}</div>
+            <div className="label-eyebrow text-[10.5px] text-equine-inkMuted">{eyebrow}</div>
             <div className="text-[18px] font-serif text-equine-silver mt-1 truncate">{title}</div>
           </div>
           <button
@@ -187,7 +231,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
             disabled={saving}
             aria-label="Close"
             data-testid="horse-ledger-drawer-close"
-            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-platinum/65 hover:text-equine-silver hover:bg-equine-silver/10 disabled:opacity-40"
+            className="min-h-11 min-w-11 rounded border border-equine-silver/15 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 disabled:opacity-40"
           >
             ×
           </button>
@@ -200,7 +244,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
           {children}
           {error ? (
             <div
-              className="text-[12.5px] text-equine-platinum/85 border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+              className="text-[12.5px] text-equine-inkMuted border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
               data-testid="horse-ledger-drawer-error"
             >
               {error}
@@ -215,7 +259,7 @@ const Drawer = ({ open, title, eyebrow, onClose, onSave, saving, error, children
             onClick={onClose}
             disabled={saving}
             data-testid="horse-ledger-drawer-cancel"
-            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-platinum/55 px-4 py-2 hover:text-equine-silver"
+            className="min-h-11 text-[12px] tracking-[0.18em] uppercase text-equine-inkMuted px-4 py-2 hover:text-equine-ink"
           >
             Cancel
           </button>
@@ -240,7 +284,7 @@ const withOwnerHint = (field, ownerReads, horseId) => (ownerReads ? <div>{field}
 
 const Field = ({ label, name, value, onChange, type = "text", placeholder, testid, ownerReads = false, horseId = null }) => withOwnerHint(
   <label className="block">
-    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">{label}</span>
+    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">{label}</span>
     <input
       type={type === "number" ? "text" : type}
       inputMode={type === "number" ? "decimal" : undefined}
@@ -254,7 +298,7 @@ const Field = ({ label, name, value, onChange, type = "text", placeholder, testi
 
 const TextArea = ({ label, name, value, onChange, placeholder, testid, rows = 3, ownerReads = false, horseId = null }) => withOwnerHint(
   <label className="block">
-    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">{label}</span>
+    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">{label}</span>
     <textarea
       rows={rows}
       value={value ?? ""}
@@ -267,7 +311,7 @@ const TextArea = ({ label, name, value, onChange, placeholder, testid, rows = 3,
 
 const Select = ({ label, name, value, onChange, options, testid }) => (
   <label className="block">
-    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 block mb-1">{label}</span>
+    <span className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted block mb-1">{label}</span>
     <select
       value={value ?? ""}
       onChange={(e) => onChange(name, e.target.value)}
@@ -303,7 +347,7 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
   const presets = SCHEDULE_PRESETS[section] || [];
   return (
     <div data-testid={testid} className="border border-equine-silver/10 rounded p-3 bg-equine-black/35">
-      <div className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 mb-2">
+      <div className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted mb-2">
         Schedule
       </div>
       <div className="flex flex-wrap gap-2 mb-3">
@@ -313,13 +357,13 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
             type="button"
             onClick={() => onPreset(preset.rows)}
             data-testid={`${testid}-preset-${preset.label.toLowerCase().replace(/[^a-z0-9]+/g, "-")}`}
-            className="min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-platinum/65 hover:text-equine-silver border border-equine-silver/15 px-3 py-2 rounded"
+            className="min-h-10 text-[11px] tracking-[0.14em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2 rounded"
           >
             {preset.label}
           </button>
         ))}
       </div>
-      <div className="text-[12px] text-equine-platinum/55 leading-relaxed">
+      <div className="text-[12px] text-equine-inkMuted leading-relaxed">
         Safe owner-facing shape:{" "}
         {section === "feeding"
           ? "{time, label, amount}"
@@ -334,7 +378,7 @@ const SchedulePresetPicker = ({ section, value, onPreset, testid }) => {
           ))}
         </div>
       ) : (
-        <div className="mt-3 text-[12.5px] text-equine-platinum/45">No schedule preset selected.</div>
+        <div className="mt-3 text-[12.5px] text-equine-inkMuted">No schedule preset selected.</div>
       )}
     </div>
   );
@@ -433,6 +477,19 @@ export default function CareLedgerTab({ horseId }) {
       .catch((e) => setErr(e?.response?.data?.detail || "Could not load Care Ledger."))
       .finally(() => setLoading(false));
   };
+  // C72: the server sends a "Care Ledger had" note only to barn management, who may dismiss it.
+  const dismissLedgerNote = async (section, field) => {
+    await api.post(`/horse-ledger/${horseId}/ledger-had/dismiss`, { section, field });
+    // A quiet reload: the page keeps its place instead of showing the loading state. The dismiss is done either
+    // way; a reload that fails falls back to the full one, never to "could not be dismissed".
+    try {
+      const r = await read(`/horse-ledger/${horseId}`);
+      setData(r.data);
+    } catch (e) {
+      refetch();
+    }
+  };
+  const renderTurnoutWithDismiss = (s) => renderTurnoutStructured(s, dismissLedgerNote);
 
   // WS-D4: when a queued daily check for this horse finishes sending, refetch
   // so the recent list shows it and the pending chip retires. Subscribed once
@@ -464,8 +521,8 @@ export default function CareLedgerTab({ horseId }) {
     }
   }, [ledgerShown]);
 
-  if (loading) return <div className="text-equine-platinum/60" data-testid="horse-ledger-loading">Loading Care Ledger…</div>;
-  if (err) return <div className="text-equine-platinum/70" data-testid="horse-ledger-error">{err}</div>;
+  if (loading) return <div className="text-equine-inkMuted" data-testid="horse-ledger-loading">Loading Care Ledger…</div>;
+  if (err) return <div className="text-equine-inkMuted" data-testid="horse-ledger-error">{err}</div>;
   if (!data) return null;
 
   const isOwner = data.view === "owner";
@@ -482,7 +539,7 @@ export default function CareLedgerTab({ horseId }) {
       <div className="flex items-center justify-between">
         <div>
           <div className="label-eyebrow">Care Ledger</div>
-          <div className="text-[12.5px] text-equine-platinum/55 mt-1">
+          <div className="text-[12.5px] text-equine-inkMuted mt-1">
             {isOwner
               ? "Owner view — the full ledger. Everything recorded about your horse is here (FD-2026-09-09-28)."
               : canEdit
@@ -496,7 +553,7 @@ export default function CareLedgerTab({ horseId }) {
               type="button"
               onClick={() => openDrawer("visibility_policy")}
               data-testid="horse-ledger-edit-visibility_policy"
-              className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/60 hover:text-equine-silver border border-equine-silver/15 px-3 py-1.5 rounded"
+              className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
             >
               Owner visibility
             </button>
@@ -504,7 +561,7 @@ export default function CareLedgerTab({ horseId }) {
               type="button"
               onClick={() => openDrawer("visibility_template")}
               data-testid="horse-ledger-edit-visibility_template"
-              className="text-[11px] tracking-[0.18em] uppercase text-equine-platinum/60 hover:text-equine-silver border border-equine-silver/15 px-3 py-1.5 rounded"
+              className="text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-1.5 rounded"
             >
               Barn template
             </button>
@@ -543,14 +600,7 @@ export default function CareLedgerTab({ horseId }) {
       <SectionShell id="stall_bedding" title={SECTION_LABELS.stall_bedding}
                     canEdit={(canEdit && !isOwner) || planEdits("stall_bedding")}
                     onEdit={() => openDrawer("stall_bedding")}>
-        {data.stall_bedding?.structured ? (
-          <>
-            <KV label="Stall" value={data.stall_bedding.structured.stall_number} />
-            <KV label="Bedding type" value={data.stall_bedding.structured.bedding_type} />
-            <KV label="Depth" value={data.stall_bedding.structured.bedding_depth_preference} />
-            <KV label="Banked" value={data.stall_bedding.structured.banked_bedding_required ? "Required" : "—"} />
-          </>
-        ) : (
+        {data.stall_bedding?.structured ? renderStallStructured(data.stall_bedding.structured, dismissLedgerNote) : (
           <KV label="Status" value="No structured bedding profile yet." />
         )}
       </SectionShell>
@@ -559,7 +609,7 @@ export default function CareLedgerTab({ horseId }) {
       <SectionShell id="turnout" title={SECTION_LABELS.turnout}
                     canEdit={(canEdit && !isOwner) || planEdits("turnout")}
                     onEdit={() => openDrawer("turnout")}>
-        <StructuredLegacyEnvelope envelope={data.turnout} renderStructured={renderTurnoutStructured} />
+        <StructuredLegacyEnvelope envelope={data.turnout} renderStructured={renderTurnoutWithDismiss} />
       </SectionShell>
 
       {/* Handling & Behavior — owners never see this section */}
@@ -589,7 +639,7 @@ export default function CareLedgerTab({ horseId }) {
                 <span className="text-equine-silver">
                   {eq.category}{eq.label ? ` — ${eq.label}` : ""}
                   {eq.status && eq.status !== "active" ? (
-                    <span className="ml-2 text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
+                    <span className="ml-2 text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted">
                       ({eq.status})
                     </span>
                   ) : null}
@@ -599,7 +649,7 @@ export default function CareLedgerTab({ horseId }) {
                     type="button"
                     onClick={() => openDrawer("equipment_edit", { equipment: eq })}
                     data-testid={`horse-ledger-equipment-edit-${eq.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Edit
                   </button>
@@ -629,7 +679,7 @@ export default function CareLedgerTab({ horseId }) {
                     type="button"
                     onClick={() => openDrawer("assignment_edit", { assignment: sp })}
                     data-testid={`horse-ledger-assignment-edit-${sp.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Edit
                   </button>
@@ -643,7 +693,7 @@ export default function CareLedgerTab({ horseId }) {
             type="button"
             onClick={() => openDrawer("assignment_new")}
             data-testid="horse-ledger-assignment-new"
-            className="mt-3 text-[11px] tracking-[0.18em] uppercase text-equine-platinum/55 hover:text-equine-silver"
+            className="mt-3 text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
           >
             + Assign provider to horse
           </button>
@@ -735,7 +785,7 @@ function ManagerPulse() {
     return (
       <div
         data-testid="horse-ledger-manager-pulse-error"
-        className="rounded-lg border border-equine-silver/15 bg-equine-silver/5 px-4 py-3 text-[12.5px] text-equine-platinum/65"
+        className="rounded-lg border border-equine-silver/15 bg-equine-silver/5 px-4 py-3 text-[12.5px] text-equine-inkMuted"
       >
         {err}
       </div>
@@ -751,7 +801,7 @@ function ManagerPulse() {
       <div className="flex items-center justify-between gap-3 mb-3">
         <div>
           <div className="label-eyebrow">Manager pulse</div>
-          <div className="text-[12px] text-equine-platinum/50 mt-1">
+          <div className="text-[12px] text-equine-inkMuted mt-1">
             Active care items by horse, sorted by severity and recency.
           </div>
         </div>
@@ -765,11 +815,11 @@ function ManagerPulse() {
           >
             <div className="flex items-center justify-between gap-3">
               <div className="text-[13px] text-equine-silver">{item.horse_name}</div>
-              <div className="text-[10.5px] tracking-[0.16em] uppercase text-equine-platinum/55">
+              <div className="text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted">
                 {item.top_severity}
               </div>
             </div>
-            <div className="text-[12px] text-equine-platinum/55 mt-1">
+            <div className="text-[12px] text-equine-inkMuted mt-1">
               {item.open_count} active · {item.urgent_count} urgent · {item.attention_count} attention
             </div>
           </div>
@@ -1245,7 +1295,7 @@ function VisibilityPolicyDrawer({ horseId, onClose, onSaved }) {
             eyebrow="Privacy · Care Ledger"
             onClose={() => editor.guardLeave(onClose)} onSave={save} saving={saving || editor.disabled} error={error}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
-      <p className="text-[12px] text-equine-platinum/60 leading-relaxed">
+      <p className="text-[12px] text-equine-inkMuted leading-relaxed">
         Since 10 Sep 2026 (FD-2026-09-09-28) the horse&apos;s owner reads the
         full ledger; this policy no longer narrows what the owner sees. It
         still shapes the care snapshot handed to a new owner in a passport
@@ -1352,7 +1402,7 @@ export function VisibilityTemplateDrawer({ onClose }) {
             saving={saving || editor.disabled} error={error}
             saveLabel={saving ? "Saving…" : "Save template"}>
       <CareEditorStatus editor={editor} /><fieldset disabled={saving || editor.busy || editor.pending || editor.locked}>
-      <p className="text-[12px] text-equine-platinum/60 leading-relaxed">
+      <p className="text-[12px] text-equine-inkMuted leading-relaxed">
         Set the default owner-visible fields for this barn, then apply it
         across the horse roster. The server still rejects staff-only keys
         and writes one per-horse policy row so owner reads stay unchanged.
@@ -1419,9 +1469,9 @@ const StatusBadge = ({ status }) => {
   const tone = ({
     ok:              "border-equine-lilac/40 text-equine-lilac",
     needs_attention: "border-equine-silver/40 text-equine-silver",
-    missed:          "border-equine-platinum/35 text-equine-platinum/80",
-    not_applicable:  "border-equine-silver/15 text-equine-platinum/55",
-  })[status] || "border-equine-silver/15 text-equine-platinum/55";
+    missed:          "border-equine-platinum/35 text-equine-inkMuted",
+    not_applicable:  "border-equine-silver/15 text-equine-inkMuted",
+  })[status] || "border-equine-silver/15 text-equine-inkMuted";
   return (
     <span
       className={`text-[10px] tracking-[0.16em] uppercase px-2 py-0.5 rounded border ${tone}`}
@@ -1448,7 +1498,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Daily checks</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45" data-testid="owner-reads-section">
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted" data-testid="owner-reads-section">
           The owner can read these
         </span>
       </div>
@@ -1457,7 +1507,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
       {isBlocked ? (
         <div
           data-testid="daily-check-experience-block"
-          className="mb-3 text-[12px] text-equine-platinum/70 border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
+          className="mb-3 text-[12px] text-equine-inkMuted border border-equine-silver/20 bg-equine-silver/5 px-3 py-2 rounded"
         >
           This horse requires{" "}
           <span className="uppercase tracking-[0.16em] text-equine-silver/90">
@@ -1480,7 +1530,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
               data-testid={`daily-check-quick-${a.type}`}
               className={`min-h-11 text-[11px] tracking-[0.18em] uppercase border px-3 py-2.5 rounded transition-colors ${
                 disabled
-                  ? "border-equine-silver/10 bg-equine-silver/0 text-equine-platinum/35 cursor-not-allowed"
+                  ? "border-equine-silver/10 bg-equine-silver/0 text-equine-inkMuted opacity-40 cursor-not-allowed"
                   : "border-equine-silver/25 bg-equine-silver/5 text-equine-silver/90 hover:bg-equine-silver/10"
               }`}
             >
@@ -1492,7 +1542,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
           type="button"
           onClick={() => onAddCheck("general")}
           data-testid="daily-check-quick-general"
-          className="min-h-11 text-[11px] tracking-[0.18em] uppercase text-equine-platinum/65 hover:text-equine-silver border border-equine-silver/15 px-3 py-2.5 rounded transition-colors"
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/15 px-3 py-2.5 rounded transition-colors"
         >
           + Note
         </button>
@@ -1504,7 +1554,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
 
       {/* Recent list */}
       {checks.length === 0 ? (
-        <div className="text-[12.5px] text-equine-platinum/55 italic"
+        <div className="text-[12.5px] text-equine-inkMuted italic"
              data-testid="daily-check-empty">
           No checks recorded yet today. Tap a chip above to record one.
         </div>
@@ -1515,7 +1565,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                 data-testid={`daily-check-row-${c.id}`}
                 className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px] py-2.5 border-b border-equine-silver/5 last:border-b-0">
               <div className="flex flex-wrap items-center gap-2 sm:gap-3 min-w-0">
-                <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/60 min-w-[68px]">
+                <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted min-w-[68px]">
                   {CHECK_TYPE_LABELS[c.check_type] || c.check_type}
                 </span>
                 <StatusBadge status={c.status} />
@@ -1523,7 +1573,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                   {c.ai_care_review ? "Report recorded " : ""}{fmtWhen(c.checked_at)}
                 </span>
                 {c.notes ? (
-                  <span className="basis-full sm:basis-auto text-equine-platinum/55 text-[12px] break-words"
+                  <span className="basis-full sm:basis-auto text-equine-inkMuted text-[12px] break-words"
                         data-testid={`daily-check-notes-${c.id}`}>
                     · {c.notes}
                   </span>
@@ -1540,7 +1590,7 @@ function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExpe
                   type="button"
                   onClick={() => onAmend(c)}
                   data-testid={`daily-check-amend-${c.id}`}
-                  className="self-start sm:self-auto min-h-11 px-3 text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 hover:text-equine-silver border border-equine-silver/10 rounded"
+                  className="self-start sm:self-auto min-h-11 px-3 text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink border border-equine-silver/10 rounded"
                 >
                   Amend
                 </button>
@@ -1793,7 +1843,7 @@ const SeverityBadge = ({ severity }) => {
     info:      "border-equine-lilac/40 text-equine-lilac",
     attention: "border-equine-silverBlue/45 text-equine-silverBlue",
     urgent:    "border-equine-silver/55 text-equine-silver",
-  })[severity] || "border-equine-silver/15 text-equine-platinum/55";
+  })[severity] || "border-equine-silver/15 text-equine-inkMuted";
   return (
     <span
       className={`text-[10px] tracking-[0.18em] uppercase px-2 py-0.5 rounded border ${tone}`}
@@ -1806,7 +1856,7 @@ const SeverityBadge = ({ severity }) => {
 
 const AlertStatusPill = ({ status }) => (
   <span
-    className="text-[10px] tracking-[0.16em] uppercase px-1.5 py-0.5 rounded bg-equine-silver/10 text-equine-platinum/75"
+    className="text-[10px] tracking-[0.16em] uppercase px-1.5 py-0.5 rounded bg-equine-silver/10 text-equine-inkMuted"
     data-testid={`alert-status-${status}`}
   >
     {ALERT_STATUS_LABELS[status] || status}
@@ -1838,7 +1888,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Alerts</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45" data-testid="owner-reads-section">
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted" data-testid="owner-reads-section">
           The owner can read these
         </span>
       </div>
@@ -1859,7 +1909,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
       {alerts.length === 0 ? (
         <div
           data-testid="alerts-empty"
-          className="text-[12.5px] text-equine-platinum/55 italic"
+          className="text-[12.5px] text-equine-inkMuted italic"
         >
           No active alerts.
         </div>
@@ -1872,13 +1922,13 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
               className="flex items-center justify-between gap-3 text-[13px] py-1.5 border-b border-equine-silver/5 last:border-b-0"
             >
               <div className="flex items-center gap-3 min-w-0 flex-wrap">
-                <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/60 min-w-[64px]">
+                <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted min-w-[64px]">
                   {ALERT_TYPE_LABELS[a.alert_type] || a.alert_type}
                 </span>
                 <SeverityBadge severity={a.severity} />
                 <AlertStatusPill status={a.status} />
                 {a.occurrence_count > 1 ? (
-                  <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55"
+                  <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted"
                         data-testid={`alert-count-${a.id}`}>
                     ×{a.occurrence_count}
                   </span>
@@ -1890,7 +1940,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                     type="button"
                     onClick={() => transition(a.id, { status: "acknowledged" })}
                     data-testid={`alert-ack-${a.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/65 hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Ack
                   </button>
@@ -1900,7 +1950,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                     type="button"
                     onClick={() => setDrawer({ alert: a, mode: "close" })}
                     data-testid={`alert-close-${a.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/65 hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Close
                   </button>
@@ -1909,7 +1959,7 @@ function AlertsSection({ horseId, alerts, role, onTransition }) {
                     type="button"
                     onClick={() => transition(a.id, { status: "open" })}
                     data-testid={`alert-reopen-${a.id}`}
-                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/65 hover:text-equine-silver"
+                    className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted hover:text-equine-ink"
                   >
                     Reopen
                   </button>
@@ -1976,16 +2026,35 @@ function AlertCloseDrawer({ horseId, alert, onClose, onSaved }) {
   );
 }
 
-function HistorySection({ horseId }) {
+const HISTORY_PAGE = 50;
+
+export function HistorySection({ horseId }) {
   const [items, setItems] = useState(null);
   const [error, setError] = useState(null);
+  const [more, setMore] = useState(false);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [moreFailed, setMoreFailed] = useState(false);
   useEffect(() => {
     let cancelled = false;
-    api.get(`/horse-ledger/${horseId}/history`, { params: { limit: 50 } })
-      .then((r) => { if (!cancelled) setItems(r.data.items || []); })
+    api.get(`/horse-ledger/${horseId}/history`, { params: { limit: HISTORY_PAGE } })
+      .then((r) => { if (!cancelled) { setItems(r.data.items || []); setMore((r.data.items || []).length >= HISTORY_PAGE); } })
       .catch((e) => { if (!cancelled) setError(e?.response?.data?.detail || "Could not load history."); });
     return () => { cancelled = true; };
   }, [horseId]);
+  // Daily checks fill a page in days; an older visit, and what an owner shared on it, stays reachable.
+  const showMore = async () => {
+    setLoadingMore(true); setMoreFailed(false);
+    try {
+      const r = await api.get(`/horse-ledger/${horseId}/history`, { params: { limit: HISTORY_PAGE, before: items[items.length - 1].ts } });
+      const older = r.data.items || [];
+      setItems((current) => [...current, ...older]);
+      setMore(older.length >= HISTORY_PAGE);
+    } catch {
+      setMoreFailed(true);
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   return (
     <section
@@ -1994,25 +2063,25 @@ function HistorySection({ horseId }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">History</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45" data-testid="owner-reads-section">
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted" data-testid="owner-reads-section">
           The owner can read these
         </span>
       </div>
       {error ? (
-        <div className="text-[12.5px] text-equine-platinum/85" data-testid="history-error">{error}</div>
+        <div className="text-[12.5px] text-equine-inkMuted" data-testid="history-error">{error}</div>
       ) : items === null ? (
-        <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid="history-loading">Loading…</div>
+        <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="history-loading">Loading…</div>
       ) : items.length === 0 ? (
-        <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid="history-empty">No history yet.</div>
+        <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="history-empty">No history yet.</div>
       ) : (
         <ul className="space-y-1">
           {items.map((it, idx) => (
             <li
               key={`${it.entry_type}-${it.id || idx}-${it.ts}`}
               data-testid={`history-entry-${it.entry_type}-${it.id || idx}`}
-              className="flex items-center gap-3 text-[12.5px] py-1 border-b border-equine-silver/5 last:border-b-0"
+              className={`flex items-center gap-3 text-[12.5px] py-1 border-b border-equine-silver/5 last:border-b-0${it.shared_words ? " flex-wrap" : ""}`}
             >
-              <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55 min-w-[80px]">
+              <span className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted min-w-[80px]">
                 {it.entry_type === "daily_check" ? "Check"
                   : it.entry_type === "alert"       ? "Alert"
                   : it.entry_type === "provider_visit" ? "Visit"
@@ -2024,16 +2093,32 @@ function HistorySection({ horseId }) {
                   : it.entry_type === "alert"
                   ? `${ALERT_TYPE_LABELS[it.alert_type] || it.alert_type} · ${SEVERITY_LABELS[it.severity] || it.severity} · ${it.status}`
                   : it.entry_type === "provider_visit"
-                  ? [it.provider_name, it.category, (it.services || []).join(", "),
+                  ? [visitBy(it), it.category, (it.services || []).join(", "),
                      it.follow_up?.due_date ? `Follow up by ${it.follow_up.due_date}` : ""].filter(Boolean).join(" · ")
                   : `${it.section}.${it.action}`}
               </span>
-              <span className="ml-auto text-[11.5px] text-equine-platinum/55 shrink-0">
+              <span className="ml-auto text-[11.5px] text-equine-inkMuted shrink-0">
                 {fmtDateTime(it.ts)}
               </span>
+              {it.shared_words && (
+                <div className="basis-full space-y-0.5 pb-1 text-equine-ivory" data-testid={`history-shared-words-${it.id}`}>
+                  {it.shared_words.service_performed && <div className="break-words">{it.shared_words.service_performed}</div>}
+                  {it.shared_words.remaining_work && <div className="break-words">Still to do: {it.shared_words.remaining_work}</div>}
+                  {it.shared_words.notes && <div className="whitespace-pre-wrap break-words">{it.shared_words.notes}</div>}
+                  <div className="text-[11.5px] text-equine-inkMuted">Shared by {it.shared_words.acting_for_minor ? "the owner's guardian" : "the owner"}</div>
+                </div>
+              )}
             </li>
           ))}
         </ul>
+      )}
+      {more && (
+        <div className="mt-2 flex items-center gap-3 flex-wrap">
+          <button type="button" className="btn-secondary min-h-11" disabled={loadingMore} onClick={showMore} data-testid="history-show-more">
+            {loadingMore ? "Loading..." : "Show more"}
+          </button>
+          {moreFailed && <span className="text-[12.5px] text-equine-clay" role="status" data-testid="history-more-error">Could not load more history.</span>}
+        </div>
       )}
     </section>
   );
@@ -2075,17 +2160,17 @@ function OwnerRequestsSection({ horseId }) {
     >
       <div className="flex items-center justify-between mb-3">
         <div className="label-eyebrow">Owner requests</div>
-        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-platinum/45">
+        <span className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted">
           Manager + admin
         </span>
       </div>
       <CareEditorStatus editor={editor} />
       {error ? (
-        <div className="text-[12.5px] text-equine-platinum/85" data-testid="owner-requests-error">{error}</div>
+        <div className="text-[12.5px] text-equine-inkMuted" data-testid="owner-requests-error">{error}</div>
       ) : items === null ? (
-        <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid="owner-requests-loading">Loading…</div>
+        <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="owner-requests-loading">Loading…</div>
       ) : items.length === 0 ? (
-        <div className="text-[12.5px] text-equine-platinum/55 italic" data-testid="owner-requests-empty">No owner requests yet.</div>
+        <div className="text-[12.5px] text-equine-inkMuted italic" data-testid="owner-requests-empty">No owner requests yet.</div>
       ) : (
         <ul className="space-y-2">
           {items.map((r) => (
@@ -2095,7 +2180,7 @@ function OwnerRequestsSection({ horseId }) {
               className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-[13px] py-1.5 border-b border-equine-silver/5 last:border-b-0"
             >
               <div className="min-w-0">
-                <div className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55">
+                <div className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted">
                   {r.request_type} · {r.preferred_contact}
                 </div>
                 <div className="text-equine-silver/85 truncate">{r.message}</div>

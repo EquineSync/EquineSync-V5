@@ -24,7 +24,7 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
-from core import barn_scope
+from core import barn_clock, barn_scope
 from core.account_context import standalone_owner_membership_from_user
 from core.account_memberships import backfill_account_memberships_from_users
 from core.tenancy import write_barn_profile
@@ -113,11 +113,15 @@ async def create_own_barn(db, user: Dict[str, Any], *, name: str, facility_type:
     if user.get("pending_barn_create_id"): raise HTTPException(409, "A previous facility creation requires a verified outcome.")
     barn_id = f"barn_{uuid.uuid4().hex[:10]}"
     now = _now()
+    # The creator's browser sends this. With none the server can read, none is stored: a stored zone says someone chose it,
+    # and the barn then reads as the default while setup can still suggest one.
+    zone = (timezone_name or "").strip()
+    chosen_zone = {"timezone": zone} if barn_clock.valid_timezone(zone) else {}
     if te.CURRENT.get():
         await te.update_one(db, 'users', {'id': user['id'], 'workspace': WORKSPACE_PRIVATE}, {'$set': {'pending_barn_create_id': te.CURRENT.get(), 'barn_creation_intent': {'command_id': next(iter(te.canonical_marker({}))), 'barn_id': barn_id}}})
     await write_barn_profile(db, barn_id, {
         "name": name, "facility_type": kind, "disciplines": [], "address": "",
-        "timezone": (timezone_name or "America/New_York").strip() or "America/New_York",
+        **chosen_zone,
         "contact_email": user.get("email") or "", "contact_phone": "", "logo_url": "", "banner_url": "",
         "status": "active", "created_by": user.get("id"), "created_at": now, "source": "self_serve_signup",
     })

@@ -138,8 +138,8 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
         from core.ai_shift_briefings import current_briefing_actor
         await current_briefing_actor(db, actor)
     if job.get("source_type") == "cited_summary":
-        from core.ai_cited_summaries import current_summary_actor
-        await current_summary_actor(db, actor, (job.get("cited_summary_context") or {}).get("kind"))
+        from core.ai_cited_summaries import current_summary_reader
+        await current_summary_reader(db, actor, job)
     if job.get("source_type") == "agreement_explanation":
         from core.agreement_explanations import current_explanation_actor
         explained = (job.get("agreement_explanation_context") or {}).get("version_id")
@@ -183,7 +183,7 @@ writer atomically with HTTP delivery. Cancellation alone is not disposal.
     if job.get("source_type") == "shift_briefing":
         await current_briefing_actor(db, actor)
     if job.get("source_type") == "cited_summary":
-        await current_summary_actor(db, actor, (job.get("cited_summary_context") or {}).get("kind"))
+        await current_summary_reader(db, actor, latest_job)
     if job.get("source_type") == "agreement_explanation":
         await current_explanation_actor(db, actor, explained)
     if job.get("source_type") == "equipment_comparison":

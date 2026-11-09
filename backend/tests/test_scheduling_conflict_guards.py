@@ -214,7 +214,7 @@ def test_medication_log_patch_rejects_overlap_and_accepts_explicit_override(
     blocked = client.patch(
         f"/api/medication-logs/{second.json()['id']}",
         headers=headers,
-        json={"scheduled_time": _iso_at(11)},
+        json={"scheduled_time": _iso_at(11), "reason": "moved to the morning round"},
     )
     assert blocked.status_code == 409
     assert blocked.json()["detail"]["overlaps"][0]["id"] == first.json()["id"]
@@ -222,7 +222,7 @@ def test_medication_log_patch_rejects_overlap_and_accepts_explicit_override(
     accepted = client.patch(
         f"/api/medication-logs/{second.json()['id']}",
         headers=headers,
-        json={"scheduled_time": _iso_at(11), "allow_schedule_conflict": True},
+        json={"scheduled_time": _iso_at(11), "allow_schedule_conflict": True, "reason": "moved to the morning round"},
     )
     assert accepted.status_code == 200, accepted.text
     assert accepted.json()["schedule_conflict_state"] == "override_accepted"

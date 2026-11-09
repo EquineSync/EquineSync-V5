@@ -132,7 +132,7 @@ def test_both_acceptance_paths_hold_and_a_retry_finishes_the_hold():
     # The single-step hold comes after the equipment move and the audit row.
     assert single.index("hold_prior_owner_grants(") > single.index('action="horse_transfer.accepted"')
     # The staged retry with the same request finishes the hold before returning.
-    early = staged.split("accepted.get(\"request_id\") == request_id:", 1)[1].split("return _view(user, transfer)", 1)[0]
+    early = staged.split("accepted.get(\"request_id\") == request_id:", 1)[1].split("return await _view(user, transfer)", 1)[0]
     assert "await _finish_grant_hold(transfer, user)" in early
 
 

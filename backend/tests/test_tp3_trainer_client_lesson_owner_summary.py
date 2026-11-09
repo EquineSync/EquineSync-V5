@@ -108,6 +108,12 @@ class _Collection:
 
 
 class _FakeDB:
+    def __getattr__(self, name):   # the minor-owner check reads people's records; nobody here has one
+        return _Collection([])
+
+    def __getitem__(self, name):
+        return getattr(self, name)
+
     def __init__(self):
         self.horses = _Collection([
             {"id": "horse-owned", "barn_id": "barn-1", "name": "Valencia", "owner_id": "owner-1", "status": "active"},

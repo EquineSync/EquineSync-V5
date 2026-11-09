@@ -47,7 +47,7 @@ from typing import Any, Dict, List, Literal, Optional
 
 from core.finance_editor_commands import stamp_creation, proven_update, assert_source_record
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 from core import audit
 from core.billing_access import require_not_minor
@@ -145,9 +145,9 @@ class ConnectOnboardingIn(BaseModel):
 class LineItemIn(BaseModel):
     model_config = ConfigDict(extra="allow")
     description: Optional[str] = None
-    quantity: Optional[float] = None
-    unit_amount: Optional[float] = None
-    amount: Optional[float] = None
+    quantity: Optional[FiniteFloat] = None
+    unit_amount: Optional[FiniteFloat] = None
+    amount: Optional[FiniteFloat] = None
 
 
 class ProviderInvoiceCheckoutIn(BaseModel):
@@ -174,8 +174,8 @@ class ProviderInvoiceIn(BaseModel):
     visit_id: Optional[str] = Field(None, min_length=1, max_length=64)
     due_date: Optional[str] = None
     notes: Optional[str] = None
-    discount: float = 0.0
-    tax_rate: float = 0.0
+    discount: FiniteFloat = 0.0
+    tax_rate: FiniteFloat = 0.0
     payee: Optional[PayeeIn] = None
 
 
@@ -247,8 +247,8 @@ class RecurringIn(BaseModel):
     horse_id: str
     description: Optional[str] = Field(None, max_length=120)
     items: List[LineItemIn]
-    discount: float = 0
-    tax_rate: float = 0
+    discount: FiniteFloat = 0
+    tax_rate: FiniteFloat = 0
     cadence: Literal["monthly", "weekly"] = "monthly"
     day_of_month: int = Field(1, ge=1, le=28)
     weekday: Literal["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"] = "monday"
@@ -577,7 +577,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             return
         now = _now()
         for uid in recipients:
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": uid, "event_id": invoice["id"],
                 "event_type": f"provider_invoice.{stage}", "category": "billing",
                 "title": text["title"], "summary": text["summary"],
@@ -1145,8 +1146,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if changed.matched_count != 1: return ledger.STATUS_FAILED, f"invoice_changed_during_return {invoice_id}", invoice_id
         paid_by = (existing.get("checkout_payer") or {}).get("by")
         for payer_user_id in sorted({*(await _payer_recipients(existing)), *([paid_by] if paid_by else [])}):
-            await db.notifications.insert_one({
-                "id": str(uuid.uuid4()), "user_id": payer_user_id, "event_id": invoice_id,
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
+                "id": str(uuid.uuid4()), "user_id": payer_user_id, "event_id": invoice_id, "barn_id": existing.get("barn_id"),
                 "event_type": "provider_invoice.payment_returned", "category": "billing",
                 "title": f"Bank transfer returned for {existing.get('provider_name') or 'a provider'} invoice",
                 "summary": (f"Your bank transfer for the {existing.get('provider_name') or 'provider'} invoice was returned unpaid. "

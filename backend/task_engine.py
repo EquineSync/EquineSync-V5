@@ -12,7 +12,9 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException, Depends, Query, Request
 from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any, Literal
-from datetime import datetime, timezone, timedelta
+from datetime import date, datetime, timezone, timedelta
+from datetime import time as dt_time
+import math
 import uuid
 import logging
 
@@ -70,6 +72,80 @@ _OWNER_SNAPSHOT_FACTS = ("title", "priority", "scheduled_at", "outcome", "comple
 
 # What "Show notes" adds to an event: only text typed when it happened (core.care_note_release.event_texts). The
 # task's title and payload were written when the task was made, often long before, so they keep the held view's rules.
+
+
+# FF-06-R003: when the work itself happened, where the event carries it (a device's or a member's report of the
+# completion); otherwise the event is its own occurrence and happened when it was entered. A reported time is
+# client-typed, so it is believed only within HAPPENED_WINDOW before the entry (an offline device syncing late), never
+# after it: a fast clock or a typo cannot pin an item above everything or bury it, and the entry stands instead.
+_HAPPENED_AT_KEYS = ("completed_at", "performed_at")
+HAPPENED_WINDOW = timedelta(days=30)
+
+
+def _instant(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value.strip():
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else None
+
+
+def timeline_order(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """FF-06-R003: Activity & History in the order things happened. Each item gains ``happened_at`` (the work's own
+    time where the event carries one, else its entry), ``entered_at`` (when it was recorded) and ``time_known``.
+    Ordered by happened, then entered, then the stable id, all newest first; an item whose time cannot be read is
+    kept (never a failed list), labelled unknown and ordered after the others by entry, then id."""
+    known, unknown = [], []
+    for event in items:
+        snap = event.get("payload_snapshot") or {}
+        entered = _instant(event.get("occurred_at"))
+        reported = next((t for t in (_instant(snap.get(k)) for k in _HAPPENED_AT_KEYS) if t), None)
+        # Without a server time to bound it, a reported time is not believed: the item is unknown, not dated by it.
+        believable = reported and entered is not None and entered - HAPPENED_WINDOW <= reported <= entered
+        # A life fact states its own day (core.horse_history), which may be years before it was recorded.
+        happened = _instant(event.get("asserted_at")) or (reported if believable else entered)
+        row = {**event, "entered_at": event.get("occurred_at") if entered else None,
+               "happened_at": happened.isoformat() if happened else None, "time_known": happened is not None}
+        (known if happened else unknown).append((happened, entered, str(event.get("id") or ""), row))
+    floor = datetime.min.replace(tzinfo=timezone.utc)
+    known.sort(key=lambda t: (t[0], t[1] or floor, t[2]), reverse=True)
+    unknown.sort(key=lambda t: (t[1] or floor, t[2]), reverse=True)
+    return [t[3] for t in known] + [t[3] for t in unknown]
+
+
+FILTERED_READ_LIMIT = 5000
+
+
+def _history_span(from_date: Optional[str], to_date: Optional[str], zone) -> Optional[tuple]:
+    """FF-06-R003 (founder C82): inclusive barn-local dates as the UTC instants they cover, end exclusive, and the last
+    instant an entry for them could have been made. Either end may be left open. A bad date is refused rather than
+    read as no filter."""
+    if not from_date and not to_date:
+        return None
+    try:
+        first = date.fromisoformat(from_date) if from_date else None
+        last = date.fromisoformat(to_date) if to_date else None
+        if first and last and first > last:
+            raise HTTPException(422, "from cannot be after to")
+        start = local_day_bounds(datetime.combine(first, dt_time(12), zone), zone)[0] if first else datetime.min.replace(tzinfo=timezone.utc)
+        end = local_day_bounds(datetime.combine(last, dt_time(12), zone), zone)[1] if last else datetime.now(timezone.utc) + timedelta(days=1)
+        return start, end, end + HAPPENED_WINDOW
+    except (ValueError, OverflowError):   # a date at the calendar's edge has no instants, so it is refused too
+        raise HTTPException(422, "from and to are dates (YYYY-MM-DD)") from None
+
+
+def _page(items: List[Dict[str, Any]], span: Optional[tuple], cap: int, unread: bool) -> Dict[str, Any]:
+    """The items inside the span, up to the cap; an item with no known time cannot be said to be inside it, so it is
+    left out. ``more`` says the dates hold more than this: unread is true when the read itself stopped short."""
+    if span is None:
+        return {"items": items[:cap]}
+    kept = [e for e in items if e.get("time_known") and span[0] <= _instant(e.get("happened_at")) < span[1]]
+    page: Dict[str, Any] = {"items": kept[:cap]}
+    if unread or len(kept) > cap:
+        page["more"] = True
+    return page
 
 
 def owner_timeline_view(event: Dict[str, Any], show_notes: bool = False) -> Dict[str, Any]:
@@ -169,7 +245,7 @@ class TaskTemplateIn(BaseModel):
             rrulestr(v if v.upper().startswith("RRULE") else f"RRULE:{v}",
                      dtstart=datetime.now(timezone.utc))
         except Exception as exc:
-            raise ValueError(f"Invalid RRULE: {exc}") from exc
+            raise ValueError("That repeat rule isn't valid.") from exc
         return v
 
 
@@ -341,11 +417,12 @@ class TaskEngine:
         await self.db.farrier_history.create_index([("linked_task_id", 1)])
         from core import care_task_reassignment
         await care_task_reassignment.ensure_indexes(self.db)  # FF-21-R003 planned carries
-        # FF-09-R010: one closing completion per task. Built last, and only
-        # where the lane is on, so a switched-off environment boots unchanged.
+        # FF-09-R010, FF-10-R002: one closing completion per task and one log per dose. Built switch or no switch, as a
+        # dose takes the claim either way. Both are partial, so rows that carry no claim can't fail the build. Only the
+        # lane's own switch makes a failure stop what follows: a switched-off environment boots as it did.
         from core import care_task_outcomes
-        if care_task_outcomes.enabled():
-            await care_task_outcomes.ensure_claim_index(self.db, strict=True)
+        await care_task_outcomes.ensure_claim_index(self.db, strict=care_task_outcomes.enabled())
+        await care_task_outcomes.ensure_med_occurrence_index(self.db)
         # FF-21-R002: find a moved occurrence by where it began, without a scan.
         from core import care_recurrence
         if care_recurrence.enabled():
@@ -623,6 +700,21 @@ class TaskEngine:
     # denormalized projections for read-paths that haven't migrated yet.
 
     @staticmethod
+    def _require_finite_cost(task: dict, body: CompleteBody) -> None:
+        """A vet or farrier record reads this cost on done or partial, and float() takes "inf" and "NaN" from a dict body. It's checked
+        before the completion is written, as is an integer too large for a float. Anything else float() can't read, such as a word, keeps its old path: the record is dropped and the completion stands."""
+        if task.get("category") not in ("vet", "farrier") or body.outcome not in ("done", "partial"):
+            return
+        try:
+            cost = float((body.payload_actual or {}).get("cost") or 0)
+        except (TypeError, ValueError):
+            return
+        except OverflowError:
+            cost = math.inf
+        if not math.isfinite(cost):
+            raise HTTPException(422, "cost must be a number")
+
+    @staticmethod
     def _build_vet_record(task: dict, body: CompleteBody, completion_id: str, barn_id: str) -> dict:
         pa = body.payload_actual or {}
         snap = task.get("payload") or {}
@@ -729,6 +821,9 @@ class TaskEngine:
         try:
             if cat == "vet" and body.outcome in ("done", "partial"):
                 rec = self._build_vet_record(task, body, completion["id"], barn_id)
+                # FF-06-R008 and 14d: the person who completed the visit recorded it, as they were then.
+                from core.authorship import author_snapshot  # read when used: harnesses load task_engine with admitted sources only
+                rec.update(await author_snapshot(self.db, user, barn_id=barn_id))
                 await self.db.vet_records.insert_one(rec)
                 side_effects["vet_record_id"] = rec["id"]
                 side_effects["cost"] = rec["cost"]
@@ -765,7 +860,13 @@ class TaskEngine:
     async def complete_task(self, task_id: str, body: CompleteBody, user: dict,
                             tenant_id: str = DEFAULT_TENANT_ID, *, turnout_review=None,
                             server_minted_key: bool = False) -> dict:
-        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1})
+        category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": resolve_barn_id(user)}, {"category": 1, "linked_horse_ids": 1, "window_start": 1, "scheduled_at": 1})
+        from core import care_instruction_reviews  # FF-08-R005 / C65: an unreviewed urgent change holds "done"
+        if category_row and care_instruction_reviews.enabled() and not await self.db.task_completions.find_one(
+                {"task_id": task_id, "tenant_id": tenant_id, "client_completion_id": body.client_completion_id}, {"_id": 1}):
+            await care_instruction_reviews.require_reviewed(self.db, user, resolve_barn_id(user),
+                                                            category_row.get("linked_horse_ids") or [], body.outcome,
+                                                            body.completed_at, category_row)
         if body.turnout_source_version is not None or (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import record
             return await record(self, task_id, body, user, tenant_id, review=turnout_review)
@@ -790,6 +891,8 @@ class TaskEngine:
                 from core.field_reliability import require_replay_author
                 require_replay_author(existing, "completed_by_user_id", user)
             return {"task": task, "completion": existing, "deduped": True}
+
+        self._require_finite_cost(task, body)
 
         # FF-21-R004 (CARE_TASK_OUTCOMES_ENABLED): partial is not done.
         from core import care_task_outcomes
@@ -842,10 +945,11 @@ class TaskEngine:
         if canonical:
             return await _as_duplicate(canonical)
 
-        if honest and not stays_open:
-            # FF-09-R010: one closing completion per task, enforced by the index.
-            await care_task_outcomes.ensure_claim_index(self.db)
-            completion[care_task_outcomes.CLAIM_FIELD] = task_id
+        if (honest or task.get("category") == "medication") and not stays_open:
+            # FF-09-R010: one closing completion per task, enforced by the index. A dose takes it whatever the
+            # switch says (FF-10-R002): it is the one record two people must never both commit.
+            if await care_task_outcomes.ensure_claim_index(self.db):
+                completion[care_task_outcomes.CLAIM_FIELD] = task_id
         try:
             await self.db.task_completions.insert_one(completion)
         except DuplicateKeyError as error:
@@ -883,6 +987,11 @@ class TaskEngine:
         # follow-up auto-scheduling). Side-effect outputs ride along on the event.
         # A partial progress record runs none: they run once, when the task closes.
         side_effects = {} if stays_open else await self._post_complete_hooks(task, body, completion, user, tenant_id)
+        from core import care_rehab_limits  # FF-10-R007: what was observed, against the limits in force
+        limits_check = await care_rehab_limits.after_completion(self.db, task, completion, user,
+                                                                closing=not stays_open)
+        if limits_check is not None:
+            completion["limits_check"] = limits_check
 
         if stays_open:
             event_type = care_task_outcomes.PARTIAL_EVENT
@@ -1040,6 +1149,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                               _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_lead(user)  # audit batch 3: management or a trainer
         doc = body.model_dump()
+        from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
+        doc["payload_defaults"] = care_rehab_limits.check_authored_limits(user, doc.get("category"),
+                                                                          doc.get("payload_defaults"))
         doc.update({
             "id": new_id(),
             "tenant_id": DEFAULT_TENANT_ID,
@@ -1068,6 +1180,9 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         if "care_instruction_binding_id" in existing:
             raise HTTPException(409, "Care instruction templates require a participating revision writer")
         updates = body.model_dump()
+        from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
+        updates["payload_defaults"] = care_rehab_limits.check_authored_limits(
+            user, updates.get("category"), updates.get("payload_defaults"), existing.get("payload_defaults"))
         updates["updated_at"] = iso(now_utc())
         from core import care_recurrence
         op: Dict[str, Any] = {"$set": updates}
@@ -1156,6 +1271,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             q["assignee_user_id"] = assignee_user_id
         if priority:
             q["priority"] = priority
+        from core.horse_scope import fence_clause   # FD-27: nothing for a horse whose owner removed the reader
+        fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
+        if fence:
+            q = {"$and": [q, fence]}
         items = await db.tasks.find(q, {"_id": 0}).sort("scheduled_at", 1).to_list(min(limit, 1000))
         # lazy status derivation
         now = now_utc()
@@ -1165,6 +1284,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             items = [t for t in items if t["status"] == status_]
         from core import recovery_turnout
         items = await recovery_turnout.decorate(db, {**user, "barn_id": barn_id}, items)
+        from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
+        items = await care_rehab_limits.decorate(db, user, barn_id, items)
         return {"items": items, "total": len(items)}
 
     @router.get("/tasks/{task_id}/completion-receipts/{completion_id}")
@@ -1210,11 +1331,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
         tz = await barn_zone(db, barn_id)
         start, end = local_day_bounds(anchor, tz)
+        from core.horse_scope import fence_clause   # FD-27: nothing for a horse whose owner removed the reader
+        fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
         items = await db.tasks.find(
             {
                 "tenant_id": DEFAULT_TENANT_ID,
                 "barn_id": barn_id,
                 "scheduled_at": {"$gte": iso(start), "$lt": iso(end)},
+                **fence,
             },
             {"_id": 0},
         ).sort("scheduled_at", 1).to_list(1000)
@@ -1226,11 +1350,14 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 "barn_id": barn_id,
                 "scheduled_at": {"$lt": iso(start)},
                 "status": {"$nin": ["completed", "skipped", "cancelled"]},
+                **fence,
             },
             {"_id": 0},
         ).sort("scheduled_at", 1).to_list(500)
         for t in items + overdue_prior:
             t["status"] = engine._derive_status(t, now)
+        from core import care_rehab_limits  # FF-10-R007: the limits in force, read now
+        await care_rehab_limits.decorate(db, user, barn_id, items + overdue_prior)
 
         groups = {
             "overdue_critical": [],
@@ -1285,6 +1412,8 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             raise HTTPException(409, {"code": "schedule_conflict_review_required", **conflict})
         if conflict["state"] == "override_accepted" and not (body.conflict_override_reason or "").strip():
             raise HTTPException(422, "Scheduling over a conflict needs its reason")
+        from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
+        payload = care_rehab_limits.check_authored_limits(user, body.category, body.payload)
         doc = {
             "id": new_id(),
             "tenant_id": DEFAULT_TENANT_ID,
@@ -1307,7 +1436,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             "window_minutes_after": body.window_minutes_after,
             "priority": body.priority,
             "status": "scheduled",
-            "payload": body.payload,
+            "payload": payload,
             "notes": body.notes,
             "client_completion_id": None,
             "created_at": iso(now_utc()),
@@ -1383,6 +1512,10 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
         for f in ("title", "assignee_user_id", "assignee_role", "priority", "notes", "payload"):
             if f in data and data[f] is not None:
                 updates[f] = data[f]
+        if "payload" in updates:
+            from core import care_rehab_limits  # FF-10-R007: rehab limits come from whoever manages stall rest
+            updates["payload"] = care_rehab_limits.check_authored_limits(
+                user, existing.get("category"), updates["payload"], existing.get("payload"))
         op: Dict[str, Any] = {"$set": updates}
         if unset:
             op["$unset"] = unset
@@ -1497,8 +1630,13 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                               account_id: Optional[str] = None,
                               limit: int = 100,
                               owner_view: bool = False,
-                              notes: bool = False):
+                              notes: bool = False,
+                              from_date: Optional[str] = Query(None, alias="from"),
+                              to_date: Optional[str] = Query(None, alias="to")):
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        from core.horse_scope import fenced_horse_ids   # FD-27: a removed custodian gets the same 404 as any other horse
+        if horse_id in await fenced_horse_ids(db, user, barn_id):
+            raise HTTPException(404, "Horse not found")
         q: Dict[str, Any] = {
             "tenant_id": DEFAULT_TENANT_ID,
             "barn_id": barn_id,
@@ -1512,25 +1650,48 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                 raise HTTPException(404, "Horse not found")
             owner_view = True
         owner = owner_view or user.get("role") == "horse_owner"
-        wide = False
+        wide = speaks = False
+        horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0})
         if owner:
             from core.care_item_instructions import speaks_for_horse
             from core.provider_lessee_reads import is_active_lessee
-            horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0})
-            wide = bool(horse) and (await speaks_for_horse(db, user, horse, barn_id)
-                                    or await is_active_lessee(db, user, horse))
+            speaks = bool(horse) and await speaks_for_horse(db, user, horse, barn_id)
+            wide = speaks or (bool(horse) and await is_active_lessee(db, user, horse))
+        zone = await barn_zone(db, barn_id)
+        span = _history_span(from_date, to_date, zone)
+        if span:   # an entry is never before the work it records, and at most HAPPENED_WINDOW after it
+            q["occurred_at"] = {"$gte": span[0].isoformat(), "$lt": span[2].isoformat()}
         if owner and wide:  # the owner side: every task and what happened to it
             q["event_type"] = {"$in": sorted(OWNER_TIMELINE_EVENT_TYPES)}
             q["category"] = {"$in": list(CATEGORIES)}  # task categories only, never an internal stream
         elif owner:  # a rider who only rides, or another owner-view reader, keeps the curated view
             q["event_type"] = {"$in": list(OWNER_VISIBLE_EVENT_TYPES)}
             q["category"] = {"$in": list(OWNER_VISIBLE_CATEGORIES)}
-        items = await db.task_events.find(q, {"_id": 0}).sort("occurred_at", -1).to_list(min(limit, 500))
+        # The newest `limit` entries (by when they were recorded, the id breaking ties), then ordered by when each
+        # happened (FF-06-R003). The window counts entries: a device syncing many late completions can push earlier
+        # entries past the limit.
+        # With dates, the cap applies after the filter: the window holds later entries too, and capping first would
+        # lose the very days asked for on a busy horse.
+        cap = 500 if span else min(limit, 500)
+        reading = FILTERED_READ_LIMIT if span else cap
+        items = await db.task_events.find(q, {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(reading)
+        unread = bool(span) and len(items) == reading
+        # Founder C82: identity, passport and lifecycle events join the history, for staff and the owner side. Staff
+        # get the reason; a lessee or a rider on the curated view does not get these (core/horse_history).
+        from core import horse_history
+        staff_read = barn_scope.is_barn_staff(user)
+        joined = []
+        if horse and (not owner or speaks or staff_read):   # only a horse of this barn: staff reach here for any id
+            joined = await horse_history.events(db, horse_id=horse_id, barn_id=barn_id, zone=zone, staff=not owner,
+                                                passport_reader=barn_scope.is_barn_management(user))
         # "Show notes" is the owner side's (founder Q2); a rider who only rides keeps the curated view.
         if not owner:
-            return {"items": items}
+            return {**_page(timeline_order([*items, *joined]), span, cap, unread), "barn_timezone": zone.key}
         from core import care_note_release
-        out = {"items": [owner_timeline_view(e, show_notes=notes and wide) for e in items]}
+        # Ordered after the owner's view, so a time typed on an event owners never saw does not reach them (T4).
+        out = _page(timeline_order([*(owner_timeline_view(e, show_notes=notes and wide) for e in items), *joined]),
+                    span, cap, unread)
+        out["barn_timezone"] = zone.key   # days and times read on the barn's clock, as the dates are filtered (C82)
         if wide and care_note_release.enabled():
             out["notes_available"] = True  # said only when true: a dormant response is shaped as before
         return out

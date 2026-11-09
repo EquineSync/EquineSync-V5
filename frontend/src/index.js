@@ -5,10 +5,13 @@ import ReactDOM from "react-dom/client";
 import "@/index.css";
 import App from "@/App";
 import { pinShellViewport } from "@/native/shellViewport";
+import { followBootScreenForSystemBars } from "@/native/systemBars";
 
 initAnalytics();
 // Inside the Capacitor shell: no auto-zoom on input focus (G4, 13 Oct 2026).
 pinShellViewport();
+// Inside the Capacitor shell: light bar icons through the boot screen, then dark icons where the page draws under the bars (9 Nov 2026).
+followBootScreenForSystemBars();
 
 // The error's message and stack stay with Sentry; analytics records only that
 // an error screen was shown.

@@ -51,7 +51,7 @@ from fastapi import HTTPException
 from core import provider_features
 from core import provider_messaging as pm
 from core.account_memberships import principal_is_current
-from core.horse_ledger_grants import is_removed_custodian
+from core.horse_ledger_grants import FENCE_FIELDS, is_removed_custodian
 from core.leasee_grants import TRAINER_FIELDS, is_owner_of
 from core.minor_communication import resolve_minor_recipients
 from core.provider_access import is_provider_user, provider_grants
@@ -152,7 +152,7 @@ async def apply_template(db, user, *, template_id: str, horse_id: str, day: str,
         raise HTTPException(422, "Assign each task item, and only task items, to someone.")
     people = set(assignments.values())
     # The provider's horse view drops the barn's access bookkeeping, so read the fence from the horse row.
-    fence = await db.horses.find_one({"id": horse["id"]}, {"_id": 0, "removed_custodian_user_ids": 1}) or {}
+    fence = await db.horses.find_one({"id": horse["id"]}, {"_id": 0, **FENCE_FIELDS}) or {}
     if any(is_removed_custodian({"id": p}, fence) for p in people):
         raise HTTPException(403, "An assignee was removed from this horse by its owner.")
     if people - allowed:

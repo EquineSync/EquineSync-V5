@@ -4,7 +4,8 @@ behind PROVIDER_FEATURES=visit_requests (accepting also needs provider_visits).
 A visit request is never an access request (core/provider_client_requests.py
 handles those): the provider must already hold a grant on every requested
 horse. The horse's owner side (a direct owner or an owner-record person; a
-minor owner's guardian only once ``GUARDIAN_VISIT_REQUEST_SCOPE`` is named), or
+minor owner's guardian through a standing link that grants ``GUARDIAN_VISIT_REQUEST_SCOPE``, while
+``PROVIDER_FEATURES`` names ``guardian_visit_requests``: founder C20, 8 Nov 2026), or
 the barn's management in the horse's barn, asks a provider for a service, with preferred timing (the visit timing shapes:
 exact, window or day) and a date by which to answer. The provider accepts,
 which plans the visit (core/provider_visits.plan, once, under the operation id
@@ -17,7 +18,15 @@ does (routes/provider_visits.py). A request comes from an adult; when the
 provider's grant hides the owner's identity, the requester's name is withheld.
 A visit planned by an accept that never finished is cancelled when the request
 is withdrawn or declined, or when a retried accept finds it closed (expired
-included); nothing cancels it on expiry alone.
+included), or when a guardian's request is closed because its asker no longer
+speaks for its horses (``closed``, below); nothing cancels it on expiry alone.
+
+**A guardian's request** (founder C20, 8 Nov 2026; behind ``guardian_visit_requests``). A minor owner's guardian
+asks as the owner side through a standing link granting ``GUARDIAN_VISIT_REQUEST_SCOPE``, for a ward known to be
+a minor. The row records ``requested_through`` ``guardian``. It stays theirs only while they still speak for every
+horse on it; once they don't (a link suspended, disputed, expired or restricted since, a horse moved, or the
+switch off), the provider finds it ``closed`` the next time they list or answer it (audited, and any unfinished
+planned visit cancelled). Closing is final: a guardian standing again asks again.
 
 **A barn's request** (Care's grouped provider visits, FF-10; contract agreed by
 Providers, Care and the lead, 1 Nov 2026). A request made by the barn's
@@ -57,7 +66,7 @@ from fastapi import HTTPException
 from core import provider_features
 from core import provider_visits as pv
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core.minor_communication import resolve_minor_recipients
+from core.care_item_instructions import stopped_as_a_minor
 from core.provider_access import grant_redactions, is_provider_user, provider_grants, require_provider_horse_access
 from core.tenancy import resolve_barn_id
 
@@ -66,12 +75,27 @@ COLLECTION = "provider_visit_requests"
 MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")
 MAX_RESPOND_DAYS = 30
 OPEN, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "open", "accepted", "declined", "withdrawn", "expired"
+CLOSED = "closed"   # a guardian's open request whose asker no longer speaks for its horses (C20; fails closed)
+SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/account_lifecycle.py
 OWNER, MANAGEMENT = "owner", "management"   # requested_as
 SOURCE_KINDS = ("care_group_visit",)
 # The minor_safety authority scope that lets a minor owner's guardian ask a provider for a visit: a care decision,
-# not messaging (lead, 1 Nov 2026, R1). None while minor_safety has no care or decision scope: a guardian then
-# cannot ask; the barn or an adult owner can. The founder names the scope.
-GUARDIAN_VISIT_REQUEST_SCOPE: Optional[str] = None
+# not messaging (lead, 1 Nov 2026, R1). Founder C20 (8 Nov 2026): a guardian may ask. It is the scope a guardian
+# already acts as the owner under for grants (leasee_grants.GUARDIAN_GRANT_AUTHORITY_SCOPE, founder C104), and it
+# counts only while PROVIDER_FEATURES names guardian_visit_requests; off, a guardian cannot ask, and the barn or an
+# adult owner can.
+GUARDIAN_FEATURE = "guardian_visit_requests"
+GUARDIAN_VISIT_REQUEST_SCOPE = "RELATIONSHIP_ADMINISTRATION"
+
+
+def guardian_scope(env=None) -> Optional[str]:
+    """The scope a guardian's link must grant to ask, or None while guardians can't ask (the switch is off)."""
+    return GUARDIAN_VISIT_REQUEST_SCOPE if provider_features.enabled(GUARDIAN_FEATURE, env) else None
+
+
+THROUGH_GUARDIAN = "guardian"   # requested_through: an owner's request made as a minor owner's guardian
+
+
 _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,120}$")
 
 
@@ -124,16 +148,77 @@ def _is_management(user: Dict[str, Any], barn_id: Any) -> bool:
     return bool(barn_id) and role in MANAGEMENT_ROLES and resolve_barn_id(user) == barn_id
 
 
-async def _speaks(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    """On the horse's owner side for asking (founder, 31 Oct 2026; lead, 1 Nov): a direct owner or an owner-record
-    person (core/care_item_instructions.owner_side_basis); a minor owner's guardian only through a link that stands
-    and grants GUARDIAN_VISIT_REQUEST_SCOPE, and not at all while that scope is unnamed (lead, R1)."""
+async def _basis(db, user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """How this person is on the horse's owner side for asking (founder, 31 Oct 2026; lead, 1 Nov), or None: a direct
+    owner or an owner-record person (core/care_item_instructions.owner_side_basis); a minor owner's guardian only
+    through a link that stands and grants GUARDIAN_VISIT_REQUEST_SCOPE, for a ward known to be a minor, as a guardian
+    grants access (leasee_grants.owner_standing, known_only), and not at all while the switch is off (lead R1; C20)."""
     from core import care_item_instructions as cii   # at call time: test harnesses stub core modules
-    basis = await cii.owner_side_basis(db, user, horse, horse.get("barn_id") or "",
-                                       guardian_scope=GUARDIAN_VISIT_REQUEST_SCOPE)
+    scope = guardian_scope()
+    barn_id = horse.get("barn_id") or ""
+    basis = await cii.owner_side_basis(db, user, horse, barn_id, guardian_scope=scope)
     if basis in (cii.OWNER_SIDE_OWNER, cii.OWNER_SIDE_RECORD):
+        return basis
+    if basis == cii.OWNER_SIDE_GUARDIAN and scope is not None and await cii.guardian_of_minor_owner(
+            db, user, horse, barn_id, guardian_scope=scope, known_only=True):
+        return basis
+    return None
+
+
+async def _speaks(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    return await _basis(db, user, horse) is not None
+
+
+async def _through_guardian(db, user: Dict[str, Any], horses: List[Dict[str, Any]]) -> bool:
+    from core import care_item_instructions as cii
+    if guardian_scope() is None:   # off, no one asks as a guardian
+        return False
+    return any([await _basis(db, user, horse) == cii.OWNER_SIDE_GUARDIAN for horse in horses])
+
+
+async def _still_speaks(db, user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """A request made as a guardian stays theirs only while they still speak for every horse on it: a link that is
+    suspended, disputed, expired or restricted since, or the switch turned off, ends what it lets them read or do
+    (fails closed, lead 2 Nov 2026)."""
+    if row.get("requested_through") != THROUGH_GUARDIAN:
         return True
-    return basis == cii.OWNER_SIDE_GUARDIAN and GUARDIAN_VISIT_REQUEST_SCOPE is not None
+    for horse_id in row.get("horse_ids") or []:
+        horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+        if not horse or horse.get("barn_id") != row.get("barn_id") or not await _speaks(db, user, horse):
+            return False
+    return True
+
+
+async def _still_acts(db, user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    return _may_act(user, row) and await _still_speaks(db, user, row)
+
+
+async def _asker_stands(db, row: Dict[str, Any]) -> bool:
+    if row.get("requested_through") != THROUGH_GUARDIAN:
+        return True
+    me = await db.users.find_one({"id": row.get("requested_by")}, {"_id": 0}) if row.get("requested_by") else None
+    return bool(me) and principal_is_current(me) and await _still_speaks(db, me, row)
+
+
+async def _close_if_lapsed(db, row: Dict[str, Any]) -> Dict[str, Any]:
+    """A guardian's open request whose asker no longer speaks for its horses (the link suspended, disputed, expired or
+    restricted since, or the switch off) is closed when the provider reads or answers it: no one may still act for
+    the minor's horse through it, and nobody else can withdraw an owner's request (fails closed, lead 2 Nov 2026)."""
+    if status_of(row) != OPEN or await _asker_stands(db, row):
+        return row
+    now = _now().isoformat()
+    done = await db[COLLECTION].update_one({"id": row["id"], "status": OPEN, "version": row.get("version")},
+                                           {"$set": {"status": CLOSED, "decided_at": now,
+                                                     "closed_reason": "asker_no_longer_speaks"}, "$inc": {"version": 1}})
+    row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+    if done.modified_count == 1:   # this call closed it: say so once, and end what an unfinished accept planned
+        cancelled = await _cancel_unfinished(db, row)
+        from core import audit   # at call time: test harnesses stub core modules
+        await audit.record(action="provider_visit_request.closed", user=SYSTEM_ACTOR, barn_id=row.get("barn_id"),
+                           resource_type="provider_visit_request", resource_id=row["id"],
+                           metadata={"reason": "asker_no_longer_speaks", "requested_by": row.get("requested_by"),
+                                     "horse_ids": row.get("horse_ids"), "visit_cancelled": cancelled})
+    return row
 
 
 async def _may_request(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
@@ -149,7 +234,7 @@ async def is_owner_request(db, user: Dict[str, Any], horses: List[Dict[str, Any]
     are the full horse documents; ``barn_id`` is accepted for the caller's clarity and must be the horses' barn."""
     if not horses or (barn_id is not None and any(h.get("barn_id") != barn_id for h in horses)):
         return False
-    if await resolve_minor_recipients(db, barn_id=horses[0].get("barn_id") or "", user_ids=[user.get("id")]):
+    if await stopped_as_a_minor(db, user, horses[0].get("barn_id") or ""):
         return False
     for horse in horses:
         if not await _speaks(db, user, horse):
@@ -207,7 +292,7 @@ async def _replay(db, user: Dict[str, Any], barn_id: Any, scope: str, operation_
             break
     if not row:
         return None
-    if not _may_act(user, row) or not _same_request(row, body, ids, timing, source):
+    if not await _still_acts(db, user, row) or not _same_request(row, body, ids, timing, source):
         raise HTTPException(409, "That operation_id names another visit request.")
     return {**_view(row), "replayed": True}
 
@@ -247,7 +332,7 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
     ends = await pv.timing_ends(db, timing, horses[0].get("barn_id"))
     if ends is not None and ends <= _now():
         raise HTTPException(422, "preferred_timing is in the past.")
-    if await resolve_minor_recipients(db, barn_id=horses[0].get("barn_id"), user_ids=[user["id"]]):
+    if await stopped_as_a_minor(db, user, horses[0].get("barn_id")):
         raise HTTPException(403, "A visit request comes from an adult owner or the barn's management.")
     try:
         respond_by = datetime.fromisoformat(body.get("respond_by")) if isinstance(body.get("respond_by"), str) else None
@@ -257,9 +342,10 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
     if not respond_by or respond_by.tzinfo is None or respond_by <= now \
             or respond_by > now + timedelta(days=MAX_RESPOND_DAYS):
         raise HTTPException(422, f"respond_by is a time with an offset, from now to {MAX_RESPOND_DAYS} days away.")
-    provider = await db.users.find_one({"id": body.get("provider_user_id")},
-                                       {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "barn_id": 1,
-                                        "email": 1}) if isinstance(body.get("provider_user_id"), str) else None
+    fields = {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "barn_id": 1, "email": 1,
+              "email_verified": 1}   # provider_grants links a catalogue email only to a proven inbox
+    provider = await db.users.find_one({"id": body.get("provider_user_id")}, fields) \
+        if isinstance(body.get("provider_user_id"), str) else None
     if not provider or not principal_is_current(provider) or not is_provider_user(provider):
         raise HTTPException(404, "Provider not found")
     try:   # a visit request rides on an existing grant; it is never an access request
@@ -278,7 +364,10 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
            "note": _text(body.get("note"), 2000, "note"), "requested_by": user["id"],
            "requested_by_name": who, "status": OPEN, "visit_id": None, "decision_reason": None,
            "decided_at": None, "created_at": now.isoformat(), "version": 1, "requested_as": requested_as,
-           "operation_id": operation_id, "operation_scope": scope if operation_id else None, "source": source}
+           "operation_id": operation_id, "operation_scope": scope if operation_id else None, "source": source,
+           # Made as a minor owner's guardian: kept, so it stays theirs only while that still holds (C20).
+           "requested_through": THROUGH_GUARDIAN if requested_as == OWNER and await _through_guardian(db, user, horses)
+           else None}
     await ensure_indexes(db)
     for_group = " for the barn's group visit" if source else ""
     from pymongo.errors import DuplicateKeyError
@@ -298,7 +387,8 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
 
 async def _notify(db, user_id: str, row: Dict[str, Any], event: str, title: str, summary: str, link: str) -> None:
     now = _now().isoformat()
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": event,
         "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Open",
         "task_id": None, "subject_horse_ids": list(row.get("horse_ids") or []), "occurred_at": now,
@@ -357,7 +447,8 @@ async def tell_owner_side(db, request: Dict[str, Any], event: str, *, revision: 
                 event_id = f"{request['id']}:{event}:{revision}"
                 key = hashlib.sha256(f"{uid}|{hid}|{event_id}".encode()).hexdigest()[:32]
                 try:
-                    await db.notifications.insert_one({
+                    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+                    await in_app_notices.insert_one(db, {
                         "_id": f"pvr_group_{key}", "id": f"pvr_group_{key}", "user_id": uid, "event_id": event_id,
                         "event_type": f"provider_visit.group_{event}", "category": "providers",
                         "title": title_t.format(**words), "summary": summary_t.format(**words),
@@ -391,14 +482,21 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         raise HTTPException(403, "Service provider account required")
     rows = await db[COLLECTION].find({"provider_user_id": user.get("id")}, {"_id": 0}) \
         .sort("created_at", -1).to_list(500)
-    return [_view(r) for r in rows]
+    out = []
+    for row in rows:
+        try:
+            row = await _close_if_lapsed(db, row)
+        except Exception:   # shown as it is; answering it checks again and fails closed
+            logging.getLogger(__name__).exception("Could not check a guardian's request %s", row.get("id"))
+        out.append(_view(row))
+    return out
 
 
 async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The requests this user made that are still theirs to see: an owner's own, and a barn's while they are its
     management (one who has left the barn or the role no longer sees the barn's)."""
     rows = await db[COLLECTION].find({"requested_by": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return [_view(r) for r in rows if _may_act(user, r)]
+    return [_view(r) for r in rows if await _still_acts(db, user, r)]
 
 
 async def _still_management(db, user_id: Any, barn_id: Any) -> bool:
@@ -423,13 +521,19 @@ async def _tell_requester(db, row: Dict[str, Any], event: str, title: str, summa
     if row.get("requested_as") == MANAGEMENT and not await _still_management(db, row.get("requested_by"),
                                                                              row.get("barn_id")):
         return
+    try:   # the answer has landed; a failed check here tells no one rather than failing the provider's call
+        if not await _asker_stands(db, row):
+            return
+    except Exception:
+        logging.getLogger(__name__).exception("Could not check a guardian requester for %s", row.get("id"))
+        return
     await _notify(db, row["requested_by"], row, event, title, summary, link)
 
 
 async def get(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
     """One request, for its requester or, for a barn's request, any current management of its barn; 404 else."""
     row = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0}) if isinstance(request_id, str) else None
-    if not row or not _may_act(user, row):
+    if not row or not await _still_acts(db, user, row):
         raise HTTPException(404, "Request not found")
     return _view(row)
 
@@ -455,7 +559,7 @@ async def _own_open(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]
     row = await db[COLLECTION].find_one({"id": request_id, "provider_user_id": user.get("id")}, {"_id": 0})
     if not row:
         raise HTTPException(404, "Request not found")
-    return row
+    return await _close_if_lapsed(db, row)
 
 
 def _operation(row: Dict[str, Any]) -> str:
@@ -535,9 +639,10 @@ async def decline(db, user: Dict[str, Any], request_id: str, *, reason: Any) -> 
 async def withdraw(db, user: Dict[str, Any], request_id: str) -> Dict[str, Any]:
     now = _now().isoformat()
     current = await db[COLLECTION].find_one({"id": request_id}, {"_id": 0, "requested_by": 1, "requested_as": 1,
-                                                                 "barn_id": 1}) if isinstance(request_id, str) else None
+                                                                 "barn_id": 1, "horse_ids": 1, "requested_through": 1}) \
+        if isinstance(request_id, str) else None
     # The requester's own request, or a barn's request withdrawn by any current management of its barn (only them).
-    if not current or not _may_act(user, current):
+    if not current or not await _still_acts(db, user, current):
         raise HTTPException(409, "Only your own open request, or your barn's, can be withdrawn.")
     who = {"requested_as": MANAGEMENT, "barn_id": current.get("barn_id")} \
         if current.get("requested_as") == MANAGEMENT else {"requested_by": user.get("id"),

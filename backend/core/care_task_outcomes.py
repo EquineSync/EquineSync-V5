@@ -95,17 +95,18 @@ _claim_index_ready: set = set()
 _log = logging.getLogger(__name__)
 
 
-async def ensure_claim_index(db, *, strict: bool = False) -> None:
-    """The partial unique index behind one closing completion per task.
+async def ensure_claim_index(db, *, strict: bool = False) -> bool:
+    """Whether the partial unique index behind one closing completion per task stands.
 
     Only rows that carry the claim are indexed, so rows written before this
     lane never conflict. Built at startup (``strict``: a failure surfaces in
     the index bootstrap) and checked again before a claimed write; there a
-    failure is logged and the completion still goes through, unguarded until
-    the index exists, rather than failing the person recording care."""
+    failure is logged and the completion goes through with no claim, rather
+    than failing the person recording care, so unindexed claims can't pile up
+    duplicates that would stop the index ever building."""
     key = id(db)
     if key in _claim_index_ready:
-        return
+        return True
     try:
         await db.task_completions.create_index(
             [("tenant_id", 1), ("barn_id", 1), (CLAIM_FIELD, 1)], unique=True, name=CLAIM_INDEX,
@@ -115,8 +116,35 @@ async def ensure_claim_index(db, *, strict: bool = False) -> None:
             raise
         _log.warning("care: could not ensure index %s; closing completions are unguarded", CLAIM_INDEX,
                      exc_info=True)
-        return
+        return False
     _claim_index_ready.add(key)
+    return True
+
+
+# FF-10-R002: a medication log that took its dose without an override claims it here, so two people can't both commit one
+# dose. A void gives the claim back. Rows written before this carry none, and the overlap check still sees them.
+MED_OCCURRENCE_FIELD = "occurrence_key"
+MED_OCCURRENCE_INDEX = "medication_log_one_per_occurrence"
+_med_occurrence_index_ready: set = set()
+
+
+async def ensure_med_occurrence_index(db, *, strict: bool = False) -> bool:
+    """Whether the partial unique index behind one log per dose stands. Built at startup and checked before a claimed
+    write. A failure is logged and the caller writes no claim: the dose is still recorded, and an unindexed key can't pile
+    up duplicates that would stop the index ever building."""
+    key = id(db)
+    if key in _med_occurrence_index_ready:
+        return True
+    try:
+        await db.medication_logs.create_index(MED_OCCURRENCE_FIELD, unique=True, name=MED_OCCURRENCE_INDEX,
+                                              partialFilterExpression={MED_OCCURRENCE_FIELD: {"$type": "string"}})
+    except Exception:
+        if strict:
+            raise
+        _log.warning("care: could not ensure index %s; doses are unguarded", MED_OCCURRENCE_INDEX, exc_info=True)
+        return False
+    _med_occurrence_index_ready.add(key)
+    return True
 
 
 def is_claim_conflict(error) -> bool:
@@ -265,8 +293,8 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         if row["after"][PROGRESS_FIELD]:
             change["$unset"] = {CLAIM_FIELD: ""}
         elif row["before"][PROGRESS_FIELD]:
-            await ensure_claim_index(db)
-            update[CLAIM_FIELD] = task_id
+            if await ensure_claim_index(db):
+                update[CLAIM_FIELD] = task_id
         try:
             moved = await db.task_completions.update_one(
                 {"id": row["completion_id"], "barn_id": barn_id, "outcome": row["before"]["outcome"],

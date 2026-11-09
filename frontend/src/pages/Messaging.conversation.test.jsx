@@ -79,7 +79,7 @@ test("Show all messages closes it; acknowledging inside it reads the conversatio
   await open("/messaging?conversation=root");
   await screen.findByTestId("conversation-message-row-root");
   await userEvent.click(screen.getByTestId("conversation-message-ack-root"));
-  expect(api.post).toHaveBeenCalledWith("/messages/root/read", undefined, expect.anything());
+  expect(api.post).toHaveBeenCalledWith("/messages/root/read", { expected_version: 1 }, expect.anything());
   await act(async () => {});
   expect(api.get.mock.calls.filter(([p]) => p === "/messages/root/conversation").length).toBeGreaterThanOrEqual(2);
   await userEvent.click(screen.getByTestId("message-conversation-close"));

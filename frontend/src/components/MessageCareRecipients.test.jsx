@@ -77,3 +77,9 @@ test("sealing the private context hides names and ignores a late contact respons
   expect(screen.queryByRole("option", { name: "Juniper" })).not.toBeInTheDocument();
   expect(ready).toHaveBeenLastCalledWith(false);
 });
+test("C47: a minor offered through their guardian says so and names the guardian", async () => {
+  api.get.mockImplementation(path => Promise.resolve({ data: path === "/messages/recipient-contexts" ? { horses: [{ id: "horse", name: "Juniper" }] }
+    : { ...scope, contacts: scope.contacts.map(c => c.user_id === "teen" ? { ...c, through_guardian: true } : c) } }));
+  render(<Harness />); await chooseHorse();
+  expect(screen.getByTestId("care-contact-through-guardian-teen")).toHaveTextContent("you message their guardian: Pat Guardian");
+});

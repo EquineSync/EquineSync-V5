@@ -80,3 +80,103 @@ def test_escalate_through_the_editor_checks_its_own_capability_not_only_evidence
     assert r.status_code == 403, r.text[:300]
     assert not db.incidents.find_one({"id": "inc_ie"}).get("escalations")
     assert command(client, "groom_ie", "evidence", EVIDENCE, "ie-groom-evidence-narrowed").status_code == 200
+
+
+def _dose(db):
+    db.tasks.insert_one({"id": "t_ie", "tenant_id": "default", "barn_id": BARN, "title": "Bute", "category": "medication",
+                         "status": "scheduled", "scheduled_at": "2026-10-31T08:00:00+00:00", "linked_horse_ids": ["h_ie"],
+                         "priority": "normal"})
+
+
+EXCEPTION = {"task_id": "t_ie", "reason": "Vet said hold it", "substitute_action": "Cold hosed"}
+
+
+@pytest.mark.parametrize("user", ["groom_ie", "mgr_ie"])
+def test_staff_record_a_care_exception_through_the_editor(client, db, user):
+    _dose(db)
+    r = command(client, user, "care_exception", EXCEPTION, f"ie-{user}-exception")
+    assert r.status_code == 200, r.text[:300]
+    assert db.tasks.find_one({"id": "t_ie"})["status"] == "skipped"
+    assert db.incident_care_exceptions.find_one({"incident_id": "inc_ie"})["substitute_action"] == "Cold hosed"
+
+
+@pytest.mark.parametrize("user", ["owner_ie", "rider_ie", "parent_ie", "farrier_ie", "bowner_ie"])
+def test_others_can_t_record_a_care_exception_through_the_editor(client, db, user):
+    _dose(db)
+    r = command(client, user, "care_exception", EXCEPTION, f"ie-{user}-exception")
+    assert r.status_code == 403, (user, r.status_code, r.text[:200])
+    assert db.tasks.find_one({"id": "t_ie"})["status"] == "scheduled"
+
+
+@pytest.mark.parametrize("change,status", [({"status": "completed"}, 409), ({"linked_horse_ids": ["h_other"]}, 409),
+                                           ({"category": "turnout_out"}, 409), ({"barn_id": "barn_far"}, 404)])
+def test_a_refused_care_exception_leaves_the_editor_free(client, db, change, status):
+    _dose(db)
+    db.tasks.update_one({"id": "t_ie"}, {"$set": change})
+    refused = command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-refused")
+    assert refused.status_code == status, refused.text[:300]
+    # Refused before the claim: no receipt is left pending, so the form isn't held waiting on an outcome.
+    from core.editor_commands import COLLECTION
+    assert db[COLLECTION].count_documents({"request_id": "ie-refused", "state": "pending"}) == 0
+    db.tasks.update_one({"id": "t_ie"}, {"$set": {"status": "scheduled", "linked_horse_ids": ["h_ie"], "category": "medication",
+                                                   "barn_id": BARN}})
+    assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-after").status_code == 200
+
+
+def test_a_blank_reason_is_refused_before_the_claim(client, db):
+    _dose(db)
+    assert command(client, "mgr_ie", "care_exception", {**EXCEPTION, "reason": "  "}, "ie-blank").status_code == 422
+    from core.editor_commands import COLLECTION
+    assert db[COLLECTION].count_documents({"request_id": "ie-blank", "state": "pending"}) == 0
+    assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-after-blank").status_code == 200
+
+
+def _pending(db, rid):
+    from core.editor_commands import COLLECTION
+    return db[COLLECTION].count_documents({"request_id": rid, "state": "pending"})
+
+
+def test_a_resolved_incident_refuses_before_the_claim(client, db):
+    _dose(db)
+    db.incidents.update_one({"id": "inc_ie"}, {"$set": {"status": "resolved"}})
+    assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-resolved").status_code == 409
+    assert _pending(db, "ie-resolved") == 0
+
+
+def _half_done(db, outcome="skipped"):
+    _dose(db)
+    db.tasks.update_one({"id": "t_ie"}, {"$set": {"status": "skipped"}})
+    db.task_completions.insert_one({"id": "c_half", "task_id": "t_ie", "tenant_id": "default", "barn_id": BARN,
+                                    "client_completion_id": "incident-inc_ie-t_ie-0", "outcome": outcome,
+                                    "payload_actual": {"reason": "Vet said hold it"}, "completed_by_user_id": "groom_ie",
+                                    "completed_at": "2026-10-31T08:05:00+00:00"})
+
+
+def test_a_half_done_try_is_finished_through_the_editor(client, db):
+    _half_done(db)
+    r = command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-finish")
+    assert r.status_code == 200, r.text[:300]
+    assert db.incident_care_exceptions.find_one({"_id": "c_half"})["by_user_id"] == "groom_ie"
+
+
+def test_a_half_done_try_corrected_to_done_refuses_before_the_claim(client, db):
+    _half_done(db, outcome="done")
+    assert command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-corrected").status_code == 409
+    assert _pending(db, "ie-corrected") == 0
+
+
+def test_a_recorded_try_replays_through_the_editor(client, db):
+    _dose(db)
+    first = command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-first")
+    again = command(client, "mgr_ie", "care_exception", EXCEPTION, "ie-again")
+    assert first.status_code == again.status_code == 200, (first.text[:200], again.text[:200])
+    assert db.incident_care_exceptions.count_documents({"incident_id": "inc_ie"}) == 1
+
+
+def test_someone_delegated_evidence_who_isn_t_staff_is_refused_before_the_claim(client, db, monkeypatch):
+    from core import permissions
+    monkeypatch.setitem(permissions.CAPABILITIES, "incident:evidence", set(permissions.CAPABILITIES["incident:evidence"]) | {"rider"})
+    _dose(db)
+    assert command(client, "rider_ie", "care_exception", EXCEPTION, "ie-rider").status_code == 403
+    assert _pending(db, "ie-rider") == 0
+    assert db.tasks.find_one({"id": "t_ie"})["status"] == "scheduled"

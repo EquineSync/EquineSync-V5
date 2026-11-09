@@ -93,6 +93,16 @@ def test_two_signups_never_share_a_workspace_and_neither_is_the_old_shared_barn(
     assert src.count("user.update(barn_joining.signup_workspace_fields(user))") == 2
 
 
+@pytest.mark.parametrize("sent, stored", [("America/Denver", "America/Denver"), ("  America/Denver  ", "America/Denver"), ("America/New_York", "America/New_York"),
+                                          ("Not/AZone", None), ("America", None), ("", None), (None, None)])
+def test_a_new_barn_takes_the_zone_its_creator_sent_and_stores_none_otherwise(sent, stored):
+    owner = _signup("u-tz", "barn_owner", role_status="approved")
+    db = _db(owner)
+    r = _client(db, owner).post("/api/barn-access/create", json={"name": "Hollow Oak Farm", "timezone": sent})
+    assert r.status_code == 201, r.text
+    assert next(b for b in db.barns.rows if b["id"] == r.json()["barn"]["id"]).get("timezone") == stored
+
+
 def test_a_signup_creates_its_own_barn_and_becomes_its_manager():
     owner = _signup("u-bo", "barn_owner", role_status="approved")
     db = _db(owner)

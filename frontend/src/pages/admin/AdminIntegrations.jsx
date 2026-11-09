@@ -23,7 +23,7 @@ const STATUS_TONE = {
   },
   attention: {
     Icon: AlertTriangle,
-    cls: "bg-equinesync-graphite/8 text-equinesync-graphite",
+    cls: "bg-equinesync-graphite/10 text-equinesync-graphite",
     label: "Attention",
   },
   not_configured: {
@@ -40,7 +40,7 @@ const STATUS_TONE = {
   // a key or flag with nothing observed behind it is configured but unobserved.
   unavailable: {
     Icon: AlertOctagon,
-    cls: "bg-equinesync-graphite/8 text-equinesync-graphite",
+    cls: "bg-equinesync-graphite/10 text-equinesync-graphite",
     label: "Unavailable",
   },
   configured_unobserved: {

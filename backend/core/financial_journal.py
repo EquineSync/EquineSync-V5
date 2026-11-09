@@ -131,7 +131,10 @@ def position(row):
             if discount * 10000 > issued * DISCOUNT_MAX_SHARE_BPS or issued - credit - discount - paid + returned <= 0:
                 raise ValueError(DISCOUNT_LIMIT_DETAIL)
         elif kind in {'external_refund', 'processor_refund', 'payment_returned'}:
-            if entry.get('related_entry_id') in surplus_payments: raise ValueError(BARN_CREDIT_PINNED)
+            # Only the barn credit clawback returns a surplus payment, after taking its credit back (B2).
+            if entry.get('related_entry_id') in surplus_payments and not (
+                    kind == 'payment_returned' and entry.get('barn_credit') == 'surplus_returned'):
+                raise ValueError(BARN_CREDIT_PINNED)
             parent = payments.get(entry.get('related_entry_id'))
             if not parent or parent['returned'] + parent['refunded'] + value > parent['amount']:
                 raise ValueError('Refund or return exceeds its exact original payment allocation.')
@@ -174,8 +177,10 @@ def _reversed(entries):
                     or target.get('payment_basis') == PROCESSOR_BASIS or target['id'] in reversed_ids
                     # A credit applied from a credit note stays with its note; releasing a note is not built.
                     or (target.get('kind') == 'credit' and target.get('credit_note_id'))
-                    # Tied to the payer's barn credit (FF-34-R004).
-                    or target.get('barn_credit') in BARN_CREDIT_MARKS
+                    # Tied to the payer's barn credit (FF-34-R004); only the clawback undoes an application,
+                    # giving its credit back to the wallet in the same step (B2).
+                    or (target.get('barn_credit') in BARN_CREDIT_MARKS
+                        and not (target['barn_credit'] == 'applied' and entry.get('barn_credit') == 'unapplied'))
                     or entry.get('amount_cents') != target.get('amount_cents')):
                 raise ValueError('A reversal must undo one earlier recorded entry, for its exact amount, once.')
             reversed_ids.add(target['id'])
@@ -239,8 +244,10 @@ PREVIEW_CHANGED = 'The invoice changed after this adjustment was previewed. Revi
 RETURN_FEE_TWICE = 'That returned payment already has its returned-payment fee recorded.'
 RETURN_HAS_FEE = 'That return has its returned-payment fee recorded against it; reverse the fee first.'
 # FF-34-R004: a payment whose excess became barn credit, and a credit paid from barn credit. Neither is
-# reversed or returned here while that credit stands; taking credit back is the next slice.
-BARN_CREDIT_MARKS = ('surplus_payment', 'applied')
+# reversed or returned through the ordinary adjustment routes: only the barn credit clawback (B2) undoes
+# an application ('unapplied') and returns a surplus payment ('surplus_returned'), taking the credit back
+# in step. These marks are set only by the barn credit flow (the HTTP models forbid the field).
+BARN_CREDIT_MARKS = ('surplus_payment', 'applied', 'unapplied', 'surplus_returned')
 BARN_CREDIT_PINNED = "This entry is tied to the payer's barn credit; it cannot be reversed or returned here yet."
 
 
@@ -380,7 +387,8 @@ async def _record(db, user, invoice, body, *, authorize):
 async def receipt(db, user, invoice, request_id):
     entry = next((e for e in (invoice.get('financial_ledger') or {}).get('entries', []) if e.get('request_id') == request_id and e.get('recorded_by') == user['id']), None)
     if entry: return {'state': 'completed', 'invoice_id': invoice['id'], 'entry_id': entry['id']}
-    claim = await db[commands.COLLECTION].find_one({'invoice_id': invoice['id'], 'barn_id': invoice['barn_id'], 'actor_id': user['id'], 'details.request_id': request_id}, {'_id': 0})
+    # A barn credit give-back that shares this request id is not an adjustment still pending.
+    claim = await db[commands.COLLECTION].find_one({'invoice_id': invoice['id'], 'barn_id': invoice['barn_id'], 'actor_id': user['id'], 'kind': {'$ne': 'barn_credit_give_back'}, 'details.request_id': request_id}, {'_id': 0})
     if not claim: raise HTTPException(404, 'Adjustment receipt not found')
     return {'state': 'rejected' if claim.get('state') == 'rejected' else 'pending', 'invoice_id': invoice['id']}
 

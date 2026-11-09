@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
+from core import health_module_fence as health_fence
 from core import automation_visibility as automation_access
 from core import audit
 from core import report_exports as rx
@@ -95,6 +96,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             query["guardian_envelope_of"] = {"$exists": False}  # FF-30-R006: a guardian's copy is reported through its request
         if collection == automation_access.COLLECTION:
             query = automation_access.query(user, query)
+        query = await health_fence.scoped(db, user, collection, query, barn_id)
         async def project(rows):
             if collection == automation_access.COLLECTION:
                 rows = automation_access.project(user, rows)

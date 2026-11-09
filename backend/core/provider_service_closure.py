@@ -112,18 +112,33 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
     latest = mine[-1]
     where = {"barn_id": visit.get("barn_id"), "visit_id": visit.get("id"), "horse_id": horse_id,
              "result_version": latest.get("version")}
+    from core import provider_word_sharing as ws
+    try:
+        # First, so a kept approval is on the new version when the ledger below asks for it.
+        followed = await ws.follow_correction(db, visit, horse_id)
+    except Exception:   # the result is saved and the ledger write still runs; the next write to this result finishes it
+        logging.getLogger(__name__).exception("Word approval did not follow the correction on visit %s", visit.get("id"))
+        followed = []
+    for action, share_id in followed:
+        try:
+            await audit.record(action=f"provider_visit.words_{action}_on_correction", user=user, request=request,
+                               barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
+                               metadata={"horse_id": horse_id, "result_version": latest.get("version"), "share_id": share_id})
+        except Exception:
+            logging.getLogger(__name__).exception("Audit of word approval %s failed", share_id)
+    from core.authorship import AUTHOR_FIELDS   # at call time: harnesses stub core modules
     try:
         if latest.get("outcome") == "completed":
             out = await care.record_completed_visit(
                 db, **where,
-                provider={"user_id": visit.get("provider_user_id"), "name": visit.get("provider_name") or "Provider"},
+                provider={"user_id": visit.get("provider_user_id"), "name": visit.get("provider_name") or "Provider",
+                          **{k: visit[k] for k in AUTHOR_FIELDS if k in visit}},   # 14a: as the visit recorded it
                 completed_at=await _completed_at(db, visit, mine, latest),
                 # Structured values only: the visit's category (an enum) and the dates. The service label and
                 # what was performed are typed by the provider, so they stay guarded like the notes.
                 category=visit.get("category") if visit.get("category") in pv.CATEGORIES else "other", services=[],
                 result=None, follow_up=_follow_up(latest))
-            # A share the owner side made before this entry existed (FF-46-R008-F1) joins it now.
-            from core import provider_word_sharing as ws
+            # A share the owner side made before this entry existed, or one a correction kept, joins it now.
             shared = await ws.ledger_share(db, visit, horse_id)
             if shared and shared.startswith("provider_visit_"):   # Care refused the share: on record, never retried
                 await audit.record(action="provider_visit.words_ledger_refused", user=user, request=request,

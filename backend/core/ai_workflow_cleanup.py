@@ -23,7 +23,7 @@ INTERVAL_SECONDS = 60
 
 
 async def run_pass(db, extractor):
-    if not extractor.configured():
+    if not getattr(extractor, "can_delete", extractor.configured)():
         return {"checked": 0, "attempted": 0, "provider_configured": False}
     tasks = (
         await db[CLEANUP]

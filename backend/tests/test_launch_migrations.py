@@ -105,6 +105,10 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
             if not any(_matches(doc, c) for c in expected):
                 return False
             continue
+        if key == "$and":
+            if not all(_matches(doc, c) for c in expected):
+                return False
+            continue
         if not _match_value(_get(doc, key), expected):
             return False
     return True

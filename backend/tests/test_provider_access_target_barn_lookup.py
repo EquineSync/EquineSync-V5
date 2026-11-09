@@ -1,8 +1,9 @@
 """PCL-07 query failures, isolated from the application and live clients.
 
 Normal unittest/pytest collection imports only stdlib. Each case runs in a
-fresh ``-I -B -S`` child; FastAPI's exception and the ledger collaborator are
-explicit local fakes. No app fixture or product dependency is imported here.
+fresh ``-I -B -S`` child; FastAPI's exception, the ledger collaborator and
+core.config's inbox_proven are explicit local fakes. No app fixture or product
+dependency is imported here.
 This proves the helper boundary, not route authentication or live authority.
 """
 from __future__ import annotations
@@ -90,7 +91,7 @@ class _Database:
 
 def _load_isolated_helper():
     # Guards are installed only in the disposable child, never in CI's pytest
-    # process. Allow stdlib and the two explicit fake collaborators only.
+    # process. Allow stdlib and the explicit fake collaborators only.
     class StdlibOnly(importlib.abc.MetaPathFinder):
         def find_spec(self, fullname, path=None, target=None):
             if fullname.split(".")[0] not in sys.stdlib_module_names:
@@ -128,7 +129,11 @@ def _load_isolated_helper():
     ledger.provider_grant_rows = provider_grant_rows
     ledger.redact_horse = redact_horse
     core.horse_ledger_grants = ledger
-    sys.modules.update({"fastapi": fastapi, "core": core, "core.horse_ledger_grants": ledger})
+    # The catalogue email link asks core.config.inbox_proven (lead, 9 Nov 2026); this is its one-line rule, verbatim.
+    config = types.ModuleType("core.config")
+    config.inbox_proven = lambda user: user.get("email_verified") is not False
+    core.config = config
+    sys.modules.update({"fastapi": fastapi, "core": core, "core.horse_ledger_grants": ledger, "core.config": config})
     source = Path(__file__).resolve().parents[1] / "core" / "provider_access.py"
     spec = importlib.util.spec_from_file_location("pcl07_subject", source)
     subject = importlib.util.module_from_spec(spec)

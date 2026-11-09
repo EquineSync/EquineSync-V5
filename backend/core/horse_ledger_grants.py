@@ -164,7 +164,11 @@ REMOVAL_CANCELLED = "cancelled"
 # chosen grant ends follow, then the request is marked approved. A request left
 # ``approving`` (a failure in between) is finished by approving it again.
 REMOVAL_APPROVING = "approving"
-REMOVAL_STATUSES = (REMOVAL_PENDING, REMOVAL_BLOCKED, REMOVAL_APPROVING, REMOVAL_APPROVED, REMOVAL_CANCELLED)
+# Founder, 8 Nov 2026 22:29Z (item 2, #1187): an owner may undo a removal. The transfer of care stays as it was; only the
+# FD-27 fence on that person is lifted (undo_removal). Behind HLC_FEATURES=removal_undo.
+REMOVAL_UNDONE = "undone"
+REMOVAL_STATUSES = (REMOVAL_PENDING, REMOVAL_BLOCKED, REMOVAL_APPROVING, REMOVAL_APPROVED, REMOVAL_CANCELLED,
+                    REMOVAL_UNDONE)
 REMOVAL_OPEN = (REMOVAL_PENDING, REMOVAL_BLOCKED)
 # FF-07-R006: a request whose custodian no longer holds the custody it named
 # (the trainer was replaced, the manager left the barn) stays open but is held:
@@ -204,8 +208,14 @@ def _history(event: str, actor_id: Optional[str], now: datetime, **extra) -> Dic
 
 # --- who may do what ------------------------------------------------------------------------
 
+# What is_removed_custodian reads, for a projection on the horses collection.
+FENCE_FIELDS = {REMOVED_FIELD: 1, **{field: 1 for field in (*fd08.OWNER_FIELDS, *fd08.OWNER_LIST_FIELDS)}}
+
+
 def is_removed_custodian(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    return bool(user.get("id")) and user.get("id") in (horse.get(REMOVED_FIELD) or [])
+    """On the horse's removed list and not one of its owners: the fence never reaches an owner (FD-27). A row read without
+    the owner fields answers as if the person owned nothing, so a projection takes ``FENCE_FIELDS``."""
+    return bool(user.get("id")) and user.get("id") in (horse.get(REMOVED_FIELD) or []) and not is_owner_of(user, horse)
 
 
 owner_standing = fd08.owner_standing
@@ -469,12 +479,17 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
-async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
-    """When an account is created: every pending FD-27 grant addressed to this
-    email whose category admits the account's role becomes active. Cross-barn
-    is allowed; prospective parties are usually outside the barn."""
+async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None,
+                                  via_invite: bool = False) -> int:
+    """When an account shows it holds this email: every pending FD-27 grant addressed to the email whose category
+    admits the account's role becomes active. Cross-barn is allowed; prospective parties are usually outside the barn.
+    An account whose email isn't verified gets nothing yet (``config.inbox_proven``): the grant waits, and verifying
+    the email activates it (routes/auth.py verify_email). ``via_invite``: accepting an emailed invite proves the inbox."""
+    from core.config import inbox_proven
     email = (user.get("email") or "").strip().lower()
     if not email or not user.get("id"):
+        return 0
+    if not via_invite and not inbox_proven(user):
         return 0
     current = now or now_utc()
     rows = await db[COLLECTION].find(
@@ -542,16 +557,28 @@ def _identity(horse: Dict[str, Any]) -> Dict[str, Any]:
     return {k: horse.get(k) for k in keys if k in horse}
 
 
-async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any]) -> Dict[str, Any]:
+# FF-06-R008: who at the barn recorded a clinical entry is the barn's own record, not part of a share, which keeps a
+# reviewed projection's shape as it was.
+_NOT_SHARED = {"created_by_user_id": 0, "created_by_name": 0, "created_by_role": 0, "created_by_org": 0}
+
+
+async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any], *,
+                               every_barn: bool = False) -> Dict[str, Any]:
     """What a grantee sees: the horse's ledger with only the grant's identity
     redactions applied. Every material record section is always present
-    (empty when nothing is recorded), which is how the no-hide rule reads."""
+    (empty when nothing is recorded), which is how the no-hide rule reads.
+
+    ``every_barn`` is for EquineSync support only (platform_assist): it reads
+    every barn's rows for the horse, as the support view did before reads were
+    scoped to the current barn. Grantees never get it."""
     horse_id = horse.get("id")
     redactions = list(grant_row.get("redactions") or [])
     identity = redact_horse(_identity(horse), redactions)
     profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
-    care_profile = {k: profile.get(k) for k in ("feeding", "hay_access", "stall_bedding", "turnout",
-                                                 "handling_behavior", "riding_training") if profile.get(k)}
+    from core.care_ledger_turnout import project  # C72: turnout group, stall and time read from the horse record
+    care_profile = {k: project(k, profile.get(k), horse, ledger_barn_id=profile.get("barn_id"))
+                    for k in ("feeding", "hay_access", "stall_bedding", "turnout", "handling_behavior", "riding_training")}
+    care_profile = {k: v for k, v in care_profile.items() if v}
     # FF-07-R004: each section says how many rows it shows and whether the
     # cap cut it short, so a long history is never silently partial.
     sections: Dict[str, Dict[str, Any]] = {}
@@ -561,22 +588,57 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         sections[name] = {"shown": min(len(rows), cap), "truncated": len(rows) > cap, "cap": cap}
         return rows[:cap]
 
-    meds = await capped("medications", db.medications.find({"horse_id": horse_id}, {"_id": 0}), 200)
-    vet_records = await capped("vet_records", db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1), 100)
-    injuries = await capped("injuries", db.injuries.find({"horse_id": horse_id}, {"_id": 0}), 200)
-    wellness = await capped("wellness", db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 20)
-    farrier = await capped("farrier_history", db.farrier_history.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1), 100)
-    notes = await capped("provider_visit_notes",
-                         db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)
+    # What the horse's current barn holds: after a move or a sale the old barn keeps its originals, which would show
+    # each record twice and carry what didn't travel.
+    from core.tenancy import current_barn_rows
+    here = {"horse_id": horse_id} if every_barn else current_barn_rows(horse)
+    meds = await capped("medications", db.medications.find(here, {"_id": 0, **_NOT_SHARED}), 200)
+    vet_records = await capped("vet_records", db.vet_records.find(here, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100)
+    injuries = await capped("injuries", db.injuries.find(here, {"_id": 0, **_NOT_SHARED}), 200)
+    wellness = await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20)
+    farrier = await capped("farrier_history", db.farrier_history.find(here, {"_id": 0}).sort("date", -1), 100)
+    # Notes follow the horse (by horse_id), as before. Their author snapshot (14a) never reaches a grantee whole. A share
+    # never hands its recipient a provider's email or account id (lead, 9 Nov 2026): the stored provider name (full name
+    # or email) passes through safe_name, and the account id is left out, except for EquineSync support's horse view
+    # (every_barn, platform_assist alone), which needs it for case work. With PROVIDER_FEATURES=visit_attribution on,
+    # each note says who made it and their practice instead of the stored name.
+    from core import care_provider_visits as cpv
+    from core import provider_visits as pv
+    from core.authorship import AUTHOR_FIELDS
+    from core.participant_inbox import safe_name
+    named = pv.attribution_enabled()
+    unshown = {*AUTHOR_FIELDS, *(() if every_barn else ("provider_user_id",)), *(("provider_name",) if named else ())}
+
+    def shared_note(n: Dict[str, Any]) -> Dict[str, Any]:
+        row = {k: v for k, v in n.items() if k not in unshown}
+        if "provider_name" in row:
+            row["provider_name"] = safe_name(row["provider_name"], fallback=None)
+        return {**row, **({"attribution": pv.attribution(n)} if named else {})}
+
+    notes = [shared_note(n) for n in await capped(
+        "provider_visit_notes", db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)]
+    # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
+    # structured facts and who made each, never the provider's words. Only with the switch on.
+    visits = [{"id": v.get("id"), "completed_at": v.get("completed_at"),
+               # as every ledger reader sees them: a known category, a well-formed follow-up date (Care's public_facts)
+               "category": cpv.public_facts(v)["category"],
+               "follow_up_due": (cpv.public_follow_up(v.get("follow_up")) or {}).get("due_date"),
+               "attribution": pv.attribution(v)}
+              for v in await capped("provider_visits", db.horse_provider_visit_entries.find(
+                  {"horse_id": horse_id, "retracted": {"$ne": True}}, {"_id": 0}).sort("completed_at", -1), 100)] \
+        if named else None
     checks = await capped("daily_checks", db.horse_daily_check_logs.find(
         # A grant recipient reads the recorded check, never the AI review behind it (staff working material).
-        {"horse_id": horse_id}, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
+        here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
                                  "notes_review": 0}).sort("checked_at", -1), 20)  # the barn's note review is staff-side
     alerts = await capped("alerts", db.horse_ledger_alerts.find(
-        {"horse_id": horse_id, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
+        {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
     equipment = await capped("equipment", db.horse_equipment.find(
-        {"horse_id": horse_id, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
-    providers = await capped("service_providers", db.horse_provider_assignments.find({"horse_id": horse_id}, {"_id": 0}), 100)
+        {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
+    # The barn's provider assignments, without the provider's account id (lead, 9 Nov 2026: a share never hands its
+    # recipient a provider's account id), except on EquineSync support's horse view, as for notes.
+    account_ids = {} if every_barn else {"provider_user_id": 0, "provider_user_ids": 0}
+    providers = await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0, **account_ids}), 100)
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),
@@ -593,6 +655,7 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
                    "allergies": horse.get("allergies") or []},
         "farrier_history": farrier,
         "provider_visit_notes": notes,
+        **({"provider_visits": visits} if visits is not None else {}),
         "daily_checks": checks,
         "alerts": alerts,
         "equipment": equipment,
@@ -684,9 +747,16 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
     query = {"id": user_id} if user_id else {"email": email}
     projection = {**(user_projection or {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}),
                   **PRINCIPAL_STATUS_PROJECTION}
-    grantee = await db.users.find_one(query, projection)
+    grantee = await db.users.find_one(query, {**projection, "email_verified": 1})
     if user_id and not grantee:
         raise ShareRefused(404, "No account matches that user id")
+    from core.config import inbox_proven
+    if grantee and not user_id and not inbox_proven(grantee):
+        # Shared by email to an account that hasn't verified it: the share waits for that email, as for no account,
+        # and goes to whoever verifies the inbox, never to whoever signed up with the address first.
+        grantee = None
+    if grantee is not None:
+        grantee.pop("email_verified", None)
     allowed_roles = GRANTEE_ROLES[category]
     if grantee:
         # FF-04-R014: read at commit, so a stale editor cannot grant to an
@@ -831,6 +901,65 @@ def _horse_owner_id(horse: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+async def owns_in_own_right(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Named on the horse, or one of the people on an owner record it names (FF-07-R001): not through a guardian link."""
+    return is_owner_of(user, horse) or await fd08._on_owner_record(db, user.get("id"), horse)
+
+
+async def removed_from_horse(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """FD-27 for a route that decides: on the removed list and no owner. ``is_removed_custodian`` is sync, so it can't
+    see an owner record, and someone on one is an owner."""
+    return is_removed_custodian(user, horse) and not await fd08._on_owner_record(db, user.get("id"), horse)
+
+
+async def decides_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Who may authorize or withdraw access on a horse: an owner, or a minor owner's guardian through a link that keeps
+    ``GUARDIAN_GRANT_AUTHORITY_SCOPE`` (founder C104; lead, 4 Nov 2026: withdrawing follows giving, and a narrowed link
+    is respected), never someone the owner removed. A guardian isn't an owner, so the FD-27 list still reaches them."""
+    return not await removed_from_horse(db, user, horse) and await acts_as_owner(db, user, horse)
+
+
+REMOVAL_RECUSAL = "You're part of this transfer of care, so another owner decides it."
+
+
+async def recused_from_removal(db, user: Dict[str, Any], horse: Dict[str, Any], row: Dict[str, Any],
+                               successor_id: Optional[str] = None) -> bool:
+    """A guardian who is the custodian leaving, or the one taking over, leaves the decision to someone else. An owner
+    in their own right decides their own horse."""
+    return user.get("id") in (row.get("target_user_id"), successor_id) and not await owns_in_own_right(db, user, horse)
+
+
+async def _whose_standing(db, decider: Dict[str, Any], horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Whose account a decision rests on: the decider's own, or for a guardian the minor they act for (founder C104)."""
+    from core import care_item_instructions as cii
+    uid, barn_id = decider.get("id"), horse.get("barn_id") or ""
+    if await owns_in_own_right(db, decider, horse):
+        return decider
+    for minor in (await cii._minor_owners(db, horse, barn_id))[0]:
+        if await cii.guardian_stands_for_minor(db, uid, minor, fd08.GUARDIAN_GRANT_AUTHORITY_SCOPE):
+            return await db.users.find_one({"id": minor.get("user_id")}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
+    return decider
+
+
+async def other_owner_ids(db, horse: Dict[str, Any], user_id: Optional[str]) -> List[str]:
+    """Everyone else who owns the horse. Any one of them decides (founder C98), so each is told. An owner record stands
+    for its own people, never a paying-account link (founder C27): a notice to the record's id reaches nobody."""
+    from core.provider_care_reminders import owner_user_ids
+    named = owner_user_ids(horse)
+    records = {row["id"]: row for row in await db.owners.find(
+        {"id": {"$in": named}}, {"_id": 0, "id": 1, **{field: 1 for field in fd08.RECORD_PEOPLE_FIELDS}}).to_list(len(named))} if named else {}
+    people: List[str] = []
+    for uid in named:
+        row = records.get(uid)
+        if row is None:
+            people.append(uid)
+            continue
+        for field in fd08.RECORD_PEOPLE_FIELDS:
+            value = row.get(field)
+            people.extend(value if isinstance(value, list) else [value])
+    return list(dict.fromkeys(uid for uid in people if uid and uid != user_id))
+
+
 async def horse_owner_user(db, horse: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     owner_id = _horse_owner_id(horse)
     if not owner_id:
@@ -873,7 +1002,8 @@ def new_removal_request(*, horse: Dict[str, Any], initiator: Dict[str, Any], ini
 REMOVAL_VIEW_KEYS = ("id", "barn_id", "horse_id", "owner_user_id", "target_user_id", "target_role",
                      "initiated_by_user_id", "initiated_by_role", "reason", "successor_user_id", "successor_role",
                      "status", "account_standing", "history", "created_at", "updated_at", "approved_at",
-                     "approved_by_user_id", "cancelled_at", "effective_at", "ended_grant_ids")
+                     "approved_by_user_id", "cancelled_at", "effective_at", "ended_grant_ids", "undone_at",
+                     "undone_by_user_id")
 
 
 def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -891,7 +1021,7 @@ async def request_removal(db, *, horse: Dict[str, Any], initiator: Dict[str, Any
                               target_role=target_role, reason=reason, successor=successor, standing=standing,
                               now=current)
     from core.access_editor_commands import final_insert
-    if not doc.get("owner_user_id") or doc["owner_user_id"] == initiator.get("id"):
+    if not await other_owner_ids(db, horse, initiator.get("id")):
         await final_insert(db, REMOVAL_COLLECTION, doc)
     else: await db[REMOVAL_COLLECTION].insert_one(dict(doc))
     await audit.record(
@@ -913,12 +1043,27 @@ class RemovalConflict(Exception):
     """The request changed (approved, cancelled, held) since it was read."""
 
 
+async def managers_by_membership(db, barn_id: Any) -> List[str]:
+    """Founder C89: the barn's managers, by core/barn_members, which reads a home role and an active membership alike."""
+    from core import barn_members
+    return await barn_members.member_ids(db, barn_id, ("barn_manager",))
+
+
+async def custody_here(db, user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """``custodian_role_of``, and a manager here by an active membership (founder C89), who can be named as successor and
+    so can be removed in turn. Another person's custody is read here, where their active barn isn't theirs to give."""
+    role = custodian_role_of(user, horse)
+    if role or user.get("barn_id") == horse.get("barn_id"):
+        return role
+    return "barn_manager" if user.get("id") in await managers_by_membership(db, horse.get("barn_id")) else None
+
+
 async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict[str, Any]]]:
     """FF-07-R006: who may be named instead of typing an id. ``targets``: the
     people who hold custody of this horse now (its assigned trainer, the
-    barn's owners and managers), never one already removed. ``successors``:
-    the barn's trainer, owner and manager accounts."""
-    removed = set(horse.get(REMOVED_FIELD) or [])
+    barn's owners and managers), never one already removed and never one who
+    owns the horse. ``successors``: the barn's trainer, owner and manager
+    accounts, and a manager here by an active membership (founder C89)."""
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     projection = {**PRINCIPAL_STATUS_PROJECTION, "full_name": 1, "role": 1, "barn_id": 1}
     people = await db.users.find({"barn_id": horse.get("barn_id"), "role": {"$in": list(CUSTODIAN_ROLES)}},
@@ -931,8 +1076,18 @@ async def custodian_candidates(db, horse: Dict[str, Any]) -> Dict[str, List[Dict
 
     def entry(p):
         return {"id": p.get("id"), "full_name": p.get("full_name"), "role": p.get("role")}
-    targets = [entry(p) for p in people if p.get("id") not in removed and custodian_role_of(p, horse)]
-    successors = [entry(p) for p in people if p.get("id") not in removed and p.get("barn_id") == horse.get("barn_id")]
+    owners = set(await other_owner_ids(db, horse, None))
+    targets = [entry(p) for p in people if not is_removed_custodian(p, horse) and p.get("id") not in owners
+               and custodian_role_of(p, horse)]
+    successors = [entry(p) for p in people if not is_removed_custodian(p, horse) and p.get("barn_id") == horse.get("barn_id")]
+    home = {e["id"] for e in successors}
+    guests = [g for g in await managers_by_membership(db, horse.get("barn_id"))
+              if g not in home and not is_removed_custodian({"id": g}, horse)]
+    if guests:
+        rows = await db.users.find({"id": {"$in": guests}}, projection).to_list(len(guests))
+        found = [entry({**p, "role": "barn_manager"}) for p in rows if principal_is_current(p)]
+        successors += found
+        targets += [e for e in found if e["id"] not in {t["id"] for t in targets} and e["id"] not in owners]
     key = lambda e: (str(e.get("full_name") or ""), str(e.get("id")))
     return {"targets": sorted(targets, key=key), "successors": sorted(successors, key=key)}
 
@@ -974,9 +1129,9 @@ async def removal_impact(db, *, row: Dict[str, Any], horse: Dict[str, Any]) -> D
 
 
 async def current_custody(db, row: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
-    """The custody the request's target holds of this horse now."""
+    """The custody the request's target holds of this horse now. Someone who has come to own it holds none to remove."""
     target = await db.users.find_one({"id": row.get("target_user_id")}, {"_id": 0, "id": 1, "role": 1, "barn_id": 1})
-    return custodian_role_of(target, horse) if target else None
+    return await custody_here(db, target, horse) if target and not await owns_in_own_right(db, target, horse) else None
 
 
 async def grants_to_end(db, *, row: Dict[str, Any], horse: Dict[str, Any], ids: Iterable[str]) -> List[Dict[str, Any]]:
@@ -1012,7 +1167,7 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     stay (the owner may revoke them separately). Nothing is deleted."""
     current = now or now_utc()
     standing = row.get("account_standing") if row.get("status") == REMOVAL_APPROVING else \
-        await owner_account_standing(db, owner, horse.get("barn_id"))
+        await owner_account_standing(db, await _whose_standing(db, owner, horse), horse.get("barn_id"))
     if row.get("status") != REMOVAL_APPROVING and standing.get("dependent_on_facility"):
         history = list(row.get("history") or []) + [_history("blocked", owner.get("id"), current,
                                                               basis=standing.get("basis"))]
@@ -1028,7 +1183,9 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     if resuming:
         # A failure left this approval part-done: finish it exactly as it was
         # approved (its successor and its chosen grants), whatever is passed now.
-        successor = await db.users.find_one({"id": row.get("successor_user_id")}, {"_id": 0}) or successor
+        stored = await db.users.find_one({"id": row.get("successor_user_id")}, {"_id": 0})
+        # By the role it was approved under: a manager by membership may hold another role at home.
+        successor = {**stored, "role": row.get("successor_role") or stored.get("role")} if stored else successor
         end_ids = list(row.get("ended_grant_ids") or [])
         chosen = await db[COLLECTION].find({"id": {"$in": end_ids}}, {"_id": 0}).to_list(len(end_ids) or 1)
         ending = [g for g in chosen if effective_status(g) in (STATUS_ACTIVE, STATUS_PENDING)]
@@ -1055,8 +1212,8 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
             "account_standing": standing, "ended_grant_ids": end_ids, "history": history, "updated_at": iso(current)})
         row = {**row, "status": REMOVAL_APPROVING, "history": history}
     removed = list(horse.get(REMOVED_FIELD) or [])
-    if row["target_user_id"] not in removed:
-        removed.append(row["target_user_id"])
+    if row["target_user_id"] not in removed and not await owns_in_own_right(db, {"id": row["target_user_id"]}, horse):
+        removed.append(row["target_user_id"])   # someone who came to own the horse since the request stays off the list
     horse_set: Dict[str, Any] = {REMOVED_FIELD: removed}
     if row.get("target_role") == "trainer" and _role(successor) == "trainer":
         for f in fd08.TRAINER_FIELDS:
@@ -1086,12 +1243,96 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
     return await db[REMOVAL_COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
 
 
-async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reason: Optional[str], request=None,
-                         now: Optional[datetime] = None) -> Dict[str, Any]:
+def removal_undo_on() -> bool:
+    from core import hlc_features  # read when used: harnesses stub core modules
+    return hlc_features.enabled(hlc_features.REMOVAL_UNDO)
+
+
+UNDO_NOT_APPROVED = "Only a removal that was approved can be undone, and only once."
+
+
+async def _still_removed(db, horse: Dict[str, Any], row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Another removal of the same person on this horse that keeps them off: approved, or part-way through approval."""
+    return await db[REMOVAL_COLLECTION].find_one(
+        {"horse_id": horse.get("id"), "target_user_id": row.get("target_user_id"),
+         "status": {"$in": [REMOVAL_APPROVED, REMOVAL_APPROVING]}, "id": {"$ne": row.get("id")}}, {"_id": 0, "id": 1})
+
+
+async def undo_unfinished(db, row: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """An undo cut short after its claim: the request says undone and the person is still listed, with nothing else
+    keeping them there. Undoing again finishes it; nothing else counts as undoing twice."""
+    return row.get("status") == REMOVAL_UNDONE and row.get("target_user_id") in (horse.get(REMOVED_FIELD) or []) \
+        and not await _still_removed(db, horse, row)
+
+
+UNDO_RETRY = "The horse's record changed while this was being undone. Undo it again to finish."
+
+
+async def _lift_the_fence(db, horse: Dict[str, Any], target: str, *, clear_trainer: bool = False) -> None:
+    """Take the person off the list, as approve_removal writes it: the list as read, less this person, only while it is
+    still that list. ``clear_trainer``: a removed trainer whose care passed to someone who isn't a trainer is still named
+    in the trainer field, as approval moves it only to a trainer successor. With the fence lifted that would make them the
+    assigned trainer again, which the undo never does, so the field is cleared in the same write. In every other case the
+    trainer field is the barn's current choice and is left as it is."""
+    for _attempt in range(3):
+        listed = list(horse.get(REMOVED_FIELD) or [])
+        if target not in listed:
+            return
+        named = [f for f in fd08.TRAINER_FIELDS if horse.get(f) == target] if clear_trainer else []
+        query = {"id": horse["id"], REMOVED_FIELD: listed, **{f: target for f in named}}
+        result = await access_update(db, "horses", query, {"$set": {REMOVED_FIELD: [u for u in listed if u != target],
+                                                                    **{f: None for f in named}}})
+        if result is None or getattr(result, "matched_count", 1):
+            return
+        horse = await db.horses.find_one({"id": horse["id"]}, {"_id": 0}) or {}
+    raise RemovalConflict(UNDO_RETRY)
+
+
+async def undo_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse: Dict[str, Any], request=None,
+                       now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Founder, 8 Nov 2026 (item 2): an owner may undo a removal they made. Only the FD-27 fence on that person is lifted,
+    so they see again what their own role gives them. The transfer of care stands: the successor keeps the role, the
+    removed person isn't made the assigned trainer again, and the access the removal ended stays ended (the owner shares
+    it again if they want to). The request is marked first, then the person comes off the horse's list; an undo cut short
+    in between is finished by undoing again (``undo_unfinished``). Another removal of the same person on this horse,
+    approved or being approved, keeps them listed."""
+    current = now or now_utc()
+    target = row.get("target_user_id")
+    if row.get("status") == REMOVAL_APPROVED:
+        history = list(row.get("history") or []) + [_history("undone", owner.get("id"), current)]
+        await _claim_removal(db, row, {"status": REMOVAL_UNDONE, "undone_at": iso(current),
+                                       "undone_by_user_id": owner.get("id"), "history": history,
+                                       "updated_at": iso(current)})
+    elif not await undo_unfinished(db, row, horse):
+        raise RemovalConflict(UNDO_NOT_APPROVED)
+    still = await _still_removed(db, horse, row)
+    if target and not still:
+        # The one state approval leaves a trainer field behind: a trainer removed, care passed to a non-trainer.
+        successor_role = row.get("successor_role")
+        if successor_role is None:   # a row approved before the role was stored on it: the approval's own record first
+            successor_role = next((h.get("successor_role") for h in reversed(row.get("history") or [])
+                                   if h.get("successor_role")), None)
+        if successor_role is None and row.get("successor_user_id"):   # then their account, read today
+            successor_role = _role(await db.users.find_one({"id": row["successor_user_id"]}, {"_id": 0, "role": 1}) or {})
+        left_behind = row.get("target_role") == "trainer" and successor_role != "trainer"
+        await _lift_the_fence(db, horse, target, clear_trainer=left_behind)
+    await audit.record(
+        action="custodian_removal.undone", user=owner, request=request, barn_id=horse.get("barn_id"),
+        resource_type="custodian_removal_request", resource_id=row["id"],
+        metadata={"horse_id": horse.get("id"), "target_user_id": target, "target_role": row.get("target_role"),
+                  "still_removed_by": still.get("id") if still else None},
+    )
+    return await db[REMOVAL_COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+
+
+async def cancel_removal(db, *, row: Dict[str, Any], actor: Dict[str, Any], reason: Optional[str], horse: Dict[str, Any],
+                         request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
     current = now or now_utc()
     history = list(row.get("history") or []) + [_history("cancelled", actor.get("id"), current, reason=reason)]
+    # As request_removal: while another owner is still to be told, the notice is the action's final proof.
+    final = None if await other_owner_ids(db, horse, actor.get("id")) else {"id": row["id"], "status": REMOVAL_CANCELLED}
     await _claim_removal(db, row, {"status": REMOVAL_CANCELLED, "cancelled_at": iso(current), "history": history,
-                                   "updated_at": iso(current)}, final_result={"id": row["id"], "status": REMOVAL_CANCELLED})
+                                   "updated_at": iso(current)}, final_result=final)
     await audit.record(
         action="custodian_removal.cancelled", user=actor, request=request, barn_id=row.get("barn_id"),
         resource_type="custodian_removal_request", resource_id=row["id"],

@@ -4,6 +4,7 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, fmtTime } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import useCareRead from "../hooks/useCareRead";
 import { Card, PageHeader } from "../components/Primitives";
 import UnavailableState from "../components/UnavailableState";
@@ -39,7 +40,7 @@ export default function Care() {
   useEffect(() => { load(); return () => { epoch.current += 1; }; }, [load]);
   useEffect(() => {
     let live = true;
-    read("/horses").then((r) => {
+    read("/horses", withMergedHorses()).then((r) => {
       if (live && Array.isArray(r?.data)) setNames(Object.fromEntries(r.data.map((h) => [h.id, h.barn_name || h.name])));
     }).catch(() => {});
     return () => { live = false; };
@@ -75,8 +76,8 @@ export default function Care() {
       </div>
       {state.failed === "error" && <Card hover={false}><p role="status" className="text-[13px]">Care work could not be loaded.</p>
         <button type="button" className="btn-secondary mt-2" onClick={load}>Try again</button></Card>}
-      {(!data || stale) && !state.failed && <div className="text-equine-platinum/60" role="status" data-testid="care-loading">Loading…</div>}
-      {data && data.location_basis && current === "location" && <p className="text-[12px] text-equine-platinum/60 mb-2">Grouped by the {data.location_basis}.</p>}
+      {(!data || stale) && !state.failed && <div className="text-equine-inkMuted" role="status" data-testid="care-loading">Loading…</div>}
+      {data && data.location_basis && current === "location" && <p className="text-[12px] text-equine-inkMuted mb-2">Grouped by the {data.location_basis}.</p>}
       {data && data.groups.length === 0 && <Card hover={false}><p className="text-[13px]" role="status">No care work is scheduled for this day.</p></Card>}
       <div className="space-y-4">
         {(data?.groups || []).map((g) => (
@@ -93,15 +94,15 @@ export default function Care() {
             <ul className="divide-y divide-equine-hairline text-[13px]">
               {g.occurrence_ids.map((id) => data.occurrences[id]).filter(Boolean).map((o) => (
                 <li key={o.id} className="py-1.5 flex flex-wrap gap-x-3" data-testid={`care-occurrence-${o.id}`}>
-                  <span className="text-equine-platinum/60 w-16">{o.scheduled_at ? fmtTime(o.scheduled_at) : ""}</span>
+                  <span className="text-equine-inkMuted w-16">{o.scheduled_at ? fmtTime(o.scheduled_at) : ""}</span>
                   <span className="text-equine-ivory">{o.title || words(o.category)}</span>
-                  <span className="text-equine-platinum/60">{STATUS[o.status] || words(o.status)}{o.outcome && o.outcome !== "done" ? ` · ${words(o.outcome)}` : ""}</span>
+                  <span className="text-equine-inkMuted">{STATUS[o.status] || words(o.status)}{o.outcome && o.outcome !== "done" ? ` · ${words(o.outcome)}` : ""}</span>
                   {!g.horse_id && (o.linked_horse_ids || []).filter((hid) => names[hid]).map((hid) => (
                     <span key={hid} className="basis-full sm:basis-auto">
                       <Link to={`/horses/${encodeURIComponent(hid)}?tab=care#care-history`} data-testid={`care-occurrence-horse-${o.id}-${hid}`}>{names[hid]}</Link>
-                      {g.planned_for_horse?.[hid]?.pasture ? <span className="text-equine-platinum/55"> · planned: {g.planned_for_horse[hid].pasture}</span> : null}
-                      {g.stale_for_horse?.[hid] ? <span className="text-equine-platinum/55"> · location may be out of date ({g.stale_for_horse[hid].reason})</span> : null}
-                      {(g.ambiguous_name_horse_ids || []).includes(hid) ? <span className="text-equine-platinum/55"> · its name matches more than one place</span> : null}
+                      {g.planned_for_horse?.[hid]?.pasture ? <span className="text-equine-inkMuted"> · planned: {g.planned_for_horse[hid].pasture}</span> : null}
+                      {g.stale_for_horse?.[hid] ? <span className="text-equine-inkMuted"> · location may be out of date ({g.stale_for_horse[hid].reason})</span> : null}
+                      {(g.ambiguous_name_horse_ids || []).includes(hid) ? <span className="text-equine-inkMuted"> · its name matches more than one place</span> : null}
                     </span>
                   ))}
                 </li>

@@ -484,28 +484,34 @@ async def set_visibility(db, barn_id: str, user: Dict[str, Any], review_id: str,
 
 
 async def _notify(db, row: Dict[str, Any]) -> str:
-    """Tell the staff member a review is visible to them, without its ratings. Reported, never raised."""
+    """Tell the staff member a review is visible to them, without its ratings. Reported, never raised:
+    "delivered" (their own row), "guardian_copies" (only their guardians got it: founder C47 and C78, a minor staff
+    member), "held" (a minor, or someone whose age is recorded as unknown, with no guardian who may receive it: nobody got
+    it) or "failed"."""
     nid = f"staff_review_visible:{row['id']}:{row['version']}"
     ts = _now()
     try:
-        await db.notifications.update_one({"_id": nid}, {"$setOnInsert": {
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        written = await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
             "id": nid, "user_id": row["subject_user_id"], "barn_id": row["barn_id"], "event_id": row["id"], "event_type": NOTICE,
             "category": "staff_reviews", "title": "A job-performance review was shared with you",
             "summary": f"Covering {row['period_start']} to {row['period_end']}.",
             "occurred_at": ts, "read_at": None, "created_at": ts}}, upsert=True)
-        return "delivered"
+        routed = in_app_notices.outcome(written)
+        return {in_app_notices.HELD: "held", in_app_notices.GUARDIAN_ONLY: "guardian_copies"}.get(routed, "delivered")
     except Exception:
         return "failed"
 
 
 async def clear_notices(db, barn_id: str, *, review_id: Optional[str] = None, user_id: Optional[str] = None) -> int:
     """Remove "review shared with you" bell notices that no longer point at a review the person may
-    read: the review was hidden or replaced, or the person left (staff_offboarding_apply)."""
+    read: the review was hidden or replaced, or the person left (staff_offboarding_apply). A person's
+    notices include the copies their guardians got (C47: ``guardian_copy_for`` names them)."""
     query: Dict[str, Any] = {"barn_id": barn_id, "event_type": NOTICE}
     if review_id:
         query["event_id"] = review_id
     if user_id:
-        query["user_id"] = user_id
+        query["$or"] = [{"user_id": user_id}, {"guardian_copy_for": user_id}]
     if len(query) == 2:
         return 0
     try:  # the change that made the notice stale has already happened; a lost cleanup is logged, not raised

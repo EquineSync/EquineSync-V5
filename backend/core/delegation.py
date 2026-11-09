@@ -19,6 +19,7 @@ from fastapi import HTTPException
 
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core.permissions import has_capability
+from core.tenancy import resolve_barn_id
 
 COLLECTION = "delegations"
 DELEGABLE_CAPABILITIES = (
@@ -50,19 +51,20 @@ async def active_delegated_capabilities(db, user: Dict[str, Any]) -> List[str]:
     if not uid:
         return []
     now_iso = _now().isoformat()
+    barn_id = resolve_barn_id(user)  # a blank barn id is the primary barn
     try:
         rows = await db[COLLECTION].find(
-            {"to_user_id": uid, "barn_id": user.get("barn_id"), "status": "active", "starts_at": {"$lte": now_iso}, "ends_at": {"$gt": now_iso}},
+            {"to_user_id": uid, "barn_id": barn_id, "status": "active", "starts_at": {"$lte": now_iso}, "ends_at": {"$gt": now_iso}},
             {"_id": 0, "capabilities": 1, "from_user_id": 1},
         ).to_list(50)
         # FF-04-R009 (founder decision, 25 Oct 2026): a delegation passes on
         # the delegator's staff authority, so it works only while the
         # delegator is a current principal. Suspended pauses it (it works
-        # again on reinstatement, nothing to re-grant); ended stops it.
+        # again on reinstatement, nothing to re-grant); ended stops it. Read
+        # at this barn: an account can be current while its row here has ended.
+        from core.barn_members import ANY_ROLE, members
         delegators = {r.get("from_user_id") for r in rows if r.get("from_user_id")}
-        current = {d["id"] for d in await db.users.find(
-            {"id": {"$in": sorted(delegators)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(delegators) or 1)
-            if principal_is_current(d)} if delegators else set()
+        current = set(await members(db, barn_id, ANY_ROLE, only=delegators)) if delegators else set()
     except Exception:  # a store that cannot answer grants nothing; the role's own capabilities stand
         return []
     out: List[str] = []

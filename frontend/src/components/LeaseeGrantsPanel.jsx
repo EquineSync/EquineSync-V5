@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useState } from "react";
 import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
+import { putToIntent } from "../lib/uploads";
+import { LeaseTermsV2Editor, LeaseTermsV2Summary } from "./LeaseTermsV2";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
 
@@ -105,8 +107,13 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const [openHistory, setOpenHistory] = useState(null);
   const [termsFor, setTermsFor] = useState(null);
   const [termsDraft, setTermsDraft] = useState(EMPTY_TERMS);
+  // FF-07-R002 slice B: the lease whose own terms are open, with the version the editor opened at (never the latest
+  // read), so a draft saved meanwhile by someone else is refused, not silently replaced.
+  const [termsV2For, setTermsV2For] = useState(null);
+  const [approveAgree, setApproveAgree] = useState({});
 
-  const editor = useCareEditor({ name: "access_lease", subjectId: horseId,
+  // Someone who only reads this list has no draft to keep, so the recovery check never runs for them and can't show as a fault.
+  const editor = useCareEditor({ name: "access_lease", subjectId: horseId, enabled: data?.people_shown === true,
     form: { grant: form, revokeFor, revokeReason, termsFor, termsDraft },
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}), terms: termsForm(saved.grant?.terms) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setTermsFor(saved.termsFor?.id ? saved.termsFor : null); setTermsDraft(termsForm(saved.termsDraft)); },
     label: "Horse lease access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
@@ -126,7 +133,7 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
 
   const light = tone === "light";
   const text = light ? "text-equine-ink" : "text-equine-silver/90";
-  const muted = light ? "text-equine-inkMuted" : "text-equine-platinum/60";
+  const muted = light ? "text-equine-inkMuted" : "text-equine-inkMuted";
   const rowFrame = light
     ? "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4"
     : "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
@@ -136,6 +143,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
+  // FF-07-R002: approving a lease's terms and the show disclosure follow the backend's acts-as-owner test.
+  const actsAsOwner = data.viewer_acts_as_owner === true;
   // FF-07-R001 (C27): a reader who does not act sees each lease's state, not who holds it, and acts on nothing.
   const peopleShown = data.people_shown !== false;
   const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id);
@@ -155,9 +164,11 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
       const body = { note: form.note || null, ends_at: endOfDayIso(form.ends_at), terms: termsBody(form.terms) };
       if (target.includes("@")) body.email = target; else body.user_id = target;
       const r = await editor.execute("create", body); if (!r) return;
-      toast.success(r.data?.status === "pending"
-        ? "Grant recorded; it activates when that email joins the barn."
-        : "Leasee access granted.");
+      toast.success(r.data?.awaiting_agreement
+        ? "Lease recorded; it starts when the signed agreement is in effect."
+        : r.data?.status === "pending"
+          ? "Grant recorded; it activates when that email joins the barn."
+          : "Leasee access granted.");
       setForm(EMPTY_GRANT);
       setShowForm(false);
       await load();
@@ -202,6 +213,71 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
     }
   };
 
+  // FF-07-R002: upload the signed paper lease, then confirm it; confirming puts the agreement in effect.
+  const uploadSignedCopy = async (grant, file) => {
+    if (!file) return;
+    setSaving(true);
+    try {
+      const base = `/horses/${horseId}/leasee-grants/${grant.id}/signed-copy`;
+      const { data: intent } = await api.post(base, { filename: file.name, mime_type: file.type || "application/pdf", byte_size: file.size });
+      await putToIntent(intent.upload, file);
+      const { data: done } = await api.post(`${base}/${intent.copy.id}/confirm`, { byte_size: file.size });
+      toast.success(done.grant?.status === "active" ? "Signed lease in effect; the lease has started."
+        : "Signed lease in effect; the lease starts when the lessee joins the barn.");
+      await load();
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not record the signed lease.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  // FF-07-R002 slice B: save a lease's own terms (while it awaits its agreement), and the owner's approval.
+  const saveTermsV2 = async (grant, payload) => {
+    setSaving(true);
+    try {
+      await api.put(`/horses/${horseId}/leasee-grants/${grant.id}/lease-terms`,
+        { ...payload, expected_version: termsV2For?.version ?? (grant.lease_terms_v2_version || 0) });
+      toast.success(actsAsOwner ? "Lease terms saved and approved." : "Lease terms saved; the owner approves them next.");
+      setTermsV2For(null);
+      await load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Could not save the lease terms.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const approveTermsV2 = async (grant) => {
+    setSaving(true);
+    try {
+      // The show-organizer agreement is sent only when the owner changed it here, so approving never withdraws
+      // an agreement the owner gave earlier.
+      const current = Boolean(grant.show_disclosure?.agreed_at);
+      const chosen = approveAgree[grant.id];
+      const changed = grant.lease_terms_v2?.rights?.compete_and_haul && chosen !== undefined && chosen !== current;
+      await api.post(`/horses/${horseId}/leasee-grants/${grant.id}/lease-terms/approve`,
+        { expected_version: grant.lease_terms_v2_version, ...(changed ? { agree_show_disclosure: chosen } : {}) });
+      toast.success("Lease terms approved; the agreement can go out for signature.");
+      await load();
+    } catch (err) {
+      const detail = err?.response?.data?.detail;
+      toast.error(typeof detail === "string" ? detail : "Could not approve the lease terms.");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const openSignedCopy = async (grant) => {
+    try {
+      const { data: read } = await api.get(`/horses/${horseId}/leasee-grants/${grant.id}/signed-copy`);
+      window.open(read.url, "_blank", "noopener,noreferrer");
+    } catch (err) {
+      toast.error(err?.response?.data?.detail || "Could not open the signed lease.");
+    }
+  };
+
   const who = (grant) => (grant.grantee_withheld ? "Not shown" : grant.grantee?.full_name || grant.grantee_email || grant.grantee_user_id || "—");
 
   const GrantRow = ({ grant, showActions }) => (
@@ -217,9 +293,70 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
             {grant.revoke_reason ? ` · revoked: ${grant.revoke_reason}` : ""}
           </div>
           <LeaseTermsSummary terms={grant.lease_terms} options={useOptions} className={`text-[12px] ${muted} mt-1 break-words`} />
+          {grant.awaiting_agreement && (
+            <div className={`text-[12px] ${muted} mt-1`} data-testid={`leasee-grant-awaiting-${grant.id}`}>
+              Awaiting the signed lease agreement. The lease starts when it is in effect.
+            </div>
+          )}
+          {grant.agreement && (
+            <div className={`text-[12px] ${muted} mt-1`} data-testid={`leasee-grant-agreement-${grant.id}`}>
+              Agreement in effect {fmtDate(grant.agreement.in_effect_at)}
+              {grant.agreement.kind === "signed_copy" ? " · signed copy" : " · signed via DocuSign"}
+              {grant.agreement.kind === "signed_copy" && peopleShown && (
+                <> · <button type="button" className="underline" onClick={() => openSignedCopy(grant)} data-testid={`leasee-grant-signed-copy-${grant.id}`}>view</button></>
+              )}
+            </div>
+          )}
+          {grant.lease_terms_v2 && (
+            <div className={`text-[12px] ${muted} mt-1 break-words`}>
+              <LeaseTermsV2Summary terms={grant.lease_terms_v2} />
+              {grant.awaiting_agreement && (
+                <div data-testid={`leasee-grant-terms-v2-approval-${grant.id}`}>
+                  {grant.lease_terms_v2_owner_approved ? "Approved by the owner." : "Waiting for the owner's approval."}
+                  {!grant.lease_terms_v2_owner_approved && actsAsOwner && showActions && (
+                    <>
+                      {grant.lease_terms_v2?.rights?.compete_and_haul && (
+                        <label className="flex items-start gap-2 mt-1" data-testid={`leasee-grant-terms-v2-approve-disclosure-${grant.id}`}>
+                          <input type="checkbox" checked={approveAgree[grant.id] ?? Boolean(grant.show_disclosure?.agreed_at)} disabled={saving}
+                            onChange={(e) => setApproveAgree((cur) => ({ ...cur, [grant.id]: e.target.checked }))} />
+                          <span>I agree: {data.disclosure_wording} (Without this, each show needs my approval.)</span>
+                        </label>
+                      )}
+                      <button type="button" className="underline" disabled={saving} onClick={() => approveTermsV2(grant)}
+                        data-testid={`leasee-grant-terms-v2-approve-${grant.id}`}>Approve these terms</button>
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+          {grant.awaiting_agreement && showActions && canRevoke(grant) && termsV2For?.id !== grant.id && (
+            <button type="button" className={`text-[11px] ${muted} underline mt-1`}
+              onClick={() => setTermsV2For({ id: grant.id, version: grant.lease_terms_v2_version || 0 })}
+              data-testid={`leasee-grant-terms-v2-open-${grant.id}`}>
+              {grant.lease_terms_v2 ? "edit the lease's rights and requirements" : "set the lease's rights and requirements"}
+            </button>
+          )}
+          {termsV2For?.id === grant.id && (
+            <div className="mt-3">
+              <LeaseTermsV2Editor initial={grant.lease_terms_v2} isOwner={actsAsOwner}
+                disclosureAgreed={Boolean(grant.show_disclosure?.agreed_at)} disclosureWording={data.disclosure_wording}
+                standingNotices={data.standing_notices || []} busy={saving}
+                careRequestsOffered={data.lease_terms_v2_options?.care_requests === true} inputClass={input} buttonClass={`${button} ${text}`}
+                onSave={(payload) => saveTermsV2(grant, payload)} onCancel={() => setTermsV2For(null)} />
+            </div>
+          )}
+          {grant.awaiting_agreement && showActions && data.can_mark_agreement && (
+            <label className={`text-[12px] ${muted} mt-1 inline-flex items-center gap-2`}>
+              Upload the signed lease (PDF or image)
+              <input type="file" accept="application/pdf,image/jpeg,image/png" disabled={saving}
+                onChange={(e) => { const file = e.target.files?.[0]; e.target.value = ""; uploadSignedCopy(grant, file); }}
+                data-testid={`leasee-grant-upload-${grant.id}`} />
+            </label>
+          )}
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
-          <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
+          <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.awaiting_agreement ? "awaiting agreement" : grant.status}</StatusPill>
           {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`leasee-grant-history-${grant.id}`}>
             history
           </button>}
@@ -344,6 +481,18 @@ export function MyLeaseeAccessCard({ className = "" }) {
               <span className="text-equine-ink">{g.horse?.name || g.horse_id}</span>
               <span className="text-equine-inkMuted">{g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
             </div>
+            {g.awaiting_agreement && (
+              <div className="text-[12px] text-equine-inkMuted mt-1" data-testid={`my-leasee-awaiting-${g.id}`}>
+                Starts when the lease agreement is signed.
+              </div>
+            )}
+            {/* The lease's own rights and requirements: what the lessee accepts by signing (a draft says so). */}
+            <LeaseTermsV2Summary terms={g.lease_terms_v2} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
+            {g.lease_terms_v2 && g.awaiting_agreement && !g.lease_terms_v2_owner_approved && (
+              <div className="text-[12px] text-equine-inkMuted" data-testid={`my-leasee-terms-draft-${g.id}`}>
+                A draft: waiting for the owner's approval before the agreement goes out.
+              </div>
+            )}
             <LeaseTermsSummary terms={g.lease_terms} options={context.permitted_use_options} className="text-[12px] text-equine-inkMuted mt-1 break-words" />
           </li>
         ))}

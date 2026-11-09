@@ -2,15 +2,38 @@ import AiExtractionFailure from "./AiExtractionFailure";
 import InventorySourceObservation from "./InventorySourceObservation";
 import { hasCurrentQuantity, inventoryReviewFields, isObservedInventorySource } from "../lib/aiInventoryReview";
 import React, { useEffect, useMemo, useRef, useState } from "react";
-import { api } from "../lib/api";
+import { api, activeBarn } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
+import { eligibleBarnContexts } from "./BarnSwitcher";
 import { normalizeStaffDirectory, staffNameById } from "../lib/staffDirectory";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import MigrationSourceReview from "./onboarding/MigrationSourceReview";
+import { asksVetName } from "./CertificateVetName";
 import BarnWalkCarePanel from "./BarnWalkCarePanel";
 
 const TYPES = [["care_evidence", "Care instructions — photo, CSV or text"], ["invoice", "Invoice"], ["service_invoice", "Service invoice"], ["photo_inventory", "Inventory photo"], ["ride_data", "Ride data"], ["lesson_schedule", "Lesson schedule"], ["training_note", "Training note"], ["voice_transcript", "Voice transcript"], ["health_observation", "Health observation"]];
 const LANES = { inventory_supply: "Inventory", work_task_repair: "Work ticket" };
+// FF-05-R008: what an official save writes, field by field. The server sends it as official_preview
+// (core/ai_workflows.py official_values, the same function the save uses); the defaults restated below
+// only cover a server that predates it.
+const blankAs = (value, fallback) => value == null || value === "" ? fallback : String(value);
+const notesText = (notes) => (Array.isArray(notes) ? notes : notes ? [notes] : []).filter(Boolean).join("; ") || "None";
+const confirmRows = (lane, f, staff) => lane === "inventory_supply" ? [
+  ["Name", f.name], ["Category", blankAs(f.category, "uncategorized")], ["Current quantity", blankAs(f.quantity, "Unknown")],
+  ["Unit", blankAs(f.unit, "None")], ["Storage", blankAs(f.storage_location, "Unknown")],
+  ["Horse or barn assignment", blankAs(f.horse_or_barn_assignment, "None")], ["Notes", notesText(f.notes)],
+] : [
+  ["Name", f.name], ["Title", blankAs(f.title, f.name)], ["Type", blankAs(f.category, "repair")], ["Details", blankAs(f.details, f.name)],
+  ["Priority", blankAs(f.priority, "standard")], ["Due date", blankAs(f.due_date, "None")], ["Status", blankAs(f.status, "open")],
+  ["Assigned to", f.assigned_user_id ? `${staffNameById(staff, f.assigned_user_id) || "Selected staff member"}${f.assigned_role ? ` (${String(f.assigned_role).replace(/_/g, " ")})` : ""}` : f.assigned_role ? `Role: ${String(f.assigned_role).replace(/_/g, " ")}` : "Unassigned"],
+  ["Notes", notesText(f.notes)],
+];
+const savedValues = (unit) => {
+  const preview = unit.official_preview;
+  if (!preview || typeof preview !== "object") return unit.fields || {};
+  return unit.lane === "inventory_supply" ? preview : { ...preview, category: preview.type };
+};
 const TERMINAL = new Set(["completed", "partial", "rejected", "cancelled"]);
 const human = (value) => String(value || "Unavailable").replace(/_/g, " ");
 const id = () => `workflow_${globalThis.crypto?.randomUUID?.() || `${Date.now()}_${Math.random().toString(36).slice(2)}`}`;
@@ -39,6 +62,10 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   // Barn walk notes (B2) only while switched on. A walk or a voice transcript is typed or dictated text, never a file,
   // so young riders' names are withheld before anything is kept.
   const types = barnWalk ? [...TYPES, ["barn_walk", "Barn walk notes"]] : TYPES;
+  const user = useAuth()?.user;
+  const barnId = activeBarn?.get?.() || user?.barn_id || user?.primary_barn_id || "";
+  const facility = eligibleBarnContexts(user).find((context) => context.barn_id === barnId)?.name ||
+    (user?.barn_id === barnId ? user?.barn_name : null) || "the current facility";
   const [workflow, setWorkflow] = useState(null);
   const [title, setTitle] = useState("");
   const [sources, setSources] = useState(() => workflowId ? [] : guidedMigration ? [
@@ -49,8 +76,24 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const [selectedUnitIds, setSelected] = useState([]);
   const [attempts, setAttempts] = useState({});
   const [busy, setBusy] = useState({});
-  const [message, setMessage] = useState("");
+  // Each message carries a sequence number, so the same text set again (a retried receipt check,
+  // a repeated validation) still re-announces and moves focus.
+  const [notice, setNotice] = useState({ text: "", seq: 0 });
+  const message = notice.text;
+  const setMessage = (text) => setNotice((old) => ({ text, seq: old.seq + 1 }));
   const [checked, setChecked] = useState(false);
+  const [cancelAsk, setCancelAsk] = useState(false);
+  const [intakeReading, setIntakeReading] = useState(false);
+  const askedTargets = useRef("");
+  const latest = useRef(null);
+  const cancelAskRef = useRef(null);
+  const cancelIntakeRef = useRef(null);
+  const asked = useRef(false);
+  useEffect(() => {
+    if (cancelAsk) cancelAskRef.current?.focus();
+    else if (asked.current) cancelIntakeRef.current?.focus();
+    asked.current = cancelAsk;
+  }, [cancelAsk]);
   const [review, setReview] = useState(null);
   const [locked, setLocked] = useState(false);
   const [staff, setStaff] = useState([]);
@@ -61,9 +104,25 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const busyRef = useRef(new Set());
   const serial = useRef(Promise.resolve());
   const files = useRef({});
+  // FF-38-R014: on a phone the outcome line sits far above the control that caused it, and an
+  // opened or closed confirmation would otherwise leave keyboard focus on the page body.
+  const messageRef = useRef(null);
+  const reviewHeadingRef = useRef(null);
+  const reviewButtonRef = useRef(null);
+  const itemsHeadingRef = useRef(null);
+  const lastPressed = useRef(null);
+  useEffect(() => {
+    // Only while focus is still where the action left it: on the button pressed, on the page body
+    // (that button became disabled), or on this line. A late result never pulls focus from a field
+    // or control the person has moved on to, so it can't close a phone's keyboard mid-entry.
+    const active = document.activeElement;
+    if (!message || !(active == null || active === document.body || active === messageRef.current || active === lastPressed.current)) return;
+    messageRef.current?.focus();
+  }, [notice, message]);
+  useEffect(() => { if (review) reviewHeadingRef.current?.focus(); }, [review]);
   const snapshot = useMemo(() => ({ workflowId: workflowId || null, title, sources, edits, selectedUnitIds, attempts }), [workflowId, title, sources, edits, selectedUnitIds, attempts]);
   const snapshotRef = useRef(snapshot); snapshotRef.current = snapshot;
-  const clearReview = () => { setReview(null); setChecked(false); };
+  const clearReview = () => { setReview(null); setChecked(false); asked.current = false; setCancelAsk(false); };
   useEffect(() => () => { generation.current += 1; files.current = {}; }, []);
   const recovery = useProtectedDraft({
     adapter: "ai_workflow", recordId: workflowId || "new", sourceVersion: "ai-workflow-v1", value: snapshot,
@@ -75,13 +134,14 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       setStaff([]); setAssignmentChoices({}); setQuantityAcknowledged({}); clearReview(); setMessage("Private input restored. Review again; check any pending receipts before another action.");
     },
     onLock: () => {
-      generation.current += 1; setQuantityAcknowledged({}); setLocked(true); setStaff([]); setAssignmentChoices({}); setWorkflow(null); setTitle(""); setSources([]); setEdits({}); setSelected([]);
+      generation.current += 1; latest.current = null; setQuantityAcknowledged({}); setLocked(true); setStaff([]); setAssignmentChoices({}); setWorkflow(null); setTitle(""); setSources([]); setEdits({}); setSelected([]);
       attemptsRef.current = {}; setAttempts({}); files.current = {}; clearReview(); setMessage("");
     },
   });
   const apply = (next) => {
     if (!next?.id || (workflowId && next.id !== workflowId) || !Array.isArray(next.sources) || !Array.isArray(next.units)) throw new Error("Unverified workflow");
     setWorkflow((old) => !old || Number(next.revision) >= Number(old.revision) ? next : old);
+    if (!latest.current || Number(next.revision) >= Number(latest.current.revision)) latest.current = next;
     return next;
   };
   const load = async () => {
@@ -218,6 +278,47 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
       || payload.source_slot_id === unit.source_slot_id;
   });
   const units = list(workflow?.units);
+  // FF-05-R012: one command cancels the whole intake. Cancelling a source also cancels its unsaved items
+  // and queues provider cleanup (core/ai_workflows.py cancel); items whose source can no longer be
+  // cancelled are listed on their own. Saved records stay.
+  const intakeTargets = (w) => {
+    const targetSources = list(w?.sources).filter((source) => source.capabilities?.can_cancel);
+    return { targetSources, targetUnits: list(w?.units).filter((unit) => unit.capabilities?.can_cancel && !targetSources.some((source) => source.id === unit.source_slot_id)) };
+  };
+  const targetsKey = ({ targetSources, targetUnits }) => JSON.stringify([targetSources.map((source) => source.id).sort(), targetUnits.map((unit) => unit.id).sort()]);
+  const { targetSources: intakeSources, targetUnits: intakeUnits } = intakeTargets(workflow);
+  const askCancelIntake = () => { setReview(null); setChecked(false); askedTargets.current = targetsKey(intakeTargets(workflow)); setCancelAsk(true); };
+  const intakeTooLarge = intakeSources.length > 16 || intakeUnits.length > 25;
+  // A pending intake cancel locks only what it named, so a lost response doesn't freeze other sources.
+  const intakePayload = attempts.cancel_intake?.body?.payload;
+  const inIntake = (sourceId) => list(intakePayload?.sources).some((item) => item.source_slot_id === sourceId);
+  const unitInIntake = (unit) => inIntake(unit.source_slot_id) || list(intakePayload?.units).some((item) => item.unit_id === unit.id);
+  const cancelIntake = async () => {
+    // Re-read first: an extraction started from this page has moved its source's version and attempt on the
+    // server, and the cancel must name the current ones or it is refused.
+    if (busyRef.current.has("cancel_intake:read")) return;
+    const epoch = generation.current; clearReview();
+    busyRef.current.add("cancel_intake:read"); setIntakeReading(true);
+    let current;
+    try {
+      const { data } = await api.get(`/ai/workflows/${encodeURIComponent(workflowId)}`); if (epoch !== generation.current) return;
+      apply(data?.workflow); current = latest.current;
+    } catch (_) { if (epoch === generation.current) setMessage("The intake could not be refreshed, so nothing was cancelled. Try again."); return; }
+    finally { busyRef.current.delete("cancel_intake:read"); if (epoch === generation.current) setIntakeReading(false); }
+    const targets = intakeTargets(current);
+    const { targetSources, targetUnits } = targets;
+    if (!targetSources.length && !targetUnits.length) { setMessage("Nothing in this intake is left to cancel."); return; }
+    if (targetSources.length > 16 || targetUnits.length > 25) { setMessage("This intake has more open items than one cancellation can cover. Nothing was cancelled."); return; }
+    // The person agreed to the sources and items they were shown; if that set changed, ask again.
+    if (targetsKey(targets) !== askedTargets.current) {
+      setMessage("This intake changed since you were asked, so nothing was cancelled. Check the new counts and confirm again.");
+      askedTargets.current = targetsKey(targets); setCancelAsk(true); return;
+    }
+    command("cancel", {
+      sources: targetSources.map((source) => ({ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) })),
+      units: targetUnits.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version })),
+    }, "cancel_intake");
+  };
   const changed = (unit) => Boolean(edits[unit.id]);
   const sourceFor = (unit) => list(workflow?.sources).find((source) => source.id === unit.source_slot_id);
   // The coordinator indexes only object/string proposals, not malformed placeholders.
@@ -270,13 +371,14 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
   const prepareConfirm = () => {
     const selected = units.filter((unit) => selectedUnitIds.includes(unit.id));
     if (!selected.length || selected.length > 25 || selected.some((unit) => !unit.capabilities?.can_confirm || changed(unit) || !LANES[unit.lane] || !assignmentReady(unit)) || pendingConfirmation || selected.some(unitPending)) return;
-    setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id) }));
+    asked.current = false; setCancelAsk(false); setChecked(false); setReview(clone({ items: selected.map((unit) => ({ unit_id: unit.id, expected_unit_version: unit.version, expected_output_version: unit.output_version })), names: selected.map((unit) => unit.fields?.name || unit.id),
+      facility, rows: selected.map((unit) => ({ lane: unit.lane, values: confirmRows(unit.lane, savedValues(unit), staff) })) }));
   };
   if (locked) return <p role="status">This private workflow is locked. Sign in and reopen it in the authorized facility.</p>;
-  return <div className="mt-4 space-y-4" aria-label="Workflow editor">
+  return <div className="mt-4 space-y-4" aria-label="Workflow editor" onClickCapture={(event) => { lastPressed.current = event.target.closest?.("button") || null; }}>
     <RecoveryStatus recovery={recovery} />
     <div className="flex gap-2 flex-wrap"><button className={button} onClick={() => recovery.guardLeave(onBack)}>Back to workflows</button>{workflowId && <button className={button} onClick={load}>Refresh workflow</button>}</div>
-    {message && <p role="status">{message}</p>}
+    <p ref={messageRef} role="status" tabIndex={-1} className={message ? undefined : "sr-only"}><span key={notice.seq}>{message}</span></p>
     {Object.entries(attempts).map(([slot, entry]) => <section key={slot} className="border rounded p-3" aria-label={`Pending ${human(entry.action)} request`}>
       <p>{human(entry.action)} request retained. Check its recorded outcome before any replacement.</p>
       <button className={button} disabled={busy[`check:${slot}`]} onClick={() => check(slot, entry)}>Check {human(entry.action)} receipt</button>
@@ -294,7 +396,16 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
     </> : !workflow ? <p>Loading private workflow…</p> : <>
       <h3 className="font-display text-2xl">{workflow.title}</h3>
       <p>Workflow: {human(workflow.state)}. {units.filter((unit) => unit.state === "completed").length} saved; {units.filter((unit) => unit.state === "duplicate_skipped").length} duplicates skipped; {units.filter((unit) => !["completed", "duplicate_skipped", "cancelled"].includes(unit.state)).length} still need review or reconciliation.</p>
-      {list(workflow.sources).map((source) => { const local = sourceInput(source); const uploading = busy[`upload:${source.id}`]; const generating = attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
+      {(intakeSources.length > 0 || intakeUnits.length > 0) && <section aria-label="Cancel this intake" className="border rounded p-3 space-y-2">
+        {!cancelAsk ? <>
+          <button ref={cancelIntakeRef} className={button} disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeReading || intakeTooLarge} onClick={askCancelIntake}>Cancel this intake</button>
+          {intakeTooLarge && <p className="text-sm">This intake has more open items than one cancellation can cover. Cancel its sources or items one at a time below.</p>}
+        </> : <>
+          <p ref={cancelAskRef} tabIndex={-1}>Cancel the remaining work for {intakeSources.length === 1 ? "1 source" : `${intakeSources.length} sources`}{intakeUnits.length ? ` and ${intakeUnits.length === 1 ? "1 item" : `${intakeUnits.length} items`}` : ""} in this intake? Extraction stops, unsaved items are cancelled and provider file cleanup is queued. Records already saved stay. This can't be undone.</p>
+          <div className="flex gap-2 flex-wrap"><button className="btn-primary" disabled={!recovery.ready || Boolean(attempts.cancel_intake) || intakeReading} onClick={cancelIntake}>Yes, cancel this intake</button><button className={button} onClick={() => setCancelAsk(false)}>Keep working</button></div>
+        </>}
+      </section>}
+      {list(workflow.sources).map((source) => { const local = sourceInput(source); const uploading = busy[`upload:${source.id}`]; const generating = inIntake(source.id) || attempts[`generate:${source.id}`] || attempts[`cancel_source:${source.id}`] || attempts[`source_failed:${source.id}`]; return <section key={source.id} aria-label={`Source ${source.label}`} className="border rounded p-3 space-y-2">
         <h4 className="font-semibold">{source.label}</h4><p>{human(source.source_type)} · {human(source.state)} · {source.attempt_count || 0} extraction attempts</p>
         <Cleanup cleanup={source.cleanup} />
         <AiExtractionFailure job={source.job} />
@@ -308,16 +419,17 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           <p>Each explicit extraction may use AI allowance. No automatic retry occurs.</p>
           {local.attachment?.status === "upload_failed" && <button className={button} onClick={() => command("source_failed", { source_slot_id: source.id, expected_source_version: source.version, reason: "upload_failed" }, `source_failed:${source.id}`)}>Record failed upload</button>}
         </fieldset>}
-        {source.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || Boolean(attempts[`cancel_source:${source.id}`])} onClick={() => command("cancel", { sources: [{ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) }], units: [] }, `cancel_source:${source.id}`)}>Cancel remaining work for {source.label}</button>}
+        {source.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || inIntake(source.id) || Boolean(attempts[`cancel_source:${source.id}`])} onClick={() => command("cancel", { sources: [{ source_slot_id: source.id, expected_source_version: source.version, ...(source.generation_request_id ? { generation_request_id: source.generation_request_id } : {}) }], units: [] }, `cancel_source:${source.id}`)}>Cancel remaining work for {source.label}</button>}
         {source.source_type === "care_evidence" && <>
           <p>Only this supplied source is available to the assistant. Inbox searches require a separately authorized connection and are unavailable here.</p>
           {(source.conversation || []).map((turn, index) => <details key={turn.job_id || index}><summary>Earlier response and clarification {index + 1}</summary>
             {turn.job ? <MigrationSourceReview job={turn.job} previous /> : <p>The earlier response is unavailable.</p>}
             <p>Your clarification: {turn.clarification}</p><details><summary>Context excerpt used for this follow-up</summary><p className="break-words">{turn.context_excerpt}</p></details>
           </details>)}
-          <MigrationSourceReview job={source.job} />
+          <MigrationSourceReview job={source.job} earlierVetName={[...(source.conversation || [])].reverse().map(turn => turn.job?.certificate_answer?.veterinarian_name).find(Boolean)} />
           {source.capabilities?.can_clarify && <fieldset disabled={!recovery.ready || Boolean(generating)} className="space-y-2">
             <label className="block">Clarification for {source.label}<textarea className={input} maxLength={400} value={local.clarification || ""} onChange={event => changeSource(source, { clarification: event.target.value })} /></label>
+            {asksVetName(source.job) && !source.job.certificate_filed && <p>A clarification goes to AI, so put the vet's name in the box above, not here.</p>}
             <p>A follow-up uses the same supplied source and a bounded excerpt of the previous response. It may use AI allowance; it does not apply care instructions. At most three extraction attempts are available for this source.</p>
             <button className={button} disabled={!local.clarification?.trim() || local.clarification.length > 400 || !source.job?.output_version} onClick={() => command("clarify", { source_slot_id: source.id, expected_source_version: source.version, expected_output_version: source.job.output_version, clarification: local.clarification }, `generate:${source.id}`)}>Ask follow-up for {source.label}</button>
           </fieldset>}
@@ -325,7 +437,7 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
         {source.source_type === "barn_walk" && source.job?.id && ["draft_ready", "draft_needs_manual_review"].includes(source.job.status) && <BarnWalkCarePanel jobId={source.job.id} />}
         {source.job && <details><summary>Private source result</summary><pre className="whitespace-pre-wrap break-words text-xs">{JSON.stringify(source.job.draft_result || {}, null, 2)}</pre></details>}
       </section>; })}
-      <h4 className="font-semibold">Review individual items</h4>
+      <h4 ref={itemsHeadingRef} tabIndex={-1} className="font-semibold">Review individual items</h4>
       {!units.length && <p>No candidate items are available yet. Source failures remain visible above.</p>}
       {units.map((unit) => { const fields = fieldsFor(unit); const permitted = Boolean(LANES[unit.lane]); const editable = unit.capabilities?.can_review && permitted && !unitPending(unit); const receiptId = unit.receipt?.saved_record?.id || unit.receipt?.existing_record_id; return <section key={unit.id} aria-label={`Item ${unit.fields?.name || unit.id}`} className="border rounded p-3 space-y-2">
         <h5 className="font-semibold">{unit.fields?.name || unit.receipt?.saved_record?.name || (unit.source_removed ? "Removed source" : "Unnamed candidate")}</h5><p>{LANES[unit.lane] || "Unsupported destination — manual review required"} · {human(unit.state)}</p>
@@ -362,15 +474,20 @@ function WorkflowEditor({ workflowId, onCreated, onBack, onRecordsChanged, guide
           <button className={button} disabled={!assignmentReady(unit) || Boolean(edits[unit.id] && edits[unit.id].version !== unit.version)} onClick={() => reviewUnit(unit)}>Save private review for {unit.fields?.name || unit.id}</button>
         </fieldset>}
         {unit.receipt && <div><p>{unit.state === "duplicate_skipped" ? "Existing record retained; no new record created." : "Saved outcome recorded."}</p>{receiptId && <a href={`#ai-official-record-${encodeURIComponent(receiptId)}`}>View recorded {unit.fields?.name || "item"}</a>}</div>}
-        {unit.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || Boolean(attempts[`cancel_unit:${unit.id}`])} onClick={() => command("cancel", { sources: [], units: [{ unit_id: unit.id, expected_unit_version: unit.version }] }, `cancel_unit:${unit.id}`)}>Cancel remaining {unit.fields?.name || "item"}</button>}
+        {unit.capabilities?.can_cancel && <button className={button} disabled={!recovery.ready || unitInIntake(unit) || Boolean(attempts[`cancel_unit:${unit.id}`])} onClick={() => command("cancel", { sources: [], units: [{ unit_id: unit.id, expected_unit_version: unit.version }] }, `cancel_unit:${unit.id}`)}>Cancel remaining {unit.fields?.name || "item"}</button>}
       </section>; })}
-      <button className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
+      <button ref={reviewButtonRef} className="btn-primary" disabled={!recovery.ready || !workflow.capabilities?.can_confirm || !selectedUnitIds.length || pendingConfirmation || units.some((unit) => selectedUnitIds.includes(unit.id) && unitPending(unit))} onClick={prepareConfirm}>Review selected items</button>
       {review && <section role="region" aria-label="Confirm selected items" className="border rounded p-4">
-        <h4>Save only these reviewed items</h4><ul>{review.names.map((name, index) => <li key={review.items[index].unit_id}>{name}</li>)}</ul>
+        <h4 ref={reviewHeadingRef} tabIndex={-1}>Save only these reviewed items</h4><ul className="space-y-3">{review.names.map((name, index) => <li key={review.items[index].unit_id} className="border-t pt-2">
+          <p className="font-semibold">{name}</p>
+          <p>Saves as: {review.rows[index].lane === "inventory_supply" ? "an inventory record" : "a work ticket"} in {review.facility}</p>
+          <dl className="grid grid-cols-1 sm:grid-cols-[auto,minmax(0,1fr)] gap-x-3 text-sm">{review.rows[index].values.map(([label, value]) => <React.Fragment key={label}><dt className="font-medium">{label}</dt><dd className="mb-1 sm:mb-0 [overflow-wrap:anywhere]">{value}</dd></React.Fragment>)}</dl>
+        </li>)}</ul>
+        <p>If a matching record already exists, nothing new is saved for that item and its outcome names the existing record.</p>
         <p>Items are applied independently. If one fails, earlier completed records remain; later items are not automatically retried.</p>
         <label><input type="checkbox" checked={checked} onChange={(event) => setChecked(event.target.checked)} /> I reviewed these exact items and their destinations in the current facility.</label>
         <button className="btn-primary" disabled={!checked || pendingConfirmation || !recovery.ready} onClick={() => command("confirm", { items: review.items }, "confirm")}>Confirm selected official saves</button>
-        <button className={button} onClick={clearReview}>Keep reviewing</button>
+        <button className={button} onClick={() => { clearReview(); (reviewButtonRef.current?.disabled ? itemsHeadingRef : reviewButtonRef).current?.focus(); }}>Keep reviewing</button>
       </section>}
     </>}
   </div>;

@@ -80,7 +80,7 @@ def test_unrelated_account_or_barn_or_payer_alone_has_no_operational_record(acto
         holder['actor'] = actors[actor]
         response = await c.get('/api/my-lessons')
         assert response.status_code == 200
-        assert response.json() == {'riders': [], 'lessons': [], 'allowances': []}
+        assert response.json() == {'riders': [], 'lessons': [], 'allowances': [], 'barn_timezone': 'America/New_York', 'lesson_requests_available': False, 'practice_available': False}
     asyncio.run(scenario(run))
 
 
@@ -93,7 +93,7 @@ def test_guardian_relationship_fails_closed_without_hiding_childs_own_access(cha
     async def run(c, db, actors, holder):
         await db.guardian_links.update_one({'id': 'link'}, {'$set': change})
         holder['actor'] = actors['guardian']
-        assert (await c.get('/api/my-lessons')).json() == {'riders': [], 'lessons': [], 'allowances': []}
+        assert (await c.get('/api/my-lessons')).json() == {'riders': [], 'lessons': [], 'allowances': [], 'barn_timezone': 'America/New_York', 'lesson_requests_available': False, 'practice_available': False}
         holder['actor'] = actors['minor']
         assert (await c.get('/api/my-lessons')).json()['riders'][0]['id'] == 'r-minor'
     asyncio.run(scenario(run))
@@ -107,7 +107,7 @@ def test_link_revoked_during_pending_read_cannot_release_former_child_data(monke
             return await original(db, user, trainer)
         monkeypatch.setattr(own_lessons, '_trainer_current', delayed)
         holder['actor'] = actors['guardian']
-        assert (await c.get('/api/my-lessons')).json() == {'riders': [], 'lessons': [], 'allowances': []}
+        assert (await c.get('/api/my-lessons')).json() == {'riders': [], 'lessons': [], 'allowances': [], 'barn_timezone': 'America/New_York', 'lesson_requests_available': False, 'practice_available': False}
     asyncio.run(scenario(run))
 
 

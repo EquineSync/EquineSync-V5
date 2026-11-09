@@ -7,18 +7,19 @@ name: iOS TestFlight
 #
 # Secrets live in the protected environment `testflight` (Settings › Environments): deployment branches limited
 # to `main`, the founder as required reviewer, and "Allow administrators to bypass" turned off. Only jobs on main
-# that the founder approves can read them. The founder sets the environment up and approves runs; agent sessions
-# never create, change or approve it or its secrets (they share the founder's admin GitHub login). Never put
-# these in repository or organization secrets, which any workflow can read.
+# that the founder approves can read them. Cowork may configure the environment and start runs at the founder's
+# request; the founder pastes every secret value and approves every run in person, and no agent session reads,
+# pastes or prints a secret or approves a run (they share the founder's admin GitHub login). Never put these in
+# repository or organization secrets, which any workflow can read.
 # Secrets (set once; never printed):
 #   ASC_API_KEY_ID            App Store Connect API key id (the Admin key used for uploads)
 #   ASC_API_ISSUER_ID         App Store Connect issuer id
 #   ASC_API_KEY_P8_B64        that key's .p8 file, base64
 #   IOS_GOOGLE_SERVICE_INFO_PLIST_B64   the Firebase iOS config (GoogleService-Info.plist), base64
 # Signing is automatic through the API key. The upload step signs with Apple's cloud-managed distribution
-# certificate. The archive step uses Xcode's development signing, which on a fresh runner may create a
-# development certificate per run and needs development profiles for the iPhone and watch apps: run with
-# upload off first and check Certificates in the developer portal (runbook section 7).
+# certificate. The archive step uses Xcode's development signing, which on a fresh runner creates a development
+# certificate each run; the "Revoke this run's development certificate" step revokes that one at the end, so they
+# don't pile up (runbook section 7).
 
 on:
   workflow_dispatch:
@@ -63,6 +64,8 @@ jobs:
         working-directory: frontend
     steps:
       - name: Check the inputs
+        # Runs before checkout, so not inside frontend/ (the job default), which doesn't exist yet.
+        working-directory: .
         env:
           BUILD: ${{ inputs.build_number }}
         run: |
@@ -108,6 +111,7 @@ jobs:
           head -1 "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" | grep -q "BEGIN PRIVATE KEY" || { echo "the API key secret is not a .p8 key"; exit 1; }
 
       - name: Archive
+        id: archive
         working-directory: frontend/ios/App
         env:
           ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
@@ -162,6 +166,23 @@ jobs:
             -authenticationKeyPath "$RUNNER_TEMP/asc/AuthKey_$ASC_KEY_ID.p8" \
             -authenticationKeyID "$ASC_KEY_ID" -authenticationKeyIssuerID "$ASC_ISSUER_ID" | tail -n 40
 
+      - name: Revoke this run's development certificate
+        # Xcode makes a development certificate for the archive on every fresh runner (its private key leaves with
+        # the runner); left alone they pile up until Apple's per-team limit stops new runs. This revokes the one this
+        # run made (a certificate whose private key is in this runner's keychain), matched by serial number, and
+        # nothing else. Standard library and the runner's openssl only: nothing is downloaded while the key file is
+        # on disk. A problem here leaves a warning, not a failed build.
+        if: ${{ always() && steps.archive.outcome != 'skipped' }}
+        continue-on-error: true
+        working-directory: .
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_API_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_API_ISSUER_ID }}
+          ARCHIVE_OUTCOME: ${{ steps.archive.outcome }}
+        run: python3 -I .github/scripts/revoke_run_dev_cert.py
+
       - name: Remove the private files
         if: ${{ always() }}
-        run: rm -rf "$RUNNER_TEMP/asc" ios/App/App/GoogleService-Info.plist
+        # From the workspace root, so it still runs when an early step failed before checkout created frontend/.
+        working-directory: .
+        run: rm -rf "$RUNNER_TEMP/asc" frontend/ios/App/App/GoogleService-Info.plist

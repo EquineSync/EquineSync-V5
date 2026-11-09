@@ -1,11 +1,17 @@
 import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "./CareEditorStatus";
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { StatusPill } from "./Primitives";
+import { Link, useInRouterContext } from "react-router-dom";
+
+// FF-07-R009: the ledger view opens in the app, signed in. Outside a router (a component test) it's a plain link.
+function InAppLink({ to, ...rest }) {
+  return useInRouterContext() ? <Link to={to} {...rest} /> : <a href={to} {...rest} />;
+}
 
 // FD-2026-09-09-27 / FD-2026-09-09-28 — who may read this horse's ledger.
 // The owner, the assigned trainer, or a barn owner/manager grants providers
@@ -20,7 +26,7 @@ import { StatusPill } from "./Primitives";
 
 const STATUS_TONE = { active: "success", pending: "warning", revoked: "neutral", expired: "neutral" };
 const REMOVAL_TONE = {
-  pending_owner_approval: "warning", blocked_account_standing: "critical", approving: "warning", approved: "success", cancelled: "neutral",
+  pending_owner_approval: "warning", blocked_account_standing: "critical", approving: "warning", approved: "success", cancelled: "neutral", undone: "neutral",
 };
 const LISTING_LABEL = {
   not_listed: "Not listed", for_sale: "For sale", for_lease: "For lease", for_sale_or_lease: "For sale or lease",
@@ -72,10 +78,12 @@ function ShareReview({ review, muted, text }) {
   );
 }
 
-export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
+export default function HorseLedgerAccessPanel({ horseId, showUnavailable = false }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
+  const [failed, setFailed] = useState(false);   // a first read that failed for another reason, where the page asked to be told
+  const shown = useRef(false);                     // a list is on screen: a later failed re-read says so in a toast, as before
   const [showForm, setShowForm] = useState(false);
   const [form, setFormState] = useState(EMPTY_GRANT);
   // The review is never part of the saved draft: it holds the horse's records.
@@ -106,34 +114,45 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   }, [approveFor, horseId]);
 
   const [listing, setListingDraft] = useState("");
-  const editor = useCareEditor({ name: "access_ledger", subjectId: horseId,
+  // Someone who only reads this list has no draft to keep, so the recovery check never runs for them and can't show as a fault.
+  const editor = useCareEditor({ name: "access_ledger", subjectId: horseId, enabled: data?.people_shown === true,
     form: { grant: form, revokeFor, revokeReason, removal, approveFor, successor, listing },
     setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
   const load = useCallback(() => {
     return read(`/horses/${horseId}/ledger-access`)
-      .then((r) => { setData(r.data); setForbidden(false); })
+      .then((r) => { shown.current = true; setData(r.data); setForbidden(false); setFailed(false); })
       .catch((e) => {
         if (e?.response?.status === 403 || e?.response?.status === 404) setForbidden(true);
+        else if (showUnavailable && !shown.current) setFailed(true);
         else toast.error(e?.response?.data?.detail || "Could not load ledger access.");
       });
-  }, [horseId, read]);
+  }, [horseId, read, showUnavailable]);
 
   useEffect(() => { load(); }, [load]);
 
+  if (failed && showUnavailable && !data) {
+    return (
+      <p className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-failed">
+        This horse&apos;s ledger access couldn&apos;t be loaded.{" "}
+        <button type="button" className="underline min-h-[44px]" onClick={() => { setFailed(false); load(); }}>Try again</button>
+      </p>
+    );
+  }
+  if (forbidden && showUnavailable) {
+    return <p className="text-[13px] text-equine-inkMuted" data-testid="horse-ledger-access-unavailable">This horse&apos;s ledger access isn&apos;t available to you.</p>;
+  }
   if (forbidden || !data) return null;
 
-  const light = tone === "light";
-  const text = light ? "text-equine-ink" : "text-equine-silver/90";
-  const muted = light ? "text-equine-inkMuted" : "text-equine-platinum/60";
-  const rowFrame = light
-    ? "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4"
-    : "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
-  const input = light
-    ? "w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
-    : "w-full bg-equine-black/60 border border-equine-silver/20 rounded-lg px-3 py-2.5 text-equine-silver outline-none focus:border-equine-silver/50";
-  const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 px-4 py-2 rounded disabled:opacity-50";
+  // The panel only ever renders on light surfaces (the HorseProfile card, OwnerCareLedger), so it has one look.
+  // A "dark" tone, the default every caller used, drew the field's typed value in silver (#666674), the same colour as
+  // its placeholder; it was removed after the colour-rule sweep.
+  const text = "text-equine-ink";
+  const muted = "text-equine-inkMuted";
+  const rowFrame = "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4";
+  const input = "w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac";
+  const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 hover:text-equine-ink px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
   const isOwner = !!data.owner_controls;
@@ -146,7 +165,13 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
   const removals = data.custodian_removals || [];
   const openRemovals = removals.filter((r) => r.status === "pending_owner_approval" || r.status === "blocked_account_standing" || r.status === "approving");
-  const closedRemovals = removals.filter((r) => r.status === "approved" || r.status === "cancelled");
+  const closedRemovals = removals.filter((r) => r.status === "approved" || r.status === "cancelled" || r.status === "undone");
+  // Founder, 8 Nov (item 2): the owner may undo an approved removal. Only that person's block lifts; the transfer of care stays.
+  const canUndo = isOwner && peopleShown && data.removal_undo === true;
+  // An undo cut short after its claim: the request says undone, the person is still listed, and no other removal of
+  // theirs keeps them there. Undoing again finishes it, as "finish transfer of care" does for an approval.
+  const undoUnfinished = (row) => row.status === "undone" && (data.removed_custodian_user_ids || []).includes(row.target_user_id)
+    && !removals.some((r) => r.id !== row.id && r.target_user_id === row.target_user_id && (r.status === "approved" || r.status === "approving"));
   const candidates = data.custodian_candidates;
   const PeoplePick = ({ value, onChange, people, placeholder, testid, optional }) => (candidates ? (
     <select disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => onChange(e.target.value)} className={input} data-testid={testid}>
@@ -251,6 +276,8 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
   };
 
   const cancelRemoval = (row) => run(() => editor.execute("cancel_removal", { removal_id: row.id }), "Request cancelled.");
+  const undoRemoval = (row) => run(() => editor.execute("undo_removal", { removal_id: row.id }),
+    "Removal undone. The transfer of care stays as it was.");
 
   const toggleRedaction = (key) => setForm((f) => ({
     ...f, redactions: f.redactions.includes(key) ? f.redactions.filter((k) => k !== key) : [...f.redactions, key],
@@ -276,9 +303,9 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
           <StatusPill tone={STATUS_TONE[grant.status] || "neutral"}>{grant.status}</StatusPill>
-          {peopleShown && <a href={`/api/horses/${horseId}/ledger-view?grant_id=${grant.id}`} target="_blank" rel="noreferrer" className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
+          {peopleShown && <InAppLink to={`/horses/${encodeURIComponent(horseId)}/ledger-view?grant_id=${encodeURIComponent(grant.id)}`} className={`text-[11px] ${muted} underline`} data-testid={`ledger-grant-preview-${grant.id}`}>
             preview
-          </a>}
+          </InAppLink>}
           {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
             history
           </button>}
@@ -316,7 +343,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
             {row.successor_user_id ? ` · new authorized party: ${named(row.successor, row.successor_user_id)}` : ""}
           </div>
           {row.status === "blocked_account_standing" && row.account_standing?.remedy && (
-            <div className="text-[12px] text-equine-rose/80 mt-1" data-testid={`custodian-removal-remedy-${row.id}`}>{row.account_standing.remedy}</div>
+            <div className="text-[12px] text-equine-clay mt-1" data-testid={`custodian-removal-remedy-${row.id}`}>{row.account_standing.remedy}</div>
           )}
         </div>
         <div className="flex items-center gap-2 self-start sm:self-auto">
@@ -331,6 +358,16 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
               finish transfer of care
             </button>
           )}
+          {canUndo && row.status === "approved" && (
+            <button type="button" disabled={saving || editor.disabled} className="text-[11px] text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-undo-${row.id}`}>
+              undo removal
+            </button>
+          )}
+          {canUndo && undoUnfinished(row) && (
+            <button type="button" disabled={saving || editor.disabled} className="text-[11px] text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-finish-undo-${row.id}`}>
+              finish undo
+            </button>
+          )}
           {peopleShown && (isOwner || row.initiated_by_user_id === user?.id) && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
             <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => cancelRemoval(row)} data-testid={`custodian-removal-cancel-${row.id}`}>
               cancel
@@ -342,7 +379,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         <div className="mt-3 space-y-2">
           {impact && (
             <div className={`text-[12.5px] ${muted} space-y-1`} data-testid="custodian-removal-impact">
-              {impact.stale && <div className="text-equine-rose/80" data-testid="custodian-removal-stale">{impact.stale_message}</div>}
+              {impact.stale && <div className="text-equine-clay" data-testid="custodian-removal-stale">{impact.stale_message}</div>}
               <div>{impact.effect}</div>
               {impact.trainer_handover && <div>{impact.trainer_handover}</div>}
               {impact.issued_grants?.length > 0 && (
@@ -381,7 +418,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
         <div>
           <div className="label-eyebrow">Ledger access</div>
           <div className={`text-[12.5px] ${muted}`}>
-            Who may read this horse&apos;s ledger. {isOwner ? "You see everything about your horse and decide who else does." : "The owner sees everything and may end any access at any time."}
+            Who may read this horse&apos;s ledger. {isOwner ? "You see everything about this horse and decide who else does." : "The owner sees everything and may end any access at any time."}
           </div>
         </div>
         {viewerRole && peopleShown && (
@@ -405,7 +442,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark" }) {
 
       {showForm && (
         <form onSubmit={submitReview} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
-          <PrivacyNudge context="ledger" tone={tone} />
+          <PrivacyNudge context="ledger" tone="light" />
           <label className={`text-[12px] ${muted} block`}>
             Who is this for
             <select disabled={editor.busy || editor.pending || editor.locked} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className={input} data-testid="ledger-grant-category">
@@ -527,7 +564,7 @@ export function MyLedgerAccessCard({ className = "" }) {
         {items.map((g) => (
           <li key={g.id} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-ledger-grant-${g.id}`}>
             <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
-            <a href={`/api/horses/${g.horse_id}/ledger-view?grant_id=${g.id}`} target="_blank" rel="noreferrer" className="text-equine-inkMuted underline">open ledger view</a>
+            <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>
           </li>
         ))}
       </ul>

@@ -33,7 +33,7 @@ async def booked_arenas(db, barn_id: str, lessons: Iterable[Dict[str, Any]]) -> 
     different arenas, or one was linked at another start (the lesson was rescheduled and
     the link not renewed), or the lesson's bookings were past the read limit. A booking
     with no ``lesson_start`` was never checked and is not counted. A lesson whose start
-    has no time zone is not looked up, as lesson preparation treats that time as unknown.
+    has no time zone is not looked up.
     """
     from core import arena_requests
     now = datetime.now(timezone.utc)

@@ -211,6 +211,59 @@ def test_care_passes_only_to_a_current_custodian_of_the_barn(successor_change):
             "/api/horses/h-bella/ledger-access").json()["custodian_candidates"]["successors"]}
 
 
+def _guest_manager(db, *, role="barn_manager", status="active"):
+    db.users.rows.append({"id": "guest-1", "email": "guest@example.test", "full_name": "Gale", "role": "groom", "barn_id": "barn-9",
+                          "email_verified": True, "account_status": "active", "role_status": "active"})
+    db.account_memberships.rows.append({"id": "am-guest", "user_id": "guest-1", "account_type": "facility", "barn_id": fd27._horse(db)["barn_id"],
+                                        "membership_status": status, "role": role, "role_status": "active"})
+
+
+def test_c89_a_manager_here_by_an_active_membership_can_take_over():
+    db = fd27._db()
+    _guest_manager(db)
+    row = _requested(db)
+    assert "guest-1" in {c["id"] for c in fd27._client(db, fd27.OWNER).get(
+        "/api/horses/h-bella/ledger-access").json()["custodian_candidates"]["successors"]}
+    approved = _approve(db, row["id"], successor_user_id="guest-1")
+    assert approved.status_code == 200, approved.text
+    done = next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])
+    assert done["successor_user_id"] == "guest-1" and done["successor_role"] == "barn_manager"
+    listing = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access").json()
+    shown = next(r for r in listing["custodian_removals"] if r["id"] == row["id"])
+    assert shown["successor"]["role"] == "barn_manager"   # the role held here, never their home role
+
+
+def test_c89_a_manager_by_membership_can_be_removed_in_turn():
+    db = fd27._db()
+    _guest_manager(db)
+    targets = fd27._client(db, fd27.OWNER).get("/api/horses/h-bella/ledger-access").json()["custodian_candidates"]["targets"]
+    assert "guest-1" in {t["id"] for t in targets}
+    row = _requested(db, target="guest-1")
+    assert row["target_role"] == "barn_manager"
+    assert _approve(db, row["id"]).status_code == 200
+
+
+def test_c89_a_part_done_approval_finishes_by_the_role_it_was_approved_under():
+    db = fd27._db()
+    _guest_manager(db)
+    next(u for u in db.users.rows if u["id"] == "guest-1")["role"] = "trainer"   # a trainer at home, a manager here
+    row = _requested(db)
+    stored = next(x for x in db.custodian_removal_requests.rows if x["id"] == row["id"])
+    stored.update({"status": "approving", "successor_user_id": "guest-1", "successor_role": "barn_manager", "ended_grant_ids": []})
+    assert _approve(db, row["id"]).status_code == 200
+    assert fd27._horse(db).get("trainer_id") != "guest-1"   # a manager doesn't become the horse's trainer
+
+
+@pytest.mark.parametrize("change", [{"role": "groom"}, {"status": "ended"}])
+def test_c89_only_a_managers_active_membership_counts(change):
+    db = fd27._db()
+    _guest_manager(db, **change)
+    row = _requested(db)
+    assert _approve(db, row["id"], successor_user_id="guest-1").status_code == 422
+    assert "guest-1" not in {c["id"] for c in fd27._client(db, fd27.OWNER).get(
+        "/api/horses/h-bella/ledger-access").json()["custodian_candidates"]["successors"]}
+
+
 def test_an_initiator_who_lost_their_place_cannot_read_the_impact():
     db = fd27._db()
     row = _requested(db, target="trainer-1", by=fd27.MANAGER)
@@ -232,3 +285,31 @@ def test_a_suspended_successor_cannot_take_custody():
     row = _requested(db)
     next(u for u in db.users.rows if u["id"] == "trainer-2")["account_status"] = "suspended"
     assert _approve(db, row["id"]).status_code == 422
+
+
+def test_every_other_owner_is_told_any_one_approves_and_the_rest_learn_who(_quiet_audit):
+    # Founder C98: any one co-owner decides, and the history names who.
+    db = fd27._db()
+    fd27._horse(db)["secondary_owner_ids"] = [fd27.BUYER["id"], fd27.DEP_OWNER["id"]]
+    db.account_memberships.rows.append({"id": "am-buyer", "user_id": fd27.BUYER["id"], "account_type": "individual_owner",
+                                        "barn_id": None, "membership_status": "active"})
+    row = _requested(db, by=fd27.MANAGER)
+    asked = {n["user_id"] for n in db.notifications.rows if n.get("event_type") == "custodian_removal.requested"}
+    assert asked == {fd27.OWNER["id"], fd27.BUYER["id"], fd27.DEP_OWNER["id"]}
+    r = _approve(db, row["id"], by=fd27.BUYER)
+    assert r.status_code == 200, r.text
+    done = r.json()["removal"]
+    assert done["approved_by_user_id"] == fd27.BUYER["id"]
+    assert fd27.BUYER["id"] in [h.get("actor_user_id") for h in done["history"]]
+    told = {n["user_id"]: n for n in db.notifications.rows if n.get("event_type") == "custodian_removal.approved"}
+    assert fd27.BUYER["id"] not in told
+    for uid in (fd27.OWNER["id"], fd27.DEP_OWNER["id"]):
+        assert fd27.BUYER["full_name"] in told[uid]["summary"]
+
+
+def test_an_owner_who_asks_is_not_told_their_own_request_but_a_co_owner_is(_quiet_audit):
+    db = fd27._db()
+    fd27._horse(db)["secondary_owner_ids"] = [fd27.DEP_OWNER["id"]]
+    _requested(db, by=fd27.OWNER)
+    asked = {n["user_id"] for n in db.notifications.rows if n.get("event_type") == "custodian_removal.requested"}
+    assert asked == {fd27.DEP_OWNER["id"]}

@@ -1,0 +1,451 @@
+"""Founder C47, design row 13 (lead rulings 3 Nov 2026): who reads an owner update when a horse's owner is a minor.
+
+With COMMS_FEATURES=minor_sender_policy on:
+- a guardian whose link to the minor owner stands, with the COMMUNICATION scope, reads the horse's published
+  owner-facing care updates and the training updates published to the minor, with the child named;
+- a minor owner does not read an update whose author may not message minors (stamped at publish, an unstamped
+  older one decided now), and each read that hides any leaves one ids-free audit row.
+With it off, every read is as before. Real Mongo, private database, the owner-update router in process.
+"""
+import asyncio
+import os
+import uuid
+
+import httpx
+import motor.motor_asyncio
+import pytest
+from fastapi import FastAPI
+
+BARN = "barn-r13"
+PEOPLE = {
+    "mgr": {"role": "barn_manager"},          # management without a training program: may not message minors
+    "tr": {"role": "trainer"},                # any trainer may
+    "kid": {"role": "horse_owner", "full_name": "Tia Rider", "birthdate": "2011-05-01", "minor_status": "minor_13_to_17"},
+    "adult": {"role": "horse_owner", "birthdate": "1980-01-01", "minor_status": "adult"},
+    "mom": {"role": "parent", "birthdate": "1980-01-01", "minor_status": "adult"},
+    "aunt": {"role": "parent", "birthdate": "1980-01-01", "minor_status": "adult"},
+    "sib": {"role": "horse_owner", "full_name": "Sam Rider", "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"},
+    "rkid": {"role": "rider", "full_name": "Rae Rider", "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"},
+}
+
+
+def _scenario(callback, *, c47=True, link=None, seed=None):
+    async def run():
+        client = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+        db = client[f"{os.environ.get('DB_NAME', 'equinesync_test')}_r13_{uuid.uuid4().hex[:8]}"]
+        for uid, extra in PEOPLE.items():
+            await db.users.insert_one({"id": uid, "barn_id": BARN, "email": f"{uid}@example.test", "account_status": "active",
+                                       "role_status": "active", "full_name": uid.title(), **extra})
+        await db.horses.insert_many([{"id": "h1", "barn_id": BARN, "name": "Halo", "owner_id": "kid"},
+                                     {"id": "h2", "barn_id": BARN, "name": "Mercury", "owner_id": "adult"}])
+        await db.student_profiles.insert_one({"id": "sp-kid", "barn_id": BARN, "user_id": "kid", "birthdate": "2011-05-01",
+                                              "minor_status": "minor_13_to_17"})
+        await db.guardian_links.insert_one({"id": "gl-mom", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                            "guardian_user_id": "mom", "status": "active", "version": 1,
+                                            "authority_scopes": ["COMMUNICATION"], **(link or {})})
+        if seed:
+            await seed(db)
+        acting = {"user": None}
+
+        async def list_collection(coll, query=None, sort_field=None, limit=500):
+            return await db[coll].find(query or {}, {"_id": 0}).sort(sort_field or "created_at", -1).to_list(limit)
+        from routes.owner_updates import build_router
+        app = FastAPI()
+        app.include_router(build_router(db=db, get_current_user=lambda: acting["user"], list_collection=list_collection,
+                                        clean=lambda d: {k: v for k, v in d.items() if k != "_id"},
+                                        new_id=lambda: uuid.uuid4().hex), prefix="/api")
+        try:
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as api:
+                def as_(uid):
+                    acting["user"] = {"id": uid, "barn_id": BARN, **PEOPLE[uid]}
+                    return api
+                await callback(db, as_)
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+    old = os.environ.get("COMMS_FEATURES")
+    os.environ["COMMS_FEATURES"] = "minor_sender_policy" if c47 else ""
+    try:
+        asyncio.run(run())
+    finally:
+        if old is None:
+            os.environ.pop("COMMS_FEATURES", None)
+        else:
+            os.environ["COMMS_FEATURES"] = old
+
+
+async def _publish(as_, author, horse="h1", body="A good session."):
+    made = await as_(author).post("/api/owner-updates", json={"horse_id": horse, "body": body})
+    assert made.status_code in (200, 201), made.text
+    out = await as_(author).post(f"/api/owner-updates/{made.json()['id']}/publish")
+    assert out.status_code == 200, out.text
+    return out.json()
+
+
+def test_with_c47_off_every_read_is_as_before():
+    async def check(db, as_):
+        by_mgr = await _publish(as_, "mgr")
+        assert [u["id"] for u in (await as_("kid").get("/api/owner-updates")).json()] == [by_mgr["id"]]
+        assert (await as_("kid").get(f"/api/owner-updates/{by_mgr['id']}")).status_code == 200
+        assert (await as_("mom").get("/api/owner-updates")).status_code == 403
+        assert (await as_("mom").get(f"/api/owner-updates/{by_mgr['id']}")).status_code == 403
+        assert await db.audit_log.count_documents({"action": "minor_communication.owner_update_hidden"}) == 0
+    _scenario(check, c47=False)
+
+
+def test_the_stamp_is_the_authors_real_answer_even_with_c47_off():
+    async def check(db, as_):
+        assert (await _publish(as_, "mgr"))["author_may_reach_minors"] is False
+        assert (await _publish(as_, "tr"))["author_may_reach_minors"] is True
+    _scenario(check, c47=False)
+
+
+def test_a_guardian_reads_their_childs_horse_with_the_child_named():
+    async def check(db, as_):
+        by_mgr, by_tr = await _publish(as_, "mgr"), await _publish(as_, "tr")
+        other = await _publish(as_, "mgr", horse="h2")
+        listed = (await as_("mom").get("/api/owner-updates")).json()
+        assert sorted(u["id"] for u in listed) == sorted([by_mgr["id"], by_tr["id"]])     # not h2
+        assert all(u["for_child"] == "Tia" and u["body"] == "For Tia: A good session." for u in listed)
+        one = await as_("mom").get(f"/api/owner-updates/{by_mgr['id']}")
+        assert one.status_code == 200 and one.json()["body"].startswith("For Tia: ")
+        assert (await as_("mom").get(f"/api/owner-updates/{other['id']}")).status_code == 403
+        assert (await as_("mom").get("/api/owner-updates", params={"horse_id": "h2"})).json() == []
+        assert (await as_("aunt").get("/api/owner-updates")).status_code == 403               # no link: as before
+        draft = await as_("tr").post("/api/owner-updates", json={"horse_id": "h1", "body": "Not yet."})
+        assert (await as_("mom").get(f"/api/owner-updates/{draft.json()['id']}")).status_code == 404
+    _scenario(check)
+
+
+@pytest.mark.parametrize("link", [{"authority_scopes": ["WAIVER"]}, {"status": "suspended"}, {"status": "revoked"},
+                                  {"restricted_scopes": ["COMMUNICATION"]}])
+def test_a_guardian_without_a_standing_communication_link_reads_nothing(link):
+    async def check(db, as_):
+        update = await _publish(as_, "tr")
+        assert (await as_("mom").get("/api/owner-updates")).status_code == 403
+        assert (await as_("mom").get(f"/api/owner-updates/{update['id']}")).status_code == 403
+    _scenario(check, link=link)
+
+
+def test_a_minor_owner_does_not_read_an_author_who_may_not_message_minors():
+    async def check(db, as_):
+        by_mgr, by_tr = await _publish(as_, "mgr"), await _publish(as_, "tr")
+        assert [u["id"] for u in (await as_("kid").get("/api/owner-updates")).json()] == [by_tr["id"]]
+        assert (await as_("kid").get(f"/api/owner-updates/{by_mgr['id']}")).status_code == 404
+        assert (await as_("kid").get(f"/api/owner-updates/{by_tr['id']}")).status_code == 200
+        rows = await db.audit_log.find({"action": "minor_communication.owner_update_hidden"}, {"_id": 0}).to_list(10)
+        assert [r["metadata"] for r in rows] == [{"kind": "care", "hidden": 1, "shown": 1},
+                                                 {"kind": "care", "hidden": 1, "shown": 0}]
+        assert not any(p in str(rows) for p in ("kid", "mgr", by_mgr["id"]))                # ids-free
+        adult_view = await _publish(as_, "mgr", horse="h2")
+        assert [u["id"] for u in (await as_("adult").get("/api/owner-updates")).json()] == [adult_view["id"]]
+    _scenario(check)
+
+
+def test_an_unstamped_older_update_is_decided_from_the_authors_standing_now():
+    async def check(db, as_):
+        base = {"barn_id": BARN, "horse_id": "h1", "body": "Old.", "kind": "routine", "visibility": "owner_facing",
+                "status": "published", "published_at": "2026-10-01T00:00:00+00:00", "created_at": "2026-10-01T00:00:00+00:00"}
+        await db.owner_updates.insert_many([{**base, "id": "old-mgr", "author_user_id": "mgr"},
+                                            {**base, "id": "old-tr", "author_user_id": "tr"},
+                                            {**base, "id": "old-gone", "author_user_id": "nobody"}])
+        assert [u["id"] for u in (await as_("kid").get("/api/owner-updates")).json()] == ["old-tr"]
+        await db.training_programs.insert_one({"id": "p1", "barn_id": BARN, "trainer_user_id": "mgr", "status": "active"})
+        assert sorted(u["id"] for u in (await as_("kid").get("/api/owner-updates")).json()) == ["old-mgr", "old-tr"]
+    _scenario(check)
+
+
+def test_training_updates_follow_the_same_rules():
+    async def check(db, as_):
+        from core import training_program_updates as tpu
+        base = {"barn_id": BARN, "horse_id": "h1", "superseded_by": None, "audience_user_ids": ["kid"], "revision": 1,
+                "date": "2026-10-02", "text": "Worked well.", "delivery": {"state": "published", "visible_in_app": True}}
+        await db[tpu.UPDATES].insert_many([
+            {**base, "id": "t-tr", "work_id": "w1", "published_by_user_id": "tr", "author_may_reach_minors": True},
+            {**base, "id": "t-mgr", "work_id": "w2", "published_by_user_id": "mgr", "author_may_reach_minors": False},
+            {**base, "id": "t-old", "work_id": "w3", "published_by_user_id": "mgr"}])
+        user = lambda uid: {"id": uid, "barn_id": BARN, **PEOPLE[uid]}           # noqa: E731
+        kid = await tpu.owner_updates(db, user("kid"), "h1")
+        assert [i["id"] for i in kid["items"]] == ["t-tr"]
+        mom = await tpu.owner_updates(db, user("mom"), "h1")
+        assert sorted(i["id"] for i in mom["items"]) == ["t-mgr", "t-old", "t-tr"]
+        assert all(i["for_child"] == "Tia" and i["text"] == "For Tia: Worked well." for i in mom["items"])
+        from fastapi import HTTPException
+        for uid, horse in (("aunt", "h1"), ("mom", "h2")):
+            with pytest.raises(HTTPException) as refused:
+                await tpu.owner_updates(db, user(uid), horse)
+            assert refused.value.status_code == 404
+    _scenario(check)
+
+
+def test_training_updates_with_c47_off_are_as_before():
+    async def check(db, as_):
+        from fastapi import HTTPException
+        from core import training_program_updates as tpu
+        await db[tpu.UPDATES].insert_one({"id": "t-mgr", "barn_id": BARN, "horse_id": "h1", "superseded_by": None,
+                                          "audience_user_ids": ["kid"], "revision": 1, "date": "2026-10-02", "text": "x",
+                                          "work_id": "w2", "published_by_user_id": "mgr", "author_may_reach_minors": False})
+        kid = await tpu.owner_updates(db, {"id": "kid", "barn_id": BARN, **PEOPLE["kid"]}, "h1")
+        assert [i["id"] for i in kid["items"]] == ["t-mgr"]
+        with pytest.raises(HTTPException) as refused:
+            await tpu.owner_updates(db, {"id": "mom", "barn_id": BARN, **PEOPLE["mom"]}, "h1")
+        assert refused.value.status_code == 404
+    _scenario(check, c47=False)
+
+
+# ---------------------------------------------------------------- review (3 Nov): shapes, paths, roles, wards
+
+async def _ward(db, uid, sid, guardian="mom"):
+    await db.student_profiles.insert_one({"id": sid, "barn_id": BARN, "user_id": uid, "birthdate": "2012-05-01",
+                                          "minor_status": "minor_13_to_17"})
+    await db.guardian_links.insert_one({"id": f"gl-{sid}-{guardian}", "barn_id": BARN, "student_profile_id": sid,
+                                        "guardian_user_id": guardian, "status": "active", "version": 1,
+                                        "authority_scopes": ["COMMUNICATION"]})
+
+
+@pytest.mark.parametrize("c47", [False, True])
+def test_owners_never_see_the_stamp_and_another_horses_update_is_404(c47):
+    async def check(db, as_):
+        mine, kids = await _publish(as_, "tr", horse="h2"), await _publish(as_, "tr")
+        assert (await db.owner_updates.find_one({"id": mine["id"]}))["author_may_reach_minors"] is True   # stored
+        for got in [*(await as_("adult").get("/api/owner-updates")).json(),
+                    (await as_("adult").get(f"/api/owner-updates/{mine['id']}")).json()]:
+            assert "author_may_reach_minors" not in got and "for_child" not in got
+        assert (await as_("adult").get(f"/api/owner-updates/{kids['id']}")).status_code == 404
+        assert "author_may_reach_minors" in (await as_("tr").get(f"/api/owner-updates/{mine['id']}")).json()  # staff
+        if c47:
+            assert all("author_may_reach_minors" not in u for u in (await as_("mom").get("/api/owner-updates")).json())
+    _scenario(check, c47=c47)
+
+
+def test_the_review_approval_path_stamps_the_author_not_the_approver():
+    async def check(db, as_):
+        async def via_review(author, approver):
+            made = (await as_(author).post("/api/owner-updates", json={"horse_id": "h1", "body": "Reviewed."})).json()
+            assert (await as_(author).post(f"/api/owner-updates/{made['id']}/submit")).status_code == 200
+            out = await as_(approver).post(f"/api/owner-updates/{made['id']}/approve")
+            assert out.status_code == 200, out.text
+            return await db.owner_updates.find_one({"id": made["id"]})
+        assert (await via_review("mgr", "tr"))["author_may_reach_minors"] is False
+        assert (await via_review("tr", "mgr"))["author_may_reach_minors"] is True
+    _scenario(check)
+
+
+def test_staff_who_are_guardians_keep_the_staff_view():
+    async def seed(db):
+        await db.guardian_links.insert_one({"id": "gl-tr", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                            "guardian_user_id": "tr", "status": "active", "version": 1,
+                                            "authority_scopes": ["COMMUNICATION"]})
+
+    async def check(db, as_):
+        draft = (await as_("tr").post("/api/owner-updates", json={"horse_id": "h1", "body": "Draft."})).json()
+        listed = (await as_("tr").get("/api/owner-updates")).json()
+        assert [u["id"] for u in listed] == [draft["id"]] and "for_child" not in listed[0]
+    _scenario(check, seed=seed)
+
+
+def test_an_owner_who_is_also_a_guardian_reads_both_and_only_the_childs_are_labelled():
+    async def seed(db):
+        await db.guardian_links.insert_one({"id": "gl-adult", "barn_id": BARN, "student_profile_id": "sp-kid",
+                                            "guardian_user_id": "adult", "status": "active", "version": 1,
+                                            "authority_scopes": ["COMMUNICATION"]})
+
+    async def check(db, as_):
+        own, kids = await _publish(as_, "tr", horse="h2"), await _publish(as_, "tr")
+        got = {u["id"]: u for u in (await as_("adult").get("/api/owner-updates")).json()}
+        assert set(got) == {own["id"], kids["id"]}
+        assert "for_child" not in got[own["id"]] and got[kids["id"]]["for_child"] == "Tia"
+    _scenario(check, seed=seed)
+
+
+def test_a_guardian_reads_the_horse_their_child_leases_and_two_wards_are_both_named():
+    async def seed(db):
+        await db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Comet", "owner_id": "adult",
+                                    "lessee_user_ids": ["kid"]})
+        await db.horse_access_grants.insert_one({"id": "lease-h3", "horse_id": "h3", "barn_id": BARN, "grant_type": "lessee",
+                                                 "grantee_user_id": "kid", "status": "active", "ends_at": None})
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["sib"]}})
+        await _ward(db, "sib", "sp-sib")
+
+    async def check(db, as_):
+        leased, shared = await _publish(as_, "tr", horse="h3"), await _publish(as_, "tr")
+        got = {u["id"]: u for u in (await as_("mom").get("/api/owner-updates")).json()}
+        assert got[leased["id"]]["for_child"] == "Tia"
+        assert got[shared["id"]]["for_child"] == "Tia and Sam" and got[shared["id"]]["body"].startswith("For Tia and Sam: ")
+    _scenario(check, seed=seed)
+
+
+def test_a_guardian_never_reads_care_updates_their_child_could_not():
+    async def seed(db):
+        await db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dot", "owner_id": "rkid"})
+        await _ward(db, "rkid", "sp-rkid")
+
+    async def check(db, as_):
+        update = await _publish(as_, "tr", horse="h4")
+        assert (await as_("rkid").get("/api/owner-updates")).status_code == 403     # a rider has no owner view
+        assert (await as_("mom").get(f"/api/owner-updates/{update['id']}")).status_code == 403
+        assert [u["horse_id"] for u in (await as_("mom").get("/api/owner-updates")).json()] == []
+    _scenario(check, seed=seed)
+
+
+def test_a_failed_author_check_hides_the_update(monkeypatch):
+    from core import owner_update_readers as readers
+
+    async def broken(*_a, **_k):
+        raise RuntimeError("read failed")
+
+    async def check(db, as_):
+        await db.owner_updates.insert_one({"id": "old", "barn_id": BARN, "horse_id": "h1", "body": "Old.", "kind": "routine",
+                                           "visibility": "owner_facing", "status": "published", "author_user_id": "tr",
+                                           "published_at": "2026-10-01T00:00:00+00:00", "created_at": "2026-10-01T00:00:00+00:00"})
+        monkeypatch.setattr(readers, "_eligible", broken)
+        assert (await as_("kid").get("/api/owner-updates")).json() == []
+        assert (await as_("kid").get("/api/owner-updates/old")).status_code == 404
+    _scenario(check)
+
+
+def test_training_counts_every_ward_who_owns_the_horse_whatever_their_role_and_never_a_lease():
+    """Re-check: training updates go to owners (owner_ids_of, no role rule, no leases), so a rider-role ward who
+    owns the horse counts, two wards are both read, and a ward who only leases it gives the guardian nothing."""
+    async def seed(db):
+        await db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["rkid"]}})
+        await db.horses.insert_one({"id": "h5", "barn_id": BARN, "name": "Echo", "owner_id": "adult", "lessee_user_ids": ["sib"]})
+        await db.horse_access_grants.insert_one({"id": "lease-h5", "horse_id": "h5", "barn_id": BARN, "grant_type": "lessee",
+                                                 "grantee_user_id": "sib", "status": "active", "ends_at": None})
+        await _ward(db, "rkid", "sp-rkid")
+        await _ward(db, "sib", "sp-sib")
+
+    async def check(db, as_):
+        from fastapi import HTTPException
+        from core import training_program_updates as tpu
+        base = {"barn_id": BARN, "horse_id": "h1", "superseded_by": None, "revision": 1, "date": "2026-10-02", "text": "Hi.",
+                "author_may_reach_minors": True, "published_by_user_id": "tr"}
+        await db[tpu.UPDATES].insert_many([{**base, "id": "to-kid", "work_id": "w1", "audience_user_ids": ["kid"]},
+                                           {**base, "id": "to-rkid", "work_id": "w2", "audience_user_ids": ["rkid"]},
+                                           {**base, "id": "h5-sib", "work_id": "w3", "horse_id": "h5", "audience_user_ids": ["sib"]}])
+        mom = {"id": "mom", "barn_id": BARN, **PEOPLE["mom"]}
+        got = await tpu.owner_updates(db, mom, "h1")
+        assert sorted(i["id"] for i in got["items"]) == ["to-kid", "to-rkid"]
+        assert {i["for_child"] for i in got["items"]} == {"Tia and Rae"}
+        with pytest.raises(HTTPException) as refused:
+            await tpu.owner_updates(db, mom, "h5")            # sib only leases h5: training is owners only
+        assert refused.value.status_code == 404
+    _scenario(check, seed=seed)
+
+
+# ---------------------------------------------------------------- lead item 3 (3 Nov): the AI weekly summary
+
+@pytest.mark.parametrize("c47", [True, False])
+def test_a_minors_ai_weekly_summary_uses_only_the_updates_the_app_shows_them(c47):
+    async def check(db, as_):
+        from datetime import datetime, timedelta, timezone
+        from core import ai_horse_week
+        await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
+        recent = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        base = {"barn_id": BARN, "horse_id": "h1", "body": "A session.", "kind": "routine", "visibility": "owner_facing",
+                "status": "published", "published_at": recent}
+        await db.owner_updates.insert_many([{**base, "id": "u-mgr", "author_user_id": "mgr", "author_may_reach_minors": False},
+                                            {**base, "id": "u-tr", "author_user_id": "tr", "author_may_reach_minors": True},
+                                            {**base, "id": "u-old", "author_user_id": "mgr"}])
+        got = await ai_horse_week.sources(db, {"id": "kid", "barn_id": BARN, **PEOPLE["kid"]}, "h1")
+        ids = sorted(s["id"] for s in got["sources"] if s["kind"] == "owner_update")
+        assert ids == (["update:u-tr"] if c47 else ["update:u-mgr", "update:u-old", "update:u-tr"])
+        hidden = await db.audit_log.find({"action": "minor_communication.owner_update_hidden"}, {"_id": 0}).to_list(5)
+        assert [r["metadata"] for r in hidden] == ([{"kind": "ai_week", "hidden": 2, "shown": 1}] if c47 else [])
+    _scenario(check, c47=c47)
+
+
+def test_an_adults_ai_weekly_summary_is_unchanged_with_c47_on():
+    async def check(db, as_):
+        from datetime import datetime, timedelta, timezone
+        from core import ai_horse_week
+        await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
+        recent = (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat()
+        await db.owner_updates.insert_one({"id": "u-mgr", "barn_id": BARN, "horse_id": "h2", "body": "x", "kind": "routine",
+                                           "visibility": "owner_facing", "status": "published", "published_at": recent,
+                                           "author_user_id": "mgr", "author_may_reach_minors": False})
+        got = await ai_horse_week.sources(db, {"id": "adult", "barn_id": BARN, **PEOPLE["adult"]}, "h2")
+        assert [s["id"] for s in got["sources"] if s["kind"] == "owner_update"] == ["update:u-mgr"]
+    _scenario(check)
+
+
+def test_hidden_updates_never_crowd_a_minors_visible_ones_out_of_the_summary():
+    """Review: the rule runs before the summary's cap, so many hidden updates do not push a visible one out, and
+    they are not counted as omitted."""
+    async def check(db, as_):
+        from datetime import datetime, timedelta, timezone
+        from core import ai_horse_week
+        await db.barns.insert_one({"id": BARN, "status": "active", "timezone": "UTC"})
+        now = datetime.now(timezone.utc)
+        base = {"barn_id": BARN, "horse_id": "h1", "body": "x", "kind": "routine", "visibility": "owner_facing", "status": "published"}
+        await db.owner_updates.insert_many(
+            [{**base, "id": f"u-mgr{i}", "author_user_id": "mgr", "author_may_reach_minors": False,
+              "published_at": (now - timedelta(minutes=i + 1)).isoformat()} for i in range(ai_horse_week.CAP + 2)]
+            + [{**base, "id": "u-tr", "author_user_id": "tr", "author_may_reach_minors": True,
+                "published_at": (now - timedelta(hours=3)).isoformat()}])
+        got = await ai_horse_week.sources(db, {"id": "kid", "barn_id": BARN, **PEOPLE["kid"]}, "h1")
+        assert [s["id"] for s in got["sources"] if s["kind"] == "owner_update"] == ["update:u-tr"] and got["omitted"] == 0
+    _scenario(check)
+
+
+def test_a_ward_linked_only_through_a_rider_row_is_found():
+    """Lead item 2 (3 Nov): the profile names no account; only a rider row ties the minor to it, as the recipient
+    rules read it. The guardian reads that minor's horse, the child named; an unrelated rider row adds no one."""
+    async def seed(db):
+        await db.users.insert_one({"id": "rr", "barn_id": BARN, "email": "rr@example.test", "account_status": "active",
+                                   "role_status": "active", "role": "horse_owner", "full_name": "Ria Rider",
+                                   "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
+        await db.horses.insert_one({"id": "h6", "barn_id": BARN, "name": "Fable", "owner_id": "rr"})
+        await db.student_profiles.insert_one({"id": "sp-rr", "barn_id": BARN, "birthdate": "2012-05-01",
+                                              "minor_status": "minor_13_to_17"})
+        await db.riders.insert_many([{"id": "r-rr", "barn_id": BARN, "user_id": "rr", "student_profile_id": "sp-rr"},
+                                     {"id": "r-ghost", "barn_id": BARN, "student_profile_id": "sp-rr"}])
+        await db.guardian_links.insert_one({"id": "gl-rr", "barn_id": BARN, "student_profile_id": "sp-rr",
+                                            "guardian_user_id": "mom", "status": "active", "version": 1,
+                                            "authority_scopes": ["COMMUNICATION"]})
+
+    async def check(db, as_):
+        from core import owner_update_readers as readers
+        update = await _publish(as_, "tr", horse="h6")
+        got = (await as_("mom").get(f"/api/owner-updates/{update['id']}")).json()
+        assert got["for_child"] == "Ria" and got["body"].startswith("For Ria: ")
+        assert set(await readers.guardian_minors(db, {"id": "mom", "barn_id": BARN})) == {"kid", "rr"}
+    _scenario(check, seed=seed)
+
+
+@pytest.mark.parametrize("who", ["adult_by_status", "adult_by_birthdate", "own_profile", "own_linked_profile"])
+def test_a_rider_row_alone_never_makes_a_ward_of_someone_with_their_own_profile_or_an_adult(who):
+    """Lead on #1053 (3 Nov): a mis-keyed imported or legacy rider row carrying a ward's profile id fails toward
+    privacy. The account it names is not taken as the guardian's ward if it has a student profile of its own or is
+    recorded as an adult."""
+    async def seed(db):
+        account = {"id": "other", "barn_id": BARN, "email": "other@example.test", "account_status": "active",
+                   "role_status": "active", "role": "horse_owner", "full_name": "Oli Other"}
+        if who == "adult_by_status":
+            account["minor_status"] = "adult"
+        elif who == "adult_by_birthdate":
+            account["birthdate"] = "1990-01-01"
+        else:
+            account.update({"birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
+        if who == "own_linked_profile":
+            account["student_profile_id"] = "sp-other"
+        await db.users.insert_one(account)
+        if who == "own_profile":
+            await db.student_profiles.insert_one({"id": "sp-other", "barn_id": BARN, "user_id": "other",
+                                                  "birthdate": "2012-05-01", "minor_status": "minor_13_to_17"})
+        elif who == "own_linked_profile":
+            await db.student_profiles.insert_one({"id": "sp-other", "barn_id": BARN, "birthdate": "2012-05-01",
+                                                  "minor_status": "minor_13_to_17"})
+            # The ward's profile is stricter (under 13), so the recipient rules alone would take it over the
+            # account's own and name mom: only the rule tested here keeps her out.
+            await db.student_profiles.update_one({"id": "sp-kid"}, {"$set": {"birthdate": "2018-05-01",
+                                                                            "minor_status": "under_13"}})
+        await db.horses.insert_one({"id": "h7", "barn_id": BARN, "name": "Gale", "owner_id": "other"})
+        await db.riders.insert_one({"id": "r-mis", "barn_id": BARN, "user_id": "other", "student_profile_id": "sp-kid"})
+
+    async def check(db, as_):
+        from core import owner_update_readers as readers
+        assert set(await readers.guardian_minors(db, {"id": "mom", "barn_id": BARN})) == {"kid"}
+        update = await _publish(as_, "tr", horse="h7")
+        assert (await as_("mom").get(f"/api/owner-updates/{update['id']}")).status_code == 403
+    _scenario(check, seed=seed)

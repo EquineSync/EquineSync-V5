@@ -27,6 +27,9 @@ export const decryptDraft = async (key, binding, snapshot) => {
   finally { plaintext.fill(0); }
 };
 
+const isBlank = (value) => value === null || value === undefined || value === "" || value === false
+  || (Array.isArray(value) ? value.every(isBlank) : typeof value === "object" && Object.values(value).every(isBlank));
+
 // A discard authorizes removal of its exact acknowledged snapshot only.
 // An offline branch, conflict archive or completion receipt is not that copy.
 export const matchesDiscardReceipt = (record, receipt) => Boolean(
@@ -247,7 +250,10 @@ export class ProtectedDraftSession {
         await this.write({ _recovery_completed: true }); await this.synchronize();
       }
       await this.journal.archive(records.filter((record) => record.completed || completedIds.has(record.id)), []);
-      this.latest = null; this.record = null; this.retainedCopies = records.some((record) => record.conflict_archive && !record.completed);
+      // A sent reply's own pre-send copy is archived above, so on a later open it is no longer in `completedIds`. It is that
+      // reply, not separate work: counting it would hold the next reply on this device for ever.
+      const sentCopies = new Set(records.filter((record) => record.completed).map((record) => record.record_id));
+      this.latest = null; this.record = null; this.retainedCopies = records.some((record) => record.conflict_archive && !record.completed && !sentCopies.has(record.id));
       this.state("ready");
       return { restored: false, retainedCopies: this.retainedCopies, ...(reviewCompletion ? { completionReviewed: true } : {}) };
     }
@@ -413,17 +419,17 @@ export class ProtectedDraftSession {
     const completedIds = new Set(completedReceipts.map((record) => record.record_id));
     const completedSnapshot = completedReceipts.some((record) => serverHolds(record, data));
     const choices = [];
-    if (data.snapshot && !completedSnapshot) {
-      const value = await decryptDraft(key, this.binding, data.snapshot);
-      if (value?._recovery_completed !== true) choices.push({ id: "account", label: "Copy saved to your account", value });
-    }
+    const serverValue = data.snapshot ? await decryptDraft(key, this.binding, data.snapshot) : null;
+    const serverCompleted = serverValue?._recovery_completed === true;
+    if (data.snapshot && !completedSnapshot && !serverCompleted) choices.push({ id: "account", label: "Copy saved to your account", value: serverValue });
     for (const record of records) {
       if (record.completed || completedIds.has(record.id) || serverHolds(record, data) || completedReceipts.some((receipt) => sameCiphertext(receipt, record))) continue;
       const value = await decryptDraft(key, this.binding, record);
       if (value?._recovery_completed === true) continue;
       choices.push({ id: record.id, label: record.conflict_archive ? "Previously retained copy on this device" : "Saved private copy on this device", value });
     }
-    if (currentValue && !choices.some((choice) => JSON.stringify(choice.value) === JSON.stringify(currentValue))) choices.push({ id: "current", label: "Current input on this screen", value: JSON.parse(JSON.stringify(currentValue)) });
+    // An empty box is nothing to keep, and choosing it would write over the record that the reply was sent.
+    if (currentValue && !(serverCompleted && isBlank(currentValue)) && !choices.some((choice) => JSON.stringify(choice.value) === JSON.stringify(currentValue))) choices.push({ id: "current", label: "Current input on this screen", value: JSON.parse(JSON.stringify(currentValue)) });
     this.conflictChoices = { choices, records, revision: data.revision, snapshot: data.snapshot };
     return choices;
   }

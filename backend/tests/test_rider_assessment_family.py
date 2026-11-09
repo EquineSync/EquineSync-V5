@@ -299,6 +299,41 @@ def test_a_later_correction_never_told_is_the_one_sent_when_the_held_row_is_rele
     assert told == [v3["id"]] and _held(family)[0]["outcome"] == "superseded"  # the current record, told once
 
 
+def test_a_reinstated_guardian_is_told_once_their_account_is_active(client, family):
+    """The account-reinstatement hook (Reliability's reactivate_user calls this, lead 2 Nov)."""
+    import asyncio
+    import motor.motor_asyncio
+    import os
+    from core import rider_assessments
+
+    def release(guardian="guardian_ra"):
+        async def go():
+            c = motor.motor_asyncio.AsyncIOMotorClient(os.environ["MONGO_URL"])
+            try:
+                return await rider_assessments.release_held_notices_for_guardian(  # the reactivating platform admin
+                    c[family.name], {"id": "platform_ra", "role": "admin", "platform_role": "super_admin"}, guardian)
+            finally:
+                c.close()
+        return asyncio.run(go())
+    row = ok(record(client, "fam-rein-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-rein-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "suspended"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    assert _held(family)[0]["state"] == "waiting_no_guardian"
+    assert release() == 0 and fixed["id"] not in {n["event_id"] for n in _notices(family)}  # still suspended: nothing
+    family.users.update_one({"id": "guardian_ra"}, {"$set": {"account_status": "active"}})  # reactivated
+    family.guardian_links.update_one({"id": "gl"}, {"$unset": {"barn_id": ""}})
+    assert release() == 0  # a link with no barn and no proof of its barn never stands, so it tells no one
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"migration_verified_barn_id": BARN}})  # a proven legacy link
+    assert release("stranger_ra") == 0  # someone else's reactivation never releases this student's notices
+    assert fixed["id"] not in {n["event_id"] for n in _notices(family)}
+    assert release() == 1
+    assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]
+    assert release() == 0 and len([n for n in _notices(family) if n["event_id"] == fixed["id"]]) == 1  # a retry: nothing new
+
+
 def test_a_release_that_still_reaches_no_one_writes_no_skip_audit_per_read(client, family):
     row = ok(record(client, "fam-quiet-1", rider="r_minor", user="manager_ra"))
     _lapse(family)
@@ -366,13 +401,58 @@ def test_only_a_clearing_report_close_sends_the_parked_notice(client, family, ou
     assert told is sends and (_held(family)[0]["released_at"] is not None) is sends
 
 
+def _close_report(family, outcome, **extra):
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"status": "closed", "outcome": outcome, **extra}})
+
+
+@pytest.mark.parametrize("outcome", ["substantiated", "referred_externally"])
+def test_a_guardian_a_substantiated_or_referred_report_names_stays_withheld(client, family, outcome):
+    """Founder C48: closed but not cleared keeps the guardian out (safeguarding.notice_cases, Comms #962)."""
+    _protected_report(family)
+    _close_report(family, outcome)
+    row = ok(record(client, "fam-c48-1", rider="r_minor", user="manager_ra"))  # a new notice
+    assert row["id"] not in {n["event_id"] for n in _notices(family)}
+    _lapse(family)
+    fixed = ok(base.correct(client, row, "fam-c48-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active", "restricted_scopes": ["EVENT_SIGNUP"]}})
+    lifted = client.post("/api/student-profiles/s_minor/guardian-links/gl/restrict/lift", headers=fh("manager_ra"),
+                         json={"reason": "Reviewed"})  # a link trigger, after the report closed
+    assert lifted.status_code == 200, lifted.text
+    assert fixed["id"] not in {n["event_id"] for n in _notices(family)} and _held(family)[0]["released_at"] is None
+
+
+@pytest.mark.parametrize("cleared", ["withdrawn", "unsubstantiated", "restored"])
+def test_a_cleared_or_restored_guardian_is_told_again(client, family, cleared):
+    _protected_report(family)
+    if cleared == "restored":
+        _close_report(family, "substantiated", guardian_restored_at="2026-11-02T12:00:00+00:00")  # a lead restored them
+    else:
+        _close_report(family, cleared)
+    row = ok(record(client, "fam-clr-1", rider="r_minor", user="manager_ra"))
+    assert row["id"] in {n["event_id"] for n in _notices(family)}
+
+
+def test_when_the_closed_report_read_fails_no_one_is_told(client, family, monkeypatch):
+    from core import safeguarding
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("reports unreadable")
+    monkeypatch.setattr(safeguarding, "notice_cases", down)   # C48: the one read that decides open and closed reports
+    row = ok(record(client, "fam-c48d-1", rider="r_minor", user="manager_ra"))
+    assert row["id"] not in {n["event_id"] for n in _notices(family)}
+    failed = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_failed", "resource_id": row["id"]})
+    assert failed and failed["metadata"]["stage"] == "guardian_notice_exceptions"
+
+
 def test_a_guardian_an_open_protected_report_names_is_never_told(client, family):
     """HLF-115 (lead review of #935): neither an ordinary notice nor a released one reaches that guardian."""
     _protected_report(family)
     row = ok(record(client, "fam-sg-1", rider="r_minor", user="manager_ra"))
     assert row["id"] not in {n["event_id"] for n in _notices(family)}
-    skipped = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_skipped", "resource_id": row["id"]})
-    assert skipped and skipped["metadata"]["reason"] == "guardian_notice_exception"
+    # C48 (lead review): filed under the report, with no guardian or student id, not as an assessment skip.
+    held = family.audit_log.find_one({"action": "safeguarding.guardian_notice_held"})
+    assert held and held["resource_id"] == "sg_1" and held["metadata"] == {"held": 1}
+    assert not family.audit_log.find_one({"action": "rider_assessment.guardian_notice_skipped", "resource_id": row["id"]})
     _lapse(family)
     fixed = ok(base.correct(client, row, "fam-sg-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
     family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
@@ -415,8 +495,10 @@ def test_when_the_protected_report_check_fails_no_one_is_told_and_the_lapsed_not
         raise RuntimeError("reports unreadable")
     row = ok(record(client, "fam-down-1", rider="r_minor", user="manager_ra"))
     _lapse(family)
-    readable = safeguarding.guardian_notice_exceptions
-    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", down)
+    readable_cases = safeguarding.notice_cases
+    # C48: the withheld set and the cases are one read. The release tolerates it failing (its audit row then names
+    # no guardian), so the retry below really reaches notify_guardians with fresh=False.
+    monkeypatch.setattr(safeguarding, "notice_cases", down)
     signed = ok(record(client, "fam-down-0", rider="r_adult"))  # an adult: no guardian path at all, unaffected
     assert signed["version"] == 1
     fixed = ok(base.correct(client, row, "fam-down-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
@@ -429,7 +511,7 @@ def test_when_the_protected_report_check_fails_no_one_is_told_and_the_lapsed_not
     assert held["released_at"] is None and fixed["id"] not in {n["event_id"] for n in _notices(family)}  # waits, untold
     assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed",
                                              "resource_id": fixed["id"]}) == 1  # the retry wrote no second one
-    monkeypatch.setattr(safeguarding, "guardian_notice_exceptions", readable)
+    monkeypatch.setattr(safeguarding, "notice_cases", readable_cases)
     ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
     assert [n["event_id"] for n in _notices(family) if n["event_id"] == fixed["id"]] == [fixed["id"]]  # told once readable
 
@@ -525,12 +607,14 @@ def test_a_notice_that_cannot_be_written_never_undoes_the_signature_and_a_replay
     # A planted row holds the notice's id under a unique index, so the notice's write fails.
     family.notifications.create_index("id", unique=True, name="test_block_notice")
     family.notifications.insert_one({"_id": "planted", "id": "rider-assessment-signed-ras_blocked-guardian_ra"})
-    row = ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))
-    assert row["id"] == "ras_blocked" and family.rider_assessments.count_documents({"id": "ras_blocked"}) == 1
-    assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed", "resource_id": "ras_blocked"}) == 1
-    assert _notices(family) == []
-    family.notifications.delete_many({})
-    family.notifications.drop_index("test_block_notice")
+    try:
+        row = ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))
+        assert row["id"] == "ras_blocked" and family.rider_assessments.count_documents({"id": "ras_blocked"}) == 1
+        assert family.audit_log.count_documents({"action": "rider_assessment.guardian_notice_failed", "resource_id": "ras_blocked"}) == 1
+        assert _notices(family) == []
+    finally:  # a test database keeps its indexes between tests
+        family.notifications.delete_many({})
+        family.notifications.drop_index("test_block_notice")
     ok(record(client, "fam-f-1", rider="r_minor", user="manager_ra"))  # the client retries
     assert [n["event_id"] for n in _notices(family)] == ["ras_blocked"]
 
@@ -629,3 +713,193 @@ def test_a_guardian_whose_login_is_switched_off_is_not_told(client, family):
     row = ok(record(client, "fam-dis-1", rider="r_minor", user="manager_ra"))
     assert not list(family.notifications.find({"event_id": row["id"]}))
 
+
+
+def test_a_protected_reports_held_and_released_notices_are_hidden_from_its_reporter(client, family):
+    """C48 (lead review): the held and released rows of a guardian a report withholds are safeguarding rows
+    under that report, so /audit-logs never tells its reporter that the guardian stayed withheld, or when the
+    guardian was let back in. An uninvolved lead still reads them."""
+    _protected_report(family)
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"reported_by_user_id": "manager_ra"}})
+    row = ok(record(client, "fam-sgr-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    ok(base.correct(client, row, "fam-sgr-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    closed = client.post("/api/safeguarding/reports/sg_1/close", headers=fh("platform_ra"), json={"outcome": "withdrawn", "note": "Done"})
+    assert closed.status_code == 200, closed.text
+    released = family.audit_log.find_one({"action": "safeguarding.guardian_notice_released"})
+    assert released and released["resource_id"] == "sg_1" and set(released["metadata"]) == {"outcome", "guardians"}
+    assert "guardian_ra" not in str(released) and "s_minor" not in str(released)
+
+    def notice_rows(user):
+        r = client.get("/api/audit-logs", headers=fh(user), params={"limit": 200})
+        assert r.status_code == 200, r.text
+        return {i["action"] for i in r.json()["items"]
+                if i["action"].startswith("safeguarding.guardian_notice") or i.get("metadata", {}).get("reason") == "guardian_notice_exception"}
+    assert notice_rows("manager_ra") == set()
+    assert notice_rows("platform_ra") == {"safeguarding.guardian_notice_held", "safeguarding.guardian_notice_released"}
+
+
+def _case_rows(client, headers):
+    """The notice rows of a protected-report case this reader is served by /audit-logs."""
+    r = client.get("/api/audit-logs", headers=headers, params={"limit": 200})
+    assert r.status_code == 200, r.text
+    return {i["action"] for i in r.json()["items"]
+            if i["action"].startswith("safeguarding.guardian_notice") or "guardian_ra" in str(i.get("metadata"))}
+
+
+def _uninvolved_admin(family):
+    family.users.insert_one({"id": "admin_case", "email": "admin_case@example.test", "full_name": "admin_case", "role": "admin",
+                             "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                             "minor_status": "adult"})
+    return {"Authorization": f"Bearer {create_token('admin_case', 'admin', BARN)}", "Content-Type": "application/json"}
+
+
+def test_a_cases_notice_rows_reach_no_party_to_it_in_the_audit_log_or_the_export(client, family):
+    """C48 (lead ruling): every notice row about a guardian in a protected-report case is a system row under the
+    case (the oldest report's id). Neither the reporter who signs the assessments nor the filer of a newer report
+    about the same guardian reads them, in /audit-logs or in their account export; an uninvolved admin does."""
+    _protected_report(family)
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"reported_by_user_id": "manager_ra",
+                                                                     "created_at": "2026-10-01T00:00:00+00:00"}})
+    family.safeguarding_reports.insert_one({"id": "sg_2", "barn_id": BARN, "student_profile_id": "s_minor", "status": "open",
+                                            "guardian_notice_exception": True, "about_user_id": "guardian_ra",
+                                            "reported_by_user_id": "platform_ra", "created_at": "2026-10-02T00:00:00+00:00"})
+    ok(record(client, "fam-case-1", rider="r_minor", user="manager_ra"))
+    held = family.audit_log.find_one({"action": "safeguarding.guardian_notice_held"})
+    assert held and held["resource_id"] == "sg_1" and not held.get("actor_user_id") and held["metadata"] == {"held": 1}
+    admin = _uninvolved_admin(family)
+    assert _case_rows(client, fh("manager_ra")) == set()           # the reporter, who also signed
+    assert _case_rows(client, fh("platform_ra")) == set()          # the filer of the newer report in the same case
+    assert "safeguarding.guardian_notice_held" in _case_rows(client, admin)
+    exported = client.get("/api/account/export", headers=fh("manager_ra"))
+    assert exported.status_code == 200, exported.text
+    assert not [a for a in exported.json()["audit_log_about_me"]
+                if a["action"].startswith("safeguarding.guardian_notice") or "guardian_ra" in str(a.get("metadata"))]
+
+
+def test_a_release_after_a_link_is_verified_again_is_a_case_row(client, family):
+    """C48 (lead ruling): a release with no report behind it (a link verified again) that reaches a guardian in a
+    case is still a case row, so it never names the guardian on the assessment row."""
+    _protected_report(family)
+    row = ok(record(client, "fam-cl-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    ok(base.correct(client, row, "fam-cl-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"status": "closed", "outcome": "withdrawn"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})            # verified again
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))                # the lazy release
+    released = family.audit_log.find_one({"action": "safeguarding.guardian_notice_released", "resource_id": "sg_1"})
+    assert released and not released.get("actor_user_id") and "guardian_ra" not in str(released)
+    assert not [a for a in family.audit_log.find({"action": "rider_assessment.guardian_notice_released"})
+                if "guardian_ra" in str(a.get("metadata"))]
+
+
+def test_the_full_withhold_then_restore_sequence_leaves_the_reporter_who_signs_nothing_to_read(client, family):
+    """C48 (lead review): substantiated close, withheld, /restore-guardian, release, case row. The reporter, who
+    also signs the assessments, reads none of it in /audit-logs or their export, and their export still holds the
+    rows they wrote themselves (their report_opened)."""
+    opened = client.post("/api/safeguarding/reports", headers=fh("manager_ra"), json={
+        "details": "The guardian shouted at the rider after the lesson and grabbed an arm.", "about_user_id": "guardian_ra",
+        "student_profile_id": "s_minor"})
+    assert opened.status_code == 201 and opened.json()["guardian_notice_exception"] is True, opened.text
+    rid = opened.json()["id"]
+    row = ok(record(client, "fam-seq-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    ok(base.correct(client, row, "fam-seq-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))       # parked: still withheld
+    assert client.post(f"/api/safeguarding/reports/{rid}/close", headers=fh("platform_ra"),
+                       json={"outcome": "substantiated", "note": "Done"}).status_code == 200
+    assert client.post(f"/api/safeguarding/reports/{rid}/restore-guardian", headers=fh("platform_ra")).status_code == 200
+    released = family.audit_log.find_one({"action": "safeguarding.guardian_notice_released", "resource_id": rid})
+    assert released and not released.get("actor_user_id")
+    assert _case_rows(client, fh("manager_ra")) == set()
+    logs = client.get("/api/audit-logs", headers=fh("manager_ra"), params={"limit": 200}).json()["items"]
+    assert not [i for i in logs if i["action"].startswith("safeguarding.") and i.get("resource_id") == rid]   # restore, close too
+    exported = client.get("/api/account/export", headers=fh("manager_ra"))
+    assert exported.status_code == 200, exported.text
+    mine = exported.json()["audit_log_about_me"]
+    assert any(a["action"] == "safeguarding.report_opened" and a.get("resource_id") == rid for a in mine)   # their own
+    assert not [a for a in mine if a["action"].startswith("safeguarding.guardian_notice")
+                or a["action"] in ("safeguarding.guardian_restored", "safeguarding.report_closed")]
+
+
+def test_the_admin_portal_serves_no_case_rows_to_a_platform_admin_who_is_party_to_the_case(client, family):
+    """C48 (lead review): platform_ra (super_admin) filed a report in the case; the admin portal's audit list,
+    audit detail and facility page leave the case's rows out for them, while an uninvolved platform admin sees them."""
+    from privileged_session_support import establish_privileged_session
+    _protected_report(family)
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"created_at": "2026-10-01T00:00:00+00:00"}})
+    family.safeguarding_reports.insert_one({"id": "sg_2", "barn_id": BARN, "student_profile_id": "s_minor", "status": "open",
+                                            "guardian_notice_exception": True, "about_user_id": "guardian_ra",
+                                            "reported_by_user_id": "platform_ra", "created_at": "2026-10-02T00:00:00+00:00"})
+    ok(record(client, "fam-adm-1", rider="r_minor", user="manager_ra"))
+    held = family.audit_log.find_one({"action": "safeguarding.guardian_notice_held"})
+    assert held and held["resource_id"] == "sg_1"
+    family.users.insert_one({"id": "padmin_x", "email": "padmin_x@example.test", "full_name": "padmin_x", "role": "barn_manager",
+                             "barn_id": "other_barn_x", "platform_role": "super_admin", "email_verified": True,
+                             "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    party = {"Authorization": f"Bearer {establish_privileged_session(family, 'platform_ra', role='barn_manager', barn_id=BARN)}"}
+    outsider = {"Authorization": f"Bearer {establish_privileged_session(family, 'padmin_x', role='barn_manager', barn_id='other_barn_x')}"}
+
+    def listed(headers):
+        r = client.get("/api/admin/portal/audit-logs", headers=headers, params={"action_prefix": "safeguarding.", "limit": 100})
+        assert r.status_code == 200, r.text
+        return {i["action"] for i in r.json()["items"]}
+    assert "safeguarding.guardian_notice_held" not in listed(party)
+    assert "safeguarding.guardian_notice_held" in listed(outsider)
+    ref = f"al_{held['_id']}"
+    assert client.get(f"/api/admin/portal/audit-logs/{ref}", headers=party).status_code == 404
+    assert client.get(f"/api/admin/portal/audit-logs/{ref}", headers=outsider).status_code == 200
+    def facility_actions(headers):
+        r = client.get(f"/api/admin/portal/facilities/{BARN}", headers=headers)
+        assert r.status_code == 200, r.text
+        return {a.get("action") for a in r.json()["recent_activity"]}
+    assert "safeguarding.guardian_notice_held" not in facility_actions(party)
+    assert "safeguarding.guardian_notice_held" in facility_actions(outsider)
+
+
+def test_a_release_whose_case_read_fails_writes_a_system_row_naming_no_one(client, family, monkeypatch):
+    """C48 (lead review): if the release's own case read fails while the notice step's read succeeds and tells a
+    restored guardian, the release row is a system row with a count only, so it is no one's own row in an export."""
+    from core import safeguarding
+    _protected_report(family)
+    row = ok(record(client, "fam-rf-1", rider="r_minor", user="manager_ra"))
+    _lapse(family)
+    ok(base.correct(client, row, "fam-rf-2", user="manager_ra", reason="Held", ratings=rate(3, "developing")))
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"status": "closed", "outcome": "withdrawn"}})
+    family.guardian_links.update_one({"id": "gl"}, {"$set": {"status": "active"}})
+    readable, calls = safeguarding.notice_cases, {"n": 0}
+
+    async def first_read_fails(db, student_profile_id):
+        calls["n"] += 1
+        if calls["n"] == 1:             # the release's own read; the notice step's read that follows works
+            raise RuntimeError("reports unreadable")
+        return await readable(db, student_profile_id)
+    monkeypatch.setattr(safeguarding, "notice_cases", first_read_fails)
+    ok(client.get("/api/riders/r_minor/assessments", headers=fh("manager_ra")))
+    released = family.audit_log.find_one({"action": "rider_assessment.guardian_notice_released"})
+    assert released and not released.get("actor_user_id") and released["metadata"]["guardians"] == 1
+    assert "guardian_ra" not in str(released)
+    mine = client.get("/api/account/export", headers=fh("manager_ra")).json()["audit_log_about_me"]
+    assert not [a for a in mine if a["action"].endswith("guardian_notice_released")]   # the release is no one's own row
+
+
+def test_a_failed_notice_write_for_a_case_guardian_is_a_case_row(client, family):
+    """C48 (lead review): a guardian in a case (here cleared, so told) whose notice cannot be written gets a system
+    safeguarding.guardian_notice_failed row under the case with a count, never an assessment row naming them."""
+    _protected_report(family)
+    family.safeguarding_reports.update_one({"id": "sg_1"}, {"$set": {"status": "closed", "outcome": "withdrawn"}})
+    # Any training notice for guardian_ra now collides on a unique index, so writing it fails.
+    family.notifications.insert_one({"_id": "existing-training-notice", "user_id": "guardian_ra", "category": "training"})
+    family.notifications.create_index([("user_id", 1), ("category", 1)], unique=True, name="test_one_training_notice",
+                                      partialFilterExpression={"category": "training"})
+    try:
+        ok(record(client, "fam-nf-1", rider="r_minor", user="manager_ra"))
+    finally:  # a test database keeps its indexes between tests: this one would block every later training notice
+        family.notifications.drop_index("test_one_training_notice")
+    failed = family.audit_log.find_one({"action": "safeguarding.guardian_notice_failed"})
+    assert failed and failed["resource_id"] == "sg_1" and failed["metadata"] == {"failed": 1} and not failed.get("actor_user_id")
+    assert not [a for a in family.audit_log.find({"action": "rider_assessment.guardian_notice_failed"})
+                if "guardian_ra" in str(a.get("metadata"))]

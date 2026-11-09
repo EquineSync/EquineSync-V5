@@ -11,6 +11,7 @@ jest.mock("../hooks/useCommunicationDraft", () => {
 jest.mock("../hooks/usePrivateAttachments", () => ({ __esModule: true, default: () => ({ files: [], ready: true }) }));
 jest.mock("../components/MessageCareRecipients", () => () => null);
 
+import { toast } from "sonner";
 import { api } from "../lib/api";
 import Messaging from "./Messaging";
 
@@ -57,6 +58,23 @@ test("a reader who acknowledged the earlier wording can acknowledge the correcti
   expect(screen.queryByTestId("message-ack-m2")).not.toBeInTheDocument();
   expect(screen.getByTestId("message-acked-m2")).toBeInTheDocument();
   expect(screen.getByTestId("message-read-by-m2")).toHaveTextContent("Read by Trainer (an earlier version), Trainer");
+});
+
+test("staff acknowledge the wording on screen, and a newer correction is refused and re-read", async () => {
+  await show([message({ ...corrected, id: "m3", from_user_id: "owner", from_name: "Owner" })]);
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "This message was just corrected." } } });
+  const reads = api.get.mock.calls.length;
+  await act(async () => { fireEvent.click(screen.getByTestId("message-ack-m3")); });
+  expect(api.post).toHaveBeenCalledWith("/messages/m3/read", { expected_version: 2 }, { _expectedUser: "trainer", _expectedBarn: "barn" });
+  expect(toast.error).toHaveBeenCalledWith("This message was just corrected.");
+  expect(api.get.mock.calls.length).toBeGreaterThan(reads);
+});
+
+test("an uncorrected message names its first wording too: a first correction is the usual case", async () => {
+  await show([message({ id: "m4", from_user_id: "owner", from_name: "Owner" })]);
+  api.post.mockResolvedValueOnce({ data: {} });
+  await act(async () => { fireEvent.click(screen.getByTestId("message-ack-m4")); });
+  expect(api.post).toHaveBeenCalledWith("/messages/m4/read", { expected_version: 1 }, { _expectedUser: "trainer", _expectedBarn: "barn" });
 });
 
 test("an uncorrected message and a malformed lineage show no label", async () => {

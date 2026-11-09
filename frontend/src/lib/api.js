@@ -1,6 +1,7 @@
 import axios from "axios";
 import { sealRecovery } from "./recoveryLifecycle";
 import { redirectToLoginAfterExpiry } from "./loginReturn";
+import { GUARDIAN_MANAGED_MESSAGE } from "./guardianManaged";
 
 const BACKEND_URL = process.env.REACT_APP_BACKEND_URL;
 export const API = `${BACKEND_URL}/api`;
@@ -238,9 +239,22 @@ api.interceptors.response.use(
         if (!sameRefreshSession()) return Promise.reject(refreshErr);
         sessionIdentity.set(null);
         tokens.clear();
-        redirectToLoginAfterExpiry();
+        // Founder answer 13: a child's login a guardian now manages ends with that reason on the sign-in page.
+        if (refreshErr?.response?.data?.detail === GUARDIAN_MANAGED_MESSAGE) redirectToLoginAfterExpiry(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
+        else redirectToLoginAfterExpiry();
         return Promise.reject(refreshErr);
       }
+    }
+    // Founder answer 13: the server ended a session that has no refresh token to try (none was stored, or it was
+    // already used) because a guardian now manages this child's login. Say so on the sign-in page, as the refresh
+    // path does, rather than leave the child on a screen that silently stops working.
+    if (status === 401 && !isAuthEndpoint && error?.response?.data?.detail === GUARDIAN_MANAGED_MESSAGE && tokens.getAccess()) {
+      const endedAccess = tokens.getAccess();
+      await sealRecovery();
+      if (tokens.getAccess() !== endedAccess) return Promise.reject(error);   // a newer session took over meanwhile
+      sessionIdentity.set(null);
+      tokens.clear();
+      redirectToLoginAfterExpiry(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
     }
     return Promise.reject(error);
   },

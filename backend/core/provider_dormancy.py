@@ -101,6 +101,7 @@ async def ensure_indexes(db) -> None:
     await db[COLLECTION].create_index("dormant_key", unique=True, name="provider_dormancy_one_open",
                                       partialFilterExpression={"dormant_key": {"$type": "string"}})
     await db[COLLECTION].create_index([("status", 1), ("entered_at", 1)], name="provider_dormancy_by_status")
+    await db[COLLECTION].create_index([("provider_user_id", 1), ("status", 1)], name="provider_dormancy_by_provider")
     for collection, field in ACTIVITY[2:]:   # refresh_tokens and provider_visits are indexed by their owners
         await db[collection].create_index([(field, 1), ("created_at", -1)],
                                           name=f"provider_dormancy_{collection}_by_{field}")
@@ -197,13 +198,18 @@ async def _owner_people(db, horse: Dict[str, Any]) -> List[str]:
     everyone = sorted(set().union(accounts, *own_of.values())) if own_of else []
     minors = {m.get("user_id") for m in await resolve_minor_recipients(
         db, barn_id=horse.get("barn_id") or "", user_ids=everyone)} if everyone else set()
+    stopped = minors
+    from core import hlc_features
+    if hlc_features.known_minors_only():     # an account holder as Care reads them
+        from core.leasee_grants import known_minor
+        stopped = {i for i in accounts if await known_minor(db, i, horse.get("barn_id") or "")}
     for rec in records:
         own = own_of[rec.get("id")]
         people.update(own)
         account = rec.get("account_user_id")
         # An adult's record, held by an adult account (Care's rule). A minor account holder has no say, and
         # neither do their guardians: Care's speaks_for_horse and _require_owner_side refuse both.
-        if not (own & minors) and isinstance(account, str) and account and account not in minors:
+        if not (own & minors) and isinstance(account, str) and account and account not in stopped:
             people.add(account)
     # Only accounts decide: an id that names neither an owner record nor a user is nobody's to be told.
     return sorted(await db.users.distinct("id", {"id": {"$in": sorted(people)}})) if people else []
@@ -220,7 +226,15 @@ async def _deciders(db, horse: Dict[str, Any]) -> Dict[str, Optional[str]]:
     ids = await without_terminated_principals(db, await _owner_people(db, horse))
     minors = await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "", user_ids=ids) if ids else []
     young = {m.get("user_id"): m for m in minors}
-    out: Dict[str, Optional[str]] = {i: None for i in ids if i not in young}
+    alone = [i for i in ids if i not in young]
+    from core import hlc_features
+    if hlc_features.known_minors_only():     # as the owner side reads it: one parent gets one answer
+        from core.care_item_instructions import _wards_who_count
+        from core.leasee_grants import known_minor
+        barn_id = horse.get("barn_id") or ""
+        alone = [i for i in ids if not await known_minor(db, i, barn_id)]
+        young = {m.get("user_id"): m for m in await _wards_who_count(db, minors, barn_id)}
+    out: Dict[str, Optional[str]] = {i: None for i in alone}
     # The message path's guardians have an active link only; a decider's link must also stand (not suspended,
     # disputed, expired, restricted or unscoped: lead, 1 Nov 2026), checked as Care's owner side checks it.
     from core.care_item_instructions import guardian_stands_for_minor  # read when used: harnesses stub core modules
@@ -237,11 +251,12 @@ deciders = _deciders
 
 
 async def _notify(db, user_id: str, row: Dict[str, Any], title: str, summary: str, *, event: str, link: str,
-                  horse_ids: List[str]) -> None:
+                  horse_ids: List[str], label: str = "Review") -> None:
     now = _now().isoformat()
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": event,
-        "category": "providers", "title": title, "summary": summary, "link": link, "link_label": "Review",
+        "category": "providers", "title": title, "summary": summary, "link": link, "link_label": label,
         "task_id": None, "subject_horse_ids": horse_ids, "occurred_at": now, "read_at": None, "created_at": now})
 
 
@@ -352,8 +367,10 @@ async def _apply_effects(db, row: Dict[str, Any], now: datetime) -> int:
                                  for h in owned))
         await _notify(db, owner_id, row, f"{name} has been inactive for a year",
                       f"{name} has not used EquineSync for a year and still has access to {names}. You can end "
-                      f"their access in one step. Nothing changes unless you do.",
-                      event="provider_dormancy.owner_notice", link="/providers/dormant",
+                      f"their own access in one step.",
+                      event="provider_dormancy.owner_notice",
+                      # Their horse's page, which names every horse the one step ends.
+                      link=f"/owner/horses/{min(h['id'] for h in owned)}#provider-dormant",
                       horse_ids=sorted(h["id"] for h in owned))
         told += 1
     await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {
@@ -381,22 +398,32 @@ async def _maybe_end(db, row: Dict[str, Any], now: datetime) -> bool:
                        resource_id=row["id"], metadata={"provider_user_id": row["provider_user_id"], "reason": reason})
     if reason == "activity" and row.get("listing_withdrawn"):
         await _notify(db, provider["id"], row, "Welcome back",
-                      "Your directory listing was withdrawn while your account was inactive. Submit it again "
-                      "and it is listed once a reviewer approves it.",
-                      event="provider_dormancy.ended", link="/service-provider/listing", horse_ids=[])
+                      "Your directory listing was withdrawn while your account was inactive.",
+                      event="provider_dormancy.ended", link="/dashboard/service-provider", horse_ids=[], label="Open")
     return True
 
 
 # --- the owner's view and one-step revoke --------------------------------------------------------------
 
-async def _owner_scope(db, user: Dict[str, Any], now: datetime):
+async def _owner_scope(db, user: Dict[str, Any], now: datetime, horse_id: Optional[str] = None):
     """Horses carrying a dormant provider's own grant that this user decides for now, by provider: as their
-    current adult owner, or as a verified guardian of a minor who owns them (``_deciders``, read live)."""
+    current adult owner, or as a verified guardian of a minor who owns them (``_deciders``, read live). With a
+    horse (its page, on every view), only the providers on it, each still with all the horses this user decides."""
     uid = user.get("id")
     if not uid:
         return {}, {}
     by_id: Dict[str, Dict[str, Any]] = {}
-    rows = await db[COLLECTION].find({"status": DORMANT}, {"_id": 0}).to_list(5000)
+    query: Dict[str, Any] = {"status": DORMANT}
+    if horse_id is not None:   # an empty one is no horse, not every horse
+        # Only the providers who hold this horse now, from the two sources _own_grants reads, not the horses
+        # recorded when they went quiet: access given since counts too, and the check below stays live.
+        held = await db[hlg.COLLECTION].distinct("grantee_user_id", {
+            "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_ACTIVE,
+            "horse_id": horse_id})
+        held += await db.horse_provider_assignments.distinct("provider_user_id",
+                                                             {"horse_id": horse_id, "status": "active"})
+        query["provider_user_id"] = {"$in": sorted({p for p in held if isinstance(p, str) and p})}
+    rows = await db[COLLECTION].find(query, {"_id": 0}).to_list(5000)
     scope: Dict[str, Dict[str, Any]] = {}
     for row in rows:
         # Live: a provider who is back (or whose account ended) is not offered as dormant, even before
@@ -411,16 +438,19 @@ async def _owner_scope(db, user: Dict[str, Any], now: datetime):
         for horse in await _owned_horses(db, list(grants)):
             deciders = await _deciders(db, horse)
             if uid in deciders and uid != provider["id"]:
+                # Ending access is an access decision: a guardian needs the scope, and the owner's removal stands (C104).
+                if deciders[uid] and not await hlg.decides_as_owner(db, user, horse):
+                    continue
                 by_id[horse["id"]] = horse
                 mine[horse["id"]] = grants[horse["id"]]
                 acting[horse["id"]] = deciders[uid]
-        if mine:
+        if mine and (horse_id is None or horse_id in mine):
             scope[row["provider_user_id"]] = {"row": row, "grants": mine, "for": acting}
     return scope, by_id
 
 
-async def owner_view(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
-    scope, horses = await _owner_scope(db, user, _now())
+async def owner_view(db, user: Dict[str, Any], horse_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    scope, horses = await _owner_scope(db, user, _now(), horse_id)
     out = []
     for pid, item in sorted(scope.items(), key=lambda kv: kv[1]["row"].get("entered_at") or ""):
         row = item["row"]

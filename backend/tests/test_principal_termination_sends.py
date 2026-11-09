@@ -284,7 +284,7 @@ def test_recurring_digests_reach_only_current_owners(monkeypatch, weekly):
     owners = [{"id": "owner-current", "role": "horse_owner"},
               {"id": "owner-legacy", "role": "horse_owner", "account_status": "active"}]
     owners += [{"id": "owner-" + name, "role": "horse_owner", **fields} for name, fields in TERMINATED.items()]
-    db = type("DigestDB", (), {"users": _DigestRows(owners), "notification_preferences": _DigestRows([])})()
+    db = type("DigestDB", (), {"users": _DigestRows(owners), "horses": _DigestRows([]), "notification_preferences": _DigestRows([])})()
     sent = []
 
     async def not_yet(*args, **kwargs):

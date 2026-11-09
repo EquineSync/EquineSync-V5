@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
 from core import audit
 from core import rider_health as rh
@@ -67,7 +67,7 @@ class SampleIn(BaseModel):
     source_sample_id: str = Field(min_length=8, max_length=100)
     data_type: str = Field(max_length=40)
     unit: str = Field(max_length=20)
-    value: float
+    value: FiniteFloat
     start_at: str
     end_at: Optional[str] = None
 
@@ -113,10 +113,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await rh.own_account(db, user)
 
     async def note(action, user, request, resource_id, metadata):
-        # Counts and identifiers only; never values.
+        # Counts and identifiers only; never values. Filed under no barn (lead, 9 Nov 2026): that a named rider
+        # turned heart rate on is itself health data, and a barn's audit read (barn admin, manager) must not show
+        # it. The rider's own export and EquineSync support read audit rows by actor, so they still see them.
         try:
             await audit.record(action=action, user=user, request=request, resource_type="rider_health",
-                               resource_id=resource_id, outcome="success", status_code=200, metadata=metadata, _db=db)
+                               resource_id=resource_id, outcome="success", status_code=200, metadata=metadata,
+                               barn_id=audit.PLATFORM_AUDIT_BARN_ID, _db=db)
         except Exception:  # noqa: BLE001 - the ledger is the durable record
             pass
 

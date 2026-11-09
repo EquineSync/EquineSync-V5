@@ -37,6 +37,9 @@ def world():
                                              user("far-owner", "horse_owner", barn="barn-b")]
     users = list({u["id"]: u for u in users}.values())
     return {
+        # Founder C47: the manager runs a training program here, so the minor rules apply as before; a manager
+        # without one reaches a minor's guardians instead (test_c47_minor_sender_policy).
+        "training_program_runners": [{"_id": f"tpr:{BARN}:mgr", "barn_id": BARN, "user_id": "mgr", "on": True, "version": 1}],
         "users": users,
         "account_memberships": [membership(uid) for uid in PEOPLE] + [membership("far-owner", "horse_owner", "barn-b")],
         "horses": [{"id": "h-1", "barn_id": BARN, "name": "Halo", "owner_id": "owner-1", "trainer_id": "trainer-1"},
@@ -57,7 +60,7 @@ def world():
 @pytest.fixture
 def on_mongo(mongo_url, _require_mongo, monkeypatch):
     from motor.motor_asyncio import AsyncIOMotorClient
-    monkeypatch.setenv("COMMS_FEATURES", "broadcasts")
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts,minor_sender_policy")
 
     async def no_audit(**kwargs):
         return None
@@ -108,7 +111,7 @@ def test_a_manager_reviews_every_current_client_with_the_minor_rules_applied_and
         # the suspended owner, the other barn's owner, the vet and staff are not clients.
         assert ids(body) == ["aunt-1", "mom-1", "owner-1", "owner-2", "teen-1"]
         # Both guardians are clients already, so no copy had to be added.
-        assert body["count"] == 5 and body["minor_rule"] == {"held": 1, "guardian_copies": 0}
+        assert body["count"] == 5 and body["minor_rule"] == {"held": 1, "guardian_copies": 0, "through_guardians": 0}
         assert body["channels"] == ["in_app"] and body["held_channels"] == ["email", "sms"]
         assert body["delivery"] == "not_sent" and body["recipients_visible_to_each_other"] is False
         assert len(body["review_token"]) == 64
@@ -123,7 +126,7 @@ def test_a_trainer_reaches_only_their_own_program_clients(on_mongo):
         # owner-1's horse is trained by trainer-1; teen-1 rides with them (aunt-1 copied);
         # owner-2 is not theirs, and the cancelled lesson does not make kid-1 a client.
         assert ids(body) == ["aunt-1", "owner-1", "teen-1"]
-        assert body["minor_rule"] == {"held": 0, "guardian_copies": 1}  # aunt-1 added as teen-1's guardian
+        assert body["minor_rule"] == {"held": 0, "guardian_copies": 1, "through_guardians": 0}  # aunt-1 added as teen-1's guardian
         r = await review(as_("trainer-1"), {"kind": "facility_clients"})
         assert r.status_code == 403
     on_mongo(scenario)
@@ -273,15 +276,20 @@ def test_a_saved_audience_changed_by_another_request_mid_confirm_is_refused(on_m
     on_mongo(scenario)
 
 
-def test_deleted_lessons_archived_horses_and_removed_custodians_grant_a_trainer_no_reach(on_mongo):
+def test_deleted_lessons_and_archived_horses_grant_a_trainer_no_reach(on_mongo):
     async def scenario(db, as_):
         await db.lessons.update_one({"id": "l-1"}, {"$set": {"deleted_at": "2026-10-20T00:00:00Z"}})
         await db.horses.update_one({"id": "h-1"}, {"$set": {"archived_at": "2026-10-20T00:00:00Z"}})
         body = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
         assert ids(body) == []
-        await db.horses.update_one({"id": "h-1"}, {"$unset": {"archived_at": ""},
-                                                   "$set": {"removed_custodian_user_ids": ["owner-1"]}})
-        assert ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json()) == []
+    on_mongo(scenario)
+
+
+def test_a_listed_owner_stays_in_the_audience_even_on_the_removed_list(on_mongo):
+    async def scenario(db, as_):
+        await db.lessons.update_one({"id": "l-1"}, {"$set": {"deleted_at": "2026-10-20T00:00:00Z"}})
+        await db.horses.update_one({"id": "h-1"}, {"$set": {"removed_custodian_user_ids": ["owner-1"]}})
+        assert ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json()) == ["owner-1"]
     on_mongo(scenario)
 
 
@@ -292,6 +300,23 @@ def test_a_teen_with_no_current_guardian_is_held_not_reached_alone(on_mongo):
         assert "teen-1" not in ids(body) and ids(body) == ["owner-1"]
         assert body["minor_rule"]["held"] == 1
     on_mongo(scenario)
+
+
+def test_a_guardian_withheld_by_a_protected_report_is_dropped_even_when_named(on_mongo, monkeypatch):
+    """HLF-115 (lead review): a named audience of the teen and aunt-1, who is
+    withheld for the teen by an open protected report, reached aunt-1."""
+    second = {"id": "gl-3", "barn_id": BARN, "student_profile_id": "sp-teen", "guardian_user_id": "mom-1",
+              "status": "active", "authority_scopes": ["COMMUNICATION"], "version": 1}
+
+    async def withheld(db, student_profile_id):
+        return {"aunt-1"} if student_profile_id == "sp-teen" else set()
+    monkeypatch.setattr("core.safeguarding.guardian_notice_exceptions", withheld)
+
+    async def scenario(db, as_):
+        body = (await review(as_("mgr"), {"kind": "named", "user_ids": ["teen-1", "aunt-1", "owner-1"]})).json()
+        assert ids(body) == ["mom-1", "owner-1", "teen-1"], body
+        assert "aunt-1" not in ids((await review(as_("mgr"), {"kind": "facility_clients"})).json())
+    on_mongo(scenario, extra={"guardian_links": [second]})
 
 
 def test_a_barn_wide_stop_contact_request_holds_the_minor_but_their_guardian_is_still_a_client(on_mongo):
@@ -365,4 +390,45 @@ def test_a_lesson_or_horse_stored_with_explicit_null_deletion_fields_is_still_li
         await db.lessons.update_one({"id": "l-1"}, {"$set": {"deleted_at": None, "archived_at": None}})
         await db.horses.update_one({"id": "h-1"}, {"$set": {"deleted_at": None}})
         assert ids((await review(as_("trainer-1"), {"kind": "program_clients"})).json()) == ["aunt-1", "owner-1", "teen-1"]
+    on_mongo(scenario)
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+def test_a_manager_reviews_every_current_client_with_the_minor_rules_applied_and_nothing_sent_with_c47_off(monkeypatch, on_mongo):
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts")   # main's expectation: broadcasts on, C47 off
+    async def scenario(db, as_):
+        r = await review(as_("mgr"), {"kind": "facility_clients"})
+        assert r.status_code == 200, r.text
+        body = r.json()
+        # kid-1 (under 13) is replaced by mom-1; teen-1 keeps their place with aunt-1 copied;
+        # the suspended owner, the other barn's owner, the vet and staff are not clients.
+        assert ids(body) == ["aunt-1", "mom-1", "owner-1", "owner-2", "teen-1"]
+        # Both guardians are clients already, so no copy had to be added.
+        assert body["count"] == 5 and body["minor_rule"] == {"held": 1, "guardian_copies": 0}
+        assert body["channels"] == ["in_app"] and body["held_channels"] == ["email", "sms"]
+        assert body["delivery"] == "not_sent" and body["recipients_visible_to_each_other"] is False
+        assert len(body["review_token"]) == 64
+        assert r.headers["cache-control"] == "no-store, private"
+        assert await db.notifications.count_documents({}) == 0 and await db.messages.count_documents({}) == 0
+    on_mongo(scenario)
+
+
+def test_a_trainer_reaches_only_their_own_program_clients_with_c47_off(monkeypatch, on_mongo):
+    monkeypatch.setenv("COMMS_FEATURES", "broadcasts")   # main's expectation: broadcasts on, C47 off
+    async def scenario(db, as_):
+        body = (await review(as_("trainer-1"), {"kind": "program_clients"})).json()
+        # owner-1's horse is trained by trainer-1; teen-1 rides with them (aunt-1 copied);
+        # owner-2 is not theirs, and the cancelled lesson does not make kid-1 a client.
+        assert ids(body) == ["aunt-1", "owner-1", "teen-1"]
+        assert body["minor_rule"] == {"held": 0, "guardian_copies": 1}  # aunt-1 added as teen-1's guardian
+        r = await review(as_("trainer-1"), {"kind": "facility_clients"})
+        assert r.status_code == 403
     on_mongo(scenario)

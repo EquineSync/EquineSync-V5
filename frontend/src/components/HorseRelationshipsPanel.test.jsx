@@ -2,7 +2,7 @@
 // marks current, pending and past, says what each allows, and hides itself
 // when the read is refused.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn() }, fmtDate: (s) => s }));
 import { api } from "../lib/api";
@@ -52,3 +52,24 @@ test("a refused read shows nothing", async () => {
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container).toBeEmptyDOMElement();
 });
+
+
+test("FF-06-R009: where the page asks for it, a refused read says so instead of an empty card", async () => {
+  api.get.mockRejectedValue({ response: { status: 403 } });
+  const { unmount } = render(<HorseRelationshipsPanel horseId="h1" showUnavailable />);
+  expect(await screen.findByTestId("horse-relationships-unavailable")).toHaveTextContent("aren't available to you");
+  unmount();
+  const quiet = render(<HorseRelationshipsPanel horseId="h1" />);
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
+  expect(quiet.container).toBeEmptyDOMElement();
+});
+
+
+test("FF-06-R009: a read that fails for another reason says so and can be tried again", async () => {
+  api.get.mockRejectedValueOnce(new Error("Network Error")).mockResolvedValueOnce({ data: { horse_id: "h1", generated_at: "2026-11-02", items: [] } });
+  render(<HorseRelationshipsPanel horseId="h1" showUnavailable />);
+  expect(await screen.findByTestId("horse-relationships-failed")).toHaveTextContent("couldn't be loaded");
+  fireEvent.click(screen.getByText("Try again"));
+  expect(await screen.findByText("No relationships recorded.")).toBeInTheDocument();
+});
+

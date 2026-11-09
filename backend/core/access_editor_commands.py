@@ -16,7 +16,7 @@ GROUPS = {
  'horses': [('access_sharing','save','put_member_sharing',{'horse_id':('context','subject_id')})],
  'student_guardians': [('access_guardian','restrict','restrict_guardian_link',{'student_id':('context','subject_id'),'link_id':('data','link_id')}),('access_guardian','lift','lift_guardian_link_restriction',{'student_id':('context','subject_id'),'link_id':('data','link_id')})],
  'minor_contact_restrictions': [('access_contact','create','create_restriction',{}),('access_contact','withdraw','withdraw_restriction',{'restriction_id':('data','restriction_id')})],
- 'safeguarding': [('access_report','create','open_protected_report',{}),('access_report_close','close','close_protected_report',{'report_id':('context','subject_id')})],
+ 'safeguarding': [('access_report','create','open_protected_report',{}),('access_report_close','close','close_protected_report',{'report_id':('context','subject_id')}),('access_report_close','restore','restore_protected_report_guardian',{'report_id':('context','subject_id')})],
  'leasee_grants': [('access_lease','create','create_leasee_grant',{'horse_id':('context','subject_id')}),('access_lease','revoke','revoke_leasee_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')}),('access_lease','terms','record_leasee_terms',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')})],
  'horse_ledger_grants': [
   ('access_ledger','create','create_ledger_grant',{'horse_id':('context','subject_id')}),
@@ -24,17 +24,20 @@ GROUPS = {
   ('access_ledger','listing','put_listing',{'horse_id':('context','subject_id')}),
   ('access_ledger','request_removal','request_custodian_removal',{'horse_id':('context','subject_id')}),
   ('access_ledger','approve_removal','approve_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')}),
-  ('access_ledger','cancel_removal','cancel_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')})],
+  ('access_ledger','cancel_removal','cancel_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')}),
+  ('access_ledger','undo_removal','undo_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')})],
 }
 
 
 def safe_result(row):
     out = {'ok': True}
-    for key in ('id','status','horse_id','student_profile_id','lesson_ready_decision'):
+    for key in ('id','status','horse_id','student_profile_id','lesson_ready_decision','guardian_withheld'):
         if isinstance(row.get(key), (str,int,bool)): out[key]=row[key]
     for key in ('grant','removal','link'):
         if isinstance(row.get(key),dict):
             out.update({k:row[key][k] for k in ('id','status') if k in row[key]})
+            # FF-07-R002: a lease awaiting its signed agreement says so (only then, so other receipts are unchanged).
+            if row[key].get('awaiting_agreement') is True: out['awaiting_agreement'] = True
     return out
 
 
@@ -62,14 +65,42 @@ def register(router, db, get_current_user, group, namespace):
                     checked = await hlg.check_share(db, horse_id=context['subject_id'], user=user, body=body)
                     await hlg.require_reviewed(db, checked, body.get('projection_version'))
                 except hlg.ShareRefused as exc: raise HTTPException(exc.status, exc.detail) from None
+            if name=='access_ledger' and action=='request_removal':
+                from core import horse_ledger_grants as hlg
+                horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
+                target = body.get('target_user_id')
+                if horse and isinstance(target, str) and target and await hlg.owns_in_own_right(db, {'id': target}, horse):
+                    raise HTTPException(409, 'That account owns this horse, so it cannot be removed from it.')  # before the claim
+            if name=='access_ledger' and action=='cancel_removal':
+                from core import horse_ledger_grants as hlg
+                horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
+                row = await db[hlg.REMOVAL_COLLECTION].find_one({'id': body.get('removal_id'), 'horse_id': context['subject_id']}, {'_id': 0})
+                # Before the receipt is claimed. Someone who opened it without deciding may still take it back.
+                if horse and row and row.get('initiated_by_user_id') != user.get('id') and await hlg.decides_as_owner(db, user, horse) \
+                        and await hlg.recused_from_removal(db, user, horse, row, row.get('successor_user_id')):
+                    raise HTTPException(403, hlg.REMOVAL_RECUSAL)
+            if name=='access_ledger' and action=='undo_removal':
+                # Founder, 8 Nov (item 2): refused before the receipt is claimed, as approving is.
+                from core import horse_ledger_grants as hlg
+                if not hlg.removal_undo_on(): raise HTTPException(404, 'Not found')
+                horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
+                row = await db[hlg.REMOVAL_COLLECTION].find_one({'id': body.get('removal_id'), 'horse_id': context['subject_id']}, {'_id': 0})
+                if horse and row and not await hlg.decides_as_owner(db, user, horse):
+                    raise HTTPException(403, "Only the horse's owner may undo a removal.")
+                if horse and row and await hlg.recused_from_removal(db, user, horse, row, row.get('successor_user_id')):
+                    raise HTTPException(403, hlg.REMOVAL_RECUSAL)
+                if row and not (row.get('status') == hlg.REMOVAL_APPROVED or (horse and await hlg.undo_unfinished(db, row, horse))):
+                    raise HTTPException(409, hlg.UNDO_NOT_APPROVED)
             if name=='access_ledger' and action=='approve_removal':
                 # FF-07-R006: a stale request or a wrong grant choice is refused
                 # before the receipt is claimed, never held as an unknown attempt.
                 from core import horse_ledger_grants as hlg
                 horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
                 row = await db[hlg.REMOVAL_COLLECTION].find_one({'id': body.get('removal_id'), 'horse_id': context['subject_id']}, {'_id': 0})
-                if horse and row and not await hlg.acts_as_owner(db, user, horse):  # FF-07-R001
+                if horse and row and not await hlg.decides_as_owner(db, user, horse):  # FF-07-R001, C104
                     raise HTTPException(403, "Only the horse's owner may approve the transfer of care.")
+                if horse and row and await hlg.recused_from_removal(db, user, horse, row, body.get('successor_user_id')):
+                    raise HTTPException(403, hlg.REMOVAL_RECUSAL)
                 if row and row.get('status') not in (*hlg.REMOVAL_OPEN, hlg.REMOVAL_APPROVING):
                     raise HTTPException(409, f"This request is {row.get('status')}.")
                 if horse and row and row.get('status') in hlg.REMOVAL_OPEN:
@@ -224,7 +255,8 @@ async def notify_final_batch(db, notices, *, result):
     from uuid import uuid4
     claim=CURRENT.get()
     if not claim:
-        for notice in notices:await db.notifications.insert_one({'id':uuid4().hex,**notice})
+        from core import in_app_notices  # C47: the one in-app notice writer (call time); already routed: hlc_notices.notify_grant/notify_final_batch (also safeguarding report notices to leads, never copied to a guardian)
+        for notice in notices:await in_app_notices.insert_one(db, {'id':uuid4().hex,**notice}, already_routed=True)
         return
     from core.access_notification_repair import save_plan,deliver
     plan=await save_plan(db,claim,safe_result(result),notices)

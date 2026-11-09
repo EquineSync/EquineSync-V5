@@ -310,22 +310,22 @@ async def update_location(db, user, location_id: str, body: Dict[str, Any]) -> D
 
 async def notify_status(db, location: Dict[str, Any], actor: Dict[str, Any]) -> int:
     """R008: one in-app notice per current staff member and status change."""
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts
     try:
-        staff = await db.users.find({"barn_id": location["barn_id"], "role": {"$in": sorted(NOTICE_ROLES)}},
-                                    {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(500)
+        staff = await member_ids(db, location["barn_id"], NOTICE_ROLES)
     except Exception:
         logger.exception("location notice recipients unavailable for %s", location.get("id"))
         return 0
     sent = 0
     ts = _now()
-    for person in staff:
-        if person.get("id") == actor.get("id") or not principal_is_current(person):
+    for person_id in staff:
+        if person_id == actor.get("id"):
             continue
-        nid = "loc_" + _digest([location["id"], location["version"], person["id"]])[:32]
+        nid = "loc_" + _digest([location["id"], location["version"], person_id])[:32]
         try:
-            await db.notifications.insert_one({
-                "_id": nid, "id": nid, "user_id": person["id"], "event_id": location["id"],
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
+                "_id": nid, "id": nid, "user_id": person_id, "event_id": location["id"], "barn_id": location["barn_id"],
                 "event_type": "facility_location.status_changed", "category": "facility",
                 "title": f"{location['name']} is now {location['status'].replace('_', ' ')}",
                 "summary": (location.get("status_reason") or "")[:200],
@@ -475,7 +475,6 @@ async def capabilities(db, user) -> Dict[str, Any]:
     out["unavailable"] = {
         "place_ontology": "Location kinds are a short provisional list until the Master Facility Domain Model is supplied.",
         "group_restrictions": "Turnout group and compatibility restrictions are not checked: there is no rule.",
-        "planned_residence": "Who may change a horse's planned residence is not decided (FF-18-R004).",
         "resource_failure": "Utility and resource failure fallback is not built (FF-18-R007).",
     }
     out["lifecycle"] = LIFECYCLE_BOUNDARY  # FF-18-R011

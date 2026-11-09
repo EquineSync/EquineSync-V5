@@ -168,7 +168,8 @@ def _readable(owed: Any) -> bool:
 
 async def _write_notice(db, notice: Dict[str, Any]) -> None:
     # Keyed on _id (unique by definition): two racing resends insert one notice.
-    await db.notifications.update_one({"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
 
 
 async def _pull_owed(db, purchase_id: str, entry_id: str) -> None:

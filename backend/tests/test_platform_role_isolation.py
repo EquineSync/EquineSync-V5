@@ -245,3 +245,17 @@ def test_program_admin_is_retired_and_clients_never_see_a_bare_admin():
     assert 'l: "Barn Admin"' in staff
     lexicon = (ROOT / "docs" / "EQUINESYNC_ADMIN.md").read_text(encoding="utf-8")
     assert "Program Director" in lexicon and "FD-2026-09-20-28" in lexicon
+
+
+def test_user_detail_counts_every_horse_a_person_owns():
+    # Founder C91: a co-owner's horses are theirs in the portal's count too.
+    db = _DB()
+    _seed_holders(db)
+    db.horses.rows += [{"id": "h-1", "name": "Named", "owner_id": "ba-2"},
+                       {"id": "h-2", "name": "Linked", "owner_id": "first", "owner_user_id": "ba-2"},
+                       {"id": "h-3", "name": "Shared", "owner_id": "first", "secondary_owner_ids": ["ba-2"]},
+                       {"id": "h-4", "name": "Trained", "owner_id": "first", "trainer_id": "ba-2"}]
+    founder = next(u for u in db.users.rows if u["id"] == "founder")
+    r = _portal_client(db, founder).get("/api/admin/portal/users/ba-2")
+    assert r.status_code == 200, r.text
+    assert r.json()["horses"]["count"] == 3

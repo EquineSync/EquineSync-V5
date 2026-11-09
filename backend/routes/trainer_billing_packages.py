@@ -33,12 +33,12 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 from core import audit
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
-from core import billing_access, rider_access
+from core import barn_clock, billing_access, rider_access
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core import privileged_session
@@ -66,7 +66,7 @@ from core.stripe_client import (
     stripe_key_mode,
     stripe_live_session_enabled,
 )
-from core.tenancy import barn_filter, stamp_barn
+from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core.trainer_billing_packages import (
     ACH_DISCOUNT_BPS,
     ACH_SETTLEMENT_BUSINESS_DAYS,
@@ -163,7 +163,7 @@ class TrainerPackageIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
     trainer_proceeds_cents: Optional[int] = Field(None, gt=0)
-    price: Optional[float] = Field(None, gt=0)
+    price: Optional[FiniteFloat] = Field(None, gt=0)
     lesson_credits: int = Field(..., gt=0)
     # FF-14-R006 (founder, 31 Oct 2026): the trainer decides whether credits expire, and
     # what happens at expiry. Checked by core.package_terms.clean; absent means never.
@@ -452,7 +452,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             barn_filter(user, {"purchased_by_user_id": user["id"]}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
         from core.billing_projection import project_package_purchase
-        return [{**row, "financial_projection": project_package_purchase(row)} for row in rows]
+        # A package's expiry is a cutoff against lesson times, so a family reads it on the barn's clock.
+        zone = getattr(await barn_clock.barn_zone(db, resolve_barn_id(user)), "key", None)
+        return [{**row, "financial_projection": project_package_purchase(row), "barn_timezone": zone} for row in rows]
 
     # ---------------- Guardian/minor payment guard ----------------
     # Faithful copy of routes/billing.py's subject-resolution + gate closures,
@@ -758,7 +760,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await effects.complete(db.trainer_package_purchases, purchase, effect, updates, provider_id=refund_obj["id"])
 
         if purchase.get("purchased_by_user_id"):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["purchased_by_user_id"],
                 "event_id": entry["id"],
@@ -1101,7 +1104,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if purchase.get("trainer_user_id"):
             rider = await db.riders.find_one({"id": purchase.get("rider_id")}, {"_id": 0, "full_name": 1}) or {}
             rider_name = rider.get("full_name") or "a rider"
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["trainer_user_id"],
                 "event_id": purchase_id,
@@ -1145,7 +1149,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }},
         )
         if purchase.get("purchased_by_user_id"):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["purchased_by_user_id"],
                 "event_id": purchase_id,

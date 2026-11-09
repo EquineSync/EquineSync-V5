@@ -234,16 +234,97 @@ def test_two_hundred_notifications_cost_at_most_two_reads_per_type(on_mongo):
             await db.break_glass_grants.insert_one({"id": f"g{i}", "review_status": "pending" if waiting else "reviewed"})
             await db.provider_succession_requests.insert_one({"id": f"r{i}", "succession_id": "s1", "horse_id": f"h{i}",
                                                               "owner_user_id": "own1", "status": "pending" if waiting else "accepted"})
+            await db.provider_succession_requests.insert_one({"id": f"u{i}", "succession_id": "s2", "horse_id": f"h{i}",
+                                                              "owner_user_id": "own1", "successor_user_id": None,
+                                                              "status": "pending" if waiting else "withdrawn"})
             notes += [note(f"n-doc{i}", reader, "document.requested", f"doc{i}"),
                       note(f"n-help{i}", reader, "care.help_requested", f"help{i}"),
                       note(f"n-due{i}", reader, "trainer_package.expiry_refund_due", f"due{i}"),
                       note(f"n-g{i}", reader, "break_glass_review_overdue", f"g{i}"),
-                      note(f"n-s{i}", reader, "provider_succession.requested", "s1", subject_horse_ids=[f"h{i}"])]
+                      note(f"n-s{i}", reader, "provider_succession.requested", "s1", subject_horse_ids=[f"h{i}"]),
+                      note(f"n-u{i}", reader, "provider_succession.name_requested", "s2", subject_horse_ids=[f"h{i}"])]
         counted = _Counting(db)
-        annotated = await actions.annotate(counted, notes, reader)
+        import os
+        before = os.environ.get("PROVIDER_FEATURES")
+        os.environ["PROVIDER_FEATURES"] = "succession,succession_naming"   # naming asks only while it's on
+        try:
+            annotated = await actions.annotate(counted, notes, reader)
+        finally:
+            if before is None:
+                os.environ.pop("PROVIDER_FEATURES", None)
+            else:
+                os.environ["PROVIDER_FEATURES"] = before
         assert counted.calls <= 2 * len(actions.TRACKED)
         needed = {n["id"] for n in annotated if n["action_needed"]}
-        assert len(needed) == 100 and all(int("".join(c for c in nid.split("-")[1] if c.isdigit())) % 2 == 0 for nid in needed)
+        assert len(needed) == 120 and all(int("".join(c for c in nid.split("-")[1] if c.isdigit())) % 2 == 0 for nid in needed)
+    on_mongo(scenario)
+
+
+def test_a_big_handover_costs_a_guardian_reads_only_for_the_horse_on_their_notice(on_mongo):
+    """Everyone's rows share the handover's id: one notice mustn't pay for every owner's horses."""
+    reader = {"id": "gdn1", "role": "parent", "barn_id": "barn-a"}
+
+    async def scenario(db, as_):
+        await db.horses.insert_many([{"id": f"h{i}", "barn_id": "barn-a", "owner_id": f"own{i}"} for i in range(150)])
+        await db.provider_succession_requests.insert_many([
+            {"id": f"r{i}", "succession_id": "s1", "horse_id": f"h{i}", "owner_user_id": f"own{i}", "status": "pending"}
+            for i in range(150)])
+        counted = _Counting(db)
+        annotated = await actions.annotate(counted, [note("n", reader, "provider_succession.requested", "s1", subject_horse_ids=["h3"])], reader)
+        assert counted.calls <= 20 and annotated[0]["action_needed"] is False   # one horse's checks, not 150
+    on_mongo(scenario)
+
+
+def test_a_successor_who_co_owns_isnt_told_to_act_on_their_own_handover(on_mongo):
+    reader = {"id": "own1", "role": "veterinarian", "barn_id": "barn-a"}
+
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h1", "barn_id": "barn-a", "owner_id": "own2", "secondary_owner_ids": ["own1"]})
+        await db.provider_succession_requests.insert_one({"id": "r1", "succession_id": "s1", "horse_id": "h1", "owner_user_id": "own2",
+                                                          "successor_user_id": "own1", "status": "pending"})
+        annotated = await actions.annotate(db, [note("n", reader, "provider_succession.requested", "s1", subject_horse_ids=["h1"])], reader)
+        assert annotated[0]["action_needed"] is False
+    on_mongo(scenario)
+
+
+def test_the_bells_read_of_a_handover_asks_only_for_the_horses_on_its_notices(on_mongo):
+    """Every owner's rows share the handover's id, and calls alone can't show what one call loads."""
+    async def scenario(db, as_):
+        await db.horses.insert_many([{"id": f"h{i}", "barn_id": "barn-a", "owner_id": "own1"} for i in range(3)])
+        await db.provider_succession_requests.insert_many([
+            {"id": f"r{i}", "succession_id": "s1", "horse_id": f"h{i}", "owner_user_id": "own1", "status": "pending", "note": "typed"}
+            for i in range(3)])
+        queries = []
+
+        class Spy:
+            def __getitem__(self, name):
+                collection = db[name]
+                if name != "provider_succession_requests":
+                    return collection
+                def find(query, projection=None):
+                    queries.append((query, projection))
+                    return collection.find(query, projection)
+                return type("Requests", (), {"find": staticmethod(find)})
+
+            def __getattr__(self, name):
+                return getattr(db, name)
+        await actions.annotate(Spy(), [note("n", OWNER, "provider_succession.requested", "s1", subject_horse_ids=["h1"])], OWNER)
+        (query, projection), = queries
+        assert query["horse_id"] == {"$in": ["h1"]} and query["status"] == {"$in": ["pending", "accepting"]}
+        assert projection["note"] == 0
+        queries.clear()
+        await actions.annotate(Spy(), [note("n", OWNER, "provider_succession.requested", "s1")], OWNER)
+        assert "horse_id" not in queries[0][0]                  # an older notice names no horse
+    on_mongo(scenario)
+
+
+def test_a_sale_ends_the_wait_for_a_co_owner_who_stays(on_mongo):
+    """The owner who was asked must still own the horse, as decide() requires."""
+    async def scenario(db, as_):
+        await db.horses.insert_one({"id": "h1", "barn_id": "barn-a", "owner_id": "own1"})   # own2, who was asked, sold
+        await db.provider_succession_requests.insert_one({"id": "r1", "succession_id": "s1", "horse_id": "h1", "owner_user_id": "own2", "status": "pending"})
+        annotated = await actions.annotate(db, [note("n", OWNER, "provider_succession.requested", "s1", subject_horse_ids=["h1"])], OWNER)
+        assert annotated[0]["action_needed"] is False
     on_mongo(scenario)
 
 

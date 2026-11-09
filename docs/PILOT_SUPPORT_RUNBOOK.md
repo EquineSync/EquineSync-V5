@@ -127,6 +127,16 @@ The pilot closes only when every RF19 journey has passed with evidence, producti
 - **On a fee-only Checkout:** the reversal is recorded without counting against continuous membership.
 - **On any invoice it shares with the plan** (a plan Checkout, or a pending fee billed on a renewal): the fee shares one charge with the plan, so the reversal can't be told from the plan's own. It counts against continuous membership, even a refund of only the fee. A chargeback there really is a membership reversal.
 
+## 7b. Barn credit: a returned overpayment (`FINANCE_FEATURES=barn_credit`)
+
+Off unless the switch names it. When a payment whose excess became the payer's barn credit comes back unpaid, a billing person records the return with `POST /api/invoices/{id}/barn-credit-surplus-returned`. There is no screen for barn credit yet.
+
+1. **The return holds the credit first.** From then on nothing but that return can spend, refund or move it. It then undoes each use of that credit on the payer's other invoices, newest first (those invoices are open again), takes the credit, and records the return. If it stops partway, repeating the same request finishes it; another billing person may repeat it too.
+2. **It is refused, changing nothing,** when some of that credit has already left the payer's wallet: refunded to the payer, or transferred to another person. Credit that has left the wallet is never taken back from anyone. Tell the founder; how to recover it is a founder decision that hasn't been made yet.
+3. **"An application of this credit is still being recorded."** Someone used this credit on another invoice and the use was never finished or given back: the invoice was busy and the request was never repeated, or the request stopped. Only the person who made that use can repeat their same request (the same request id): it then either finishes or gives the credit back. Then repeat the return. If that person can't, there is no support action yet: hand it to engineering with the invoice and the payer (section 8). The credit stays held meanwhile.
+4. **Releasing a hold** (`POST /api/invoices/{id}/barn-credit-surplus-returned/release`): only when the payment did not come back after all (the bank cancelled its return and the payment stands), or the return can't be finished here. Never release a hold on a payment that really came back: the payer could then spend, move or refund that credit, and the return could no longer be recorded. A billing person, never the payer, gives a reason and a record. It is allowed only once no attempt has run for 15 minutes, and never after the credit was taken. Uses already undone stay undone and are listed in the answer and the audit row (one still being undone at that moment may be missing from the list). Repeating the return later holds the credit again.
+5. **Known limit.** The 15 minutes aren't renewed while an attempt runs, so an attempt running longer than that can be released partway. Its next step then stops. Once the credit has been taken, release is always refused.
+
 ## 8. Engineering hand-off record
 
 Every hand-off carries exactly these fields, nothing more:

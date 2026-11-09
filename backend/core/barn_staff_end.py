@@ -22,7 +22,12 @@ What ``end_barn_staff_membership`` does, for one person in one barn:
   staff grant they received here; lesson cover and trainer billing-program
   grants they gave here; delegations given or received here. Invoice authority
   and draft preparation they gave follow the grantee and stay. Owner horse
-  grants (leases, ledger viewers) are not staff grants and are not touched.
+  grants (leases, ledger viewers) are not staff grants and are not touched
+  here. One exception, made by the caller and not by this module: staff
+  offboarding (core/staff_offboarding_apply) ends the grants a trainer holds
+  from horse owners (founder, Facilities session, 4 Nov 2026, received before
+  19:52:01Z: "Yes, add it"). The 25 Oct rule above is about a granter ending;
+  this is the person holding the grant leaving, which it doesn't cover.
 - A second barn needs nothing for sessions: every request re-checks the
   membership (core/active_barn), so the barn drops out on the next one.
 
@@ -69,7 +74,8 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 def _in_barn(barn_id: str) -> Dict[str, Any]:
     """A membership row of this barn (as core/horse_moves): account_id only
     counts when the row has no barn_id."""
-    return {"$or": [{"barn_id": barn_id}, {"barn_id": None, "account_id": barn_id}]}
+    from core.barn_members import placed_at  # call time: harnesses stub core modules
+    return placed_at(barn_id)
 
 
 def _role(user: Dict[str, Any]) -> str:
@@ -127,6 +133,8 @@ async def _end_grants_here(db, uid: str, barn_id: str, actor: Dict[str, Any], no
         {"barn_id": barn_id, "status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]},
         {"$set": {"status": "revoked", "revoked_at": now, "revoked_by_user_id": actor.get("id"),
                   "revoked_by_name": who, "revoke_reason": ENDED_REASON}})
+    from core.care_review_delegation import end_for
+    await end_for(db, uid, barn_id=barn_id)
     count = lambda r: int(getattr(r, "modified_count", 0) or 0)  # noqa: E731
     return {"staff_grants": count(privileges), "billing_program_grants": count(billing),
             "delegations": count(delegations)}
@@ -157,7 +165,7 @@ async def _unfinished(db, person: Dict[str, Any], barn_id: str) -> bool:
     """After a home move: whether any step is still to do (the mirror row still
     in the barn, a staff row, or an open grant there). Refresh tokens are not a
     sign: after the move the person signs in again, and that session is theirs."""
-    from core import barn_grants, delegation, trainer_billing_authority as billing_authority
+    from core import barn_grants, care_review_delegation, delegation, trainer_billing_authority as billing_authority
     uid = person["id"]
     if await db.account_memberships.find_one({"user_id": uid, "source": SOURCE_USERS_MIRROR, "barn_id": barn_id,
                                              "membership_status": MEMBERSHIP_STATUS_ACTIVE}, {"_id": 1}):
@@ -169,11 +177,19 @@ async def _unfinished(db, person: Dict[str, Any], barn_id: str) -> bool:
                                   "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid, "kind": barn_grants.LESSON_COVER}]}),
         (billing_authority.GRANTS, {"status": "active", "$or": [{"grantee_user_id": uid}, {"grantor_user_id": uid}]}),
         (delegation.COLLECTION, {"status": "active", "$or": [{"from_user_id": uid}, {"to_user_id": uid}]}),
+        (care_review_delegation.COLLECTION, {"delegated": True, "$or": [{"delegate_user_id": uid}, {"set_by_user_id": uid}]}),
     )
     for collection, query in checks:
         if await db[collection].find_one({"barn_id": barn_id, **query}, {"_id": 1}):
             return True
     return False
+
+
+async def resumable(db, person: Dict[str, Any], barn_id: str) -> bool:
+    """Their home move landed but an end here didn't finish: a call is still owed, though they've left the staff list."""
+    from core.barn_joining import in_private_workspace
+    return (in_private_workspace(person) and person.get("staff_ended_from_barn_id") == barn_id
+            and await _unfinished(db, person, barn_id))
 
 
 async def _finish(db, person: Dict[str, Any], barn_id: str, actor: Dict[str, Any], stamp: str,
@@ -216,9 +232,7 @@ async def check_barn_staff_end(db, *, person: Dict[str, Any], barn_id: str, acto
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1, "created_by": 1}) or {}
     if stored["id"] in {barn.get("owner_user_id"), barn.get("created_by")}:
         raise PermissionError("The barn's owner cannot be ended as staff")
-    from core.barn_joining import in_private_workspace
-    resuming = (in_private_workspace(stored) and stored.get("staff_ended_from_barn_id") == barn_id
-                and await _unfinished(db, stored, barn_id))
+    resuming = await resumable(db, stored, barn_id)
     here = HOME_BARN if resuming else await membership_here(db, stored, barn_id)
     if here:
         # The roles they hold in this barn decide, not their home role in another one.

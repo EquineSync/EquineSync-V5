@@ -150,6 +150,14 @@ def test_a_skill_is_achieved_on_one_secure_assessment_and_mastered_on_a_second_d
     assert ("jumping", 3) not in standing(client)  # no levels are inferred
 
 
+@pytest.mark.parametrize("a,b,same", [(50, 50, True), (45, 50, False), (50.9, 50, False), (50.0, 50, False), ("50", 50, False),
+                                       (True, 1, False), (None, None, False)],
+                         ids=["equal", "different", "fraction", "float", "string", "bool", "none"])
+def test_heights_match_only_as_equal_whole_centimetres(a, b, same):
+    from core.rider_assessments import _same_height
+    assert _same_height(a, b) is same and _same_height(b, a) is same
+
+
 def test_a_changed_height_starts_that_levels_skills_over(client, db):
     """Founder C39 (2 Nov): "Start over". Secure at 45 cm does not count toward 50 cm."""
     ok(record(client, "ra-ht-1", day=EARLIER))

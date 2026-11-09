@@ -41,13 +41,15 @@ def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
                           "shift_briefing", "day_plan_summary", "lesson_prep_summary", "training_log_draft", "owner_update_draft", "lesson_schedule_proposal",
-                          "horse_week_summary", "agreement_explanation", "equipment_comparison", "shift_changes_summary", "incident_report_draft", "owner_message_draft"}
+                          "horse_week_summary", "agreement_explanation", "equipment_comparison", "shift_changes_summary", "incident_report_draft", "owner_message_draft",
+                          "lesson_checklist_draft"}
     assert set(by_id["shift_changes_summary"]["roles"]) == {"admin", "barn_manager"}  # B4: barn managers
     # B3: barn staff, the official-save roles
     assert set(by_id["incident_report_draft"]["roles"]) == {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}
     assert set(by_id["horse_week_summary"]["roles"]) == {"horse_owner"}  # O1: owners with paid coverage (B26c)
     assert set(by_id["owner_message_draft"]["roles"]) == {"horse_owner"}  # O2: owners with O1's paid coverage (FD 31 Oct 13:40Z)
     assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
+    assert set(by_id["lesson_checklist_draft"]["roles"]) == {"trainer"}  # FF-16-R003: the lesson's own trainer
     assert set(by_id["training_log_draft"]["roles"]) == {"trainer"}  # T2: trainers, for horses they may read
     assert set(by_id["owner_update_draft"]["roles"]) == {"trainer"}  # T3: trainers who write owner updates
     assert set(by_id["lesson_schedule_proposal"]["roles"]) == {"trainer"}  # T4: the lesson's own trainer applies
@@ -88,7 +90,7 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
         assert family in names
     assert registry["role_experiences"] == {
         # A trainer may ask about an agreement they are party to (founder 28 Oct 2026).
-        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "training_log_draft", "owner_update_draft",
+        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "lesson_checklist_draft", "training_log_draft", "owner_update_draft",
                     "lesson_schedule_proposal", "incident_report_draft", "agreement_explanation", "equipment_comparison"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
                  "shift_briefing", "day_plan_summary", "shift_changes_summary", "incident_report_draft", "agreement_explanation",

@@ -111,7 +111,7 @@ class _Collection:
     def __init__(self, rows=None):
         self.rows = list(rows or [])
 
-    async def find_one(self, query, projection=None, sort=None):
+    async def find_one(self, query, projection=None, sort=None, **kwargs):
         candidates = [row for row in self.rows if _matches(row, query or {})]
         if not candidates:
             return None
@@ -120,13 +120,13 @@ class _Collection:
             candidates.sort(key=lambda row: str(_value(row, field) or ""), reverse=direction < 0)
         return _project(candidates[0], projection)
 
-    def find(self, query=None, projection=None):
+    def find(self, query=None, projection=None, **kwargs):
         return _Cursor([row for row in self.rows if _matches(row, query or {})], projection)
 
-    async def insert_one(self, doc):
+    async def insert_one(self, doc, **kwargs):
         self.rows.append(dict(doc))
 
-    async def update_one(self, query, update, upsert=False):
+    async def update_one(self, query, update, upsert=False, **kwargs):
         for row in self.rows:
             if _matches(row, query or {}):
                 for key, value in (update or {}).get("$set", {}).items():
@@ -143,9 +143,30 @@ class _Collection:
         return type("UpdateResult", (), {"matched_count": 0})()
 
 
+class _FakeSession:
+    """A transaction stand-in: the lesson writes run their callback once (no concurrency in these tests)."""
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        return False
+
+    async def with_transaction(self, apply, **kwargs):
+        return await apply(self)
+
+
+class _FakeClient:
+    async def start_session(self):
+        return _FakeSession()
+
+
 class _FakeDB:
     def __init__(self):
         self._collections: Dict[str, _Collection] = {}
+        self.client = _FakeClient()
+
+    async def create_collection(self, name, **kwargs):
+        self._get(name)
 
     def _get(self, name: str) -> _Collection:
         if name not in self._collections:
@@ -731,6 +752,16 @@ def test_owner_sees_only_their_own_purchases():
 
     r = client.get("/api/trainer-package-purchases")
     assert [row["id"] for row in r.json()] == ["tpp-owner-1"]
+    assert r.json()[0]["barn_timezone"] == "America/New_York"  # with no barn to read, the default
+
+
+def test_a_family_reads_its_purchases_with_the_barns_zone():
+    db = _FakeDB()
+    db.barns.rows.append({"id": "barn-1", "timezone": "America/Denver"})
+    db.trainer_package_purchases.rows.append({"id": "tpp-1", "barn_id": "barn-1", "purchased_by_user_id": "owner-1",
+                                              "rider_id": "rider-1", "trainer_user_id": "trainer-1", "status": "active"})
+    client, _ = _client(_owner(id="owner-1"), db)
+    assert client.get("/api/trainer-package-purchases").json()[0]["barn_timezone"] == "America/Denver"
 
 
 # ---------------------------------------------------------------------------

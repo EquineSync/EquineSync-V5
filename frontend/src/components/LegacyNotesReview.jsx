@@ -66,7 +66,7 @@ export default function LegacyNotesReview() {
   return (
     <Card hover={false} className="mb-6" data-testid="legacy-notes-review">
       <div className="label-eyebrow mb-1 flex items-center gap-2"><History className="w-3.5 h-3.5" /> Notes to review</div>
-      <p className="text-[12.5px] text-equine-platinum/60 mb-3">
+      <p className="text-[12.5px] text-equine-inkMuted mb-3">
         These notes were written before owners could read care notes. Release each one to the horse's owner, or move a
         task's note to a staff note. {auto ? <>Anything left is released on {fmtDate(auto)}.</> : null}
       </p>
@@ -74,7 +74,7 @@ export default function LegacyNotesReview() {
       {stale.length > 0 && (
         <div className="mb-4 rounded border border-equine-clay/40 p-3" data-testid="legacy-notes-stale">
           <div className="text-[13px] text-equine-ivory mb-1">Moves that did not finish</div>
-          <p className="text-[12px] text-equine-platinum/60 mb-2">
+          <p className="text-[12px] text-equine-inkMuted mb-2">
             These notes were being moved to a staff note when something stopped. The owner does not see them. Finish
             the move, or send the note back to the list to release or move it again.
           </p>
@@ -83,10 +83,10 @@ export default function LegacyNotesReview() {
               <li key={`${item.kind}:${item.id}`} className="py-2 space-y-1" data-testid={`legacy-stale-${item.id}`}>
                 <div className="text-[13px]">
                   {KIND[item.kind] || "Record"} · {(item.horses || []).map((h) => h.name || "A horse").join(", ")}
-                  {item.move_started?.at ? <span className="text-equine-platinum/55"> · move started {fmtDate(item.move_started.at)}{item.move_started.by ? ` by ${item.move_started.by}` : ""}</span> : null}
+                  {item.move_started?.at ? <span className="text-equine-inkMuted"> · move started {fmtDate(item.move_started.at)}{item.move_started.by ? ` by ${item.move_started.by}` : ""}</span> : null}
                 </div>
                 {Object.entries(item.texts || {}).map(([label, text]) => (
-                  <p key={label} className="text-[13px] whitespace-pre-wrap"><span className="text-equine-platinum/55">{label}: </span>{text}</p>
+                  <p key={label} className="text-[13px] whitespace-pre-wrap"><span className="text-equine-inkMuted">{label}: </span>{text}</p>
                 ))}
                 <div className="flex gap-2">
                   <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy}
@@ -118,7 +118,7 @@ export default function LegacyNotesReview() {
               <button type="button" className="btn-secondary" disabled={busy} onClick={() => setConfirmAll(false)}>Cancel</button>
             </>
           )}
-          {truncated && <span className="text-[12px] text-equine-platinum/60">Showing the first {items.length} of {total}; release them one by one.</span>}
+          {truncated && <span className="text-[12px] text-equine-inkMuted">Showing the first {items.length} of {total}; release them one by one.</span>}
         </div>
       )}
       <ul className="divide-y divide-equine-hairline">
@@ -126,10 +126,10 @@ export default function LegacyNotesReview() {
           <li key={`${item.kind}:${item.id}`} className="py-2 space-y-1" data-testid={`legacy-note-${item.kind}-${item.id}`}>
             <div className="text-[13px] text-equine-ivory">
               {KIND[item.kind] || "Record"} · {(item.horses || []).map((h) => h.name || "A horse").join(", ")}
-              {item.at ? <span className="text-equine-platinum/55"> · {fmtDate(item.at)}</span> : null}
+              {item.at ? <span className="text-equine-inkMuted"> · {fmtDate(item.at)}</span> : null}
             </div>
             {Object.entries(item.texts || {}).map(([label, text]) => (
-              <p key={label} className="text-[13px] whitespace-pre-wrap"><span className="text-equine-platinum/55">{label}: </span>{text}</p>
+              <p key={label} className="text-[13px] whitespace-pre-wrap"><span className="text-equine-inkMuted">{label}: </span>{text}</p>
             ))}
             <div className="flex gap-2">
               <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy}

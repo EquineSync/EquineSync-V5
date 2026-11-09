@@ -9,6 +9,7 @@ from pymongo.errors import DuplicateKeyError
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict
 
+import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
@@ -354,6 +355,48 @@ def test_payments_and_safety_actions_stay_open_while_read_only(monkeypatch):
     # Lifting a guardian restriction is not a safety action; another method on an allowed path is not allowed.
     assert client.post("/api/student-profiles/s1/guardian-links/l1/restrict/lift").status_code == 403
     assert client.delete("/api/invoices/i1/checkout").status_code == 403
+
+
+CONTINUITY = ("/api/horse-transfers", "/api/horse-stays", "/api/horse-transfers/editor-commands/care_editor_transfer/create",
+              "/api/horse-transfers/{transfer_id}/barn-approve", "/api/horse-transfers/{transfer_id}/accept",
+              "/api/horse-transfers/{transfer_id}/cancel", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel",
+              "/api/horse-stays/{stay_id}/departure", "/api/horse-stays/{stay_id}/finish")
+STILL_READ_ONLY = ("/api/horse-stays/{stay_id}/arrival", "/api/horse-stays/{stay_id}/plan",
+                   "/api/horse-stays/{stay_id}/corrections", "/api/horse-stays/{stay_id}/items/{key}",
+                   "/api/horse-transfers/{transfer_id}/start-move", "/api/horse-transfers/{transfer_id}/successor-access",
+                   "/api/horse-transfers/{transfer_id}/reconcile")
+
+
+def _horse_routes(user):
+    db = _FakeDB()
+    db.barns.rows.append({"id": "barn-1", "status": "active", "dunning_read_only": True})
+
+    async def get_current_user():
+        return dict(user)
+    gate = make_require_active_facility(db, get_current_user)
+    app = FastAPI()
+    for path in CONTINUITY + STILL_READ_ONLY:
+        app.add_api_route(path, _ok, methods=["POST"], dependencies=[Depends(gate)])
+    return TestClient(app)
+
+
+def _url(template):
+    return template.replace("{transfer_id}", "t1").replace("{stay_id}", "s1").replace("{key}", "k1")
+
+
+@pytest.mark.parametrize("role", ["barn_manager", "trainer", "parent", "rider"])
+def test_a_horse_is_still_sold_and_its_departure_recorded_while_read_only(monkeypatch, role):
+    """FF-07-R007 (lead 7 Nov; confirmed by the founder 8 Nov 22:29Z): only the barn's nonpayment stops refusing."""
+    from core.tenancy import HORSE_CONTINUITY_WHILE_READ_ONLY
+    monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
+    assert HORSE_CONTINUITY_WHILE_READ_ONLY == {("POST", path) for path in CONTINUITY} | {
+        ("POST", "/api/recovery-drafts/open"), ("PUT", "/api/recovery-drafts/{draft_id}"), ("DELETE", "/api/recovery-drafts/{draft_id}")}
+    client = _horse_routes({**STAFF, "role": role})
+    for path in CONTINUITY:
+        assert client.post(_url(path)).status_code == 200, path
+    for path in STILL_READ_ONLY:
+        refused = client.post(_url(path))
+        assert refused.status_code == 403 and "read-only" in refused.json()["detail"], path
 
 
 def test_with_read_only_on_a_restricted_barn_still_reads(monkeypatch):

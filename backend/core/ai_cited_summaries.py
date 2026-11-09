@@ -20,7 +20,7 @@ import hashlib
 import importlib
 import json
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Dict, Optional
+from typing import Annotated, Any, Awaitable, Callable, Dict, List, Optional
 
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,7 +35,8 @@ PRIVATE = {"Cache-Control": "private, no-store", "Vary": "Authorization, X-Activ
 MAX_TEXT = 16000
 # Each kind's module defines SPEC. Approved but unbuilt kinds are absent.
 KINDS = {"day-plan": "core.ai_day_plan", "lesson-prep": "core.ai_lesson_prep", "horse-week": "core.ai_horse_week",
-         "owner-update": "core.ai_owner_update_draft", "shift-changes": "core.ai_shift_changes"}
+         "owner-update": "core.ai_owner_update_draft", "shift-changes": "core.ai_shift_changes",
+         "practice-checklist": "core.ai_practice_checklist"}
 SUBJECT = r"^[A-Za-z0-9_.:-]{1,80}$"
 COMMON_PROMPT = (" Every point cites the source IDs it summarizes and says nothing the sources do not say. "
                  "Keep open items open. Do not diagnose, suggest treatment or doses, score health, change a "
@@ -57,6 +58,16 @@ class Spec:
     # Source kinds that are health, vet or provider records: a point citing one
     # is marked, so the page can say it is not medical advice (founder B25).
     sensitive_kinds: frozenset = frozenset()
+    # True when what this reader may see is filtered now (a minor's horse week, C47 row 13). A stored summary built
+    # without that filter still holds what it hid, so for them it is stale: never served or listed, the next ask
+    # rebuilds it. Nothing is swept, and anyone else keeps theirs.
+    reader_filtered: Optional[Callable[[Any, Dict[str, Any]], Awaitable[bool]]] = None
+    # Source kinds the reader chooses, one record at a time: only those they pick are sent (FF-16-R003).
+    selectable: frozenset = frozenset()
+    # At most this many points are shown; the rest are counted as left out.
+    max_points: Optional[int] = None
+    # True for a point this kind may not show, whatever it cites; left out and counted.
+    refuse: Optional[Callable[[str], bool]] = None
 
 
 def digest(value) -> str:
@@ -65,6 +76,25 @@ def digest(value) -> str:
 
 def fail(message, status=409):
     raise HTTPException(status, {"code": "summary_unavailable", "message": message}, headers=PRIVATE)
+
+
+FILTERED = "reader_filtered"
+
+
+async def _filtered(spec: Spec, db, actor) -> bool:
+    return bool(spec.reader_filtered) and await spec.reader_filtered(db, actor)
+
+
+async def _refuse_stale(spec: Spec, db, actor, job: Dict[str, Any]) -> None:
+    if not (job.get(CONTEXT_KEY) or {}).get(FILTERED) and await _filtered(spec, db, actor):
+        fail("This summary is out of date. Ask for a new one.")
+
+
+async def current_summary_reader(db, user, job: Dict[str, Any]) -> None:
+    """The reader may still ask for this stored summary's kind and it is not stale for them (the original-source
+    route reaches the stored text without ``Summaries.load``)."""
+    spec, actor = await current_summary_actor(db, user, (job.get(CONTEXT_KEY) or {}).get("kind"))
+    await _refuse_stale(spec, db, actor, job)
 
 
 def spec_for(kind: Optional[str]) -> Spec:
@@ -103,7 +133,7 @@ def _subject(spec, subject):
     return subject
 
 
-async def context(db, user, kind, subject=None):
+async def context(db, user, kind, subject=None, selected=None):
     """The citable sources for this reader now, and a version that changes with them.
 
     A spec lists sources most important first. Trailing ones are left out, and
@@ -111,12 +141,17 @@ async def context(db, user, kind, subject=None):
     spec, actor = await current_summary_actor(db, user, kind)
     subject = _subject(spec, subject)
     built = await (spec.sources(db, actor, subject) if spec.subject else spec.sources(db, actor))
-    result = {"kind": kind, "subject": subject, "scope": built.get("scope") or {}, "sources": list(built["sources"]),
+    rows, choices = list(built["sources"]), []
+    if spec.selectable:
+        chosen = set(selected or [])
+        choices = [{"id": row["id"], "kind": row["kind"], "label": row["label"]} for row in rows if row["kind"] in spec.selectable]
+        rows = [row for row in rows if row["kind"] not in spec.selectable or row["id"] in chosen]
+    result = {"kind": kind, "subject": subject, "scope": built.get("scope") or {}, "sources": rows,
               "omitted": int(built.get("omitted") or 0)}
     while result["sources"] and len(json.dumps(_original(result, "0" * 64), sort_keys=True, ensure_ascii=False)) > MAX_TEXT:
         result["sources"].pop()
         result["omitted"] += 1
-    return {**result, "source_version": digest(result), "label": spec.label, "notice": spec.notice}
+    return {**result, "source_version": digest(result), "label": spec.label, "notice": spec.notice, "choices": choices}
 
 
 class Prepare(BaseModel):
@@ -124,6 +159,7 @@ class Prepare(BaseModel):
     request_id: str = Field(min_length=8, max_length=100, pattern=r"^[A-Za-z0-9_-]+$")
     source_version: str = Field(pattern=r"^[a-f0-9]{64}$")
     subject: Optional[str] = Field(default=None, pattern=SUBJECT)
+    selected: Optional[List[Annotated[str, Field(max_length=200)]]] = Field(default=None, max_length=30)
 
 
 def _private_projection(job: dict) -> dict:
@@ -148,10 +184,12 @@ class Summaries:
             # A resend after a lost answer returns the summary it made, even if
             # a record changed since; another kind never reuses the id.
             stored = prior.get(CONTEXT_KEY) or {}
-            if prior.get("source_type") != SOURCE_TYPE or stored.get("kind") != kind or stored.get("subject") != body.subject:
+            if (prior.get("source_type") != SOURCE_TYPE or stored.get("kind") != kind or stored.get("subject") != body.subject
+                    or (spec.selectable and set(stored.get("selected") or []) != set(body.selected or []))):
                 fail("That request id belongs to a different summary.")
+            await _refuse_stale(spec, self.db, actor, prior)
             return {"job": _private_projection(_job_projection(prior)), "request_id": body.request_id, "replayed": True}
-        current = await context(self.db, user, kind, body.subject)
+        current = await context(self.db, user, kind, body.subject, body.selected)
         if body.source_version != current["source_version"]:
             fail("The records changed. Refresh before preparing.")
         if not current["sources"]:
@@ -161,6 +199,10 @@ class Summaries:
             fail("There is too much to summarise at once. Use the records directly.", 422)
         metadata = {"kind": kind, "subject": current["subject"], "source_version": body.source_version,
                     "request_id": body.request_id, "schema": SCHEMA}
+        if spec.selectable:
+            metadata["selected"] = sorted(set(body.selected or []))
+        if await _filtered(spec, self.db, actor):
+            metadata[FILTERED] = True
         response = await self.create_job(DraftJobCreateIn(
             idempotency_key=body.request_id, source_type=SOURCE_TYPE, requested_output=OUTPUT,
             source_text=source_text, prompt=spec.prompt + COMMON_PROMPT), request, actor, summary_context=metadata)
@@ -175,6 +217,7 @@ class Summaries:
                                                     "source_type": SOURCE_TYPE, CONTEXT_KEY + ".kind": kind}, {"_id": 0})
         if not job or job.get("deleted_at"):
             fail("Summary not found.", 404)
+        await _refuse_stale(spec, self.db, actor, job)
         return spec, actor, job
 
     async def read(self, user, kind, job_id):
@@ -186,25 +229,29 @@ class Summaries:
             fail("The summary source could not be verified.")
         allowed = {row["id"]: row for row in original["sources"]}
         raw = (job.get("draft_result") or {}).get(SOURCE_TYPE) or {}
-        points, dropped = [], 0
+        points, dropped, left_out = [], 0, 0
         for point in raw.get("points", []):
             ids = point.get("source_ids") or []
             if not ids or any(key not in allowed for key in ids):
                 dropped += 1
+                continue
+            if (spec.refuse and spec.refuse(str(point.get("text") or ""))) or (spec.max_points is not None and len(points) >= spec.max_points):
+                left_out += 1
                 continue
             points.append({"text": point.get("text"), "source_ids": ids,
                            "sources": [{"id": key, "label": allowed[key]["label"], "kind": allowed[key]["kind"]} for key in ids],
                            "questions": point.get("questions") or [],
                            "health_record": any(allowed[key]["kind"] in spec.sensitive_kinds for key in ids)})
         # Rechecked for this reader now: losing access to the subject hides the summary.
-        current = await context(self.db, actor, kind, original.get("subject"))
+        current = await context(self.db, actor, kind, original.get("subject"), (job.get(CONTEXT_KEY) or {}).get("selected"))
         await current_summary_actor(self.db, user, kind)
         from services.ai_draft_extractor import CITED_SUMMARY_BOUNDARY
         return {"job": _private_projection(_job_projection(job)), "request_id": (job.get(CONTEXT_KEY) or {}).get("request_id"),
                 "kind": kind, "subject": original.get("subject"), "label": spec.label, "notice": spec.notice, "original": original, "omitted": original.get("omitted", 0),
                 "source_current": current["source_version"] == original["source_version"],
                 # Only cited points leave the server; uncited model text stays in the private job record.
-                "summary": {"points": points, "dropped_uncited_points": dropped, **CITED_SUMMARY_BOUNDARY},
+                "summary": {"points": points, "dropped_uncited_points": dropped, **CITED_SUMMARY_BOUNDARY,
+                            **({"left_out_points": left_out} if spec.refuse or spec.max_points else {})},
                 "effect": "private_review_only"}
 
     async def receipt(self, user, kind, request_id):
@@ -212,14 +259,16 @@ class Summaries:
         job = await self._prior(actor, request_id)
         if not job or job.get("source_type") != SOURCE_TYPE or (job.get(CONTEXT_KEY) or {}).get("kind") != kind:
             fail("The summary receipt is unavailable. Keep this request; do not submit again.", 404)
-        return await self.read(actor, kind, job["id"])
+        return await self.read(actor, kind, job["id"])   # load refuses a stale one
 
     async def recent(self, user, kind, subject=None):
-        _spec, actor = await current_summary_actor(self.db, user, kind)
+        spec, actor = await current_summary_actor(self.db, user, kind)
         query = {"user_id": actor["id"], "barn_id": resolve_barn_id(actor), "source_type": SOURCE_TYPE,
                  CONTEXT_KEY + ".kind": kind, "deleted_at": None}
         if subject:
             query[CONTEXT_KEY + ".subject"] = subject
+        if await _filtered(spec, self.db, actor):
+            query[CONTEXT_KEY + "." + FILTERED] = True
         rows = await self.db.ai_draft_jobs.find(query,
                                                 {"_id": 0, "id": 1, "created_at": 1, "status": 1}).sort("created_at", -1).limit(20).to_list(20)
         return {"jobs": rows}

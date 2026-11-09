@@ -156,14 +156,11 @@ async def _ensure_indexes(db) -> None:
 
 
 async def barn_members(db, barn_id: str) -> Dict[str, str]:
-    """Current accounts of this barn (home or by active membership), id -> name."""
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    linked = {r["user_id"] for r in await db.account_memberships.find(
-        {"membership_status": "active", "account_type": "facility",
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(2000) if r.get("user_id")}
-    rows = await db.users.find({"$or": [{"barn_id": barn_id}, {"id": {"$in": sorted(linked)}}]},
-                               {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "full_name": 1}).to_list(2000)
-    return {r["id"]: r.get("full_name") or "Barn member" for r in rows if principal_is_current(r)}
+    """Current accounts of this barn (home or by active membership, core/barn_members.py), id -> name."""
+    from core.barn_members import ANY_ROLE, members  # call time: harnesses stub core modules
+    here = await members(db, barn_id, ANY_ROLE)
+    rows = await db.users.find({"id": {"$in": sorted(here)}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)
+    return {r["id"]: r.get("full_name") or "Barn member" for r in rows}
 
 
 async def _member(db, barn_id: str, user_id: Any, field: str) -> Dict[str, str]:
@@ -304,7 +301,9 @@ async def set_profile(db, user: Dict[str, Any], item_id: str, body: Dict[str, An
     owner = current.get("owner")
     if ownership == "client":
         owner_id = body.get("owner_user_id", (owner or {}).get("id"))
-        owner = await _member(db, barn_id, owner_id, "owner_user_id")
+        # Only a newly named owner must be a current member: an owner who left can still change their own item.
+        if not owner or owner_id != owner["id"]:
+            owner = await _member(db, barn_id, owner_id, "owner_user_id")
     else:
         owner = None
     changing_owner = (ownership, (owner or {}).get("id")) != (current["ownership"], (current.get("owner") or {}).get("id"))
@@ -682,9 +681,10 @@ async def notify(db, loan: Dict[str, Any], event: str, actor: Optional[Dict[str,
         event_type = f"{NOTICE_CATEGORY}.{event}"
         for uid in recipients:
             notice_id = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{loan['id']}|{event}|{uid}").hex
-            await db.notifications.update_one({"id": notice_id}, {"$setOnInsert": {
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
                 "id": notice_id, "user_id": uid, "event_id": loan["id"], "event_type": event_type,
-                "category": NOTICE_CATEGORY, "title": title, "summary": summary, "task_id": None,
+                "barn_id": loan.get("barn_id"), "category": NOTICE_CATEGORY, "title": title, "summary": summary, "task_id": None,
                 "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
         emailed, email_failed = await _email(db, loan, event, recipients, set(entry.get("emailed_to") or []),
                                              event_type, title, summary, actor)

@@ -163,7 +163,8 @@ def test_nothing_else_in_the_backend_reads_staff_notes():
     """No owner, AI, digest, export or provider path may read the collection or the module."""
     allowed = {BACKEND / "core" / "care_staff_notes.py", BACKEND / "routes" / "care_staff_notes.py",
                BACKEND / "server.py", BACKEND / "core" / "care_capability_matrix.py",
-               BACKEND / "core" / "care_note_review.py"}  # T5 moves a legacy note in through write() only; it reads none
+               BACKEND / "core" / "care_note_review.py",  # T5 moves a legacy note in through write() only; it reads none
+               BACKEND / "core" / "horse_merge_registry.py"}  # a name in a list of collections reads nothing and moves nothing
     pattern = re.compile(r"horse_staff_notes|care_staff_notes")
     readers = sorted(str(p.relative_to(BACKEND)) for p in BACKEND.rglob("*.py")
                      if "tests" not in p.parts and p not in allowed and pattern.search(p.read_text(errors="ignore")))

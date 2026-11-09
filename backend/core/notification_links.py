@@ -27,6 +27,17 @@ def _one_horse(notification: Dict[str, Any]) -> Optional[str]:
     return horses[0] if len(horses) == 1 else None
 
 
+# Who the /horse-transfers route admits (frontend/src/App.js). Anyone else told about a transfer opens the horse.
+TRANSFER_PAGE_ROLES = frozenset({"horse_owner", "rider", "parent", "admin", "barn_manager", "barn_owner", "trainer", "groom", "working_student",
+                                 "service_provider", "veterinarian", "farrier"})
+TRANSFER_FINISHED = frozenset({"horse_transfer.accepted", "horse_transfer.accepted_barn", "horse_transfer.canceled"})
+
+
+HANDOVER_TO_OWNERS = frozenset({"provider_succession.requested", "provider_succession.accepted_by_owner",
+                                "provider_succession.declined_by_owner", "provider_succession.name_requested",
+                                "provider_succession.named_by_owner"})
+
+
 def _horse_page(notification: Dict[str, Any], role: str) -> Tuple[str, str]:
     horse = _one_horse(notification)
     if role in OWNER_ROLES:
@@ -36,11 +47,23 @@ def _horse_page(notification: Dict[str, Any], role: str) -> Tuple[str, str]:
 
 def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
     """(path, label) for a notification, or None when no page fits."""
-    if notification.get("link"):
-        return notification["link"], notification.get("link_label") or "Open"
+    if notification.get("no_link"):
+        return None
     et = str(notification.get("event_type") or "")
     role = _role(user)
+    if et == "provider_dormancy.owner_notice" and role in OWNER_ROLES and notification.get("subject_horse_ids"):
+        # Rows sent earlier carry a link to no page. The first horse's page names them all.
+        return f"/owner/horses/{notification['subject_horse_ids'][0]}#provider-dormant", "Review"
+    if et == "provider_dormancy.ended" and notification.get("link") == "/service-provider/listing":
+        return "/dashboard/service-provider", notification.get("link_label") or "Open"   # sent before that page existed
+    if et in HANDOVER_TO_OWNERS and role in OWNER_ROLES and _one_horse(notification):
+        # A guardian's copy carries no link, and rows sent earlier carry one an owner can't open.
+        return f"/owner/horses/{_one_horse(notification)}#provider-handover", "Review"
+    if notification.get("link"):
+        return notification["link"], notification.get("link_label") or "Open"
 
+    if et == "break_glass_review_overdue":   # derived, so a notice already written opens the screen too
+        return "/admin/portal/emergency-access", "Review it"
     if et.startswith("community_help."):
         return "/community-help", "Open community help"
     if et == "care.missed":
@@ -55,8 +78,14 @@ def link_for(notification: Dict[str, Any], user: Optional[Dict[str, Any]]) -> Op
         return ("/owner-documents", "Open documents") if role in OWNER_ROLES else ("/documents", "Open documents")
     if et.startswith(("leasee_grant.", "ledger_grant.", "barn_board.")):
         return _horse_page(notification, role)
+    if et in TRANSFER_FINISHED:
+        return None   # the page lists open transfers, and the previous owner no longer reads the horse
+    if et.startswith("horse_transfer."):
+        return ("/horse-transfers", "Open transfers") if role in TRANSFER_PAGE_ROLES else _horse_page(notification, role)
     if et.startswith("provider_client_request."):
         return ("/dashboard/service-provider", "Open dashboard") if role in PROVIDER_ROLES else ("/owner-portal", "Open owner portal")
+    if et in HANDOVER_TO_OWNERS:
+        return _horse_page(notification, role)
     if et.startswith(("provider.kyc.", "practice.membership.")):
         return "/billing", "Open billing"
     if et == "message.received":

@@ -102,6 +102,34 @@ def create_id(user, request_id):
     return "ai_wf_" + digest([resolve_barn_id(user), user["id"], request_id])
 
 
+def official_values(lane, item):
+    """The lane fields an official save writes from a reviewed unit's fields. write_unit
+    and the workflow view share it, so the confirmation shows exactly what is saved (FF-05-R008)."""
+    notes = item.get("notes") or []
+    common = {"name": item["name"], "notes": [notes] if isinstance(notes, str) else notes}
+    if lane == "inventory_supply":
+        return {
+            **common,
+            "category": item.get("category") or "uncategorized",
+            "quantity": item.get("quantity"),
+            "unit": item.get("unit"),
+            "location": item.get("storage_location"),
+            "storage_location": item.get("storage_location"),
+            "horse_or_barn_assignment": item.get("horse_or_barn_assignment"),
+        }
+    return {
+        **common,
+        "title": item.get("title") or item["name"],
+        "type": item.get("category") or "repair",
+        "details": item.get("details") or item["name"],
+        "priority": item.get("priority") or "standard",
+        "due_date": item.get("due_date"),
+        "assigned_user_id": item.get("assigned_user_id"),
+        "assigned_role": item.get("assigned_role"),
+        "status": "open",
+    }
+
+
 def command_projection(c):
     return {
         k: deepcopy(c.get(k))
@@ -312,6 +340,12 @@ class Coordinator:
                 "can_confirm": can_save and not gone and unit["state"] == "reviewed" and not unit.get("clarifications"),
                 "can_cancel": unit["state"] not in TERMINAL_UNITS,
             }
+            if (unit["capabilities"]["can_confirm"] and unit.get("lane") in ("inventory_supply", "work_task_repair")
+                    and isinstance(unit.get("fields"), dict)):
+                try:
+                    unit["official_preview"] = official_values(unit["lane"], unit["fields"])
+                except KeyError:  # no name yet: not confirmable in practice, and nothing to preview
+                    pass
         commands = (
             await self.db[COMMANDS]
             .find(
@@ -1412,37 +1446,11 @@ class Coordinator:
                 "created_at": stamp,
                 "updated_at": stamp,
                 "deleted_at": None,
-                "notes": item.get("notes") or [],
                 "review_status": "official_saved",
                 "source_workflow_id": w["id"],
                 "source_workflow_unit_id": u["id"],
             }
-            if lane == "inventory_supply":
-                record = {
-                    **base,
-                    "name": item["name"],
-                    "category": item.get("category") or "uncategorized",
-                    "quantity": item.get("quantity"),
-                    "unit": item.get("unit"),
-                    "location": item.get("storage_location"),
-                    "storage_location": item.get("storage_location"),
-                    "horse_or_barn_assignment": item.get("horse_or_barn_assignment"),
-                }
-            else:
-                record = {
-                    **base,
-                    "name": item["name"],
-                    "title": item.get("title") or item["name"],
-                    "type": item.get("category") or "repair",
-                    "details": item.get("details") or item["name"],
-                    "priority": item.get("priority") or "standard",
-                    "due_date": item.get("due_date"),
-                    "assigned_user_id": item.get("assigned_user_id"),
-                    "assigned_role": item.get("assigned_role"),
-                    "status": "open",
-                }
-            if isinstance(record["notes"], str):
-                record["notes"] = [record["notes"]]
+            record = {**base, **official_values(lane, item)}
             from core import ai_review_provenance as provenance
             if provenance.enabled():
                 record.update(provenance.record_fields(lane, u, user["id"], stamp))

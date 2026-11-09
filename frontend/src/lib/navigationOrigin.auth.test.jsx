@@ -42,8 +42,11 @@ test("after the browser's back, a page still offers Back to where it was opened 
   fireEvent.click(await screen.findByText("to arena"));
   fireEvent.click(screen.getByText("to horse"));
   expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/arena-schedule");
+  const sessionReads = () => api.get.mock.calls.filter(([url]) => url === "/auth/me").length;
+  const before = sessionReads();
   await act(async () => { fireEvent.click(screen.getByText("browser back")); });
   await screen.findByText("to horse");
+  expect(sessionReads()).toBeGreaterThan(before);   // the re-read this test exists for really happened
   expect(screen.getByTestId("app-back")).toHaveAttribute("href", "/owner-portal");
 });
 

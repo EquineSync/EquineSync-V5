@@ -208,7 +208,7 @@ def test_only_the_founders_agreement_types_are_sent(on_mongo, ds):
         assert envelopes.SEND_TYPES == {"boarding_facility_services_agreement", "general_liability_waiver",
                                         "minor_participant_liability_waiver", "lesson_program_agreement",
                                         "trainer_service_provider_agreement", "media_photo_release",
-                                        "emergency_vet_authorization"}
+                                        "emergency_vet_authorization", "lease_agreement"}  # FF-07-R002
     on_mongo(scenario)
 
 

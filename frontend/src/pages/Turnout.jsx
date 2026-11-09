@@ -9,6 +9,8 @@ import { getPendingForTask, newClientCompletionId } from "../lib/taskSync";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
 import { Link, useLocation } from "react-router-dom";
 import OwnerReadsHint from "../components/OwnerReadsHint";
+import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
+import { urgentHeldHorses } from "../lib/instructionReviews";
 
 // Turnout records actual work against the existing task. These controls never
 // edit the standing group, destination, housing plan or optional-help setting.
@@ -16,7 +18,7 @@ const canonicalInput = value => Array.isArray(value) ? value.map(canonicalInput)
   : value && typeof value === "object" ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonicalInput(value[key])])) : value;
 const samePrivateCommand = (queued, pending) => !queued.commandCopies && queued.action === pending.kind
   && Object.entries(pending.body).every(([key, value]) => JSON.stringify(canonicalInput(queued.body?.[key])) === JSON.stringify(canonicalInput(value)));
-function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, recoveryOnly = false }) {
+function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, recoveryOnly = false, held = false }) {
   const [mode, setMode] = useState(exception ? "exception" : "move");
   const isException = mode === "exception";
   const [results, setResults] = useState({});
@@ -70,7 +72,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
   const update = (id, field, value) => setResults(previous => ({ ...previous, [id]: { ...previous[id], [field]: value } }));
   const save = async event => {
     event.preventDefault();
-    if (gate.current || !valid || !recovery.ready || scope.locked || pending) return;
+    if (gate.current || !valid || !recovery.ready || scope.locked || pending || (held && !isException)) return;
     gate.current = true; setBusy(true);
     const explanation = needsExplanation ? `Determination: ${determination.trim()}\nAction taken: ${action.trim()}\nReason: ${reason.trim()}` : "";
     const notes = [explanation, note.trim()].filter(Boolean).join("\n");
@@ -109,7 +111,7 @@ function TurnoutRecord({ task, horses, exception, onComplete, onSkip, onCancel, 
     </>}
     {needsExplanation && <>{textField("Determination", determination, setDetermination)}{textField("Action taken", action, setAction)}{textField("Reason", reason, setReason)}</>}
     <div className="mt-3"><label className="block text-sm">Additional notes (optional)<textarea className="block w-full rounded-lg border p-2 mt-1" maxLength={1500} value={note} disabled={frozen} onChange={event => setNote(event.target.value)} /></label><OwnerReadsHint horseId={noteHorse} /></div>
-    <div className="flex flex-wrap gap-2 mt-3"><button type="submit" className="btn-primary min-h-[44px]" disabled={!valid || frozen || !recovery.ready}>{busy ? "Saving on this device…" : isException ? "Save exception" : "Save completed move"}</button><button type="button" className="btn-secondary min-h-[44px]" disabled={busy || scope.locked} onClick={() => recovery.guardLocalLeave(onCancel)}>Close</button></div>
+    <div className="flex flex-wrap gap-2 mt-3">{held && !isException && <p role="status" className="w-full text-sm text-equine-clay" data-testid={`turnout-held-${task.id}`}>This horse's care instructions changed urgently. Review the change before saving the move; an exception can still be saved.</p>}<button type="submit" className="btn-primary min-h-[44px]" disabled={!valid || frozen || !recovery.ready || (held && !isException)}>{busy ? "Saving on this device…" : isException ? "Save exception" : "Save completed move"}</button><button type="button" className="btn-secondary min-h-[44px]" disabled={busy || scope.locked} onClick={() => recovery.guardLocalLeave(onCancel)}>Close</button></div>
     {pending && <div className="mt-3"><p>The original action is preserved. Check its outcome before making another record.</p><button type="button" className="btn-secondary" disabled={busy || scope.locked} onClick={check}>Check saved action</button>{retryAllowed && <button type="button" className="btn-secondary ml-2" disabled={busy || scope.locked} onClick={async () => { if (gate.current) return; gate.current = true; setBusy(true); try { await enqueueOriginal(pending); } finally { gate.current = false; setBusy(false); } }}>Retry same saved record</button>}</div>}
     {error && <p role="alert" className="mt-2">{error}</p>}
     <RecoveryStatus recovery={recovery} />
@@ -125,7 +127,7 @@ const gearConfirmed = task => {
 };
 const exceptionRecorded = task => ["partial", "issue", "refused", "skipped"].includes(task.execution?.outcome);
 const syncLabel = state => state === "failed" ? "Not saved to server" : state === "held" ? "Needs review" : "Awaiting server confirmation";
-const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, readBlocked }) => {
+const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, readBlocked, reviews }) => {
   const [record, setRecord] = useState(null);
   const completed = completedMove(task);
   const skipped = exceptionRecorded(task);
@@ -133,12 +135,15 @@ const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, read
   const detail = [payload.paddock, payload.group, payload.weather_note].filter(value => typeof value === "string" && value).join(" · ");
   const gear = Array.isArray(payload.gear) ? payload.gear.filter(item => typeof item === "string").join(", ") : typeof payload.gear === "string" ? payload.gear : "";
   const isOut = task.category === "turnout_out";
+  // FF-08-R005 / C65: an unreviewed urgent change holds the recorded move (an exception is a skip and still records).
+  const held = urgentHeldHorses(task, reviews).length > 0;
   return <div data-testid={`turnout-row-${task.id}`} className="py-3 hairline">
     <div className="flex items-start gap-3">
       {isOut ? <Sunrise className="w-4 h-4 flex-shrink-0 mt-1" /> : <Sunset className="w-4 h-4 flex-shrink-0 mt-1" />}
       <div className="flex-1 min-w-0">
         <div className="text-sm">{horseLabel(task, horses)} · {fmtTime(task.scheduled_at)}</div>
         <div className="text-sm">{task.title}{detail && ` — ${detail}`}</div>
+        {!completed && !skipped && !["completed", "skipped", "cancelled"].includes(task.status) && <InstructionReviewNotices task={task} horses={horses} reviews={reviews} />}
         {gear && <p className="text-sm mt-1">Planned gear: {gear}</p>}
         {typeof payload.bring_in_instruction === "string" && <p className="text-sm">Bring-in instruction: {payload.bring_in_instruction}</p>}
         {task.execution?.notes && <p className="text-sm whitespace-pre-wrap">{task.execution.notes}</p>}
@@ -149,16 +154,16 @@ const TurnoutRow = ({ task, horses, onComplete, onSkip, onCheck, syncState, read
           : ["completed", "skipped"].includes(task.status) ? <p className="text-sm mt-2">Recorded task needs review — actual move outcome unavailable</p>
           : task.status === "cancelled" ? <p className="text-sm mt-2">Cancelled — no move recorded</p>
           : !record && <div className="flex flex-wrap gap-2 mt-2">
-            <button type="button" data-testid={`turnout-complete-${task.id}`} disabled={readBlocked} onClick={() => setRecord("move")} className="btn-primary min-h-[44px]">{isOut ? "Record out" : "Record in"}</button>
+            <button type="button" data-testid={`turnout-complete-${task.id}`} disabled={readBlocked || held} onClick={() => setRecord("move")} className="btn-primary min-h-[44px]">{isOut ? "Record out" : "Record in"}</button>
             <button type="button" data-testid={`turnout-skip-${task.id}`} disabled={readBlocked} onClick={() => setRecord("exception")} className="btn-secondary min-h-[44px]">Not completed / exception</button>
           </div>}
       </div>
     </div>
-    {record && !readBlocked && <TurnoutRecord task={task} horses={horses} exception={record === "exception"} onComplete={onComplete} onSkip={onSkip} onCancel={() => setRecord(null)} />}
+    {record && !readBlocked && <TurnoutRecord task={task} horses={horses} exception={record === "exception"} onComplete={onComplete} onSkip={onSkip} onCancel={() => setRecord(null)} held={held} />}
   </div>;
 };
 
-function TurnoutRecoveryEntry({ taskId, sourceVersion, horses, onComplete, onSkip }) {
+function TurnoutRecoveryEntry({ taskId, sourceVersion, horses, onComplete, onSkip, reviews }) {
   const [task, setTask] = useState(null), [message, setMessage] = useState('Checking the retained turnout occurrence…');
   const scope = useOperationalContext(() => { setTask(null); setMessage('Sign in again to review this retained turnout input.'); });
   const { capture, requestConfig, locked } = scope;
@@ -177,7 +182,7 @@ function TurnoutRecoveryEntry({ taskId, sourceVersion, horses, onComplete, onSki
     <div className="flex gap-3"><Link className="underline" to="/account/private-drafts">Back to Private drafts</Link><Link className="underline" to="/turnout">Today’s turnout</Link></div>
     {message && <p role="status" className="mt-2">{message}</p>}
     {task && !locked && <><p className="text-sm mt-2">{task.title} · {new Date(task.scheduled_at).toLocaleString()}</p>
-      <TurnoutRecord key={`${task.id}:${sourceVersion}`} task={task} horses={horses} exception={false} recoveryOnly onComplete={onComplete} onSkip={onSkip} onCancel={() => { setTask(null); setMessage('Retained record closed. Your ordinary turnout plan is below.'); }} /></>}
+      <TurnoutRecord key={`${task.id}:${sourceVersion}`} task={task} horses={horses} exception={false} recoveryOnly onComplete={onComplete} onSkip={onSkip} onCancel={() => { setTask(null); setMessage('Retained record closed. Your ordinary turnout plan is below.'); }} held={urgentHeldHorses(task, reviews).length > 0} /></>}
   </Card>;
 }
 
@@ -185,7 +190,7 @@ export default function Turnout() {
   const location = useLocation();
   const recoveryLink = new URLSearchParams(location.search);
   const recoveryTask = recoveryLink.get("recoverTask"), recoverySource = recoveryLink.get("recoverSource");
-  const { tasks, horses, loading, complete, skip, syncStateForTask, error, readError, locked, reload, checkTurnout } = useEngineTasksToday(["turnout_out", "turnout_in"], { confirmedOnly: true });
+  const { tasks, horses, loading, complete, skip, syncStateForTask, error, readError, locked, reload, checkTurnout, instructionReviews } = useEngineTasksToday(["turnout_out", "turnout_in"], { confirmedOnly: true });
   if (locked) return <p>Turnout is locked. Reopen after signing in or changing workspace.</p>;
   const completed = tasks.filter(task => completedMove(task) && !syncStateForTask(task.id)).length;
   const exceptions = tasks.filter(task => exceptionRecorded(task) && !syncStateForTask(task.id)).length;
@@ -194,7 +199,7 @@ export default function Turnout() {
   const groups = [{ key: "out", label: "Turnout out", items: tasks.filter(task => task.category === "turnout_out"), icon: Sunrise }, { key: "in", label: "Bring in", items: tasks.filter(task => task.category === "turnout_in"), icon: Sunset }];
   return <div data-testid="turnout-page" className="pb-20 lg:pb-8">
     <PageHeader eyebrow="Turnout & Pastures" title="Today's Turnout" subtitle="Follow the assigned turnout plan, then record each actual move or exception." action={<Link to="/today" data-testid="turnout-open-today" className="inline-flex items-center gap-1 text-sm">Open Today <ChevronRight className="w-4 h-4" /></Link>} />
-    {recoveryTask && <TurnoutRecoveryEntry key={`${recoveryTask}:${recoverySource}`} taskId={recoveryTask} sourceVersion={recoverySource} horses={horses} onComplete={complete} onSkip={skip} />}
+    {recoveryTask && <TurnoutRecoveryEntry key={`${recoveryTask}:${recoverySource}`} taskId={recoveryTask} sourceVersion={recoverySource} horses={horses} onComplete={complete} onSkip={skip} reviews={instructionReviews} />}
     <Card className="mb-6 flex items-center justify-between flex-wrap gap-3" data-testid="turnout-summary">
       <div className="flex items-center gap-3"><Trees aria-hidden="true" className="w-5 h-5" /><div><div className="text-sm">{completed} of {tasks.length} moves confirmed</div><p className="text-sm">{exceptions} {exceptions === 1 ? "exception" : "exceptions"} · {remaining} remaining{cancelled > 0 && ` · ${cancelled} cancelled`}</p></div></div>
       {!loading && !error && tasks.length > 0 && completed === tasks.length && (tasks.every(gearConfirmed) ? <StatusPill tone="success" dot>All scheduled moves confirmed</StatusPill> : <StatusPill tone="warning">Moves recorded; review gear evidence</StatusPill>)}
@@ -202,6 +207,6 @@ export default function Turnout() {
     {error && <div role="alert" className="border rounded-xl p-4 my-4"><p>{error}</p>{readError && <button className="btn-secondary mt-2" type="button" onClick={reload}>Try again</button>}</div>}
     {loading && tasks.length === 0 ? <Card><p role="status" className="py-6 text-center">Loading turnout plan…</p></Card>
       : tasks.length === 0 ? !error && <Card><p className="py-8 text-center">No turnout moves scheduled for today.</p></Card>
-      : groups.map(group => group.items.length > 0 && <Card key={group.key} className="mb-4" data-testid={`turnout-group-${group.key}`}><div className="flex items-center gap-2 mb-3"><group.icon aria-hidden="true" className="w-4 h-4" /><h2>{group.label} · {group.items.length}</h2></div>{group.items.map(task => <TurnoutRow key={task.id} task={task} horses={horses} onComplete={complete} onSkip={skip} onCheck={checkTurnout} syncState={syncStateForTask(task.id)} readBlocked={readError || (task.id === recoveryTask && task.turnout_source_version === recoverySource)} />)}</Card>)}
+      : groups.map(group => group.items.length > 0 && <Card key={group.key} className="mb-4" data-testid={`turnout-group-${group.key}`}><div className="flex items-center gap-2 mb-3"><group.icon aria-hidden="true" className="w-4 h-4" /><h2>{group.label} · {group.items.length}</h2></div>{group.items.map(task => <TurnoutRow key={task.id} task={task} horses={horses} onComplete={complete} onSkip={skip} onCheck={checkTurnout} syncState={syncStateForTask(task.id)} readBlocked={readError || (task.id === recoveryTask && task.turnout_source_version === recoverySource)} reviews={instructionReviews} />)}</Card>)}
   </div>;
 }

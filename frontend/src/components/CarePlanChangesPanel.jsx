@@ -98,7 +98,7 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
     <Card className={className} data-testid="care-plan-changes">
       <div className="label-eyebrow mb-1">Care plan</div>
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><ClipboardList className="w-5 h-5 text-equine-lilac" /> Care-plan changes</h3>
-      <p className="text-[12.5px] text-equine-platinum/60 mt-1 mb-3">{ownerView ? "Changes the barn made to your horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>
+      <p className="text-[12.5px] text-equine-inkMuted mt-1 mb-3">{ownerView ? "Changes the barn made to this horse's routine, with the reason and the date they took effect." : "A change with its reason and effective date; what it replaced stays on the record, and the owner can be told."}</p>
       <CareEditorStatus editor={editor} />
       {canEdit && !ownerView && (
         <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-4 gap-3 mb-4" data-testid="care-plan-change-form">
@@ -108,22 +108,22 @@ export default function CarePlanChangesPanel({ horseId, canEdit = false, ownerVi
           <div className="md:col-span-2"><label className="block"><div className="label-eyebrow mb-1.5">Reason (required)</div><input disabled={editor.busy || editor.pending || editor.locked} value={reason} onChange={(e) => setReason(e.target.value)} data-testid="care-plan-reason" className={input} /></label><OwnerReadsHint horseId={horseId} /></div>
           <label className="block"><div className="label-eyebrow mb-1.5">Effective from</div><input disabled={editor.busy || editor.pending || editor.locked} type="date" value={effective} onChange={(e) => setEffective(e.target.value)} data-testid="care-plan-effective" className={input} /></label>
           <div className="flex items-end gap-3">
-            <label className="flex items-center gap-2 text-[12.5px] text-equine-platinum/70 pb-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} data-testid="care-plan-notify" /> Tell the owner</label>
+            <label className="flex items-center gap-2 text-[12.5px] text-equine-inkMuted pb-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={notify} onChange={(e) => setNotify(e.target.checked)} data-testid="care-plan-notify" /> Tell the owner</label>
             <button type="submit" disabled={!reason.trim() || busy || editor.disabled} data-testid="care-plan-submit" className="btn-primary flex-1 disabled:opacity-40">Record change</button>
           </div>
         </form>
       )}
-      {historyMessage && <div role="status" className="text-[13px] text-equine-platinum/60" data-testid="care-plan-history-state">{historyMessage}</div>}
+      {historyMessage && <div role="status" className="text-[13px] text-equine-inkMuted" data-testid="care-plan-history-state">{historyMessage}</div>}
       <button type="button" onClick={load} disabled={contextUnavailable || phase === "loading"} className="text-[13px] text-equine-lilac disabled:opacity-40 mb-3" data-testid="care-plan-history-retry">{phase === "unavailable" ? "Retry history" : "Refresh history"}</button>
-      {data && changes.length === 0 && <div className="text-[13px] text-equine-platinum/60" data-testid={phase === "ready" ? "care-plan-changes-empty" : "care-plan-changes-previous-empty"}>{phase === "ready" ? "No care-plan changes recorded." : "No changes were recorded in the last successfully loaded history."}</div>}
+      {data && changes.length === 0 && <div className="text-[13px] text-equine-inkMuted" data-testid={phase === "ready" ? "care-plan-changes-empty" : "care-plan-changes-previous-empty"}>{phase === "ready" ? "No care-plan changes recorded." : "No changes were recorded in the last successfully loaded history."}</div>}
       {changes.map((c) => (
         <div key={c.id} className="py-3 hairline" data-testid={`care-plan-change-${c.id}`}>
           {ownerView ? (
             <div className="text-equine-ivory text-[13.5px]">{Object.entries(c.fields || {}).map(([s, ks]) => `${SECTIONS[s] || humanize(s)}: ${ks.map(humanize).join(", ")}`).join(" · ")}</div>
           ) : Object.entries(c.sections || {}).map(([s, body]) => Object.entries(body).map(([k, v]) => (
-            <div key={`${s}.${k}`} className="text-equine-ivory text-[13.5px]"><span className="text-equine-platinum/55">{SECTIONS[s] || humanize(s)} · {humanize(k)}:</span> <span className="line-through text-equine-platinum/50">{show(c.previous?.[s]?.[k])}</span> → {show(v)}</div>
+            <div key={`${s}.${k}`} className="text-equine-ivory text-[13.5px]"><span className="text-equine-inkMuted">{SECTIONS[s] || humanize(s)} · {humanize(k)}:</span> <span className="line-through text-equine-inkMuted">{show(c.previous?.[s]?.[k])}</span> → {show(v)}</div>
           )))}
-          <div className="text-[12.5px] text-equine-platinum/60 mt-0.5">From {fmtDate(c.effective_date)}{c.reason ? ` · ${c.reason}` : ""}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{!ownerView && c.owner_update_id ? " · owner told" : ""}</div>
+          <div className="text-[12.5px] text-equine-inkMuted mt-0.5">From {fmtDate(c.effective_date)}{c.reason ? ` · ${c.reason}` : ""}{c.created_by_name ? ` · by ${c.created_by_name}` : ""}{!ownerView && c.owner_update_id ? " · owner told" : ""}</div>
         </div>
       ))}
     </Card>

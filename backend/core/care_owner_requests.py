@@ -11,6 +11,19 @@ one of three things, each kept as its own kind:
   listed price, or a custom service, shown as "not quoted".
 - ``visibility``: a change to who sees the horse's information.
 
+A lessee whose lease grants care requests asks too (founder C70, 8 Nov 2026: "yes"; core.lease_terms
+``permits(use="care_request")``, behind ``CARE_LESSEE_CARE_REQUESTS_ENABLED``, off): a care change or a service,
+never a change to who sees the horse, which stays the owner's. Their request is marked ``requested_as: "lessee"``
+and every notice it causes also reaches the owner (the lease's standing notice: care decisions and any issue with the
+horse are always relayed to the owner), the owner's verified guardian in a minor owner's place, as HLC's notices do.
+They see, withdraw and are told about only their own requests, and only while their lease still grants the right and
+the owner has not removed them from the horse (FD-27). The people told are fixed when the request is made
+(``relayed_to``: the owner record's own people, a minor owner's verified guardians in their place; never a payer or
+linked account, B7-5). They, and only they while they still stand for the horse, read what the lessee asked and are
+told of each later change, so the people who read it and the people told are the same; a later owner is neither.
+The barn sees ``requested_as`` on the request, in its audit and in its notices. Messages about a lessee's request are
+held (409): the shared message path's recipients are the horse's care contacts, which do not include a lessee.
+
 A request may name up to five of the horse's documents the requester uploaded
 (today the horse documents module holds compliance documents only: Coggins,
 CVI and vaccination certificates); the details text carries anything else.
@@ -32,9 +45,9 @@ Messaging and state notices (FF-11-R007):
   stored only on an explicit send, through Communications' minor-safe path
   (send_message_once over compose_message). It carries
   ``care_owner_request_id``, so the request's conversation is the same
-  messages the Inbox and Sent show. The owner side starting a message is
-  held: the shared path's care contacts are staff-only and owner-initiated
-  conversations wait on Communications (ordinary_initialization_authority_pending).
+  messages the Inbox and Sent show. An owner starting a message isn't part
+  of a request: with COMMS_FEATURES=owner_conversations on, they start one
+  about the horse from Messages (core/owner_conversations), unlinked from it.
   An owner's reply through the participant-reply adapter is not linked to
   the request.
 - Each state change leaves an in-app notice, never an email or text: on
@@ -53,6 +66,14 @@ about a request. Either closes it for good and keeps every earlier state in
 ``status_history``. A request leads to no downstream work yet; when decisions
 create some, closing a request must list what needs reconciling.
 
+Temporary changes at their end (FF-11-R004): a temporary care change shows its phase by the dates it was
+asked for, in the time zone it names (upcoming, in effect, ended), worked out when it is read. Reaching the
+end date changes nothing: no instruction goes back and nothing is marked done (QR-077, as Providers'
+temporary requests). An ended request the barn has not closed shows "review required" to the barn and to the
+requester, whichever ``afterward`` they asked for; barn management or the horse's trainer records the review
+(the care plan was updated through its own workflow, or no change is needed, with a note), which changes no
+care plan itself. Applying an approved successor waits on the barn's decisions (FF-11-R003).
+
 Off unless ``CARE_OWNER_REQUESTS_ENABLED`` is true for the environment.
 """
 from __future__ import annotations
@@ -64,6 +85,7 @@ import os
 import re
 import uuid
 from datetime import date, datetime, timezone
+from zoneinfo import ZoneInfo
 from typing import Any, Dict, List, Mapping, Optional
 
 from fastapi import HTTPException
@@ -75,6 +97,9 @@ AFTERWARD = ("return_to_current", "review")
 MAX_ATTACHMENTS = 5
 _REQUEST_ID = re.compile(r"^[A-Za-z0-9_.:-]{6,128}$")
 LABELS = {"care_change": "care change", "service": "service", "visibility": "visibility change"}
+END_REVIEW_OUTCOMES = {"care_plan_updated": "the care plan was updated", "no_change": "no change is needed"}
+ENDED_NOTE = ("The requested dates have passed. Nothing went back to the earlier care and nothing was marked done "
+              "on its own; the barn reviews what happens next.")
 NOTICE_CATEGORY = "care_owner_request"
 log = logging.getLogger(__name__)
 
@@ -108,11 +133,35 @@ def _date(value: Any, field: str) -> str:
         raise _bad(f"{field} must be a date (YYYY-MM-DD).")
 
 
-def view(row: Dict[str, Any]) -> Dict[str, Any]:
+def temporary_state(row: Dict[str, Any], now: Optional[datetime] = None) -> Optional[Dict[str, Any]]:
+    """Where a temporary care change stands today, by the dates asked for in the time zone it names: upcoming,
+    in effect, or ended. An ended request still open (submitted) and not yet reviewed is "review required".
+    Worked out when read; nothing is written or restored at the end date."""
+    t = row.get("temporary") if row.get("duration") == "temporary" else None
+    if not isinstance(t, dict) or not t.get("start_date") or not t.get("end_date"):
+        return None
+    try:
+        today = (now or datetime.now(timezone.utc)).astimezone(ZoneInfo(t.get("timezone") or "UTC")).date().isoformat()
+    except Exception:  # noqa: BLE001 - an unreadable zone reads in UTC, never as ended early
+        today = (now or datetime.now(timezone.utc)).date().isoformat()
+    phase = "upcoming" if today < t["start_date"] else "in_effect" if today <= t["end_date"] else "ended"
+    review = row.get("end_review")
+    out = {"phase": phase, "today": today, "afterward": t.get("afterward"),
+           "review_required": phase == "ended" and row.get("status") == "submitted" and not review,
+           "end_review": review}
+    if phase == "ended":
+        out["note"] = ENDED_NOTE
+    return out
+
+
+def view(row: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
     keep = ("id", "horse_id", "category", "details", "duration", "temporary", "service", "visibility",
             "price", "attachments", "status", "requested_by", "created_at", "closed")
     out = {k: row.get(k) for k in keep}
+    if row.get("requested_as"):
+        out["requested_as"] = row["requested_as"]   # C70: the barn sees a lessee's request as one
     out["status_history"] = _history(row)
+    out["temporary_state"] = temporary_state(row, now)
     return out
 
 
@@ -123,13 +172,37 @@ def _history(row: Dict[str, Any]) -> List[Dict[str, Any]]:
         {"status": "submitted", "at": row.get("created_at"), "by": (row.get("requested_by") or {}).get("user_id")}])
 
 
-async def _owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> None:
+OWNER, LESSEE = "owner", "lessee"
+
+
+async def standing(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> Optional[str]:
+    """Who this person asks as: the owner side (the horse's owner, a linked owner record, or a minor owner's verified
+    guardian), a lessee whose lease in effect grants care requests (C70, while that switch is on), or nobody."""
     from core.care_item_instructions import speaks_for_horse
-    from core.minor_communication import resolve_minor_recipients
-    if not await speaks_for_horse(db, user, horse, barn_id):
-        raise HTTPException(403, "Only the horse's owner or guardian can make this request")
-    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]):
+    if await speaks_for_horse(db, user, horse, barn_id):
+        return OWNER
+    from core import lease_terms
+    if not lease_terms.care_requests_offered():
+        return None
+    from core.horse_ledger_grants import is_removed_custodian
+    from core.provider_lessee_reads import is_active_lessee
+    if is_removed_custodian(user, horse) or not await is_active_lessee(db, user, horse):
+        return None   # FD-27: someone the owner removed is not told or answered, whatever the lease says
+    answer = await lease_terms.permits(db, horse_id=horse["id"], person_user_id=user["id"], use="care_request")
+    return LESSEE if answer.get("allowed") is True else None
+
+
+async def _owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> str:
+    from core import lease_terms
+    from core.care_item_instructions import stopped_as_a_minor
+    basis = await standing(db, user, horse, barn_id)
+    if basis is None:
+        raise HTTPException(403, "Only the horse's owner, guardian, or a lessee whose lease grants care requests can "
+                                 "make this request" if lease_terms.care_requests_offered()
+                            else "Only the horse's owner or guardian can make this request")
+    if await stopped_as_a_minor(db, user, barn_id):
         raise HTTPException(403, "A minor's request is made by their guardian")
+    return basis
 
 
 async def horse_for(db, user: Dict[str, Any], barn_id: str, horse_id: str) -> Dict[str, Any]:
@@ -233,7 +306,7 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
     if not isinstance(request_id, str) or not _REQUEST_ID.match(request_id):
         raise _bad("request_id must be 6 to 128 letters, digits or . _ : -")
     horse = await horse_for(db, user, barn_id, horse_id)
-    await _owner_side(db, user, horse, barn_id)
+    basis = await _owner_side(db, user, horse, barn_id)
     fingerprint = hashlib.sha256(json.dumps([horse_id, {k: v for k, v in body.items() if k != "request_id"}],
                                             sort_keys=True, default=str).encode()).hexdigest()
     key = _key(barn_id, user["id"], horse_id, request_id)
@@ -243,12 +316,22 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
             raise HTTPException(409, {"code": "care_request_id_reused",
                                       "message": "That request id was already used for a different request."})
         return {"request": view(prior), "replayed": True}
+    if basis == LESSEE and body.get("category") == "visibility":
+        raise HTTPException(403, {"code": "care_request_owner_only",
+                                  "message": "Who sees this horse's information is the owner's to change."})
+    # Who is told is fixed before anything is written: a request a lessee makes is always relayed to the owner.
+    relayed = await _owners_to_tell(db, horse, exclude=[user["id"]]) if basis == LESSEE else None
+    if basis == LESSEE and not relayed:   # nobody on the owner side can be told: the request is not made
+        raise HTTPException(409, {"code": "care_request_owner_unreachable",
+                                  "message": "The horse's owner can't be told of this request yet, so it was not sent. "
+                                             "Ask the barn directly."})
     clean = await _clean(db, user, horse, barn_id, body)
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     row = {"_id": key, "id": key, "barn_id": barn_id, "horse_id": horse_id, **clean, "status": "submitted",
            "requested_by": {"user_id": user["id"], "name": user.get("full_name") or user.get("email")},
            "request_id": request_id, "fingerprint": fingerprint, "created_at": stamp,
-           "status_history": [{"status": "submitted", "at": stamp, "by": user["id"]}]}
+           "status_history": [{"status": "submitted", "at": stamp, "by": user["id"]}],
+           **({"requested_as": LESSEE, "relayed_to": relayed} if basis == LESSEE else {})}
     from pymongo.errors import DuplicateKeyError
     try:
         await db[COLLECTION].insert_one(dict(row))
@@ -284,10 +367,13 @@ async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> 
     if reads_all(user, horse, barn_id):
         pass  # barn management, and the horse's own trainer, see every request on the horse
     else:
-        from core.care_item_instructions import speaks_for_horse
-        if not await speaks_for_horse(db, user, horse, barn_id):
+        basis = await standing(db, user, horse, barn_id)
+        if basis is None:
             raise HTTPException(404, "Horse not found")
-        q["requested_by.user_id"] = user["id"]  # the owner side sees their own requests
+        if basis == OWNER:   # the owner side sees its own requests, and a lessee's request that was relayed to them
+            q["$or"] = [{"requested_by.user_id": user["id"]}, {"requested_as": LESSEE, "relayed_to": user["id"]}]
+        else:
+            q["requested_by.user_id"] = user["id"]  # a lessee sees their own
     rows = await db[COLLECTION].find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
     return [view(r) for r in rows]
 
@@ -317,14 +403,13 @@ async def _visible(db, user: Dict[str, Any], barn_id: str, horse_id: str, rid: s
     """The request and its horse as this reader may act on them: barn management any request, the
     horse's assigned trainer any request on that horse, the owner side its own. Anyone else gets the
     same 404 as a missing one."""
-    from core.care_item_instructions import speaks_for_horse
     horse = await horse_for(db, user, barn_id, horse_id)
     row = await db[COLLECTION].find_one({"id": rid, "barn_id": barn_id, "horse_id": horse_id}) if isinstance(rid, str) else None
     if row is None:
         raise HTTPException(404, "Request not found")
     lead = reads_all(user, horse, barn_id)
     mine = (row.get("requested_by") or {}).get("user_id") == user["id"]
-    if not lead and not (mine and await speaks_for_horse(db, user, horse, barn_id)):
+    if not lead and not (mine and await standing(db, user, horse, barn_id) is not None):
         raise HTTPException(404, "Request not found")
     return row, horse, lead, mine
 
@@ -343,14 +428,16 @@ async def _close(db, *, user, barn_id, horse_id, rid, status, reason=None, now=N
     entry = {"status": status, "at": stamp, "by": user["id"], **({"reason": reason} if reason else {})}
     # The status is the lock: one change from submitted wins, so the history written with it is whole.
     # (A later writer that adds history while the status stays submitted must $push instead.)
-    won = await db[COLLECTION].update_one(
-        {"_id": row["_id"], "status": "submitted"},
+    won = await db[COLLECTION].update_one(   # nor an end review written since this row was read
+        {"_id": row["_id"], "status": "submitted", "end_review": row.get("end_review")},
         {"$set": {"status": status, "closed": closed, "status_history": [*_history(row), entry], "updated_at": stamp}})
     if won.matched_count != 1:
         current = await db[COLLECTION].find_one({"_id": row["_id"]})
         done = (current or {}).get("closed") or {}
         if current and current.get("status") == status and (done.get("by") or {}).get("user_id") == user["id"]:
             return {"request": view(current), "replayed": True}
+        if current and current.get("status") == "submitted":   # still open: a review landed since it was read
+            raise HTTPException(409, {"code": "care_request_changed", "message": "This request changed meanwhile; reload it."})
         raise HTTPException(409, {"code": "care_request_closed",
                                   "message": f"This request is already {(current or {}).get('status')}; nothing changed."})
     current = {**row, "status": status, "closed": closed, "status_history": [*_history(row), entry]}
@@ -372,6 +459,76 @@ async def cancel(db, *, user, barn_id: str, horse_id: str, rid: str, body: Any, 
                         reason=reason, now=now)
 
 
+async def record_end_review(db, *, user, barn_id: str, horse_id: str, rid: str, body: Any,
+                            now=None) -> Dict[str, Any]:
+    """Barn management or the horse's trainer records what follows a temporary change that has ended: the care plan
+    was updated through its own workflow, or no change is needed, with a note the requester sees. Only while review
+    is required (ended, still open, not reviewed); it changes no care plan, and the request stays as it is."""
+    row, horse, lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
+    if not lead:
+        raise HTTPException(403, "Only barn management or the horse's trainer can review a temporary change")
+    if not isinstance(body, dict) or set(body) - {"outcome", "note"}:
+        raise _bad("A review takes an outcome and a note and nothing else.")
+    if body.get("outcome") not in END_REVIEW_OUTCOMES:
+        raise _bad(f"outcome must be one of: {', '.join(END_REVIEW_OUTCOMES)}.")
+    note = _text(body.get("note"), "note", 500)
+    stamp_dt = now or datetime.now(timezone.utc)
+    state = temporary_state(row, stamp_dt)
+    if not state or not state["review_required"]:
+        done = (row.get("end_review") or {})
+        if done and done.get("outcome") == body["outcome"] and (done.get("by") or {}).get("user_id") == user["id"]:
+            return {"request": view(row, stamp_dt), "replayed": True}
+        raise HTTPException(409, {"code": "care_request_no_review",
+                                  "message": "This request has no end to review now (not ended, closed or already "
+                                             "reviewed); nothing changed."})
+    stamp = stamp_dt.isoformat()
+    review = {"outcome": body["outcome"], "note": note, "at": stamp,
+              "by": {"user_id": user["id"], "name": user.get("full_name") or user.get("email")}}
+    entry = {"status": "end_reviewed", "at": stamp, "by": user["id"], "outcome": body["outcome"]}
+    # The status stays submitted, so the history is appended ($push), and only an unreviewed open request takes it.
+    # A request from before the history was kept gets its whole history once, its submission included.
+    if row.get("status_history"):
+        won = await db[COLLECTION].update_one(
+            {"_id": row["_id"], "status": "submitted", "end_review": None},
+            {"$set": {"end_review": review, "updated_at": stamp}, "$push": {"status_history": entry}})
+    else:
+        won = await db[COLLECTION].update_one(
+            {"_id": row["_id"], "status": "submitted", "end_review": None, "status_history": {"$in": [None, []]}},
+            {"$set": {"end_review": review, "updated_at": stamp, "status_history": [*_history(row), entry]}})
+    if won.matched_count != 1:
+        current = await db[COLLECTION].find_one({"_id": row["_id"]}) or row
+        done = current.get("end_review") or {}
+        if done.get("outcome") == body["outcome"] and (done.get("by") or {}).get("user_id") == user["id"]:
+            return {"request": view(current, stamp_dt), "replayed": True}
+        raise HTTPException(409, {"code": "care_request_no_review",
+                                  "message": "This request changed meanwhile; reload it."})
+    current = await db[COLLECTION].find_one({"_id": row["_id"]}) or {**row, "end_review": review}
+    await notify(db, current, horse, "end_reviewed", user)
+    return {"request": view(current, stamp_dt), "replayed": False}
+
+
+async def review_required_for(db, *, user, barn_id: str, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
+    """Barn management: every temporary change in the barn that has ended and waits for review; the horse's
+    trainer: those on horses assigned to them. Each horse as the reader may see it (horse_for's fence: this barn,
+    not archived, never to a custodian the owner removed), so nobody reads here what a horse's own page refuses."""
+    from datetime import timedelta
+    from core.horse_scope import horse_read_filter
+    if user.get("barn_id") != barn_id:
+        return []
+    # Only requests whose end could have passed anywhere (UTC today plus a day); the exact end is by each one's zone.
+    now = now or datetime.now(timezone.utc)
+    latest = (now + timedelta(days=1)).date().isoformat()
+    rows = await db[COLLECTION].find({"barn_id": barn_id, "status": "submitted", "duration": "temporary",
+                                      "end_review": None, "temporary.end_date": {"$lt": latest}},
+                                     {"_id": 0}).sort("created_at", 1).to_list(1000)
+    rows = [r for r in rows if (temporary_state(r, now) or {}).get("review_required")]
+    hids = sorted({r.get("horse_id") for r in rows if r.get("horse_id")})
+    horses = {h["id"]: h for h in await db.horses.find(
+        horse_read_filter({**user, "barn_id": barn_id}, {"id": {"$in": hids}, "archived_at": {"$exists": False}}),
+        {"_id": 0}).to_list(1000)} if hids else {}
+    return [view(r, now) for r in rows if r.get("horse_id") in horses and reads_all(user, horses[r["horse_id"]], barn_id)]
+
+
 # ---------------- in-app notices (FF-11-R007) ----------------
 
 _EVENTS = {
@@ -383,16 +540,52 @@ _EVENTS = {
                   ("Care request withdrawn for {horse}", "{who} withdrew their {label} request.")),
     "cancelled": (("The barn cancelled your care request", "Your {label} request for {horse} was cancelled. Reason: {reason}"),
                   ("Care request cancelled for {horse}", "{actor} cancelled {who}'s {label} request.")),
+    "end_reviewed": (("The barn reviewed your temporary change", "Your temporary {label} for {horse} has ended: "
+                                                                 "{outcome}."),
+                     ("Temporary change reviewed for {horse}", "{actor} reviewed the end of {who}'s temporary change: "
+                                                               "{outcome}.")),
 }
+# A lessee's request, as the owner is told of it (C70; the lease's standing notice).
+_OWNER_EVENTS = {
+    "submitted": ("Care request about {horse}", "{lessee}, who leases {horse}, asked the barn for a {label}."),
+    "withdrawn": ("Care request withdrawn for {horse}", "{lessee}, who leases {horse}, withdrew their {label} request."),
+    "cancelled": ("Care request cancelled for {horse}", "{actor} cancelled the {label} request {lessee} made for {horse}."),
+    "end_reviewed": ("Temporary change reviewed for {horse}", "{actor} reviewed the end of the temporary change "
+                                                              "{lessee} asked for: {outcome}."),
+}
+
+
+_BARN_LESSEE_EVENTS = {
+    "submitted": ("New care request for {horse}", "{lessee}, who leases {horse}, asked for a {label}."),
+    "withdrawn": ("Care request withdrawn for {horse}", "{lessee}, who leases {horse}, withdrew their {label} request."),
+    "cancelled": ("Care request cancelled for {horse}", "{actor} cancelled the {label} request {lessee}, who leases "
+                                                        "{horse}, made."),
+    "end_reviewed": ("Temporary change reviewed for {horse}", "{actor} reviewed the end of the temporary change "
+                                                              "{lessee}, who leases {horse}, asked for: {outcome}."),
+}
+
+
+async def _owners_to_tell(db, horse: Dict[str, Any], exclude: List[Any]) -> List[str]:
+    """The horse's owners as HLC tells them: an owner record's own people, a minor owner's verified guardians in
+    their place (core.hlc_notices)."""
+    from core import hlc_notices
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, people_behind
+    ids = [horse.get(f) for f in OWNER_FIELDS]
+    for field in OWNER_LIST_FIELDS:
+        ids.extend(horse.get(field) or [])
+    people = await people_behind(db, [i for i in ids if isinstance(i, str) and i])
+    return [uid for uid, _as_guardian in await hlc_notices.routed(db, barn_id=horse.get("barn_id"), user_ids=people,
+                                                                   exclude=exclude)]
 
 
 async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, actor: Dict[str, Any]) -> int:
     """One in-app notice per current recipient and event: the requester's receipt while they still
-    speak for the horse, and barn management (not the person who acted). In-app only: no email or
+    speak for the horse (a lessee, while their lease still grants care requests), barn management (not
+    the person who acted), and, for a lessee's request, the horse's owner. In-app only: no email or
     text goes out. Never raises: the state change it describes already stands."""
     from pymongo.errors import DuplicateKeyError
     from core import barn_scope
-    from core.care_item_instructions import speaks_for_horse
+    from core.horse_ledger_grants import is_removed_custodian
     from core.message_recipients import members
     try:
         requester = (row.get("requested_by") or {}).get("user_id")
@@ -400,29 +593,47 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
         words = {"label": LABELS.get(row.get("category"), "care"), "horse": horse.get("name") or "the horse",
                  "who": (row.get("requested_by") or {}).get("name") or "The owner",
                  "actor": actor.get("full_name") or actor.get("email") or "The barn",
-                 "reason": (row.get("closed") or {}).get("reason") or ""}
+                 "reason": (row.get("closed") or {}).get("reason") or "",
+                 "outcome": END_REVIEW_OUTCOMES.get((row.get("end_review") or {}).get("outcome"), "")}
         (r_title, r_summary), (b_title, b_summary) = _EVENTS[event]
         sends = []
-        if requester in people and await speaks_for_horse(db, people[requester], horse, row["barn_id"]):
+        if row.get("requested_as") == LESSEE:   # the barn is told it is a lessee's request
+            words["lessee"] = (row.get("requested_by") or {}).get("name") or "The lessee"
+            b_title, b_summary = _BARN_LESSEE_EVENTS[event]
+        if requester in people and await standing(db, people[requester], horse, row["barn_id"]) is not None:
             sends.append((requester, r_title, r_summary, f"/owner/horses/{row['horse_id']}"))
+        if row.get("requested_as") == LESSEE:
+            o_title, o_summary = _OWNER_EVENTS[event]
+            # The people it was relayed to, while they still are the horse's owner side.
+            current = set(await _owners_to_tell(db, horse, exclude=[requester, actor.get("id")]))
+            for uid in row.get("relayed_to") or []:
+                if uid in current:
+                    sends.append((uid, o_title, o_summary, f"/owner/horses/{row['horse_id']}"))
         for uid, person in people.items():
-            if uid not in (requester, actor.get("id")) and barn_scope.is_barn_management(person):
+            # FD-27: never a manager the owner removed
+            if uid not in (requester, actor.get("id")) and not is_removed_custodian({"id": uid}, horse) \
+                    and barn_scope.is_barn_management(person):
                 sends.append((uid, b_title, b_summary, f"/horses/{row['horse_id']}"))
         stamp = datetime.now(timezone.utc).isoformat()
+        told = set()
         for uid, title, summary, link in sends:
+            if uid in told:   # one notice per person and event, whichever way they are reached
+                continue
+            told.add(uid)
             nid = "ntf_" + uuid.uuid5(uuid.NAMESPACE_URL, f"{row['id']}|{event}|{uid}").hex
             if await db.notifications.find_one({"_id": nid}):
                 continue
             try:
-                await db.notifications.insert_one({
-                    "_id": nid, "id": nid, "user_id": uid, "event_id": row["id"],
+                from core import in_app_notices  # C47: the one in-app notice writer (call time)
+                await in_app_notices.insert_one(db, {
+                    "_id": nid, "id": nid, "user_id": uid, "event_id": row["id"], "barn_id": row.get("barn_id"),
                     "event_type": f"{NOTICE_CATEGORY}.{event}", "category": NOTICE_CATEGORY,
                     "title": title.format(**words)[:200], "summary": summary.format(**words)[:200],
                     "link": link, "link_label": "Open horse", "task_id": None,
                     "subject_horse_ids": [row["horse_id"]], "occurred_at": stamp, "read_at": None, "created_at": stamp})
             except DuplicateKeyError:
                 continue  # this recipient was told on an earlier attempt
-        return len(sends)
+        return len(told)
     except Exception:  # noqa: BLE001 - the request change stands; the missing notice is logged
         log.exception("care owner request notice %s for %s failed", event, row.get("id"))
         return 0
@@ -432,6 +643,13 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
 
 def _subject(row: Dict[str, Any], horse: Dict[str, Any]) -> str:
     return f"Care request ({LABELS.get(row.get('category'), 'care')}) for {horse.get('name') or 'your horse'}"[:160]
+
+
+def _held_for_lessee(row: Dict[str, Any]) -> None:
+    if row.get("requested_as") == LESSEE:
+        raise HTTPException(409, {"code": "lessee_request_messages_held",
+                                  "message": "Messages about a lessee's request are not available yet. The owner is "
+                                             "told of the request and of each change; nothing was sent."})
 
 
 def _held_for_owner_side(lead: bool) -> None:
@@ -447,6 +665,7 @@ async def message_draft(db, *, user, barn_id: str, horse_id: str, rid: str) -> D
     the minor owner whose verified guardian asked). Nothing is stored or sent."""
     from core.message_recipients import public_scope, recipient_scope
     row, horse, lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
+    _held_for_lessee(row)   # first: true for whoever asks
     _held_for_owner_side(lead)
     scope = await recipient_scope(db, user, horse_id)
     public = public_scope(scope)
@@ -472,6 +691,7 @@ async def send_message(db, *, user, barn_id: str, horse_id: str, rid: str, body:
     if not isinstance(body.get("request_id"), str) or not re.match(r"^[A-Za-z0-9_-]{6,128}$", body["request_id"]):
         raise _bad("request_id must be 6 to 128 letters, digits, - or _")
     row, horse, lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
+    _held_for_lessee(row)   # first: true for whoever asks
     _held_for_owner_side(lead)
     text = _text(body.get("body"), "body", 2000)
     doc = {"horse_id": horse_id, "selected_recipient_ids": body.get("selected_recipient_ids"),
@@ -487,11 +707,11 @@ async def send_message(db, *, user, barn_id: str, horse_id: str, rid: str, body:
 async def messages_for(db, *, user, barn_id: str, horse_id: str, rid: str) -> List[Dict[str, Any]]:
     """The request's conversation: the linked messages this reader would see in their Inbox or Sent."""
     from core import barn_scope
-    from core.minor_communication import message_response_projection
+    from core.minor_communication import message_response_projection, with_minor_reader
     row, _horse, _lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
     q: Dict[str, Any] = {"barn_id": barn_id, "care_owner_request_id": row["id"]}
-    clause = barn_scope.message_visibility_clause(user)
+    clause = barn_scope.message_visibility_clause(await with_minor_reader(db, user))   # founder C47
     if clause:
         q = {"$and": [q, clause]}
     rows = await db.messages.find(q, {"_id": 0}).sort("created_at", -1).to_list(200)  # the newest 200
-    return [message_response_projection(r) for r in reversed(rows)]
+    return [message_response_projection(r, viewer_id=user.get('id')) for r in reversed(rows)]

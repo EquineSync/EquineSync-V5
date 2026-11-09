@@ -33,6 +33,9 @@ async def plan_editor(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     from core import barn_scope, turnout_plans  # read when used: harnesses stub core modules
     if is_mutator(user) or not turnout_plans.enabled():
         return False
+    from core import turnout_approvals
+    if turnout_approvals.enabled():  # C72: a trainer's or designee's turnout change is a request the owner approves
+        return False
     # Plan authority, a designation included, is held by barn staff now: someone whose role has since become an
     # owner or helper carries out the plan and does not edit it (QR-094), whatever designation was left behind.
     if not barn_scope.is_barn_staff(user):

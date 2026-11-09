@@ -63,8 +63,8 @@ def test_the_owner_horse_lists_follow_the_links_not_the_horse_record(client, db)
     assert listed(client, "susp_pl") == [] and listed(client, "rec_pl") == []
     portal = client.get("/api/owner-portal/horses", headers=h("good_pl"))
     assert portal.status_code == 200 and sorted(x["id"] for x in portal.json()["items"]) == ["h_pip", "h_rec"]
-    # Other roles' lists are as before: a horse_owner who also holds a link is not listed the minor's horses.
-    assert listed(client, "ownguard_pl") == []
+    # Guardianship is the link, not the role: a parent who also owns a horse holds horse_owner (founder C104).
+    assert listed(client, "ownguard_pl") == ["h_pip", "h_rec"]
 
 
 @pytest.mark.parametrize("path", ["/api/horse-ledger/{}/owner-summary", "/api/horse-ledger/{}/owner-service-requests"])
@@ -164,20 +164,25 @@ def test_an_equivalent_index_made_elsewhere_does_not_fail_startup(db):
     import os
     from motor.motor_asyncio import AsyncIOMotorClient
     from core.minor_safety import ensure_guardian_minor_safeguarding_indexes
-    for name in list(db.owners.index_information()):  # the app's startup already made ours: start from none
-        if name.startswith("owners_"):
-            db.owners.drop_index(name)
-    db.owners.create_index("user_id", name="user_id_sparse", sparse=True)   # same key and options, another name: 85
-    db.owners.create_index("owner_user_id", name="owners_owner_user_id")     # our name, other options: 86
-
     async def ensure():
         client = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
             await ensure_guardian_minor_safeguarding_indexes(client[db.name])
         finally:
             client.close()
-    asyncio.run(ensure())  # does not raise
-    owners = db.owners.index_information()
-    assert "user_id_sparse" in owners and "owners_user_id" not in owners
-    assert owners["owners_owner_user_id"].get("sparse") is not True  # the existing one was kept as it was
-    assert "owners_linked_user_id" in owners and "owners_user_ids" in owners  # the rest were still made
+    try:  # the setup too, so a failure in it still reaches the clean-up below
+        for name in list(db.owners.index_information()):  # the app's startup already made ours: start from none
+            if name.startswith("owners_"):
+                db.owners.drop_index(name)
+        db.owners.create_index("user_id", name="user_id_sparse", sparse=True)   # same key and options, another name: 85
+        db.owners.create_index("owner_user_id", name="owners_owner_user_id")     # our name, other options: 86
+        asyncio.run(ensure())  # does not raise
+        owners = db.owners.index_information()
+        assert "user_id_sparse" in owners and "owners_user_id" not in owners
+        assert owners["owners_owner_user_id"].get("sparse") is not True  # the existing one was kept as it was
+        assert "owners_linked_user_id" in owners and "owners_user_ids" in owners  # the rest were still made
+    finally:  # the database is shared by later tests: remove what this test made and put startup's indexes back
+        for name in ("user_id_sparse", "owners_owner_user_id"):
+            if name in db.owners.index_information():
+                db.owners.drop_index(name)
+        asyncio.run(ensure())

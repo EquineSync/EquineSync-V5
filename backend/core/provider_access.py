@@ -40,6 +40,23 @@ def _category_allowed(user: Dict[str, Any], category: Optional[str]) -> bool:
     return not allowed or category in allowed
 
 
+async def catalog_email_clause(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A barn's provider catalogue row can name its provider by email alone. That links it to the account using that
+    email only once the account has shown it holds the inbox (``config.inbox_proven``; lead, 9 Nov 2026): otherwise
+    whoever signed up with a vet's address first would read that vet's horses. Every resolver that reads the catalogue
+    for a user uses this, so they stay the same query.
+
+    A missing flag counts as proven (legacy and invited accounts), so a user read with a projection that kept the
+    email but dropped ``email_verified`` would pass unchecked. When the key is absent, the flag is read here."""
+    if not user.get("email"):
+        return []
+    from core.config import inbox_proven
+    flags = user
+    if "email_verified" not in user and user.get("id"):
+        flags = await db.users.find_one({"id": user["id"]}, {"_id": 0, "email_verified": 1}) or {}
+    return [{"email": user["email"]}] if inbox_proven(flags) else []
+
+
 async def provider_service_provider_ids(db, user: Dict[str, Any]) -> List[str]:
     """Return service-provider catalog rows explicitly linked to this user."""
     uid = user.get("id")
@@ -50,8 +67,7 @@ async def provider_service_provider_ids(db, user: Dict[str, Any]) -> List[str]:
             {"user_id": uid},
             {"linked_user_id": uid},
         ])
-    if user.get("email"):
-        clauses.append({"email": user["email"]})
+    clauses += await catalog_email_clause(db, user)
     if not clauses:
         return []
     rows = await db.service_providers.find(
@@ -147,12 +163,16 @@ def grant_care_filter(grants: List[Dict[str, Any]], horse_id: Optional[str] = No
     return clauses[0] if len(clauses) == 1 else {"$or": clauses}
 
 
-def grant_redactions(grants: List[Dict[str, Any]], horse_id: Optional[str]) -> List[str]:
+def grant_redactions(grants: List[Dict[str, Any]], horse_id: Optional[str], barn_id: Optional[str] = None) -> List[str]:
     """The FD-27 identity redactions in force for this provider on this horse.
-    An unredacted assignment or grant on the same horse lifts them."""
+    An unredacted assignment or grant on the same horse lifts them; with the
+    horse's ``barn_id``, one left over from a barn it has moved from doesn't,
+    because that row reaches nothing here."""
     keys: Optional[set] = None
     for row in grants:
         if row.get("horse_id") != horse_id:
+            continue
+        if barn_id and row.get("barn_id") and row.get("barn_id") != barn_id:
             continue
         current = set(row.get("redactions") or [])
         keys = current if keys is None else (keys & current)
@@ -160,7 +180,7 @@ def grant_redactions(grants: List[Dict[str, Any]], horse_id: Optional[str]) -> L
 
 
 def redact_for_grants(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Dict[str, Any]:
-    keys = grant_redactions(grants, (horse or {}).get("id"))
+    keys = grant_redactions(grants, (horse or {}).get("id"), (horse or {}).get("barn_id"))
     if not keys:
         return horse
     from core import horse_ledger_grants as hlg

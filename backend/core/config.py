@@ -263,6 +263,15 @@ def user_verification_ok(user: Mapping[str, object], env: Optional[Mapping[str, 
     return bool(user.get("email_verified", True))
 
 
+def inbox_proven(user: Mapping[str, object]) -> bool:
+    """Whether this account has shown it holds its email inbox, for binding anything addressed to that email to it (a
+    horse share, a lease, a provider's request). Unlike ``user_verification_ok`` this doesn't depend on
+    ENFORCE_EMAIL_VERIFICATION: something sent to an address goes to the person who reads that inbox, never to whoever
+    signed up with the address first. Only an explicit ``email_verified: False`` is unproven. A missing field is proven,
+    as for ``user_verification_ok``: legacy and backfilled accounts, and accounts made by accepting an emailed invite."""
+    return user.get("email_verified") is not False
+
+
 # Active signing secret, resolved at import time. server.py loads .env before
 # importing this module, so os.environ is fully populated here.
 JWT_SECRET = resolve_jwt_secret()

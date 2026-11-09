@@ -47,6 +47,8 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
+from fastapi import HTTPException
+
 from core import audit
 
 COLLECTION = "horse_access_grants"
@@ -124,6 +126,15 @@ def is_owner_of(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     return any(uid in (horse.get(f) or []) for f in OWNER_LIST_FIELDS)
 
 
+def owner_clause(user_id: Optional[str]) -> Dict[str, Any]:
+    """``is_owner_of`` as a query on the horses collection: every field a horse names an owner in, so a co-owner holds
+    the same standing as a single owner (founder C91). Its ``$or`` stays alongside a barn filter and the fence's ``$and``.
+    No id owns nothing: ``{field: None}`` would match every horse without that field."""
+    if not user_id:
+        return {"id": "__none__"}
+    return {"$or": [{field: user_id} for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)]}
+
+
 def is_assigned_trainer(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     uid = user.get("id")
     return bool(uid) and (user.get("role") or "").strip().lower() == "trainer" \
@@ -135,10 +146,77 @@ def has_oversight(user: Dict[str, Any]) -> bool:
 
 
 # FF-07-R001: the guardian link scope that lets a minor owner's guardian act as
-# the owner for grants, revocations and approvals. Closed (None): no guardian
-# acts until it is named (lead, 2 Nov 2026, pending founder C20), as
-# GUARDIAN_VISIT_REQUEST_SCOPE (core/provider_visit_requests.py).
-GUARDIAN_GRANT_AUTHORITY_SCOPE: Optional[str] = None
+# the owner for grants, revocations and approvals. Founder C104: horse actions
+# are their guardian's acts, and a guardian may authorize and withdraw access.
+GUARDIAN_GRANT_AUTHORITY_SCOPE: Optional[str] = "RELATIONSHIP_ADMINISTRATION"
+
+
+# Founder C103 and C104: a minor is never an owner independently; horse actions are controlled by their guardian's acts.
+MINOR_OWNER_MESSAGE = "A minor can't do this as an owner. Ask your guardian or the barn. If the age on file is wrong, ask the barn to correct it."
+MINOR_OWNER_NAMED = "A minor can't be a horse's owner on their own. Set their guardian as the owner."
+
+
+async def may_write_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """The check for an owner's write: ``is_owner_of``, but never a known minor acting alone, or a minor owner's verified
+    guardian. Reads keep ``is_owner_of``: a minor may read. Who is refused is ``known_minor``."""
+    barn_id = horse.get("barn_id") or ""
+    if is_owner_of(user, horse) and not await known_minor(db, user["id"], barn_id):
+        return True
+    return await _acts_as_guardian(db, user, horse, barn_id)
+
+
+async def _acts_as_guardian(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    """A verified guardian of a known minor owner, who acts for them (founder C104), unless they're a known minor too: a
+    link doesn't check its guardian's age, and a minor never acts as an owner (C103). Someone of unknown age may be an adult."""
+    from core import care_item_instructions as cii
+    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True) \
+        and not await a_minor_guardian(db, user.get("id"), barn_id)
+
+
+async def a_minor_guardian(db, uid: Optional[str], barn_id: str) -> bool:
+    """Founder (#1191, option C): a guardian account can never be a minor. With HLC_FEATURES=guardian_never_minor on, a
+    known minor by an age record (``_known_minor``) is no guardian. Someone of unknown age may be an adult, so isn't refused."""
+    from core import hlc_features  # read when used: harnesses stub core modules
+    return bool(uid) and hlc_features.enabled(hlc_features.GUARDIAN_NEVER_MINOR) and await _known_minor(db, uid, barn_id)
+
+
+async def require_owner_write(db, user: Dict[str, Any], horse: Dict[str, Any], not_owner: str) -> None:
+    """``may_write_as_owner`` or 403, saying why when the person is an owner and a minor."""
+    if not await may_write_as_owner(db, user, horse):
+        raise HTTPException(403, MINOR_OWNER_MESSAGE if is_owner_of(user, horse) else not_owner)
+
+
+async def refuse_a_minor(db, user: Dict[str, Any], barn_id: Optional[str]) -> None:
+    """For an owner's step that has no horse to check against."""
+    if await known_minor(db, user["id"], barn_id or ""):
+        raise HTTPException(403, MINOR_OWNER_MESSAGE)
+
+
+async def stands_for_owner(db, user: Dict[str, Any], owner_id: Optional[str], barn_id: Optional[str]) -> bool:
+    """This person acts for that owner, who may not own the horse yet: an adult for themselves, a guardian for a minor."""
+    if user.get("id") == owner_id:
+        return not await known_minor(db, user["id"], barn_id or "")
+    return await _acts_as_guardian(db, user, {"owner_id": owner_id}, barn_id or "")
+
+
+async def names_a_minor(db, owner_id: str, barn_id: Optional[str]) -> bool:
+    """This owner id is a known minor, or an owner record with nobody but minors on it: an adult on the record stands,
+    and an adult who only pays for it doesn't (founder B7-5)."""
+    people = await people_behind(db, [owner_id])
+    return bool(people) and all([await known_minor(db, person, barn_id or "") for person in people])
+
+
+async def refuse_naming_a_minor(db, owner_id: str, barn_id: Optional[str]) -> None:
+    """Founder C103: a minor is never an owner independently, so nothing but a guardian's act puts one on a horse."""
+    if await names_a_minor(db, owner_id, barn_id):
+        raise HTTPException(409, MINOR_OWNER_NAMED)
+
+
+async def owner_guardians(db, owner_ids: List[Any], barn_id: Optional[str]) -> List[str]:
+    """The verified guardians of any minor among these owners. A transfer or a move carries them so a sync read can find
+    them; a write still rechecks the link, so one that has ended acts on nothing."""
+    from core import hlc_notices
+    return sorted(uid for uid, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=owner_ids) if as_guardian)
 
 
 async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> Tuple[bool, bool]:
@@ -156,8 +234,7 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
       unchanged); on an owner record only its own people
       (``RECORD_PEOPLE_FIELDS``), never a paying-account link (founder C27,
       2 Nov 2026: "Owners only"); and a guardian only through a link that also
-      grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, so no guardian acts while that
-      scope is unnamed.
+      grants ``GUARDIAN_GRANT_AUTHORITY_SCOPE``, and only for a known minor.
     """
     from core import care_item_instructions as cii
     uid = user.get("id")
@@ -167,29 +244,36 @@ async def owner_standing(db, user: Dict[str, Any], horse: Optional[Dict[str, Any
     basis = await cii.owner_side_basis(db, user, horse, barn_id)
     if basis is None:
         return False, False
-    if basis == cii.OWNER_SIDE_GUARDIAN and (
-            not GUARDIAN_GRANT_AUTHORITY_SCOPE
-            or await cii.owner_side_basis(db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE)
-            != cii.OWNER_SIDE_GUARDIAN):
+    if basis == cii.OWNER_SIDE_GUARDIAN and not await cii.guardian_of_minor_owner(
+            db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE, known_only=True):
         return False, True
     if basis == cii.OWNER_SIDE_RECORD and not await _on_owner_record(db, uid, horse):
         # A paying-account link reads; it is not the owner. It may still be a
         # minor co-owner's guardian, who acts only through the named scope.
-        if not (GUARDIAN_GRANT_AUTHORITY_SCOPE and await cii.guardian_of_minor_owner(
-                db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE)):
+        if not await cii.guardian_of_minor_owner(db, user, horse, barn_id, guardian_scope=GUARDIAN_GRANT_AUTHORITY_SCOPE, known_only=True):
             return False, True
     if await _known_minor(db, uid, barn_id):
         return False, True  # a minor owner reads; their guardian acts
     return True, True
 
 
+async def known_minor(db, uid: str, barn_id: str) -> bool:
+    """A known minor by any age record (founder C26), or an explicit unknown age, which fails closed as billing_access
+    does. An account with no age at all is an adult's legacy access, so it still acts."""
+    from core.billing_access import is_minor_account
+    account = await db.users.find_one({"id": uid}, {"_id": 0, "minor_status": 1, "birthdate": 1})
+    return is_minor_account(account) or await _known_minor(db, uid, barn_id)
+
+
 async def _known_minor(db, uid: str, barn_id: str) -> bool:
-    """A known minor (founder C26): any of this person's age records says
+    """A known minor (founder C26): any of this person's live age records says
     under 13 or 13 to 17, by an explicit status or a birthdate that parses.
     Each record is read on its own, so a minor is never turned into "unknown"
-    by an unreadable birthdate or a profile that says "unknown" elsewhere."""
+    by an unreadable birthdate or a profile that says "unknown" elsewhere. An
+    ended record says nothing (the lead's Training ruling)."""
     from core import minor_communication as mc
     from core import minor_safety as ms
+    from core.rider_access import is_live_record, minor_status_for_rider_fields
     known = (ms.MINOR_STATUS_UNDER_13, ms.MINOR_STATUS_MINOR_13_TO_17)
 
     def says_minor(row: Optional[Dict[str, Any]]) -> bool:
@@ -198,6 +282,10 @@ async def _known_minor(db, uid: str, barn_id: str) -> bool:
         if ms.normalize_minor_status(row.get("minor_status")) in known:
             return True
         return bool(row.get("birthdate")) and ms.minor_status_from_birthdate(row.get("birthdate")) in known
+
+    def has_an_age(row: Dict[str, Any]) -> bool:
+        return ms.normalize_minor_status(row.get("minor_status")) != ms.MINOR_STATUS_UNKNOWN \
+            or ms.minor_status_from_birthdate(row.get("birthdate")) != ms.MINOR_STATUS_UNKNOWN
 
     account = await db.users.find_one({"id": uid}, {"_id": 0, "minor_status": 1, "birthdate": 1,
                                                      "student_profile_id": 1})
@@ -211,16 +299,49 @@ async def _known_minor(db, uid: str, barn_id: str) -> bool:
     if riders is not None:
         for field in mc._RIDER_USER_FIELDS:
             for rider in await riders.find({field: uid}, {"_id": 0}).to_list(20):
-                rows += [rider, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id,
-                                                                 rider=rider)]
+                behind = None
+                if rider.get("student_profile_id"):   # judged on its own: an ended rider doesn't end the profile behind it
+                    behind = await db[mc.STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0})
+                    rows.append(behind)
+                if is_live_record(rider):
+                    rows += [rider, await mc._student_from_rider_row(db, barn_id=rider.get("barn_id") or barn_id, rider=rider)]
+                    # A typed age speaks only where no live record has an age: the ended profile that used to carry it
+                    # is gone, and a stale age beside a recorded one mustn't refuse an adult. An unreadable date says nothing.
+                    if not has_an_age(rider) and not (behind and is_live_record(behind) and has_an_age(behind)):
+                        rows.append({"minor_status": minor_status_for_rider_fields(rider.get("age"), None)})
+    rows = [account, *[r for r in rows[1:] if r and is_live_record(r)]]
     if any(says_minor(r) for r in rows):
         return True
-    return any(m.get("minor_status") in known
-               for m in await mc.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[uid]))
+    # The message rules read ended records too, and protect by doing so. Here a record that's ended says nothing.
+    for minor in await mc.resolve_minor_recipients(db, barn_id=barn_id, user_ids=[uid]):
+        if minor.get("minor_status") in known and await _still_live(db, minor.get("student_profile_id")):
+            return True
+    return False
+
+
+async def _still_live(db, student_profile_id: Optional[str]) -> bool:
+    """A resolved minor's profile, read again. A stand-in with no profile came from the account or a rider row, read above."""
+    from core import minor_communication as mc
+    from core.rider_access import is_live_record
+    profile = await db[mc.STUDENT_PROFILE_COLLECTION].find_one({"id": student_profile_id}, {"_id": 0}) if student_profile_id else None
+    return bool(profile) and is_live_record(profile)
 
 
 # FF-07-R001 (founder C27): who on an owner record acts as the horse's owner.
 RECORD_PEOPLE_FIELDS = ("user_id", "owner_user_id", "linked_user_id", "user_ids")
+
+
+async def people_behind(db, owner_ids: List[Any]) -> List[str]:
+    """The people these owner ids mean, for telling them: an owner record is its own people, never a payer or account
+    linked to it (founder B7-5), and an id with no account behind it reaches nobody."""
+    people = {i for i in owner_ids if isinstance(i, str) and i}
+    for record in await db.owners.find({"id": {"$in": sorted(people)}}, {"_id": 0, "id": 1, **{f: 1 for f in RECORD_PEOPLE_FIELDS}}).to_list(50):
+        people.discard(record.get("id"))
+        for field in RECORD_PEOPLE_FIELDS:
+            value = record.get(field)
+            people.update(v for v in (value if isinstance(value, list) else [value]) if isinstance(v, str) and v)
+    rows = await db.users.find({"id": {"$in": sorted(people)}}, {"_id": 0, "id": 1}).to_list(200)
+    return sorted(r["id"] for r in rows)
 
 
 async def _on_owner_record(db, uid: str, horse: Dict[str, Any]) -> bool:
@@ -233,6 +354,52 @@ async def _on_owner_record(db, uid: str, horse: Dict[str, Any]) -> bool:
     found = await db.owners.find_one({"id": {"$in": named}, "$or": [{f: uid} for f in RECORD_PEOPLE_FIELDS]},
                                      {"_id": 0, "id": 1})
     return bool(found)
+
+
+async def owner_writes_closed(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Founder C103: a lease stands by itself; an owner's request needs an adult. A verified guardian isn't an owner
+    here. Someone on an owner record has no write through ``may_write_as_owner``, so an adult there is read by age."""
+    from core import care_item_instructions as cii
+    from core.provider_lessee_reads import is_active_lessee
+    if await is_active_lessee(db, user, horse):
+        return False
+    if is_owner_of(user, horse):
+        return not await may_write_as_owner(db, user, horse)
+    barn_id = horse.get("barn_id") or ""
+    from core import hlc_features  # read when used: harnesses stub core modules
+    if not hlc_features.enabled(hlc_features.GUARDIAN_NEVER_MINOR):
+        if not await _on_owner_record(db, user.get("id"), horse) or not await known_minor(db, user.get("id"), barn_id):
+            return False
+        # Someone of unknown age may be an adult, and a guardian acts for their ward. A known minor doesn't, for anyone.
+        return await _known_minor(db, user.get("id"), barn_id) \
+            or not await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+    on_record = await _on_owner_record(db, user.get("id"), horse)
+    guards = await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+    if not on_record and not guards:
+        return False
+    # A known minor acts for nobody, a guardian link included. Someone of unknown age may be an adult, and a guardian acts
+    # for their ward.
+    return await _known_minor(db, user.get("id"), barn_id) \
+        or (on_record and not guards and await known_minor(db, user.get("id"), barn_id))
+
+
+async def asks_from_an_owner_record(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """For a request gate that reads the horse's own fields: an adult on an owner record owns it too (FF-07-R001). A minor
+    there is refused here, with the reason, so an editor refuses before it claims a receipt (C103)."""
+    if not await _on_owner_record(db, user.get("id"), horse):
+        return False
+    if await known_minor(db, user.get("id"), horse.get("barn_id") or ""):
+        raise HTTPException(403, MINOR_OWNER_MESSAGE)
+    return True
+
+
+async def owner_record_clauses(db, uid: Optional[str]) -> List[Dict[str, Any]]:
+    """``_on_owner_record`` as a query on the horses collection, for a list that matches the page it opens."""
+    if not uid:
+        return []
+    records = await db.owners.find({"$or": [{f: uid} for f in RECORD_PEOPLE_FIELDS]}, {"_id": 0, "id": 1}).to_list(100)
+    ids = [r["id"] for r in records if r.get("id")]
+    return [{f: {"$in": ids}} for f in ("owner_id", "primary_owner_id", "secondary_owner_ids")] if ids else []
 
 
 async def acts_as_owner(db, user: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> bool:
@@ -342,11 +509,21 @@ def _history(entry_type: str, actor_id: Optional[str], now: datetime, **extra) -
     return {"at": iso(now), "event": entry_type, "actor_user_id": actor_id, **extra}
 
 
+def agreement_required() -> bool:
+    """FF-07-R002 (founder, 31 Oct): with ``lease_agreement_activation`` on, a new lease starts when its
+    agreement is signed (a completed DocuSign envelope, or a signed copy management marks in effect)."""
+    from core import hlc_features
+    return hlc_features.enabled(hlc_features.LEASE_AGREEMENT_ACTIVATION)
+
+
 def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: str,
               grantee_user_id: Optional[str], grantee_email: Optional[str], ends_at: Optional[str],
-              note: Optional[str], now: datetime, terms: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+              note: Optional[str], now: datetime, terms: Optional[Dict[str, Any]] = None,
+              awaiting_agreement: bool = False) -> Dict[str, Any]:
     ts = iso(now)
-    status = STATUS_ACTIVE if grantee_user_id else STATUS_PENDING
+    # Awaiting its agreement, a lease stays pending (it gives nothing) even when the lessee has an account; every
+    # check that treats a pending grant as open (offboarding, account end, transfers) keeps treating it so.
+    status = STATUS_ACTIVE if grantee_user_id and not awaiting_agreement else STATUS_PENDING
     lease_terms = _stamped_terms(terms, grantor.get("id"), now)
     return {
         "id": new_id(),
@@ -373,6 +550,7 @@ def new_grant(*, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_kind: s
         "revoke_reason": None,
         "lease_terms": lease_terms,
         "lease_terms_version": 1 if lease_terms else 0,
+        **({"awaiting_agreement": True, "agreement": None} if awaiting_agreement else {}),
     }
 
 
@@ -393,7 +571,17 @@ def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any
         "granted_by_role", "scope", "starts_at", "ends_at", "note", "created_at", "updated_at", "activated_at",
         "revoked_at", "revoked_by_user_id", "revoke_reason", "history", "lease_terms")}
     out["lease_terms_version"] = grant.get("lease_terms_version") or 0
+    out["agreement"] = agreement_view(grant.get("agreement"))
+    # FF-07-R002 slice B: the lease's own rights, requirements and the owner's show-organizer agreement.
+    out["lease_terms_v2"] = grant.get("lease_terms_v2")
+    out["lease_terms_v2_version"] = grant.get("lease_terms_v2_version") or 0
+    # Founder (3 Nov): staff may draft the terms; the owner approves the exact version before the agreement goes out.
+    out["lease_terms_v2_owner_approved"] = terms_v2_owner_approved(grant)
+    disclosure = grant.get("show_disclosure") or {}
+    out["show_disclosure"] = {k: disclosure.get(k) for k in ("agreed_at", "version")} if disclosure else None
     out["status"] = effective_status(grant, now)
+    # Only a lease still pending awaits its agreement; a revoked one keeps the flag but no longer waits.
+    out["awaiting_agreement"] = bool(grant.get("awaiting_agreement")) and out["status"] == STATUS_PENDING
     return out
 
 
@@ -464,7 +652,7 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
     doc = new_grant(horse=horse, grantor=grantor, grantor_kind=grantor_kind,
                     grantee_user_id=(grantee or {}).get("id"),
                     grantee_email=grantee_email or (grantee or {}).get("email"),
-                    ends_at=ends_at, note=note, now=current, terms=terms)
+                    ends_at=ends_at, note=note, now=current, terms=terms, awaiting_agreement=agreement_required())
     staged = await insert_grant_pending(db, COLLECTION, doc)
     if doc["status"] == STATUS_ACTIVE:
         await _add_to_horse(db, horse["id"], doc["grantee_user_id"])
@@ -475,6 +663,7 @@ async def grant(db, *, horse: Dict[str, Any], grantor: Dict[str, Any], grantor_k
         metadata={"horse_id": horse.get("id"), "grantee_user_id": doc["grantee_user_id"],
                   "grantee_email_domain": (doc["grantee_email"].split("@")[-1] if doc["grantee_email"] else None),
                   "granted_by_role": grantor_kind, "status": doc["status"], "ends_at": ends_at,
+                  **({"awaiting_agreement": True} if doc.get("awaiting_agreement") else {}),
                   **_terms_audit(doc["lease_terms"])},
     )
     return doc
@@ -509,6 +698,10 @@ def lessee_view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[s
     out = view(grant, now)
     out["history"] = [{k: v for k, v in h.items() if k not in ("lease_terms", "previous_lease_terms")}
                       for h in (out.get("history") or [])]
+    if out.get("agreement"):
+        out["agreement"] = {k: v for k, v in out["agreement"].items() if k != "marked_by_user_id"}
+    if out.get("lease_terms_v2"):
+        out["lease_terms_v2"] = {k: v for k, v in out["lease_terms_v2"].items() if k != "recorded_by_user_id"}
     return out
 
 
@@ -527,7 +720,8 @@ async def record_terms(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], 
         _history("terms_recorded", actor.get("id"), current, lease_terms=stamped,
                  previous_lease_terms=grant_row.get("lease_terms"))]
     guard = {"id": grant_row["id"], "status": grant_row.get("status"),
-             "lease_terms_version": grant_row.get("lease_terms_version")}
+             "lease_terms_version": grant_row.get("lease_terms_version"),
+             "lease_terms_v2_version": grant_row.get("lease_terms_v2_version")}
     if not await db[COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
         raise TermsConflict("This grant changed since you opened it. Reload and try again.")
     result = await access_update(db, COLLECTION, guard,
@@ -561,6 +755,7 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
         final_result={"id":grant_row["id"],"status":STATUS_REVOKED} if final and not grant_row.get("grantee_user_id") else None,
     )
     await _remove_from_horse(db, grant_row["horse_id"], grant_row.get("grantee_user_id"))
+    await _end_lease_rides(db, grant_row.get("id"), current)
     await audit.record(
         action="leasee_grant.revoked", user=actor, request=request, barn_id=grant_row.get("barn_id"),
         resource_type="horse_access_grant", resource_id=grant_row["id"],
@@ -570,12 +765,182 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
-async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
-    """Called when an account is created or accepts a barn invite: every
-    pending grant addressed to this email, on a horse in this user's barn,
-    becomes active. Returns the number activated."""
+def terms_v2_owner_approved(grant: Dict[str, Any]) -> bool:
+    version = grant.get("lease_terms_v2_version") or 0
+    return bool(version) and grant.get("lease_terms_v2_owner_approved_version") == version
+
+
+async def approve_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], expected_version: Optional[int],
+                           agree_show_disclosure: Optional[bool] = None, request=None,
+                           now: Optional[datetime] = None) -> Dict[str, Any]:
+    """The owner approves the terms as they stand (the caller checks the actor is the owner); the agreement can then
+    go out. Compare-and-set on the awaiting state and the version the owner read."""
+    current = now or now_utc()
+    version = grant_row.get("lease_terms_v2_version") or 0
+    if not version or (expected_version is not None and expected_version != version):
+        raise TermsConflict("These lease terms changed since you opened them. Reload and try again.")
+    if grant_row.get("status") != STATUS_PENDING or not grant_row.get("awaiting_agreement"):
+        raise TermsConflict("The lease terms are fixed once its agreement is signed; a change needs a new lease.")
+    guard = {"id": grant_row["id"], "status": STATUS_PENDING, "awaiting_agreement": True,
+             "lease_terms_v2_version": version, "lease_terms_version": grant_row.get("lease_terms_version")}
+    if not await db[COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
+        raise TermsConflict("This lease changed since you opened it. Reload and try again.")
+    history = list(grant_row.get("history") or []) + [
+        _history("lease_terms_v2_approved", actor.get("id"), current, version=version,
+                 **({"show_disclosure_agreed": agree_show_disclosure} if agree_show_disclosure is not None else {}))]
+    update = {"lease_terms_v2_owner_approved_version": version, "history": history, "updated_at": iso(current)}
+    if agree_show_disclosure is True:
+        from core import lease_terms
+        update["show_disclosure"] = {"agreed_at": iso(current), "agreed_by_user_id": actor.get("id"),
+                                     "version": lease_terms.DISCLOSURE_VERSION}
+    elif agree_show_disclosure is False:
+        update["show_disclosure"] = None
+    result = await access_update(db, COLLECTION, guard, {"$set": update})
+    if result is not None and not getattr(result, "matched_count", 1):   # changed between the read and the write
+        raise TermsConflict("This lease changed since you opened it. Reload and try again.")
+    await audit.record(action="leasee_grant.lease_terms_v2_approved", user=actor, request=request,
+                       barn_id=grant_row.get("barn_id"), resource_type="horse_access_grant", resource_id=grant_row["id"],
+                       metadata={"horse_id": grant_row.get("horse_id"), "version": version,
+                                 **({"show_disclosure_agreed": agree_show_disclosure}
+                                    if agree_show_disclosure is not None else {})})
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
+
+
+async def record_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], terms: Dict[str, Any],
+                          expected_version: Optional[int], agree_show_disclosure: Optional[bool] = None,
+                          actor_is_owner: bool = False, request=None, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """FF-07-R002 slice B: record the lease's own rights and requirements (already cleaned by core/lease_terms) while
+    it awaits its agreement; the lessee accepts them by signing it. Compare-and-set on the awaiting state and the
+    terms version. ``agree_show_disclosure`` records the owner's agreement that a show organizer receives their name
+    and contact (the caller checks the actor is the owner)."""
+    from core import lease_terms
+    current = now or now_utc()
+    version = grant_row.get("lease_terms_v2_version") or 0
+    if expected_version is not None and expected_version != version:
+        raise TermsConflict("These lease terms changed since you opened them. Reload and try again.")
+    if grant_row.get("status") != STATUS_PENDING or not grant_row.get("awaiting_agreement"):
+        raise TermsConflict("The lease terms are fixed once its agreement is signed; a change needs a new lease.")
+    stamped = {**terms, "recorded_at": iso(current), "recorded_by_user_id": actor.get("id")}
+    # An owner's own terms are approved as written; a draft by staff (a trainer brokering the lease, or management)
+    # waits for the owner's approval (founder, 3 Nov).
+    update = {"lease_terms_v2": stamped, "lease_terms_v2_version": version + 1, "updated_at": iso(current),
+              "lease_terms_v2_owner_approved_version": version + 1 if actor_is_owner else None,
+              "history": list(grant_row.get("history") or []) + [
+                  _history("lease_terms_v2_recorded", actor.get("id"), current, version=version + 1,
+                           owner_approved=actor_is_owner)]}
+    changes: Dict[str, Any] = {"$set": update}
+    if agree_show_disclosure is True:
+        update["show_disclosure"] = {"agreed_at": iso(current), "agreed_by_user_id": actor.get("id"),
+                                     "version": lease_terms.DISCLOSURE_VERSION}
+    elif agree_show_disclosure is False:
+        update["show_disclosure"] = None   # the owner withdraws the agreement before signing
+    guard = {"id": grant_row["id"], "status": STATUS_PENDING, "awaiting_agreement": True,
+             "lease_terms_v2_version": grant_row.get("lease_terms_v2_version"),
+             "lease_terms_version": grant_row.get("lease_terms_version")}
+    if not await db[COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
+        raise TermsConflict("This lease changed since you opened it. Reload and try again.")
+    result = await access_update(db, COLLECTION, guard, changes)
+    if result is not None and not getattr(result, "matched_count", 1):
+        raise TermsConflict("This lease changed since you opened it. Reload and try again.")
+    rights, needs = terms.get("rights") or {}, terms.get("requirements") or {}
+    await audit.record(
+        action="leasee_grant.lease_terms_v2_recorded", user=actor, request=request, barn_id=grant_row.get("barn_id"),
+        resource_type="horse_access_grant", resource_id=grant_row["id"],
+        metadata={"horse_id": grant_row.get("horse_id"), "version": version + 1,
+                  "riding": (rights.get("riding") or {}).get("mode"), "lessons": rights.get("lessons"),
+                  "compete_and_haul": rights.get("compete_and_haul"),
+                  **({"care_requests": rights["care_requests"]} if "care_requests" in rights else {}),
+                  "cost_categories": (needs.get("costs") or {}).get("categories"),
+                  "show_disclosure_agreed": bool(agree_show_disclosure)},
+    )
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
+
+
+AGREEMENT_KINDS = ("docusign", "signed_copy")
+
+
+def agreement_view(agreement: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """What a reader sees of the agreement that started a lease: its kind and when, never a file location."""
+    if not agreement:
+        return None
+    return {k: agreement.get(k) for k in ("kind", "in_effect_at", "document_id", "request_id", "marked_by_user_id",
+                                          "lease_terms_v2_version")
+            if agreement.get(k) is not None}
+
+
+async def ensure_lessee_on_horse(db, grant_row: Dict[str, Any]) -> None:
+    """Puts a started lease's lessee on the horse; safe to repeat (a retry after an interrupted start heals it)."""
+    if grant_row.get("status") == STATUS_ACTIVE and grant_row.get("grantee_user_id"):
+        await _add_to_horse(db, grant_row["horse_id"], grant_row["grantee_user_id"])
+
+
+class AgreementConflict(ValueError):
+    """The grant is not awaiting an agreement (already started, revoked or ended)."""
+
+
+async def mark_agreement_in_effect(db, *, grant_row: Dict[str, Any], agreement: Dict[str, Any],
+                                   actor: Optional[Dict[str, Any]], request=None,
+                                   now: Optional[datetime] = None) -> Dict[str, Any]:
+    """FF-07-R002: the lease's agreement is signed. A lease awaiting its agreement starts now if the lessee has an
+    account, and otherwise when they join (``activate_pending_grants``). Compare-and-set on the awaiting state, so
+    a repeated signal, or one arriving after a revoke, changes nothing; it raises AgreementConflict instead."""
+    if agreement.get("kind") not in AGREEMENT_KINDS:
+        raise ValueError("unknown agreement kind")
+    current = now or now_utc()
+    ends = parse_iso(grant_row.get("ends_at"))
+    if ends and ends <= current:
+        raise AgreementConflict("This lease's end date has passed; grant a new lease instead.")
+    grantee = grant_row.get("grantee_user_id")
+    starts = bool(grantee)
+    record = {**agreement, "in_effect_at": iso(current)}
+    history = list(grant_row.get("history") or []) + [
+        _history("agreement_in_effect", (actor or {}).get("id"), current, kind=agreement["kind"],
+                 status=STATUS_ACTIVE if starts else STATUS_PENDING)]
+    # The terms version rides in the guard so a terms write meanwhile is never dropped from the history.
+    guard = {"id": grant_row["id"], "status": STATUS_PENDING, "awaiting_agreement": True,
+             "lease_terms_version": grant_row.get("lease_terms_version"),
+             "lease_terms_v2_version": grant_row.get("lease_terms_v2_version")}
+    if grant_row.get("lease_terms_v2"):
+        # The lessee accepts by signing, so the agreement must carry exactly the terms the owner approved and that
+        # went out with it; anything else (terms changed after sending, never approved) does not start the lease.
+        version = grant_row.get("lease_terms_v2_version")
+        if not terms_v2_owner_approved(grant_row):
+            raise AgreementConflict("The owner has not approved the current lease terms.")
+        if "terms_version_sent" in agreement and agreement.get("terms_version_sent") != version:
+            raise AgreementConflict("The lease terms changed after this agreement went out; send it again.")
+        record["lease_terms_v2_version"] = version
+        record.pop("terms_version_sent", None)
+    update = {"awaiting_agreement": False, "agreement": record, "history": history, "updated_at": iso(current)}
+    if starts:
+        update.update(status=STATUS_ACTIVE, activated_at=iso(current))
+    guard = {**guard, "grantee_user_id": grantee}
+    if not await db[COLLECTION].find_one(guard, {"_id": 0, "id": 1}):
+        raise AgreementConflict("This lease is not awaiting its agreement. Reload it.")
+    result = await access_update(db, COLLECTION, guard, {"$set": update})
+    if result is not None and not getattr(result, "matched_count", 1):  # changed between the read and the write
+        raise AgreementConflict("This lease is not awaiting its agreement. Reload it.")
+    if starts:
+        await _add_to_horse(db, grant_row["horse_id"], grantee)
+    await audit.record(
+        action="leasee_grant.agreement_in_effect", user=actor, actor_role=None if actor else "system",
+        request=request, barn_id=grant_row.get("barn_id"), resource_type="horse_access_grant",
+        resource_id=grant_row["id"],
+        metadata={"horse_id": grant_row.get("horse_id"), "grantee_user_id": grantee, "kind": agreement["kind"],
+                  "started": starts},
+    )
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
+
+
+async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None,
+                                  via_invite: bool = False) -> int:
+    """Called when an account verifies its email, joins a barn or accepts a barn invite: every pending grant addressed
+    to this email, on a horse in this user's barn, becomes active. Returns the number activated. An account whose email
+    isn't verified gets nothing yet (``config.inbox_proven``); ``via_invite``: accepting an emailed invite proves it."""
+    from core.config import inbox_proven
     email = (user.get("email") or "").strip().lower()
     if not email or not is_lessee_role(user):
+        return 0
+    if not via_invite and not inbox_proven(user):
         return 0
     current = now or now_utc()
     rows = await db[COLLECTION].find(
@@ -584,6 +949,11 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
     ).to_list(200)
     activated = 0
     for row in rows:
+        if row.get("awaiting_agreement"):
+            # FF-07-R002: the account names the lessee; the lease still starts only with its signed agreement.
+            await access_update(db, COLLECTION, {"id": row["id"], "status": STATUS_PENDING, "grantee_user_id": None},
+                                {"$set": {"grantee_user_id": user.get("id"), "updated_at": iso(current)}})
+            continue
         history = list(row.get("history") or []) + [_history("activated", user.get("id"), current, via="account")]
         await access_update(db, COLLECTION,
             {"id": row["id"]},
@@ -598,6 +968,23 @@ async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[dat
         )
         activated += 1
     return activated
+
+
+async def _end_lease_rides(db, lease_id: Optional[str], now: datetime) -> None:
+    """FF-07-R002: the lease's planned rides still to come, and its open show requests and approvals, end with it.
+    Never fails the revoke or the expiry it follows: an error is logged, and a later pass (each step is safe to
+    repeat) finishes the job."""
+    import logging
+    try:
+        from core import planned_rides
+        await planned_rides.end_lease_rides(db, lease_id=lease_id, now=now)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("ending the planned rides of lease %s failed", lease_id, exc_info=True)
+    try:
+        from core import show_approvals
+        await show_approvals.end_lease_approvals(db, lease_id=lease_id, now=now)
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).warning("ending the show approvals of lease %s failed", lease_id, exc_info=True)
 
 
 async def run_expiry_pass(db, *, barn_id: Optional[str] = None, now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -616,6 +1003,7 @@ async def run_expiry_pass(db, *, barn_id: Optional[str] = None, now: Optional[da
         await access_update(db, COLLECTION,
             {"id": row["id"]}, {"$set": {"status": STATUS_EXPIRED, "history": history, "updated_at": iso(current)}})
         await _remove_from_horse(db, row["horse_id"], row.get("grantee_user_id"))
+        await _end_lease_rides(db, row.get("id"), current)
         await audit.record(
             action="leasee_grant.expired", actor_role="system", barn_id=row.get("barn_id"),
             resource_type="horse_access_grant", resource_id=row["id"],
@@ -669,6 +1057,13 @@ async def active_lessee_ids(db, horse: Dict[str, Any], now: Optional[datetime] =
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     people = await db.users.find({"id": {"$in": sorted(ids)}}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1}).to_list(len(ids))
     return sorted(p["id"] for p in people if is_lessee_role(p) and principal_is_current(p))
+
+
+async def awaiting_grants_for_user(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """FF-07-R002: leases addressed to this person that wait for their signed agreement."""
+    return await db[COLLECTION].find(
+        {"grant_type": GRANT_TYPE, "grantee_user_id": user.get("id"), "status": STATUS_PENDING,
+         "awaiting_agreement": True}, {"_id": 0}).to_list(200)
 
 
 async def active_grants_for_user(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List[Dict[str, Any]]:

@@ -74,6 +74,29 @@ def admission_query(barn_id, day, *, exclude_record_id=None, source_request_id=N
     return query
 
 
+def refusal_text(conflict):
+    """What the person reads. It says what is true and tells nobody to change times, because a row on the board can't.
+    It never names the other block: this text reaches people who see that block only as Unavailable."""
+    reason, capacity = conflict.get('reason'), conflict.get('capacity') or {}
+    overlaps = conflict.get('overlaps') or []
+    if reason == 'times_unknown':
+        if any(row.get('times_unknown') for row in overlaps):
+            return "Another block in this arena that day has no usable times, so this one can't be checked."
+        return "This block's start or end time is missing or out of order."
+    if reason == 'capacity_not_configured':
+        return 'This overlaps another block, and this arena has no usable limit for sharing.'
+    if capacity.get('peak_count', 0) > capacity.get('limit', float('inf')):
+        return f"This goes over this arena's limit of {capacity['limit']}."
+    unchecked = "this arena's limit can't be checked because a count or a time is missing."
+    if capacity.get('unknown_count'):
+        return f'This overlaps another block, and {unchecked}' if overlaps else unchecked[0].upper() + unchecked[1:]
+    return 'This overlaps another block in this arena.' if overlaps else "This goes over this arena's limit."
+
+
+def refused(conflict):
+    return HTTPException(409, {'code': 'calendar_conflict_review_required', 'message': refusal_text(conflict), **conflict})
+
+
 async def classify(db, barn_id, data, session, *, exclude_record_id=None, source_request_id=None, previous=None):
     from routes.backlog import _classify_arena_conflicts
     query = admission_query(barn_id, data.get('date'), exclude_record_id=exclude_record_id,
@@ -94,7 +117,7 @@ async def classify(db, barn_id, data, session, *, exclude_record_id=None, source
         rows = arena_resources.with_resource_limit(rows, data)
     conflict = _classify_arena_conflicts(data, rows, exclude_record_id=exclude_record_id)
     if conflict['requires_review']:
-        raise HTTPException(409, {'code': 'calendar_conflict_review_required', **conflict})
+        raise refused(conflict)
     return {**data, 'conflict_state': conflict['state'], 'conflict_details': conflict}
 
 

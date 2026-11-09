@@ -115,8 +115,9 @@ ACTIONS: Tuple[Action, ...] = (
            ("care_plan_changes", "horse_care_profiles", "owner_updates", "horse_ledger_audit")),
     Action("care_profile_edit", "FF-08", ("FF-08-R001", "FF-08-R002"), "Edit the horse care profile", CURRENT,
            _r("PATCH /api/horse-ledger/{horse_id}/care-profile",
-              "POST /api/editor-commands/care_editor_profile/save"),
-           "horse_ledger._require_profile_writer: admin or barn_manager, horse in the barn; with FACILITY_FEATURES=turnout_plans, core.care_plan_authority (turnout_plans authority) may change only the turnout group and turnout location (FF-08-R002, QR-094 of 7 Oct 2026)",
+              "POST /api/editor-commands/care_editor_profile/save",
+              "POST /api/horse-ledger/{horse_id}/ledger-had/dismiss"),
+           "horse_ledger._require_profile_writer: admin or barn_manager, horse in the barn; with FACILITY_FEATURES=turnout_plans, core.care_plan_authority (turnout_plans authority) may change only the turnout group and turnout location (FF-08-R002, QR-094 of 7 Oct 2026); dismissing a C72 \"Care Ledger had\" note: barn_scope.is_barn_management, horse in the barn, C72 on (404 otherwise)",
            ("horse_care_profiles", "horse_ledger_audit")),
     Action("care_equipment", "FF-08", ("FF-08-R001",), "Record horse equipment and gear", CURRENT,
            _r("POST /api/horse-ledger/{horse_id}/equipment",
@@ -162,6 +163,26 @@ ACTIONS: Tuple[Action, ...] = (
            reason="Not built yet. A new assignment is the only versioned change planned; revision and "
                   "retirement need their own participating writer.",
            prerequisites=("instruction_revision_writer", "identity_care_authority")),
+    Action("instruction_review", "FF-08", ("FF-08-R005",), "Review a changed care instruction", HELD,
+           reason="Off here. A care-plan change is recorded and audited; workers are not asked to review it.",
+           prerequisites=("environment_switch",), switch="core.care_instruction_reviews",
+           switched_routes=_r("GET /api/care/instruction-reviews/mine",
+                              "GET /api/care/instruction-reviews/horses/{horse_id}",
+                              "POST /api/care/instruction-reviews/horses/{horse_id}/review"),
+           switched_authority="mine and review: barn staff (barn_scope.require_barn_staff), only their own need; "
+                              "a horse's status: barn management or a trainer (barn_scope.require_barn_lead)",
+           switched_writers=("care_instruction_heads", "care_instruction_changes", "care_instruction_reviews",
+                             "notifications", "audit_log"),
+           on_note="A material change (a staff-executed care-profile field changed through a care-plan change or "
+                   "the care-profile edit, or stall rest started or ended) takes the horse's next version and asks "
+                   "each current worker on its open tasks due in the next 7 days, never the author, to review that "
+                   "version, shown every change since they last reviewed. A newer change supersedes open needs; "
+                   "reviewing an older version is refused. A shift handoff, task completion or other acknowledgement "
+                   "never closes a need. Founder C65 (3 Nov): while a worker has an open need for an urgent version, "
+                   "task completion refuses to record that horse's tasks as done or partly done for them "
+                   "(409 instruction_review_required); a routine need never blocks. In-app only: an urgent change "
+                   "also tells barn management; no SMS (FD-53) and no response time. Kept per horse and barn; a "
+                   "removed custodian is never asked or shown."),
     Action("ai_checklist_apply", "FF-08", ("FF-08-R007",), "Apply an AI checklist to the care plan", HELD,
            reason="Held. AI checklist drafts stay private for human review; applying one to a care plan "
                   "is not available.",
@@ -254,7 +275,8 @@ ACTIONS: Tuple[Action, ...] = (
     # ---------------- FF-10 clinical ----------------
     Action("medication_order", "FF-10", ("FF-10-R001",), "Record a medication order", CURRENT,
            _r("POST /api/medications"),
-           "care._reject_provider_care_write: barn staff only, no provider writes; horse in scope",
+           "medication_orders.require_order_writer: barn staff only, no provider writes; horse in scope "
+           "(one path for the route and an accepted provider recommendation, 20b)",
            ("medications",)),
     Action("medication_administration", "FF-10", ("FF-10-R002", "FF-10-R003"),
            "Log, amend or void a medication administration", CURRENT,
@@ -304,6 +326,7 @@ ACTIONS: Tuple[Action, ...] = (
            reason="Off here. A provider visit is requested horse by horse from the provider visits page.",
            prerequisites=("environment_switch",), switch="core.care_group_visits",
            switched_routes=_r("POST /api/care/group-visits", "GET /api/care/group-visits",
+                              "GET /api/care/group-visits/providers",
                               "GET /api/care/group-visits/{gid}", "PATCH /api/care/group-visits/{gid}",
                               "PUT /api/care/group-visits/{gid}/roster/{horse_id}",
                               "DELETE /api/care/group-visits/{gid}/roster/{horse_id}",
@@ -326,6 +349,51 @@ ACTIONS: Tuple[Action, ...] = (
                    "provider_visit_prep.list_for_horse, with missing arrangements shown. Care's own notices are "
                    "in-app only: sign-up opening to the owner side of roster horses, a late sign-up to "
                    "management; every notice about the visit itself is Providers'."),
+    Action("rehab_limits", "FF-10", ("FF-10-R007",),
+           "Revise stall-rest restrictions and review rehab steps over their limits", HELD,
+           reason="Off here. Stall-rest restrictions are set when the order starts; a rehab step is recorded "
+                  "without being checked against them.",
+           prerequisites=("environment_switch",), switch="core.care_rehab_limits",
+           switched_routes=_r("PATCH /api/horses/{horse_id}/stall-rest/restrictions",
+                              "GET /api/care/rehab-flags", "POST /api/care/rehab-flags/{flag_id}/resolve"),
+           switched_authority="restrictions: require_capability('stall_rest:manage'), horse in the barn, never a "
+                              "horse whose owner removed the caller; review items: barn management or a trainer "
+                              "(barn_scope.require_barn_lead), fenced the same way",
+           switched_writers=("stall_rest_orders", "horses", "care_rehab_flags", "task_completions", "notifications",
+                             "audit_log"),
+           on_note="A revision is a new version of the order's restrictions, written only over the version read, "
+                   "with who, when and why kept, and is a material change for review (FF-08-R005). A rehab task's "
+                   "own limits (activity, minutes, surface, notes) are set only by whoever manages stall rest. A "
+                   "rehab or turnout task shows the limits in force when it is read. A rehab step recorded over its "
+                   "limits, or against an older version, is recorded and flagged for barn management, never "
+                   "refused; nothing clears a restriction or certifies fitness. While an order is open the horse "
+                   "edit does not change the horse's status."),
+    Action("document_review", "FF-10", ("FF-10-R007",), "Review an uploaded horse document", HELD,
+           reason="Off here. A horse document is listed as soon as it is uploaded; its dates are optional and no one "
+                  "is asked to review it.",
+           prerequisites=("environment_switch",), switch="core.care_document_review",
+           switched_routes=_r("GET /api/documents/review-queue",
+                              "POST /api/editor-commands/document_editor_review/accept",
+                              "GET /api/editor-commands/document_editor_review/accept/{request_id}",
+                              "GET /api/horses/{horse_id}/health-review-grant",
+                              "PUT /api/horses/{horse_id}/health-review-grant",
+                              "GET /api/care/review-delegates",
+                              "PUT /api/care/review-delegates/{delegate_id}"),
+           switched_authority="care_document_review.may_review, per horse, in the barn now: the barn owner and admin "
+                              "while the owner's grant is in force, a manager or trainer they delegated to under the same "
+                              "grant, a trainer on a horse enrolled with them, and, with FACILITY_FEATURES=trainer_authority on, a "
+                              "trainer the horse's owner or a minor owner's guardian authorized directly as their client; "
+                              "never a provider, never the horse's owner, never a "
+                              "horse whose owner removed the reader. The health-records review grant: given and withdrawn "
+                              "under leasee_grants.owner_standing or by a minor owner's verified guardian, never by a "
+                              "minor, read by the owner side and barn management.",
+           switched_writers=("horse_documents", "horse_health_review_grants", "horse_health_review_delegations",
+                             "trainer_horse_grants", "audit_log"),
+           on_note="An upload gives the date the document was issued, and its expiry date or that the expiry is unknown. "
+                   "A new upload waits for review in the barn's queue. Accepting records who reviewed it, when, and the "
+                   "version accepted; it never changes the document's status, and decline and revoke work as before. "
+                   "Accepting means the document was received and its dates are recorded, not a clinical conclusion. "
+                   "Documents uploaded before the switch read \"not reviewed\" and are not queued."),
     Action("emergency_authorization", "FF-10", ("FF-10-R008",), "Save the owner's emergency vet authorization",
            CURRENT,
            _r("POST /api/editor-commands/care_editor_emergency/save"),
@@ -359,7 +427,7 @@ ACTIONS: Tuple[Action, ...] = (
            on_note="All three views list the same occurrences from one read (also FF-21-R010's views). A horse's "
                    "location is its stall or active turnout; a planned turnout is shown as a plan, and no stall is "
                    "made up."),
-    Action("typed_owner_requests", "FF-11", ("FF-11-R002", "FF-11-R007", "FF-11-R008"),
+    Action("typed_owner_requests", "FF-11", ("FF-11-R002", "FF-11-R004", "FF-11-R007", "FF-11-R008"),
            "Ask the barn for a care change, a service or a visibility change", HELD,
            reason="Off here. Owners send a simple care request from the horse's care page.",
            prerequisites=("environment_switch",), switch="core.care_owner_requests",
@@ -370,17 +438,28 @@ ACTIONS: Tuple[Action, ...] = (
                               "POST /api/horses/{horse_id}/care-requests/{rid}/cancel",
                               "GET /api/horses/{horse_id}/care-requests/{rid}/messages",
                               "GET /api/horses/{horse_id}/care-requests/{rid}/messages/draft",
-                              "POST /api/horses/{horse_id}/care-requests/{rid}/messages"),
+                              "POST /api/horses/{horse_id}/care-requests/{rid}/messages",
+                              "POST /api/horses/{horse_id}/care-requests/{rid}/end-review",
+                              "GET /api/care-requests/review-required"),
            switched_authority="submit, receipts and withdraw: the horse's owner, linked owner record or a minor "
-                              "owner's verified guardian (never the minor), on their own requests; read: that "
-                              "owner side's own requests, barn_scope.is_barn_management, or the horse's "
+                              "owner's verified guardian (never the minor), on their own requests; with "
+                              "CARE_LESSEE_CARE_REQUESTS_ENABLED, also a lessee whose lease in effect grants "
+                              "care requests (lease_terms.permits care_request; care change and service only, "
+                              "the owner told of each); read: that "
+                              "owner side's own requests (and a lessee's request relayed to them), "
+                              "barn_scope.is_barn_management, or the horse's "
                               "assigned trainer (leasee_grants.is_assigned_trainer); cancel and messages: "
-                              "management or the assigned trainer (the owner side starting a message is held)",
+                              "management or the assigned trainer (the owner side starting a message is held, and "
+                              "messages about a lessee's request are held); "
+                              "end review of a temporary change and the review-required list: management or "
+                              "the assigned trainer",
            switched_writers=("care_owner_requests", "notifications", "messages"),
            on_note="A request records what was asked and nothing else: no plan change, booking or charge. "
                    "A custom service is shown as not quoted. State notices are in-app only. The barn writes to "
                    "the requester through the shared message path; the owner side starting a message waits "
-                   "on Communications."),
+                   "on Communications. A temporary change shows its phase by its own dates; at the end nothing "
+                   "goes back or is marked done, and the barn records a review (the care plan changes only "
+                   "through its own workflow)."),
     Action("owner_wellness_pulse", "FF-11", ("FF-11-R006",),
            "A dated account of what was recorded about a horse over recent days", HELD,
            reason="Off here. Owners read their horse's recorded care activity on its care page.",
@@ -526,6 +605,12 @@ ACTIONS: Tuple[Action, ...] = (
            "report: any signed-in barn member; escalate and evidence: staff (incident:escalate, "
            "incident:evidence); resolve and preserve: admin, barn_manager or trainer (incident:resolve)",
            ("incidents", "incident_evidence", "notifications")),
+    Action("incident_care_exception", "FF-41", ("FF-41-R002",),
+           "Record the care an incident stopped as not done, with the reason", CURRENT,
+           _r("POST /api/incidents/{incident_id}/care-exceptions",
+              "POST /api/editor-commands/care_editor_incident/care_exception"),
+           "barn staff, under their own task authority; never records the care as done or changes a plan",
+           ("incident_care_exceptions", "task_completions", "tasks", "task_events")),
     Action("safety_stop", "FF-41", ("FF-41-R002",), "Raise or lift a safety stop", CURRENT,
            _r("POST /api/lessons/{lesson_id}/safety-stop", "POST /api/safety-stops/{stop_id}/lift",
               "POST /api/editor-commands/safety_stop_lift/lift"),

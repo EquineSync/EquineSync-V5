@@ -24,46 +24,61 @@ const who = (person) => person?.name || person?.invited_as || (person?.withheld 
 // One entry per person and record: two owners can share a record, so the person is part of the id.
 const entryId = (r) => `${r.source_record}:${r.person?.id || r.person?.invited_as || "none"}`;
 
-export default function HorseRelationshipsPanel({ horseId }) {
+// showUnavailable: where the page asked for this panel, a refused read says so instead of leaving an empty card.
+export default function HorseRelationshipsPanel({ horseId, showUnavailable = false }) {
   const [data, setData] = useState(null);
+  const [failure, setFailure] = useState(null);   // "refused" or "failed"
+  const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let active = true;
     setData(null);
+    setFailure(null);
     api.get(`/horses/${horseId}/relationships`)
       .then((r) => { if (active) setData(r.data); })
-      .catch(() => { if (active) setData(null); });
+      .catch((e) => { if (active) { setData(null); setFailure([403, 404].includes(e?.response?.status) ? "refused" : "failed"); } });
     return () => { active = false; };
-  }, [horseId]);
+  }, [horseId, attempt]);
+  if (failure === "refused" && showUnavailable) {
+    return <p className="text-[13px] text-equine-inkMuted" data-testid="horse-relationships-unavailable">This horse&apos;s relationships aren&apos;t available to you.</p>;
+  }
+  if (failure === "failed" && showUnavailable) {
+    return (
+      <p className="text-[13px] text-equine-inkMuted" data-testid="horse-relationships-failed">
+        This horse&apos;s relationships couldn&apos;t be loaded.{" "}
+        <button type="button" className="underline min-h-[44px]" onClick={() => setAttempt((n) => n + 1)}>Try again</button>
+      </p>
+    );
+  }
   if (!Array.isArray(data?.items)) return null;
   const groups = ORDER.map((type) => [type, data.items.filter((i) => i.type === type)]).filter(([, rows]) => rows.length);
   return (
     <div data-testid="horse-relationships-panel">
       <div className="flex items-baseline justify-between gap-2 mb-2">
         <div className="label-eyebrow">Relationships</div>
-        <div className="text-[11.5px] text-equine-platinum/60" data-testid="horse-relationships-generated">As of {fmtDate(data.generated_at)}</div>
+        <div className="text-[11.5px] text-equine-inkMuted" data-testid="horse-relationships-generated">As of {fmtDate(data.generated_at)}</div>
       </div>
-      {groups.length === 0 && <div className="text-[13px] text-equine-platinum/70">No relationships recorded.</div>}
+      {groups.length === 0 && <div className="text-[13px] text-equine-inkMuted">No relationships recorded.</div>}
       {groups.map(([type, rows]) => (
         <section key={type} className="mb-3" data-testid={`horse-relationships-${type}`}>
-          <h3 className="text-[12px] text-equine-platinum/70 mb-1">{TYPE_LABEL[type] || type}</h3>
+          <h3 className="text-[12px] text-equine-inkMuted mb-1">{TYPE_LABEL[type] || type}</h3>
           <ul className="space-y-1.5">
             {rows.map((r, i) => (
               <li key={`${entryId(r)}#${i}`} className="text-[13px]" data-testid={`horse-relationship-${entryId(r)}`}>
                 <span className="text-equine-ivory">{who(r.person)}</span>
                 {" "}<StatusPill tone={STATUS_TONE[r.status] || "neutral"}>{STATUS_LABEL[r.status] || r.status}</StatusPill>
-                <div className="text-[11.5px] text-equine-platinum/60">
+                <div className="text-[11.5px] text-equine-inkMuted">
                   {r.scope?.length ? `${r.scope.join(", ")}. ` : ""}
                   {r.since ? `Since ${fmtDate(r.since)}. ` : ""}
                   {r.until ? `${r.status === "historical" ? "Ended" : "Until"} ${fmtDate(r.until)}. ` : ""}
                   {r.authority?.length ? `It ${r.authority.map((a) => AUTHORITY_LABEL[a] || a).join(", ")}.` : "It allows nothing now."}
                 </div>
-                {r.note && <div className="text-[11.5px] text-equine-platinum/60">{r.note}</div>}
+                {r.note && <div className="text-[11.5px] text-equine-inkMuted">{r.note}</div>}
               </li>
             ))}
           </ul>
         </section>
       ))}
-      <div className="text-[11.5px] text-equine-platinum/60" data-testid="horse-relationships-notice">{data.notice}</div>
+      <div className="text-[11.5px] text-equine-inkMuted" data-testid="horse-relationships-notice">{data.notice}</div>
     </div>
   );
 }

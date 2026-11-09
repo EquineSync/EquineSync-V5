@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 
 from fastapi import HTTPException
 
-from core import lesson_arena, training_features
-from core.own_lessons import visible_riders
+from core import barn_clock, lesson_arena, training_features
+from core.own_lessons import visible_riders, with_offset
 from core.tenancy import barn_filter, resolve_barn_id
 
 
@@ -56,7 +56,7 @@ async def preparation(db, user, lesson_id):
         row, await lesson_arena.booked_arenas(db, resolve_barn_id(user), [row]), _text(row.get('location_name')))
     facts = {
         'rider_name': _text(current[row['rider_id']].get('full_name')) or 'Rider',
-        'start_time': _time(row.get('start_time')),
+        'start_time': _time(with_offset(row.get('start_time'), await barn_clock.barn_zone(db, resolve_barn_id(user)))),
         'duration_min': row.get('duration_min') if type(row.get('duration_min')) is int and row['duration_min'] > 0 else None,
         'trainer_name': _text(row.get('trainer_name')),
         'horse_name': _text(row.get('horse_name')),
@@ -126,7 +126,7 @@ async def _shared_sources(db, user, rider, facts, questions):
         return {'shared_sources': {'homework': [], 'feedback': [], 'gaps': [
             'A guardian keeps this rider\'s practice list and asks the trainer for them.', *gaps]},
             'ask_trainer': {'available': False, 'reason': 'guardian_asks'}}
-    homework = [{'text': item['text'],
+    homework = [{'text': item['text'], **({'ai_note': item['ai_note']} if item.get('ai_note') else {}),
                  'source': {'kind': 'practice_item', 'id': item['id'], 'text_version': item.get('text_version'),
                             'updated_at': item.get('updated_at')}} for item in view['items']]
     answered = [report for report in view['self_reports'] if report.get('response')]

@@ -51,7 +51,7 @@ export default function HorseEquipmentLinks({ horseId, equipment = [] }) {
 
   return (
     <div className="mt-3 space-y-1.5" data-testid="horse-equipment-links">
-      <div className="text-[10.5px] tracking-[0.18em] uppercase text-equine-platinum/55">Linked tack</div>
+      <div className="text-[10.5px] tracking-[0.18em] uppercase text-equine-inkMuted">Linked tack</div>
       {equipment.map((eq) => {
         const link = links[eq.id];
         return (
@@ -59,8 +59,8 @@ export default function HorseEquipmentLinks({ horseId, equipment = [] }) {
             <span className="text-equine-silver">{eq.label || eq.category}:</span>
             {link ? (link.available
               ? <span>{link.item.name} · {label(link.item.category)} · {link.item.condition ? label(link.item.condition) : "condition not recorded"}</span>
-              : <span className="text-equine-platinum/55">linked item no longer available here</span>)
-              : <span className="text-equine-platinum/55">not linked</span>}
+              : <span className="text-equine-inkMuted">linked item no longer available here</span>)
+              : <span className="text-equine-inkMuted">not linked</span>}
             {(options.length > 0 || Boolean(link)) && (
               <select className="input text-[12px]" value={link?.owner_tack_item_id || ""} disabled={busy}
                 aria-label={`Link ${eq.label || eq.category} to tack`} onChange={(e) => change(eq.id, e.target.value)}>

@@ -19,7 +19,7 @@ FORMS = {
     "correction": {"field", "value", "reason", "evidence"},
     "reconcile": {"sourceId", "reason"},
     "passport": {"passport_number", "registry_name", "microchip_number", "issued_by", "document_url", "notes"},
-    "incident": {"level", "note", "resolution", "evKind", "evText"},
+    "incident": {"level", "note", "resolution", "evKind", "evText", "exTaskId", "exReason", "exSubstitute"},
     "stall_start": {"reason", "review_date", "turnout", "hand_walk_minutes", "restrictions_notes"},
     "stall_end": {"endReason", "outcome"},
     "task_evidence": {"files"},
@@ -155,7 +155,10 @@ async def authorize(db, user, context):
         return
     if name == "miss":
         require_capability(user, "care:acknowledge_miss")
-        if not await db.care_misses.find_one(barn_filter(user, {"id": subject}), {"id": 1}): deny(status=404)
+        from core.horse_scope import fenced_horse_ids  # FD-27: a removed custodian acknowledges nothing for that horse
+        fenced = await fenced_horse_ids(db, user)
+        if not await db.care_misses.find_one(barn_filter(user, {"id": subject, **({"horse_ids": {"$nin": fenced}} if fenced else {})}),
+                                             {"id": 1}): deny(status=404)
         if record is not None: deny(status=422)
         return
     if name == "emergency":
@@ -164,10 +167,11 @@ async def authorize(db, user, context):
         if viewer != VIEWER_OWNER: deny()
     else:
         horse = await db.horses.find_one(horse_read_filter(user, {"id": subject}), {"_id": 0})
-        if not horse or user.get("id") in (horse.get("removed_custodian_user_ids") or []): deny(status=404)
+        from core.horse_ledger_grants import is_removed_custodian
+        if not horse or is_removed_custodian(user, horse): deny(status=404)
         if name == "transfer":
-            from routes.horse_transfers import _is_owner
-            if not _is_owner(user, horse): deny()
+            from core.leasee_grants import may_write_as_owner  # founder C104: a minor's guardian, as POST /horse-transfers
+            if not await may_write_as_owner(db, user, horse): deny()
         elif name in {"correction", "reconcile", "passport"}: require_capability(user, "barn:manage")
         elif name in {"stall_start", "stall_end"}: require_capability(user, "stall_rest:manage")
         elif name == "alert_close":

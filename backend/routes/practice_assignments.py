@@ -23,6 +23,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action=action, user=user, request=request, resource_type=kind, resource_id=resource_id,
                            outcome="success", status_code=200, metadata=metadata, _db=db)
 
+    @router.get("/practice/available")
+    async def practice_available(user=Depends(get_current_user)):
+        _on()
+        return {"available": True}
+
     # FF-16-R001: the rider's profile and context, for staff and the rider's own family.
     @router.get("/riders/{rider_id}/profile")
     async def rider_profile_view(rider_id: str, user=Depends(get_current_user)):
@@ -52,7 +57,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def add_item(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
         _on()
         view = await pa.add_item(db, user, rider_id, body)
-        await _audit("practice_item.added", user, request, "practice_item", view["id"], {"rider_id": rider_id})
+        await _audit("practice_item.added", user, request, "practice_item", view["id"],
+                     {"rider_id": rider_id, "ai_drafted": bool(view.get("ai_drafted"))})
+        return view
+
+    @router.put("/riders/{rider_id}/practice-order")
+    async def reorder(rider_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        view = await pa.reorder(db, user, rider_id, body)
+        await _audit("practice_item.reordered", user, request, "rider", rider_id, {"items": len(body["item_ids"])})
         return view
 
     @router.patch("/practice-items/{item_id}")

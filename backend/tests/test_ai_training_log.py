@@ -2,12 +2,13 @@
 (AI_FEATURES=assistant_training_log). Actual routes and parser with the in-memory DB of the
 care checklist tests; no provider, network or Mongo."""
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 
 import pytest
 from fastapi.testclient import TestClient
 
+from core import ai_training_log
 from core.horse_scope import REMOVED_FIELD
 from services.ai_draft_extractor import normalize_draft_payload
 from test_ai_care_checklists import environment  # noqa: F401  (autouse key setup)
@@ -103,12 +104,25 @@ def test_a_reused_request_id_with_other_words_is_refused(on):
     assert prepare(client, words="Jumping grid, 30 min").status_code == 409
 
 
-@pytest.mark.parametrize("given", [(TODAY + timedelta(days=1)).isoformat(), (TODAY - timedelta(days=61)).isoformat(),
-                                   "2026-02-30", "yesterday", "2026-1-5"])
-def test_a_date_outside_the_window_or_malformed_is_left_empty(on, given):
+def drafted_date(monkeypatch, given):
+    """The date a draft keeps, with the barn's today fixed at 10 Mar 2026: no clock here, in the route or in a test id."""
+    async def fixed(db, barn_id):
+        return date(2026, 3, 10)
+    monkeypatch.setattr(ai_training_log, "_today", fixed)
     _, _, client = setup(extractor=Extractor({"date": given, "notes": "Twenty minutes on the lunge."}))
     draft = prepare(client).json()["draft"]
-    assert draft["date"] is None and draft["notes"] == "Twenty minutes on the lunge."
+    assert draft["notes"] == "Twenty minutes on the lunge."
+    return draft["date"]
+
+
+@pytest.mark.parametrize("given", ["2026-03-11", "2026-01-08", "2026-02-30", "yesterday", "2026-1-5"])
+def test_a_date_outside_the_window_or_malformed_is_left_empty(on, monkeypatch, given):
+    assert drafted_date(monkeypatch, given) is None
+
+
+@pytest.mark.parametrize("given", ["2026-03-10", "2026-01-09"])
+def test_a_date_at_either_end_of_the_window_is_kept(on, monkeypatch, given):
+    assert drafted_date(monkeypatch, given) == given
 
 
 def test_a_draft_from_dictation_is_marked_as_such_for_the_model(on):

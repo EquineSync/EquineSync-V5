@@ -1,7 +1,7 @@
 """FF-46-R006 recurring provider service plans (core/provider_service_plans.py on
 core/agreement_lifecycle.py), behind PROVIDER_FEATURES=service_plans. Founder
 A25 with QR-103/104/106. Real application, normal JWT, test DB."""
-from datetime import date, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -25,7 +25,8 @@ def h(uid):
 
 
 def day(n):
-    return (date.today() + timedelta(days=n)).isoformat()
+    # The server's day is UTC's: a local date runs a day behind it in the US evening (2 Nov 2026).
+    return (datetime.now(timezone.utc).date() + timedelta(days=n)).isoformat()
 
 
 def seed(db):

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../lib/api';
 import useProtectedDraft from './useProtectedDraft';
+import { browserZone } from '../lib/barnZones';
 import { useOperationalContext, operationError } from './useOperationalRecovery';
 
 // This one command intentionally changes facility. Its actor receipt survives
@@ -32,7 +33,7 @@ export default function useBarnCreation({ form, setForm, enabled, onAccepted }) 
     if(gate.current||scope.locked||!enabled||!recovery.ready||!baseVersion)return false;if(pending)return check();
     gate.current=true;setBusy(true);setError('');const current=scope.capture();const attempt={request_id:globalThis.crypto?.randomUUID?.()||`barn-${Date.now()}-${Math.random().toString(36).slice(2)}`,action:'create',state:'unknown'};
     try{await recovery.preserve(value(attempt));if(!current())return false;setPending(attempt);
-      const response=await api.post('/editor-commands/care_editor_barn_create/create',{request_id:attempt.request_id,base_version:baseVersion,context:{subject_id:scope.user.id,record_id:null,source_version:'everyday-editor:v1'},data:{name:form.name.trim(),facility_type:form.kind}},scope.requestConfig);
+      const response=await api.post('/editor-commands/care_editor_barn_create/create',{request_id:attempt.request_id,base_version:baseVersion,context:{subject_id:scope.user.id,record_id:null,source_version:'everyday-editor:v1'},data:{name:form.name.trim(),facility_type:form.kind,timezone:browserZone()}},scope.requestConfig);
       return await finish(response.data,attempt,current);
     }catch(e){if(current()){if(e?.response?.data?.detail?.code==='editor_command_rejected'){await recovery.preserve(value(null));if(current())setPending(null);}setError(operationError(e));}return false;}finally{gate.current=false;if(current())setBusy(false);}
   };

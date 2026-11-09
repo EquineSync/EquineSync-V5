@@ -6,8 +6,10 @@ import { Search, Plus } from "lucide-react";
 import { VisibilityTemplateDrawer } from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
 import QuickAddSheet from "../components/QuickAddSheet";
+import { newHorseFields, newHorsePayload, useNewHorseTurnout } from "../lib/turnoutLocation";
 import { UsageMeter } from "../components/UsageMeter";
 import { useSubscriptionUsage } from "../lib/useSubscriptionUsage";
+import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
 
 const ADD_FIELDS = [
   { key: "name", label: "Show name", required: true, placeholder: "Horse name" },
@@ -19,12 +21,15 @@ const ADD_FIELDS = [
   { key: "discipline", label: "Discipline", placeholder: "Discipline" },
   { key: "stall", label: "Stall / Location", placeholder: "Stall ID" },
   { key: "turnout_group", label: "Turnout group", placeholder: "Turnout group" },
+  { key: "turnout_schedule", label: "Turnout schedule", kind: "select", opts: [
+    { v: "day", l: "Day (out after morning feed)" }, { v: "night", l: "Night (out after evening feed)" }] },
   { key: "status", label: "Status", kind: "select", opts: ["active", "stall_rest", "rehab", "retired"] },
   { key: "feed_plan", label: "Feed notes", full: true, kind: "textarea", rows: 2 },
 ];
 
 export default function Horses() {
   const { user } = useAuth();
+
   const [params,setParams] = useSearchParams();
   const canEditTemplates = ["admin","barn_owner","barn_manager"].includes(user?.role);
   const [horses, setHorses] = useState([]);
@@ -51,9 +56,10 @@ export default function Horses() {
       .then((r) => setOwnerOptions(Array.isArray(r.data) ? r.data : []))
       .catch(() => setOwnerOptions([]));
   }, []);
-  const addFields = ownerOptions.length
+  const turnoutCaps = useNewHorseTurnout();
+  const addFields = newHorseFields(ownerOptions.length
     ? [ADD_FIELDS[0], { key: "owner_id", label: "Owner", kind: "select", required: true, opts: ownerOptions.map((o) => ({ v: o.id, l: o.label })) }, ...ADD_FIELDS.slice(1)]
-    : ADD_FIELDS;
+    : ADD_FIELDS, turnoutCaps);
 
   const load = useCallback(() => api.get("/horses").then((r) => setHorses(r.data)), []);
   useEffect(() => { load(); }, [load]);
@@ -84,13 +90,13 @@ export default function Horses() {
       />
 
       {horses.length > 0 && (
-        <Card hover={false} className="mb-6 !py-3 flex items-center gap-3">
-          <Search strokeWidth={1.5} className="w-4 h-4 text-equine-platinum/60" />
+        <Card hover={false} className="mb-6 !py-3 flex items-center gap-3 !border-equine-field">
+          <Search strokeWidth={1.5} className="w-4 h-4 text-equine-inkMuted" />
           <input
             placeholder="Search by name, breed, discipline…"
             value={q} onChange={(e) => setQ(e.target.value)}
             data-testid="horse-search"
-            className="flex-1 bg-transparent outline-none text-equine-ivory placeholder:text-equine-platinum/40 py-1"
+            className="flex-1 border-0 bg-transparent outline-none text-equine-ivory placeholder:text-equine-inkMuted px-0 py-1"
           />
         </Card>
       )}
@@ -98,7 +104,7 @@ export default function Horses() {
       {horses.length === 0 ? (
         <Empty>
           <div className="font-display text-2xl text-equine-ivory mb-1">No horses yet</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add your first horse — or use guided setup to bulk-import via CSV.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add your first horse — or use guided setup to bulk-import via CSV.</div>
           <button onClick={() => setAddOpen(true)} data-testid="horses-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first horse
           </button>
@@ -115,19 +121,23 @@ export default function Horses() {
                 {h.photo_url ? (
                   <img src={h.photo_url} alt={h.name} className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-700" />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center text-equine-platinum/30 font-display text-5xl">
+                  <div className="w-full h-full flex items-center justify-center text-equine-inkMuted/30 font-display text-5xl">
                     {h.name?.[0]}
                   </div>
                 )}
                 <div className="absolute inset-0 bg-gradient-to-t from-equine-black via-equine-black/30 to-transparent" />
-                <div className="absolute top-3 right-3">
-                  <StatusPill tone={h.status === "active" ? "success" : h.status === "stall_rest" ? "critical" : "warning"}>
+                <div className="absolute top-3 right-3 flex flex-col items-end gap-1">
+                  <StatusPill surface="photo" tone={h.status === "active" ? "success" : h.status === "stall_rest" ? "critical" : "warning"}>
                     {(h.status || "active").replace('_', ' ')}
                   </StatusPill>
+                  {/* Founder C66 (b): management only (other readers may not see owner fields). */}
+                  {seesOwnerNeeded(user) && ownerNeeded(h) && (
+                    <span data-testid={`horse-owner-needed-${h.id}`}><StatusPill surface="photo" tone="warning">owner needed</StatusPill></span>
+                  )}
                 </div>
                 <div className="absolute bottom-3 left-4 right-4">
                   <div className="font-display text-2xl text-equine-ivory leading-none">{h.name}</div>
-                  <div className="text-[12px] text-equine-platinum/80 mt-1.5">
+                  <div className="text-[12px] text-equine-ink mt-1.5">
                     {[h.breed, h.age ? `${h.age}yrs` : null, h.height_hands ? `${h.height_hands}hh` : null]
                       .filter(Boolean).join(" · ")}
                   </div>
@@ -136,7 +146,7 @@ export default function Horses() {
               <div className="p-5">
                 <div className="flex justify-between items-center text-[12.5px]">
                   <span className="label-eyebrow">{h.discipline || "—"}</span>
-                  <span className="text-equine-platinum/60">{h.stall || "—"}</span>
+                  <span className="text-equine-inkMuted">{h.stall || "—"}</span>
                 </div>
                 <div className="mt-3 pt-3 hairline flex justify-between items-end">
                   <div>
@@ -146,6 +156,8 @@ export default function Horses() {
                   <div className="text-right">
                     <div className="label-eyebrow text-[10px]">Turnout</div>
                     <div className="text-[13px] text-equine-silver">{h.turnout_group || "—"}</div>
+                    {h.turnout_schedule && <div className="text-[11px] text-equine-silver" data-testid={`horse-turnout-schedule-${h.id}`}>
+                      {h.turnout_schedule === "night" ? "Night turnout" : "Day turnout"}</div>}
                   </div>
                 </div>
               </div>
@@ -160,6 +172,7 @@ export default function Horses() {
         title="Add horse"
         eyebrow="Roster"
         fields={addFields}
+        transform={(payload) => newHorsePayload(payload, turnoutCaps)}
         endpoint="/horses"
         submitLabel="Add horse"
         testidPrefix="horses-add"

@@ -14,10 +14,11 @@ const HOMES = [
   "/emergency-contacts", "/emergency-workflows", "/training-plans", "/ride-gps",
   "/performance-analytics", "/ai-automation", "/integrations", "/mobile-readiness",
   "/audit-log", "/reports", "/owner-portal", "/lesson-packages", "/owner-documents",
-  "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves",
-  "/add-people", "/service-provider/invoices", "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments",
+  "/profile", "/account", "/settings", "/support", "/barn-access", "/horse-moves", "/horse-transfers",
+  "/add-people", "/service-provider/invoices", "/service-provider/visits", "/setup/facility", "/horse-stays", "/maintenance", "/rider-assessments", "/rider-practice",
+  "/care/group-visits", "/owner/group-visits", "/care/instruction-reviews",
 ];
-const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents" };
+const ALIASES = { "/competitions": "/shows", "/documents": "/health-documents", "/service-provider/visit-requests": "/service-provider/visits" };
 
 export const featureHomeForPath = (pathname) => {
   const path = String(pathname || "").replace(/\/$/, "") || "/";
@@ -30,6 +31,9 @@ export const featureHomeForPath = (pathname) => {
   if (/^\/billing\/(invoices|provider-invoices)\/[^/]+$/.test(path)) return "/my-bills";
   if (/^\/horses\/[^/]+$/.test(path)) return "/horses";
   if (/^\/horse-stays\/[^/]+$/.test(path)) return "/horse-stays";
+  if (/^\/care\/group-visits\/[^/]+$/.test(path)) return "/care/group-visits";
+  if (/^\/owner\/group-visits\/[^/]+$/.test(path)) return "/owner/group-visits";
+  if (/^\/care\/instruction-reviews\/horses\/[^/]+$/.test(path)) return "/care/instruction-reviews";
   if (/^\/maintenance\/issues\/[^/]+$/.test(path)) return "/maintenance";
   if (path === "/my-horses/care") return "/my-horses/care";
   if (/^\/owner\/horses\/[^/]+$/.test(path)) return "/my-horses";

@@ -277,6 +277,20 @@ function DashboardWorkspace({ actorId, barnId }) {
       />
 
       <FacilityReadinessPanel progress={progress} steps={steps} />
+      {progress?.owner_needed?.length > 0 && (
+        /* Founder C66 (b): a to-do for management until each horse has an owner (sent only to setup roles). */
+        <div className="mt-3 rounded-lg border border-equine-hairline bg-equine-soft/55 p-4 text-[13px]" data-testid="dashboard-owner-needed">
+          <div className="label-eyebrow mb-1">Owner needed</div>
+          <p className="text-equine-inkMuted mb-1">
+            {progress.owner_needed.length} {progress.owner_needed.length === 1 ? "horse has" : "horses have"} no owner yet. Choose each owner on the horse's page.
+          </p>
+          <ul className="space-y-0.5">
+            {progress.owner_needed.slice(0, 6).map((item) => (
+              <li key={item.horse_id}><Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link></li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {/* SECTION 1 · Right now */}
       <SectionEyebrow
@@ -348,8 +362,8 @@ function DashboardWorkspace({ actorId, barnId }) {
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-5 animate-fade-in-delay-3">
         <Stat testid="stat-horses"   label="Horses in Barn"   value={summary?.total_horses ?? "—"}    caption="Active in operations" icon={HorseshoeIcon} />
         <Stat testid="stat-wellness" label="Avg Wellness"     value={wellness.value}    accent="sage"   caption={wellness.caption} icon={Heart} />
-        <Stat testid="stat-meds-due" label="Meds Due"         value={summary?.meds_due ?? 0}          accent="amber"  caption={`${summary?.meds_missed ?? 0} missed today`} icon={Pill} />
-        <Stat testid="stat-injuries" label="Active Injuries"  value={summary?.active_injuries ?? 0}   accent="clay"   caption={`${summary?.stall_rest ?? 0} on stall rest`} icon={Stethoscope} />
+        <Stat testid="stat-meds-due" label="Meds Due"         value={summary?.meds_due ?? 0}          accent={(summary?.meds_due ?? 0) > 0 ? "clay" : "ivory"} caption={`${summary?.meds_missed ?? 0} missed today`} icon={Pill} />
+        <Stat testid="stat-injuries" label="Active Injuries"  value={summary?.active_injuries ?? 0}   accent={(summary?.active_injuries ?? 0) > 0 ? "clay" : "ivory"} caption={`${summary?.stall_rest ?? 0} on stall rest`} icon={Stethoscope} />
         {billing.visible && <Stat testid="stat-revenue" label="Outstanding service balance" value={billing.value} accent="lilac" caption={billing.caption} icon={Receipt} />}
       </div>
 
@@ -392,7 +406,7 @@ function SubscriptionResumeBanner({ user }) {
 
   return (
     <div
-      className="mb-6 rounded-xl border border-equine-clay/30 bg-equine-clay/8 p-4 flex flex-wrap items-center gap-4"
+      className="mb-6 rounded-xl border border-equine-clay/30 bg-equine-clay/10 p-4 flex flex-wrap items-center gap-4"
       data-testid="dashboard-resume-banner"
     >
       <div className="inline-flex w-8 h-8 rounded-full bg-equine-clay/15 border border-equine-clay/30 items-center justify-center">

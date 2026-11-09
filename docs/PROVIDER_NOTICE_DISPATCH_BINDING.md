@@ -24,6 +24,7 @@ one of these states:
 | --- | --- |
 | `withheld_staged_automation` | External notices are off; the intent is kept with its `action_id` |
 | `no_recipient` | No email address on the recipient row |
+| `held` | C47: the recipient is a minor with no guardian who may receive it; nothing was sent and the reason is kept |
 | `sent` | The provider accepted the send; `provider_message_id` is kept. Delivery to the inbox is not tracked |
 | `not_dispatched_no_provider` | No `RESEND_API_KEY`; the mailer only logged it |
 | `rejected_sandbox_recipient` | Sandbox domain refused the recipient |

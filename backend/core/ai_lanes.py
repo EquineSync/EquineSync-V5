@@ -47,7 +47,7 @@ def _admitted() -> List[Dict[str, Any]]:
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
     from core import ai_day_plan, ai_horse_week, ai_lesson_prep, ai_owner_update_draft, ai_shift_changes
-    from core import ai_barn_walk, ai_equipment_comparison, ai_incident_draft, ai_owner_message, ai_training_log
+    from core import ai_barn_walk, ai_equipment_comparison, ai_incident_draft, ai_owner_message, ai_practice_checklist, ai_training_log
 
     draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}
                          - (set() if ai_barn_walk.enabled() else {ai_barn_walk.SOURCE_TYPE}))  # B2 walk notes only while switched on
@@ -110,6 +110,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
          "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
+         "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-16-R003 (founder C88, 4 Nov 2026).
+        {"id": "lesson_checklist_draft", "label": "Practice checklist draft",
+         "task": "Draft up to eight practice checklist items for one lesson's rider from the recorded lesson and the notes or goals the trainer picks, each citing its records. A young rider's name is withheld. No safety, suitability, readiness or workload judgement.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the trainer, who edits and confirms each item", "roles": sorted(ai_practice_checklist.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_practice_checklist.FEATURE,
          "manual_path": "/lessons", "entry": "/lessons"},
         # FF-38-R011, Trainer package T2 (founder B20, 27 Oct 2026).
         {"id": "training_log_draft", "label": "Training log from your words",
@@ -349,6 +356,10 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
         if lane["id"] == "lesson_prep_summary":
             from core import ai_features, ai_lesson_prep
             if not ai_features.enabled(ai_lesson_prep.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
+        if lane["id"] == "lesson_checklist_draft":
+            from core import ai_features, ai_practice_checklist, training_features
+            if not (ai_features.enabled(ai_practice_checklist.FEATURE) and training_features.enabled(training_features.PRACTICE)):
                 state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
         if lane["id"] == "training_log_draft":
             from core import ai_training_log

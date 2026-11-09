@@ -381,6 +381,39 @@ def test_horse_hash_keeps_business_missing_null_but_excludes_exact_technical_gua
         with pytest.raises(ValueError):bundle.editors.hay_horse_source_version({**horse,'_care_authority_guard_rev':value})
 
 
+def test_a_lesson_completion_or_life_fact_bump_does_not_change_the_horse_hash_but_a_real_field_does(bundle):
+    # Training's completion and safety-stop raise bump lesson_completion_authority_revision on the horse row, and
+    # every life-fact write bumps life_rev: neither may hold a pending hay assignment as horse_source_changed.
+    horse={'_id':'physical-a','id':'horse-a','name':'Bella','life_status':'active','life_status_fact_id':'fact-1'}
+    before=bundle.editors.hay_horse_source_version(horse)
+    bumped={**horse,'lesson_completion_authority_revision':3,'life_rev':7,'_care_handoff_revision':2}
+    assert bundle.editors.hay_horse_source_version(bumped)==before
+    assert bundle.editors.hay_horse_source_version(
+        {**bumped,'lesson_completion_authority_revision':4,'life_rev':8,'_care_handoff_revision':3})==before
+    assert bundle.editors.hay_horse_source_version({**bumped,'life_status_fact_id':'fact-2'})!=before   # a newer fact
+    assert bundle.editors.hay_horse_source_version({**bumped,'name':'Bella II'})!=before   # a real field still counts
+    assert bundle.editors.hay_horse_source_version({**bumped,'life_status':'retired'})!=before
+
+
+def test_a_board_move_claim_and_release_do_not_change_the_horse_hash_but_the_board_it_records_does(bundle):
+    # Finance claims the horse row with board_move_command while it records a board move or a board charge, and
+    # clears it (None) when done: claimed, released or never set, a pending hay assignment is not held by it.
+    horse={'_id':'physical-a','id':'horse-a','name':'Bella','board_item_id':'item-1','board_level':'Full board',
+           'board_since':'2026-10-01'}
+    before=bundle.editors.hay_horse_source_version(horse)
+    claim={'id':'move-1','actor_id':'mgr','state':'pending','intent':{'to_item_id':'item-2','proration_cents':1250,
+           'recurring_charge_id':'rc-1','effective_date':'2026-11-15'}}
+    assert bundle.editors.hay_horse_source_version({**horse,'board_move_command':claim})==before
+    assert bundle.editors.hay_horse_source_version({**horse,'board_move_command':None})==before
+    charge_claim={'id':'c-1','actor_id':'mgr','kind':'create_charge','recurring_charge_id':'rc-2'}
+    assert bundle.editors.hay_horse_source_version({**horse,'board_move_command':charge_claim})==before
+    # The move's lasting result is a real change to the horse.
+    moved={**horse,'board_item_id':'item-2','board_level':'Pasture board','board_since':'2026-11-15'}
+    assert bundle.editors.hay_horse_source_version({**moved,'board_move_command':None})!=before
+    for field, value in (('board_item_id','item-2'),('board_level','Pasture board'),('board_since','2026-11-15')):
+        assert bundle.editors.hay_horse_source_version({**horse,field:value})!=before, field
+
+
 def test_readiness_and_route_remain_unbound_without_any_storage(bundle):
     for f in [lambda:bundle.care.require_w1_readiness(object()),lambda:bundle.route.build_w1_router(db=object(),get_current_user=unavailable)]:
         with pytest.raises(bundle.care.CareAssignmentHeld,match='not_activated'):f()

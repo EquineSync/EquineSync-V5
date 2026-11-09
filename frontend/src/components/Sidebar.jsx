@@ -13,8 +13,12 @@ import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
 import { getRoleNavigation } from "../lib/roleNavigation";
 import { useArrivalsAvailable } from "../lib/arrivalsCapability";
+import { GROUP_VISIT_MANAGEMENT_ROLES, GROUP_VISIT_OWNER_SIDE_ROLES, useGroupVisitsAvailable } from "../lib/groupVisitsCapability";
+import { INSTRUCTION_REVIEW_STAFF_ROLES, useInstructionReviewsAvailable } from "../lib/instructionReviews";
 import { useTrainingEventsAvailable } from "../lib/trainingEventsCapability";
+import { useRiderOwnsHorse, withRiderHorses } from "../lib/riderHorsesCapability";
 import { useRiderAssessmentsAvailable } from "../lib/riderAssessmentsCapability";
+import { useRiderPracticeAvailable } from "../lib/riderPracticeCapability";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import ProfileMenu from "./ProfileMenu";
 
@@ -57,6 +61,34 @@ export function withArrivals(sections, available) {
   return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, ARRIVALS_ITEM] } : section));
 }
 
+// FF-10: group provider visits, shown only where the server says they are switched on: management organises them
+// (under Operations), the owner side signs its horses up (under My Horse or Guardian).
+export const GROUP_VISITS_ITEM = { to: "/care/group-visits", label: "Group provider visits", icon: "horse" };
+export const OWNER_GROUP_VISITS_ITEM = { to: "/owner/group-visits", label: "Group provider visits", icon: "horse" };
+
+export function withGroupVisits(sections, available, role) {
+  if (!available || !sections.length) return sections;
+  const management = GROUP_VISIT_MANAGEMENT_ROLES.includes(role);
+  if (!management && !GROUP_VISIT_OWNER_SIDE_ROLES.includes(role)) return sections;
+  // The owner side's own section where the role has one; otherwise the role's first work section.
+  const labels = management ? ["Operations"] : ["My Horse", "Guardian", "Rider", "Trainer", "Daily Work"];
+  const found = labels.map((label) => sections.findIndex((section) => section.label === label)).find((i) => i >= 0);
+  const at = found === undefined ? 0 : found;
+  const item = management ? GROUP_VISITS_ITEM : OWNER_GROUP_VISITS_ITEM;
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, item] } : section));
+}
+
+// FF-08-R005: changed care instructions to review, shown to barn staff only where the server says reviews are on.
+export const INSTRUCTION_REVIEWS_ITEM = { to: "/care/instruction-reviews", label: "Changed instructions", icon: "clipboard" };
+
+export function withInstructionReviews(sections, available, role) {
+  if (!available || !sections.length || !INSTRUCTION_REVIEW_STAFF_ROLES.includes(role)) return sections;
+  const found = ["Daily Work", "Operations", "Trainer"].map((label) => sections.findIndex((section) => section.label === label))
+    .find((i) => i >= 0);
+  const at = found === undefined ? 0 : found;
+  return sections.map((section, i) => (i === at ? { ...section, items: [...section.items, INSTRUCTION_REVIEWS_ITEM] } : section));
+}
+
 // FF-17: training events, shown only where the server says they are switched on.
 const TRAINING_EVENT_ROLES = ["admin", "barn_manager", "trainer", "horse_owner", "parent", "rider"];
 export const TRAINING_EVENTS_ITEM = { to: "/training-events", label: "Training events", icon: "training" };
@@ -85,6 +117,23 @@ export function withRiderAssessments(sections, available) {
     if (i !== at) return section;
     const after = section.items.findIndex((item) => item.to === "/training") + 1;
     return { ...section, items: [...section.items.slice(0, after), RIDER_ASSESSMENTS_ITEM, ...section.items.slice(after)] };
+  });
+}
+
+// FF-16-R002/R006: practice lists, beside the Training Log, for the people who keep them (core/practice_assignments
+// _require_author: management and trainers; barn owners read the Training Log but don't keep these).
+export const RIDER_PRACTICE_ROLES = ["admin", "barn_manager", "trainer"];
+export const RIDER_PRACTICE_ITEM = { to: "/rider-practice", label: "Practice lists", icon: "clipboard" };
+
+export function withRiderPractice(sections, available) {
+  if (!available) return sections;
+  if (sections.some((section) => section.items.some((item) => item.to === RIDER_PRACTICE_ITEM.to))) return sections;
+  const at = sections.findIndex(hasTrainingLog);
+  if (at < 0) return sections;
+  return sections.map((section, i) => {
+    if (i !== at) return section;
+    const after = section.items.findIndex((item) => item.to === "/training") + 1;
+    return { ...section, items: [...section.items.slice(0, after), RIDER_PRACTICE_ITEM, ...section.items.slice(after)] };
   });
 }
 
@@ -143,12 +192,18 @@ export default function Sidebar({ onNavigate }) {
   const canReview = REVIEW_ROLES.includes(user?.role);
   const [pendingCount, setPendingCount] = useState(0);
   const arrivals = useArrivalsAvailable(ARRIVAL_ROLES.includes(user?.role));
+  const groupVisits = useGroupVisitsAvailable(
+    [...GROUP_VISIT_MANAGEMENT_ROLES, ...GROUP_VISIT_OWNER_SIDE_ROLES].includes(user?.role));
   const navSections = getRoleNavigation(user);
   const trainingEvents = useTrainingEventsAvailable(TRAINING_EVENT_ROLES.includes(user?.role));
   const maintenance = useMaintenanceCapabilities(MAINTENANCE_ROLES.includes(user?.role));
   const riderAssessments = useRiderAssessmentsAvailable(navSections.some(hasTrainingLog));
-  const shownSections = withRiderAssessments(
-    withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments);
+  const riderPractice = useRiderPracticeAvailable(RIDER_PRACTICE_ROLES.includes(user?.role) && navSections.some(hasTrainingLog));
+  const instructionReviews = useInstructionReviewsAvailable(INSTRUCTION_REVIEW_STAFF_ROLES.includes(user?.role));
+  const riderOwnsHorse = useRiderOwnsHorse(user?.role === "rider");
+  const shownSections = withRiderHorses(withInstructionReviews(withGroupVisits(withRiderPractice(withRiderAssessments(
+    withMaintenance(withTrainingEvents(withArrivals(navSections, arrivals), trainingEvents), Boolean(maintenance?.enabled)), riderAssessments), riderPractice),
+    groupVisits, user?.role), instructionReviews, user?.role), riderOwnsHorse);
   const { pathname } = useLocation();
   // Prefer the most specific destination; aliases of one destination share
   // its first canonical entry rather than claiming several current pages.
@@ -211,7 +266,7 @@ export default function Sidebar({ onNavigate }) {
   }, [canReview, refreshPending]);
 
   return (
-    <aside className="h-full w-[290px] bg-equine-navy border-r border-equine-navyDeep flex flex-col text-equine-platinum/90" data-testid="sidebar">
+    <aside className="h-full w-[290px] bg-equine-navy border-r border-equine-navyDeep flex flex-col text-equine-lavender" data-testid="sidebar">
       {/* Header */}
       <div className="px-6 pt-7 pb-5 border-b border-white/[0.08]" style={{ paddingTop: "max(1.75rem, env(safe-area-inset-top))" }}>
         <Logo onNavy />

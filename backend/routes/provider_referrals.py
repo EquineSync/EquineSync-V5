@@ -6,7 +6,7 @@ All routes 404 unless ``PROVIDER_FEATURES`` names ``referrals``.
 
   GET  /me/referral-code      the person's code (made on first ask; vets and minors excluded)
   POST /me/referral           a new barn's founder, trainer or non-vet provider claims a code for their account
-  GET  /me/referrals          referrals the person made, and the one made for their account
+  GET  /me/referrals          referrals the person made, the one made for their account, and what to offer them
   POST /admin/referrals/run   one trigger pass (super_admin, platform_admin; privileged session)
 """
 from __future__ import annotations
@@ -45,7 +45,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/me/referrals", dependencies=gated)
     async def mine(user=Depends(get_current_user)):
-        return {"items": await pr.mine(db, user)}
+        return {"items": await pr.mine(db, user), **await pr.offers(db, user)}
 
     @router.post("/admin/referrals/run", dependencies=gated)
     async def run(request: Request, user=Depends(get_current_user)):

@@ -3,7 +3,7 @@
 // remembered per person and barn on this device; nothing is added to or
 // removed from any role's menu.
 import React from "react";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import Sidebar, { NAV_START_OPEN, NAV_ONE_AT_A_TIME, NAV_SUBMENU_TONE, navStorageKey, toggleSection } from "./Sidebar";
@@ -150,4 +150,21 @@ test("one at a time closes the others when set; the current section never closes
   expect(toggleSection(["A", "B"], "A", { oneAtATime: false })).toEqual(["B"]);
   const open = ["B"];
   expect(toggleSection(open, "C", { current: "C" })).toBe(open);
+});
+
+test("a rider who owns a horse has My Horses in the menu, and one who doesn't, doesn't", async () => {
+  const { api } = jest.requireMock("../lib/api");
+  const { resetRiderOwnsHorse } = jest.requireActual("../lib/riderHorsesCapability");
+  mockActor = actor("rider");
+  resetRiderOwnsHorse();
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/owner/horses" ? { items: [{ id: "a", owned: true }] } : [] }));
+  const { unmount } = draw("/my-lessons");   // the Rider section is open on one of its own pages
+  await waitFor(() => expect(screen.getAllByRole("link").map((l) => l.getAttribute("href"))).toContain("/my-horses"));
+  unmount();
+  mockActor = { ...actor("rider"), id: "synthetic-rider-2" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/owner/horses" ? { items: [{ id: "b" }] } : [] }));
+  draw("/my-lessons");
+  await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+  expect(api.get).toHaveBeenCalledWith("/owner/horses");
+  expect(screen.getAllByRole("link").map((l) => l.getAttribute("href"))).not.toContain("/my-horses");
 });

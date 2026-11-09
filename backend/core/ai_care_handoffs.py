@@ -21,7 +21,8 @@ COLLECTIONS = ("horse_daily_check_logs", "horse_ledger_audit", "horse_ledger_ale
 def planned_snapshot(horse, profile):
     """Only named care facts; no copied private/unknown profile fields."""
     from routes.horse_ledger import _project_schedule
-    feeding, turnout = profile.get("feeding") or {}, profile.get("turnout") or {}
+    from core.care_ledger_turnout import project  # C72: turnout group read from the horse record
+    feeding, turnout = profile.get("feeding") or {}, project("turnout", profile.get("turnout"), horse, ledger_barn_id=profile.get("barn_id")) or {}
     feeding = feeding if isinstance(feeding, dict) else {}
     turnout = turnout if isinstance(turnout, dict) else {}
     scalar = lambda row, keys: {k: deepcopy(row[k]) for k in keys if k in row and (row[k] is None or isinstance(row[k], (str, int, float, bool)))}
@@ -108,7 +109,8 @@ async def authorize_recovery(db, user, context):
     if actor.get("role") not in DAILY_CHECK_ROLES:
         raise HTTPException(403, "Insufficient role for daily checks.")
     horse = await db.horses.find_one({"id": context.get("subject_id"), "barn_id": resolve_barn_id(actor)})
-    if not horse or actor["id"] in (horse.get("removed_custodian_user_ids") or []): raise HTTPException(404, "Horse not found.")
+    from core.horse_ledger_grants import is_removed_custodian
+    if not horse or is_removed_custodian(actor, horse): raise HTTPException(404, "Horse not found.")
     item = next((c for c in candidates(job.get("draft_result")) if c["candidate_id"] == candidate_id), None)
     if not item:
         raise HTTPException(409, "This care candidate changed. Review the current draft.")

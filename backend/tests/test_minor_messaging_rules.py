@@ -50,6 +50,13 @@ def _quiet_audit(monkeypatch):
     return captured
 
 
+# The people the message tests address are accounts in barn-1 (a message to a
+# person needs an active member of the barn); ages still come from the profiles.
+_ACCOUNTS = (("kid-1", "rider"), ("teen-1", "rider"), ("grown-1", "horse_owner"), ("mystery-1", "rider"),
+             ("trainer-1", "trainer"), ("admin-1", "admin"), ("mom-1", "parent"), ("dad-1", "parent"),
+             ("aunt-1", "parent"), ("uncle-1", "parent"))
+
+
 def _db() -> _DB:
     db = _DB()
     db.student_profiles.rows += [
@@ -75,6 +82,10 @@ def _db() -> _DB:
 
 
 def _messages_client(db: _DB, user: Dict[str, Any]) -> TestClient:
+    seeded = {u.get("id") for u in db.users.rows}   # a test's own account for a person wins
+    db.users.rows += [{"id": uid, "role": role, "barn_id": "barn-1", "full_name": uid, "account_status": "active"}
+                      for uid, role in _ACCOUNTS if uid not in seeded]
+
     async def get_current_user():
         return dict(user)
 
@@ -253,12 +264,14 @@ def test_adult_only_messages_are_untouched_and_unaudited(_quiet_audit):
 
 def test_a_minor_sender_has_their_guardians_copied_and_is_never_held(_quiet_audit):
     db = _db()
+    db.messages.rows.append({"id": "m-prior", "barn_id": "barn-1", "from_user_id": "trainer-1", "to_user_id": "teen-1",
+                             "participant_user_ids": ["teen-1", "aunt-1"], "guardian_user_ids": ["aunt-1"], "subject": "s", "body": "b"})
     r = _messages_client(db, TEEN).post("/api/messages", json={
         "to_user_id": "trainer-1", "subject": "Question", "body": "Can I ride Friday?",
         "participant_user_ids": ["trainer-1", "aunt-1"], "guardian_user_ids": ["aunt-1"],
     })
     assert r.status_code == 200, r.text
-    row = db.messages.rows[0]
+    row = db.messages.rows[1]
     assert row["to_user_id"] == "trainer-1" and row["participant_user_ids"] == ["trainer-1", "aunt-1"]
     applied = row["minor_recipient_policy"]["applied"][0]
     assert (applied["user_id"], applied["role"]) == ("teen-1", "sender")
@@ -271,6 +284,9 @@ def test_a_minor_sender_has_their_guardians_copied_and_is_never_held(_quiet_audi
 
 def test_group_message_custom_audience_applies_the_rule_and_sent_is_logged_and_held():
     db = _db()
+    # Founder C47: the barn admin naming minors here runs a training program in barn-1.
+    db.users.rows.append({"id": "admin-1", "role": "admin", "barn_id": "barn-1", "full_name": "Ada", "account_status": "active"})
+    db.training_program_runners.rows.append({"_id": "tpr:barn-1:admin-1", "barn_id": "barn-1", "user_id": "admin-1", "on": True})
     client = _backlog_client(db, ADMIN)
     r = client.post("/api/feature-modules/group-messaging/records", json={"data": {
         "subject": "Barn closed Monday", "body": "Farrier day", "audience": "custom", "channel": "in_app",
@@ -324,3 +340,40 @@ def test_page_labels_say_logged_and_held_and_docs_record_both_decisions():
         assert needle in doc, needle
     decisions = (ROOT / "docs" / "FOUNDER_DECISIONS_2026-09-09.md").read_text(encoding="utf-8")
     assert "Built: recipient rules in `core/minor_communication.py`" in decisions
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+
+
+# ---- The same tests as on main, with C47 off (COMMS_FEATURES unset, the production default).
+
+def test_group_message_custom_audience_applies_the_rule_and_sent_is_logged_and_held_with_c47_off(monkeypatch):
+    monkeypatch.delenv("COMMS_FEATURES", raising=False)   # main's expectation: C47 off
+    db = _db()
+    client = _backlog_client(db, ADMIN)
+    r = client.post("/api/feature-modules/group-messaging/records", json={"data": {
+        "subject": "Barn closed Monday", "body": "Farrier day", "audience": "custom", "channel": "in_app",
+        "status": "queued", "recipient_user_ids": "owner-9, kid-1, teen-1",
+    }})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["recipient_user_ids"] == ["owner-9", "teen-1", "mom-1", "dad-1", "aunt-1"]
+    assert data["minor_recipient_policy"]["held_from_user_ids"] == ["kid-1"]
+    assert data["minor_recipient_policy"]["guardian_copies_added"] == ["mom-1", "dad-1", "aunt-1"]
+    assert "delivery_state" not in data
+    record_id = r.json()["id"]
+    r = client.patch(f"/api/feature-modules/group-messaging/records/{record_id}", json={"data": {"status": "sent"}})
+    assert r.status_code == 200, r.text
+    data = r.json()["data"]
+    assert data["delivery_state"] == "logged_and_held" and data["status"] == "sent"
+    assert data["recipient_user_ids"] == ["owner-9", "teen-1", "mom-1", "dad-1", "aunt-1"]  # stable on re-save
+    # An audience without minors carries no policy; a non-sent record no delivery state.
+    r = client.post("/api/feature-modules/group-messaging/records", json={"data": {
+        "subject": "Hello owners", "body": "Welcome", "audience": "owners", "channel": "in_app", "status": "draft",
+    }})
+    assert r.status_code == 200, r.text
+    assert "minor_recipient_policy" not in r.json()["data"] and "delivery_state" not in r.json()["data"]

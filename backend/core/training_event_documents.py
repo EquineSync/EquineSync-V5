@@ -11,7 +11,8 @@ Readiness for each entry and requirement, read fresh:
 
 * ``no_horse``         the entry names no horse;
 * ``horse_unavailable`` the horse is no longer at the event's barn (its
-                        documents are then not this barn's to read);
+                        documents are then not this barn's to read), or its
+                        owner removed this person, who reads it the same way;
 * ``missing``          no current (uploaded) document of that kind;
 * ``uncertain``        the document has no expiry date, or the event has no date;
 * ``expired_for_event`` it expires before the event's last day;
@@ -35,6 +36,7 @@ from typing import Any, Dict, List, Optional
 from fastapi import HTTPException
 
 from core import horse_documents as hdocs
+from core.horse_ledger_grants import FENCE_FIELDS, is_removed_custodian
 from core.permissions import can, require_permission
 
 NO_HORSE, MISSING, UNCERTAIN, EXPIRED, NEEDS_REVIEW, REVIEW_REQUIRED, ACCEPTED = (
@@ -92,12 +94,19 @@ def _expiry(document: Dict[str, Any]) -> Optional[datetime]:
     return parsed
 
 
-async def horses_at_barn(db, barn_id: str, horse_ids: List[str]) -> set:
-    """Horses the event's barn may read documents for: those in that barn now."""
+def removed_from(user, horse: Dict[str, Any]) -> bool:
+    """Whether the owner removed this person from the horse (FD-27). To them it reads as a horse that left. As on the
+    horse's own documents, the fence never applies to its owner."""
+    return is_removed_custodian(user, horse)
+
+
+async def horses_at_barn(db, barn_id: str, horse_ids: List[str], user) -> set:
+    """Horses this person may read documents for through the event's barn: those in that barn now, unless removed from."""
     if not horse_ids:
         return set()
-    rows = await db.horses.find({"id": {"$in": sorted(set(horse_ids))}, "barn_id": barn_id}, {"_id": 0, "id": 1}).to_list(len(set(horse_ids)))
-    return {row["id"] for row in rows}
+    rows = await db.horses.find({"id": {"$in": sorted(set(horse_ids))}, "barn_id": barn_id},
+                                {"_id": 0, "id": 1, **FENCE_FIELDS}).to_list(len(set(horse_ids)))
+    return {row["id"] for row in rows if not removed_from(user, row)}
 
 
 async def current_documents(db, horse_ids: List[str]) -> Dict[tuple, Dict[str, Any]]:
@@ -151,9 +160,9 @@ def entry_readiness(event, entry, documents, at_barn=None) -> Dict[str, Any]:
             "requirements": rows}
 
 
-async def readiness_view(db, event: Dict[str, Any], entries: List[Dict[str, Any]], *, staff: bool) -> List[Dict[str, Any]]:
+async def readiness_view(db, event: Dict[str, Any], entries: List[Dict[str, Any]], user, *, staff: bool) -> List[Dict[str, Any]]:
     horse_ids = [e["horse_id"] for e in entries if e.get("horse_id")]
-    at_barn = await horses_at_barn(db, event["barn_id"], horse_ids)
+    at_barn = await horses_at_barn(db, event["barn_id"], horse_ids, user)
     documents = await current_documents(db, sorted(at_barn))
     out = []
     for entry in entries:
@@ -184,7 +193,7 @@ async def acceptance_change(db, event, entry, requirement_key: str, document_id:
     requirement = next((r for r in event.get("document_requirements") or [] if r["key"] == requirement_key), None)
     if requirement is None:
         raise HTTPException(404, "Document requirement not found")
-    at_barn = await horses_at_barn(db, event["barn_id"], [entry["horse_id"]] if entry.get("horse_id") else [])
+    at_barn = await horses_at_barn(db, event["barn_id"], [entry["horse_id"]] if entry.get("horse_id") else [], user)
     documents = await current_documents(db, sorted(at_barn))
     state = requirement_state(event, entry, requirement, documents, at_barn)
     if state["state"] not in (NEEDS_REVIEW, REVIEW_REQUIRED, ACCEPTED):
