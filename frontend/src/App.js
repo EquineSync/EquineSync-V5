@@ -61,6 +61,7 @@ import Today from "./pages/Today";
 import Care from "./pages/Care";
 import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
+import MyRequests from "./pages/MyRequests";
 import Rehab from "./pages/Rehab";
 import Turnout from "./pages/Turnout";
 import StallMap from "./pages/StallMap";
@@ -415,6 +416,10 @@ function App() {
               {/* FF-09-R009: the Care home (care views by horse, location or person). */}
               <Route path="/care" element={permit(<Care />, BN17D_DIRECT_ROUTE_ROLES.careWorkflow)} />
               <Route path="/my-work" element={permit(<MyWork />, ROLE_GROUPS.staff)} />
+              {/* Founder 14b: the receipts of identity changes this person asked for (identity_authority). Any signed-in
+                  person: someone who asked as a trainer keeps a limited receipt after their role changes, and the server
+                  shows each person only their own. */}
+              <Route path="/my-requests" element={<MyRequests />} />
               <Route path="/community-help" element={permit(<CommunityHelp />, ROLE_GROUPS.communityHelp)} />
               <Route path="/barn-board" element={<Navigate to="/today" replace />} />
               <Route path="/setup/facility" element={<SetupProtected><Onboarding /></SetupProtected>} />

@@ -9,6 +9,11 @@ A request is pending until it is accepted, declined or withdrawn. It goes stale 
 changed since, so nobody replaces a value they never saw. There is no link to Claims (founder C84). A person keeps one
 pending request per field; someone else may ask about the same field.
 
+The person who asked keeps a durable receipt (founder 14b, 9 Nov 2026): in My Requests (``mine``), and under the horse's
+identity change requests while they can still read it (``history_for``). Their outcome notice links to it. If they can
+no longer read the horse, they keep a limited receipt of their own request: what they asked, why, and what came of it,
+without the horse's values or the owner's explanation.
+
 Behind ``HLC_FEATURES=identity_authority``.
 """
 from __future__ import annotations
@@ -24,6 +29,8 @@ from core import barn_scope, horse_identity_authority as authority
 COLLECTION = "horse_identity_requests"
 PENDING, ACCEPTED, DECLINED, WITHDRAWN, STALE = "pending", "accepted", "declined", "withdrawn", "stale"
 LIST_LIMIT = 100
+RECEIPT_LIMIT = 200
+MY_REQUESTS = "/my-requests"
 CATEGORY = "horse_identity"
 OUTCOMES = {ACCEPTED: "accepted", DECLINED: "declined", STALE: "not applied, because that detail has changed since you asked"}
 
@@ -50,7 +57,7 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
     row = {"id": f"hir_{uuid.uuid4().hex[:24]}", "barn_id": horse.get("barn_id"), "horse_id": horse["id"], "status": PENDING,
            "fields": fields, "updates": changes, "also": also, "previous": {f: _value_of(horse, f) for f in fields},
            "reason": note, "source": source, "requester_user_id": user.get("id"), "requester_name": user.get("full_name"),
-           "requester_role": barn_scope.role_of(user), "created_at": now}
+           "requester_role": barn_scope.role_of(user), "horse_name": horse.get("name"), "created_at": now}
     await db[COLLECTION].insert_one(dict(row))
     return row
 
@@ -77,6 +84,39 @@ async def open_fields(db, horse: Dict[str, Any]) -> List[str]:
 def public(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "status", "fields", "updates", "previous", "reason", "requester_user_id",
                                     "requester_name", "requester_role", "created_at", "decided_at", "decision_note")}
+
+
+async def history_for(db, horse: Dict[str, Any], *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The horse's decided requests, newest first: accepted, declined, withdrawn or stale. ``user_id`` keeps to one
+    requester's own, for someone who sees only what they asked."""
+    query = {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": {"$ne": PENDING}}
+    if user_id:
+        query["requester_user_id"] = user_id
+    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(LIST_LIMIT)
+    return [public(row) for row in rows]
+
+
+LIMITED = ("id", "status", "fields", "updates", "reason", "created_at", "decided_at", "horse_name")
+
+
+async def mine(db, user: Dict[str, Any], readable_at) -> Tuple[List[Dict[str, Any]], bool]:
+    """Founder 14b: the requester's receipts, newest first, every status, and whether older ones were left off.
+    ``readable_at(horse_id)`` is the barn the horse is at when they can still read its identity, else None. The whole
+    receipt (the horse's values then and the owner's explanation) only while that is the barn the request was made at,
+    as on the horse's own Change requests; otherwise a limited one, only what they asked and what came of it."""
+    rows = await db[COLLECTION].find({"requester_user_id": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(RECEIPT_LIMIT + 1)
+    more = len(rows) > RECEIPT_LIMIT
+    at: Dict[str, Optional[str]] = {}
+    out = []
+    for row in rows[:RECEIPT_LIMIT]:
+        hid = row.get("horse_id")
+        if hid not in at:
+            at[hid] = await readable_at(hid) if hid else None
+        if at[hid] is not None and at[hid] == row.get("barn_id"):
+            out.append({**public(row), "horse_id": hid, "horse_name": row.get("horse_name"), "access": "current"})
+        else:
+            out.append({**{k: row.get(k) for k in LIMITED}, "access": "ended"})
+    return out, more
 
 
 async def owner_people(db, horse: Dict[str, Any]) -> List[str]:
@@ -107,8 +147,10 @@ def link_for(role: Optional[str], horse_id: str) -> str:
 
 
 async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[Any], key: str, event: str, title: str,
-                summary: str, horse_id: str, now: str, minor_text: Optional[Tuple[str, str]] = None) -> None:
-    """``minor_text`` is what a minor owner reads instead: they are told, and don't decide alone."""
+                summary: str, horse_id: str, now: str, minor_text: Optional[Tuple[str, str]] = None,
+                link: Optional[str] = None) -> None:
+    """``minor_text`` is what a minor owner reads instead: they are told, and don't decide alone. ``link`` replaces the
+    decision page, for a notice whose reader has nothing to decide (the requester's own receipt)."""
     from core import barn_members, hlc_notices, in_app_notices
     from core.minor_communication import resolve_minor_recipients
     routed = await hlc_notices.routed(db, barn_id=barn_id, user_ids=user_ids, exclude=exclude)
@@ -124,7 +166,7 @@ async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[
             "id": notice_id, "user_id": uid, "barn_id": barn_id, "event_id": key, "event_type": event, "category": CATEGORY,
             "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title_here[:200],
             "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary_here[:300],
-            "link": link_for(roles.get(uid), horse_id), "link_label": "Open", "subject_horse_ids": [horse_id], "occurred_at": now,
+            "link": link or link_for(roles.get(uid), horse_id), "link_label": "Open", "subject_horse_ids": [horse_id], "occurred_at": now,
             "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
 
 
@@ -166,7 +208,8 @@ async def tell_the_decider_it_was_withdrawn(db, row: Dict[str, Any], horse: Dict
 async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, outcome: str, now: str) -> None:
     await _tell(db, barn_id=row["barn_id"], user_ids=[row.get("requester_user_id")], exclude=[], key=f"identity_request:{row['id']}:{outcome}",
                 event=f"horse_identity.{outcome}", title=f"Your change to {horse.get('name') or 'a horse'} was {OUTCOMES[outcome]}",
-                summary=f"The change to {_named(row)} was {OUTCOMES[outcome]}.{_reference(row)}", horse_id=horse["id"], now=now)
+                summary=f"The change to {_named(row)} was {OUTCOMES[outcome]}.{_reference(row)}", horse_id=horse["id"], now=now,
+                link=f"{MY_REQUESTS}?request={row['id']}")   # founder 14b: the notice opens the durable receipt
 
 
 def _named(row: Dict[str, Any]) -> str:
