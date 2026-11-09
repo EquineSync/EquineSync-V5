@@ -126,7 +126,7 @@ const TaskCard = ({
         <div className="absolute inset-y-0 left-0 right-0 rounded-2xl bg-equine-sage/15 flex items-center pl-5 pointer-events-none"
              style={{ opacity: swipeOpacity }}>
           <Check strokeWidth={2} className="w-5 h-5 text-equine-sage" />
-          <span className="ml-2 text-[12px] text-equine-sage font-medium tracking-wide">Complete</span>
+          <span className="ml-2 text-[12px] text-equine-ink font-medium tracking-wide">Complete</span>
         </div>
       )}
       {dx < -4 && (
@@ -174,11 +174,11 @@ const TaskCard = ({
             <div className="flex items-center gap-2 text-[12px] text-equine-inkMuted flex-wrap">
               <Clock className="w-3 h-3" />
               <span>{fmtTime(task.scheduled_at)}</span>
-              <span className="text-equine-inkSoft">·</span>
+              <span className="text-equine-inkMuted">·</span>
               <span className="truncate">{horsesLabel}</span>
               {task.assignee_role && (
                 <>
-                  <span className="text-equine-inkSoft">·</span>
+                  <span className="text-equine-inkMuted">·</span>
                   <span className="capitalize">{task.assignee_role.replace(/_/g, " ")}</span>
                 </>
               )}
@@ -188,7 +188,7 @@ const TaskCard = ({
           <div className="flex items-center gap-1.5 flex-shrink-0">
             {sync && <SyncDot state={sync} />}
             {completed ? (
-              <span className={`inline-flex items-center gap-1.5 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-sage"}`}>
+              <span className={`inline-flex items-center gap-1.5 text-[11px] ${task.status === "skipped" ? "text-equine-inkMuted" : "text-equine-ink"}`}>
                 {task.status === "skipped" ? <X aria-hidden="true" className="w-5 h-5" /> : <CheckCircle2 aria-hidden="true" className="w-5 h-5" />}
                 <span>{task.status === "skipped" ? "Not completed" : "Recorded complete"}</span>
               </span>
@@ -196,7 +196,7 @@ const TaskCard = ({
               <>
                 <label
                   data-testid={`task-evidence-label-${task.id}`}
-                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl text-equine-lavender hover:bg-equine-lilac/10 transition-colors cursor-pointer"
+                  className="inline-flex items-center justify-center w-11 h-11 rounded-xl text-equine-inkMuted hover:bg-equine-lilac/10 transition-colors cursor-pointer"
                   aria-label="Attach task evidence"
                   title="Attach task evidence"
                 >

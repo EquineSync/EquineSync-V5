@@ -339,7 +339,7 @@ export default function Today() {
       <LegacyNotesReview />
 
       {loading && !data ? (
-        <div className="grid place-items-center py-24 text-equine-inkSoft text-[13px]">
+        <div className="grid place-items-center py-24 text-equine-inkMuted text-[13px]">
           Composing today…
         </div>
       ) : grouped ? (

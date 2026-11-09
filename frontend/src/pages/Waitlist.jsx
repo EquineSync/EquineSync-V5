@@ -123,7 +123,7 @@ function WaitlistWorkspace() {
       {!canManage && <p role="status" className="text-[12px] text-equine-inkMuted mb-4">You have view-only access to this waitlist.</p>}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading waitlist…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading waitlist…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -137,7 +137,7 @@ function WaitlistWorkspace() {
           <ClipboardList strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No prospects waiting</div>
           {canManage && <>
-            <div className="text-[13px] text-equine-platinum/60 mb-4">Add the first inquiry and keep the pipeline visible.</div>
+            <div className="text-[13px] text-equine-inkMuted mb-4">Add the first inquiry and keep the pipeline visible.</div>
             <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2 min-h-[44px]" data-testid="waitlist-empty-add">
               <Plus className="w-4 h-4" /> Add first prospect
             </button>
@@ -174,12 +174,12 @@ function WaitlistWorkspace() {
                           <button
                             type="button"
                             onClick={() => changeRecord(record, nextStatus)}
-                            className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1 min-h-[44px]"
+                            className="text-[12px] text-equine-navy hover:underline inline-flex items-center gap-1 min-h-[44px]"
                             data-testid={`waitlist-advance-${record.id}`}
                           >
                             Move to {nextStatus} <ArrowRight className="w-3 h-3" />
                           </button>
-                        ) : <span className="text-[11px] text-equine-inkSoft">Completed pipeline</span>}
+                        ) : <span className="text-[11px] text-equine-inkMuted">Completed pipeline</span>}
                         <button
                           type="button"
                           onClick={() => changeRecord(record)}

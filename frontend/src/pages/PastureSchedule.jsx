@@ -114,7 +114,7 @@ export default function PastureSchedule() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading pasture schedule…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading pasture schedule…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -127,7 +127,7 @@ export default function PastureSchedule() {
         <Empty>
           <Trees strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No pasture blocks planned</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add a turnout block for a pasture or group.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add a turnout block for a pasture or group.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="pasture-empty-add">
             <Plus className="w-4 h-4" /> Add first block
           </button>

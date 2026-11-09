@@ -71,7 +71,7 @@ export default function BarnAccess() {
       {access.can_create_barn && (
         <Card data-testid="barn-access-create"><CareEditorStatus editor={creation} />
           <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Building2 className="w-5 h-5 text-equine-lilac" /> Create my barn</h3>
-          <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">You become the barn's manager and set it up from there. You can invite staff, owners and riders once it exists.</p>
+          <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">You become the barn's manager and set it up from there. You can invite staff, owners and riders once it exists.</p>
           <form onSubmit={create}><fieldset disabled={busy || creation.busy || creation.pending || creation.locked} className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
             <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Barn name</div>
               <input value={name} onChange={(e) => setName(e.target.value)} className={input} data-testid="barn-access-name" /></label>
@@ -87,20 +87,20 @@ export default function BarnAccess() {
       {access.can_request_to_join && (
         <Card className="mt-6" data-testid="barn-access-join">
           <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Search className="w-5 h-5 text-equine-lilac" /> Ask to join a barn</h3>
-          <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">Search by the barn's name. The barn's management approves or declines; you join as {label(user?.role) || "a member"} only once they approve.</p>
+          <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">Search by the barn's name. The barn's management approves or declines; you join as {label(user?.role) || "a member"} only once they approve.</p>
           <fieldset disabled={editor.busy || editor.pending || editor.locked}><form onSubmit={search} className="mt-4 flex gap-2 flex-wrap items-end">
             <label className="block flex-1 min-w-[220px]"><div className="label-eyebrow mb-1.5">Barn name (3 letters or more)</div>
               <input value={query} onChange={(e) => { searchGeneration.current += 1; setResults(null); setQuery(e.target.value); }} className={input} data-testid="barn-access-query" /></label>
             <button type="submit" disabled={query.trim().length < 3} className="btn-secondary disabled:opacity-40" data-testid="barn-access-search">Search</button>
           </form>
-          {results && results.length === 0 && <div className="text-[13px] text-equine-platinum/60 mt-3" data-testid="barn-access-none">No barn found by that name. Check the spelling, or ask the barn to send you an invitation.</div>}
+          {results && results.length === 0 && <div className="text-[13px] text-equine-inkMuted mt-3" data-testid="barn-access-none">No barn found by that name. Check the spelling, or ask the barn to send you an invitation.</div>}
           {results && results.length > 0 && (
             <div className="mt-3">
               <label className="block mb-2"><div className="label-eyebrow mb-1.5">A note for the barn (optional)</div>
                 <input value={message} onChange={(e) => setMessage(e.target.value)} maxLength={500} className={input} data-testid="barn-access-message" /></label>
               {results.map((b) => (
                 <div key={b.id} className="py-2.5 hairline flex items-center justify-between gap-3" data-testid={`barn-access-result-${b.id}`}>
-                  <div className="text-[14px] text-equine-ivory">{b.name}{b.facility_type ? <span className="text-equine-platinum/55 text-[12.5px]"> · {label(b.facility_type)}</span> : null}</div>
+                  <div className="text-[14px] text-equine-ivory">{b.name}{b.facility_type ? <span className="text-equine-inkMuted text-[12.5px]"> · {label(b.facility_type)}</span> : null}</div>
                   <button type="button" disabled={editor.disabled} onClick={() => ask(b)} className="btn-primary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-access-ask-${b.id}`}>Ask to join</button>
                 </div>
               ))}
@@ -111,7 +111,7 @@ export default function BarnAccess() {
       )}
 
       {!access.barn && !access.can_create_barn && !access.can_request_to_join && (
-        <Card data-testid="barn-access-invite-only"><p className="text-equine-silver/80 text-[14px]">This kind of account joins a barn by the barn's own invitation. Ask the barn to invite you by email.</p></Card>
+        <Card data-testid="barn-access-invite-only"><p className="text-equine-inkMuted text-[14px]">This kind of account joins a barn by the barn's own invitation. Ask the barn to invite you by email.</p></Card>
       )}
 
       {access.requests.length > 0 && (
@@ -119,7 +119,7 @@ export default function BarnAccess() {
           <h3 className="font-display text-2xl text-equine-ivory">My requests</h3>
           {access.requests.map((r) => (
             <div key={r.id} className="py-2.5 hairline flex items-center justify-between gap-3 flex-wrap" data-testid={`barn-access-request-${r.id}`}>
-              <div className="text-[13.5px] text-equine-platinum/85">{r.barn_name}{r.decline_reason ? <span className="text-equine-platinum/55"> · {r.decline_reason}</span> : null}</div>
+              <div className="text-[13.5px] text-equine-inkMuted">{r.barn_name}{r.decline_reason ? <span className="text-equine-inkMuted"> · {r.decline_reason}</span> : null}</div>
               <div className="flex items-center gap-2">
                 <StatusPill tone={TONE[r.status] || "neutral"}>{STATUS[r.status] || r.status}</StatusPill>
                 {r.status === "pending" && <button type="button" disabled={editor.disabled} onClick={() => withdraw(r)} className="btn-secondary !py-1.5 !px-3 text-[12.5px]" data-testid={`barn-access-withdraw-${r.id}`}>Withdraw</button>}
