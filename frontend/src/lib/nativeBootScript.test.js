@@ -3,7 +3,8 @@
  *
  * In the Capacitor shells it keeps the page Midnight Graphite with #root
  * hidden until the first screen has drawn (React has replaced the static
- * fallback and a screen-sized element is in the app wrapper), so the launch
+ * fallback and a direct child of the app wrapper is at least half the
+ * viewport tall), so the launch
  * screen does not cut to a white page of fallback text, nor to a bare page
  * while "/" renders only its redirect (9 Nov 2026). On the web it must do
  * nothing.
@@ -22,8 +23,10 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const fallbackRoot = html.match(/<div id="root">[\s\S]*?<\/main>\s*<\/div>/)[0];
 
 function parseFallback() {
-  // What the HTML parser inserts after the head script has run.
+  // What the HTML parser inserts after the head script has run. #root is height 100% (index.css), so it is
+  // screen-tall before anything has drawn.
   document.body.innerHTML = fallbackRoot;
+  document.getElementById("root").dataset.height = String(window.innerHeight);
 }
 
 // jsdom has no layout, so a screen's height is given by a data attribute.
@@ -45,6 +48,9 @@ function reactMounts() {
   root.replaceChildren();
   const wrapper = document.createElement("div");
   wrapper.className = "App";
+  wrapper.dataset.height = String(window.innerHeight);    // .App is min-height 100vh, so it is screen-tall too
+  const toasts = document.createElement("section");       // sonner's toast list, 0px until a toast shows
+  wrapper.appendChild(toasts);
   root.appendChild(wrapper);
   return wrapper;
 }
@@ -124,7 +130,10 @@ test("once React has mounted, the page is shown after 1.5 seconds even if no scr
   await Promise.resolve();
   reactMounts();
   await Promise.resolve();
-  jest.advanceTimersByTime(1499);
+  jest.advanceTimersByTime(1000);
+  screenDraws(document.querySelector(".App"), 100);     // later small changes do not restart the 1.5 seconds
+  await Promise.resolve();
+  jest.advanceTimersByTime(499);
   expect(document.documentElement.classList.contains(BOOT)).toBe(true);
   jest.advanceTimersByTime(1);
   expect(document.documentElement.classList.contains(BOOT)).toBe(false);

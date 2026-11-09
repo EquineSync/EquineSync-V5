@@ -8,7 +8,8 @@
         showed white with the fallback text below until React mounted. When
         the Capacitor bridge is present, the page stays #232734 with #root
         hidden until the first screen has drawn: React has replaced the
-        fallback and a screen-sized element is in the app wrapper (9 Nov:
+        fallback and a direct child of the app wrapper is at least half the
+        viewport tall (9 Nov:
         "/" first renders only a redirect, which drew the bare page before
         sign-in). It is shown anyway 1.5 seconds after React mounts, or 10
         seconds after load. On the web and with no JavaScript nothing here
@@ -32,13 +33,18 @@
                     html.classList.remove("es-native-boot");
                 }
                 function screenDrawn(root) {
+                    // The wrapper itself (min-height 100vh) and #root (height 100%)
+                    // are screen-tall before anything has drawn, so only the
+                    // wrapper's children count.
+                    var height = w.innerHeight || html.clientHeight;
                     var wrapper = root.firstElementChild;
                     var kids = wrapper ? wrapper.children : [];
                     for (var i = 0; i < kids.length; i++) {
-                        if (kids[i].offsetHeight >= w.innerHeight / 2) return true;
+                        if (height && kids[i].offsetHeight >= height / 2) return true;
                     }
                     return false;
                 }
+                timer = setTimeout(done, 10000);
                 html.classList.add("es-native-boot");
                 observer = new MutationObserver(function () {
                     var root = document.getElementById("root");
@@ -52,7 +58,6 @@
                     if (screenDrawn(root)) done();
                 });
                 observer.observe(html, { childList: true, subtree: true });
-                timer = setTimeout(done, 10000);
             })();
         </script>
         <style>
