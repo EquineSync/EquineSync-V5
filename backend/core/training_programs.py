@@ -474,12 +474,36 @@ async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) 
     return await _respond(db, user, enrollment_id)
 
 
-async def end_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    """Staff or the horse's owner end an enrollment from a date; its history stays."""
+END_REFUSED = "Only the horse's owner or its current trainer can end this training."
+# A named owner who is a known minor (the only one acts_as_owner refuses among those named on the horse).
+END_MINOR = ("A minor can't end this as an owner. Ask your guardian, or ask the barn to correct the age on file if "
+             "it's wrong.")
+
+
+async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    """Founder item 11a (lead session, 8 Nov 2026 ~22:29Z): "only an owner or trainer currently assigned".
+
+    The enrollment's own trainer while they are a current trainer here (TRAINER_ROLES, so a manager who is the
+    program's trainer counts). Or whoever acts as the horse's owner (leasee_grants.acts_as_owner: named
+    on it, a person on its owner record, or a minor owner's guardian through a link that stands). That check refuses
+    known minors only (founder C26, 2 Nov 2026), so an adult whose age isn't on file acts. Billing's self-declared age
+    (billing_age.eligible) is not asked here: signup records no age for staff roles and only owners and parents can
+    declare one, so it would refuse a barn owner or manager ending training on a horse they own. Barn owners,
+    managers and admins are refused otherwise."""
+    from core import leasee_grants
+    from core.barn_members import person_is_current  # call time: harnesses stub core modules
+    if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
+        return
+    # As the trainer above: a suspended role or a closed account isn't current, whatever the owner standing says.
+    current = person_is_current(user)
+    if current and await leasee_grants.acts_as_owner(db, user, horse):
+        return
+    raise HTTPException(403, END_MINOR if current and _is_owner(user, horse) else END_REFUSED)
+
+
+async def _may_end_staff_or_owner(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    """The rule with the switch off: management, the program's trainer, or the horse's owner as a current adult."""
     from core import billing_age
-    te = _te()
-    row = await _enrollment(db, user, enrollment_id)
-    horse = await _horse(db, user, row["horse_id"])
     try:
         _require_program_actor(user, {"trainer_user_id": row["trainer_user_id"]})
     except HTTPException:
@@ -488,6 +512,19 @@ async def end_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> 
             raise
         if not await billing_age.eligible(db, user):
             raise HTTPException(403, "Ending a training commitment needs a current adult account.") from None
+
+
+async def end_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """An enrollment ends from a date; its history stays. Who may end it: see ``_may_end_owner_or_trainer`` with
+    TRAINING_FEATURES=enrollment_handover on; otherwise staff or the horse's owner."""
+    from core import training_features
+    te = _te()
+    row = await _enrollment(db, user, enrollment_id)
+    horse = await _horse(db, user, row["horse_id"])
+    if training_features.enabled(training_features.ENROLLMENT_HANDOVER):
+        await _may_end_owner_or_trainer(db, user, row, horse)
+    else:
+        await _may_end_staff_or_owner(db, user, row, horse)
     reason = te._text(body.get("reason"), "reason", 500, required=True)
     ended_on = _date(body.get("effective_to"), "effective_to", required=True)
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["end", body])):

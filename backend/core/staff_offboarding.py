@@ -35,6 +35,19 @@ from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
 
 FEATURE = "offboarding"
 LIMIT = 200
+# What the preview and the apply say about open training enrollments. With TRAINING_FEATURES=enrollment_handover on
+# (founder item 11a, 8 Nov 2026) management can't end them; once this trainer has left, the horse's owner can.
+ENROLLMENTS_STAY = ("These stay in place. Ending their access doesn't end them.",
+                    "This stays in place. Ending their access doesn't end it.")
+ENROLLMENTS_OWNER_ENDS = (
+    "These stay in place. Ending their access doesn't end them. Once they've left, only each horse's owner or a minor owner's guardian may end theirs.",
+    "This stays in place. Ending their access doesn't end it. Once they've left, only the horse's owner or a minor owner's guardian may end it.")
+
+
+def enrollments_note(one: bool = False) -> str:
+    from core import training_features
+    owner_ends = training_features.enabled(training_features.ENROLLMENT_HANDOVER)
+    return (ENROLLMENTS_OWNER_ENDS if owner_ends else ENROLLMENTS_STAY)[1 if one else 0]
 # What happens to an item when the account is suspended or ends.
 UNUSABLE, PAUSED, KEEPS_RUNNING, UNCHANGED, ENDS = "unusable", "paused", "keeps_running", "unchanged", "ends"
 OPEN_TASK_STATUSES_EXCLUDED = ("completed", "skipped", "cancelled")  # task_engine.TERMINAL_TASK_STATUSES
@@ -220,7 +233,8 @@ async def _schedule(db, barn_id: str, uid: str, cut: set) -> List[Dict[str, Any]
 
 async def _enrollments(db, barn_id: str, uid: str, cut: set) -> List[Dict[str, Any]]:
     """Training enrollments still open with this person: never ended here, because ending one touches neither billing
-    nor the owner, and a horse may need a new trainer rather than an end. Management decides each (Training, 4 Nov 2026)."""
+    nor the owner, and a horse may need a new trainer rather than an end. Management decides each (Training, 4 Nov 2026),
+    or, with TRAINING_FEATURES=enrollment_handover on, the horse's owner (founder item 11a, 8 Nov 2026)."""
     from core import training_programs as tp
     today = _now().date().isoformat()
     theirs = [p["id"] for p in await db[tp.PROGRAMS].find({"barn_id": barn_id, "trainer_user_id": uid},
@@ -309,6 +323,7 @@ async def preview(db, user: Dict[str, Any], barn_id: str, staff_user_id: Any) ->
         "open_work": work,
         "scheduled": schedule,
         "enrollments": enrollments,
+        "enrollments_note": enrollments_note(),
         "replacement_candidates": await _candidates(db, barn_id, uid),
         "counts": {"received": len(access["received"]), "given": len(access["given"]),
                    "open_work": len(work), "scheduled": len(schedule)},

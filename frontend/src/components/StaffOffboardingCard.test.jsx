@@ -75,6 +75,15 @@ test("open training enrollments are listed under their own heading and say they 
   expect(list).toHaveTextContent("Spring Jumpers: Ace");
 });
 
+test("the enrollments note comes from the server when it sends one", async () => {
+  serve();
+  api.post.mockResolvedValue({ data: preview({ enrollments_note: "These stay in place. Ending their access doesn't end them. Once they've left, only each horse's owner or a minor owner's guardian may end theirs.",
+    enrollments: [{ kind: "training_enrollment", id: "e1", label: "Spring Jumpers: Ace" }] }) });
+  render(<StaffOffboardingCard />);
+  await reviewed();
+  expect(screen.getByTestId("staff-offboarding-enrollments")).toHaveTextContent("only each horse's owner or a minor owner's guardian may end theirs.");
+});
+
 test("someone with only an open enrollment isn't described as having nothing assigned", async () => {
   serve();
   api.post.mockResolvedValue({ data: preview({ counts: { received: 0, given: 0, open_work: 0, scheduled: 0 }, access: { received: [], given: [] }, open_work: [], scheduled: [],
