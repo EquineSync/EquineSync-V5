@@ -1,0 +1,29 @@
+"""FF-31-R008: the words shown before a document is removed stay true of the code.
+
+frontend/src/lib/documentRemoval.js says removed documents are kept "at least 30 days" and that links keep working
+"up to 15 minutes". Both come from backend constants; if either changes, this fails so the copy is changed with it.
+It also never promises a deletion date while the retention job may be in dry run."""
+from __future__ import annotations
+
+import pathlib
+
+from core import horse_documents, provider_documents, retention
+
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+COPY = (ROOT / "frontend" / "src" / "lib" / "documentRemoval.js").read_text(encoding="utf-8")
+
+
+def test_the_retention_period_in_the_copy_is_the_code_s():
+    assert retention.SOFT_DELETE_RECOVERY_DAYS == 30
+    assert "at least 30 days" in COPY
+
+
+def test_the_link_lifetime_in_the_copy_is_the_code_s():
+    assert horse_documents.READ_TTL_MINUTES == provider_documents.READ_TTL_MINUTES == 15
+    assert "up to 15 minutes" in COPY
+
+
+def test_the_copy_promises_no_deletion_date_or_recovery():
+    lowered = COPY.lower()
+    for promise in ("deleted after 30 days", "permanently deleted", "can be recovered", "contact support", "undo"):
+        assert promise not in lowered, promise

@@ -13,6 +13,8 @@ import usePrivateAttachments from "../hooks/usePrivateAttachments";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "./onboarding/OperationalRecoveryStatus";
 import { CERTIFICATE_DOCUMENT_KIND } from "./CertificateVetName";
+import DocumentRemovalConfirm from "./DocumentRemovalConfirm";
+import { removedToast } from "../lib/documentRemoval";
 
 const ACCEPT = "application/pdf,image/jpeg,image/png";
 
@@ -46,6 +48,8 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const [correcting, setCorrecting] = useState(null); // document being replaced
   const [correctionReason, setCorrectionReason] = useState("");
   const [reasonFor, setReasonFor] = useState(null);   // { id, action: "decline" | "revoke" }
+  const [removing, setRemoving] = useState(null);     // the document whose removal is being confirmed
+  const [removingBusy, setRemovingBusy] = useState(false);
   const [reason, setReason] = useState("");
   const [askKind, setAskKind] = useState("coggins_eia");
   const [askNote, setAskNote] = useState("");
@@ -133,8 +137,10 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   };
 
   const archive = async (doc) => {
-    try { await api.delete(`/horses/${horseId}/documents/${doc.id}`,scope.requestConfig); toast.success("Document removed"); load(); }
+    setRemovingBusy(true);
+    try { await api.delete(`/horses/${horseId}/documents/${doc.id}`,scope.requestConfig); setRemoving(null); toast.success(removedToast("Remove")); load(); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not remove the document."); }
+    finally { setRemovingBusy(false); }
   };
 
   const withReason = async () => {
@@ -292,12 +298,17 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
                   <button type="button" onClick={() => { setCorrecting(d); setCorrectionReason(""); }} data-testid={`${testid}-correct-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase border border-equine-silver/15 rounded">Correct</button>
                 )}
                 {data?.can_archive && (
-                  <button type="button" onClick={() => archive(d)} data-testid={`${testid}-archive-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted border border-equine-silver/10 rounded inline-flex items-center gap-1"><Trash2 className="w-3 h-3" />Remove</button>
+                  <button type="button" onClick={() => setRemoving(d)} data-testid={`${testid}-archive-${d.id}`} className="min-h-9 px-2 text-[10.5px] tracking-[0.16em] uppercase text-equine-inkMuted border border-equine-silver/10 rounded inline-flex items-center gap-1"><Trash2 className="w-3 h-3" />Remove</button>
                 )}
               </div>
             </li>
           ))}
         </ul>
+      )}
+
+      {removing && (
+        <DocumentRemovalConfirm testid={`${testid}-remove-confirm`} name={removing.title || removing.filename} verb="Remove"
+          busy={removingBusy} onConfirm={() => archive(removing)} onCancel={() => setRemoving(null)} />
       )}
 
       {reasonFor && (
