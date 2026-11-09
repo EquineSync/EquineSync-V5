@@ -598,19 +598,24 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     wellness = await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20)
     farrier = await capped("farrier_history", db.farrier_history.find(here, {"_id": 0}).sort("date", -1), 100)
     # Notes follow the horse (by horse_id), as before. Their author snapshot (14a) never reaches a grantee whole: with
-    # PROVIDER_FEATURES=visit_attribution on, each note says who made it and their practice, and nothing else new.
+    # PROVIDER_FEATURES=visit_attribution on, each note says who made it and their practice instead of the stored
+    # provider name (which may be an email) and account id. Off, notes read exactly as they did.
+    from core import care_provider_visits as cpv
     from core import provider_visits as pv
     from core.authorship import AUTHOR_FIELDS
     named = pv.attribution_enabled()
-    notes = [{**{k: v for k, v in n.items() if k not in AUTHOR_FIELDS},
+    unshown = {*AUTHOR_FIELDS, *(("provider_name", "provider_user_id") if named else ())}
+    notes = [{**{k: v for k, v in n.items() if k not in unshown},
               **({"attribution": pv.attribution(n)} if named else {})}
              for n in await capped("provider_visit_notes",
                                    db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1),
                                    100)]
     # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
     # structured facts and who made each, never the provider's words. Only with the switch on.
-    visits = [{"id": v.get("id"), "completed_at": v.get("completed_at"), "category": v.get("category"),
-               "follow_up_due": (v.get("follow_up") or {}).get("due_date") if isinstance(v.get("follow_up"), dict) else None,
+    visits = [{"id": v.get("id"), "completed_at": v.get("completed_at"),
+               # as every ledger reader sees them: a known category, a well-formed follow-up date (Care's public_facts)
+               "category": cpv.public_facts(v)["category"],
+               "follow_up_due": (cpv.public_follow_up(v.get("follow_up")) or {}).get("due_date"),
                "attribution": pv.attribution(v)}
               for v in await capped("provider_visits", db.horse_provider_visit_entries.find(
                   {"horse_id": horse_id, "retracted": {"$ne": True}}, {"_id": 0}).sort("completed_at", -1), 100)] \

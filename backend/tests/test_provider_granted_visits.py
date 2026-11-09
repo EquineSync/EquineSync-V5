@@ -77,7 +77,8 @@ def test_with_the_switch_off_the_granted_view_is_as_it_was(client, isolated_app_
     assert "provider_visits" not in view and "provider_visits" not in view["sections"]
     [note] = view["provider_visit_notes"]
     assert "attribution" not in note and not set(AUTHOR_FIELDS) & set(note)         # the snapshot never whole
-    assert note["title"] == "Lameness check"                                        # the rest as before
+    stored = db.provider_visit_notes.find_one({}, {"_id": 0})
+    assert note == {k: v for k, v in stored.items() if k not in AUTHOR_FIELDS}       # everything else exactly as before
 
 
 def test_with_the_switch_on_a_grantee_reads_who_made_each_visit_and_note_and_not_their_words(
@@ -92,6 +93,7 @@ def test_with_the_switch_on_a_grantee_reads_who_made_each_visit_and_note_and_not
     said = {"name": "Pvs-Vet", "practice": "Cedar Equine Vets"}
     [note] = view["provider_visit_notes"]
     assert note["attribution"] == said and not set(AUTHOR_FIELDS) & set(note)
+    assert "provider_name" not in note and "provider_user_id" not in note          # never the stored name (maybe an email)
     [visit] = view["provider_visits"]
     assert set(visit) == {"id", "completed_at", "category", "follow_up_due", "attribution"}
     assert visit["attribution"] == said and visit["category"] == "vet" and visit["follow_up_due"]
@@ -111,3 +113,15 @@ def test_a_visit_from_another_barn_follows_the_horse_and_a_retracted_one_does_no
     assert [v["id"] for v in _view(db)["provider_visits"]] == [db.horse_provider_visit_entries.find_one()["id"]]
     db.horse_provider_visit_entries.update_one({"visit_id": visit_id}, {"$set": {"retracted": True}})
     assert _view(db)["provider_visits"] == []
+
+
+def test_a_visit_shows_only_a_known_category_and_a_well_formed_follow_up_date(client, isolated_app_database, monkeypatch):
+    # As every ledger reader sees an entry (care_provider_visits.public_facts): free text an older entry holds never shows.
+    monkeypatch.setenv("PROVIDER_FEATURES", ON)
+    db = isolated_app_database
+    seed(db)
+    visit_id = _completed_visit(client)
+    db.horse_provider_visit_entries.update_one({"visit_id": visit_id}, {"$set": {
+        "category": "Hoof abscess drained, owner Jane", "follow_up": {"due_date": "ring Jane next week"}}})
+    [visit] = _view(db)["provider_visits"]
+    assert visit["category"] == "other" and visit["follow_up_due"] is None
