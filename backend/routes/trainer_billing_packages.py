@@ -140,7 +140,7 @@ CHECKOUT_TERM_FIELDS = (
     "package_id", "package_name", "checkout_product_name", "trainer_user_id", "trainer_connect_account_id",
     "rider_id", "payment_rail", "amount_cents", "package_price_cents", "discount_cents",
     "trainer_proceeds_cents", "platform_service_fee_cents", "platform_service_fee_bps",
-    "lesson_credits_total", "credit_expiry",
+    "lesson_credits_total", "credit_expiry", "checkout_base_url",
 )
 
 
@@ -1173,13 +1173,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """Stop reusing a purchase. While it is still pending with a Session, expire
         that Session first, so an earlier tab cannot pay for it; if Stripe will not
         expire it (it was just paid), nothing new is started."""
-        if row.get("status") == "pending" and row.get("stripe_checkout_session_id"):
+        session_id = row.get("stripe_checkout_session_id")
+        still_payable = row.get("status") == "pending" and session_id and not (
+            row.get("checkout_expires_at") and now.timestamp() >= row["checkout_expires_at"])
+        if still_payable:
             try:
-                client.v1.checkout.sessions.expire(row["stripe_checkout_session_id"])
+                client.v1.checkout.sessions.expire(session_id)
             except stripe.StripeError as exc:
-                logger.warning("trainer package checkout %s could not be expired: %s", row.get("id"), exc)
-                raise HTTPException(409, "Your earlier checkout for this package may have just gone through. "
-                                         "Refresh your purchases before buying again.")
+                # Stripe refuses to expire a Session that is no longer open. Expired is fine;
+                # complete (or unknown) means it may have just been paid, so nothing new starts.
+                status = None
+                try:
+                    found = client.v1.checkout.sessions.retrieve(session_id)
+                    status = (found if isinstance(found, dict) else found.to_dict()).get("status")
+                except stripe.StripeError:
+                    pass
+                if status != "expired":
+                    logger.warning("trainer package checkout %s could not be expired (%s): %s",
+                                   row.get("id"), status, exc)
+                    raise HTTPException(409, "Your earlier checkout for this package may have just gone through. "
+                                             "Refresh your purchases before buying again.")
         await db.trainer_package_purchases.update_one(
             {"id": row["id"], "open_attempt_key": row.get("open_attempt_key")},
             {"$set": {"open_attempt_key": None, "open_attempt_closed_at": _iso(now)}},
@@ -1225,7 +1238,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     action="trainer_package.checkout_created", user=user, request=request,
                     resource_type="trainer_package_purchase", resource_id=purchase_id, metadata=audit_metadata,
                 )
-            return session_obj
+                return session_obj
+            # Not stored by this request: hand back a URL only if the purchase holds this very Session,
+            # never one for a purchase another request has removed (paying it would credit nothing).
+            current = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+            if current and current.get("stripe_checkout_session_id") == session_obj.get("id"):
+                return session_obj
+            raise HTTPException(409, "This purchase could not be started. Try again.")
         raise HTTPException(409, "This purchase is already being started. Try again in a moment.") from last_error
 
     # =========================================================================
@@ -1448,8 +1467,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         outcome, summary, resource_id = ledger.STATUS_IGNORED, f"ignored {event_type}", None
         try:
             if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded",
-                              "checkout.session.async_payment_failed"):
-                # FF-01-R010: a paid, authorised or failed checkout is never reused.
+                              "checkout.session.async_payment_failed", "checkout.session.expired"):
+                # FF-01-R010: a paid, authorised, failed or expired checkout is never reused.
                 closing_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
                 if closing_id:
                     await db.trainer_package_purchases.update_one(

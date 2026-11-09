@@ -49,14 +49,15 @@ class _IdempotentStripe:
     def __init__(self):
         self.calls: List[Dict[str, Any]] = []
         self.expired: List[str] = []
+        self.expire_attempts: List[str] = []
         self.by_key: Dict[str, Dict[str, Any]] = {}
         self.sessions_made = 0
         self.fail_next: Exception | None = None
-        self.refuse_expire = False
+        self.session_status: Dict[str, str] = {}  # id -> open / expired / complete
         self.on_create = None  # side effect run before answering (the other request finishing)
         self.v1 = self
         self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {
-            "create": self._create, "expire": self._expire})()})()
+            "create": self._create, "expire": self._expire, "retrieve": self._retrieve})()})()
 
     def _create(self, params, options=None):
         key = (options or {}).get("idempotency_key")
@@ -80,11 +81,16 @@ class _IdempotentStripe:
         return _FakeStripeObj(session)
 
     def _expire(self, session_id, params=None, options=None):
-        if self.refuse_expire:
+        self.expire_attempts.append(session_id)
+        if self.session_status.get(session_id, "open") != "open":
             raise stripe.InvalidRequestError("Only Checkout Sessions with a status of open can be expired.", None,
                                              http_status=400)
         self.expired.append(session_id)
+        self.session_status[session_id] = "expired"
         return _FakeStripeObj({"id": session_id, "status": "expired"})
+
+    def _retrieve(self, session_id, params=None, options=None):
+        return _FakeStripeObj({"id": session_id, "status": self.session_status.get(session_id, "open")})
 
 
 class _UniqueOpenAttempts(_Collection):
@@ -253,7 +259,7 @@ def test_a_new_attempt_after_completion_authorisation_failure_or_expiry_is_fresh
 
 
 @pytest.mark.parametrize("event_type", ["checkout.session.completed", "checkout.session.async_payment_succeeded",
-                                        "checkout.session.async_payment_failed"])
+                                        "checkout.session.async_payment_failed", "checkout.session.expired"])
 def test_the_webhook_closes_the_attempt(world, monkeypatch, event_type):
     db, fake = world
     monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
@@ -289,14 +295,62 @@ def test_changed_terms_start_a_fresh_purchase_and_expire_the_old_session(world, 
     assert fake.expired == [old["stripe_checkout_session_id"]]  # the old tab can no longer pay
 
 
-def test_an_old_session_stripe_will_not_expire_starts_nothing_new(world):
+def test_an_old_session_that_was_just_paid_starts_nothing_new(world):
     db, fake = world
     assert _buy(db).status_code == 200
     db.trainer_packages.rows[0]["price"] += 100
-    fake.refuse_expire = True  # it was just paid
+    fake.session_status[_rows(db)[0]["stripe_checkout_session_id"]] = "complete"  # paid, webhook not in yet
     r = _buy(db)
     assert r.status_code == 409 and "may have just gone through" in r.json()["detail"]
     assert len(_rows(db)) == 1 and fake.sessions_made == 1 and _rows(db)[0]["open_attempt_key"]
+
+
+def test_a_buyer_back_after_the_session_expired_buys_afresh(world):
+    """The abandoned Session expired on Stripe; no webhook closed the row. A day later
+    the next click must start a new purchase, not answer 409 for ever."""
+    db, fake = world
+    assert _buy(db).status_code == 200
+    old = _rows(db)[0]
+    past = datetime.now(timezone.utc) - timedelta(hours=1)
+    old["checkout_open_until"] = past.isoformat()
+    old["checkout_expires_at"] = int(past.timestamp())
+    fake.session_status[old["stripe_checkout_session_id"]] = "expired"
+    for _ in range(2):  # and again: it stays unblocked
+        r = _buy(db)
+        assert r.status_code == 200, r.text
+    assert len(_rows(db)) == 2 and old["open_attempt_key"] is None
+    assert fake.expire_attempts == []  # past its expires_at, Stripe is not even asked
+
+
+def test_an_expire_refused_because_stripe_already_expired_it_starts_fresh(world):
+    db, fake = world
+    assert _buy(db).status_code == 200
+    old = _rows(db)[0]
+    old["checkout_open_until"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    fake.session_status[old["stripe_checkout_session_id"]] = "expired"  # expired early on Stripe's side
+    r = _buy(db)
+    assert r.status_code == 200, r.text
+    assert len(_rows(db)) == 2 and old["open_attempt_key"] is None
+
+
+def test_a_double_click_after_a_terms_change_shares_the_new_purchase(world):
+    db, fake = world
+    assert _buy(db).status_code == 200
+    db.trainer_packages.rows[0]["price"] += 100
+    first, second = _buy(db), _buy(db)
+    assert first.status_code == 200 and second.status_code == 200, (first.text, second.text)
+    assert first.json() == second.json() and len(_rows(db)) == 2 and fake.sessions_made == 2
+
+
+def test_a_url_is_never_returned_for_a_purchase_another_request_removed(world):
+    db, fake = world
+
+    def other_request_removes_the_row():
+        db.trainer_package_purchases.rows.clear()
+
+    fake.on_create = other_request_removes_the_row
+    r = _buy(db)
+    assert r.status_code == 409 and "url" not in r.json()
 
 
 def test_another_rail_or_rider_is_its_own_attempt(world, monkeypatch):
