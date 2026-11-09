@@ -257,7 +257,7 @@ export default function OwnerHandoverPanel({ horseId, onDecided }) {
     toast.success(`${found.name || "The provider"} now has access to ${item.horse_name || "this horse"}.`);
     onDecided?.();
   });
-  const later = (item) => act(item, "later", {}, () => toast.success("You can name a provider here at any time."));
+  const later = (item) => act(item, "later", {}, () => toast.success("You can still name one here while this handover is open."));
 
   // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
   if (failed && !ready && landing !== null) {

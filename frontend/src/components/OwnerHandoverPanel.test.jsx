@@ -403,7 +403,7 @@ test("later stops asking this reader, and they can still name one", async () => 
   serve(unnamed());
   fireEvent.click(await screen.findByTestId(`owner-handover-later-${unnamedRow.id}`));
   serve(unnamed({ chose_later: true }));
-  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("You can name a provider here at any time."));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("You can still name one here while this handover is open."));
   expect(api.post).toHaveBeenCalledWith(`/me/succession-requests/${unnamedRow.id}/later`, {}, mockConfig);
   expect(await screen.findByTestId(`owner-handover-later-note-${unnamedRow.id}`)).toHaveTextContent("You chose to name one later.");
   expect(screen.queryByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeNull();

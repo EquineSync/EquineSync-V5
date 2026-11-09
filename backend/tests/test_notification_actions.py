@@ -234,16 +234,29 @@ def test_two_hundred_notifications_cost_at_most_two_reads_per_type(on_mongo):
             await db.break_glass_grants.insert_one({"id": f"g{i}", "review_status": "pending" if waiting else "reviewed"})
             await db.provider_succession_requests.insert_one({"id": f"r{i}", "succession_id": "s1", "horse_id": f"h{i}",
                                                               "owner_user_id": "own1", "status": "pending" if waiting else "accepted"})
+            await db.provider_succession_requests.insert_one({"id": f"u{i}", "succession_id": "s2", "horse_id": f"h{i}",
+                                                              "owner_user_id": "own1", "successor_user_id": None,
+                                                              "status": "pending" if waiting else "withdrawn"})
             notes += [note(f"n-doc{i}", reader, "document.requested", f"doc{i}"),
                       note(f"n-help{i}", reader, "care.help_requested", f"help{i}"),
                       note(f"n-due{i}", reader, "trainer_package.expiry_refund_due", f"due{i}"),
                       note(f"n-g{i}", reader, "break_glass_review_overdue", f"g{i}"),
-                      note(f"n-s{i}", reader, "provider_succession.requested", "s1", subject_horse_ids=[f"h{i}"])]
+                      note(f"n-s{i}", reader, "provider_succession.requested", "s1", subject_horse_ids=[f"h{i}"]),
+                      note(f"n-u{i}", reader, "provider_succession.name_requested", "s2", subject_horse_ids=[f"h{i}"])]
         counted = _Counting(db)
-        annotated = await actions.annotate(counted, notes, reader)
+        import os
+        before = os.environ.get("PROVIDER_FEATURES")
+        os.environ["PROVIDER_FEATURES"] = "succession,succession_naming"   # naming asks only while it's on
+        try:
+            annotated = await actions.annotate(counted, notes, reader)
+        finally:
+            if before is None:
+                os.environ.pop("PROVIDER_FEATURES", None)
+            else:
+                os.environ["PROVIDER_FEATURES"] = before
         assert counted.calls <= 2 * len(actions.TRACKED)
         needed = {n["id"] for n in annotated if n["action_needed"]}
-        assert len(needed) == 100 and all(int("".join(c for c in nid.split("-")[1] if c.isdigit())) % 2 == 0 for nid in needed)
+        assert len(needed) == 120 and all(int("".join(c for c in nid.split("-")[1] if c.isdigit())) % 2 == 0 for nid in needed)
     on_mongo(scenario)
 
 

@@ -107,6 +107,8 @@ ALREADY_NAMED = "A provider is already named for this horse."
 NOT_THE_PREDECESSOR = "Name someone other than the provider who is leaving."
 NOT_YOURSELF = "You can't name yourself. Another owner can."   # as SUCCESSOR_REFUSAL: one person never decides alone
 NAMING_OFF = "Naming a provider isn't available right now."
+NOTHING_TO_HAND_OVER = ("The departing provider no longer has access to this horse, so there's nothing to hand over. "
+                        "You can give a provider access under Ledger access.")
 NO_PROVIDER = "No provider with a current account uses that email."   # the same for no account (lead, 8 Nov)
 LOOKUP_LIMIT = "30/hour"   # email lookups per person (lead, 8 Nov 2026)
 LOOKUP_REFUSAL = "Too many lookups. Try again later."
@@ -215,7 +217,8 @@ def _request_view(row: Dict[str, Any], *, for_owner: bool = False) -> Dict[str, 
             "needs_name": not row.get("successor_user_id"),   # nobody named yet: an owner names one
             # who decided is for the owner's side: a provider may hold a redacted owner identity
             **({"decided_by_name": row.get("decided_by_name")} if for_owner else {}),
-            "successor_gets": list(SUCCESSOR_GETS if row.get("successor_user_id") or NAMED_PROVIDER_READS_RECORDS
+            "successor_gets": list(SUCCESSOR_GETS if NAMED_PROVIDER_READS_RECORDS
+                                   or (row.get("successor_user_id") and not row.get("named_by"))
                                    else SUCCESSOR_GETS[:1]),   # a provider an owner names reads records only with it
             "successor_does_not_get": list(SUCCESSOR_DOES_NOT_GET),
             # the grant accepting would issue: no end date until the owner revokes it (P3a), these redactions
@@ -340,7 +343,8 @@ async def mine(db, user: Dict[str, Any]) -> Dict[str, Any]:
     for row in rows:
         reqs = []
         for r in await db[REQUESTS].find({"succession_id": row["id"]}, {"_id": 0}).to_list(1000):
-            r = await settle_unnamed(db, r, await db.horses.find_one({"id": r["horse_id"]}, {"_id": 0}))
+            if not r.get("successor_user_id") and request_status(r) == PENDING:   # only these can settle
+                r = await settle_unnamed(db, r, await db.horses.find_one({"id": r["horse_id"]}, {"_id": 0}))
             # Whom an owner named is the owner's choice: the departing provider sees only that someone was.
             reqs.append({**_request_view(r), **({"successor_name": None} if r.get("named_by") else {})})
         out.append({**row, "requests": reqs})
@@ -419,6 +423,14 @@ async def settle_unnamed(db, row: Dict[str, Any], horse: Optional[Dict[str, Any]
     has nothing left to hand over: it's withdrawn when read, as naming it would, so nobody is left waiting on it."""
     if row.get("successor_user_id") or request_status(row) != PENDING or not horse \
             or await _no_premise(db, row, horse) != NO_PREDECESSOR:
+        return row
+    # Their own grant or assignment still stands where provider_grants can't see it now (a barn disabled for a
+    # while, a role changing back): nothing is final yet.
+    mine = {"horse_id": horse["id"], "status": hlg.STATUS_ACTIVE}
+    if await db[hlg.COLLECTION].find_one({**mine, "grantee_user_id": row["predecessor_user_id"],
+                                          "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER}, {"_id": 1}) \
+            or await db.horse_provider_assignments.find_one({**mine, "provider_user_id": row["predecessor_user_id"]},
+                                                            {"_id": 1}):
         return row
     await db[REQUESTS].update_one({"id": row["id"], "version": row.get("version"), "status": PENDING,
                                    "successor_user_id": None},
@@ -512,6 +524,7 @@ async def _choice(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str
         if not naming_enabled():   # switched off since: nothing to offer, and the bell doesn't ask
             return {**out, "cannot_decide_reason": NAMING_OFF}
         refused = await _no_premise(db, row, horse)
+        refused = NOTHING_TO_HAND_OVER if refused == NO_PREDECESSOR else refused
         return {**out, "can_decide": True, "can_name": not refused, "cannot_name_reason": refused,
                 "access_ends_on": await _access_ends_on(db, row)}
     refused = await _cannot_accept(db, row, horse)
@@ -699,6 +712,7 @@ async def name(db, user: Dict[str, Any], request_id: str, provider_id: Any, *, r
     if refused == NO_PREDECESSOR:   # the owner (or the barn) ended the departing provider's access: nothing to hand over
         await db[REQUESTS].update_one({"id": request_id, "version": row["version"], "status": row["status"]},
                                       {"$set": {"status": WITHDRAWN, "decided_at": _now().isoformat()}, "$inc": {"version": 1}})
+        raise HTTPException(409, NOTHING_TO_HAND_OVER)
     if refused:
         raise HTTPException(409, refused)
     succession = await db[SUCCESSIONS].find_one({"id": row["succession_id"]}, {"_id": 0, "status": 1}) or {}

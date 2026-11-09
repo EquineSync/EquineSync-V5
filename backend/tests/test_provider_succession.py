@@ -1542,7 +1542,7 @@ def test_a_horse_a_minor_owns_through_a_record_is_asked_and_the_guardian_answers
     assert name_one(client, "su-mum", row["id"]).status_code == 200
 
 
-def test_while_a_naming_holds_its_claim_no_one_else_decides_and_a_failure_puts_back_only_its_own(
+def test_while_a_naming_holds_its_claim_no_one_else_decides_or_names(
         client, isolated_app_database, naming, monkeypatch):
     db = seed(isolated_app_database)
     db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [OWNER2]}})
@@ -1616,7 +1616,10 @@ def test_lookups_are_limited_per_person(client, isolated_app_database, naming, m
     monkeypatch.setattr(ps, "_lookups", None)
     find = lambda uid: client.post(f"{START}/provider", headers=h(uid), json={"email": NEXT + "@example.invalid"})
     assert [find(VET).status_code for _ in range(3)] == [200, 200, 429]
-    assert find(NEXT).status_code == 409                                           # their own count (and nothing to hand over)
+    isolated_app_database.horse_access_grants.insert_one({**isolated_app_database.horse_access_grants.find_one(
+        {"id": "su-g1"}, {"_id": 0}), "id": "su-g-next", "grantee_user_id": NEXT})   # NEXT could start one too
+    nxt = client.post(f"{START}/provider", headers=h(NEXT), json={"email": VET + "@example.invalid"})
+    assert nxt.status_code == 200, nxt.text                                         # their own count, not VET's
 
 
 def test_no_account_and_not_a_provider_answer_alike(client, isolated_app_database, naming):
@@ -1663,9 +1666,9 @@ def test_nobody_is_left_waiting_on_a_request_with_nothing_to_hand_over(client, i
                 and "su-h1" in (n.get("subject_horse_ids") or [])]
     unnamed(client)
     db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"status": "revoked"}})
-    assert needed() == [False]                                                     # the bell doesn't ask
     states = {r["horse_name"]: r["status"] for i in client.get(START, headers=h(VET)).json()["items"] for r in i["requests"]}
-    assert states["Bella"] == "withdrawn"                                          # nor does the provider's panel wait
+    assert states["Bella"] == "withdrawn"                                          # the provider's panel closes it
+    assert needed() == [False]                                                     # and the bell no longer asks
 
 
 def test_switching_naming_off_stops_offering_and_asking(client, isolated_app_database, naming, monkeypatch):
@@ -1703,3 +1706,34 @@ def test_the_records_line_follows_the_records_switch(client, isolated_app_databa
     assert any("records" in line for line in requests_for(client, OWNER)[0]["successor_gets"])
     monkeypatch.setattr(ps, "NAMED_PROVIDER_READS_RECORDS", False)
     assert not any("records" in line for line in requests_for(client, OWNER)[0]["successor_gets"])
+
+
+def test_a_disabled_barn_doesnt_close_a_request_for_good(client, isolated_app_database, naming):
+    # provider_grants hides a disabled barn's grants for now; the request waits rather than closing.
+    db = seed(isolated_app_database)
+    unnamed(client)
+    db.barns.update_one({"id": BARN}, {"$set": {"status": "disabled"}})
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    from core import provider_succession as ps
+
+    async def settle():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            mdb = motor[db.name]
+            row = await mdb.provider_succession_requests.find_one({"horse_id": "su-h1"}, {"_id": 0})
+            assert await ps._no_premise(mdb, row, await mdb.horses.find_one({"id": "su-h1"}, {"_id": 0})) == ps.NO_PREDECESSOR
+            return await ps.settle_unnamed(mdb, row, await mdb.horses.find_one({"id": "su-h1"}, {"_id": 0}))
+        finally:
+            motor.close()
+    assert asyncio.run(settle())["status"] == "pending"                            # hidden for now, not gone
+
+
+def test_an_owner_named_rows_records_line_follows_the_switch_too(client, isolated_app_database, naming, monkeypatch):
+    from core import provider_succession as ps
+    seed(isolated_app_database)
+    monkeypatch.setattr(ps, "NAMED_PROVIDER_READS_RECORDS", False)
+    unnamed(client)
+    done = name_one(client, OWNER, requests_for(client, OWNER)[0]["id"])
+    assert done.status_code == 200 and not any("records" in line for line in done.json()["successor_gets"])

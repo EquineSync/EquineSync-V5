@@ -66,9 +66,13 @@ function HandoverCard({ item, busy, saving, notice, onCancel, onClear }) {
       {open && asking && (
         <div className="mt-2 space-y-2" data-testid={`provider-succession-confirm-${item.id}`}>
           <p className="text-[13px] text-equine-ivory">
-            {pending > 0
-              ? `${pending} request${pending === 1 ? "" : "s"} still waiting will close and can't be accepted. Owners see it as no longer open. Owners who have already accepted keep what they accepted.`
-              : "Owners who have already accepted keep what they accepted. This closes the handover."}
+            {named
+              ? (pending > 0
+                ? `${pending} request${pending === 1 ? "" : "s"} still waiting will close and can't be accepted. Owners see it as no longer open. Owners who have already accepted keep what they accepted.`
+                : "Owners who have already accepted keep what they accepted. This closes the handover.")
+              : (pending > 0
+                ? `${pending} horse${pending === 1 ? "" : "s"} still waiting for an owner to name someone will close, and owners can't name a provider through this handover any more. A provider an owner already named keeps their access.`
+                : "A provider an owner already named keeps their access. This closes the handover.")}
           </p>
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onCancel(item)) setAsking(false); }} data-testid={`provider-succession-cancel-yes-${item.id}`}>
