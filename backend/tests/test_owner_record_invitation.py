@@ -384,3 +384,45 @@ def test_a_dead_invitation_is_not_shown_as_waiting(client, isolated_app_database
     assert client.get("/api/owners/own_rec/link", headers=_admin()).json()["invitation"]["email"] == EMAIL
     db.owners.update_one({"id": "own_rec"}, {"$set": {"email": "new.address@example.com"}})
     assert client.get("/api/owners/own_rec/link", headers=_admin()).json()["invitation"] is None
+
+
+def _second_manager(db):
+    db.users.insert_one({"id": "r002_mgr2", "email": "mgr2@example.com", "full_name": "Mo Manager", "role": "barn_manager",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+
+
+def test_each_link_is_told_to_the_barns_other_management(client, isolated_app_database):
+    """The lead (9 Nov 21:58Z): a second pair of eyes at the barn. The barn's other management hears of each link,
+    with the horses, the linked account's name and email, and who sent the invitation; the sender isn't told."""
+    db = isolated_app_database
+    _world(db)
+    _second_manager(db)
+    sent = _invite(client)
+    assert _accept(client, _token(sent)).status_code == 200
+    [notice] = list(db.notifications.find({"event_type": "owner_record.linked"}, {"_id": 0}))
+    assert notice["user_id"] == "r002_mgr2" and notice["link"] == "/owners"
+    assert "Pat Owner (pat.owner@example.com) accepted the owner invitation Ada Admin sent" in notice["summary"]
+    assert "h_comet" in notice["subject_horse_ids"] and "was added on" not in notice["summary"]
+    [linked] = _audits(db, "owner_record.linked")
+    assert linked["metadata"]["second_reviewer"] == "told the barn's other management"
+    assert linked["metadata"]["told_user_ids"] == ["r002_mgr2"]
+
+
+def test_a_sender_who_is_the_only_manager_is_recorded_as_no_second_reviewer(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    assert db.notifications.count_documents({"event_type": "owner_record.linked"}) == 0
+    [linked] = _audits(db, "owner_record.linked")
+    assert linked["metadata"]["second_reviewer"] == "no second reviewer at the barn"
+
+
+def test_a_record_added_lately_says_when_its_email_was_set(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    _second_manager(db)
+    db.owners.update_one({"id": "own_rec"}, {"$set": {"created_at": datetime.now(timezone.utc).isoformat()}})
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    [notice] = list(db.notifications.find({"event_type": "owner_record.linked"}, {"_id": 0}))
+    assert "The owner record, and so its email, was added on" in notice["summary"]

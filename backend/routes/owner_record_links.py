@@ -109,10 +109,22 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         _switched_on()
         done = await links.accept(db, raw_token=body.token, user=user)
         invitation, record = done["invitation"], done["record"]
+        # The lead (9 Nov 21:58Z): a second pair of eyes at the barn, recorded on the link's audit row.
+        try:
+            second = await links.tell_management(db, record=record, invitation=invitation, user=user,
+                                                 now=links._now().isoformat())
+        except Exception:  # noqa: BLE001 - the link stands; the audit row says no one was told
+            import logging
+            logging.getLogger(__name__).exception("owner record link: telling management failed")
+            second = {"told": [], "no_second_reviewer": False, "failed": True}
+        reviewer = ("no second reviewer at the barn" if second.get("no_second_reviewer")
+                    else "telling management failed" if second.get("failed") or not second.get("told")
+                    else "told the barn's other management")
         await audit.record(action="owner_record.linked", user=user, request=request, resource_type="owner_record",
                            resource_id=record["id"], barn_id=record.get("barn_id"),
                            metadata={"invitation_id": invitation["id"], "sent_by_user_id": invitation.get("sent_by_user_id"),
-                                     "membership": done["membership"]},   # the lead: the barn membership, same row
+                                     "membership": done["membership"],   # the lead: the barn membership, same row
+                                     "second_reviewer": reviewer, "told_user_ids": second.get("told", [])},
                            _db=db)
         try:
             await links.renotify_waiting_requests(db, record)

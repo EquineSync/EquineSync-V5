@@ -238,6 +238,63 @@ async def unlink(db, *, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     return {"user_id": uid, "invitation_id": record.get("linked_via_invitation_id")} if done.modified_count else None
 
 
+RECENT_RECORD_DAYS = 30
+
+
+async def _record_horses(db, record: Dict[str, Any]) -> List[Dict[str, Any]]:
+    from core import leasee_grants as owners
+    clauses = [{f: record["id"]} for f in owners.OWNER_FIELDS] + [{f: record["id"]} for f in owners.OWNER_LIST_FIELDS]
+    return await db.horses.find({"barn_id": record.get("barn_id"), "$or": clauses}, {"_id": 0}).to_list(200)
+
+
+async def tell_management(db, *, record: Dict[str, Any], invitation: Dict[str, Any], user: Dict[str, Any],
+                          now: str) -> Dict[str, Any]:
+    """The lead's ruling (9 Nov 2026, 21:58Z) on the limit that the barn is the source of the owner's email: each link
+    is told to the barn's owner and managers other than the sender, a second pair of eyes at the barn. It names the
+    horses, the linked account's name and email, and who sent the invitation. Nothing records a change to an owner
+    record's email (no product path edits it after POST /owners creates it, and creation keeps no creator), so the
+    notice says when the record, and so its email, was added if that was within 30 days before the invitation.
+    Returns who was told, and whether there was no second reviewer at the barn, for the link's audit row."""
+    from core import barn_members, in_app_notices  # C47: the one in-app notice writer (call time)
+    barn_id = record.get("barn_id")
+    managers = await barn_members.member_ids(db, barn_id, barn_scope.BARN_MANAGEMENT_ROLES)
+    recipients = sorted({m for m in managers if m and m not in (invitation.get("sent_by_user_id"), user.get("id"))})
+    if not recipients:
+        return {"told": [], "no_second_reviewer": True}
+    sender = await db.users.find_one({"id": invitation.get("sent_by_user_id")}, {"_id": 0, "full_name": 1}) or {}
+    horses = await _record_horses(db, record)
+    names = [h.get("name") for h in horses if h.get("name")]
+    horse_words = ", ".join(names) if names else "their horses"
+    who = user.get("full_name") or "An account"
+    recent = ""
+    try:
+        created = datetime.fromisoformat(str(record.get("created_at")).replace("Z", "+00:00"))
+        sent = datetime.fromisoformat(str(invitation.get("created_at")).replace("Z", "+00:00"))
+        if created.tzinfo and created >= sent - timedelta(days=RECENT_RECORD_DAYS):
+            recent = f" The owner record, and so its email, was added on {created.date().isoformat()}."
+    except (TypeError, ValueError):
+        pass   # no creation date recorded: nothing to say
+    told: List[str] = []
+    for uid in recipients:
+        notice_id = f"orl_linked_{invitation['id']}_{uid}"
+        try:
+            await in_app_notices.insert_one(db, {
+                "_id": notice_id, "id": notice_id, "user_id": uid, "barn_id": barn_id, "event_id": invitation["id"],
+                "event_type": "owner_record.linked", "category": "account",
+                "title": f"{record.get('full_name') or 'An owner record'} is now linked to an EquineSync account",
+                "summary": (f"{who} ({user.get('email')}) accepted the owner invitation {sender.get('full_name') or 'the barn'} "
+                            f"sent, and now decides as the owner of {horse_words}.{recent} If that isn't the owner, "
+                            "undo the link on the Owners page."),
+                "link": "/owners", "link_label": "Owners", "task_id": None,
+                "subject_horse_ids": [h["id"] for h in horses if h.get("id")], "occurred_at": now, "read_at": None,
+                "created_at": now})
+            told.append(uid)
+        except Exception:  # noqa: BLE001 - the link stands; the audit row says who was and wasn't told
+            import logging
+            logging.getLogger(__name__).exception("owner record link: telling management failed")
+    return {"told": told, "no_second_reviewer": False}
+
+
 async def renotify_waiting_requests(db, record: Dict[str, Any]) -> None:
     """The owner can now be told: every identity request waiting on a horse this record owns, which nobody who could
     decide was told about, is tried again. A failure never undoes the link."""
