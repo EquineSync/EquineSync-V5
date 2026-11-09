@@ -47,6 +47,14 @@ DEFINING_MODULES: FrozenSet[str] = frozenset({
 APPROVED_MANAGED_SHARING = "approved_managed_sharing"
 
 PATHS: Tuple[Dict[str, object], ...] = (
+    {"id": "horse_help_list", "modules": ("core/care_horse_help.py",),
+     "recipient": "a provider with a current grant on the horse (as provider_horse_reads), besides the horse's "
+                  "barn staff, owner side and active lessee",
+     "authority": "as provider_horse_reads; read only, behind CARE_HORSE_HELP_ENABLED (founder, 8 Nov 2026, item 9)",
+     "fields": "who to turn to for the horse: each person's name, company or practice, and what they are to the "
+               "horse; no phone, email or address; the owner left out under an owner_identity redaction",
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "ledger_grant_view", "modules": ("routes/horse_ledger_grants.py",),
      "recipient": "a provider, prospective trainer, facility, buyer or lessee named on an FD-27 grant",
      "authority": ("FD-27 horse-ledger access grant (owner, trainer or barn management grants it; an owner "
@@ -58,7 +66,8 @@ PATHS: Tuple[Dict[str, object], ...] = (
     {"id": "provider_horse_reads", "modules": ("routes/horses.py",),
      "recipient": "a provider user in any barn",
      "authority": "horse_provider_assignments or FD-27 provider grants",
-     "fields": "whole horse minus FD-27 redactions and the barn's access bookkeeping (BARN_ACCESS_FIELDS)",
+     "fields": "whole horse minus FD-27 redactions, the barn's access and command bookkeeping (BARN_ACCESS_FIELDS), "
+               "and every account id (HORSE_ACCOUNT_FIELDS, and user_id(s) / *_user_id(s) keys at any depth)",
      "purpose_recorded": "assignment category (filters which grants count)",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_care_lists", "modules": ("routes/care.py", "routes/service_provider_center.py"),
@@ -85,6 +94,15 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "authority": "as provider_horse_reads, checked per horse (FF-26-R002/R005; PROVIDER_FEATURES=provider_visits)",
      "fields": "the provider's own visit and result rows, whole (horse ids and barn id; no horse fields)",
      "purpose_recorded": "visit category and service",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_recommendations", "modules": ("core/provider_recommendations.py",),
+     "recipient": "a provider user in any barn",
+     "authority": "as provider_horse_reads, checked per horse when made (Providers Phase 4a; founder 14b, 20a-20c; "
+                  "PROVIDER_FEATURES=provider_recommendations)",
+     "fields": "the provider's own recommendations: kind, their text, medication fields, status (including combined "
+               "into their open one by a horse merge, with a notice) and the horse's name (never who on the owner or "
+               "barn side decided)",
+     "purpose_recorded": "recommendation kind",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_visit_prep", "modules": ("core/provider_visit_prep.py",),
      "recipient": "a provider user in any barn",

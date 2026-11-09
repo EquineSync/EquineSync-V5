@@ -7,7 +7,8 @@ With ``CARE_DOCUMENT_REVIEW_ENABLED`` on (lead rulings of 3 Nov 2026), on ``hors
   ``awaiting``.
 * ``GET /documents/review-queue`` lists the uploaded documents awaiting review on the barn's current horses, oldest
   first, for those ``may_review`` lets review that horse. A horse whose owner removed the reader, or that the reader
-  owns (an owner never reviews their own horse's document), is left out. Documents uploaded before the switch went on carry no review and are not queued.
+  owns (an owner never reviews their own horse's document), is left out, and so is any document the reader filed
+  (lead, 7 Nov 2026: whoever filed a document never accepts or declines it; horse_documents.refuse_filer_review). Documents uploaded before the switch went on carry no review and are not queued.
   They read "not reviewed", and staff may accept one from its row.
 * Accepting (the ``document_editor_review`` editor command, with a receipt) records who reviewed it, when, and the
   version accepted (its upload time and content hash), over the version read. It never changes ``status``, so every
@@ -137,6 +138,7 @@ async def queue(db, user: Mapping[str, Any], barn_id: str) -> Dict[str, Any]:
     waiting = await db[docs.COLLECTION].distinct("horse_id", q)
     candidates = await db.horses.find({"barn_id": barn_id, "id": {"$in": waiting}}, {"_id": 0}).to_list(None)
     q["horse_id"] = {"$in": [h["id"] for h in candidates if await may_review(db, user, h)]}
+    q["uploaded_by_user_id"] = {"$ne": user.get("id")}   # what they filed waits for someone else
     rows = await db[docs.COLLECTION].find(q, {"_id": 0}).sort("uploaded_at", 1).to_list(QUEUE_LIMIT)
     count = await db[docs.COLLECTION].count_documents(q)
     return {"items": [docs.safe_document(r) for r in rows], "count": count, "truncated": count > len(rows)}
@@ -155,6 +157,7 @@ async def accept_source(db, user, horse, viewer, body) -> Dict[str, Any]:
                                               "archived_at": {"$exists": False}})
     if not row:
         raise HTTPException(404, "Document unavailable.")
+    docs.refuse_filer_review(user, row)   # the filer never accepts what they filed
     effects.ensure_idle(row)
     if row.get("status") != docs.STATUS_UPLOADED:
         raise HTTPException(409, {"code": "document_changed", "message": "This document changed; review its current status."})

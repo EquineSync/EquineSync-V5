@@ -256,3 +256,64 @@ test("a refresh refused with 403 ends the session", async () => {
   expect(tokens.getAccess()).toBeNull(); expect(sessionIdentity.get()).toBeNull(); expect(redirect).toHaveBeenCalled();
 });
 
+
+test("a refresh refused because a guardian now manages this login sends that reason to sign-in (founder answer 13)", async () => {
+  const { GUARDIAN_MANAGED_MESSAGE } = require("./guardianManaged");
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const failure = Object.assign(new Error("guardian managed"), { response: { status: 401, data: { detail: GUARDIAN_MANAGED_MESSAGE } } });
+  jest.spyOn(axios, "post").mockRejectedValue(failure);
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  expect(await api.get("/invoices", { adapter }).catch((error) => error)).toBe(failure);
+  expect(redirect).toHaveBeenCalledWith(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
+});
+
+test("any other refused refresh goes to sign-in with no reason shown", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const failure = Object.assign(new Error("ended"), { response: { status: 401, data: { detail: "Session ended" } } });
+  jest.spyOn(axios, "post").mockRejectedValue(failure);
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(redirect).toHaveBeenCalledWith();
+});
+
+test("with no refresh token stored, a 401 saying a guardian manages this login still sends that reason to sign-in", async () => {
+  const { GUARDIAN_MANAGED_MESSAGE } = require("./guardianManaged");
+  tokens.clear(); tokens.set({ token: "token-a" });   // a session with no refresh token stored
+  expect(tokens.getRefresh()).toBeFalsy();
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const refreshing = jest.spyOn(axios, "post");
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401, data: { detail: GUARDIAN_MANAGED_MESSAGE } } }; });
+  await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(refreshing).not.toHaveBeenCalled();
+  expect(redirect).toHaveBeenCalledWith(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
+  expect(tokens.getAccess()).toBeNull(); expect(sessionIdentity.get()).toBeNull();
+});
+
+test("with no refresh token stored, any other 401 is left to the caller as before", async () => {
+  tokens.clear(); tokens.set({ token: "token-a" });   // a session with no refresh token stored
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401, data: { detail: "Session ended" } } }; });
+  await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(redirect).not.toHaveBeenCalled();
+  expect(tokens.getAccess()).toBe("token-a");
+});
+
+test("with no refresh token stored, a guardian 401 leaves a session that took over during the seal alone", async () => {
+  const { GUARDIAN_MANAGED_MESSAGE } = require("./guardianManaged");
+  tokens.clear(); tokens.set({ token: "token-a" });   // a session with no refresh token stored
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  let finishSeal;
+  const unregister = registerRecoveryLifecycle({ seal: () => new Promise((resolve) => { finishSeal = resolve; }) });
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401, data: { detail: GUARDIAN_MANAGED_MESSAGE } } }; });
+  try {
+    const outcome = api.get("/invoices", { adapter }).catch((error) => error);
+    for (let i = 0; i < 20 && !finishSeal; i += 1) await Promise.resolve();
+    expect(finishSeal).toBeDefined();
+    sessionIdentity.set({ id: "person-b", barn_id: "barn-a" });
+    tokens.set({ token: "token-b", refresh_token: "refresh-b" });   // someone else signed in meanwhile
+    finishSeal(true);
+    await outcome;
+    expect(redirect).not.toHaveBeenCalled();
+    expect(tokens.getAccess()).toBe("token-b"); expect(sessionIdentity.get()?.userId).toBe("person-b");
+  } finally { unregister(); }
+});

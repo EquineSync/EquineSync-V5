@@ -123,7 +123,7 @@ export default function GroupMessaging() {
             <div>
               Push notification payload previews are app-token shaped. Current records track channel intent and local status without sending external push notifications.
               <span className="block mt-1">A message marked sent is logged locally and held until a live delivery provider is active; nothing leaves EquineSync. Custom audiences follow the minor rules: a recipient under 13 is replaced by their guardians, a recipient of 13 to 17 has their guardians copied.</span>
-              {placeholders[0] && <span className="block mt-1 text-equine-inkSoft">{placeholders[0].ready_for.join(" · ")}</span>}
+              {placeholders[0] && <span className="block mt-1 text-equine-inkMuted">{placeholders[0].ready_for.join(" · ")}</span>}
             </div>
           </div>
           <button
@@ -166,7 +166,7 @@ export default function GroupMessaging() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading group messages…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading group messages…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -179,7 +179,7 @@ export default function GroupMessaging() {
         <Empty>
           <MessageSquare strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No group messages</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Draft the first announcement for staff, owners, or trainers.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Draft the first announcement for staff, owners, or trainers.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="group-messaging-empty-add">
             <Plus className="w-4 h-4" /> Create first message
           </button>
@@ -206,9 +206,9 @@ export default function GroupMessaging() {
                     <button type="button" onClick={() => setStatus(record, status === "draft" ? "queued" : "sent")} className="btn-secondary text-[12px] py-2 px-4 inline-flex items-center gap-1">
                       <Send className="w-3.5 h-3.5" /> {status === "draft" ? "Queue" : "Log locally and hold"}
                     </button>
-                  ) : <span className="text-[12px] text-equine-inkSoft">Local communication log, held (not delivered)</span>}
+                  ) : <span className="text-[12px] text-equine-inkMuted">Local communication log, held (not delivered)</span>}
                   {data.minor_recipient_policy && (
-                    <span className="text-[12px] text-equine-inkSoft" data-testid="group-message-minor-policy">
+                    <span className="text-[12px] text-equine-inkMuted" data-testid="group-message-minor-policy">
                       Minor rules applied: {data.minor_recipient_policy.held_from_user_ids?.length || 0} held, {data.minor_recipient_policy.guardian_copies_added?.length || 0} guardian copies
                     </span>
                   )}

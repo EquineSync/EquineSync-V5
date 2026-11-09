@@ -40,6 +40,23 @@ def _category_allowed(user: Dict[str, Any], category: Optional[str]) -> bool:
     return not allowed or category in allowed
 
 
+async def catalog_email_clause(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A barn's provider catalogue row can name its provider by email alone. That links it to the account using that
+    email only once the account has shown it holds the inbox (``config.inbox_proven``; lead, 9 Nov 2026): otherwise
+    whoever signed up with a vet's address first would read that vet's horses. Every resolver that reads the catalogue
+    for a user uses this, so they stay the same query.
+
+    A missing flag counts as proven (legacy and invited accounts), so a user read with a projection that kept the
+    email but dropped ``email_verified`` would pass unchecked. When the key is absent, the flag is read here."""
+    if not user.get("email"):
+        return []
+    from core.config import inbox_proven
+    flags = user
+    if "email_verified" not in user and user.get("id"):
+        flags = await db.users.find_one({"id": user["id"]}, {"_id": 0, "email_verified": 1}) or {}
+    return [{"email": user["email"]}] if inbox_proven(flags) else []
+
+
 async def provider_service_provider_ids(db, user: Dict[str, Any]) -> List[str]:
     """Return service-provider catalog rows explicitly linked to this user."""
     uid = user.get("id")
@@ -50,8 +67,7 @@ async def provider_service_provider_ids(db, user: Dict[str, Any]) -> List[str]:
             {"user_id": uid},
             {"linked_user_id": uid},
         ])
-    if user.get("email"):
-        clauses.append({"email": user["email"]})
+    clauses += await catalog_email_clause(db, user)
     if not clauses:
         return []
     rows = await db.service_providers.find(
@@ -176,16 +192,41 @@ def redact_for_grants(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Di
 # the barn never needs these (FF-04-R011: no default all-record exchange).
 # Internal checks still read them from the stored row; only the response a
 # provider receives drops them. FF-06-R010: who last edited the horse's details
-# (a staff user id) and that edit's request id are the barn's too.
+# (a staff user id) and that edit's request id are the barn's too, as are its command records: editor_proofs (each
+# with the acting manager's id, kept after a board move) and an in-flight board_move_command (actor, owner, recorder).
 BARN_ACCESS_FIELDS = ("lessee_user_ids", "ledger_viewer_user_ids", "removed_custodian_user_ids", "member_sharing",
-                      "profile_updated_by", "profile_last_request_id")
+                      "profile_updated_by", "profile_last_request_id", "editor_proofs", "board_move_command")
+
+
+# Account ids on a horse whose names don't end in _user_id(s). A provider never receives them (lead, 9 Nov 2026: "a
+# share never hands its recipient an account id"), and neither does a provider the barn assigned. pending_owner_id is
+# the incoming owner of a staged transfer (an account id when they have one); rider_id a manager-set rider.
+HORSE_ACCOUNT_FIELDS = ("trainer_id", "owner_id", "primary_owner_id", "secondary_owner_ids", "pending_owner_id",
+                        "rider_id")
+
+
+def _is_account_key(key: Any) -> bool:
+    return isinstance(key, str) and (key in ("user_id", "user_ids") or key.endswith("_user_id")
+                                     or key.endswith("_user_ids"))
+
+
+def strip_account_ids(value: Any) -> Any:
+    """Every key named user_id or user_ids, or ending _user_id or _user_ids, at any depth. An account id stored under
+    another name isn't caught: a writer uses one of those names, or adds the field to HORSE_ACCOUNT_FIELDS."""
+    if isinstance(value, dict):
+        return {k: strip_account_ids(v) for k, v in value.items() if not _is_account_key(k)}
+    if isinstance(value, list):
+        return [strip_account_ids(v) for v in value]
+    return value
 
 
 def provider_horse_view(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """The horse as a provider receives it: FD-27 redactions, then without
-    the barn's access bookkeeping."""
+    """The horse as a provider receives it: FD-27 redactions, then without the barn's access bookkeeping, and without
+    anyone's account id: the trainer's, the owners' (whatever the owner_identity redaction; owners' names still follow
+    it), a guardian's, or whoever listed the horse. Internal checks still read the stored row."""
     shown = redact_for_grants(horse, grants)
-    return {k: v for k, v in (shown or {}).items() if k not in BARN_ACCESS_FIELDS}
+    kept = {k: v for k, v in (shown or {}).items() if k not in BARN_ACCESS_FIELDS and k not in HORSE_ACCOUNT_FIELDS}
+    return strip_account_ids(kept)
 
 
 async def require_provider_horse_access(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:

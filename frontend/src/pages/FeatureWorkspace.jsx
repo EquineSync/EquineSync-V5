@@ -123,7 +123,7 @@ export default function FeatureWorkspace({ moduleKey, fallbackTitle, icon: Icon 
 
       {loading ? (
         <Card hover={false}>
-          <div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading {title.toLowerCase()}…</div>
+          <div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading {title.toLowerCase()}…</div>
         </Card>
       ) : error ? (
         <Card hover={false}>
@@ -137,7 +137,7 @@ export default function FeatureWorkspace({ moduleKey, fallbackTitle, icon: Icon 
         <Empty>
           <Icon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No records yet</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Create the first record when this workspace is ready to use.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Create the first record when this workspace is ready to use.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="feature-empty-add">
             <Plus className="w-4 h-4" /> Add first record
           </button>
@@ -153,7 +153,7 @@ export default function FeatureWorkspace({ moduleKey, fallbackTitle, icon: Icon 
                 <div className="flex items-start justify-between gap-3 mb-4">
                   <div className="min-w-0">
                     <div className="font-display text-2xl text-equine-ink truncate">{heading}</div>
-                    <div className="text-[11.5px] text-equine-inkSoft mt-0.5">
+                    <div className="text-[11.5px] text-equine-inkMuted mt-0.5">
                       Updated {fmtDate(record.updated_at)} · Created by {record.created_by || "—"}
                     </div>
                   </div>
@@ -168,7 +168,7 @@ export default function FeatureWorkspace({ moduleKey, fallbackTitle, icon: Icon 
                   ))}
                 </div>
                 <div className="hairline mt-4 pt-3 flex items-center justify-between gap-3">
-                  <div className="text-[11px] text-equine-inkSoft truncate">{record.id}</div>
+                  <div className="text-[11px] text-equine-inkMuted truncate">{record.id}</div>
                   <button
                     type="button"
                     onClick={() => archiveRecord(record)}

@@ -26,7 +26,7 @@ function InAppLink({ to, ...rest }) {
 
 const STATUS_TONE = { active: "success", pending: "warning", revoked: "neutral", expired: "neutral" };
 const REMOVAL_TONE = {
-  pending_owner_approval: "warning", blocked_account_standing: "critical", approving: "warning", approved: "success", cancelled: "neutral",
+  pending_owner_approval: "warning", blocked_account_standing: "critical", approving: "warning", approved: "success", cancelled: "neutral", undone: "neutral",
 };
 const LISTING_LABEL = {
   not_listed: "Not listed", for_sale: "For sale", for_lease: "For lease", for_sale_or_lease: "For sale or lease",
@@ -78,7 +78,7 @@ function ShareReview({ review, muted, text }) {
   );
 }
 
-export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUnavailable = false }) {
+export default function HorseLedgerAccessPanel({ horseId, showUnavailable = false }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
@@ -145,16 +145,14 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
   }
   if (forbidden || !data) return null;
 
-  const light = tone === "light";
-  const text = light ? "text-equine-ink" : "text-equine-silver/90";
-  const muted = light ? "text-equine-inkMuted" : "text-equine-platinum/60";
-  const rowFrame = light
-    ? "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4"
-    : "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
-  const input = light
-    ? "w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
-    : "w-full bg-equine-black/60 border border-equine-silver/20 rounded-lg px-3 py-2.5 text-equine-silver outline-none focus:border-equine-silver/50";
-  const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 px-4 py-2 rounded disabled:opacity-50";
+  // The panel only ever renders on light surfaces (the HorseProfile card, OwnerCareLedger), so it has one look.
+  // A "dark" tone, the default every caller used, drew the field's typed value in silver (#666674), the same colour as
+  // its placeholder; it was removed after the colour-rule sweep.
+  const text = "text-equine-ink";
+  const muted = "text-equine-inkMuted";
+  const rowFrame = "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4";
+  const input = "w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac";
+  const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 hover:text-equine-ink px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
   const isOwner = !!data.owner_controls;
@@ -167,7 +165,13 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
   const removals = data.custodian_removals || [];
   const openRemovals = removals.filter((r) => r.status === "pending_owner_approval" || r.status === "blocked_account_standing" || r.status === "approving");
-  const closedRemovals = removals.filter((r) => r.status === "approved" || r.status === "cancelled");
+  const closedRemovals = removals.filter((r) => r.status === "approved" || r.status === "cancelled" || r.status === "undone");
+  // Founder, 8 Nov (item 2): the owner may undo an approved removal. Only that person's block lifts; the transfer of care stays.
+  const canUndo = isOwner && peopleShown && data.removal_undo === true;
+  // An undo cut short after its claim: the request says undone, the person is still listed, and no other removal of
+  // theirs keeps them there. Undoing again finishes it, as "finish transfer of care" does for an approval.
+  const undoUnfinished = (row) => row.status === "undone" && (data.removed_custodian_user_ids || []).includes(row.target_user_id)
+    && !removals.some((r) => r.id !== row.id && r.target_user_id === row.target_user_id && (r.status === "approved" || r.status === "approving"));
   const candidates = data.custodian_candidates;
   const PeoplePick = ({ value, onChange, people, placeholder, testid, optional }) => (candidates ? (
     <select disabled={editor.busy || editor.pending || editor.locked} value={value} onChange={(e) => onChange(e.target.value)} className={input} data-testid={testid}>
@@ -272,6 +276,8 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
   };
 
   const cancelRemoval = (row) => run(() => editor.execute("cancel_removal", { removal_id: row.id }), "Request cancelled.");
+  const undoRemoval = (row) => run(() => editor.execute("undo_removal", { removal_id: row.id }),
+    "Removal undone. The transfer of care stays as it was.");
 
   const toggleRedaction = (key) => setForm((f) => ({
     ...f, redactions: f.redactions.includes(key) ? f.redactions.filter((k) => k !== key) : [...f.redactions, key],
@@ -352,6 +358,16 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
               finish transfer of care
             </button>
           )}
+          {canUndo && row.status === "approved" && (
+            <button type="button" disabled={saving || editor.disabled} className="text-[11px] text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-undo-${row.id}`}>
+              undo removal
+            </button>
+          )}
+          {canUndo && undoUnfinished(row) && (
+            <button type="button" disabled={saving || editor.disabled} className="text-[11px] text-equine-inkMuted underline" onClick={() => undoRemoval(row)} data-testid={`custodian-removal-finish-undo-${row.id}`}>
+              finish undo
+            </button>
+          )}
           {peopleShown && (isOwner || row.initiated_by_user_id === user?.id) && (row.status === "pending_owner_approval" || row.status === "blocked_account_standing") && (
             <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => cancelRemoval(row)} data-testid={`custodian-removal-cancel-${row.id}`}>
               cancel
@@ -426,7 +442,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
 
       {showForm && (
         <form onSubmit={submitReview} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
-          <PrivacyNudge context="ledger" tone={tone} />
+          <PrivacyNudge context="ledger" tone="light" />
           <label className={`text-[12px] ${muted} block`}>
             Who is this for
             <select disabled={editor.busy || editor.pending || editor.locked} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className={input} data-testid="ledger-grant-category">

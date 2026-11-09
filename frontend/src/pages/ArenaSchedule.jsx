@@ -12,6 +12,9 @@ import { ADMIN_ROLES } from "../lib/permissions";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import ArenaResourcesCard from "../components/ArenaResourcesCard";
+// The server's reason when it is words; a structured detail is read for its message, never rendered whole.
+const loadErrorText = (err) => { const detail = err?.response?.data?.detail;
+  return typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : ""; };
 
 const STATUSES = ["open", "requested", "reserved", "lesson", "maintenance", "private"];
 const STATUS_TONE = {
@@ -77,6 +80,9 @@ export default function ArenaSchedule() {
   const canPublish = ADMIN_ROLES.includes(user?.role);
   const [board, setBoard] = useState(null);
   const [records, setRecords] = useState([]);
+  // True only once the newest board read succeeded. A failed refresh keeps the older board on screen (its title in
+  // the header), so sharing it is off and the header says it is not current until a read succeeds again.
+  const [boardCurrent, setBoardCurrent] = useState(false);  // gates Publish and Pause; the owner note stays editable, since only Publish shares it
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -85,8 +91,8 @@ export default function ArenaSchedule() {
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
   // A released action, accepted reviewed values and a restored draft with nothing held each read the version, then
   // the rows, again. Only the newest load sets the rows, and only the newest version read sets the base
-  // (useWorkspaceEditor), so an older answer arriving last can't undo a newer one. Not covered: after a completed
-  // action the hook reads the version once more, after this load, so the base can be newer than the rows shown.
+  // (useWorkspaceEditor), so an older answer arriving last can't undo a newer one. A completed action reads
+  // the version before this load too (useWorkspaceEditor), so the base is never newer than the rows shown.
   const loadRef = useRef(null);
   const loadSeq = useRef(0);
   const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",onRejected:()=>loadRef.current?.(),onReviewAccepted:()=>loadRef.current?.(),onRestore:(saved)=>saved?.pendingCreate?undefined:loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
@@ -118,6 +124,7 @@ export default function ArenaSchedule() {
     const seq = ++loadSeq.current;
     const page = capture();
     const current = () => page() && seq === loadSeq.current;
+    setBoardCurrent(false);
     try {
       // Row actions are checked against the version of the list shown: a block added elsewhere on this page must
       // not leave them refused as "the module changed" (found on staging, 31 Oct). The version is read before the
@@ -131,9 +138,10 @@ export default function ArenaSchedule() {
       ]);
       if (!current()) return;
       setBoard(shareRes.data);
+      setBoardCurrent(true);
       setRecords(canManage ? (moduleRes.data.records || []) : (shareRes.data.blocks || []).map((row) => ({ id: row.id, data: row })));
     } catch (err) {
-      if (current()) setError(err?.response?.data?.detail || "Arena schedule is not available.");
+      if (current()) setError(loadErrorText(err) || "Arena schedule is not available.");
     } finally {
       if (current()) setLoading(false);
     }
@@ -179,7 +187,7 @@ export default function ArenaSchedule() {
   };
 
   const publish = async enabled => {
-    if (!baseVersion || editor.disabled) return;
+    if (!baseVersion || editor.disabled || !boardCurrent) return;
     await editor.submit({enabled,title:board?.share?.title || "Arena Schedule",note},baseVersion);
   };
 
@@ -230,7 +238,8 @@ export default function ArenaSchedule() {
       <PageHeader
         eyebrow="Operations"
         title={board?.share?.title || "Arena Schedule"}
-        subtitle="Share arena availability and reservations with staff, trainers, and horse owners."
+        subtitle={<>Share arena availability and reservations with staff, trainers, and horse owners.
+          {board && error && <span className="block mt-2 text-[13.5px] text-equine-clay" data-testid="arena-not-current">Not current: the board couldn't be refreshed.</span>}</>}
         action={
           <div className="flex items-center gap-3">
             <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="arena-copy">
@@ -265,10 +274,10 @@ export default function ArenaSchedule() {
               />
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => publish(true)} disabled={sharing || editor.disabled || !baseVersion || !board} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="arena-publish">
+              <button type="button" onClick={() => publish(true)} disabled={sharing || editor.disabled || !baseVersion || !board || !boardCurrent} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="arena-publish">
                 <Share2 className="w-4 h-4" /> Publish
               </button>
-              <button type="button" onClick={() => publish(false)} disabled={sharing || editor.disabled || !baseVersion || !board} className="btn-secondary disabled:opacity-60" data-testid="arena-pause">
+              <button type="button" onClick={() => publish(false)} disabled={sharing || editor.disabled || !baseVersion || !board || !boardCurrent} className="btn-secondary disabled:opacity-60" data-testid="arena-pause">
                 Pause sharing
               </button>
             </div>
@@ -277,13 +286,18 @@ export default function ArenaSchedule() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading arena schedule...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading arena schedule...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Arena schedule unavailable</div>
             <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            {/* The rows and their actions are not shown, so none is offered against a list that was not read. Other
+                header actions (Add block, sharing) write on their own and are not affected. The note names actions, so
+                it is said only to people who have them; others get the reason alone (an owner on an unpublished board
+                gets the server's, where Refresh would not help). */}
+            {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="arena-load-error">The bookings, and the actions on them, are hidden until the board loads. Use Refresh to try again.</div>}
           </div>
         </Card>
       ) : (
@@ -309,7 +323,7 @@ export default function ArenaSchedule() {
             <Empty>
               <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
               <div className="font-display text-2xl text-equine-ivory mb-1">No arena blocks shared</div>
-              <div className="text-[13px] text-equine-platinum/60 mb-4">
+              <div className="text-[13px] text-equine-inkMuted mb-4">
                 {canManage ? "Add an availability, lesson, rental, or maintenance block." : "The barn has not published arena availability yet."}
               </div>
               {canManage && (

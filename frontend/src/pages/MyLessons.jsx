@@ -52,11 +52,11 @@ function MyLessonsWorkspace() {
           : data.riders.map((rider) => {
             const lessons = data.lessons.filter((row) => row.rider_id === rider.id);
             const allowances = data.allowances.filter((row) => row.rider_id === rider.id);
-            return <section key={rider.id} className="bg-white border border-equine-cloud rounded-2xl p-6 mb-6" aria-label={`${rider.name} lessons`}>
+            return <section key={rider.id} className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label={`${rider.name} lessons`}>
               <h2 className="font-display text-2xl text-equine-ink">{rider.name}</h2>
               <h3 className="font-semibold mt-5 mb-3">Schedule</h3>
               {lessons.length === 0 ? <p>No lessons are currently available for this rider.</p> : <ul className="space-y-3">
-                {lessons.map((lesson) => <li key={lesson.id} className="border border-equine-cloud rounded-xl p-4">
+                {lessons.map((lesson) => <li key={lesson.id} className="border border-equine-hairline rounded-xl p-4">
                   <p className="font-medium">{barnTime(lesson.start_time, data.barn_timezone)}</p>
                   <p>{lesson.duration_min ? `${lesson.duration_min} minutes · ` : ""}{lesson.status}</p>
                   {lesson.trainer_name && <p>Trainer: {lesson.trainer_name}</p>}
@@ -70,10 +70,10 @@ function MyLessonsWorkspace() {
               {data.practice_available && <PracticeList riderId={rider.id} zone={data.barn_timezone} />}
               <h3 className="font-semibold mt-6 mb-3">Lesson allowances</h3>
               {allowances.length === 0 ? <p>No current allowance information is available here. Your trainer can confirm your lesson arrangement.</p> : <ul className="space-y-3">
-                {allowances.map((row) => <li key={row.id} className="border border-equine-cloud rounded-xl p-4">
+                {allowances.map((row) => <li key={row.id} className="border border-equine-hairline rounded-xl p-4">
                   <p className="font-medium">{row.label}</p>
                   {row.kind === "package_credits" ? <><p>Package credits: {row.remaining} remaining of {row.total}.</p>
-                    {expiry(row) && <p className={expiry(row).expired ? "text-sm text-equine-amber" : "text-sm text-equine-inkMuted"} data-testid={`my-lessons-expiry-${row.id}`}>{expiry(row).text}</p>}</>
+                    {expiry(row) && <p className={expiry(row).expired ? "text-sm text-equine-clay" : "text-sm text-equine-inkMuted"} data-testid={`my-lessons-expiry-${row.id}`}>{expiry(row).text}</p>}</>
                     : <><p>Contract allowance: {row.count} {row.unit} {row.period === "weekly" ? "per week" : row.period === "monthly" ? "per month" : "for the contract term"}.</p>
                       <p className="text-sm text-equine-inkMuted">This is the included contract allowance. A remaining balance is not calculated here.</p></>}
                 </li>)}

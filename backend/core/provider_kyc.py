@@ -527,8 +527,17 @@ def _audit_barn_id(target: Dict[str, Any], row: Dict[str, Any]) -> Optional[str]
     return row.get("id") if target is _BARN_TARGET else row.get("barn_id")
 
 
+class StaleSnapshot(Exception):
+    """A newer write reached the row while this snapshot was being read; nothing was written."""
+
+
+_ANY = object()
+
+
 async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional[datetime] = None,
-                               request=None) -> Optional[Dict[str, Any]]:
+                               request=None, source: str = "stripe.account.updated",
+                               expected_updated_at: Any = _ANY,
+                               expected_admin_action_id: Any = _ANY) -> Optional[Dict[str, Any]]:
     """Write the eligibility object (and the legacy four-value status) for
     the row that owns this Connected Account — a user (KYC-1) or a practice
     (KYC-2). Returns the stored object, or None when nothing carries the
@@ -540,7 +549,13 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
     email when the staged-automation flag allows, and the audit trail
     records ``provider.kyc.step_up_required``. A move into ``restricted``
     or ``disabled`` is audited too. Idempotent: the same Stripe snapshot
-    twice changes nothing and notifies nobody.
+    twice changes nothing and notifies nobody. ``source`` names what supplied
+    the snapshot in the history (an operator's resync passes ``stripe.resync``).
+    With ``expected_updated_at`` (and ``expected_admin_action_id``) the write
+    happens only while the row still carries that ``stripe_connect_updated_at``
+    (and that ``payout_eligibility.last_admin_action_id``: a hold, lift or
+    review since then); otherwise ``StaleSnapshot`` is raised before anyone is
+    notified or anything audited.
     """
     current = now or now_utc()
     account_id = account_obj.get("id")
@@ -564,20 +579,27 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
     if status_changed:
         elig["history"] = (elig["history"] + [{
             "at": iso(current), "from": previous_stripe_status, "to": elig["stripe_status"],
-            "source": "stripe.account.updated", "reasons": elig["reasons"],
+            "source": source, "reasons": elig["reasons"],
         }])[-HISTORY_LIMIT:]
     if now_due and not previously_due:
         # A fresh requirement cycle: earlier reminders no longer apply.
         elig["reminders_sent"] = []
 
-    await db[target["collection"]].update_one(
-        {"id": row["id"]},
+    match = {"id": row["id"]}
+    if expected_updated_at is not _ANY:
+        match["stripe_connect_updated_at"] = expected_updated_at
+    if expected_admin_action_id is not _ANY:
+        match["payout_eligibility.last_admin_action_id"] = expected_admin_action_id
+    written = await db[target["collection"]].update_one(
+        match,
         {"$set": {
             "payout_eligibility": elig,
             "stripe_connect_status": legacy,
             "stripe_connect_updated_at": iso(current),
         }},
     )
+    if (expected_updated_at is not _ANY or expected_admin_action_id is not _ANY) and written.matched_count != 1:
+        raise StaleSnapshot()
     ident = {target["id_field"]: row["id"]}
     if target is not _INDIVIDUAL_TARGET:
         ident["kind"] = target["kind"]

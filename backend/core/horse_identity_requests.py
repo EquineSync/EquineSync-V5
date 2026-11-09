@@ -9,10 +9,23 @@ A request is pending until it is accepted, declined or withdrawn. It goes stale 
 changed since, so nobody replaces a value they never saw. There is no link to Claims (founder C84). A person keeps one
 pending request per field; someone else may ask about the same field.
 
+The person who asked keeps a durable receipt (founder 14b, 9 Nov 2026): in My Requests (``mine``), and under the horse's
+identity change requests while they can still read it (``history_for``). Their outcome notice links to it. If they can
+no longer read the horse, they keep a limited receipt of their own request: what they asked, why, and what came of it,
+without the horse's values or the owner's explanation.
+
+Saving, notifying and deciding are separate (founder 14b, 9 Nov 2026). ``status`` is the decision. ``notification``
+says whether someone who can decide was told: ``notified``, or ``not_notified`` with why: ``no_account`` (no
+EquineSync account behind the owner), ``no_guardian`` (the owner is a minor and no guardian who decides for them is
+linked), ``owner_inactive`` (the only accounts reached aren't active), ``no_decider`` (no owner on file and nobody at
+the barn to decide) or ``delivery_failed`` (the notice wasn't written). A request that wasn't notified still stands,
+and its requester may try again, which reuses the saved request (``notify_decider``).
+
 Behind ``HLC_FEATURES=identity_authority``.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -22,8 +35,15 @@ from fastapi import HTTPException
 from core import barn_scope, horse_identity_authority as authority
 
 COLLECTION = "horse_identity_requests"
+NOTIFIED, NOT_NOTIFIED = "notified", "not_notified"
+NO_ACCOUNT, DELIVERY_FAILED = "no_account", "delivery_failed"
+NO_GUARDIAN, OWNER_INACTIVE, NO_DECIDER = "no_guardian", "owner_inactive", "no_decider"
+ENDED_ACCOUNTS = frozenset({"deleted", "disabled", "suspended", "closed", "inactive"})
+log = logging.getLogger(__name__)
 PENDING, ACCEPTED, DECLINED, WITHDRAWN, STALE = "pending", "accepted", "declined", "withdrawn", "stale"
 LIST_LIMIT = 100
+RECEIPT_LIMIT = 200
+MY_REQUESTS = "/my-requests"
 CATEGORY = "horse_identity"
 OUTCOMES = {ACCEPTED: "accepted", DECLINED: "declined", STALE: "not applied, because that detail has changed since you asked"}
 
@@ -50,9 +70,49 @@ async def create(db, *, user: Dict[str, Any], horse: Dict[str, Any], updates: Di
     row = {"id": f"hir_{uuid.uuid4().hex[:24]}", "barn_id": horse.get("barn_id"), "horse_id": horse["id"], "status": PENDING,
            "fields": fields, "updates": changes, "also": also, "previous": {f: _value_of(horse, f) for f in fields},
            "reason": note, "source": source, "requester_user_id": user.get("id"), "requester_name": user.get("full_name"),
-           "requester_role": barn_scope.role_of(user), "created_at": now}
+           "requester_role": barn_scope.role_of(user), "horse_name": horse.get("name"), "created_at": now}
     await db[COLLECTION].insert_one(dict(row))
     return row
+
+
+# Stored names that are the date of birth a request asks about (horse_identity_authority.clean_updates).
+BIRTH_KEYS = frozenset({"date_of_birth", "dob", "age_range", "date_of_birth_precision"})
+
+
+def requested_fields_changed(changed: Iterable[str]) -> List[str]:
+    """The request fields a change touches: a change to any stored birth key is a change to date_of_birth."""
+    changed = set(changed or ())
+    out = changed & set(authority.FIELDS)
+    if changed & BIRTH_KEYS:
+        out.add("date_of_birth")
+    return sorted(out)
+
+
+async def stale_on_change(db, horse: Dict[str, Any], changed: Iterable[str], *, by_user_id: Optional[str], now: str,
+                          after: Optional[Dict[str, Any]] = None, session=None) -> List[Dict[str, Any]]:
+    """Founder 14b: "If the underlying field changes while a request is pending, require renewed review before applying
+    that request." A pending request about a detail that just changed goes stale now, not at accept, so nobody is left
+    waiting on a request that can no longer apply. ``horse`` is the horse before the change and ``after`` after it: a
+    request goes stale only where the value it was asked against is no longer the value (a correction that restates
+    today's value changes nothing). Returns the requests it closed, for their requesters to be told."""
+    fields = requested_fields_changed(changed)
+    if not fields:
+        return []
+    after = after if after is not None else horse
+    rows = await db[COLLECTION].find({"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING,
+                                      "fields": {"$in": fields}}, {"_id": 0}, session=session).to_list(LIST_LIMIT)
+    staled = []
+    for row in rows:
+        hit = sorted(set(row.get("fields") or []) & set(fields) & set(stale_fields(row, after)))
+        if not hit:
+            continue
+        closed = await db[COLLECTION].update_one(
+            {"id": row["id"], "status": PENDING},
+            {"$set": {"status": STALE, "decided_at": now, "decided_by_user_id": by_user_id, "stale_fields": hit}},
+            session=session)
+        if closed.modified_count:
+            staled.append({**row, "status": STALE, "stale_fields": hit})
+    return staled
 
 
 def stale_fields(row: Dict[str, Any], current: Dict[str, Any]) -> List[str]:
@@ -76,7 +136,41 @@ async def open_fields(db, horse: Dict[str, Any]) -> List[str]:
 
 def public(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "status", "fields", "updates", "previous", "reason", "requester_user_id",
-                                    "requester_name", "requester_role", "created_at", "decided_at", "decision_note")}
+                                    "requester_name", "requester_role", "created_at", "decided_at", "decision_note",
+                                    "notification")}
+
+
+async def history_for(db, horse: Dict[str, Any], *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """The horse's decided requests, newest first: accepted, declined, withdrawn or stale. ``user_id`` keeps to one
+    requester's own, for someone who sees only what they asked."""
+    query = {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": {"$ne": PENDING}}
+    if user_id:
+        query["requester_user_id"] = user_id
+    rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(LIST_LIMIT)
+    return [public(row) for row in rows]
+
+
+LIMITED = ("id", "status", "fields", "updates", "reason", "created_at", "decided_at", "horse_name", "notification")
+
+
+async def mine(db, user: Dict[str, Any], readable_at) -> Tuple[List[Dict[str, Any]], bool]:
+    """Founder 14b: the requester's receipts, newest first, every status, and whether older ones were left off.
+    ``readable_at(horse_id)`` is the barn the horse is at when they can still read its identity, else None. The whole
+    receipt (the horse's values then and the owner's explanation) only while that is the barn the request was made at,
+    as on the horse's own Change requests; otherwise a limited one, only what they asked and what came of it."""
+    rows = await db[COLLECTION].find({"requester_user_id": user.get("id")}, {"_id": 0}).sort("created_at", -1).to_list(RECEIPT_LIMIT + 1)
+    more = len(rows) > RECEIPT_LIMIT
+    at: Dict[str, Optional[str]] = {}
+    out = []
+    for row in rows[:RECEIPT_LIMIT]:
+        hid = row.get("horse_id")
+        if hid not in at:
+            at[hid] = await readable_at(hid) if hid else None
+        if at[hid] is not None and at[hid] == row.get("barn_id"):
+            out.append({**public(row), "horse_id": hid, "horse_name": row.get("horse_name"), "access": "current"})
+        else:
+            out.append({**{k: row.get(k) for k in LIMITED}, "access": "ended"})
+    return out, more
 
 
 async def owner_people(db, horse: Dict[str, Any]) -> List[str]:
@@ -107,8 +201,11 @@ def link_for(role: Optional[str], horse_id: str) -> str:
 
 
 async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[Any], key: str, event: str, title: str,
-                summary: str, horse_id: str, now: str, minor_text: Optional[Tuple[str, str]] = None) -> None:
-    """``minor_text`` is what a minor owner reads instead: they are told, and don't decide alone."""
+                summary: str, horse_id: str, now: str, minor_text: Optional[Tuple[str, str]] = None,
+                link: Optional[str] = None) -> List[str]:
+    """``minor_text`` is what a minor owner reads instead: they are told, and don't decide alone. ``link`` replaces the
+    decision page, for a notice whose reader has nothing to decide (the requester's own receipt). Returns who was told
+    and can act on it: a minor told alone (``minor_text``) isn't one; their guardian's copy is."""
     from core import barn_members, hlc_notices, in_app_notices
     from core.minor_communication import resolve_minor_recipients
     routed = await hlc_notices.routed(db, barn_id=barn_id, user_ids=user_ids, exclude=exclude)
@@ -124,19 +221,50 @@ async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[
             "id": notice_id, "user_id": uid, "barn_id": barn_id, "event_id": key, "event_type": event, "category": CATEGORY,
             "title": hlc_notices.GUARDIAN_TITLE if as_guardian else title_here[:200],
             "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary_here[:300],
-            "link": link_for(roles.get(uid), horse_id), "link_label": "Open", "subject_horse_ids": [horse_id], "occurred_at": now,
+            "link": link or link_for(roles.get(uid), horse_id), "link_label": "Open", "subject_horse_ids": [horse_id], "occurred_at": now,
             "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
+    return [uid for uid, as_guardian in routed if as_guardian or uid not in minors]
 
 
 tell = _tell
 
 
+FOR_UNREACHABLE_OWNER = "profile_manager_for_unreachable_owner"   # who decided, in the request's history
+
+
+async def owner_reachable(db, horse: Dict[str, Any], *, exclude: Optional[str] = None) -> bool:
+    """An active EquineSync account stands behind the owner on file, or, for a minor owner, a standing guardian's does
+    (they decide for the minor, as hlc_notices.routed resolves them). ``exclude`` is the person who asked: never the
+    one who decides it, so they don't make the owner reachable either."""
+    people = [p for p in await owner_people(db, horse) if p != exclude]
+    if not people:
+        return False
+    if await _any_active(db, people):
+        return True
+    from core import hlc_notices
+    routed = await hlc_notices.routed(db, barn_id=horse.get("barn_id"), user_ids=people, exclude=[exclude] if exclude else ())
+    return await _any_active(db, [uid for uid, as_guardian in routed if as_guardian])
+
+
 async def _deciders(db, row: Dict[str, Any], horse: Dict[str, Any]) -> List[str]:
-    """The owner side, or barn management while there is no owner on file."""
-    from core import barn_members
+    """The owner side; barn management while there is no owner on file; and, founder answer 18, whoever made the
+    horse's profile while the owner on file isn't enrolled or isn't active (core/horse_profile_creators)."""
+    from core import barn_members, horse_profile_creators
     if authority.no_owner_on_file(horse):
         return await barn_members.member_ids(db, row["barn_id"], barn_scope.BARN_MANAGEMENT_ROLES)
-    return await owner_people(db, horse)
+    if await owner_reachable(db, horse, exclude=row.get("requester_user_id")):
+        return await owner_people(db, horse)
+    return await horse_profile_creators.profile_managers(db, horse, exclude=row.get("requester_user_id"))
+
+
+async def decides_for_unreachable_owner(db, user: Dict[str, Any], horse: Dict[str, Any],
+                                        row: Optional[Dict[str, Any]] = None) -> bool:
+    """Founder answer 18: with the owner on file unreachable, the profile's manager decides. Never their own request."""
+    from core import horse_profile_creators
+    if authority.no_owner_on_file(horse) or await owner_reachable(db, horse, exclude=(row or {}).get("requester_user_id")):
+        return False
+    managers = await horse_profile_creators.profile_managers(db, horse, exclude=(row or {}).get("requester_user_id"))
+    return user.get("id") in managers
 
 
 def _reference(row: Dict[str, Any]) -> str:
@@ -144,12 +272,59 @@ def _reference(row: Dict[str, Any]) -> str:
     return f" Request {row['id']}."
 
 
-async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> None:
-    """A failed notice leaves the request standing."""
-    await _tell(db, barn_id=row["barn_id"], user_ids=await _deciders(db, row, horse), exclude=[row.get("requester_user_id")],
+async def notify_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
+    """Tell whoever decides, and keep on the request whether they were told. A failure leaves the request standing and
+    says why; trying again tells only who wasn't told (each notice is written once per person)."""
+    current = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "status": 1, "notification": 1})
+    if current and current.get("status") != PENDING:   # decided meanwhile: nothing left to tell anyone about
+        return current.get("notification") or {}
+    try:
+        told = await tell_the_decider(db, row, horse, now=now)
+        state = {"state": NOTIFIED, "at": now} if await _any_active(db, told) else \
+            {"state": NOT_NOTIFIED, "reason": await _why_not(db, row, horse, told), "at": now}
+        if not authority.no_owner_on_file(horse) and not await owner_reachable(db, horse, exclude=row.get("requester_user_id")):
+            state["via"] = "profile_manager"   # founder answer 18: the owner can't be reached, so the profile's manager decides
+    except Exception:  # noqa: BLE001 - the request is saved; the person is told it wasn't sent
+        log.exception("horse identity request notice failed")
+        state = {"state": NOT_NOTIFIED, "reason": DELIVERY_FAILED, "at": now}
+    try:
+        await db[COLLECTION].update_one({"id": row["id"], "status": PENDING},
+                                        {"$set": {"notification": state}, "$inc": {"notify_attempts": 1}})
+    except Exception:  # noqa: BLE001 - the answer still says what happened; the next read shows the last state kept
+        log.exception("horse identity request notice state not kept")
+    return state
+
+
+async def _any_active(db, user_ids: List[str]) -> bool:
+    if not user_ids:
+        return False
+    return bool(await db.users.find_one({"id": {"$in": list(user_ids)}, "account_status": {"$nin": list(ENDED_ACCOUNTS)},
+                                         "disabled": {"$ne": True}}, {"_id": 0, "id": 1}))
+
+
+async def _why_not(db, row: Dict[str, Any], horse: Dict[str, Any], told: List[str]) -> str:
+    """Why nobody who can decide was reached, so the requester is told the right next step. Someone was told but no
+    account behind them is active: the owner's own account (owner_inactive), a minor owner's guardian (no_guardian),
+    or a link to an account that doesn't exist (no_account)."""
+    if authority.no_owner_on_file(horse) or not await owner_reachable(db, horse, exclude=row.get("requester_user_id")):
+        return NO_DECIDER   # the barn, or the profile's manager, decides, and nobody there who can is reachable
+    if told:
+        known = {u["id"] for u in await db.users.find({"id": {"$in": list(told)}}, {"_id": 0, "id": 1}).to_list(None)}
+        if not known:
+            return NO_ACCOUNT
+        return OWNER_INACTIVE if known & set(await owner_people(db, horse)) else NO_GUARDIAN
+    return NO_GUARDIAN if await owner_people(db, horse) else NO_ACCOUNT
+
+
+async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> List[str]:
+    """Who was told and can decide: nobody means the request waits with nobody told who could act on it. The profile's
+    manager, deciding because the owner can't be reached (founder answer 18), is told why."""
+    rerouted = not authority.no_owner_on_file(horse) and not await owner_reachable(db, horse, exclude=row.get("requester_user_id"))
+    why = " Its owner can't be reached in EquineSync, so you decide." if rerouted else ""
+    return await _tell(db, barn_id=row["barn_id"], user_ids=await _deciders(db, row, horse), exclude=[row.get("requester_user_id")],
                 key=f"identity_request:{row['id']}", event="horse_identity.requested",
-                title=f"A change to {horse.get('name') or 'your horse'} is waiting for you",
-                summary=f"{row.get('requester_name') or 'The barn'} asked to change {_named(row)}.{_reference(row)}", horse_id=horse["id"],
+                title=f"A change to {horse.get('name') or ('a horse' if rerouted else 'your horse')} is waiting for you",
+                summary=f"{row.get('requester_name') or 'The barn'} asked to change {_named(row)}.{why}{_reference(row)}", horse_id=horse["id"],
                 now=now, minor_text=(f"A change to {horse.get('name') or 'your horse'} was asked for", "Your guardian decides this."))
 
 
@@ -166,7 +341,8 @@ async def tell_the_decider_it_was_withdrawn(db, row: Dict[str, Any], horse: Dict
 async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, outcome: str, now: str) -> None:
     await _tell(db, barn_id=row["barn_id"], user_ids=[row.get("requester_user_id")], exclude=[], key=f"identity_request:{row['id']}:{outcome}",
                 event=f"horse_identity.{outcome}", title=f"Your change to {horse.get('name') or 'a horse'} was {OUTCOMES[outcome]}",
-                summary=f"The change to {_named(row)} was {OUTCOMES[outcome]}.{_reference(row)}", horse_id=horse["id"], now=now)
+                summary=f"The change to {_named(row)} was {OUTCOMES[outcome]}.{_reference(row)}", horse_id=horse["id"], now=now,
+                link=f"{MY_REQUESTS}?request={row['id']}")   # founder 14b: the notice opens the durable receipt
 
 
 def _named(row: Dict[str, Any]) -> str:

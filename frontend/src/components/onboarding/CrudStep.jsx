@@ -123,7 +123,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
 
   return (
     <div data-testid={`step-${kind}`}>
-      <p className="text-equine-silver/70 text-[14px] mb-5">{cfg.desc}</p>
+      <p className="text-equine-inkMuted text-[14px] mb-5">{cfg.desc}</p>
       {cfg.csvKind && <CsvImportPanel kind={cfg.csvKind} onImported={load} onAnyChange={onAnyChange} />}
       <OperationalRecoveryStatus editor={editor} />
       <form onSubmit={submit} className="mb-6">
@@ -160,7 +160,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
       <div className="label-eyebrow mb-2">Existing · {loaded ? items.length : "unavailable"}</div>
       <div className="space-y-2">
         {loaded && items.length === 0 && (
-          <div className="text-equine-platinum/60 text-sm py-4">None yet — add your first above.</div>
+          <div className="text-equine-inkMuted text-sm py-4">None yet — add your first above.</div>
         )}
         {items.map((it) => (
           <div key={it.id} className="flex items-center justify-between py-3 px-4 rounded-lg bg-equine-soft border border-equine-graphite/40">
@@ -169,7 +169,7 @@ const CrudStep = ({ kind, onAnyChange }) => {
               disabled={editor.disabled}
               onClick={() => remove(it.id)}
               data-testid={`${kind}-remove-${it.id}`}
-              className="text-equine-platinum/60 hover:text-equine-clay p-1.5 rounded"
+              className="text-equine-inkMuted hover:text-equine-clay p-1.5 rounded"
             >
               <Trash2 className="w-4 h-4" />
             </button>

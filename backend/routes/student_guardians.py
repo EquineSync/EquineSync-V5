@@ -50,6 +50,7 @@ from core.minor_safety import (
     release_adult_guardian_links,
     requires_guardian,
     student_workflow_gate,
+    under_13_guardian_profiles_enabled,
 )
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -58,6 +59,10 @@ STUDENT_MANAGER_ROLES = {"admin", "barn_manager", "trainer"}
 STUDENT_PROFILE_STATUSES = {"draft", "guardian_pending", "lesson_ready", "archived"}
 GUARDIAN_USER_ROLES = {"parent", "horse_owner"}
 GUARDIAN_MEMBERSHIP_RELATIONSHIPS = {"parent", "owner"}
+UNDER_13_NEW_PROFILE = (
+    "A profile for a rider under 13 is made only with their parent or guardian linked, and this form cannot link one. "
+    "Add the rider without an age and link their guardian; the guardian or the barn can then record the age."
+)
 GUARDIAN_RELATIONSHIPS = {
     "parent",
     "guardian",
@@ -294,6 +299,19 @@ async def _user_is_guardian_candidate(db, user_id: str, barn_id: str) -> bool:
                for membership in memberships)
 
 
+MINOR_GUARDIAN_REFUSED = ("A guardian must be an adult. This person's age is recorded as under 18, so they can't be "
+                          "linked as a guardian. Link an adult guardian instead.")
+
+
+async def _refuse_a_minor_guardian(db, user_id: str, barn_id: str) -> None:
+    """Founder, 8 Nov 2026 (#1191, option C): "a guardian account can never be a minor". With HLC_FEATURES=
+    guardian_never_minor on, no link is made for a known minor by any age record, a 17-year-old parent included.
+    Someone with no age recorded may be an adult and is linked as before."""
+    from core.leasee_grants import a_minor_guardian
+    if await a_minor_guardian(db, user_id, barn_id):
+        raise HTTPException(status_code=403, detail=MINOR_GUARDIAN_REFUSED)
+
+
 async def _audit_minor_event(
     *,
     db,
@@ -357,10 +375,15 @@ def build_router(
         # Founder decision, 6 Sep 2026: no account or profile of any kind for a
         # rider under 13 -- checked here too, not just at self-signup, since
         # this is the staff-facing creation path.
+        # With IDENTITY_FEATURES=under_13_guardian_profiles (founder, 9 Nov
+        # 2026) a new under-13 profile needs an active guardian link made in
+        # the same step (lead, 9 Nov). This route is staff-only and cannot make
+        # one, so it still refuses; only the words change.
         if doc["minor_status"] == MINOR_STATUS_UNDER_13:
             raise HTTPException(
                 status_code=422,
-                detail="EquineSync does not create accounts or profiles for riders under 13.",
+                detail=UNDER_13_NEW_PROFILE if under_13_guardian_profiles_enabled()
+                else "EquineSync does not create accounts or profiles for riders under 13.",
             )
         await db[STUDENT_PROFILE_COLLECTION].insert_one(doc)
         await _audit_minor_event(
@@ -500,7 +523,7 @@ def build_router(
         )
         out = await db.invites.find_one({"id": invite["id"]}, {"_id": 0, "token_hash": 0})
         out["existing_user"] = bool(existing_user)
-        if mail.get("dev"):
+        if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
             out["dev_accept_url"] = accept_url
         return out
 
@@ -536,6 +559,7 @@ def build_router(
             raise HTTPException(status_code=404, detail="Guardian user not found")
         if not await _user_is_guardian_candidate(db, guardian_user_id, barn_id):
             raise HTTPException(status_code=403, detail="Guardian user is not eligible")
+        await _refuse_a_minor_guardian(db, guardian_user_id, barn_id)
 
         existing = await db.guardian_links.find_one(
             {
@@ -596,6 +620,7 @@ def build_router(
                 raise HTTPException(404, 'Guardian user not found')
             if not await _user_is_guardian_candidate(store, current_guardian_id, barn_id):
                 raise HTTPException(403, 'Guardian user is not eligible')
+            await _refuse_a_minor_guardian(store, current_guardian_id, barn_id)
             await fence(store, 'users', await unique(store, 'users', {'id': current_guardian_id}))
             memberships = await store.account_memberships.find({'user_id': current_guardian_id}).to_list(101)
             if len(memberships) > 100:
@@ -732,11 +757,21 @@ def build_router(
         if student.get("linked_user_id"):
             raise HTTPException(status_code=409, detail="This student already has a login")
 
-        creation_gate = account_creation_decision(student.get("minor_status"))
+        # With IDENTITY_FEATURES=under_13_guardian_profiles a profile may hold an
+        # under-13 recorded from a date, which ages with it (minor_safety
+        # AGE_BASIS_FIELD), so the gate reads the classified status there.
+        u13_switch = under_13_guardian_profiles_enabled()
+        age_now = minor_status_for_student(student) if u13_switch else student.get("minor_status")
+        creation_gate = account_creation_decision(age_now)
         if creation_gate["decision"] == "block":
             # under-13 -- should never reach here given the create-time block,
             # but this is the defense-in-depth backstop for it.
             raise HTTPException(status_code=422, detail=creation_gate["message"])
+        # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every new account carries a date of birth, and a
+        # child's own login takes the profile's, so a profile with only an age band records the date first.
+        from core import signup_birthdate
+        if signup_birthdate.enabled() and not str(student.get("birthdate") or "").strip():
+            raise HTTPException(status_code=422, detail="Record this rider's date of birth before giving them a login.")
 
         gate = await _guard_student_workflow(
             db=db,
@@ -775,11 +810,28 @@ def build_router(
             "password_hash": hash_pwd(body.password),
             "email_verified": False,
             "birthdate": student.get("birthdate"),
-            "minor_status": student.get("minor_status"),
+            "minor_status": age_now,
             "student_profile_id": student_id,
             "created_at": now,
         }
-        await db.users.insert_one(dict(new_user))
+        if u13_switch:
+            # Claim the profile first, on the age the gate read: an under-13
+            # recorded meanwhile (missing_ages.record_age, which requires no
+            # linked login) and this login cannot both land.
+            claimed = await db[STUDENT_PROFILE_COLLECTION].update_one(
+                {"id": student_id, "barn_id": barn_id, "linked_user_id": {"$in": [None, ""]},
+                 "minor_status": student.get("minor_status"), "birthdate": student.get("birthdate")},
+                {"$set": {"linked_user_id": new_user_id}})
+            if claimed.matched_count != 1:
+                raise HTTPException(status_code=409, detail="This rider's record changed. Review it and try again.")
+            try:
+                await db.users.insert_one(dict(new_user))
+            except Exception:
+                await db[STUDENT_PROFILE_COLLECTION].update_one(
+                    {"id": student_id, "linked_user_id": new_user_id}, {"$set": {"linked_user_id": None}})
+                raise
+        else:
+            await db.users.insert_one(dict(new_user))
         await db[STUDENT_PROFILE_COLLECTION].update_one(
             {"id": student_id, "barn_id": barn_id},
             {
@@ -822,7 +874,7 @@ def build_router(
     @router.get("/{student_id}/guardian-links")
     async def list_guardian_links(student_id: str, user=Depends(get_current_user)):
         _require_student_manager(user)
-        await _load_student_or_404(db, user, student_id)
+        student = await _load_student_or_404(db, user, student_id)
         rows = await db.guardian_links.find({"barn_id": resolve_barn_id(user), "student_profile_id": student_id}, {"_id": 0}).sort("created_at", 1).to_list(50)
         names = {}
         ids = [r.get("guardian_user_id") for r in rows if r.get("guardian_user_id")]
@@ -831,7 +883,12 @@ def build_router(
                 names[u["id"]] = u.get("full_name")
         for r in rows:
             r["guardian_name"] = names.get(r.get("guardian_user_id"))
-        return {"student_profile_id": student_id, "links": rows, "authority_scopes": sorted(GUARDIAN_AUTHORITY_SCOPES)}
+        out = {"student_profile_id": student_id, "links": rows, "authority_scopes": sorted(GUARDIAN_AUTHORITY_SCOPES)}
+        if under_13_guardian_profiles_enabled():
+            # Founder answer 13 (9 Nov 2026): the barn sees whether the child's login is locked.
+            from core.guardian_managed_login import login_state
+            out["login_state"] = await login_state(db, student)
+        return out
 
     @router.post("/{student_id}/guardian-links/{link_id}/restrict")
     async def restrict_guardian_link(student_id: str, link_id: str, body: GuardianLinkRestrict, request: Request, user=Depends(get_current_user)):

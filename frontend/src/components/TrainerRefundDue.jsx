@@ -106,15 +106,15 @@ export function RefundDueSheet({ purchase, accountCredit, balanceCurrent = true,
   };
 
   const input = "bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13px] min-h-[40px]";
-  const section = "rounded-lg bg-equine-soft/60 px-3 py-2 text-[12.5px] text-equine-platinum/80 space-y-1.5";
+  const section = "rounded-lg bg-equine-soft/60 px-3 py-2 text-[12.5px] text-equine-inkMuted space-y-1.5";
   if (editor.locked) return <p>Protected refund inputs are locked.</p>;
   return (
     <div className="mt-2 rounded-lg border border-equine-graphite/50 px-3 py-3 space-y-2" data-testid={`trainer-package-due-sheet-${purchase.id}`}>
       <FinanceRecovery editor={editor} />
-      <p className="text-[12.5px] text-equine-platinum/75">These lesson credits expired unused and your terms return them. Nothing reaches the buyer until you confirm.</p>
+      <p className="text-[12.5px] text-equine-inkMuted">These lesson credits expired unused and your terms return them. Nothing reaches the buyer until you confirm.</p>
       {!balanceCurrent && <p role="status" data-testid={`trainer-package-due-stale-${purchase.id}`}>The current balance or refund needs review before you confirm. Your inputs are retained.</p>}
       <fieldset disabled={editor.disabled} className="space-y-2">
-        <label className="block text-[12px] text-equine-platinum/65">
+        <label className="block text-[12px] text-equine-inkMuted">
           Reason the buyer will see
           <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Credits expired; returned per my terms" className={`${input} block mt-1 w-full`} data-testid={`trainer-package-due-reason-${purchase.id}`} />
         </label>
@@ -125,7 +125,7 @@ export function RefundDueSheet({ purchase, accountCredit, balanceCurrent = true,
               <div>Buyer receives <span className="text-equine-ivory">{centsToMoney(plan.refund_cents)}</span>. Comes out of your proceeds: {centsToMoney(plan.proceeds_refunded_cents)}.</div>
               <div className="mt-1">{plan.disclosure}</div>
             </div>}
-            {cashError && <div className="text-equine-amber" role="alert">{cashError}</div>}
+            {cashError && <div className="text-equine-clay" role="alert">{cashError}</div>}
             <button type="button" disabled={busy || !plan || !balanceCurrent} onClick={confirmCash} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-due-cash-submit-${purchase.id}`}>{busy ? "Working…" : "Confirm cash refund"}</button>
           </div>
         )}
@@ -134,7 +134,7 @@ export function RefundDueSheet({ purchase, accountCredit, balanceCurrent = true,
             <div className="text-equine-ivory">As account credit: {plural(due.creditCredits, "lesson credit")}</div>
             {accountCredit === "on" && <>
               <div>The buyer's account credit with you goes up. No money moves now, and no fee applies when they spend it.</div>
-              {creditError && <div className="text-equine-amber" role="alert" data-testid={`trainer-package-due-credit-error-${purchase.id}`}>{creditError}</div>}
+              {creditError && <div className="text-equine-clay" role="alert" data-testid={`trainer-package-due-credit-error-${purchase.id}`}>{creditError}</div>}
               <button type="button" disabled={busy || !balanceCurrent} onClick={confirmCredit} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-due-credit-submit-${purchase.id}`}>{busy ? "Working…" : "Confirm as account credit"}</button>
             </>}
             {accountCredit !== "on" && <div role="status" data-testid={`trainer-package-due-credit-unavailable-${purchase.id}`}>

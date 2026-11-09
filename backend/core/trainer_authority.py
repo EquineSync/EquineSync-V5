@@ -92,7 +92,8 @@ async def _current_here(db, barn_id: str, trainer_id: str) -> bool:
 
 async def is_enrolled(db, barn_id: str, trainer_id: str, horse_id: str) -> bool:
     """This horse is in an enrollment with this trainer that covers today, as ``_enrolled`` reads it: one that was accepted
-    and has been ended stays until its end date. A trainer who has left has none: the enrollment stays for management."""
+    and has been ended stays until its end date. A trainer who has left has none: the enrollment stays until someone
+    ends it (management, or with TRAINING_FEATURES=enrollment_handover on, the horse's owner side; founder item 11a)."""
     return await _current_here(db, barn_id, trainer_id) and horse_id in await _enrolled(db, barn_id, trainer_id)
 
 

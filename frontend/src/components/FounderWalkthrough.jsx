@@ -43,7 +43,7 @@ const STEPS = [
     },
     renderStat: (d) => d && (
       <>
-        <Stat label="Right now"  value={d.right_now} accent="amber" />
+        <Stat label="Right now"  value={d.right_now} accent={d.right_now > 0 ? "clay" : "ivory"} />
         <Stat label="Next 4 hours" value={d.next_4h}  accent="lilac" />
         <Stat label="Later today" value={d.later}   accent="neutral" />
       </>
@@ -84,7 +84,7 @@ const STEPS = [
     },
     renderStat: (d) => d && (
       <>
-        <Stat label="Due"    value={d.due}    accent="amber" />
+        <Stat label="Due"    value={d.due}    accent={d.due > 0 ? "clay" : "ivory"} />
         <Stat label="Missed" value={d.missed} accent={d.missed > 0 ? "clay" : "sage"} />
       </>
     ),
@@ -105,7 +105,7 @@ const STEPS = [
     renderStat: (d) => d && (
       <>
         <Stat label="Horses"     value={d.total}     accent="lilac" />
-        <Stat label="Stall rest" value={d.stallRest} accent={d.stallRest > 0 ? "amber" : "sage"} />
+        <Stat label="Stall rest" value={d.stallRest} accent={d.stallRest > 0 ? "clay" : "ivory"} />
       </>
     ),
   },
@@ -118,7 +118,7 @@ const STEPS = [
     cta: { to: "/owner-portal", label: "See Owner Portal" },
     fetch: async () => null,
     renderStat: () => (
-      <div className="text-[12.5px] text-equine-platinum/65 leading-relaxed col-span-full">
+      <div className="text-[12.5px] text-equine-inkMuted leading-relaxed col-span-full">
         Each owner can preview their own digest from the Owner Portal. As a barn manager,
         you can trigger a same-day digest pass from <span className="text-equine-ivory">Settings → Notifications</span>.
       </div>
@@ -133,7 +133,7 @@ const STEPS = [
     cta: { to: "/today", label: "Begin today" },
     fetch: async () => null,
     renderStat: () => (
-      <div className="text-[12.5px] text-equine-platinum/65 leading-relaxed col-span-full italic">
+      <div className="text-[12.5px] text-equine-inkMuted leading-relaxed col-span-full italic">
         We&apos;ll stay quiet from here. The Today view will be your home.
       </div>
     ),
@@ -142,9 +142,9 @@ const STEPS = [
 
 const Stat = ({ label, value, accent }) => {
   const tone = {
-    sage:    "text-equine-sage",
-    lilac:   "text-equine-lavender",
-    amber:   "text-equine-amber",
+    sage:    "text-equine-ink",   // sage and lavender measured 2.38 and 1.21:1 on the soft stat box
+    lilac:   "text-equine-ink",
+    amber:   "text-equine-clay",
     clay:    "text-equine-clay",
     neutral: "text-equine-ivory",
   }[accent] || "text-equine-ivory";
@@ -219,20 +219,20 @@ export default function FounderWalkthrough({ open, onClose }) {
           <button
             onClick={onClose}
             data-testid="walkthrough-close"
-            className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 -m-1.5"
+            className="text-equine-inkMuted hover:text-equine-ivory p-1.5 -m-1.5"
             aria-label="Close walkthrough"
           >
             <X className="w-5 h-5" />
           </button>
         </div>
 
-        <p className="text-[14px] text-equine-silver/85 leading-relaxed mb-5">
+        <p className="text-[14px] text-equine-inkMuted leading-relaxed mb-5">
           {step.body}
         </p>
 
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5 mb-5 min-h-[64px]">
           {loading
-            ? <div className="text-[12.5px] text-equine-platinum/50 col-span-full">Loading…</div>
+            ? <div className="text-[12.5px] text-equine-inkMuted col-span-full">Loading…</div>
             : step.renderStat(data)}
         </div>
 
@@ -241,7 +241,7 @@ export default function FounderWalkthrough({ open, onClose }) {
             to={step.cta.to}
             onClick={onClose}
             data-testid={`walkthrough-cta-${step.id}`}
-            className="inline-flex items-center gap-1.5 text-[12.5px] text-equine-lilac hover:text-equine-lavender transition-colors mb-5"
+            className="inline-flex items-center gap-1.5 text-[12.5px] text-equine-ink underline hover:text-equine-inkMuted transition-colors mb-5"
           >
             {step.cta.label} <ChevronRight className="w-3.5 h-3.5" />
           </Link>

@@ -200,7 +200,7 @@ async def provider_options(db, user: Dict[str, Any], barn_id: str) -> List[Dict[
         return []
     accounts = await db.users.find({"$or": [{"id": {"$in": ids}}, {"email": {"$in": emails}}]},
                                    {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "role": 1, "full_name": 1,
-                                    "email": 1}).to_list(500)
+                                    "email": 1, "email_verified": 1}).to_list(500)   # an email-only link needs it
     out = []
     for account in accounts:
         if not account.get("id") or not is_provider_user(account) or not principal_is_current(account):
@@ -279,8 +279,9 @@ async def _provider_access(db, row: Dict[str, Any], horse_ids: List[str]) -> Dic
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     from core.provider_access import is_provider_user, require_provider_horse_access
     pid = row.get("provider_user_id")
-    provider = await db.users.find_one({"id": pid}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1,
-                                                     "barn_id": 1, "email": 1}) if isinstance(pid, str) else None
+    fields = {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "barn_id": 1, "email": 1,
+              "email_verified": 1}   # provider_grants links a catalogue email only to a proven inbox
+    provider = await db.users.find_one({"id": pid}, fields) if isinstance(pid, str) else None
     usable = bool(provider) and principal_is_current(provider) and is_provider_user(provider)
     out: Dict[str, bool] = {}
     for hid in horse_ids:
@@ -672,8 +673,9 @@ async def send(db, user: Dict[str, Any], barn_id: str, gid: str, body: Dict[str,
                    "group_visit_no_access")
     horses = [await _horse_in_barn(db, barn_id, h) for h in to_send]
     if await pvr.is_owner_request(db, user, horses, barn_id):
-        raise _bad("Every horse to send is your own: ask the provider from your horse's page instead.", 422,
-                   "group_visit_own_horses")
+        # True whether the sender owns them or is a minor owner's guardian (Providers C20: is_owner_request).
+        raise _bad("Every horse in this send is one you decide for as owner or guardian: ask the provider from "
+                   "the horse's page instead.", 422, "group_visit_own_horses")
     state = await _request_state(db, user, row)
     if state and state.get("visit_id"):
         raise _planned_meanwhile()

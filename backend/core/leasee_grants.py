@@ -159,11 +159,25 @@ MINOR_OWNER_NAMED = "A minor can't be a horse's owner on their own. Set their gu
 async def may_write_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     """The check for an owner's write: ``is_owner_of``, but never a known minor acting alone, or a minor owner's verified
     guardian. Reads keep ``is_owner_of``: a minor may read. Who is refused is ``known_minor``."""
-    from core import care_item_instructions as cii
     barn_id = horse.get("barn_id") or ""
     if is_owner_of(user, horse) and not await known_minor(db, user["id"], barn_id):
         return True
-    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+    return await _acts_as_guardian(db, user, horse, barn_id)
+
+
+async def _acts_as_guardian(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> bool:
+    """A verified guardian of a known minor owner, who acts for them (founder C104), unless they're a known minor too: a
+    link doesn't check its guardian's age, and a minor never acts as an owner (C103). Someone of unknown age may be an adult."""
+    from core import care_item_instructions as cii
+    return await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True) \
+        and not await a_minor_guardian(db, user.get("id"), barn_id)
+
+
+async def a_minor_guardian(db, uid: Optional[str], barn_id: str) -> bool:
+    """Founder (#1191, option C): a guardian account can never be a minor. With HLC_FEATURES=guardian_never_minor on, a
+    known minor by an age record (``_known_minor``) is no guardian. Someone of unknown age may be an adult, so isn't refused."""
+    from core import hlc_features  # read when used: harnesses stub core modules
+    return bool(uid) and hlc_features.enabled(hlc_features.GUARDIAN_NEVER_MINOR) and await _known_minor(db, uid, barn_id)
 
 
 async def require_owner_write(db, user: Dict[str, Any], horse: Dict[str, Any], not_owner: str) -> None:
@@ -180,10 +194,9 @@ async def refuse_a_minor(db, user: Dict[str, Any], barn_id: Optional[str]) -> No
 
 async def stands_for_owner(db, user: Dict[str, Any], owner_id: Optional[str], barn_id: Optional[str]) -> bool:
     """This person acts for that owner, who may not own the horse yet: an adult for themselves, a guardian for a minor."""
-    from core import care_item_instructions as cii
     if user.get("id") == owner_id:
         return not await known_minor(db, user["id"], barn_id or "")
-    return await cii.guardian_of_minor_owner(db, user, {"owner_id": owner_id}, barn_id or "", known_only=True)
+    return await _acts_as_guardian(db, user, {"owner_id": owner_id}, barn_id or "")
 
 
 async def names_a_minor(db, owner_id: str, barn_id: Optional[str]) -> bool:
@@ -353,11 +366,21 @@ async def owner_writes_closed(db, user: Dict[str, Any], horse: Dict[str, Any]) -
     if is_owner_of(user, horse):
         return not await may_write_as_owner(db, user, horse)
     barn_id = horse.get("barn_id") or ""
-    if not await _on_owner_record(db, user.get("id"), horse) or not await known_minor(db, user.get("id"), barn_id):
+    from core import hlc_features  # read when used: harnesses stub core modules
+    if not hlc_features.enabled(hlc_features.GUARDIAN_NEVER_MINOR):
+        if not await _on_owner_record(db, user.get("id"), horse) or not await known_minor(db, user.get("id"), barn_id):
+            return False
+        # Someone of unknown age may be an adult, and a guardian acts for their ward. A known minor doesn't, for anyone.
+        return await _known_minor(db, user.get("id"), barn_id) \
+            or not await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+    on_record = await _on_owner_record(db, user.get("id"), horse)
+    guards = await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+    if not on_record and not guards:
         return False
-    # Someone of unknown age may be an adult, and a guardian acts for their ward. A known minor doesn't, for anyone.
+    # A known minor acts for nobody, a guardian link included. Someone of unknown age may be an adult, and a guardian acts
+    # for their ward.
     return await _known_minor(db, user.get("id"), barn_id) \
-        or not await cii.guardian_of_minor_owner(db, user, horse, barn_id, known_only=True)
+        or (on_record and not guards and await known_minor(db, user.get("id"), barn_id))
 
 
 async def asks_from_an_owner_record(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
@@ -826,6 +849,7 @@ async def record_terms_v2(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any
         metadata={"horse_id": grant_row.get("horse_id"), "version": version + 1,
                   "riding": (rights.get("riding") or {}).get("mode"), "lessons": rights.get("lessons"),
                   "compete_and_haul": rights.get("compete_and_haul"),
+                  **({"care_requests": rights["care_requests"]} if "care_requests" in rights else {}),
                   "cost_categories": (needs.get("costs") or {}).get("categories"),
                   "show_disclosure_agreed": bool(agree_show_disclosure)},
     )
@@ -907,12 +931,16 @@ async def mark_agreement_in_effect(db, *, grant_row: Dict[str, Any], agreement: 
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
-async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
-    """Called when an account is created or accepts a barn invite: every
-    pending grant addressed to this email, on a horse in this user's barn,
-    becomes active. Returns the number activated."""
+async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None,
+                                  via_invite: bool = False) -> int:
+    """Called when an account verifies its email, joins a barn or accepts a barn invite: every pending grant addressed
+    to this email, on a horse in this user's barn, becomes active. Returns the number activated. An account whose email
+    isn't verified gets nothing yet (``config.inbox_proven``); ``via_invite``: accepting an emailed invite proves it."""
+    from core.config import inbox_proven
     email = (user.get("email") or "").strip().lower()
     if not email or not is_lessee_role(user):
+        return 0
+    if not via_invite and not inbox_proven(user):
         return 0
     current = now or now_utc()
     rows = await db[COLLECTION].find(

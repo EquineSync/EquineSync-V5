@@ -9,7 +9,8 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import hashlib
 import json
-from typing import Any, Dict, Iterable, Optional
+import os
+from typing import Any, Dict, Iterable, Mapping, Optional
 
 
 STUDENT_PROFILE_COLLECTION = "student_profiles"
@@ -59,6 +60,24 @@ WORKFLOW_DECISIONS = {
 }
 
 UNDER_13_POLICY_PARENT_MANAGED_ONLY = "parent_managed_only"
+
+# Founder, 9 Nov 2026 (item 14): the under-13 rule is about creating a profile of the child's own. A guardian may
+# record any age under 18 for their child, and barn management or a trainer may record a rider as under 13; the
+# child then exists only inside their guardian's management, never with a login of their own. Behind
+# IDENTITY_FEATURES=under_13_guardian_profiles, off: while it is off the 6 Sep 2026 rule below stands unchanged.
+IDENTITY_FEATURES_ENV = "IDENTITY_FEATURES"
+UNDER_13_GUARDIAN_PROFILES = "under_13_guardian_profiles"
+
+
+# A stored "under 13" that came from a recorded date (switch on): it ages with the date to 13 to 17, where a typed
+# or imported "under 13" stays the stricter value as before. Adulthood still goes through its own case.
+AGE_BASIS_FIELD = "minor_status_basis"
+AGE_BASIS_BIRTHDATE = "birthdate"
+
+
+def under_13_guardian_profiles_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(IDENTITY_FEATURES_ENV) or ""
+    return UNDER_13_GUARDIAN_PROFILES in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 WORKFLOW_INDEPENDENT_LOGIN = "independent_login"
 WORKFLOW_LESSON_READY = "lesson_ready"
@@ -252,6 +271,11 @@ def minor_status_for_student(student: Dict[str, Any], *, as_of: Optional[date] =
         from_birthdate = minor_status_from_birthdate(student.get("birthdate"), as_of=as_of)
         if explicit == MINOR_STATUS_UNKNOWN:
             return from_birthdate
+        if (explicit == MINOR_STATUS_UNDER_13 and student.get(AGE_BASIS_FIELD) == AGE_BASIS_BIRTHDATE
+                and from_birthdate in (MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_ADULT)):
+            # Founder, 9 Nov 2026: 13 and over may have their own profile, so an under-13 written from this date
+            # is 13 to 17 once the date says so (never adult here: the adulthood case moves a minor to adult).
+            explicit = MINOR_STATUS_MINOR_13_TO_17
         # Fail closed on conflicts: use the more restrictive classification so
         # a stale/manual `minor_status="adult"` cannot bypass a minor birthdate.
         return max(
@@ -297,6 +321,8 @@ def can_create_independent_student_account(
 ACCOUNT_CREATION_ALLOW = "allow"
 ACCOUNT_CREATION_BLOCKED_UNDER_13 = "blocked_under_13"
 ACCOUNT_CREATION_GUARDIAN_MUST_INITIATE = "guardian_must_initiate"
+UNDER_13_NO_ACCOUNT = ("EquineSync does not create accounts for riders under 13. "
+                       "A parent or guardian manages their child's profile.")
 
 
 def account_creation_decision(minor_status: Any) -> Dict[str, str]:
@@ -313,10 +339,13 @@ def account_creation_decision(minor_status: Any) -> Dict[str, str]:
     """
     status = normalize_minor_status(minor_status)
     if status == MINOR_STATUS_UNDER_13:
+        # With IDENTITY_FEATURES=under_13_guardian_profiles (founder, 9 Nov 2026) the block is the same; only the
+        # words change, since a guardian-managed profile for the child may then exist.
         return {
             "decision": "block",
             "reason_code": ACCOUNT_CREATION_BLOCKED_UNDER_13,
-            "message": "EquineSync does not create accounts or profiles for riders under 13.",
+            "message": UNDER_13_NO_ACCOUNT if under_13_guardian_profiles_enabled()
+            else "EquineSync does not create accounts or profiles for riders under 13.",
         }
     if status in (MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNKNOWN):
         return {
@@ -1141,6 +1170,31 @@ async def ensure_minor_safety_indexes(db) -> None:
         [("barn_id", 1), ("student_profile_id", 1), ("status", 1)],
         name="gl_barn_student_status",
     )
+    await _ensure_login_link_indexes(db)
+
+
+# The fields a login is linked by (core.minor_communication _STUDENT_USER_FIELDS and _RIDER_USER_FIELDS). While the
+# under-13 login lock is on, every request by a rider account reads them (core.guardian_managed_login), so each branch
+# of its $or needs an index or the read scans both collections. Sparse: only rows that carry the field are indexed
+# (an equality match on a user id can use a sparse index; it cannot use a partial one filtered on $type).
+LOGIN_LINK_INDEXES = (
+    *((STUDENT_PROFILE_COLLECTION, field, f"sp_login_{field}")
+      for field in ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")),
+    *(("riders", field, f"riders_login_{field}")
+      for field in ("id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")),
+)
+
+
+async def _ensure_login_link_indexes(db) -> None:
+    """Each on its own: an index a deployment already holds under another name or options is logged and left as it
+    is, and never stops the others (or the indexes above, which are created first)."""
+    for collection, field, name in LOGIN_LINK_INDEXES:
+        try:
+            await db[collection].create_index(field, name=name, sparse=True)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning("login-link index %s on %s was not created", name, collection,
+                                                exc_info=True)
 
 
 async def ensure_guardian_minor_safeguarding_indexes(db) -> None:

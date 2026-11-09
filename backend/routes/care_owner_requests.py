@@ -27,7 +27,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             row = result["request"]
             await audit.record(action="care.owner_request.submitted", user=user, barn_id=barn_id, request=request,
                                resource_type="care_owner_request", resource_id=row["id"],
-                               metadata={"horse_id": horse_id, "category": row["category"]}, _db=db)
+                               metadata={"horse_id": horse_id, "category": row["category"],
+                                         **({"requested_as": row["requested_as"]} if row.get("requested_as") else {})},
+                               _db=db)
         return result
 
     @router.get("/horses/{horse_id}/care-requests")

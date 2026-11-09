@@ -28,7 +28,9 @@ import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
 import { ROLE_GROUPS, can } from "../lib/permissions";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 import LifeEventsPanel from "../components/LifeEventsPanel";
+import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
+import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
 const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
@@ -128,6 +130,7 @@ function HorseProfileBody({id,user}) {
           <div className="p-6">
             <div className="label-eyebrow">{horse.discipline}</div>
             <h1 className="font-display text-4xl text-equine-ivory mt-2"><FeatureHomeTitle>{horse.name}</FeatureHomeTitle></h1>
+            <HorseHelp horseId={id} className="mt-2" />
             <div className="text-equine-silver/70 mt-1">{horse.breed} · {horse.age} yrs · {horse.color} · {horse.height_hands}hh</div>
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>
@@ -212,7 +215,13 @@ function HorseProfileBody({id,user}) {
       {tab === "Health" && <List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => <Row title={v.title} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)} />} />}
       {tab === "Injuries" && <List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => <Row title={i.title} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>} />} />}
       {tab === "Wellness" && <List items={wellness} failed={failedLists.wellness} onRetry={retry} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
-      {tab === "Training" && <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />}
+      {tab === "Training" && <>
+        {/* FF-13-R001 (D1): the horse's training programs, and End for whoever may end one; hidden while programs are off. */}
+        <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mb-4 empty:hidden">
+          <TrainingEnrollmentsPanel key={id} horseId={id} />
+        </section>
+        <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />
+      </>}
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
       {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
       {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>

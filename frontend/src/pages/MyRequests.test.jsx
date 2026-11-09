@@ -1,0 +1,69 @@
+// Founder 14b: My Requests, the durable receipts of identity changes this person asked for.
+import React from 'react';
+import {render,screen,waitFor} from '@testing-library/react';
+import {MemoryRouter} from 'react-router-dom';
+jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.fn()}}));
+import {api} from '../lib/api';
+import MyRequests from './MyRequests';
+
+const whole={id:'hir_1',status:'declined',fields:['breed'],updates:{breed:'Arabian'},previous:{breed:'Morgan'},reason:'Registry paper',
+  created_at:'2026-11-01T10:00:00Z',decided_at:'2026-11-02T10:00:00Z',decision_note:"The vet's record says Morgan",horse_name:'Comet',access:'current'};
+const limited={id:'hir_2',status:'accepted',fields:['age'],updates:{age:10},reason:'Birth certificate',created_at:'2026-10-01T10:00:00Z',
+  decided_at:'2026-10-02T10:00:00Z',horse_name:null,access:'ended'};
+const open=(path='/my-requests')=>render(<MemoryRouter initialEntries={[path]}><MyRequests/></MemoryRouter>);
+beforeEach(()=>{jest.clearAllMocks();Element.prototype.scrollIntoView=jest.fn();});
+
+test('a whole receipt shows the change, reason, status, decision date and explanation',async()=>{
+  api.get.mockResolvedValue({data:{items:[whole],truncated:false}});
+  open();
+  const row=await screen.findByTestId('identity-receipt-hir_1');
+  expect(row).toHaveTextContent('Comet');
+  expect(row).toHaveTextContent('Change breed from Morgan to Arabian.');
+  expect(row).toHaveTextContent('Reason: Registry paper');
+  expect(screen.getByTestId('identity-receipt-status-hir_1')).toHaveTextContent('Status: Declined · Nov 2, 2026');
+  expect(row).toHaveTextContent("Explanation: The vet's record says Morgan");
+});
+
+test('a limited receipt shows only the request and its outcome, and says why',async()=>{
+  api.get.mockResolvedValue({data:{items:[limited]}});
+  open();
+  const row=await screen.findByTestId('identity-receipt-hir_2');
+  expect(row).toHaveTextContent('A horse you can no longer open');
+  expect(row).toHaveTextContent('Change age to 10.');
+  expect(row).not.toHaveTextContent('Explanation');
+  expect(screen.getByTestId('identity-receipt-limited-hir_2')).toBeInTheDocument();
+});
+
+test('a notice opens its receipt, marked and scrolled to',async()=>{
+  api.get.mockResolvedValue({data:{items:[limited,whole]}});
+  open('/my-requests?request=hir_1');
+  const row=await screen.findByTestId('identity-receipt-hir_1');
+  expect(row).toHaveAttribute('aria-current','true');
+  await waitFor(()=>expect(Element.prototype.scrollIntoView).toHaveBeenCalled());
+  expect(screen.getByTestId('identity-receipt-hir_2')).not.toHaveAttribute('aria-current');
+});
+
+test('with the switch off (404) there is nothing to show, and a failure says so with a retry',async()=>{
+  api.get.mockRejectedValueOnce({response:{status:404}});
+  const {unmount}=open();
+  expect(await screen.findByTestId('my-requests-empty')).toBeInTheDocument();
+  unmount();
+  api.get.mockRejectedValueOnce({response:{status:500}});
+  open();
+  expect(await screen.findByTestId('my-requests-failed')).toHaveTextContent('Try again');
+});
+
+test('when older receipts were left off, the page says so',async()=>{
+  api.get.mockResolvedValue({data:{items:[whole],truncated:true}});
+  open();
+  expect(await screen.findByTestId('my-requests-truncated')).toHaveTextContent('Only your most recent requests are shown');
+});
+
+test('a waiting receipt the owner was not told about says so',async()=>{
+  api.get.mockResolvedValue({data:{items:[{...whole,id:'hir_7',status:'pending',decided_at:null,decision_note:null,
+    notification:{state:'not_notified',reason:'delivery_failed'}}]}});
+  open();
+  const told=await screen.findByTestId('identity-not-notified-hir_7');
+  expect(told).toHaveTextContent('Request saved. The owner has not been notified.');
+  expect(told).toHaveTextContent("The notice couldn't be sent. Try again.");
+});

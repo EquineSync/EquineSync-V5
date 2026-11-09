@@ -21,13 +21,19 @@ Access:
   read      the horse's owner; the facility's staff with ``health:read`` on a
             horse in their barn; a provider holding an active grant on the
             horse. Guardians and other providers do not see them.
-  upload    the owner, or a granted provider on the owner's behalf.
+  upload    the owner, or a granted provider on the owner's behalf; with
+            ``CARE_STAFF_CERTIFICATE_FILING_ENABLED`` on, also the barn's staff
+            with health:read and health:write, on the owner's behalf (founder,
+            7 Nov 2026). Whoever files it, the owner sees who filed it, in which
+            role and barn, and who issued it, on every path that shows the
+            owner the document, and is told when barn staff file one.
   confirm   the uploader.
   archive   the owner only. Retention removes the object first and the row
             thirty days later (core/retention.py).
 """
 from __future__ import annotations
 
+import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -43,6 +49,9 @@ from core.tenancy import resolve_barn_id
 from storage import UploadIntent, build_key, get_provider, validate_upload
 
 COLLECTION = "horse_documents"
+# Founder, 7 Nov 2026 (D-V11): barn staff may file a client's certificate on the owner's behalf. Off by default.
+STAFF_FILING_ENV = "CARE_STAFF_CERTIFICATE_FILING_ENABLED"
+FILED_FOR_OWNER_EVENT = "document.filed_for_owner"
 STORAGE_KIND = "document"  # pdf, jpeg, png up to 20 MB (storage.ALLOWED_MIME / MAX_BYTES)
 HEALTH_READ = "health:read"
 
@@ -76,7 +85,7 @@ VIEWER_MINOR_OWNER = "minor_owner"   # reads as an owner does and writes nothing
 SAFE_FIELDS = (
     "id", "horse_id", "horse_name", "barn_id", "owner_user_id", "kind", "kind_label", "title", "filename",
     "mime_type", "byte_size", "status", "sha256", "issued_at", "expires_at", "issuer", "issuer_entry",
-    "uploaded_by_user_id", "uploaded_by_role", "uploaded_by_name", "created_at", "uploaded_at", "archived_at",
+    "uploaded_by_user_id", "uploaded_by_role", "uploaded_by_name", "uploaded_by_barn_name", "created_at", "uploaded_at", "archived_at",
     "declined_at", "declined_by_name", "decline_reason", "revoked_at", "revoked_by_name", "revoked_by_role", "revoke_reason",
     "supersedes_document_id", "superseded_by_document_id", "superseded_at", "correction_reason", "request_id", "expiry_state",
 )
@@ -219,9 +228,72 @@ def refuse_minor_owner(viewer: str) -> None:
         raise HTTPException(403, "A minor cannot do this for a horse.")
 
 
-def require_uploader(viewer: str) -> None:
-    if viewer not in (VIEWER_OWNER, VIEWER_PROVIDER):
+def staff_filing_enabled(env: Optional[Dict[str, str]] = None) -> bool:
+    value = (env if env is not None else os.environ).get(STAFF_FILING_ENV) or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def may_upload(user: Dict[str, Any], viewer: str) -> bool:
+    """The owner, a granted provider, and (switch on) barn staff who read and write the barn's health records. A
+    reviewer reading only through ``for_review`` holds no health:read, so never files one."""
+    if viewer in (VIEWER_OWNER, VIEWER_PROVIDER):
+        return True
+    return (viewer == VIEWER_FACILITY and staff_filing_enabled()
+            and has_capability(user, HEALTH_READ) and has_capability(user, "health:write"))
+
+
+def require_uploader(viewer: str, user: Optional[Dict[str, Any]] = None) -> None:
+    if not may_upload(user or {}, viewer):
+        if staff_filing_enabled():
+            raise HTTPException(403, "Only the horse's owner, a provider on the owner's behalf, or barn health staff can add a horse document.")
         raise HTTPException(403, "Only the horse's owner, or a provider on the owner's behalf, can add a horse document.")
+
+
+def staff_may_correct(prior: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Barn staff correct only what their own barn's staff filed: never the owner's or a provider's document, nor one
+    another barn's staff filed before the horse moved."""
+    return prior.get("uploaded_by_role") == VIEWER_FACILITY and prior.get("barn_id") == horse.get("barn_id")
+
+
+def require_may_correct(viewer: str, prior: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    if viewer == VIEWER_FACILITY and not staff_may_correct(prior, horse):
+        raise HTTPException(403, "Barn staff can correct only a document barn staff filed.")
+
+
+async def uploader_fields(db, horse: Dict[str, Any], viewer: str) -> Dict[str, Any]:
+    """Barn staff's filing names the barn, so the owner sees whose staff filed it."""
+    if viewer != VIEWER_FACILITY:
+        return {}
+    from core.tenancy import find_barn_doc   # the barn's one record, as the notice's barn label reads it
+    barn = await find_barn_doc(db, horse.get("barn_id"), {"_id": 0, "name": 1}) or {}
+    return {"uploaded_by_barn_name": (barn.get("name") or "").strip()[:160] or None}
+
+
+def filed_for_owner_notice(row: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, str]:
+    """What the owner is told when barn staff file a document: who filed it, where, and who issued it."""
+    label = row.get("title") or KIND_LABELS.get(row.get("kind"), "Document")
+    barn = f", {row['uploaded_by_barn_name']}" if row.get("uploaded_by_barn_name") else ""
+    issued = f" Issued by {row['issuer']} (as typed)." if row.get("issuer") else " No issuer was entered."
+    return {"title": f"{label} filed for {horse.get('name') or 'your horse'}",
+            "summary": f"{row.get('uploaded_by_name') or 'Barn staff'} (barn staff{barn}) filed it for you.{issued}"[:240]}
+
+
+# Lead, 7 Nov 2026: whoever filed a document never accepts or declines it. Fixed text, naming no one.
+FILER_REVIEW_REFUSAL = "Someone other than the person who filed this document must review it."
+
+
+def filed_by(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
+    """Read from the uploader stored on the row, never from anything the request says."""
+    return bool(row.get("uploaded_by_user_id")) and row.get("uploaded_by_user_id") == (user or {}).get("id")
+
+
+def refuse_filer_review(user: Dict[str, Any], row: Dict[str, Any]) -> None:
+    if filed_by(user, row):
+        raise HTTPException(403, {"code": "document_filer_review", "message": FILER_REVIEW_REFUSAL})
+
+
+def owners_told_of_filing(horse: Dict[str, Any], row: Dict[str, Any]) -> List[str]:
+    return [uid for uid in owner_user_ids(horse) if uid != row.get("uploaded_by_user_id")]
 
 
 async def create_upload_intent(
@@ -230,7 +302,7 @@ async def create_upload_intent(
     issuer: Optional[str] = None, supersedes_document_id: Optional[str] = None, correction_reason: Optional[str] = None,
     review_fields: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    require_uploader(viewer)
+    require_uploader(viewer, user)
     supersedes = None
     if supersedes_document_id:
         # ES-FEAT-DOCUMENTS-012: a correction replaces a document with a
@@ -240,6 +312,7 @@ async def create_upload_intent(
             raise HTTPException(404, "The document to correct was not found on this horse")
         if not (correction_reason or "").strip():
             raise HTTPException(422, "A correction needs its reason")
+        require_may_correct(viewer, supersedes, horse)
         kind = supersedes.get("kind") or kind
     if kind in GATE_B_KINDS:
         raise HTTPException(422, "Laboratory reports, imaging and clinical results are part of the veterinary record, not a horse document.")
@@ -272,6 +345,7 @@ async def create_upload_intent(
         "uploaded_by_user_id": user.get("id"),
         "uploaded_by_role": viewer,
         "uploaded_by_name": user.get("full_name") or user.get("email"),
+        **(await uploader_fields(db, horse, viewer)),
         "storage_key": intent.storage_key,
         "storage_provider": get_provider().name(),
         "status": STATUS_PENDING,
@@ -316,6 +390,10 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
         return safe_document(row)
     if row.get("status") != STATUS_PENDING:
         raise HTTPException(409, "This upload is no longer pending")
+    if row.get("uploaded_by_role") == VIEWER_FACILITY:
+        # D-V11: a staff upload (by the role stored on the row, whoever calls) becomes a document only while staff filing is on. One already uploaded still finishes
+        # what an earlier confirmation left undone (above), so turning the switch off strands nothing.
+        require_uploader(VIEWER_FACILITY, user)
     if byte_size is not None and int(byte_size) != int(row.get("byte_size") or 0):
         raise HTTPException(409, "Uploaded size does not match the intent")
     # FF-31-R001 (COMMS_FEATURES=verified_uploads): the store, not the client, says what arrived.
@@ -372,6 +450,17 @@ async def _after_upload(db, user: Dict[str, Any], horse: Dict[str, Any], row: Di
         done = await db[REQUESTS_COLLECTION].find_one({"fulfilled_by_document_id": document_id}, {"_id": 0, "id": 1})
         if done:
             await _coll(db).update_one({"id": document_id}, {"$set": {"request_id": done["id"]}})
+    if row.get("uploaded_by_role") == VIEWER_FACILITY:
+        # Barn staff filed it for the owner: one notice per owner under a stable id, written on every run, so a retry
+        # after a failure part way sends the ones still missing and never a second copy.
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        notice = filed_for_owner_notice(row, horse)
+        for uid in owners_told_of_filing(horse, row):
+            nid = f"document-filed:{document_id}:{uid}"
+            await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
+                "_id": nid, "id": nid, "user_id": uid, "event_id": document_id, "event_type": FILED_FOR_OWNER_EVENT,
+                "category": "community_help", **notice, "task_id": None, "subject_horse_ids": [horse.get("id")],
+                "occurred_at": uploaded_at, "read_at": None, "created_at": uploaded_at, "barn_id": horse.get("barn_id")}}, upsert=True)
     await _coll(db).update_one({"id": document_id}, {"$unset": {"side_effects_pending": ""}})
 
 
@@ -381,6 +470,7 @@ async def decline_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
     if viewer != VIEWER_FACILITY or not has_capability(user, "health:write"):
         raise HTTPException(403, "Only barn staff can decline a horse document.")
     row = await _document_on_horse(db, horse, document_id)
+    refuse_filer_review(user, row)
     from core.document_editor_effects import ensure_idle
     ensure_idle(row)
     if row.get("status") != STATUS_UPLOADED:

@@ -180,18 +180,17 @@ def test_pending_email_grant_activates_when_the_account_joins_the_barn(_quiet_au
     assert asyncio.run(lg.activate_pending_grants(db, joined)) == 0  # nothing pending now
 
 
-def test_signup_and_invite_acceptance_call_the_activation_hook():
+def test_verification_and_invite_acceptance_call_the_activation_hook():
     auth = (BACKEND / "routes" / "auth.py").read_text(encoding="utf-8")
     invites = (BACKEND / "routes" / "invites.py").read_text(encoding="utf-8")
-    # Both self-serve sign-ups (public register into the primary barn, and the
-    # marketplace sign-up) activate pending grants right after the user row
-    # exists and before the verification email goes out.
-    hook = "await db.users.insert_one(user)\n        # FD-08"
-    assert auth.count(hook) == 2 and auth.count("await leasee_grants.activate_pending_grants(db, user)") == 2
-    for start in [m.start() for m in re.finditer(re.escape(hook), auth)]:
-        assert auth.index("await leasee_grants.activate_pending_grants(db, user)", start) \
-            < auth.index("_send_verification_email(user, raw_verify", start)
-    assert 'await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})' in invites
+    # Lead, 9 Nov 2026: a signup alone doesn't prove the inbox, so neither self-serve signup activates anything
+    # addressed to its email. Verifying the email does, and so does accepting an emailed invite.
+    verify = auth.index('@router.post("/auth/verify-email")')
+    assert auth.count("await leasee_grants.activate_pending_grants(db, u)") == 1
+    assert auth.index("await leasee_grants.activate_pending_grants(db, u)") > verify
+    assert "leasee_grants.activate_pending_grants(db, user)" not in auth
+    assert ('await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)'
+            in invites)
 
 
 # ---------------------------------------------------------------------------

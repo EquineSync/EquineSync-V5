@@ -115,7 +115,7 @@ def test_a_provider_grant_needs_no_listing_and_is_untouched():
 def test_the_granted_view_says_when_and_whether_a_section_was_cut_short():
     db = fd27._db()
     gid = fd27._grant(db, fd27.OWNER, category="provider", user_id="vet-1").json()["grant"]["id"]
-    db.wellness.rows += [{"id": f"w-{n}", "horse_id": "h-bella", "created_at": f"2026-09-{n + 1:02d}T00:00:00+00:00"}
+    db.wellness.rows += [{"id": f"w-{n}", "barn_id": "barn-1", "horse_id": "h-bella", "created_at": f"2026-09-{n + 1:02d}T00:00:00+00:00"}
                          for n in range(21)]
     row = next(g for g in db.horse_access_grants.rows if g["id"] == gid)
     view = asyncio.run(hlg.compose_granted_view(db, fd27._horse(db), row))

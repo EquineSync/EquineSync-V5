@@ -325,3 +325,33 @@ test("a reply for someone who has since changed is dropped", async () => {
   await act(async () => { reply({ data: routes.owner_visits }); await settle(); });
   expect(container).toBeEmptyDOMElement();
 });
+
+// Founder 14a: with visit_attribution on, each visit names who made it and their practice, as recorded then, and says
+// plainly when either wasn't recorded (the recorded row has no practice: the vet has no business name).
+const attributed = routes.owner_visits_attributed.items[0];
+
+test.each([
+  [{}, `${attributed.attribution.name} · Practice not recorded`],
+  [{ attribution: { name: "Dr Rowe", practice: "Hill Vets" } }, "Dr Rowe · Hill Vets"],
+  [{ attribution: { name: null, practice: null } }, "Provider not recorded · Practice not recorded"],
+])("a visit names who made it and their practice (%o)", async (over, said) => {
+  serve({ items: [{ ...attributed, ...over }] });
+  show();
+  const row = await screen.findByTestId(`owner-visit-${attributed.id}`);
+  expect(row).toHaveTextContent(said);
+});
+
+test("without the switch a visit reads as it always has", async () => {
+  const { attribution, ...plain } = attributed;
+  serve({ items: [{ ...plain, provider_name: "Pvs-Vet" }] });
+  show();
+  const row = await screen.findByTestId(`owner-visit-${attributed.id}`);
+  expect(row).toHaveTextContent("Pvs-Vet");
+  expect(row).not.toHaveTextContent("not recorded");
+});
+
+test("a virtual visit says so to the owner side", async () => {
+  serve({ items: [{ ...items[0], visit_mode: "virtual" }] });
+  show();
+  expect(await screen.findByTestId(`owner-visit-${items[0].id}`)).toHaveTextContent("Virtual");
+});

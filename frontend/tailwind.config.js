@@ -18,6 +18,7 @@ module.exports = {
           elevated:    '#FFFFFF',  // top elevation
           tertiary:    '#F0EDF5',
           hairline:    '#E0DCEC',
+          field:       '#828292',  // form-control border: 3.78:1 on white, 3.10:1 on soft (WCAG 1.4.11)
           graphite:    '#B8BDC9',  // brushed silver (borders, dividers)
 
           /* ============ TEXT (ink-style) ============ */

@@ -144,7 +144,7 @@ export default function StaffOffboardingCard({ className = "mb-6" }) {
       <Items title="Access they gave others" rows={preview.access?.given} testid="staff-offboarding-given" />
       <Items title="Open work" rows={preview.open_work} testid="staff-offboarding-work" />
       <Items title="Scheduled" rows={preview.scheduled} testid="staff-offboarding-scheduled" line={(row) => `${named(row)}${row.start ? `, ${String(row.start).slice(0, 10)}` : ""}`} />
-      <Items title="Training enrollments still open" rows={preview.enrollments} testid="staff-offboarding-enrollments" note="These stay in place. Ending their access doesn't end them." />
+      <Items title="Training enrollments still open" rows={preview.enrollments} testid="staff-offboarding-enrollments" note={preview.enrollments_note || "These stay in place. Ending their access doesn't end them."} />
       {!Object.values(preview.counts || {}).some(Boolean) && !preview.enrollments?.length && <p className="text-sm mt-2" data-testid="staff-offboarding-clear">Nothing is assigned to {name}.</p>}
       {preview.truncated?.length > 0 && <p className="text-sm mt-2" data-testid="staff-offboarding-truncated">This shows the newest {preview.limit_per_kind} of each kind. There's more than that.</p>}
       {caps.can_apply ? <div className="mt-4 space-y-3">

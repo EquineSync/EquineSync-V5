@@ -22,7 +22,7 @@ async def authorize(db,user,context):
         if context.get('subject_id')!=resolve_barn_id(user):raise HTTPException(404,'Document recovery unavailable')
         return
     horse,viewer=await hdocs.resolve_horse_for_reader(db,user,context.get('subject_id'),for_review=context['adapter']=='document_editor_review')
-    if context['adapter']=='document_editor_upload':hdocs.require_uploader(viewer)
+    if context['adapter']=='document_editor_upload':hdocs.require_uploader(viewer,user)
     elif context['adapter']=='document_editor_request':
         if viewer!=hdocs.VIEWER_FACILITY or not hdocs.has_capability(user,'health:write'):raise HTTPException(403,'Barn health staff only')
     elif context['adapter']=='document_editor_review':

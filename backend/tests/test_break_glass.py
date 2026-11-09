@@ -160,17 +160,28 @@ def test_a_grant_is_usable_only_after_its_opening_is_audited(on, audit_rows, mon
         seen = {}
 
         async def unavailable_while_pending(**kwargs):
+            action = kwargs.get("action") or ""
+            if action.startswith("admin.assist.read."):
+                # The read below records its outcome first (founder 14i). Accept that row and keep
+                # what it says, so a pending grant that wrongly unlocked would show as "success".
+                seen.setdefault("assist_rows", []).append((kwargs.get("outcome"), kwargs.get("status_code")))
+                return {}
             # While the audit write is in flight the grant exists but unlocks nothing.
             seen["status"] = (await db.break_glass_grants.find_one({"barn_id": "barn-2"}))["status"]
-            seen["read"] = (await _call(db, SA, "GET", _q("/api/admin/portal/assist/facilities/barn-2"))).status_code
-            raise AuditUnavailable(kwargs.get("action") or "")
+            read = await _call(db, SA, "GET", _q("/api/admin/portal/assist/facilities/barn-2"))
+            seen["read"] = read.status_code
+            seen["disclosed"] = "members" in read.text or "horse_count" in read.text
+            raise AuditUnavailable(action)
         monkeypatch.setattr("core.audit.record_required", unavailable_while_pending)
         r = await _open(db, barn="barn-2")
         assert r.status_code == 503, r.text
-        assert seen == {"status": "pending_audit", "read": 403}
+        # Not unlocked: refused with 403, its refusal recorded first, and nothing read through the grant.
+        assert seen == {"status": "pending_audit", "read": 403, "disclosed": False,
+                        "assist_rows": [("denied", 403)]}
         stored = await db.break_glass_grants.find_one({"barn_id": "barn-2"})
         assert stored["status"] == "closed" and stored["closed_reason"] == "open_not_audited"
         assert "open_key" not in stored and stored["notice_skipped"] == "never_active"
+        assert not stored.get("reads"), "the pending grant unlocked a read"
         assert await db.notifications.count_documents({"event_id": stored["id"]}) == 0, "nothing was read"
     run_db(check)
 

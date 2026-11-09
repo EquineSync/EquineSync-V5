@@ -314,7 +314,7 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any], *, writing: b
                         rider_ids.add(s[key])
     from core.care_item_instructions import guardian_horse_ids
     from core.horse_scope import fenced_horse_ids
-    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, is_owner_of, may_write_as_owner, owner_clause
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, a_minor_guardian, is_owner_of, may_write_as_owner, owner_clause
     horses = await db.horses.find(
         {"barn_id": barn_id, "$or": [*owner_clause(user_id)["$or"], {"rider_id": {"$in": sorted(rider_ids)}}]},
         {"_id": 0, "id": 1, "barn_id": 1, "rider_id": 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
@@ -323,7 +323,10 @@ async def member_horse_ids(db, barn_id: str, user: Dict[str, Any], *, writing: b
         owned = await may_write_as_owner(db, user, horse) if writing else is_owner_of(user, horse)
         if owned or horse.get("rider_id") in rider_ids:
             ids.add(horse.get("id"))
-    ids.update(await guardian_horse_ids(db, user, barn_id, known_only=True))   # the link decides, not the role (C104)
+    # The link decides, not the role (C104). With guardian_never_minor on, a known minor doesn't act as an owner through one,
+    # though they read (C103; founder 8 Nov, #1191 option C).
+    if not (writing and await a_minor_guardian(db, user_id, barn_id)):
+        ids.update(await guardian_horse_ids(db, user, barn_id, known_only=True))
     ids.difference_update(await fenced_horse_ids(db, user, barn_id))           # FD-27: a guardian isn't an owner, so it reaches them
     ids.discard(None)
     return ids

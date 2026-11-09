@@ -34,11 +34,12 @@ function TimingFields({ value, onChange }) {
 export const FormNotice = ({ children }) => (children
   ? <p className="text-sm text-equine-clay break-words" role="status" data-testid="provider-visits-notice">{children}</p> : null);
 
-export function PlanVisitForm({ horses, category: firstCategory, busy, saving, notice, onPlan, onClose }) {
+export function PlanVisitForm({ horses, category: firstCategory, modes = false, busy, saving, notice, onPlan, onClose }) {
   const [chosen, setChosen] = useState(() => (horses.length === 1 ? [horses[0].id] : []));
   const [category, setCategory] = useState(firstCategory);
   const [service, setService] = useState("");
   const [timing, setTiming] = useState(EMPTY_TIMING);
+  const [visitMode, setVisitMode] = useState("in_person");   // offered only with PROVIDER_FEATURES=visit_modes on
   // The id follows what is being sent: a retry of the same visit replays it, and a changed one is a new visit,
   // never the old one returned.
   const attempt = useRef(null);
@@ -51,7 +52,8 @@ export function PlanVisitForm({ horses, category: firstCategory, busy, saving, n
   const submit = async (event) => {
     event.preventDefault();
     if (!ready) return;
-    const body = { horse_ids: picked.map((horse) => horse.id), category, service: service.trim(), timing: timingBody(timing) };
+    const body = { horse_ids: picked.map((horse) => horse.id), category, service: service.trim(), timing: timingBody(timing),
+      ...(modes ? { visit_mode: visitMode } : {}) };
     const key = JSON.stringify(body);
     if (attempt.current?.key !== key) attempt.current = { key, id: newOperationId() };
     if (await onPlan({ ...body, operation_id: attempt.current.id })) onClose();
@@ -79,6 +81,14 @@ export function PlanVisitForm({ horses, category: firstCategory, busy, saving, n
       <label className={LABEL}>Service
         <input className={FIELD} maxLength={200} value={service} onChange={(event) => setService(event.target.value)} data-testid="plan-visit-service" />
       </label>
+      {modes && (
+        <label className={LABEL}>Where
+          <select className={FIELD} value={visitMode} onChange={(event) => setVisitMode(event.target.value)} data-testid="plan-visit-mode">
+            <option value="in_person">In person</option>
+            <option value="virtual">Virtual</option>
+          </select>
+        </label>
+      )}
       <TimingFields value={timing} onChange={setTiming} />
       <FormNotice>{notice}</FormNotice>
       <div className="flex gap-2 flex-wrap">

@@ -272,7 +272,7 @@ export default function HealthCareLogs() {
 }
 
 const Metric = ({ label, value }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
   </div>
@@ -291,7 +291,7 @@ const LogColumn = ({ title, icon: Icon, records, emptyText, onAdd, render }) => 
     </div>
     <div className="space-y-3">
       {records.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-equine-cloud bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+        <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
           {emptyText}
         </div>
       ) : records.map(render)}

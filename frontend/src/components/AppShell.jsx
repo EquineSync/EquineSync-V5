@@ -302,7 +302,7 @@ export default function AppShell() {
               role="combobox"
               aria-expanded={showSearchPanel}
               aria-controls="global-search-results"
-              className="bg-transparent border-none outline-none text-[14px] text-equine-ivory placeholder:text-equine-inkMuted flex-1 min-w-0 py-1"
+              className="bg-transparent border-none outline-none text-[14px] text-equine-ivory placeholder:text-equine-inkMuted flex-1 min-w-0 px-0 py-1"
             />
             {showSearchPanel && (
               <div
@@ -357,7 +357,7 @@ export default function AppShell() {
         </header>
 
         <MembershipBanners user={user} />
-        <RiderBirthdatePrompt />
+        {!user?.birthdate_required && <RiderBirthdatePrompt />}
         <MissingAgesPrompt />
         <ConnectionBanner />
 

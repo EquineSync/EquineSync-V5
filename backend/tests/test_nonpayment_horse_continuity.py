@@ -1,5 +1,6 @@
 """FF-07-R007 through the real routes: a past-due barn that's read-only (founder C37) still lets a horse be sold, with each
-step's own check of who may act. Lead 7 Nov; the founder confirms before FINANCE_FEATURES=nonpayment_read_only goes on."""
+step's own check of who may act. Lead 7 Nov; the founder confirmed it 8 Nov 22:29Z (C37: sales between barns,
+transfers for a minor owner and departures)."""
 from __future__ import annotations
 
 import pytest

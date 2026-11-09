@@ -275,7 +275,8 @@ ACTIONS: Tuple[Action, ...] = (
     # ---------------- FF-10 clinical ----------------
     Action("medication_order", "FF-10", ("FF-10-R001",), "Record a medication order", CURRENT,
            _r("POST /api/medications"),
-           "care._reject_provider_care_write: barn staff only, no provider writes; horse in scope",
+           "medication_orders.require_order_writer: barn staff only, no provider writes; horse in scope "
+           "(one path for the route and an accepted provider recommendation, 20b)",
            ("medications",)),
     Action("medication_administration", "FF-10", ("FF-10-R002", "FF-10-R003"),
            "Log, amend or void a medication administration", CURRENT,
@@ -441,10 +442,15 @@ ACTIONS: Tuple[Action, ...] = (
                               "POST /api/horses/{horse_id}/care-requests/{rid}/end-review",
                               "GET /api/care-requests/review-required"),
            switched_authority="submit, receipts and withdraw: the horse's owner, linked owner record or a minor "
-                              "owner's verified guardian (never the minor), on their own requests; read: that "
-                              "owner side's own requests, barn_scope.is_barn_management, or the horse's "
+                              "owner's verified guardian (never the minor), on their own requests; with "
+                              "CARE_LESSEE_CARE_REQUESTS_ENABLED, also a lessee whose lease in effect grants "
+                              "care requests (lease_terms.permits care_request; care change and service only, "
+                              "the owner told of each); read: that "
+                              "owner side's own requests (and a lessee's request relayed to them), "
+                              "barn_scope.is_barn_management, or the horse's "
                               "assigned trainer (leasee_grants.is_assigned_trainer); cancel and messages: "
-                              "management or the assigned trainer (the owner side starting a message is held); "
+                              "management or the assigned trainer (the owner side starting a message is held, and "
+                              "messages about a lessee's request are held); "
                               "end review of a temporary change and the review-required list: management or "
                               "the assigned trainer",
            switched_writers=("care_owner_requests", "notifications", "messages"),

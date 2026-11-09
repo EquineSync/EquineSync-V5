@@ -91,13 +91,13 @@ async def account_horse_read_filter(
 
 
 async def fenced_horse_ids(db, user: Optional[Dict[str, Any]], barn_id: Optional[str] = None) -> List[str]:
-    """Ids of the horses in the caller's barn (or ``barn_id``, the facility a read resolved) whose owner removed the
-    caller. A horse the caller owns is never one of them."""
+    """Ids of the horses whose owner removed the caller, in any barn: a horse that has moved leaves rows behind in the
+    barn the caller is reading (FD-27 is about the person, not the barn). A horse the caller owns is never one of them."""
     user_id = (user or {}).get("id")
     if not user_id:
         return []
     rows = await db.horses.find(
-        {"barn_id": barn_id or resolve_barn_id(user), REMOVED_FIELD: user_id},
+        {REMOVED_FIELD: user_id},
         {"_id": 0, "id": 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
     ).to_list(1000)
     return [row["id"] for row in rows if row.get("id") and not is_owner_of(user, row)]

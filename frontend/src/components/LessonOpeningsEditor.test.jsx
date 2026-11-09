@@ -41,7 +41,7 @@ test("it lists the openings with the barn's time, who it's for, the family windo
   expect(within(item).getByText("With Tess · From Nov 10, 2026")).toBeInTheDocument();
   expect(within(item).getByText(/For Ada\. Offered in Find a lesson time from 28 days ahead until 24 hours before\./)).toBeInTheDocument();
   expect(within(item).getByText(/Find a lesson time looks 14 days ahead today, so later times aren't shown yet\./)).toBeInTheDocument();
-  expect(within(item).getByText(/A day off here hides Tess's times that day.*A request already waiting isn't changed\./)).toBeInTheDocument();
+  expect(within(item).getByText(/A day off here hides Tess's times that day.*A request already waiting for that day can't be approved while the day off stands\./)).toBeInTheDocument();
   expect(within(item).getByText("Held every week for Ada from Nov 17, 2026.")).toBeInTheDocument();
   expect(within(item).getByText(/its day, time and length can't change/)).toBeInTheDocument();
   expect(within(item).getByText("Dec 1, 2026")).toBeInTheDocument();

@@ -136,7 +136,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   };
 
   const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[14px] min-h-[44px]";
-  const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1 block";
+  const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted mb-1 block";
   if (editor.locked) return <p>Protected monthly billing inputs are locked. Reopen after signing in.</p>;
   return (
     <Card className="mb-8" data-testid="barn-recurring">
@@ -156,7 +156,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
         <label className="flex items-start gap-2 text-[13px] text-equine-ink mb-4 cursor-pointer" data-testid="recurring-auto">
           <input type="checkbox" className="mt-1" checked={!!settings.auto_generate_monthly} onChange={(e) => setAuto(e.target.checked)} data-testid="recurring-auto-toggle" />
           <span>Generate and send automatically on each charge&apos;s bill day
-            <span className="block text-[12px] text-equine-inkSoft">{settings.last_auto_run ? `Last automatic run ${String(settings.last_auto_run.at).slice(0, 10)}: ${settings.last_auto_run.generated_count} generated for ${settings.last_auto_run.period}` : "Off unless ticked. Owners are notified as each invoice is generated."}</span>
+            <span className="block text-[12px] text-equine-inkMuted">{settings.last_auto_run ? `Last automatic run ${String(settings.last_auto_run.at).slice(0, 10)}: ${settings.last_auto_run.generated_count} generated for ${settings.last_auto_run.period}` : "Off unless ticked. Owners are notified as each invoice is generated."}</span>
           </span>
         </label>
       )}
@@ -173,7 +173,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
               <option value="">Board level…</option>
               {boardLevels.map((c) => <option key={c.id} value={c.id}>{c.description} · {money(c.unit_amount)}</option>)}
             </select>
-            {boardLevels.length === 0 && <div className="text-[12px] text-equine-inkSoft mt-1">Mark a Monthly item as a board level under Services &amp; prices first.</div>}</div>
+            {boardLevels.length === 0 && <div className="text-[12px] text-equine-inkMuted mt-1">Mark a Monthly item as a board level under Services &amp; prices first.</div>}</div>
           <div><span className={label}>Moved on</span>
             <input type="date" max={todayIso()} value={move.effective_date} onChange={(e) => { setMove({ ...move, effective_date: e.target.value }); setMovePreview(null); }} className={input} aria-label="Move date" data-testid="board-move-date" /></div>
           <div className="flex items-end gap-2">
@@ -201,7 +201,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
               {ownerHorses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select></div>
           <div className="md:col-span-4"><span className={label}>Monthly items</span>
-            {monthly.length === 0 && <div className="text-[12.5px] text-equine-inkSoft">Add a Monthly item under Services &amp; prices first.</div>}
+            {monthly.length === 0 && <div className="text-[12.5px] text-equine-inkMuted">Add a Monthly item under Services &amp; prices first.</div>}
             <div className="flex flex-wrap gap-x-5 gap-y-2">
               {monthly.map((c) => (
                 <label key={c.id} className="flex items-center gap-2 text-[13.5px] text-equine-ink cursor-pointer">
@@ -217,8 +217,8 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
         </form>
       )}
 
-      {charges === null && <div className="text-[13px] text-equine-inkSoft py-4">Loading…</div>}
-      {charges !== null && charges.length === 0 && <div className="text-[13px] text-equine-inkSoft py-4" data-testid="recurring-empty">No monthly charges yet.</div>}
+      {charges === null && <div className="text-[13px] text-equine-inkMuted py-4">Loading…</div>}
+      {charges !== null && charges.length === 0 && <div className="text-[13px] text-equine-inkMuted py-4" data-testid="recurring-empty">No monthly charges yet.</div>}
       {(charges || []).map((rc) => {
         const lines = (rc.items || []).map(lineNow);
         const total = lines.reduce((a, l) => a + l.amount, 0);

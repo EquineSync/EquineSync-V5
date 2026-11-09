@@ -1,7 +1,7 @@
 """routes/horse_documents.py — owner horse documents (core/horse_documents.py; D-V11, G1 A9).
 
     GET    /horses/{horse_id}/documents                       list (owner, facility health:read, granted provider)
-    POST   /horses/{horse_id}/documents/upload-intent         owner or granted provider: mint the storage PUT URL
+    POST   /horses/{horse_id}/documents/upload-intent         owner, granted provider, or (switch on) barn health staff: mint the PUT URL
     POST   /horses/{horse_id}/documents/{id}/confirm          the uploader: mark the upload complete
     GET    /horses/{horse_id}/documents/{id}/download         any reader: short-lived signed read URL, audited
     DELETE /horses/{horse_id}/documents/{id}                  the owner: archive (retention removes it later)
@@ -61,15 +61,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
         review_only = hdocs.is_review_only(user, viewer)
         items = await hdocs.list_for_horse(db, horse, include_pending_for=user.get("id") if viewer != hdocs.VIEWER_FACILITY else None)
         staff_writer = viewer == hdocs.VIEWER_FACILITY and hdocs.has_capability(user, "health:write") and not review_only
+        may_file = hdocs.may_upload(user, viewer) and not review_only
+        if viewer == hdocs.VIEWER_FACILITY:
+            # Lead, 7 Nov 2026: the screen offers no accept or decline on what this reader filed.
+            items = [{**d, "filed_by_viewer": True} if hdocs.filed_by(user, d) else d for d in items]
+        if may_file and viewer == hdocs.VIEWER_FACILITY:
+            # D-V11: which of these barn staff may correct, so the screen offers Correct only where it will be accepted.
+            items = [{**d, "staff_may_correct": hdocs.staff_may_correct(d, horse)} for d in items]
         return {"items": items, "kinds": list(hdocs.DOCUMENT_KINDS), "kind_labels": hdocs.KIND_LABELS,
-                "viewer": viewer, "can_upload": viewer in (hdocs.VIEWER_OWNER, hdocs.VIEWER_PROVIDER),
+                "viewer": viewer, "can_upload": may_file,
                 "can_archive": viewer == hdocs.VIEWER_OWNER,
                 # G1 WS-E documents: requests, history and what this viewer may do
                 "requests": [] if review_only else await hdocs.list_requests_for_horse(db, horse),
                 "history": [] if review_only else await hdocs.list_history_for_horse(db, horse),
                 "can_request": staff_writer, "can_decline": staff_writer,
                 "can_revoke": viewer == hdocs.VIEWER_OWNER or staff_writer,
-                "can_correct": viewer in (hdocs.VIEWER_OWNER, hdocs.VIEWER_PROVIDER),
+                "can_correct": may_file,
+                # D-V11 staff filing: barn staff correct only what barn staff filed (hdocs.require_may_correct).
+                **({"can_correct_staff_filed_only": True} if may_file and viewer == hdocs.VIEWER_FACILITY else {}),
                 # FF-31-R010: present only while the export is switched on.
                 **({"can_export": True} if _media_export_on() and not review_only and viewer != hdocs.VIEWER_MINOR_OWNER else {}),
                 # FF-10-R007 slice 3: present only while document review is switched on.

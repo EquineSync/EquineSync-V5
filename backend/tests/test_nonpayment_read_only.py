@@ -192,7 +192,7 @@ def _url(template):
 
 @pytest.mark.parametrize("role", ["barn_manager", "trainer", "parent", "rider"])
 def test_a_horse_is_still_sold_and_its_departure_recorded_while_read_only(monkeypatch, role):
-    """FF-07-R007 (lead 7 Nov; the founder confirms before the switch goes on): only the barn's nonpayment stops refusing."""
+    """FF-07-R007 (lead 7 Nov; confirmed by the founder 8 Nov 22:29Z): only the barn's nonpayment stops refusing."""
     from core.tenancy import HORSE_CONTINUITY_WHILE_READ_ONLY
     monkeypatch.setenv("FINANCE_FEATURES", "nonpayment_read_only")
     assert HORSE_CONTINUITY_WHILE_READ_ONLY == {("POST", path) for path in CONTINUITY} | {

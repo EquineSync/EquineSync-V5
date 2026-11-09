@@ -7,7 +7,8 @@ import { api } from "../lib/api";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../components/QuickAddSheet", () => (props) => <div data-testid="quick-add" data-initial={JSON.stringify(props.initialValues)} />);
 jest.mock("../components/CareEditorStatus", () => () => null);
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1", role: "barn_manager", barn_id: "b" } }) }));
+let mockRole = "barn_manager";
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1", role: mockRole, barn_id: "b" } }) }));
 let mockEqOptions = null;
 const mockEqCapture = () => () => true;  // stable: a new capture each render would rerun load forever
 jest.mock("../hooks/useWorkspaceEditor", () => (options) => { mockEqOptions = options; return { capture: mockEqCapture, requestConfig: undefined, busy: false, locked: false, disabled: false, execute: jest.fn() }; });
@@ -114,3 +115,59 @@ test("an older equipment load answering last never replaces the newer list", asy
   expect(screen.queryByText("Older bridle")).not.toBeInTheDocument();
 });
 
+
+
+// Colour rule (9 Nov 2026): the current condition reads as selected, not as a faded disabled button (1.57:1),
+// and people who cannot change it see no condition buttons.
+test("a manager sees the current condition selected and the others as choices", async () => {
+  api.get.mockResolvedValue({ data: { records: [{ id: "e2", data: { name: "Bridle", category: "tack", condition: "good" } }] } });
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  await screen.findByTestId("equipment-condition-e2");
+  const current = screen.getByRole("button", { name: "good" });
+  expect(current).toHaveAttribute("aria-pressed", "true");
+  expect(current.className).toContain("bg-equine-navy");
+  expect(current.className).not.toContain("opacity-35");
+  expect(screen.getByRole("button", { name: "repair" })).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByRole("button", { name: "repair" })).not.toBeDisabled();
+  expect(screen.getByTestId("equipment-search")).toHaveAccessibleName("Search equipment");
+});
+
+test("someone who cannot change the condition sees no condition buttons", async () => {
+  mockRole = "horse_owner";
+  try {
+    api.get.mockResolvedValue({ data: { records: [{ id: "e2", data: { name: "Bridle", category: "tack", condition: "good" } }] } });
+    render(<MemoryRouter><Equipment /></MemoryRouter>);
+    await screen.findByTestId("equipment-condition-e2");
+    for (const name of ["excellent", "good", "repair", "retired"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  } finally {
+    mockRole = "barn_manager";
+  }
+});
+
+test("items read, then a refresh that fails: the items, their actions and the counts are gone, the reason is in words, and they return", async () => {
+  const items = (url) => Promise.resolve({ data: url === "/feature-modules/equipment"
+    ? { records: [{ id: "e1", data: { name: "Saddle", category: "tack", condition: "good" } }] } : {} });
+  api.get.mockImplementation(items);
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  expect(await screen.findByTestId("equipment-card-e1")).toBeInTheDocument();
+  expect(screen.getByTestId("equipment-condition-summary")).toBeInTheDocument();
+  api.get.mockImplementation((url) => url === "/feature-modules/equipment"
+    ? Promise.reject({ response: { status: 503, data: { detail: { code: "unavailable", message: "Equipment is briefly unavailable." } } } })
+    : Promise.resolve({ data: {} }));
+  await act(async () => { screen.getByTestId("equipment-refresh").click(); });
+  expect(await screen.findByText("Equipment unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Equipment is briefly unavailable.")).toBeInTheDocument();  // a structured reason, read for its words
+  expect(screen.getByTestId("equipment-load-error")).toHaveTextContent("The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.");
+  expect(screen.queryByTestId("equipment-card-e1")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+  expect(screen.queryByTestId("equipment-condition-summary")).toBeNull();  // counts from the old list would be stale
+  let answer;
+  api.get.mockImplementation((url) => url === "/feature-modules/equipment" ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({ data: {} }));
+  await act(async () => { screen.getByTestId("equipment-refresh").click(); });
+  expect(screen.queryByTestId("equipment-condition-summary")).toBeNull();  // not while the retry runs, either
+  await act(async () => { answer({ data: { records: [{ id: "e1", data: { name: "Saddle", category: "tack", condition: "good" } }] } }); });
+  expect(await screen.findByTestId("equipment-card-e1")).toBeInTheDocument();
+  expect(screen.getByTestId("equipment-condition-summary")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
+  expect(screen.queryByTestId("equipment-load-error")).toBeNull();
+});

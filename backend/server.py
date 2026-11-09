@@ -185,7 +185,9 @@ from routes.temporary_requests import build_router as build_temporary_requests_r
 from routes.provider_credentials import build_router as build_provider_credentials_router
 from routes.identity_duplicates import build_router as build_identity_duplicates_router
 from routes.break_glass import build_router as build_break_glass_router
+from routes.birthdate_corrections import build_router as build_birthdate_corrections_router
 from routes.provider_visits import build_router as build_provider_visits_router
+from routes.provider_recommendations import build_router as build_provider_recommendations_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
 from routes.barn_invoice_payments import build_router as build_barn_invoice_payments_router
 from routes.manager_intake import build_router as build_manager_intake_router
@@ -970,6 +972,16 @@ if _care_wellness_pulse.enabled():
         get_current_user=get_current_user,
     ), dependencies=PRODUCT_FACILITY_DEPS)
 
+# Help on a horse's profile (routes/care_horse_help.py, founder 8 Nov 2026 item 9): who to turn to for this horse,
+# read-only; mounts only when CARE_HORSE_HELP_ENABLED is true.
+from core import care_horse_help as _care_horse_help  # noqa: E402
+if _care_horse_help.enabled():
+    from routes.care_horse_help import build_router as build_care_horse_help_router  # noqa: E402
+    api_router.include_router(build_care_horse_help_router(
+        db=db,
+        get_current_user=get_current_user,
+    ), dependencies=PRODUCT_FACILITY_DEPS)
+
 # Owner transparency T3 staff notes (routes/care_staff_notes.py): a staff-only
 # note store outside care notes; mounts only when CARE_STAFF_NOTES_ENABLED is true.
 from core import care_staff_notes as _care_staff_notes  # noqa: E402
@@ -1205,10 +1217,24 @@ api_router.include_router(build_break_glass_router(
     get_current_user=get_current_user,
 ))
 
+# Correcting a recorded date of birth (core/birthdate_corrections.py, lead 9 Nov 2026),
+# behind IDENTITY_FEATURES=birthdate_required (the route is 404 while it is off).
+api_router.include_router(build_birthdate_corrections_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
 # FF-26-R002 / FF-26-R005 — planned provider visits with flexible timing and
 # per-horse results (core/provider_visits.py), behind
 # PROVIDER_FEATURES=provider_visits (every route is 404 while it is off).
 api_router.include_router(build_provider_visits_router(
+    db=db,
+    get_current_user=get_current_user,
+), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Providers Phase 4a (founder 14b, 20a-20c): a provider's recommendations on a horse they serve
+# (core/provider_recommendations.py), behind PROVIDER_FEATURES=provider_recommendations (404 while off).
+api_router.include_router(build_provider_recommendations_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)

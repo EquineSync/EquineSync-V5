@@ -22,7 +22,8 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     **{c: ("care", ("horse_id",)) for c in (
         "medications", "injuries", "wellness", "feed_tasks", "horse_daily_check_logs",
         "horse_ledger_alerts", "care_item_instructions", "care_preparations", "care_owner_requests", "care_help_requests",
-        "horse_staff_notes", "temporary_requests", "turnout_change_requests", "stall_rest_orders")},
+        "horse_staff_notes", "temporary_requests", "turnout_change_requests", "stall_rest_orders",
+        "clinical_record_authors")},   # 14d: who recorded a carried record, kept for the owner (core/authorship.py)
     **{c: ("care", ("horse_id", "horse_ids")) for c in ("vet_records", "farrier_history")},   # a visit can name several horses
     "care_misses": ("care", ("horse_ids",)),
     "care_rehab_flags": ("care", ("horse_ids",)),
@@ -39,6 +40,7 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
         "service_requests", "training", "training_program_work", "training_owner_updates", "training_enrollments",
         "planned_rides", "lesson_booking_requests", "service_opening_interests", "rider_assessments", "training_event_results",
         "community_help_alerts", "ai_barn_walk_care_proposals")},
+    "provider_recommendations": ("work", ("horse_id",)),   # open ones only (MOVE_SCOPES); its key follows (KEYED_BY_HORSE)
     "community_help_reports": ("work", ("linked_horse_ids",)),
     "provider_visit_requests": ("work", ("horse_ids",)),
     "training_plans": ("work", ("data.horse_id",)),
@@ -58,8 +60,28 @@ MOVE_SCOPES: Dict[str, Dict] = {
     "training_enrollments": {"only": {"live_key": "live"}},
     "recurring_orders": {"no_barn": True},
     "private_document_share_links": {"no_barn": True},
+    "clinical_record_authors": {"no_barn": True},   # kept for the horse, not a barn: it follows the horse's identity
+    # An open recommendation follows the horse so its decision does; a decided or withdrawn one is evidence (lead, 9 Nov 2026).
+    "provider_recommendations": {"only": {"status": "open"}},
+}
+# A unique key naming the horse as one of its ":" parts, so it follows the move. Where the kept horse already holds the
+# moved key, the moved row closes into the row holding it instead: "close" sets each field, HELD standing for the
+# holder's id and NOW for the time. The holder is written too ("touch_held"), so a change to it during the move is a
+# write conflict and the row is tried again, never closed into one that has since closed. The module named by "told"
+# tells whoever it concerns once the move commits. The close sets "untold" to False and that module sets it True
+# once the notice is written, so the sweep tells anyone a lost notice missed, late if need be.
+HELD, NOW = "<held id>", "<now>"
+KEYED_BY_HORSE: Dict[str, Dict] = {
+    # One open recommendation of a kind per provider per horse (lead, 9 Nov 2026): a clash closes the moved one as
+    # merged into the open one already on the kept horse, and the provider is told.
+    "provider_recommendations": {"key": "open_key",
+                                 "close": {"status": "merged", "merged_into": HELD, "merged_at": NOW, "updated_at": NOW,
+                                           "merge_told": False},
+                                 "touch_held": {"updated_at": NOW}, "untold": "merge_told",
+                                 "told": "core.provider_recommendations"},
 }
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
+                                  "horse_profile_creators",
                                   "care_instruction_heads")
 # A versioned care instruction moves whole, with its head.
 FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")

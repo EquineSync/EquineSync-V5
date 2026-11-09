@@ -139,3 +139,68 @@ test("a non-404 failure shows a retry, then recovers", async () => {
   expect(await screen.findByTestId("provider-succession")).toBeInTheDocument();
   expect(screen.queryByTestId("provider-succession-failed")).toBeNull();
 });
+
+// Founder, 8 Nov 2026: the START form, offered while the server says so (can_start).
+const lookup = routes.succession_provider_lookup;
+const day = (days) => new Date(Date.now() + days * 86400000).toISOString().slice(0, 10);
+
+test("start a handover naming a provider found by email and confirmed by name", async () => {
+  serve(routes.provider_succession_can_start);
+  render(<ProviderSuccessionPanel />);
+  fireEvent.click(await screen.findByTestId("provider-succession-start-open"));
+  fireEvent.change(screen.getByLabelText("Their EquineSync account email"), { target: { value: "vet@example.invalid" } });
+  api.post.mockResolvedValueOnce({ data: lookup });
+  fireEvent.click(screen.getByTestId("provider-succession-start-find-go"));
+  expect(await screen.findByTestId("provider-succession-start-found")).toHaveTextContent(`Handing over to ${lookup.name}.`);
+  expect(api.post).toHaveBeenLastCalledWith("/service-provider/succession/provider", { email: "vet@example.invalid" }, mockConfig);
+  expect(screen.getByTestId("provider-succession-start-continue")).toBeDisabled();   // no date yet
+  fireEvent.change(screen.getByTestId("provider-succession-start-day"), { target: { value: day(14) } });
+  fireEvent.change(screen.getByTestId("provider-succession-start-note"), { target: { value: "  Retiring.  " } });
+  fireEvent.click(screen.getByTestId("provider-succession-start-continue"));
+  const ask = screen.getByTestId("provider-succession-start-confirm");
+  expect(ask).toHaveTextContent(`The owner of each horse you hold is asked to accept ${lookup.name}. Nothing passes to them until an owner accepts.`);
+  expect(ask).toHaveTextContent("Access through a practice isn't changed.");
+  api.post.mockResolvedValueOnce({ data: {} });
+  serve(routes.provider_succession_unnamed);
+  fireEvent.click(screen.getByTestId("provider-succession-start-yes"));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Handover started."));
+  expect(api.post).toHaveBeenLastCalledWith("/service-provider/succession",
+    { successor_user_id: lookup.user_id, handover_on: day(14), note: "Retiring." }, mockConfig);
+});
+
+test("start a handover naming nobody: each owner names one", async () => {
+  serve(routes.provider_succession_can_start);
+  render(<ProviderSuccessionPanel />);
+  fireEvent.click(await screen.findByTestId("provider-succession-start-open"));
+  fireEvent.click(screen.getByTestId("provider-succession-start-none"));
+  fireEvent.change(screen.getByTestId("provider-succession-start-day"), { target: { value: day(7) } });
+  fireEvent.click(screen.getByTestId("provider-succession-start-continue"));
+  expect(screen.getByTestId("provider-succession-start-confirm")).toHaveTextContent("The owner of each horse you hold is told you're leaving and can name a new provider, now or later.");
+  api.post.mockResolvedValueOnce({ data: {} });
+  fireEvent.click(screen.getByTestId("provider-succession-start-yes"));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/service-provider/succession",
+    { successor_user_id: null, handover_on: day(7), note: null }, mockConfig));
+});
+
+test("a refused start says why and keeps the form", async () => {
+  serve(routes.provider_succession_can_start);
+  render(<ProviderSuccessionPanel />);
+  fireEvent.click(await screen.findByTestId("provider-succession-start-open"));
+  fireEvent.click(screen.getByTestId("provider-succession-start-none"));
+  fireEvent.change(screen.getByTestId("provider-succession-start-day"), { target: { value: day(7) } });
+  fireEvent.click(screen.getByTestId("provider-succession-start-continue"));
+  api.post.mockRejectedValueOnce(refused(422, "handover_on is a date (YYYY-MM-DD) from today to a year away."));
+  fireEvent.click(screen.getByTestId("provider-succession-start-yes"));
+  expect(await screen.findByTestId("provider-succession-start-notice")).toHaveTextContent("handover_on is a date");
+  expect(toast.success).not.toHaveBeenCalled();
+});
+
+test("a handover naming nobody says so, and each horse waits for its owner to name someone", async () => {
+  serve(routes.provider_succession_unnamed);
+  render(<ProviderSuccessionPanel />);
+  const one = routes.provider_succession_unnamed.items[0];
+  const card = await screen.findByTestId(`provider-succession-${one.id}`);
+  expect(card).toHaveTextContent("You're leaving. Each owner can name a new provider.");
+  expect(screen.getByTestId(`provider-succession-request-${one.requests[0].id}`)).toHaveTextContent("Waiting for the owner to name someone");
+  expect(screen.queryByTestId("provider-succession-start-open")).toBeNull();     // one is open: no second start
+});

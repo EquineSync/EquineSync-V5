@@ -143,20 +143,22 @@ async def sources(db, reader, horse_id):
                      "as_of": row.get("published_at")})
 
     # The horse ledger owner summary's health sections (owner-safe fields), within the week where dated.
-    vets = await db.vet_records.find({"horse_id": horse["id"], "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
+    from core.tenancy import current_barn_rows   # the current barn's rows: after a move the old barn keeps its originals
+    here = current_barn_rows(horse)
+    vets = await db.vet_records.find({**here, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take(vets):
         rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {day(row.get('date'))}", 120),
                      "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})
-    meds = await db.medications.find({"horse_id": horse["id"], "active": {"$ne": False}}, {"_id": 0}).sort([("name", 1), ("id", 1)]).to_list(100)
+    meds = await db.medications.find({**here, "active": {"$ne": False}}, {"_id": 0}).sort([("name", 1), ("id", 1)]).to_list(100)
     for row in take(meds):
         rows.append({"id": "medication:" + row["id"], "kind": "medication", "label": clean(f"Medication: {row.get('name') or 'recorded'}", 120),
                      "values": {"name": clean(row.get("name"), 120), "dosage": clean(row.get("dosage"), 120),
                                 "frequency": clean(row.get("frequency"), 120)}, "as_of": row.get("updated_at")})
-    injuries = await db.injuries.find({"horse_id": horse["id"], "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
+    injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
     for row in take(injuries):
         rows.append({"id": "injury:" + row["id"], "kind": "injury", "label": clean(f"Injury: {row.get('title') or 'recorded'}", 120),
                      "values": {"title": clean(row.get("title"), 200), "status": clean(row.get("status"), 50)}, "as_of": row.get("updated_at")})
-    wellness = await db.wellness.find({"horse_id": horse["id"], "created_at": {"$gte": since}}, {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
+    wellness = await db.wellness.find({**here, "created_at": {"$gte": since}}, {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
     for row in take(wellness):
         # No score: a number that reads like a health score never reaches the AI.
         rows.append({"id": "wellness:" + row["id"], "kind": "wellness", "label": clean(f"Wellness check {day(row.get('created_at'))}", 120),

@@ -153,3 +153,54 @@ def test_the_approver_may_assign_another_horse(client, db, opening):
     req = ok(ask(client, opening, horse_id="h1"))
     done = ok(decide(client, req, decision="approve", lesson={"horse_id": "h2"}))
     assert db.lessons.find_one({"id": done["lesson_id"]})["horse_id"] == "h2"
+
+
+def _by_opening(client, opening_id, rider="r_a", user="rider_br"):
+    return client.get("/api/my-lessons/horse-choices", headers=h(user), params={"rider_id": rider, "opening_id": opening_id})
+
+
+def test_the_family_reads_the_horses_by_an_opening_and_never_learns_the_trainers_id(client, db, opening):
+    ok(_set(client))
+    seen = ok(_by_opening(client, opening["id"]))
+    assert seen == {"rider_id": "r_a", "opening_id": opening["id"], "label": "Select a lesson horse", "enabled": True,
+                    "horses": [{"id": "h1", "name": "Apple"}, {"id": "h2", "name": "Berry"}]}
+    ok(_set(client, user="trainer_2", horse_ids=["h1"]))                  # the opening is trainer_br's: trainer_2's list is not it
+    db[lesson_horse_choice.COLLECTION].update_one({"_id": f"{BARN}:trainer_br:r_a"}, {"$set": {"enabled": False}})
+    assert ok(_by_opening(client, opening["id"])) == {"rider_id": "r_a", "opening_id": opening["id"],
+                                                      "label": "Select a lesson horse", "enabled": False, "horses": []}
+
+
+def test_the_trainer_is_named_one_way_only(client, db, opening):
+    both = client.get("/api/my-lessons/horse-choices", headers=h(),
+                      params={"rider_id": "r_a", "trainer_user_id": "trainer_br", "opening_id": opening["id"]})
+    neither = client.get("/api/my-lessons/horse-choices", headers=h(), params={"rider_id": "r_a"})
+    for response in (both, neither):
+        assert response.status_code == 422 and response.json()["detail"] == "Name the trainer one way: trainer_user_id or opening_id.", response.text
+    empty = client.get("/api/my-lessons/horse-choices", headers=h(), params={"rider_id": "r_a", "trainer_user_id": ""})
+    assert empty.status_code == 422 and empty.json()["detail"] == "trainer_user_id is required.", empty.text
+
+
+@pytest.mark.parametrize("case", ["archived", "not_for_this_rider", "trainer_left", "unknown", "other_barn"])
+def test_an_opening_the_rider_could_not_ask_for_is_not_found(client, db, opening, case):
+    ok(_set(client))
+    opening_id = opening["id"]
+    if case == "archived":
+        db.lesson_openings.update_one({"id": opening_id}, {"$set": {"status": "archived"}})
+    elif case == "not_for_this_rider":
+        opening_id = ok(client.post("/api/lesson-openings", headers=h("trainer_br"), json={
+            "request_id": "br-open-named", "weekday": 0, "start": "15:00", "duration_min": 30, "valid_from": "2026-01-05",
+            "audience": {"kind": "riders", "rider_ids": ["r_b"]}}))["id"]
+    elif case == "trainer_left":
+        db.users.update_one({"id": "trainer_br"}, {"$set": {"account_status": "disabled"}})
+    elif case == "unknown":
+        opening_id = "lop_nope"
+    else:
+        db.lesson_openings.update_one({"id": opening_id}, {"$set": {"barn_id": "barn_other"}})
+    response = _by_opening(client, opening_id)
+    assert response.status_code == 404 and response.json()["detail"] == "Opening not found", response.text
+
+
+def test_a_minors_own_login_learns_nothing_by_an_opening(client, db, opening):
+    ok(_set(client, rider="r_m"))
+    assert _by_opening(client, "lop_nope", rider="r_m", user="minor_br").status_code == 403   # refused before the opening is read
+    assert [x["id"] for x in ok(_by_opening(client, opening["id"], rider="r_m", user="guardian_br"))["horses"]] == ["h1", "h2"]

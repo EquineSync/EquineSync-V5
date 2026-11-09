@@ -10,6 +10,7 @@ import asyncio
 import os
 
 import pytest
+from training_fixtures import with_request_id
 
 from core.auth import create_token
 
@@ -66,13 +67,14 @@ def link(db, lid, client="owner_o", state="active", trainer="trainer_t"):
 
 
 def program(db, trainer="trainer_t", pid="tp_1"):
-    db.training_programs.insert_one({"id": pid, "barn_id": BARN, "trainer_user_id": trainer, "terms": {"name": "Spring Jumpers"}})
+    db.training_programs.insert_one(with_request_id({"id": pid, "barn_id": BARN, "trainer_user_id": trainer,
+                                                     "terms": {"name": "Spring Jumpers"}}))
 
 
 def enrollment(db, eid, state="accepted", trainer="trainer_t", effective_to=None, horse="h_ace", pid="tp_1"):
-    db.training_enrollments.insert_one({"id": eid, "barn_id": BARN, "program_id": pid, "horse_id": horse, "state": state,
-                                        "effective_from": "2026-01-01", "effective_to": effective_to,
-                                        **({"trainer_user_id": trainer} if trainer else {})})
+    db.training_enrollments.insert_one(with_request_id({
+        "id": eid, "barn_id": BARN, "program_id": pid, "horse_id": horse, "state": state,
+        "effective_from": "2026-01-01", "effective_to": effective_to, **({"trainer_user_id": trainer} if trainer else {})}))
 
 
 def preview(client, who="trainer_t"):
@@ -207,6 +209,26 @@ def test_enrollments_are_listed_as_left_and_never_ended(client, db, on):
     left = [i for i in result["left"] if i["kind"] == "training_enrollment"]
     assert [(i["id"], i["how"]) for i in left] == [("ten_on", "This stays in place. Ending their access doesn't end it.")]
     assert db.training_enrollments.find_one({"id": "ten_on"})["state"] == "accepted"
+
+
+def test_with_owner_or_trainer_ending_on_the_owner_is_named_as_who_ends_it(client, db, on, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "programs,enrollment_handover")   # founder item 11a, 8 Nov 2026
+    program(db)
+    enrollment(db, "ten_on")
+    assert preview(client)["enrollments_note"] == ("These stay in place. Ending their access doesn't end them. "
+                                                   "Once they've left, only each horse's owner or a minor owner's guardian "
+                                                   "may end theirs.")
+    left = [i for i in offboard(client)["left"] if i["kind"] == "training_enrollment"]
+    assert [(i["id"], i["how"]) for i in left] == [
+        ("ten_on", "This stays in place. Ending their access doesn't end it. "
+                   "Once they've left, only the horse's owner or a minor owner's guardian may end it.")]
+    assert db.training_enrollments.find_one({"id": "ten_on"})["state"] == "accepted"
+
+
+def test_with_the_switch_off_the_preview_keeps_its_words(client, db, on):
+    program(db)
+    enrollment(db, "ten_on")
+    assert preview(client)["enrollments_note"] == "These stay in place. Ending their access doesn't end them."
 
 
 def test_if_the_end_fails_every_owners_grant_stands(client, db, on, monkeypatch):

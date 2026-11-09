@@ -157,19 +157,19 @@ function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }
     <div ref={rowRef} tabIndex={-1} className="hairline" data-testid={`invoice-row-${inv.id}`}>
       <div className="py-4 flex items-center gap-4">
         <button onClick={() => setOpen((v) => !v)} data-testid={`invoice-expand-${inv.id}`} aria-expanded={open} className="flex-1 flex items-start gap-3 text-left min-w-0">
-          <ChevronDown strokeWidth={1.5} className={`w-4 h-4 mt-1 shrink-0 text-equine-inkSoft transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
+          <ChevronDown strokeWidth={1.5} className={`w-4 h-4 mt-1 shrink-0 text-equine-inkMuted transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
           <div className="flex-1 min-w-0">
             <div className="text-equine-ink truncate">
-              <span className="text-equine-inkSoft text-[12.5px] mr-2" data-testid={`invoice-number-${inv.id}`}>{inv.invoice_number || "—"}</span>
+              <span className="text-equine-inkMuted text-[12.5px] mr-2" data-testid={`invoice-number-${inv.id}`}>{inv.invoice_number || "—"}</span>
               {labels || "Invoice"} to {who}{horse ? ` (${horse})` : ""}
             </div>
-            <div className={`text-[11.5px] mt-0.5 ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkSoft"}`}>
+            <div className={`text-[11.5px] mt-0.5 ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
               <span>{isInvoiceDate(inv.issue_date) ? `Invoice date ${fmtDate(inv.issue_date)}` : "Invoice date unavailable"}</span>
               {inv.sent_at && <> · <span>Send requested {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
             </div>
           </div>
         </button>
-        <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkSoft">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
+        <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
         <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
         {sendable && (
           <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">
@@ -316,11 +316,11 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
     <div className="relative" data-testid="quick-add">
       <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-[12.5px]" aria-expanded={open} data-testid="quick-add-toggle">Quick add{picked.length ? ` (${picked.length})` : ""}</button>
       {open && (
-        <div className="absolute z-20 mt-2 w-[min(92vw,420px)] rounded-xl border border-equine-hairline bg-equine-canvas shadow-lg p-3" data-testid="quick-add-menu">
+        <div className="absolute z-20 mt-2 w-[min(92vw,420px)] rounded-xl border border-equine-hairline bg-equine-card shadow-lg p-3" data-testid="quick-add-menu">
           <RecoveryStatus recovery={recovery} />
           {error && <p role="alert" className="text-sm">{error}</p>}
           {pendingCreate && <p className="text-sm">Confirm this item’s creation before making another change.</p>}
-          {items.length === 0 && <div className="text-[12.5px] text-equine-inkSoft px-1 pb-2">No quick items yet. Add one below.</div>}
+          {items.length === 0 && <div className="text-[12.5px] text-equine-inkMuted px-1 pb-2">No quick items yet. Add one below.</div>}
           <ul className="max-h-56 overflow-auto" role="listbox" aria-multiselectable="true">
             {items.map((i) => (
               <li key={i.id} className="flex items-center gap-2 px-1 py-1.5">
@@ -329,7 +329,7 @@ function QuickAdd({ items, onAdd, onCreate, onDelete, onRefresh, parentReady = t
                   <span className="flex-1">{i.description}</span>
                   <span className="text-equine-inkMuted">{money(i.unit_amount)}</span>
                 </label>
-                <button type="button" disabled={!editable} onClick={() => onDelete(i.id)} className="text-[11.5px] text-equine-inkSoft underline" aria-label={`Remove ${i.description}`}>remove</button>
+                <button type="button" disabled={!editable} onClick={() => onDelete(i.id)} className="text-[11.5px] text-equine-inkMuted underline" aria-label={`Remove ${i.description}`}>remove</button>
               </li>
             ))}
           </ul>
@@ -545,7 +545,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
   };
 
   const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[14px] min-h-[44px]";
-  const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1 block";
+  const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted mb-1 block";
   return (
     <div className="mb-8" data-testid="new-invoice">
       <button type="button" onClick={() => open ? recovery.guardLeave(() => setOpen(false)) : setOpen(true)} className="btn-secondary text-[12.5px]" data-testid="new-invoice-toggle">{open ? "Close" : "New invoice"}</button>
@@ -655,7 +655,7 @@ export function NewInvoiceForm({ onCreated, onSendInvoice, catalogVersion = 0, d
             {!draftOnly && <button type="submit" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} className="btn-primary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-send">{saving ? "Working…" : "Send invoice"}</button>}
             <button type="button" disabled={!recovery.ready || saving || fileStatus.busy || !attachmentsReady || Boolean(pendingCreate) || !payersAvailable || missingPayerSelection} onClick={() => submit("draft")} className="btn-secondary text-[12.5px] disabled:opacity-50" data-testid="new-invoice-submit">Save draft</button>
             {!draftOnly && attachmentRefs.length > 0 && <p className="text-sm basis-full">Send saves this draft first, then asks you to review its attachments and recipient. Nothing is shared before you approve.</p>}
-            <span className="text-[12px] text-equine-inkSoft basis-full sm:basis-auto">{draftOnly ? "Preparation only. An authorized issuer must review and send this draft; it is not visible to the payer yet." : "A draft is not visible to the owner until you send it."}</span>
+            <span className="text-[12px] text-equine-inkMuted basis-full sm:basis-auto">{draftOnly ? "Preparation only. An authorized issuer must review and send this draft; it is not visible to the payer yet." : "A draft is not visible to the owner until you send it."}</span>
           </div>
         </form>
       )}
@@ -823,7 +823,7 @@ function BillingWorkspace() {
         <div className="flex items-center justify-between gap-3 flex-wrap mb-4">
           <h2 className="font-display text-2xl">All Invoices</h2>
           <div className="flex items-center gap-2 text-[12.5px]" role="radiogroup" aria-label="Group invoices">
-            <span className="text-equine-inkSoft">Group by</span>
+            <span className="text-equine-inkMuted">Group by</span>
             {["owner", "horse"].map((by) => (
               <button key={by} type="button" role="radio" aria-checked={groupBy === by} onClick={() => setGroupBy(by)} className={groupBy === by ? "btn-primary !py-1 !px-3 text-[12px]" : "btn-secondary !py-1 !px-3 text-[12px]"} data-testid={`group-by-${by}`}>{by === "owner" ? "Owner" : "Horse"}</button>
             ))}
@@ -836,15 +836,15 @@ function BillingWorkspace() {
           }} />}
         {pendingSend && <SendDatePrompt key={pendingSend.id} inv={pendingSend} onChoose={(d, due, basis) => doSend(pendingSend, d, due, pendingSend.attachment_review_hash, basis)} onCancel={() => setPendingSend(null)} />}
         {invoices.length === 0 && (
-          <div className="py-8 text-center text-equine-inkSoft text-[13px]">No invoices yet.</div>
+          <div className="py-8 text-center text-equine-inkMuted text-[13px]">No invoices yet.</div>
         )}
         {groups.map((g) => {
           const isOpen = expanded[g.key] ?? false;
           return (
             <div key={g.key} className="hairline" data-testid={`invoice-group-${g.key}`}>
               <button type="button" onClick={() => setExpanded({ ...expanded, [g.key]: !isOpen })} aria-expanded={isOpen} className="w-full py-3 flex items-center gap-3 text-left" data-testid={`invoice-group-toggle-${g.key}`}>
-                <ChevronDown strokeWidth={1.5} className={`w-4 h-4 shrink-0 text-equine-inkSoft transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`} />
-                <div className="flex-1 text-equine-ink">{g.name} <span className="text-[12px] text-equine-inkSoft">· {g.rows.length} invoice{g.rows.length === 1 ? "" : "s"}</span></div>
+                <ChevronDown strokeWidth={1.5} className={`w-4 h-4 shrink-0 text-equine-inkMuted transition-transform duration-200 ${isOpen ? "rotate-180" : ""}`} />
+                <div className="flex-1 text-equine-ink">{g.name} <span className="text-[12px] text-equine-inkMuted">· {g.rows.length} invoice{g.rows.length === 1 ? "" : "s"}</span></div>
                 <div className="text-[12.5px] text-equine-inkMuted">Outstanding service</div>
                 <div className="font-display text-xl text-equine-ink min-w-24 text-right"><OutstandingBalance summary={g.outstanding} testId={`invoice-group-balance-${g.key}`} /></div>
               </button>
