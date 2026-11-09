@@ -1860,14 +1860,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         async def maker_can_repeat(applied, invoice):
             maker = await db.users.find_one({"id": applied.get("actor_id")}, {"_id": 0})
-            if not maker or maker.get("disabled") or \
-                    str(maker.get("account_status") or "").strip().lower() in {"suspended", "deleted", "disabled"}:
-                return None  # the sign-in itself refuses these (core/auth.py)
+            if not maker:
+                return None
             from core.active_barn import apply_active_barn
             acting = dict(maker)
             try:  # as a request of theirs would run: in the invoice's barn, with that membership's role
                 await apply_active_barn(db, acting, invoice.get("barn_id"))
-                await disclosure.require_issuer(db, acting, invoice)  # the apply route's own check
+                # The apply route's own check; it refuses a suspended, deleted or disabled account too.
+                await disclosure.require_issuer(db, acting, invoice)
             except HTTPException:
                 return None
             return maker.get("full_name") or maker.get("email") or maker.get("id")
