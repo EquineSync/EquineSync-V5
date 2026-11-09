@@ -3,8 +3,9 @@
 The owner sets the emergency veterinary authorization (PUT /horses/{id}/emergency-authorization, owner-only), and the
 authorization stores who set it: their name. A provider on a share whose owner withheld owner identity must not read
 that name, on the horse (GET /horses/{id}, core/provider_access.provider_horse_view) or on the authorization itself
-(GET /horses/{id}/emergency-authorization). The authorization's terms stay: the vet needs them. No switch: this closes
-a gap. Real application, normal JWT, test DB; the provider screen contract's world.
+(GET /horses/{id}/emergency-authorization, whose horse require_provider_horse_access has already redacted). Both read
+core/horse_ledger_grants.redact_horse, which now drops it. The authorization's terms stay: the vet needs them. No
+switch: this closes a gap. Real application, normal JWT, test DB; the provider screen contract's world.
 """
 import pytest
 
