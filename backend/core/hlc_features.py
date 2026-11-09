@@ -34,6 +34,9 @@ SETUP_STEP_ASSIGNMENT = "setup_step_assignment"
 # Founder C103, read alignment: a guardian link counts only for a ward known to be a minor (core/care_item_instructions.py).
 # Read through known_minors_only(), as a parent must have a way to record the age.
 KNOWN_MINOR_GUARDIANS = "known_minor_guardians"
+# Founder, 8 Nov 22:29Z (#1191, option C): "a guardian account can never be a minor". No guardian link is made for a known
+# minor, and a known minor holding one acts as nobody's owner through it (routes/student_guardians.py, core/leasee_grants.py).
+GUARDIAN_NEVER_MINOR = "guardian_never_minor"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

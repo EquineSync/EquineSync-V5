@@ -294,6 +294,19 @@ async def _user_is_guardian_candidate(db, user_id: str, barn_id: str) -> bool:
                for membership in memberships)
 
 
+MINOR_GUARDIAN_REFUSED = ("A guardian must be an adult. This person's age is recorded as under 18, so they can't be "
+                          "linked as a guardian. Link an adult guardian instead.")
+
+
+async def _refuse_a_minor_guardian(db, user_id: str, barn_id: str) -> None:
+    """Founder, 8 Nov 2026 (#1191, option C): "a guardian account can never be a minor". With HLC_FEATURES=
+    guardian_never_minor on, no link is made for a known minor by any age record, a 17-year-old parent included.
+    Someone with no age recorded may be an adult and is linked as before."""
+    from core.leasee_grants import a_minor_guardian
+    if await a_minor_guardian(db, user_id, barn_id):
+        raise HTTPException(status_code=403, detail=MINOR_GUARDIAN_REFUSED)
+
+
 async def _audit_minor_event(
     *,
     db,
@@ -536,6 +549,7 @@ def build_router(
             raise HTTPException(status_code=404, detail="Guardian user not found")
         if not await _user_is_guardian_candidate(db, guardian_user_id, barn_id):
             raise HTTPException(status_code=403, detail="Guardian user is not eligible")
+        await _refuse_a_minor_guardian(db, guardian_user_id, barn_id)
 
         existing = await db.guardian_links.find_one(
             {
@@ -596,6 +610,7 @@ def build_router(
                 raise HTTPException(404, 'Guardian user not found')
             if not await _user_is_guardian_candidate(store, current_guardian_id, barn_id):
                 raise HTTPException(403, 'Guardian user is not eligible')
+            await _refuse_a_minor_guardian(store, current_guardian_id, barn_id)
             await fence(store, 'users', await unique(store, 'users', {'id': current_guardian_id}))
             memberships = await store.account_memberships.find({'user_id': current_guardian_id}).to_list(101)
             if len(memberships) > 100:
