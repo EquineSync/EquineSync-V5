@@ -183,7 +183,7 @@ function ProviderWorkspace() {
           </div>
           {!notesGranted && (
             <div
-              className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 mb-4 text-[13px] text-equine-inkMuted"
+              className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 mb-4 text-[13px] text-equine-inkMuted"
               data-testid="provider-notes-locked"
             >
               Visit notes and client notes are part of the Provider plan. Upgrade from Billing to author notes on the horses you hold grants for; existing notes stay visible to the facility.
@@ -316,7 +316,7 @@ export const ProviderReportsCard = ({ state }) => {
       </div>}
       {!granted && (
         <div
-          className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
+          className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
           data-testid="provider-reports-locked"
         >
           {REPORTING_COPY[state] || REPORTING_COPY.locked}
@@ -416,7 +416,7 @@ const ProviderClientsCard = ({ state }) => {
         </StatusPill>
       </div>
       {!granted && (
-        <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-clients-locked">
+        <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-clients-locked">
           {CLIENTS_COPY[state] || CLIENTS_COPY.locked}
         </div>
       )}
@@ -500,7 +500,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
         </StatusPill>
       </div>
       {!granted && (
-        <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-care-reminders-locked">
+        <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-care-reminders-locked">
           {REMINDER_COPY[state] || REMINDER_COPY.locked}
         </div>
       )}
@@ -571,7 +571,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
         </StatusPill>
       </div>
       {!granted && (
-        <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-messages-locked">
+        <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-messages-locked">
           {MESSAGING_COPY[state] || MESSAGING_COPY.locked}
         </div>
       )}
@@ -595,7 +595,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
           ) : (
             <ul className="space-y-2" data-testid="provider-messages-list">
               {items.map((m) => (
-                <li key={m.id} data-testid={`provider-message-${m.id}`} className="rounded border border-equine-cloud px-3 py-2 text-[13px]">
+                <li key={m.id} data-testid={`provider-message-${m.id}`} className="rounded border border-equine-hairline px-3 py-2 text-[13px]">
                   <div className="flex items-center justify-between gap-3"><span className="text-equine-ink font-medium">{m.subject}</span><span className="text-[11px] text-equine-inkMuted">{fmtDate(m.created_at)}</span></div>
                   <div className="text-[11.5px] text-equine-inkMuted">{m.from_name || "You"}{m.horse_name ? ` · ${m.horse_name}` : ""}</div>
                   <div className="mt-1 text-equine-inkMuted whitespace-pre-wrap">{m.body}</div>
@@ -672,7 +672,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
       </div>
       {!granted && (
         <div
-          className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
+          className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
           data-testid="provider-documents-locked"
         >
           {DOCUMENTS_COPY[state] || DOCUMENTS_COPY.locked}
@@ -733,7 +733,7 @@ const Panel = ({ title, icon: Icon, rows, empty, render, wide = false }) => (
       <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
     </div>
     {rows.length === 0 ? (
-      <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 py-8 px-5 text-center">
+      <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 py-8 px-5 text-center">
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-equine-ice" />
         <div className="text-[13px] leading-relaxed text-equine-inkMuted">{empty}</div>
       </div>

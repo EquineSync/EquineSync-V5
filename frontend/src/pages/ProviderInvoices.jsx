@@ -16,7 +16,7 @@ import { statusTone } from "../lib/invoices";
 // GET /service-provider/payee-options reports and shows the stored choice
 // on every invoice.
 
-const fieldClass = "w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac";
+const fieldClass = "w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac";
 const emptyLine = () => ({ description: "", amount: "" });
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -344,7 +344,7 @@ export default function ProviderInvoices() {
               </label>
 
               {showPayeeChoice && (
-                <fieldset className={`rounded-lg border px-4 py-3 mb-4 ${choiceRequired ? "border-equine-clay" : "border-equine-cloud"}`} data-testid="provider-invoice-payee">
+                <fieldset className={`rounded-lg border px-4 py-3 mb-4 ${choiceRequired ? "border-equine-clay" : "border-equine-hairline"}`} data-testid="provider-invoice-payee">
                   <legend className="label-eyebrow-muted px-1">Billed by</legend>
                   <label className="flex items-center gap-3 py-1.5 text-[13px] text-equine-ink">
                     <input type="radio" name="payee" value="individual" checked={payee === "individual"} onChange={() => setPayee("individual")} className="accent-equine-lilac" data-testid="provider-invoice-payee-individual" />
@@ -382,7 +382,7 @@ export default function ProviderInvoices() {
               <StatusPill tone={brandingState === "granted" ? "success" : "neutral"}>{brandingState === "granted" ? "Included in the Provider plan" : labelFor(brandingState)}</StatusPill>
             </div>
             {brandingState !== "granted" ? (
-              <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-branding-locked">
+              <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-branding-locked">
                 Your business name, tagline, footer and logo on every invoice and receipt are part of the Provider plan.
               </div>
             ) : (
@@ -411,7 +411,7 @@ export default function ProviderInvoices() {
               <StatusPill tone={recurringState === "granted" ? "success" : "neutral"}>{recurringState === "granted" ? "Included in the Provider plan" : labelFor(recurringState)}</StatusPill>
             </div>
             {recurringState !== "granted" ? (
-              <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-recurring-locked">
+              <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-recurring-locked">
                 Recurring invoices and automatic payment reminders are part of the Provider plan. Upgrade from Billing to bill a client on a schedule and have unpaid invoices reminded under your name.
               </div>
             ) : (
@@ -469,7 +469,7 @@ export default function ProviderInvoices() {
             <div className="label-eyebrow mb-2">Your invoices</div>
             <h2 className="font-display text-3xl text-equine-ink mb-5">Issued by you</h2>
             {invoices.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 py-8 px-5 text-center text-[13px] text-equine-inkMuted">
+              <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 py-8 px-5 text-center text-[13px] text-equine-inkMuted">
                 Invoices you issue will appear here with who billed them and their payment state.
               </div>
             ) : (

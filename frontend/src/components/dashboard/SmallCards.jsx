@@ -13,7 +13,7 @@ export const OperationsCard = ({ summary }) => (
       </div>
       <GraduationCap strokeWidth={1.4} className="text-equine-lavender" />
     </div>
-    <div className="text-equine-silver/85 text-sm">
+    <div className="text-equine-inkMuted text-sm">
       <Row label="Lessons today" value={summary?.lessons_today ?? 0} />
       <Row label="Owner requests" value={summary?.pending_service_requests ?? 0} accent="amber" />
       <Row label="Feed tasks remaining" value={summary?.feed_pending ?? 0} />
@@ -22,7 +22,7 @@ export const OperationsCard = ({ summary }) => (
   </Card>
 );
 
-const ACCENTS = { ivory: "text-equine-ivory", amber: "text-equine-amber", clay: "text-equine-clay" };
+const ACCENTS = { ivory: "text-equine-ivory", amber: "text-equine-clay", clay: "text-equine-clay" };
 
 const Row = ({ label, value, accent = "ivory", last = false }) => (
   <div className={`flex justify-between py-2.5 ${last ? "" : "hairline"}`}>
@@ -49,17 +49,17 @@ export const UpcomingCareCard = ({
         </div>
       </div>
       {checkedAt && (
-        <p className="text-[12.5px] text-equine-platinum/65 mb-2">
+        <p className="text-[12.5px] text-equine-inkMuted mb-2">
           Visits last checked: <time dateTime={checkedAt.toISOString()}>{checkedAt.toLocaleString()}</time>
         </p>
       )}
       <div role="status">
         {loading ? (
-          <p className="text-[12.5px] text-equine-platinum/65 py-3">
+          <p className="text-[12.5px] text-equine-inkMuted py-3">
             Checking upcoming visits…{checkedAt && " Showing last successful visit data while checking."}
           </p>
         ) : failed ? (
-          <p className="text-[12.5px] text-equine-platinum/65 py-3">
+          <p className="text-[12.5px] text-equine-inkMuted py-3">
             {checkedAt
               ? "Couldn't refresh upcoming visits. Last successful visit data may be out of date."
               : "Upcoming visits unavailable. We couldn't load scheduled care."}
@@ -72,7 +72,7 @@ export const UpcomingCareCard = ({
         </button>
       )}
       {!loading && !failed && checkedAt && items.length === 0 && (
-        <div className="text-[12.5px] text-equine-platinum/65 py-3 leading-relaxed">
+        <div className="text-[12.5px] text-equine-inkMuted py-3 leading-relaxed">
           No scheduled vet, farrier or rehab visits in the next week. A quiet stretch.
         </div>
       )}
@@ -80,12 +80,12 @@ export const UpcomingCareCard = ({
         <ul className="space-y-2.5">
           {items.map((t) => (
             <li key={t.id} className="flex items-start gap-3 text-[13px]">
-              <span className="uppercase tracking-[0.18em] text-[10px] text-equine-lilac/75 mt-0.5 w-14 flex-shrink-0">
+              <span className="uppercase tracking-[0.18em] text-[10px] text-equine-ink mt-0.5 w-14 flex-shrink-0">
                 {t.category}
               </span>
               <div className="flex-1 min-w-0">
                 <div className="text-equine-ivory truncate">{t.title}</div>
-                <div className="text-equine-platinum/55 text-[11.5px] truncate">
+                <div className="text-equine-inkMuted text-[11.5px] truncate">
                   {fmtDay(t.scheduled_at)}
                 </div>
               </div>
