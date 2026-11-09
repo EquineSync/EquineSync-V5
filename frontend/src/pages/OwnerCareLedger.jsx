@@ -13,6 +13,7 @@ import useCareRead from "../hooks/useCareRead";
 import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import HorseHelp from "../components/HorseHelp";
 import { Link, useParams, useLocation, useNavigate } from "react-router-dom";
 import { returnTargetFor } from "../lib/navigationOrigin";
 import { api, activeBarn, fmtDate, fmtTime, fmtDateTime } from "../lib/api";
@@ -244,6 +245,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
       {(!purpose || purpose.key === "requests") && <HorseIdentityEdit horseId={horseId} onChanged={refetch} />}
       {purpose && <p className="text-lg" data-testid="owner-purpose-horse">{data.visible_sections?.identity?.name || "Selected horse"}</p>}
       <ArrivalEntryLink horseId={horseId} />
+      {!purpose && <HorseHelp horseId={horseId} />}
       </header>
 
       {!purpose && <>
