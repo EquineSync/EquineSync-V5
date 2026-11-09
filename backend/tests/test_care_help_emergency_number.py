@@ -13,6 +13,28 @@ from core import care_help as help_
 from .test_care_help import BARN, JO, MANAGER, TRAINER, _help, _quiet_audit, _run, _turn_on  # noqa: F401
 
 NUMBER = {"display": "+1 (555) 010-2000", "tel": "+15550102000"}
+NUMBER_FIELDS = {"emergency_phone", "call_now_number"}
+
+
+def _leaves(value, key=None):
+    """Every (key, value) at any depth: a number can't hide in history or a nested row. Exact values, never a
+    substring of the whole response, which also holds random ids (a hex id can contain "555")."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield k, v
+            yield from _leaves(v, k)
+    elif isinstance(value, list):
+        for item in value:
+            yield from _leaves(item, key)
+    else:
+        yield key, value
+
+
+def _carries_no_number(value, *numbers):
+    leaves = list(_leaves(value))
+    assert not [k for k, _ in leaves if k in NUMBER_FIELDS], leaves
+    values = [v for _, v in leaves]
+    assert not [n for n in (NUMBER, *NUMBER.values(), *numbers) if n in values], values
 
 
 async def _save(call, user=MANAGER, **body):
@@ -42,7 +64,7 @@ def test_while_off_the_number_is_refused_never_shown_and_never_dialled(_require_
         await db[help_.SETTINGS].update_one({"barn_id": BARN}, {"$set": {"emergency_phone": NUMBER},
                                                                 "$push": {"history": {"emergency_phone": NUMBER}}})
         shown = (await call(TRAINER, "GET", "/api/care-help/settings")).json()
-        assert "555" not in str(shown) and "emergency_phone" not in shown
+        _carries_no_number(shown, "555 010 2000")
         sent = (await call(JO, "POST", "/api/care-help/requests", json=_help())).json()
         assert "call_now" in sent and "call_now_number" not in sent
         await _turn_on(call, "mgr", "tri")  # a save without the field keeps the dormant number
@@ -144,7 +166,7 @@ def test_the_audit_says_whether_a_number_is_saved_only_while_on(_require_mongo, 
         await _save(call, emergency_phone=None)
         assert "emergency_number_saved" not in seen[0]
         assert [m["emergency_number_saved"] for m in seen[1:]] == [True, False]
-        assert "555" not in str(seen)  # the number itself is not audited
+        _carries_no_number(seen, "555 010 2000", "5550102000")  # the number itself is not audited
     _run(scenario)
 
 
