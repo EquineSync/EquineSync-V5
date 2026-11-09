@@ -1676,7 +1676,7 @@ def test_a_guardian_who_is_a_provider_doesnt_name_themself(client, family, namin
     unnamed(client)
     rid = db.provider_succession_requests.find_one({"horse_id": "su-h1"})["id"]
     refused = name_one(client, "su-mum", rid, "su-mum")
-    assert refused.status_code == 422 and "can't name yourself" in refused.json()["detail"]
+    assert refused.status_code == 422 and refused.json()["detail"] == "You can't name yourself. Name a different provider."
     assert db.horse_access_grants.count_documents({"grantee_user_id": "su-mum", "horse_id": "su-h1"}) == 0
 
 

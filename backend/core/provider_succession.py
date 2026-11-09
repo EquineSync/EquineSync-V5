@@ -105,7 +105,7 @@ NAME_FIRST = "No provider is named for this horse yet. Name one, or choose later
 MINOR_NAMING_REFUSAL = "A minor owner doesn't name a provider. Ask your guardian."
 ALREADY_NAMED = "A provider is already named for this horse."
 NOT_THE_PREDECESSOR = "Name someone other than the provider who is leaving."
-NOT_YOURSELF = "You can't name yourself. Another owner can."   # as SUCCESSOR_REFUSAL: one person never decides alone
+NOT_YOURSELF = "You can't name yourself. Name a different provider."   # as SUCCESSOR_REFUSAL: never deciding alone
 NAMING_OFF = "Naming a provider isn't available right now."
 NOT_RIGHT_NOW = "Naming a provider for this horse isn't available right now."
 NOTHING_TO_HAND_OVER = ("The departing provider no longer has access to this horse, so there's nothing to hand over. "
@@ -688,7 +688,7 @@ async def _nameable(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[s
                     provider_id: Any) -> Dict[str, Any]:
     """The provider this person may name on this request: current, able to hold a provider grant, not the one leaving,
     not an owner of the horse (directly or on an owner record), and not the person naming (a guardian who is a
-    provider: as a successor never answers their own handover). Owning is checked first: it's the answer for anyone."""
+    provider: as a successor never answers their own handover). Owning is checked before self: it's the answer for anyone."""
     named = await _current_provider(db, provider_id)
     if named["id"] == row.get("predecessor_user_id"):
         raise HTTPException(422, NOT_THE_PREDECESSOR)
