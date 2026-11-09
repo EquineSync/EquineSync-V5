@@ -51,13 +51,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           "old_effective_minor_status": change["old_effective_status"],
                           "new_birthdate": change["birthdate"], "new_minor_status": change["minor_status"],
                           "reason": change["reason"], "evidence_note": change["evidence_note"],
-                          "to_adult": change["to_adult"]}):
+                          "to_adult": change["to_adult"]}) as act:
+            act.effect_started()   # R-420-02: the write can commit even if its acknowledgement is lost
             if not await corrections.apply(db, target, change):
+                act.external_started_at = None   # matched nothing, so nothing was written: a plain refusal
                 raise HTTPException(409, "The date on this account changed meanwhile. Read it again and retry.")
             # Lead, 9 Nov 2026: a correction to 18 or over does what an 18th birthday would (guardian access ends,
             # or continues on its existing rule). A correction to a minor needs nothing more: minor routing (C47) and,
             # with its switch on, the under-13 lock read the new age on the next request.
             came_of_age = await corrections.come_of_age(db, target) if change["to_adult"] else []
+            unfinished = [row["student_profile_id"] for row in came_of_age if row.get("error")]
+            act.note(adulthood=[{k: v for k, v in row.items() if k != "outcome"} for row in came_of_age])
+            if unfinished:
+                act.outcome_override = "uncertain"   # the date is written; a profile's adulthood did not complete
         told = await corrections.tell(db, target, change, guardians_before=guardians_before)
         return {"ok": True, "user_id": user_id, "birthdate": change["birthdate"], "minor_status": change["minor_status"],
                 "notified": told, "adulthood": came_of_age}

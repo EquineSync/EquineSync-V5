@@ -397,3 +397,46 @@ def test_with_c47_on_the_real_writer_still_tells_each_guardian(on, monkeypatch, 
         assert users.count("par-1") == 1                            # told once, never twice
         assert resp.json()["notified"] == len(rows)                 # counts only rows that reached someone
     run_db(check)
+
+
+def test_a_profile_whose_adulthood_fails_never_stops_the_notices_and_is_noted(on, monkeypatch, audit_rows):
+    from core import birthdate_corrections
+
+    async def broken(db_, profile_id, **kwargs):
+        raise RuntimeError("adulthood store hiccup")
+    monkeypatch.setattr(birthdate_corrections, "_come_of_age_one", broken)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        assert resp.json()["adulthood"] == [{"student_profile_id": "stu-1", "error": "RuntimeError"}]
+        assert {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)} == {"kid-1", "par-1"}
+        noted = [meta for action, meta in audit_rows if meta.get("adulthood")]
+        assert noted and noted[-1]["adulthood"] == [{"student_profile_id": "stu-1", "error": "RuntimeError"}]
+    run_db(check)
+
+
+@pytest.mark.parametrize("features", ["birthdate_required", "birthdate_required, adulthood_transition"],
+                         ids=["adulthood-off", "adulthood-on"])
+def test_support_may_correct_its_own_correction_again(monkeypatch, features):
+    """The adult status a correction wrote on an ageless profile is support's own entry, not a barn record."""
+    monkeypatch.setenv("IDENTITY_FEATURES", features)
+
+    async def check(db):
+        await _seed(db)
+        first = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        assert first.status_code == 200, first.text
+        again = await _call(db, PA, "kid-1", {"birthdate": "1997-08-15", "reason": "Second typo: 1979 should be 1997"})
+        assert again.status_code == 200, again.text
+        assert (await db.users.find_one({"id": "kid-1"}))["birthdate"] == "1997-08-15"
+    run_db(check)
+
+
+def test_a_guardian_is_told_their_access_ends_when_the_rider_is_moved_to_adult(on):
+    async def check(db):
+        await _seed(db)
+        await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        notice = await db.notifications.find_one({"user_id": "par-1"}, {"_id": 0})
+        assert "guardian access ends as it does at 18" in notice["summary"]
+    run_db(check)

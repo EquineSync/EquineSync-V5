@@ -60,6 +60,21 @@ def refuse_target(caller: Dict[str, Any], target: Optional[Dict[str, Any]]) -> N
         raise HTTPException(403, "Only a super admin corrects a platform account's date of birth.")
 
 
+async def _age_from_a_correction(db, profile: Dict[str, Any]) -> bool:
+    """A profile with no date whose "adult" a support correction wrote (come_of_age, directly or through the adulthood
+    case it opened): support's own entry, not the barn's, so support may correct it again."""
+    if not profile or str(profile.get("birthdate") or "").strip():
+        return False
+    source = profile.get("minor_status_source")
+    if source == "birthdate_correction":
+        return True
+    if source == "adulthood_transition":
+        from core import adulthood
+        case = await adulthood.case_for(db, str(profile.get("id") or ""))
+        return any(h.get("reason") == "birthdate_correction" for h in (case or {}).get("history") or [])
+    return False
+
+
 async def barn_record_holds_age(db, target: Dict[str, Any]) -> bool:
     """Any barn record naming this account that holds an age: its own student profile, every profile or rider row
     naming it, and the profile each such rider row links (every record the age readers read, as
@@ -71,7 +86,7 @@ async def barn_record_holds_age(db, target: Dict[str, Any]) -> bool:
     if target.get("student_profile_id"):
         match.append({"id": str(target["student_profile_id"])})
     for profile in await db[STUDENT_PROFILE_COLLECTION].find({"$or": match}, {"_id": 0}).to_list(50):
-        if _holds_age(profile):
+        if _holds_age(profile) and not await _age_from_a_correction(db, profile):
             return True
     for rider in await db.riders.find({"$or": [{field: uid} for field in _RIDER_USER_FIELDS]}, {"_id": 0}).to_list(50):
         if _holds_age(rider):
@@ -142,45 +157,50 @@ async def come_of_age(db, target: Dict[str, Any], *, today=None) -> List[Dict[st
     for billing or horse care is honoured) or a case opened today; with that switch off, the profile reads adult and
     the app's own release ends its guardians' active links (core.minor_safety.release_adult_guardian_links), as it
     does for anyone who turns 18. Returns what each did."""
-    from core import adulthood
     from core import minor_safety
     today = today or minor_safety._today_utc()
     done: List[Dict[str, Any]] = []
     for profile_id in await linked_profile_ids(db, target):
-        profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": profile_id}, {"_id": 0})
-        if not profile:
-            continue
-        if adulthood.enabled():
+        try:
+            done.append(await _come_of_age_one(db, profile_id, today=today))
+        except Exception as exc:   # one profile never stops the others; the outcome names it (uncertain)
+            logger.exception("adulthood for profile %s after a birthdate correction did not complete", profile_id)
+            done.append({"student_profile_id": profile_id, "error": type(exc).__name__})
+    return [row for row in done if row]
+
+
+async def _come_of_age_one(db, profile_id: str, *, today) -> Optional[Dict[str, Any]]:
+    from core import adulthood, minor_safety
+    profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": profile_id}, {"_id": 0})
+    if not profile:
+        return None
+    if adulthood.enabled():
+        case = await adulthood.case_for(db, profile_id)
+        stamp = datetime.now(timezone.utc).isoformat()
+        if case is None:
+            await adulthood._ensure_indexed(db)
+            age, version = adulthood.majority_age(profile.get("jurisdiction"))
+            row = {"id": f"adt_{uuid.uuid4().hex[:16]}", "student_profile_id": profile_id, "barn_id": profile.get("barn_id"),
+                   "majority_age": age, "threshold_version": version, "adult_on": today.isoformat(),
+                   "status": adulthood.SCHEDULED, "notices": {}, "continuations": {}, "created_at": stamp,
+                   "history": [{"action": "opened", "at": stamp, "reason": "birthdate_correction"}]}
+            await db[adulthood.COLLECTION].update_one({"student_profile_id": profile_id}, {"$setOnInsert": row}, upsert=True)
             case = await adulthood.case_for(db, profile_id)
-            if case is None:
-                await adulthood._ensure_indexed(db)
-                case = {"id": f"adt_{uuid.uuid4().hex[:16]}", "student_profile_id": profile_id,
-                        "barn_id": profile.get("barn_id"), "majority_age": adulthood.majority_age(profile.get("jurisdiction"))[0],
-                        "threshold_version": adulthood.majority_age(profile.get("jurisdiction"))[1],
-                        "adult_on": today.isoformat(), "status": adulthood.SCHEDULED, "notices": {}, "continuations": {},
-                        "created_at": datetime.now(timezone.utc).isoformat(),
-                        "history": [{"action": "opened", "at": datetime.now(timezone.utc).isoformat(),
-                                     "reason": "birthdate_correction"}]}
-                await db[adulthood.COLLECTION].update_one({"student_profile_id": profile_id}, {"$setOnInsert": case},
-                                                          upsert=True)
-                case = await adulthood.case_for(db, profile_id)
-            elif case.get("status") == adulthood.SCHEDULED:
-                await db[adulthood.COLLECTION].update_one(
-                    {"id": case["id"], "status": adulthood.SCHEDULED},
-                    {"$set": {"adult_on": today.isoformat()},
-                     "$push": {"history": {"action": "brought_forward", "reason": "birthdate_correction",
-                                           "at": datetime.now(timezone.utc).isoformat()}}})
-            outcome = await adulthood.complete(db, case["id"], today=today) if case else None
-            done.append({"student_profile_id": profile_id, "adulthood_case_id": (case or {}).get("id"),
-                         "outcome": outcome})
-        else:
-            now = datetime.now(timezone.utc).isoformat()
-            await db[STUDENT_PROFILE_COLLECTION].update_one(
-                {"id": profile_id}, {"$set": {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "birthdate_correction",
-                                              "updated_at": now}})
-            revoked = await minor_safety.release_adult_guardian_links(db, {**profile, "minor_status": MINOR_STATUS_ADULT})
-            done.append({"student_profile_id": profile_id, "guardian_links_ended": revoked})
-    return done
+        elif case.get("status") == adulthood.SCHEDULED:
+            await db[adulthood.COLLECTION].update_one(
+                {"id": case["id"], "status": adulthood.SCHEDULED},
+                {"$set": {"adult_on": today.isoformat()},
+                 "$push": {"history": {"action": "brought_forward", "reason": "birthdate_correction", "at": stamp}}})
+        outcome = await adulthood.complete(db, case["id"], today=today) if case else None
+        # None: another run holds the case ("completing") and the sweep finishes it.
+        return {"student_profile_id": profile_id, "adulthood_case_id": (case or {}).get("id"),
+                "outcome": outcome if outcome is not None else "already_completing"}
+    now = datetime.now(timezone.utc).isoformat()
+    await db[STUDENT_PROFILE_COLLECTION].update_one(
+        {"id": profile_id}, {"$set": {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "birthdate_correction",
+                                      "updated_at": now}})
+    revoked = await minor_safety.release_adult_guardian_links(db, {**profile, "minor_status": MINOR_STATUS_ADULT})
+    return {"student_profile_id": profile_id, "guardian_links_ended": revoked}
 
 
 async def guardians_who_may_be_told(db, target: Dict[str, Any]) -> List[str]:
@@ -235,7 +255,7 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
                  f"EquineSync support corrected the date of birth on your account to {change['birthdate']}. "
                  f"If this is wrong, contact {SUPPORT}.")
     c47 = in_effect()
-    told, held = 0, []
+    told, held, guardians_told = 0, [], 0
     result = await send(holder, not c47)
     if result is not None:
         state = in_app_notices.outcome(result)
@@ -250,21 +270,24 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
                                            {"_id": 0, "user_id": 1}).to_list(50)
         copied = {str(r["user_id"]) for r in rows}
         told += len(copied)
+        guardians_told += len(copied)
     after = await guardians_who_may_be_told(db, {**target, **change})
     for guardian_id in dict.fromkeys([*guardians_before, *after]):
         if guardian_id in copied:
             continue
+        ended = (f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18, unless you "
+                 "chose to continue for billing or horse care.") if change.get("to_adult") else ""
         if await send(row(guardian_id, f"{name}'s date of birth was corrected",
                           f"EquineSync support corrected the date of birth on {name}'s account to "
-                          f"{change['birthdate']}. If this is wrong, contact {SUPPORT}."), True) is not None:
+                          f"{change['birthdate']}.{ended} If this is wrong, contact {SUPPORT}."), True) is not None:
             told += 1
+            guardians_told += 1
     if held:
         # Lead, 9 Nov 2026: support can see that the person was not told, and why.
         from core import audit
         await audit.record(action=f"{AUDIT_ACTION}.notice_held", resource_type="user", resource_id=str(target["id"]),
                            outcome="held", metadata={
-                               "held_for": held,
+                               "held_for": held, "guardians_told": guardians_told,
                                "reason": ("C47: the account holder is a minor and the in-app writer found no guardian it "
-                                          "may copy, so the holder's notice reached nobody; guardians who may be told "
-                                          "got their own notice")})
+                                          "may copy, so the holder's own notice reached nobody")})
     return told
