@@ -323,10 +323,12 @@ def test_switch_on_an_ended_login_is_not_shown_as_active(client, isolated_app_da
     _kid(db, link_status="revoked")              # not locked, so the state would read "active"
     links = lambda: client.get("/api/student-profiles/stu_kid/guardian-links", headers=_h("c47_admin")).json()
     assert links()["login_state"] == "active"
-    for ended in ({"account_status": "disabled"}, {"account_status": "deleted"}, {"deleted_at": "2026-11-01T00:00:00+00:00"}):
+    for ended in ({"account_status": "disabled"}, {"account_status": "deleted"}, {"account_status": "suspended"},
+                  {"deleted_at": "2026-11-01T00:00:00+00:00"}, {"disabled": True}):
         db.users.update_one({"id": "c47_kid"}, {"$set": ended})
         assert links().get("login_state") is None, ended
-        db.users.update_one({"id": "c47_kid"}, {"$set": {"account_status": "active"}, "$unset": {"deleted_at": ""}})
+        db.users.update_one({"id": "c47_kid"}, {"$set": {"account_status": "active"}, "$unset": {"deleted_at": "", "disabled": ""}})
+        assert links()["login_state"] == "active"
 
 
 # ------------------------------------------------------------------ accepting an invitation

@@ -297,3 +297,23 @@ test("with no refresh token stored, any other 401 is left to the caller as befor
   expect(redirect).not.toHaveBeenCalled();
   expect(tokens.getAccess()).toBe("token-a");
 });
+
+test("with no refresh token stored, a guardian 401 leaves a session that took over during the seal alone", async () => {
+  const { GUARDIAN_MANAGED_MESSAGE } = require("./guardianManaged");
+  tokens.clear(); tokens.set({ token: "token-a" });   // a session with no refresh token stored
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  let finishSeal;
+  const unregister = registerRecoveryLifecycle({ seal: () => new Promise((resolve) => { finishSeal = resolve; }) });
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401, data: { detail: GUARDIAN_MANAGED_MESSAGE } } }; });
+  try {
+    const outcome = api.get("/invoices", { adapter }).catch((error) => error);
+    for (let i = 0; i < 20 && !finishSeal; i += 1) await Promise.resolve();
+    expect(finishSeal).toBeDefined();
+    sessionIdentity.set({ id: "person-b", barn_id: "barn-a" });
+    tokens.set({ token: "token-b", refresh_token: "refresh-b" });   // someone else signed in meanwhile
+    finishSeal(true);
+    await outcome;
+    expect(redirect).not.toHaveBeenCalled();
+    expect(tokens.getAccess()).toBe("token-b"); expect(sessionIdentity.get()?.userId).toBe("person-b");
+  } finally { unregister(); }
+});

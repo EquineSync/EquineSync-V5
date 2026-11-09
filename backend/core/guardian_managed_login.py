@@ -109,9 +109,10 @@ async def login_state(db, profile: Dict[str, Any], *, as_of: Optional[date] = No
 
 
 def _ended(account: Dict[str, Any]) -> bool:
-    """A login nobody can use: deleted, or an account that is disabled, deleted or suspended."""
-    return bool(account.get("deleted_at")) or str(account.get("account_status") or "active").strip().lower() in {
-        "deleted", "disabled", "suspended"}
+    """A login nobody can use: deleted, disabled (the flag core.auth refuses a token for, or the status), or
+    suspended."""
+    return bool(account.get("deleted_at")) or bool(account.get("disabled")) or str(
+        account.get("account_status") or "active").strip().lower() in {"deleted", "disabled", "suspended"}
 
 
 async def refuse_if_guardian_managed(db, user: Optional[Dict[str, Any]], *, status_code: int = 401) -> None:
