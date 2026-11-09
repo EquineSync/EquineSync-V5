@@ -349,6 +349,7 @@ def _projecting(db: _DB, name: str) -> None:
 def test_a_user_hold_keeps_that_persons_own_audit_rows_whatever_barn_they_sit_under(monkeypatch, storage):
     from core.audit import PLATFORM_AUDIT_BARN_ID
 
+    _capture_audit(monkeypatch)  # the job's own audit rows go to the stub, never to a real database
     db = _DB()
     ancient = (NOW - timedelta(days=8 * 365)).isoformat()
     db.seed("audit_log", [
