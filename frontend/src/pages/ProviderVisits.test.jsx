@@ -66,6 +66,16 @@ test("each request says where it stands, and the one that needs an answer comes 
   expect(screen.getByTestId(`visit-request-${byStatus("declined").id}`)).toHaveTextContent("Your reason: I'm away that week.");
 });
 
+test("a guardian's request closed because they can no longer ask says so, and can't be answered", async () => {
+  const closed = { ...spring, id: "pvr_closed", status: "closed" };
+  serve({ "/service-provider/visit-requests": { items: [closed] } });
+  show();
+  const row = await screen.findByTestId("visit-request-pvr_closed");
+  expect(row).toHaveTextContent("Closed: the person who asked can no longer make this request");
+  expect(screen.queryByTestId("visit-request-accept-pvr_closed")).toBeNull();
+  expect(screen.queryByTestId("visit-request-decline-pvr_closed")).toBeNull();
+});
+
 test("only an open request can be answered", async () => {
   serve();
   show();
