@@ -349,3 +349,9 @@ test("without the switch a visit reads as it always has", async () => {
   expect(row).toHaveTextContent("Pvs-Vet");
   expect(row).not.toHaveTextContent("not recorded");
 });
+
+test("a virtual visit says so to the owner side", async () => {
+  serve({ items: [{ ...items[0], visit_mode: "virtual" }] });
+  show();
+  expect(await screen.findByTestId(`owner-visit-${items[0].id}`)).toHaveTextContent("Virtual");
+});

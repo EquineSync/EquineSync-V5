@@ -160,7 +160,8 @@ function VisitRow({ visit, names, namesKnown, busy, saving, notice, onClear, onR
         <div className="min-w-0">
           <div className="font-display text-xl text-equine-ink leading-tight break-words">{visit.service}</div>
           <div className="text-[12.5px] text-equine-inkMuted mt-1 break-words">
-            {[CATEGORY_LABEL[visit.category] || visit.category, horsesLabel(visit.horse_ids, names)].filter(Boolean).join(" · ")}
+            {[CATEGORY_LABEL[visit.category] || visit.category, visit.visit_mode === "virtual" ? "Virtual" : null,
+              horsesLabel(visit.horse_ids, names)].filter(Boolean).join(" · ")}
           </div>
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
@@ -231,6 +232,8 @@ export default function ProviderVisits() {
     const refused = visits.status === "rejected" && isPremiumRefusal(visits.reason);
     setState((before) => ({
       visits: mayPlan ? list(visits, before?.visits) : null,
+      // visit_modes: the server says so only with the switch on; a failed read keeps what was known
+      modes: visits.status === "fulfilled" ? Boolean(visits.value?.data?.visit_modes) : Boolean(before?.modes),
       requests: list(requests, before?.requests),
       locked: refused ? `Planning visits: ${refusal(visits.reason, PLAN_ONLY)}` : !mayPlan ? (capability === "locked" ? PLAN_ONLY : NOT_YET) : null,
       failed: [visits, requests].some((one) => one.status === "rejected" && !isOff(one.reason) && !isPremiumRefusal(one.reason)),
@@ -313,7 +316,7 @@ export default function ProviderVisits() {
             <h2 className="font-display text-2xl text-equine-ink">Your visits</h2>
             {!planning && horses.length > 0 && <button type="button" className="btn-secondary" onClick={() => setPlanning(true)} data-testid="plan-visit-open">Plan a visit</button>}
           </div>
-          {planning && <PlanVisitForm horses={horses} category={OWN_CATEGORY[user?.role] || "other"} busy={acting !== null} saving={acting === "new-visit"} notice={notice?.id === "new-visit" ? notice.text : null} onPlan={planVisit} onClose={() => { setPlanning(false); clearNotice(); }} />}
+          {planning && <PlanVisitForm horses={horses} category={OWN_CATEGORY[user?.role] || "other"} modes={Boolean(state?.modes)} busy={acting !== null} saving={acting === "new-visit"} notice={notice?.id === "new-visit" ? notice.text : null} onPlan={planVisit} onClose={() => { setPlanning(false); clearNotice(); }} />}
           {visits.length === 0 && <p className="text-sm text-equine-inkMuted">No visits yet. Plan one, or accept a request.</p>}
           <ul className="space-y-4">
             {visits.map((visit) => (
