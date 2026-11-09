@@ -491,11 +491,14 @@ async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[s
     declare one, so it would refuse a barn owner or manager ending training on a horse they own. Barn owners,
     managers and admins are refused otherwise."""
     from core import leasee_grants
+    from core.barn_members import person_is_current  # call time: harnesses stub core modules
     if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
         return
-    if await leasee_grants.acts_as_owner(db, user, horse):
+    # As the trainer above: a suspended role or a closed account isn't current, whatever the owner standing says.
+    current = person_is_current(user)
+    if current and await leasee_grants.acts_as_owner(db, user, horse):
         return
-    raise HTTPException(403, END_MINOR if _is_owner(user, horse) else END_REFUSED)
+    raise HTTPException(403, END_MINOR if current and _is_owner(user, horse) else END_REFUSED)
 
 
 async def _may_end_staff_or_owner(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:

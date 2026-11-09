@@ -550,6 +550,13 @@ def test_a_trainer_no_longer_current_here_cannot_end_it_and_the_owner_still_can(
     assert ok(_end(client, accepted, "owner_tp", rid="tp-end-11a-owner"))["state"] == "ended"
 
 
+def test_an_owner_whose_role_is_suspended_cannot_end_it_and_isnt_called_a_minor(client, db, accepted):
+    db.users.update_one({"id": "owner_tp"}, {"$set": {"role_status": "suspended"}})   # still signs in
+    refused = _end(client, accepted, "owner_tp")
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED_11A
+    assert db.training_enrollments.find_one({"id": accepted["id"]})["state"] == "accepted"
+
+
 def test_a_former_owner_cannot_end_it(client, db, accepted):
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_other"}})
     refused = _end(client, accepted, "owner_tp")
