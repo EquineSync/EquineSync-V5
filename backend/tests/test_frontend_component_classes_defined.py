@@ -12,17 +12,18 @@ from pathlib import Path
 SRC = Path(__file__).resolve().parents[2] / "frontend" / "src"
 
 # Component-class families written by hand in CSS. Tailwind has no utilities with these names.
-COMPONENT_CLASS = re.compile(r"(?<![\w-])((?:btn|input)-[a-z0-9-]+|[a-z][a-z0-9]*-luxe)(?![\w-])")
+COMPONENT_CLASS = re.compile(r"(?<![\w-])((?:btn|input)-[a-z0-9]+(?:-[a-z0-9]+)*|[a-z][a-z0-9]*(?:-[a-z0-9]+)*-luxe)(?![\w-])")
 # String literals, skipping module specifiers (`from "input-otp"`, `require("…")`, `import("…")`) and attribute
 # values that are names rather than classes (test ids, ids, keys).
 LITERAL = re.compile(
-    r"""(?<![\w$])(?P<lead>(?:from\s+|require\(\s*|import\(\s*)|(?:testid|testId|id|name|htmlFor|key|role)\s*[=:]\s*)?"""
+    r"""(?<![\w$])(?P<lead>(?:from\s+|require\(\s*|import\(\s*)|(?:testid|testId|id|name|htmlFor|key|role)\s*[=:]\s*\{?\s*)?"""
     r"""(?:"(?P<d>[^"\n]*)"|`(?P<b>[^`]*)`|'(?P<s>[^'\n]*)')"""
 )
 
 
 def _defined_classes():
     css = "\n".join(path.read_text(encoding="utf-8") for path in SRC.rglob("*.css"))
+    css = re.sub(r"/\*.*?\*/", "", css, flags=re.S)  # a class named only in a comment is not defined
     return set(re.findall(r"\.([A-Za-z][\w-]*)", css))
 
 

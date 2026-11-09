@@ -470,6 +470,7 @@
     @apply rounded-lg px-3 py-2.5 border border-equine-hairline bg-white text-equine-ink placeholder:text-equine-inkMuted outline-none transition-colors duration-200;
   }
   .input-luxe:focus { border-color: var(--icy); box-shadow: 0 0 0 3px rgba(167,183,231,0.2); }
+  .input-luxe:disabled { opacity: 0.6; cursor: not-allowed; }
 }
 
 @layer base {
