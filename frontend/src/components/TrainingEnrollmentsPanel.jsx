@@ -108,9 +108,14 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
     { decision, ...(decision === "accept" ? { terms_version: row.terms_version } : {}) }, row,
     decision === "accept" ? "Accepted." : "Declined.");
 
+  // The last day offered first: today, but never before it starts (a proposal not begun yet ends on its first day) nor
+  // after its own end. The viewer's today is only a starting value; the backend checks the dates.
   const startEnding = (row) => {
+    let day = today();
+    if (day < row.effective_from) day = row.effective_from;
+    if (row.effective_to && day > row.effective_to) day = row.effective_to;
     setEnding(row.id);
-    setEndForm({ effective_to: row.effective_to && row.effective_to < today() ? row.effective_to : today(), reason: "" });
+    setEndForm({ effective_to: day, reason: "" });
   };
 
   const end = (event, row) => {
@@ -144,15 +149,18 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
         )}
         {item.state === "ended" && item.end_reason && <div className="text-[12px] mt-1">Ended: {item.end_reason}</div>}
         {item.state === "proposed" ? <Terms terms={item.terms} /> : (
-          <details className="mt-1 text-[12px]"><summary>Terms</summary><Terms terms={item.terms} /></details>
+          <details className="mt-1 text-[12px]"><summary className="min-h-[44px] flex items-center cursor-pointer">Terms</summary>
+            <Terms terms={item.terms} /></details>
         )}
         <div className="mt-2 flex flex-wrap gap-4 text-[13px]">
-          {can.decide && <>
+          {can.accept && (
             <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => decide(item, "accept")}
-              data-testid={`training-enrollment-accept-${item.id}`} aria-label={`Accept ${name}`}>Accept these terms</button>
+              data-testid={`training-enrollment-accept-${item.id}`} aria-label={`Accept these terms: ${name}`}>Accept these terms</button>
+          )}
+          {can.decline && (
             <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => decide(item, "decline")}
               data-testid={`training-enrollment-decline-${item.id}`} aria-label={`Decline ${name}`}>Decline</button>
-          </>}
+          )}
           {can.end && ending !== item.id && (
             <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => startEnding(item)}
               data-testid={`training-enrollment-end-${item.id}`} aria-label={`End ${name}`}>End</button>
@@ -194,13 +202,13 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
       )}
       {failed && (
         <p role="alert" className="text-[12px] mb-2">Training programs could not be loaded.{" "}
-          <button type="button" className="underline" onClick={load}>Try again</button></p>
+          <button type="button" className="underline min-h-[44px]" onClick={load}>Try again</button></p>
       )}
       {!failed && items.length === 0 && <p className="text-[12px] text-equine-inkMuted">No training programs for this horse yet.</p>}
       {live.length > 0 && <ul className="space-y-2" data-testid="training-enrollments-live">{live.map(row)}</ul>}
       {earlier.length > 0 && (
         <details className="mt-3 text-[12px]">
-          <summary>Earlier training ({earlier.length})</summary>
+          <summary className="min-h-[44px] flex items-center cursor-pointer">Earlier training ({earlier.length})</summary>
           <ul className="space-y-2 mt-2" data-testid="training-enrollments-earlier">{earlier.map(row)}</ul>
         </details>
       )}

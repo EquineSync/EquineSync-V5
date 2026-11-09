@@ -376,8 +376,10 @@ async def _respond(db, user, enrollment_id: str) -> Dict[str, Any]:
 
 async def _reads_as_owner_side(db, user, horse: Dict[str, Any]) -> bool:
     """Reads the horse's enrollments as its owner side. With ``TRAINING_FEATURES=enrollment_handover`` on, everyone
-    who may decide one (D1) may see it: anyone current here who reads as the horse's owner (leasee_grants: named, on its
-    owner record, a minor owner, or a minor owner's guardian through a link that stands). Otherwise the named owner."""
+    who may decide one (D1) may see it: anyone current here who reads as the horse's owner, as other owner-side reads
+    are decided (leasee_grants.reads_as_owner: named, on its owner record, a paying account linked to that record, a
+    minor owner, or a minor owner's guardian through a link that stands). They read the owner view, never staff
+    fields, and act only where ``acts_as_owner`` lets them. Otherwise the named owner."""
     from core import leasee_grants, training_features
     from core.barn_members import person_is_current  # call time: harnesses stub core modules
     if _is_owner(user, horse):
@@ -386,24 +388,28 @@ async def _reads_as_owner_side(db, user, horse: Dict[str, Any]) -> bool:
             and await leasee_grants.reads_as_owner(db, user, horse))
 
 
-async def _may_end(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+async def _may_end(db, user, row: Dict[str, Any], horse: Dict[str, Any], agrees: bool) -> bool:
     from core import training_features
-    check = (_may_end_owner_or_trainer if training_features.enabled(training_features.ENROLLMENT_HANDOVER)
-             else _may_end_staff_or_owner)
     try:
-        await check(db, user, row, horse)
+        if training_features.enabled(training_features.ENROLLMENT_HANDOVER):
+            await _may_end_owner_or_trainer(db, user, row, horse, agrees=agrees)
+        else:
+            await _may_end_staff_or_owner(db, user, row, horse)
     except HTTPException:
         return False
     return True
 
 
 async def enrollments_view(db, user, horse_id: str) -> Dict[str, Any]:
-    """The horse's enrollments, each with what this viewer may do with it now (``can``: decide, end), by the same
-    rules the routes apply, so a screen offers only what will be accepted."""
+    """The horse's enrollments, each with what this viewer may do with it now (``can``: accept, decline, end), by the
+    rules the routes apply on who may act, so a screen offers no one an action that isn't theirs. Whether this viewer
+    acts as the horse's owner is read once for the request. ``accept`` can still be refused for what has changed since
+    (the program archived, its trainer gone, the period over, a hand-over's start passed); the refusal says which."""
     te = _te()
     horse = await _horse(db, user, horse_id)
     staff = te.is_staff(user)
     owner_side = await _reads_as_owner_side(db, user, horse)
+    agrees = await _owner_agrees(db, user, horse)
     if not staff and not owner_side:
         raise HTTPException(404, "Horse not found")
     scope: Dict[str, Any] = {}
@@ -415,8 +421,12 @@ async def enrollments_view(db, user, horse_id: str) -> Dict[str, Any]:
     names = await _trainer_names(db, rows)
     items = []
     for r in rows:
-        can = {"decide": r["state"] == PROPOSED and await _decide_refusal(db, user, r, horse) is None,
-               "end": r["state"] in (PROPOSED, ACCEPTED) and await _may_end(db, user, r, horse)}
+        decides = r["state"] == PROPOSED and await _decide_refusal(db, user, r, horse, agrees=agrees) is None
+        # A hand-over the owner side has agreed to already (the owner side's own sending counts) waits for the trainer:
+        # its owner side may still decline, but accepting again is refused (already_accepted), so it isn't offered.
+        agreed = bool(r.get("handover_from_enrollment_id") and r.get("owner_accepted_at"))
+        can = {"accept": decides and not agreed, "decline": decides,
+               "end": r["state"] in (PROPOSED, ACCEPTED) and await _may_end(db, user, r, horse, agrees)}
         items.append({**enrollment_view(r, staff=staff, trainer_names=names), "can": can})
     return {"horse_id": horse["id"], "items": items,
             "note": "Enrollment is not ownership. Nothing here charges or changes a fee."}
@@ -497,13 +507,15 @@ async def propose_enrollment(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     return await _respond(db, user, row["id"])
 
 
-async def _decide_refusal(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> Optional[HTTPException]:
+async def _decide_refusal(db, user, row: Dict[str, Any], horse: Dict[str, Any],
+                          agrees: Optional[bool] = None) -> Optional[HTTPException]:
     """Why this person may not accept or decline ``row``, or None when they may (see ``decide_enrollment``). One rule
-    for the decision route and for what the enrollment list offers them."""
+    for the decision route and for what the enrollment list offers them. ``agrees``: ``_owner_agrees`` already read
+    for this request (the list reads it once, as leasee_grants.owner_standing asks)."""
     from core import billing_age, training_features
     from core.barn_members import person_is_current  # call time: harnesses stub core modules
     if row.get("handover_from_enrollment_id") or training_features.enabled(training_features.ENROLLMENT_HANDOVER):
-        if not await _owner_agrees(db, user, horse):
+        if not (agrees if agrees is not None else await _owner_agrees(db, user, horse)):
             return HTTPException(403, DECIDE_MINOR if person_is_current(user) and _is_owner(user, horse) else DECIDE_REFUSED)
         return None
     if not _is_owner(user, horse):
@@ -572,7 +584,8 @@ END_MINOR = ("A minor can't end this as an owner. Ask your guardian, or ask the 
              "it's wrong.")
 
 
-async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:
+async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[str, Any],
+                                    agrees: Optional[bool] = None) -> None:
     """Founder item 11a (lead session, 8 Nov 2026 ~22:29Z): "only an owner or trainer currently assigned".
 
     The enrollment's own trainer while they are a current trainer here (TRAINER_ROLES, so a manager who is the
@@ -587,8 +600,9 @@ async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[s
     if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
         return
     # As the trainer above: a suspended role or a closed account isn't current, whatever the owner standing says.
+    # ``agrees``: the same question (_owner_agrees: current, and acting as owner), when the caller has asked it already.
     current = person_is_current(user)
-    if current and await leasee_grants.acts_as_owner(db, user, horse):
+    if (agrees if agrees is not None else current and await leasee_grants.acts_as_owner(db, user, horse)):
         return
     raise HTTPException(403, END_MINOR if current and _is_owner(user, horse) else END_REFUSED)
 

@@ -112,37 +112,77 @@ def _listed(client, user, horse="h1"):
 def test_whoever_may_decide_may_see_the_list_and_is_offered_the_decision(client, db, switch, person):
     enr = _kid_horse(client, db, person)
     items = ok(_listed(client, "parent_tp", horse="h4"))["items"]
-    assert [i["id"] for i in items] == [enr["id"]] and items[0]["can"] == {"decide": True, "end": True}
+    assert [i["id"] for i in items] == [enr["id"]] and items[0]["can"] == {"accept": True, "decline": True, "end": True}
     kid = ok(_listed(client, "kid_tp", horse="h4"))["items"]   # a minor owner reads, and isn't offered what they can't do
-    assert kid[0]["can"] == {"decide": False, "end": False}
+    assert kid[0]["can"] == {"accept": False, "decline": False, "end": False}
 
 
 def test_the_trainer_is_offered_end_and_not_the_decision(client, db, switch):
     enr = _proposed(client)
     item = ok(_listed(client, "trainer_tp"))["items"][0]
-    assert item["id"] == enr["id"] and item["can"] == {"decide": False, "end": True}
+    assert item["id"] == enr["id"] and item["can"] == {"accept": False, "decline": False, "end": True}
     other = ok(_listed(client, "trainer_2"))["items"][0]   # not this enrollment's trainer
-    assert other["can"] == {"decide": False, "end": False}
+    assert other["can"] == {"accept": False, "decline": False, "end": False}
 
 
 def test_a_decided_enrollment_offers_no_decision(client, db, switch):
     enr = ok(decide(client, _proposed(client)))
     item = ok(_listed(client, "owner_tp"))["items"][0]
-    assert item["state"] == "accepted" and item["can"] == {"decide": False, "end": True}
+    assert item["state"] == "accepted" and item["can"] == {"accept": False, "decline": False, "end": True}
     ok(client.post(f"/api/training-enrollments/{enr['id']}/end", headers=h("owner_tp"), json={
         "request_id": "tp-end-d", "version": enr["version"], "effective_to": "2026-12-31", "reason": "Done"}))
-    assert ok(_listed(client, "owner_tp"))["items"][0]["can"] == {"decide": False, "end": False}
+    assert ok(_listed(client, "owner_tp"))["items"][0]["can"] == {"accept": False, "decline": False, "end": False}
 
 
 def test_a_lessee_still_cannot_read_the_list(client, db, switch, person):
-    person("tenant_tp", "rider")
+    person("tenant_tp", "rider")   # an active lease, as the decision test's
+    db.horse_access_grants.insert_one({"id": "lease_h1", "barn_id": BARN, "horse_id": "h1", "grant_type": "lessee",
+                                       "grantee_user_id": "tenant_tp", "status": "active", "scope": ["read", "request"],
+                                       "ends_at": "2099-12-31T00:00:00+00:00"})
     db.horses.update_one({"id": "h1"}, {"$set": {"lessee_user_ids": ["tenant_tp"]}})
     _proposed(client)
     assert _listed(client, "tenant_tp").status_code == 404
+
+
+def test_an_owner_sent_hand_over_is_offered_to_its_owner_side_to_decline_not_to_accept_again(client, db, switch):
+    old = ok(decide(client, _proposed(client)))
+    target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
+    new = ok(client.post(f"/api/training-enrollments/{old['id']}/handover", headers=h("owner_tp"), json={
+        "request_id": "tp-ho-d1", "version": old["version"], "program_id": target["id"],
+        "terms_version": target["terms_version"], "effective_from": "2099-01-01", "reason": "Moving to jumping"}))["to"]
+    item = next(i for i in ok(_listed(client, "owner_tp"))["items"] if i["id"] == new["id"])
+    assert item["can"] == {"accept": False, "decline": True, "end": True}   # the owner side agreed by sending it
+    assert code(decide(client, new, rid="tp-dec-again")) == "already_accepted"   # what accepting again would meet
+
+
+def test_an_owner_side_reader_sees_the_owner_view_never_staff_fields(client, db, switch, person):
+    _kid_horse(client, db, person)
+    item = ok(_listed(client, "parent_tp", horse="h4"))["items"][0]
+    for staff_field in ("trainer_user_id", "proposed_by_user_id", "decided_by_user_id", "ended_by_user_id",
+                        "owner_accepted_by_user_id", "trainer_accepted_by_user_id"):
+        assert staff_field not in item
+    assert item["trainer_name"]
+
+
+def test_a_guardian_whose_link_was_revoked_neither_reads_nor_decides(client, db, switch, person):
+    enr = _kid_horse(client, db, person)
+    link = db.guardian_links.find_one({"student_profile_id": "stu_kid", "guardian_user_id": "parent_tp"})
+    revoked = client.post(f"/api/student-profiles/stu_kid/guardian-links/{link['id']}/revoke", headers=h("manager_tp"),
+                          json={"reason": "Synthetic recorded revoke"})
+    assert revoked.status_code == 200, revoked.text
+    assert _listed(client, "parent_tp", horse="h4").status_code == 404
+    refused = decide(client, enr, rid="tp-dec-revoked", user="parent_tp")
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED
+
+
+def test_a_suspended_guardian_cannot_read_the_list(client, db, switch, person):
+    _kid_horse(client, db, person)
+    db.users.update_one({"id": "parent_tp"}, {"$set": {"role_status": "suspended"}})
+    assert _listed(client, "parent_tp", horse="h4").status_code == 404
 
 
 def test_with_the_switch_off_only_the_named_owner_reads_as_owner(client, db, monkeypatch, person):
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
     _kid_horse(client, db, person)
     assert _listed(client, "parent_tp", horse="h4").status_code == 404
-    assert ok(_listed(client, "kid_tp", horse="h4"))["items"][0]["can"] == {"decide": False, "end": False}
+    assert ok(_listed(client, "kid_tp", horse="h4"))["items"][0]["can"] == {"accept": False, "decline": False, "end": False}

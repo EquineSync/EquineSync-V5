@@ -12,11 +12,11 @@ const TERMS = { name: "Five-day flat program", discipline: "Dressage", update_ca
                 commitment: { sessions_per_week: 5, days: ["mon", "tue"] },
                 exception_policy: "A session the trainer cancels is made up within the week." };
 const proposed = { id: "ten_1", version: 1, state: "proposed", terms: TERMS, terms_version: 3, trainer_name: "Tess",
-                   effective_from: "2099-01-01", effective_to: null, can: { decide: true, end: true } };
+                   effective_from: "2099-01-01", effective_to: null, can: { accept: true, decline: true, end: true } };
 const running = { ...proposed, id: "ten_2", state: "accepted", decided_at: "2026-11-01T00:00:00+00:00",
-                  can: { decide: false, end: true } };
+                  can: { accept: false, decline: false, end: true } };
 const ended = { ...proposed, id: "ten_3", state: "ended", decided_at: "2026-10-01T00:00:00+00:00",
-                end_reason: "Season over", can: { decide: false, end: false } };
+                end_reason: "Season over", can: { accept: false, decline: false, end: false } };
 const NOTE = "Enrollment is not ownership. Nothing here charges or changes a fee.";
 
 const listing = (items) => api.get.mockResolvedValue({ data: { horse_id: "h1", items, note: NOTE } });
@@ -50,7 +50,7 @@ test("a decline sends no terms version", async () => {
 });
 
 test("only what the backend says this viewer may do is offered", async () => {
-  listing([{ ...proposed, can: { decide: false, end: true } }, { ...running, can: { decide: false, end: false } }]);
+  listing([{ ...proposed, can: { accept: false, decline: false, end: true } }, { ...running, can: { accept: false, decline: false, end: false } }]);
   render(<TrainingEnrollmentsPanel horseId="h1" />);
   await screen.findByTestId("training-enrollment-ten_1");
   expect(screen.queryByTestId("training-enrollment-accept-ten_1")).toBeNull();
@@ -95,14 +95,40 @@ test("a network failure keeps the same request for the retry; a refusal makes th
 });
 
 test("a hand-over names the training it moves from and whose agreement it waits on", async () => {
+  // The owner side sent it, so agreed by sending: it may still decline, and isn't offered Accept again.
   const handover = { ...proposed, id: "ten_4", handover_from_enrollment_id: "ten_2", handover_reason: "Moving to jumping",
-                     terms: { ...TERMS, name: "Jumping program" }, owner_accepted_at: "2026-11-09T00:00:00+00:00" };
+                     terms: { ...TERMS, name: "Jumping program" }, owner_accepted_at: "2026-11-09T00:00:00+00:00",
+                     can: { accept: false, decline: true, end: true } };
   listing([running, handover]);
   render(<TrainingEnrollmentsPanel horseId="h1" />);
   const item = await screen.findByTestId("training-enrollment-ten_4");
   expect(within(item).getByTestId("training-enrollment-handover-ten_4"))
     .toHaveTextContent("Hand-over from Five-day flat program. Reason: Moving to jumping");
   expect(within(item).getByText("waiting for the trainer")).toBeInTheDocument();
+  expect(screen.queryByTestId("training-enrollment-accept-ten_4")).toBeNull();
+  expect(screen.getByTestId("training-enrollment-decline-ten_4")).toBeInTheDocument();
+});
+
+test("End on a proposal that hasn't started yet offers its first day, never a day before it", async () => {
+  listing([{ ...proposed, effective_from: "2099-01-01", effective_to: "2099-06-30" }]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-end-ten_1"));
+  expect(screen.getByTestId("training-enrollment-end-date")).toHaveValue("2099-01-01");
+});
+
+test("End on training whose last day has passed offers that last day", async () => {
+  listing([{ ...running, effective_from: "2020-01-01", effective_to: "2020-06-30" }]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-end-ten_2"));
+  expect(screen.getByTestId("training-enrollment-end-date")).toHaveValue("2020-06-30");
+});
+
+test("the accessible names start with the words on the buttons", async () => {
+  listing([proposed]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  expect(await screen.findByRole("button", { name: /^Accept these terms/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Decline/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^End/ })).toBeInTheDocument();
 });
 
 test("earlier training sits apart, and an ended one says why", async () => {
