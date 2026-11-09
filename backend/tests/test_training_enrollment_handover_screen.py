@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import pytest
 
+from core import training_programs as tp
 from tests.test_training_enrollment_handover import REFUSED, _hand, _row, _trainer, running, switch  # noqa: F401
 from tests.test_training_programs import BARN, ROLES, code, db, decide, h, ok, on, person, program, propose  # noqa: F401
 
@@ -86,12 +87,75 @@ def test_the_receiving_trainer_is_offered_their_answer_until_they_give_it(client
     assert _flags(client, "trainer_2", new["id"]) == {"handover": False, "trainer_accept": False, "trainer_decline": True}
 
 
-def test_a_suspended_receiving_trainer_is_offered_nothing(client, db, running):
+def test_a_suspended_receiving_trainer_is_offered_nothing_the_route_would_refuse(client, db, running):
     old, target = running
     new = ok(_hand(client, old, target, "owner_tp"))["to"]
     db.users.update_one({"id": "trainer_2"}, {"$set": {"role_status": "suspended"}})
-    assert ok(client.get("/api/horses/h1/training-enrollments", headers=h("owner_tp")))["items"]   # still listed
-    assert _flags(client, "owner_tp", new["id"]) == {"handover": False, "trainer_accept": False, "trainer_decline": False}
+    assert _flags(client, "trainer_2", new["id"]) == {"handover": False, "trainer_accept": False, "trainer_decline": False}
+    assert _trainer(client, new).status_code == 403
+    assert _trainer(client, new, decision="decline", rid="tp-hd-dec").status_code == 403
+
+
+def test_a_finished_hand_over_asks_its_trainer_nothing_more(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    ok(_trainer(client, new))   # both sides have agreed: it runs
+    assert _row(db, new["id"])["state"] == "accepted"
+    assert _flags(client, "trainer_2", new["id"]) == {"handover": True, "trainer_accept": False, "trainer_decline": False}
+
+
+def test_a_plain_proposal_offers_its_trainer_no_hand_over_answer(client, db, switch):
+    enr = ok(propose(client, ok(program(client))))
+    assert _flags(client, "trainer_tp", enr["id"]) == {"handover": False, "trainer_accept": False, "trainer_decline": False}
+
+
+def test_a_suspended_trainer_is_not_offered_a_hand_over_of_their_own_training(client, db, running):
+    old, _ = running
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"role_status": "suspended"}})
+    assert _flags(client, "trainer_tp", old["id"])["handover"] is False
+    assert _options(client, old, "trainer_tp").status_code == 403
+
+
+def _barn_today(monkeypatch, today):
+    async def barn_today(db_, barn_id):
+        return today
+    monkeypatch.setattr(tp, "_today", barn_today)
+
+
+@pytest.mark.parametrize("ends, offered", [("2099-01-08", False), ("2099-01-09", True), ("2099-01-10", True)])
+def test_training_that_ended_before_yesterday_can_no_longer_be_handed_over(client, db, running, monkeypatch, ends, offered):
+    # A hand-over starts today or later and ends the old training the day before, inside its own dates, so one that
+    # ended before yesterday has no day left to hand over from; it is still "accepted" until someone ends it.
+    old, target = running
+    _barn_today(monkeypatch, "2099-01-10")
+    db.training_enrollments.update_one({"id": old["id"]}, {"$set": {"effective_to": ends}})
+    assert _flags(client, "owner_tp", old["id"])["handover"] is offered
+    if offered:
+        assert [i["id"] for i in ok(_options(client, old))["items"]] == [target["id"]]
+        assert ok(_hand(client, {**old, "version": _row(db, old["id"])["version"]}, target, "owner_tp",
+                        effective_from="2099-01-10"))
+    else:
+        assert code(_options(client, old)) == "period_over"
+        assert _hand(client, {**old, "version": _row(db, old["id"])["version"]}, target, "owner_tp",
+                     effective_from="2099-01-10").status_code == 422
+
+
+def test_a_waiting_hand_over_whose_start_passed_or_that_was_declined_holds_no_place(client, db, running, monkeypatch):
+    old, target = running
+    hacking = ok(program(client, rid="tp-prog-hack", user="trainer_2", name="Hacking program"))
+    riding = ok(program(client, rid="tp-prog-ride", user="trainer_2", name="Riding program"))
+    ok(_hand(client, old, hacking, "owner_tp", rid="tp-ho-hack"))                       # its start, 1 Jan 2099, passes
+    declined = ok(_hand(client, old, riding, "owner_tp", rid="tp-ho-ride"))["to"]
+    ok(_trainer(client, declined, decision="decline", rid="tp-hd-ride"))
+    _barn_today(monkeypatch, "2099-01-02")
+    assert [i["id"] for i in ok(_options(client, old))["items"]] == [target["id"], hacking["id"], riding["id"]]
+
+
+def test_another_barns_program_is_never_offered(client, db, running):
+    old, target = running
+    copy = db.training_programs.find_one({"id": target["id"]}, {"_id": 0})
+    db.training_programs.insert_one({**copy, "id": "tp_other_barn", "barn_id": "barn_other"})   # trainer_2 works there too
+    assert [i["id"] for i in ok(_options(client, old))["items"]] == [target["id"]]
 
 
 # ---------------------------------------------------------------- the sender withdraws (L4)
@@ -118,6 +182,27 @@ def test_a_sender_who_is_no_longer_a_current_trainer_cannot_withdraw(client, db,
     new = ok(_hand(client, old, target, "trainer_tp"))["to"]
     db.users.update_one({"id": "trainer_tp"}, {"$set": {"role_status": "suspended"}})
     assert _end(client, new, "trainer_tp").status_code == 403
+
+
+def test_the_sender_cannot_end_the_hand_over_once_it_runs(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    fin = ok(_trainer(client, new))
+    ok(decide(client, fin))   # the owner agrees too: it runs in trainer_2's program
+    assert _row(db, new["id"])["state"] == "accepted"
+    assert _end(client, {**new, "version": _row(db, new["id"])["version"]}, "trainer_tp").status_code == 403
+
+
+def test_a_trainer_who_sent_it_as_the_owner_withdraws_only_while_still_the_owner(client, db, running, person):
+    # A trainer who also owns the horse sends as its owner (_handover_sender asks the owner side first). After the
+    # horse is sold they are neither its owner nor the trainer it moves from, so L4's sender right isn't theirs.
+    old, target = running
+    person("coach_owner", "trainer")
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "coach_owner"}})
+    new = ok(_hand(client, old, target, "coach_owner"))["to"]
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_tp"}})
+    assert _end(client, new, "coach_owner").status_code == 403
+    assert _row(db, new["id"])["state"] == "proposed"
 
 
 @pytest.mark.parametrize("user", ["manager_tp", "trainer_2_outsider"])

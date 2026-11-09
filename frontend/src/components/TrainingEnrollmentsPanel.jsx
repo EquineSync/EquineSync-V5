@@ -32,6 +32,13 @@ const today = () => {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 };
 
+// The day after a YYYY-MM-DD day, read as a calendar day (no time zone).
+const dayAfter = (day) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  return d.toISOString().slice(0, 10);
+};
+
 const period = (item) => (item.effective_to ? `${item.effective_from} to ${item.effective_to}` : `from ${item.effective_from}`);
 
 // Whose agreement it waits on: a hand-over needs the owner side and the trainer it moves to, in either order.
@@ -132,7 +139,8 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
       return;
     }
     send(`end-${row.id}-${endForm.effective_to}-${endForm.reason.trim()}`, "end",
-      { effective_to: endForm.effective_to, reason: endForm.reason.trim() }, row, "Ended.");
+      { effective_to: endForm.effective_to, reason: endForm.reason.trim() }, row,
+      row.state === "proposed" ? "Withdrawn." : "Ended.");
   };
 
   // D2: the receiving trainer's answer, for their side of a hand-over.
@@ -141,10 +149,15 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
     decision === "accept" ? "Accepted into your program." : "Declined.");
 
   // D2: hand running training over to another program. The programs offered, with their terms, come from the backend.
+  // The first start offered: today, but never before the day after the current training began (the old one ends the
+  // day before the new one starts, inside its own dates). The backend checks the dates by the barn's calendar.
+  const firstStart = (row) => (today() > row.effective_from ? today() : dayAfter(row.effective_from));
+  const closeHanding = () => { optionsFor.current += 1; setHanding(null); };   // an answer still on its way is dropped
+
   const startHanding = (row) => {
     setEnding(null);
     setHanding(row.id);
-    setHandForm({ program_id: "", effective_from: today(), effective_to: "", reason: "" });
+    setHandForm({ program_id: "", effective_from: firstStart(row), effective_to: "", reason: "" });
     setOptions(null);
     const asked = (optionsFor.current += 1);   // a slower answer for a form since reopened is dropped
     api.get(`/training-enrollments/${encodeURIComponent(row.id)}/handover-options`)
@@ -175,6 +188,9 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
     const state = stateOf(item);
     const from = item.handover_from_enrollment_id ? byId[item.handover_from_enrollment_id] : null;
     const can = item.can || {};
+    // On a proposal not yet running, whoever may decline it says no with Decline; End, read as Withdraw, is for
+    // someone with no Decline there (the trainer who sent a hand-over, or who proposed it).
+    const waiting = item.state === "proposed";
     return (
       <li key={item.id} className="rounded border border-equine-hairline p-3 text-[13px]" data-testid={`training-enrollment-${item.id}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -216,15 +232,15 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
             <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => startHanding(item)}
               data-testid={`training-enrollment-handover-start-${item.id}`} aria-label={`Hand over ${name}`}>Hand over</button>
           )}
-          {can.end && ending !== item.id && (
+          {can.end && ending !== item.id && !(waiting && (can.decline || can.trainer_decline)) && (
             <button type="button" className="underline min-h-[44px]" disabled={busy}
-              onClick={() => { setHanding(null); startEnding(item); }}
+              onClick={() => { closeHanding(); startEnding(item); }}
               data-testid={`training-enrollment-end-${item.id}`}
               aria-label={`${item.state === "proposed" ? "Withdraw" : "End"} ${name}`}>
               {item.state === "proposed" ? "Withdraw" : "End"}</button>
           )}
         </div>
-        {handing === item.id && (
+        {handing === item.id && can.handover && (
           <form onSubmit={(event) => handOver(event, item)} className="mt-2 flex flex-col gap-2 text-[13px]"
             data-testid={`training-enrollment-handover-form-${item.id}`}>
             {options === null && <p className="text-[12px] text-equine-inkMuted">Loading the programs it could move to…</p>}
@@ -253,7 +269,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
             <div className="flex flex-wrap items-end gap-2">
               <label className="flex flex-col">
                 <span className="text-[12px]">Starts</span>
-                <input type="date" value={handForm.effective_from} disabled={busy}
+                <input type="date" value={handForm.effective_from} min={firstStart(item)} disabled={busy}
                   onChange={(e) => setHandForm((f) => ({ ...f, effective_from: e.target.value }))}
                   className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-handover-from" />
               </label>
@@ -273,7 +289,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
             <div className="flex flex-wrap gap-4">
               <button type="submit" className="underline min-h-[44px]" disabled={busy || !options?.length}
                 data-testid="training-enrollment-handover-submit">Send the hand-over</button>
-              <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => setHanding(null)}>Not now</button>
+              <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={closeHanding}>Not now</button>
             </div>
           </form>
         )}

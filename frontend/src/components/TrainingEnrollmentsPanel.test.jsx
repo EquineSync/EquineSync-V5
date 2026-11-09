@@ -110,7 +110,7 @@ test("a hand-over names the training it moves from and whose agreement it waits 
 });
 
 test("End on a proposal that hasn't started yet offers its first day, never a day before it", async () => {
-  listing([{ ...proposed, effective_from: "2099-01-01", effective_to: "2099-06-30" }]);
+  listing([{ ...proposed, effective_from: "2099-01-01", effective_to: "2099-06-30", can: { end: true } }]);
   render(<TrainingEnrollmentsPanel horseId="h1" />);
   await userEvent.click(await screen.findByTestId("training-enrollment-end-ten_1"));
   expect(screen.getByTestId("training-enrollment-end-date")).toHaveValue("2099-01-01");
@@ -142,11 +142,11 @@ test("End on training whose last day has passed offers that last day", async () 
 test("the accessible names start with the words on the buttons", async () => {
   listing([proposed, { ...running, can: { end: true, handover: true } },
            { ...proposed, id: "ten_5", handover_from_enrollment_id: "ten_2",
-             can: { trainer_accept: true, trainer_decline: true } }]);
+             can: { trainer_accept: true, trainer_decline: true } }, { ...proposed, id: "ten_8", can: { end: true } }]);
   render(<TrainingEnrollmentsPanel horseId="h1" />);
   expect(await screen.findByRole("button", { name: /^Accept these terms/ })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: /^Decline Five/ })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /^Withdraw/ })).toHaveTextContent(/^Withdraw$/);   // ten_1 hasn't run
+  expect(screen.getByRole("button", { name: /^Withdraw/ })).toHaveTextContent(/^Withdraw$/);   // ten_8 hasn't run
   expect(screen.getByRole("button", { name: /^End/ })).toHaveTextContent(/^End$/);             // ten_2 runs
   expect(screen.getByRole("button", { name: /^Hand over/ })).toHaveTextContent(/^Hand over$/);
   expect(screen.getByRole("button", { name: /^Accept into my program/ })).toBeInTheDocument();
@@ -183,7 +183,8 @@ test("a list that couldn't load says so and offers a retry", async () => {
 const JUMPING = { ...TERMS, name: "Jumping program", discipline: "Show jumping",
                   exception_policy: "A missed session is not made up." };
 const option = { id: "tp_9", terms_version: 7, terms: JUMPING, trainer_name: "Jo" };
-const handing = { ...running, can: { accept: false, decline: false, end: true, handover: true } };
+const handing = { ...running, effective_from: "2020-01-01",
+                  can: { accept: false, decline: false, end: true, handover: true } };
 const viewerToday = () => {
   const d = new Date();
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -249,6 +250,42 @@ test("a hand-over sends its end date and needs a reason", async () => {
                                                     reason: "Spring jumping" });
 });
 
+test("a hand-over of training that began today is offered from tomorrow, never before", async () => {
+  const d = new Date(`${viewerToday()}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + 1);
+  const tomorrow = d.toISOString().slice(0, 10);
+  serve([{ ...handing, effective_from: viewerToday() }], [option]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  expect(screen.getByTestId("training-enrollment-handover-from")).toHaveValue(tomorrow);
+  expect(screen.getByTestId("training-enrollment-handover-from")).toHaveAttribute("min", tomorrow);
+});
+
+test("a refused hand-over closes the form once the list no longer offers it", async () => {
+  let offered = true;
+  api.get.mockImplementation((url) => Promise.resolve(url.endsWith("/handover-options")
+    ? { data: { items: [option] } }
+    : { data: { items: [{ ...handing, can: { ...handing.can, handover: offered } }], note: NOTE } }));
+  api.post.mockImplementation(() => { offered = false; return Promise.reject(refusedWith(409, { code: "not_running", message: "Only training that is running can be handed over." })); });
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-option-tp_9"));
+  fill("training-enrollment-handover-reason", "Moving to jumping");
+  await userEvent.click(screen.getByTestId("training-enrollment-handover-submit"));
+  expect(await screen.findByText("Only training that is running can be handed over.")).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByTestId("training-enrollment-handover-form-ten_2")).toBeNull());
+});
+
+test("an answer arriving after Not now says nothing", async () => {
+  const pending = [];
+  serve([handing], () => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  await userEvent.click(screen.getByText("Not now"));
+  await act(async () => { pending[0].reject(refusedWith(409, { code: "changed", message: "This record changed." })); });
+  expect(screen.queryByTestId("training-enrollments-notice")).toBeNull();
+});
+
 test("with nowhere to move it the form says so and can't be sent", async () => {
   serve([handing], []);
   render(<TrainingEnrollmentsPanel horseId="h1" />);
@@ -262,7 +299,21 @@ test("a refused options list shows the backend's words", async () => {
   render(<TrainingEnrollmentsPanel horseId="h1" />);
   await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
   expect(await screen.findByText("Only training that is running can be handed over.")).toBeInTheDocument();
+  expect(screen.queryByText(/Loading the programs/)).toBeNull();
   expect(screen.getByTestId("training-enrollment-handover-submit")).toBeDisabled();
+});
+
+test("a slower refusal for a form since reopened says nothing over the new one", async () => {
+  const pending = [];
+  serve([handing], () => new Promise((resolve, reject) => pending.push({ resolve, reject })));
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  await userEvent.click(screen.getByText("Not now"));
+  await userEvent.click(screen.getByTestId("training-enrollment-handover-start-ten_2"));
+  await act(async () => { pending[1].resolve({ data: { items: [option] } }); });
+  await act(async () => { pending[0].reject(refusedWith(409, { code: "changed", message: "This record changed." })); });
+  expect(screen.getByTestId("training-enrollment-handover-option-tp_9")).toBeInTheDocument();
+  expect(screen.queryByTestId("training-enrollments-notice")).toBeNull();
 });
 
 test("a slower answer for a form since reopened doesn't replace the new one", async () => {
@@ -319,6 +370,16 @@ test("the receiving trainer's decline sends no terms version, and an agreed trai
   expect(api.post.mock.calls[0][1]).not.toHaveProperty("terms_version");
 });
 
+test.each([
+  ["the owner side", { accept: true, decline: true, end: true }, "training-enrollment-decline-ten_7"],
+  ["the receiving trainer", { end: true, trainer_accept: true, trainer_decline: true }, "training-enrollment-trainer-decline-ten_7"],
+])("%s says no to a waiting hand-over with Decline, not Withdraw", async (_who, can, decline) => {
+  serve([running, { ...arriving, can }], []);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  expect(await screen.findByTestId(decline)).toBeInTheDocument();
+  expect(screen.queryByTestId("training-enrollment-end-ten_7")).toBeNull();
+});
+
 test("the sender withdraws a waiting hand-over through End, which says Withdraw", async () => {
   serve([running, { ...arriving, can: { end: true } }], []);
   render(<TrainingEnrollmentsPanel horseId="h1" />);
@@ -330,4 +391,5 @@ test("the sender withdraws a waiting hand-over through End, which says Withdraw"
   await userEvent.click(screen.getByTestId("training-enrollment-end-submit"));
   await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
   expect(api.post.mock.calls[0][0]).toBe("/training-enrollments/ten_7/end");
+  expect(await screen.findByTestId("training-enrollments-notice")).toHaveTextContent("Withdrawn.");
 });

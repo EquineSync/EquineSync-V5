@@ -424,6 +424,12 @@ async def enrollments_view(db, user, horse_id: str) -> Dict[str, Any]:
     uid = user.get("id")
     trainer_here = bool(uid) and await _trainer_current(db, user, uid)   # read once, as ``agrees`` is
     handovers_on = training_features.enabled(training_features.ENROLLMENT_HANDOVER)
+    hand_today = None   # the barn's date, read only when something running could be handed over
+    if handovers_on and any(r["state"] == ACCEPTED for r in rows):
+        try:
+            hand_today = await _today(db, horse["barn_id"])
+        except HTTPException:   # sending would be refused for the same unread date, so nothing is offered
+            hand_today = None
     items = []
     for r in rows:
         decides = r["state"] == PROPOSED and await _decide_refusal(db, user, r, horse, agrees=agrees) is None
@@ -435,7 +441,8 @@ async def enrollments_view(db, user, horse_id: str) -> Dict[str, Any]:
         receiving = (bool(r.get("handover_from_enrollment_id")) and r["state"] == PROPOSED and bool(uid)
                      and uid == r.get("trainer_user_id") and trainer_here)
         # Running training may be handed over by the owner side or its own current trainer (_handover_sender).
-        hands_over = (handovers_on and r["state"] == ACCEPTED
+        # Not once its own end is too far back for any hand-over to end it inside its dates (_still_hands_over).
+        hands_over = (handovers_on and r["state"] == ACCEPTED and _still_hands_over(r, hand_today)
                       and (agrees or (bool(uid) and uid == r.get("trainer_user_id") and trainer_here)))
         can = {"accept": decides and not agreed, "decline": decides,
                "end": r["state"] in (PROPOSED, ACCEPTED) and await _may_end(db, user, r, horse, agrees),
@@ -598,14 +605,26 @@ END_MINOR = ("A minor can't end this as an owner. Ask your guardian, or ask the 
              "it's wrong.")
 
 
-async def _withdraws_handover(db, user, row: Dict[str, Any], trainer_here: Optional[bool] = None) -> bool:
-    """The trainer who sent a hand-over may withdraw it while it waits (lead, 9 Nov 2026, L4), as long as they are a
-    current trainer here. (The owner side withdraws as the owner side; the receiving trainer as that row's trainer.)
-    ``trainer_here``: ``_trainer_current`` for this person, when the caller has asked it already."""
+async def _withdraws_handover(db, user, row: Dict[str, Any]) -> bool:
+    """The trainer who sent a hand-over may withdraw it while it waits (lead, 9 Nov 2026, L4): the person who sent it,
+    being the trainer of the training it moves from, while a current trainer here. Someone who sent it as the owner side
+    withdraws as the owner side, only while they still are one; the receiving trainer as that row's trainer."""
     if not (row.get("state") == PROPOSED and row.get("handover_from_enrollment_id") and user.get("id")
             and user["id"] == row.get("proposed_by_user_id")):
         return False
-    return trainer_here if trainer_here is not None else await _trainer_current(db, user, user["id"])
+    source = await db[ENROLLMENTS].find_one({"id": row["handover_from_enrollment_id"], "barn_id": row["barn_id"]},
+                                            {"_id": 0, "trainer_user_id": 1})
+    return bool(source) and source.get("trainer_user_id") == user["id"] and await _trainer_current(db, user, user["id"])
+
+
+def _still_hands_over(row: Dict[str, Any], today: Optional[str]) -> bool:
+    """Running training can still be handed over on the barn's ``today``: a start from today on can end it inside its
+    own dates (``_handover_end``), which holds unless it ended before yesterday. No date read, nothing offered."""
+    from datetime import timedelta
+    if not today:
+        return False
+    yesterday = (date.fromisoformat(today) - timedelta(days=1)).isoformat()
+    return not row.get("effective_to") or row["effective_to"] >= yesterday
 
 
 async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[str, Any],
@@ -962,10 +981,16 @@ async def handover_options(db, user, enrollment_id: str) -> Dict[str, Any]:
     await _handover_sender(db, user, row, horse)
     if row["state"] != ACCEPTED:
         raise te._changed("not_running", "Only training that is running can be handed over.")
+    today = await _today(db, row["barn_id"])
+    if not _still_hands_over(row, today):
+        raise te._changed("period_over", "This training has already ended, so it can't be handed over.")
     programs = await db[PROGRAMS].find({"barn_id": row["barn_id"], "status": "active", "id": {"$ne": row["program_id"]}},
                                        {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(200)
+    # A waiting hand-over whose start has passed holds no place: sending closes it first (_close_passed_handovers).
     held = {r["program_id"] for r in await db[ENROLLMENTS].find(
-        {"barn_id": row["barn_id"], "horse_id": row["horse_id"], "live_key": "live"}, {"_id": 0, "program_id": 1}).to_list(200)}
+        {"barn_id": row["barn_id"], "horse_id": row["horse_id"], "live_key": "live"},
+        {"_id": 0, "program_id": 1, "state": 1, "handover_from_enrollment_id": 1, "effective_from": 1}).to_list(200)
+        if not (r["state"] == PROPOSED and r.get("handover_from_enrollment_id") and r["effective_from"] < today)}
     trainers = await members(db, row["barn_id"], TRAINER_ROLES, only=sorted({p["trainer_user_id"] for p in programs}))
     names = await _trainer_names(db, programs)
     return {"enrollment_id": row["id"], "items": [
