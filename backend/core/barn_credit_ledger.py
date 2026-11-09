@@ -37,6 +37,10 @@ Slice B2 (lead, 2 Nov):
   for good leaves that credit frozen. A billing person (never the payer) may release the hold, with a reason and a
   record, once no attempt has run for CLAWBACK_LEASE_MINUTES. Applications it already unwound stay
   unwound; repeating the clawback holds the credit again.
+* ``give_back_abandoned`` (FU-FIN-05, lead 9 Nov): an application whose credit was taken but whose journal entry
+  was never written nor given back can be finished only by its maker repeating the same request. When the maker
+  can't (no current account with the barn's billing authority), a platform billing operator gives the credit
+  back under the invoice's command, as apply_credit's own give-back does, with a reason and a record.
 * Nobody records or approves credit moving to themselves (a payer who also holds the barn's billing
   authority, a billing person proposing a transfer to themselves).
 
@@ -785,6 +789,57 @@ async def _reopened_by(db, lot_id: str) -> List[str]:
     undone = {e["source_ref"] for e in await db[ENTRIES].find(
         {"source_ref": {"$in": [f"unapply:{a['id']}" for a in applied]}}, {"_id": 0, "source_ref": 1}).to_list(1000)}
     return sorted({a["invoice_id"] for a in applied if f"unapply:{a['id']}" in undone})
+
+
+NOT_ABANDONED = "This application was recorded on its invoice; there is nothing to give back"
+MAKER_CAN_FINISH = ("The person who made this application can still finish it ({maker}): ask them to repeat the "
+                    "same request, which finishes it or gives the credit back. Nothing was changed.")
+
+
+async def give_back_abandoned(db, operator: Dict[str, Any], entry_id: str, body: Dict[str, Any], *,
+                              maker_can_repeat: Callable[[Dict[str, Any], Dict[str, Any]], Awaitable[Optional[str]]]
+                              ) -> Dict[str, Any]:
+    """Give back the credit of an application its maker can no longer finish (FU-FIN-05). Only an application
+    whose journal entry was never written, never given back and never undone by a return; never by its payer;
+    only while ``maker_can_repeat`` (the maker's current account and billing authority at the invoice's barn)
+    says no, naming who can otherwise. Under the invoice's command, as apply_credit's give-back: the claim
+    compares the invoice read, so an entry written since then refuses it. The same request again returns the
+    give-back already made."""
+    from core import invoice_financial_commands as commands
+    applied = await db[ENTRIES].find_one({"id": entry_id, "kind": "applied"}, {"_id": 0})
+    if applied is None:
+        raise HTTPException(404, "That application of barn credit was not found")
+    if operator["id"] in {applied.get("payer_user_id")}:
+        raise HTTPException(403, PAYS_THEMSELVES)
+    returned_ref = f"{applied['source_ref']}:returned"
+    done = await db[ENTRIES].find_one({"source_ref": returned_ref}, {"_id": 0})
+    if done:
+        return {"state": "given_back", "credit": view(done), "invoice_id": applied.get("invoice_id"), "changed": False}
+    if await db[ENTRIES].find_one({"source_ref": f"unapply:{applied['id']}"}, {"_id": 1}):
+        raise HTTPException(409, "A return already undid this application; there is nothing to give back")
+    invoice = await db.invoices.find_one({"id": applied.get("invoice_id"), "barn_id": applied.get("barn_id")}, {"_id": 0})
+    if invoice is None:
+        raise HTTPException(404, "The invoice this application was for was not found")
+    if any(e.get("barn_credit") == "applied" and e.get("evidence_reference") == f"barn-credit:{applied['id']}"
+           for e in _journal_entries(invoice)):
+        raise HTTPException(409, NOT_ABANDONED)
+    maker = await maker_can_repeat(applied, invoice)
+    if maker:
+        raise HTTPException(409, MAKER_CAN_FINISH.format(maker=maker))
+    held = await commands.claim(db, invoice, actor_id=operator["id"], actor=operator, kind="barn_credit_give_back",
+                                details={"application_entry_id": applied["id"], "amount_cents": applied["amount_cents"],
+                                         "request_id": f"operator-give-back-{applied['id']}"})
+    try:
+        entry = await _write(db, barn_id=applied["barn_id"], payer_user_id=applied["payer_user_id"], kind="returned",
+                             delta=int(applied["amount_cents"]), source_ref=returned_ref, at=_now(),
+                             actor_id=operator["id"], invoice_id=applied.get("invoice_id"),
+                             restore_lots=applied.get("lots"), reason=body["reason"],
+                             evidence_reference=body["evidence_reference"], given_back_for=applied.get("actor_id"))
+    except BaseException:
+        await commands.finish(db, invoice, held, state="rejected")
+        raise
+    await commands.finish(db, invoice, held)
+    return {"state": "given_back", "credit": view(entry), "invoice_id": applied.get("invoice_id"), "changed": True}
 
 
 def _return_would_record(invoice: Dict[str, Any], payment: Dict[str, Any]) -> None:

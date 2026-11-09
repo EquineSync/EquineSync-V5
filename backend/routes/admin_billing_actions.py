@@ -233,6 +233,11 @@ class KycReviewBody(BaseModel):
     note: str = Field(..., min_length=3, max_length=2000)
 
 
+class BarnCreditGiveBackBody(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=2000)
+    evidence_reference: str = Field(..., min_length=3, max_length=500)
+
+
 class KycResyncBody(BaseModel):
     reason: str = Field(..., min_length=3, max_length=2000)
 
@@ -1838,6 +1843,44 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         return {"ok": True, "previous_status": before, "status": after, "changed": before != after, "action": entry,
                 "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}
+
+    @router.post("/admin/billing/barn-credit/applications/{entry_id}/give-back")
+    async def give_back_abandoned_barn_credit(entry_id: str, body: BarnCreditGiveBackBody, request: Request,
+                                              user=Depends(get_current_user)):
+        """Give back the credit of a barn-credit application its maker can no longer finish (FU-FIN-05, lead
+        9 Nov): its journal entry was never written nor given back, and only the maker's same request could do
+        either. Refused while the maker still has a current account with billing authority at the invoice's
+        barn, naming them. Never by the payer. Behind FINANCE_FEATURES=barn_credit."""
+        _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): it restores money owed to a payer
+        from core import barn_credit_ledger as credit
+        if not credit.enabled():
+            raise HTTPException(404, "Not found")
+        from core import financial_disclosure as disclosure
+
+        async def maker_can_repeat(applied, invoice):
+            maker = await db.users.find_one({"id": applied.get("actor_id")}, {"_id": 0})
+            if not maker or maker.get("disabled") or \
+                    str(maker.get("account_status") or "").strip().lower() in {"suspended", "deleted", "disabled"}:
+                return None  # the sign-in itself refuses these (core/auth.py)
+            try:  # the apply route's own check, as the maker acting in the invoice's barn
+                await disclosure.require_issuer(db, {**maker, "barn_id": invoice.get("barn_id")}, invoice)
+            except HTTPException:
+                return None
+            return maker.get("full_name") or maker.get("email") or maker.get("id")
+
+        result = await credit.give_back_abandoned(db, user, entry_id, body.model_dump(mode="json"),
+                                                  maker_can_repeat=maker_can_repeat)
+        if not result.pop("changed"):
+            return result  # a replay: audited when it was done
+        await audit.record(
+            action="admin.billing.barn_credit.application_given_back", user=user, request=request,
+            resource_type="invoice", resource_id=result["invoice_id"], outcome="success", status_code=200,
+            metadata={"application_entry_id": entry_id, "credit_entry_id": result["credit"]["id"],
+                      "amount_cents": result["credit"]["amount_cents"], "reason": body.reason,
+                      "evidence_reference": body.evidence_reference},
+        )
+        return result
 
     @router.post("/admin/billing/kyc/reminders/run")
     async def run_kyc_reminders(request: Request, user=Depends(get_current_user)):
