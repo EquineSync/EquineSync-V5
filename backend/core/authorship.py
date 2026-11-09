@@ -2,7 +2,10 @@
 
 A new medication, vet record or injury stores the author's id and name (FF-06-R008), their role, and the organisation
 they recorded it for (the barn's name at the time). A provider's row uses the same shape with its practice as the
-organisation (``org_name``).
+organisation (``org_name``). They are written whether or not the switch is on, so an entry made while it is off keeps
+its history. The role and organisation are read by the owner side only, with the switch on: every other read that
+returns these rows whole strips them (``without_snapshot``; routes/care.py ``without_author`` and the list and create
+routes).
 
 When a horse moves or is sold, the copy its new barn receives carries no author (``horse_moves.CARRIED_FIELDS``):
 that barn's staff never read who at the old barn recorded it. The author goes instead to ``AUTHORS``, keyed by the
@@ -16,7 +19,7 @@ from typing import Any, Dict, Iterable, List, Optional
 from core import hlc_features
 
 AUTHOR_FIELDS = ("created_by_user_id", "created_by_name", "created_by_role", "created_by_org")
-SNAPSHOT_FIELDS = ("created_by_role", "created_by_org")   # new with 14d: an owner read without the switch never has them
+SNAPSHOT_FIELDS = ("created_by_role", "created_by_org")   # new with 14d: only the owner side reads them, switch on
 AUTHORS = "clinical_record_authors"
 FEATURE = hlc_features.HISTORICAL_ATTRIBUTION
 log = logging.getLogger(__name__)
@@ -41,9 +44,13 @@ async def author_snapshot(db, user: Dict[str, Any], *, barn_id: Optional[str] = 
             "created_by_role": user.get("role") or None, "created_by_org": org}
 
 
+def strip_snapshot(row: Dict[str, Any]) -> Dict[str, Any]:
+    return {k: v for k, v in row.items() if k not in SNAPSHOT_FIELDS}
+
+
 def without_snapshot(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The owner's rows as they read before 14d, for a reader the switch or the relationship doesn't reach."""
-    return [{k: v for k, v in row.items() if k not in SNAPSHOT_FIELDS} for row in rows]
+    """Rows as they read before 14d: every whole-row read except the owner side's, switch on."""
+    return [strip_snapshot(row) for row in rows]
 
 
 def has_author(row: Dict[str, Any]) -> bool:
@@ -71,10 +78,12 @@ def _attribution(source: Dict[str, Any], recorded_at: Optional[str]) -> Optional
             "org": source.get("created_by_org") or None, "recorded_at": recorded_at}
 
 
-async def with_attribution(db, collection: str, horse_id: str, rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The owner's rows, each with ``attribution`` (or None when no author was recorded). A row the barn recorded
-    itself reads its own fields; a carried copy reads the author kept for the record it began as. The author id stays
-    off the screen's shape: the owner reads a name, a role, an organisation and a date."""
+async def with_attribution(db, collection: str, horse_id: str, rows: Iterable[Dict[str, Any]], *,
+                           keep_barn: Optional[str]) -> List[Dict[str, Any]]:
+    """The owner's rows, each with ``attribution`` (or None when no author was recorded). A row ``keep_barn`` (the
+    horse's current barn) recorded reads its own fields; a carried copy reads the author kept for the record it began
+    as; any other row reads none. The raw author fields leave the row, the id included: the owner reads a name, a role,
+    an organisation and a date."""
     rows = list(rows)
     origins = sorted({r["carried_origin_id"] for r in rows if r.get("carried_origin_id")})
     kept: Dict[str, Dict[str, Any]] = {}
@@ -87,7 +96,10 @@ async def with_attribution(db, collection: str, horse_id: str, rows: Iterable[Di
         origin = row.get("carried_origin_id")
         if origin:
             source = kept.get(origin) or {}
-            out.append({**row, "attribution": _attribution(source, source.get("recorded_at") or row.get("created_at"))})
+            attribution = _attribution(source, source.get("recorded_at") or row.get("created_at"))
+        elif keep_barn and row.get("barn_id") == keep_barn:
+            attribution = _attribution(row, row.get("created_at"))
         else:
-            out.append({**row, "attribution": _attribution(row, row.get("created_at"))})
+            attribution = None
+        out.append({**{k: v for k, v in row.items() if k not in AUTHOR_FIELDS}, "attribution": attribution})
     return out

@@ -2856,20 +2856,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
         here = barns_rows(horse)   # what the horse's current barn holds, as on the staff ledger
         keep = horse.get("barn_id")
-        meds = without_author(await db.medications.find(here, {"_id": 0}).to_list(200), keep_barn=keep)
+        meds = await db.medications.find(here, {"_id": 0}).to_list(200)
         med_logs = await _medication_logs(user, horse)
-        vet_records = without_author(await db.vet_records.find(here, {"_id": 0}).sort("date", -1).to_list(20), keep_barn=keep)
-        injuries = without_author(await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50),
-                                  keep_barn=keep)
+        vet_records = await db.vet_records.find(here, {"_id": 0}).sort("date", -1).to_list(20)
+        injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
         # 14d: the owner reads who recorded each entry, including at a barn the horse has left. Only the owner side: a
         # manager's preview of this page is the current barn's staff, and a lessee isn't the owner.
         from core import authorship
         if authorship.historical_attribution_on() and await _reads_as_owner(user, horse):
-            meds = await authorship.with_attribution(db, "medications", horse_id, meds)
-            vet_records = await authorship.with_attribution(db, "vet_records", horse_id, vet_records)
-            injuries = await authorship.with_attribution(db, "injuries", horse_id, injuries)
+            meds = await authorship.with_attribution(db, "medications", horse_id, meds, keep_barn=keep)
+            vet_records = await authorship.with_attribution(db, "vet_records", horse_id, vet_records, keep_barn=keep)
+            injuries = await authorship.with_attribution(db, "injuries", horse_id, injuries, keep_barn=keep)
         else:
-            meds, vet_records, injuries = (authorship.without_snapshot(rows) for rows in (meds, vet_records, injuries))
+            meds, vet_records, injuries = (without_author(rows, keep_barn=keep) for rows in (meds, vet_records, injuries))
         wellness = await db.wellness.find(here, {"_id": 0}).sort("created_at", -1).to_list(10)
         visible_sections = {
             "identity": _build_identity(horse, False),

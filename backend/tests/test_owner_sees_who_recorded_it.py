@@ -146,6 +146,7 @@ def test_new_barn_staff_never_read_the_old_barns_authors(client, isolated_app_da
     for response in (ledger, preview, *lists):
         assert response.status_code == 200, response.text
         assert "Mia Manager" not in response.text and "attribution" not in response.text
+        assert "created_by_org" not in response.text and "created_by_role" not in response.text
 
 
 def test_a_share_never_carries_the_role_or_organisation(client, isolated_app_database):
@@ -257,3 +258,72 @@ def test_a_duplicate_merge_takes_the_kept_authors_to_the_kept_horse(client, isol
     page = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("adult"))
     rows = {r["title"]: r for r in page.json()["visible_sections"]["health"]["vet_records_recent"]}
     assert rows["Carried"]["attribution"]["name"] == "Mia Manager"
+
+
+SNAPSHOT = ("created_by_role", "created_by_org")
+
+
+def _signed_everywhere(db, horse):
+    for name, row in OLD_ROWS.items():
+        db[name].insert_one({**row, "id": f"{row['id']}_{horse}", "horse_id": horse, "barn_id": BARN,
+                             "created_at": "2026-11-01T10:00:00+00:00", **AUTHOR})
+
+
+@pytest.mark.parametrize("switch", ["", authorship.FEATURE])
+@pytest.mark.parametrize("who", ["lessee", "rider"])
+def test_a_lessee_or_rider_never_reads_the_role_or_organisation_on_the_lists(client, isolated_app_database, monkeypatch,
+                                                                             switch, who):
+    """GET /medications, /vet-records and /injuries return rows whole to a horse's own reader (care_read_filter):
+    the role and organisation then leave every row, switch on or off. They're for the owner side's attribution."""
+    db = isolated_app_database
+    _seed(db, client)
+    monkeypatch.setenv("HLC_FEATURES", switch)
+    if who == "lessee":
+        horse, headers = "h_adult", _headers("buyer")
+        db.horse_access_grants.insert_one({"id": "g_lease", "horse_id": "h_adult", "barn_id": BARN, "grant_type": "lessee",
+                                           "status": "active", "grantee_user_id": "buyer"})
+        db.horses.update_one({"id": "h_adult"}, {"$set": {"lessee_user_ids": ["buyer"]}})
+    else:
+        horse, headers = "h_rider", _headers("minor_rider", "rider")
+    _signed_everywhere(db, horse)
+    for path in ("medications", "vet-records", "injuries"):
+        listed = client.get(f"/api/{path}?horse_id={horse}", headers=headers)
+        assert listed.status_code == 200, listed.text
+        rows = [r for r in listed.json() if r.get("horse_id") == horse]
+        assert rows, (who, path, listed.text)   # the reader does read the rows: the test is about their fields
+        assert not any(set(SNAPSHOT) & set(r) for r in rows), (who, path, rows)
+
+
+def test_a_create_response_never_returns_the_role_or_organisation(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    for url, body in (("/api/medications", {"name": "Bute", "dosage": "1 g", "frequency": "daily"}),
+                      ("/api/vet-records", {"type": "exam", "title": "Exam", "date": "2026-11-01"}),
+                      ("/api/injuries", {"title": "Cut"})):
+        made = client.post(url, headers=_headers("manager", "barn_manager"), json={"horse_id": "h_adult", **body})
+        assert made.status_code == 200, made.text
+        assert not set(SNAPSHOT) & set(made.json()), made.json()
+        assert set(SNAPSHOT) <= set(db[url.split("/")[-1].replace("-", "_")].find_one({"id": made.json()["id"]}))
+
+
+def test_with_the_switch_off_the_staff_ledger_has_no_new_fields(client, isolated_app_database, monkeypatch):
+    """GET /horse-ledger/{id} keeps the current barn's author id and name on its own rows, as before 14d, and nothing new."""
+    db = isolated_app_database
+    _seed(db, client)
+    _signed_everywhere(db, "h_adult")
+    monkeypatch.delenv("HLC_FEATURES", raising=False)
+    for headers in (_headers("adult"), _headers("manager", "barn_manager")):
+        page = client.get("/api/horse-ledger/h_adult", headers=headers)
+        assert page.status_code == 200, page.text
+        assert "created_by_org" not in page.text and "created_by_role" not in page.text and "attribution" not in page.text
+
+
+def test_the_owners_attribution_takes_the_raw_author_fields_off_the_row(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    _signed_row(db)
+    monkeypatch.setenv("HLC_FEATURES", authorship.FEATURE)
+    page = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("adult"))
+    (row,) = page.json()["visible_sections"]["health"]["vet_records_recent"]
+    assert row["attribution"]["role"] == "barn_manager"
+    assert not set(authorship.AUTHOR_FIELDS) & set(row), row

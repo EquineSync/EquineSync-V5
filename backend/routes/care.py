@@ -27,7 +27,7 @@ from core.provider_access import (
     require_provider_horse_access,
 )
 from core.schedule_conflict import classify_schedule_conflict
-from core.authorship import AUTHOR_FIELDS, author_snapshot  # FF-06-R008 and 14d: who recorded it, as they were then
+from core.authorship import AUTHOR_FIELDS, SNAPSHOT_FIELDS, author_snapshot, strip_snapshot, without_snapshot  # FF-06-R008, 14d
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
 from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
@@ -173,8 +173,10 @@ class FeedTaskIn(BaseModel):
 
 def without_author(rows: List[Dict[str, Any]], *, keep_barn: Optional[str] = None) -> List[Dict[str, Any]]:
     """Who at a barn recorded an entry is that barn's own record: a provider never reads it, and a barn reading rows
-    another barn kept (a horse that moved) doesn't either. ``keep_barn`` keeps it on that barn's own rows."""
-    return [row if keep_barn and row.get("barn_id") == keep_barn else {k: v for k, v in row.items() if k not in AUTHOR_FIELDS}
+    another barn kept (a horse that moved) doesn't either. ``keep_barn`` keeps the id and name on that barn's own rows.
+    The author's role and organisation then (14d) go to the owner side only, so they leave every row here."""
+    return [{k: v for k, v in row.items()
+             if k not in (SNAPSHOT_FIELDS if keep_barn and row.get("barn_id") == keep_barn else AUTHOR_FIELDS)}
             for row in rows]
 
 
@@ -513,7 +515,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return without_author(await list_collection("medications", await _care_scope(user, horse_id), sort_field="created_at"))
         # Phase 6C: deterministic newest-first ordering (created_at desc).
         # FD-27 fence: fenced horses drop out; a fenced horse_id asked for is 404.
-        return await list_collection("medications", await care_read_filter(db, user, horse_id=horse_id), sort_field="created_at")
+        return without_snapshot(await list_collection("medications", await care_read_filter(db, user, horse_id=horse_id), sort_field="created_at"))
 
     @router.post("/medications")
     async def create_med(body: MedicationIn, user=Depends(get_current_user)):
@@ -525,7 +527,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
         doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
         await db.medications.insert_one(doc)
-        return clean(doc)
+        return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned
 
     @router.get("/medication-logs")
     async def list_med_logs(medication_id: Optional[str] = None, user=Depends(get_current_user)):
@@ -807,7 +809,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # stamp barn_id on engine-written vet_records (and the startup backfill
         # covers legacy rows), so barn_filter no longer hides engine-projected rows.
         extra = {"horse_id": horse_id} if horse_id else None
-        return await list_collection("vet_records", await care_read_filter(db, user, extra), sort_field="date")
+        return without_snapshot(await list_collection("vet_records", await care_read_filter(db, user, extra), sort_field="date"))
 
     @router.post("/vet-records")
     async def create_vet(body: VetRecordIn, user=Depends(get_current_user)):
@@ -818,7 +820,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
         doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
         await db.vet_records.insert_one(doc)
-        return clean(doc)
+        return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned
 
     # ---------------- Farrier history (engine-projected) ----------------
 
@@ -846,7 +848,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             return without_author(await list_collection("injuries", await _care_scope(user, horse_id), sort_field="created_at"))
         extra = {"horse_id": horse_id} if horse_id else {}
         # Phase 6C: deterministic newest-first ordering (created_at desc).
-        return await list_collection("injuries", await care_read_filter(db, user, extra), sort_field="created_at")
+        return without_snapshot(await list_collection("injuries", await care_read_filter(db, user, extra), sort_field="created_at"))
 
     @router.post("/injuries")
     async def create_injury(body: InjuryIn, user=Depends(get_current_user)):
@@ -857,7 +859,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
         doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
         await db.injuries.insert_one(doc)
-        return clean(doc)
+        return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned
 
     # ---------------- Wellness ----------------
 
