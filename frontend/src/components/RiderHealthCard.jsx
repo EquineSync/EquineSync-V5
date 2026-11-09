@@ -13,7 +13,8 @@ export default function RiderHealthCard({ className = "" }) {
     let alive = true;
     api.get("/rider-health/consent-text")
       .then(() => { if (alive) setOn(true); })
-      .catch(() => { if (alive) setOn(false); });
+      // Only a 404 means the switch is off; any other failure still offers the page, which says what went wrong.
+      .catch((e) => { if (alive) setOn(e?.response?.status !== 404); });
     return () => { alive = false; };
   }, []);
   if (!on) return null;

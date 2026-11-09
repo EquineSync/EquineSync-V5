@@ -88,7 +88,8 @@ function HeartRateLine({ parts, words }) {
     const y = (v) => pad + (1 - (v - lo) / (hi - lo || 1)) * (height - 2 * pad);
     const lines = parts.filter((p) => p.length).map((p) => p.map((r) => ({ ...r, cx: x(new Date(r.at).getTime()), cy: y(r.value) })));
     return { lines, points: lines.flat(), loY: y(lo), hiY: y(hi),
-             path: lines.map((l) => l.map((p, i) => `${i ? "L" : "M"}${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(" ")).join(" ") };
+             path: lines.map((l) => l.map((p, i) => `${i ? "L" : "M"}${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(" ")
+               + (l.length === 1 ? " l0,0" : "")).join(" ") };  // one reading: a dot, from the round cap
   }, [parts]);
   if (!geometry) return null;
   const nearest = (clientX, rect) => {
@@ -100,8 +101,8 @@ function HeartRateLine({ parts, words }) {
       <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto" role="img" aria-label={words}
         onMouseMove={(e) => setHover(nearest(e.clientX, e.currentTarget.getBoundingClientRect()))}
         onMouseLeave={() => setHover(null)}>
-        {[geometry.loY, geometry.hiY].map((yy) => (
-          <line key={yy} x1={pad} x2={width - pad} y1={yy} y2={yy} stroke="#E0DCEC" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+        {[...new Set([geometry.loY, geometry.hiY])].map((yy, i) => (
+          <line key={i} x1={pad} x2={width - pad} y1={yy} y2={yy} stroke="#E0DCEC" strokeWidth="1" vectorEffect="non-scaling-stroke" />
         ))}
         <path d={geometry.path} fill="none" stroke="#2E3448" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"
           vectorEffect="non-scaling-stroke" />
@@ -207,7 +208,7 @@ function DeleteControl({ onDone }) {
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
   const triggers = useRef({});
-  const confirmButton = useRef(null);
+  const confirmButton = useRef(null); // the safe choice takes focus: a double Enter keeps the data
   useEffect(() => { if (choice) confirmButton.current?.focus(); }, [choice]);
   const close = (key) => {
     setChoice(null);
@@ -246,8 +247,8 @@ function DeleteControl({ onDone }) {
           data-testid="rider-health-delete-confirm">
           <p id="rider-health-delete-question" className="text-[13.5px] text-equine-ink">{confirmText}</p>
           <div className="flex gap-2 mt-2">
-            <button type="button" ref={confirmButton} className="btn-primary text-sm" disabled={busy} onClick={run}>{busy ? "Deleting…" : "Delete"}</button>
-            <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => close(choice)}>Keep them</button>
+            <button type="button" className="btn-primary text-sm" disabled={busy} onClick={run}>{busy ? "Deleting…" : "Delete"}</button>
+            <button type="button" ref={confirmButton} className="btn-secondary text-sm" disabled={busy} onClick={() => close(choice)}>Keep them</button>
           </div>
         </div>
       )}
@@ -271,6 +272,7 @@ export default function RiderHealth() {
   const [open, setOpen] = useState(null);
   const [refresh, setRefresh] = useState(0);
   const [notice, setNotice] = useState(null);
+  const [turning, setTurning] = useState(null);
 
   const load = useCallback(async () => {
     try {
@@ -290,6 +292,7 @@ export default function RiderHealth() {
 
   const turnOff = async (type) => {
     setNotice(null);
+    setTurning(type);
     try {
       await api.post("/rider-health/consents", { request_id: newRequestId(), data_type: type, action: "revoke",
                                                  consent_text_version: null });
@@ -299,6 +302,8 @@ export default function RiderHealth() {
       await load();
     } catch {
       setNotice("That did not go through. Try again.");
+    } finally {
+      setTurning(null);
     }
   };
 
@@ -339,7 +344,7 @@ export default function RiderHealth() {
                     <div className="flex items-center gap-2">
                       <StatusPill tone={s.on ? "success" : "neutral"}>{s.text}</StatusPill>
                       {states[t.key] && (
-                        <button type="button" className="btn-secondary text-sm" onClick={() => turnOff(t.key)}>Turn off</button>
+                        <button type="button" className="btn-secondary text-sm" disabled={Boolean(turning)} onClick={() => turnOff(t.key)}>{turning === t.key ? "Turning off…" : "Turn off"}</button>
                       )}
                     </div>
                   </li>

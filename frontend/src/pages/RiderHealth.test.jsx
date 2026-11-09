@@ -54,11 +54,13 @@ test('the Settings card links to the page when the switch is on',async()=>{
   expect(await screen.findByTestId('rider-health-link')).toHaveAttribute('href','/rider-health');
 });
 
-test('a failed load is not "not available": it says so, keeps what was shown, and can be retried',async()=>{
+test('a failed first load is not "not available": it says so, shows nothing else, and can be retried',async()=>{
   routes({fail:'/rider-health/sessions'});
   page();
   expect(await screen.findByRole('alert')).toHaveTextContent('could not be loaded');
   expect(screen.queryByTestId('rider-health-unavailable')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('rider-health-choices')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('rider-health-rides')).not.toBeInTheDocument();
   routes();
   fireEvent.click(screen.getByRole('button',{name:'Try again'}));
   expect(await screen.findByTestId('rider-health-rides')).toBeInTheDocument();
@@ -107,6 +109,7 @@ test('a ride shows plain numbers, its gap in words, one heart-rate line per part
   const path=ride.querySelector('path');
   expect(path).toHaveAttribute('stroke','#2E3448');
   expect(path.getAttribute('d').match(/M/g)).toHaveLength(2);   // a new line for each part: the pause is not drawn through
+  expect(path.getAttribute('d')).toMatch(/l0,0$/);              // part 2 has one reading: drawn as a dot, not left invisible
   expect(ride.querySelector('figcaption')).toHaveAttribute('aria-hidden','true');
   expect(within(ride).getByTestId('rider-health-stopped-note')).toHaveTextContent('Heart rate is not being saved now');
   fireEvent.click(within(ride).getByRole('button',{name:/show the numbers by part/i}));
@@ -125,7 +128,7 @@ test('deleting asks first, takes focus, says it cannot be undone, and reports re
   fireEvent.click(within(del).getByRole('button',{name:'Delete ride sessions'}));
   const confirm=within(del).getByTestId('rider-health-delete-confirm');
   expect(confirm).toHaveTextContent('Delete all your ride sessions and every reading in them? This cannot be undone.');
-  expect(within(confirm).getByRole('button',{name:'Delete'})).toHaveFocus();
+  expect(within(confirm).getByRole('button',{name:'Keep them'})).toHaveFocus();   // the safe choice: a double Enter keeps the data
   expect(api.post).not.toHaveBeenCalled();
   await act(async()=>{fireEvent.click(within(confirm).getByRole('button',{name:'Delete'}));});
   expect(api.post).toHaveBeenCalledWith('/rider-health/data/delete',expect.objectContaining({data_types:['workout']}));
@@ -148,4 +151,50 @@ test('a very long ride says only its first readings are shown',async()=>{
   page();
   fireEvent.click(within(await screen.findByTestId('rider-health-rides')).getByRole('button'));
   expect(await screen.findByText(/only its first readings are shown/)).toBeInTheDocument();
+});
+
+test('a failed reload after a change keeps what was shown, and an open ride refetches after a change',async()=>{
+  routes();
+  api.post.mockResolvedValue({data:{}});
+  page();
+  fireEvent.click(within(await screen.findByTestId('rider-health-rides')).getByRole('button'));
+  await screen.findByTestId('rider-health-ride');
+  const readingsCalls=()=>api.get.mock.calls.filter(([u])=>u==='/rider-health/sessions/rhs_1/readings').length;
+  expect(readingsCalls()).toBe(1);
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[1]);
+  await waitFor(()=>expect(readingsCalls()).toBe(2));          // the open ride shows the new state
+  routes({fail:'/rider-health/consents'});
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[0]);
+  expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
+  expect(screen.getByTestId('rider-health-choices')).toBeInTheDocument();   // kept, not replaced
+  expect(screen.getByTestId('rider-health-rides')).toBeInTheDocument();
+});
+
+test('deleting one reading type reports readings only',async()=>{
+  routes();
+  api.post.mockResolvedValue({data:{deleted:{samples:4},data_types:['heart_rate']}});
+  page();
+  const del=await screen.findByTestId('rider-health-delete');
+  fireEvent.click(within(del).getByRole('button',{name:'Delete heart rate'}));
+  await act(async()=>{fireEvent.click(within(del).getByRole('button',{name:'Delete'}));});
+  expect(await within(del).findByRole('status')).toHaveTextContent(/^Deleted\. 4 readings removed\.$/);
+});
+
+test('turning off is disabled while it is in flight',async()=>{
+  routes();
+  let finish;
+  api.post.mockImplementation(()=>new Promise((resolve)=>{finish=resolve;}));
+  page();
+  const choices=await screen.findByTestId('rider-health-choices');
+  fireEvent.click(within(choices).getAllByRole('button',{name:'Turn off'})[0]);
+  expect(within(choices).getByRole('button',{name:'Turning off…'})).toBeDisabled();
+  fireEvent.click(within(choices).getByRole('button',{name:'Turning off…'}));
+  expect(api.post).toHaveBeenCalledTimes(1);
+  await act(async()=>{finish({data:{}});});
+});
+
+test('the Settings card still offers the page when its check fails for another reason',async()=>{
+  api.get.mockRejectedValue({response:{status:500}});
+  render(<MemoryRouter><RiderHealthCard/></MemoryRouter>);
+  expect(await screen.findByTestId('rider-health-link')).toBeInTheDocument();
 });
