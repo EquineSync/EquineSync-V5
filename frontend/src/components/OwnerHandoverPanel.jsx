@@ -27,7 +27,8 @@ function notHanded(item, horse) {
       ? `They named you, and you own ${horse}, so it isn't handed to you.`
       : `They named you, and you decide for ${horse}, so it isn't handed to you.`;
   }
-  if (item.not_handed_as) return `They named a co-owner of ${horse}, so it isn't handed to them.`;
+  if (item.not_handed_as === "owner") return `They named a co-owner of ${horse}, so it isn't handed to them.`;
+  if (item.not_handed_as) return `They named someone who decides for ${horse}, so it isn't handed to them.`;   // a minor's guardian
   return `They haven't named anyone to take over ${horse}.`;
 }
 

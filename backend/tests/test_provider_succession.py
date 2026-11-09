@@ -1986,6 +1986,11 @@ def test_a_successor_who_is_the_only_one_deciding_isnt_handed_it_and_is_told(cli
         [told] = _named(db, "su-mum", ps.OWNED_NOTICE)
     assert "won't hand Bella to you, as you decide for it" in told["summary"]
     assert db.notifications.count_documents({"user_id": "su-teen"}) == 0          # never the minor
+    if "naming" in switches:   # the minor owner's page: told why, without being told the guardian is a co-owner
+        [hers] = [r for r in requests_for(client, "su-teen") if r["horse_id"] == "su-h1"]
+        assert (hers["not_handed_as"], hers["named_you"]) == ("decider", False)
+        [mums] = [r for r in requests_for(client, "su-mum") if r["horse_id"] == "su-h1"]
+        assert (mums["not_handed_as"], mums["named_you"]) == ("decider", True)
 
 
 def test_the_date_message_doesnt_promise_an_accept_while_an_owner_is_naming(client, isolated_app_database, naming, staff):

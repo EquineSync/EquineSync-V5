@@ -358,6 +358,7 @@ test.each([
   [{}, `They named a co-owner of ${notHandedRow.horse_name}, so it isn't handed to them. You can name a provider, now or later.`],
   [{ named_you: true }, `They named you, and you own ${notHandedRow.horse_name}, so it isn't handed to you.`],
   [{ named_you: true, not_handed_as: "decider" }, `They named you, and you decide for ${notHandedRow.horse_name}, so it isn't handed to you.`],
+  [{ not_handed_as: "decider" }, `They named someone who decides for ${notHandedRow.horse_name}, so it isn't handed to them.`],   // the minor owner
 ])("a handover that names someone it isn't handed to says so (%o)", async (over, said) => {
   serve(notHanded(over));
   show();
