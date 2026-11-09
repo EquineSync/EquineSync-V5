@@ -607,11 +607,13 @@ async def find_successor(db, user: Dict[str, Any], email: Any) -> Dict[str, Any]
 
 
 async def find_for_request(db, user: Dict[str, Any], request_id: str, email: Any) -> Dict[str, Any]:
-    """For one who may name on this request: the provider an email belongs to, by name, to confirm first."""
+    """For one who may name on this request: the provider an email belongs to, by name, to confirm first, with exactly
+    what naming them issues (the redactions accepting would hide, for them)."""
     row, horse = await _open_unnamed(db, user, request_id)
     found = await find_provider(db, email)
     named = await _nameable(db, row, horse, found["user_id"])
-    return {"user_id": named["id"], "name": named.get("full_name")}
+    return {"user_id": named["id"], "name": named.get("full_name"),
+            "grant_terms": _terms(await _issued_redactions(db, row, horse, named))}
 
 
 async def name(db, user: Dict[str, Any], request_id: str, provider_id: Any, *, request=None) -> Dict[str, Any]:

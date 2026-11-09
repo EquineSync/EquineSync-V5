@@ -1369,7 +1369,10 @@ def test_an_owner_finds_a_provider_by_email_and_sees_only_their_name(client, iso
     unnamed(client)
     rid = requests_for(client, OWNER)[0]["id"]
     found = lookup(client, OWNER, rid, "  " + NEXT.upper() + "@EXAMPLE.INVALID ")
-    assert found.status_code == 200 and found.json() == {"user_id": NEXT, "name": NEXT.title()}
+    assert found.status_code == 200
+    assert {k: found.json()[k] for k in ("user_id", "name")} == {"user_id": NEXT, "name": NEXT.title()}
+    assert found.json()["grant_terms"]["redactions"] == ["owner_identity"]          # what naming them would hide
+    assert set(found.json()) == {"user_id", "name", "grant_terms"}                   # nothing else about the account
     assert lookup(client, OWNER, rid, "nobody@example.invalid").status_code == 404
     assert lookup(client, OWNER, rid, OWNER2 + "@example.invalid").status_code == 404    # an account, not a provider's
     assert lookup(client, OWNER, rid, VET + "@example.invalid").status_code == 422       # the one leaving
