@@ -54,7 +54,8 @@ def test_an_age_on_their_rider_profile_counts_too(client, isolated_app_database,
     sixteen = date.today().replace(year=date.today().year - 16, day=1).isoformat()   # from today, never a fixed date
     db.student_profiles.insert_one({"id": "stu_young_parent", "barn_id": BARN, "full_name": "Young parent",
                                     "birthdate": sixteen, "user_id": "young_parent", "status": "active"})
-    assert _link(client).status_code == 403
+    refused = _link(client)
+    assert refused.status_code == 403 and refused.json()["detail"] == MINOR_GUARDIAN_REFUSED   # not some other refusal
     assert db.guardian_links.count_documents({"guardian_user_id": "young_parent"}) == 0
 
 
