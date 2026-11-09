@@ -61,15 +61,26 @@ def refuse_target(caller: Dict[str, Any], target: Optional[Dict[str, Any]]) -> N
 
 
 async def barn_record_holds_age(db, target: Dict[str, Any]) -> bool:
-    """A barn record (the account's student profile, or a profile or rider row naming it) that holds an age: that
-    record speaks for the person's age, so correcting the account alone would change nothing anyone reads."""
-    from core.minor_communication import _holds_age, _recorded_student_for_user
+    """Any barn record naming this account that holds an age: its own student profile, every profile or rider row
+    naming it, and the profile each such rider row links (every record the age readers read, as
+    minor_communication.no_age_on_file does). Such a record speaks for the person's age, so correcting the account
+    alone would leave the readers disagreeing."""
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS, _holds_age
+    uid = str(target.get("id") or "")
+    match = [{field: uid} for field in _STUDENT_USER_FIELDS]
     if target.get("student_profile_id"):
-        own = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(target["student_profile_id"])}, {"_id": 0})
-        if _holds_age(own):
+        match.append({"id": str(target["student_profile_id"])})
+    for profile in await db[STUDENT_PROFILE_COLLECTION].find({"$or": match}, {"_id": 0}).to_list(50):
+        if _holds_age(profile):
             return True
-    recorded = await _recorded_student_for_user(db, barn_id=str(target.get("barn_id") or ""), user_id=str(target.get("id")))
-    return _holds_age(recorded)
+    for rider in await db.riders.find({"$or": [{field: uid} for field in _RIDER_USER_FIELDS]}, {"_id": 0}).to_list(50):
+        if _holds_age(rider):
+            return True
+        if rider.get("student_profile_id"):
+            linked = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0})
+            if _holds_age(linked):
+                return True
+    return False
 
 
 def plan(target: Dict[str, Any], *, birthdate: str, reason: str, evidence_note: Optional[str]) -> Dict[str, Any]:
@@ -109,17 +120,9 @@ async def apply(db, target: Dict[str, Any], change: Dict[str, Any]) -> bool:
     return result.matched_count == 1
 
 
-async def guardians_who_may_be_told(db, target: Dict[str, Any]) -> List[str]:
-    """The guardians who stand for the student profiles linked to this account (the fields minor routing reads),
-    each checked as minor routing checks them: an active link (a link the C48/HLF-115 rule withholds, for an open or
-    withholding protected report about that guardian, is left out), a current guardian account
-    (without_terminated_principals), and the link itself standing in full (not restricted, disputed, suspended or
-    expired: care_item_instructions.guardian_stands_for_minor). Profiles are read directly, because a correction
-    reaches only accounts whose age no barn record holds, and minor routing then stands in for the profile."""
-    from core.care_item_instructions import guardian_stands_for_minor
-    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS, without_terminated_principals
-    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
-    from core.safeguarding import guardian_notice_exceptions
+async def linked_profile_ids(db, target: Dict[str, Any]) -> List[str]:
+    """The student profiles linked to this account (the fields minor routing reads, and rider rows)."""
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
     uid = str(target.get("id") or "")
     match = [{field: uid} for field in _STUDENT_USER_FIELDS]
     if target.get("student_profile_id"):
@@ -129,8 +132,71 @@ async def guardians_who_may_be_told(db, target: Dict[str, Any]) -> List[str]:
                                       {"_id": 0, "student_profile_id": 1}).to_list(20):
         if rider.get("student_profile_id") and str(rider["student_profile_id"]) not in profile_ids:
             profile_ids.append(str(rider["student_profile_id"]))
+    return profile_ids
+
+
+async def come_of_age(db, target: Dict[str, Any], *, today=None) -> List[Dict[str, Any]]:
+    """A correction that moves someone to 18 or over does what their 18th birthday would (lead, 9 Nov 2026): for each
+    student profile linked to the account, the adulthood transition (core.adulthood, IDENTITY_FEATURES=
+    adulthood_transition) completes now, using the profile's case if one is open (so a guardian's choice to continue
+    for billing or horse care is honoured) or a case opened today; with that switch off, the profile reads adult and
+    the app's own release ends its guardians' active links (core.minor_safety.release_adult_guardian_links), as it
+    does for anyone who turns 18. Returns what each did."""
+    from core import adulthood
+    from core import minor_safety
+    today = today or minor_safety._today_utc()
+    done: List[Dict[str, Any]] = []
+    for profile_id in await linked_profile_ids(db, target):
+        profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": profile_id}, {"_id": 0})
+        if not profile:
+            continue
+        if adulthood.enabled():
+            case = await adulthood.case_for(db, profile_id)
+            if case is None:
+                await adulthood._ensure_indexed(db)
+                case = {"id": f"adt_{uuid.uuid4().hex[:16]}", "student_profile_id": profile_id,
+                        "barn_id": profile.get("barn_id"), "majority_age": adulthood.majority_age(profile.get("jurisdiction"))[0],
+                        "threshold_version": adulthood.majority_age(profile.get("jurisdiction"))[1],
+                        "adult_on": today.isoformat(), "status": adulthood.SCHEDULED, "notices": {}, "continuations": {},
+                        "created_at": datetime.now(timezone.utc).isoformat(),
+                        "history": [{"action": "opened", "at": datetime.now(timezone.utc).isoformat(),
+                                     "reason": "birthdate_correction"}]}
+                await db[adulthood.COLLECTION].update_one({"student_profile_id": profile_id}, {"$setOnInsert": case},
+                                                          upsert=True)
+                case = await adulthood.case_for(db, profile_id)
+            elif case.get("status") == adulthood.SCHEDULED:
+                await db[adulthood.COLLECTION].update_one(
+                    {"id": case["id"], "status": adulthood.SCHEDULED},
+                    {"$set": {"adult_on": today.isoformat()},
+                     "$push": {"history": {"action": "brought_forward", "reason": "birthdate_correction",
+                                           "at": datetime.now(timezone.utc).isoformat()}}})
+            outcome = await adulthood.complete(db, case["id"], today=today) if case else None
+            done.append({"student_profile_id": profile_id, "adulthood_case_id": (case or {}).get("id"),
+                         "outcome": outcome})
+        else:
+            now = datetime.now(timezone.utc).isoformat()
+            await db[STUDENT_PROFILE_COLLECTION].update_one(
+                {"id": profile_id}, {"$set": {"minor_status": MINOR_STATUS_ADULT, "minor_status_source": "birthdate_correction",
+                                              "updated_at": now}})
+            revoked = await minor_safety.release_adult_guardian_links(db, {**profile, "minor_status": MINOR_STATUS_ADULT})
+            done.append({"student_profile_id": profile_id, "guardian_links_ended": revoked})
+    return done
+
+
+async def guardians_who_may_be_told(db, target: Dict[str, Any]) -> List[str]:
+    """The guardians who stand for the student profiles linked to this account (the fields minor routing reads),
+    each checked as minor routing checks them: an active link (a link the C48/HLF-115 rule withholds, for an open or
+    withholding protected report about that guardian, is left out), a current guardian account
+    (without_terminated_principals), and the link itself standing in full (not restricted, disputed, suspended or
+    expired: care_item_instructions.guardian_stands_for_minor). Profiles are read directly, because a correction
+    reaches only accounts whose age no barn record holds, and minor routing then stands in for the profile."""
+    from core.care_item_instructions import guardian_stands_for_minor
+    from core.minor_communication import without_terminated_principals
+    from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION
+    from core.safeguarding import guardian_notice_exceptions
+    uid = str(target.get("id") or "")
     out: List[str] = []
-    for profile_id in profile_ids:
+    for profile_id in await linked_profile_ids(db, target):
         links = await db[GUARDIAN_LINK_COLLECTION].find(
             {"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0, "guardian_user_id": 1}).to_list(50)
         candidates = sorted({str(l["guardian_user_id"]) for l in links if l.get("guardian_user_id")} - {uid})
@@ -144,7 +210,10 @@ async def guardians_who_may_be_told(db, target: Dict[str, Any]) -> List[str]:
 
 
 async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_before: List[str]) -> int:
-    """One account notice each, per recipient (one failure never stops the others; each is logged)."""
+    """The holder's notice, then one for each guardian who may be told (checked before and after the change). While the
+    minor-sender policy (C47) is in effect the holder's row goes through the one in-app writer, which routes a minor's
+    notice by C47; each checked guardian still gets their own row (an adult told about their ward, so C47 is kept),
+    unless the writer already copied them. Returns how many rows reached someone; a held one is audited."""
     from core import in_app_notices
     from core.minor_sender_policy import in_effect
     now = datetime.now(timezone.utc).isoformat()
@@ -155,24 +224,47 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
                 "event_type": AUDIT_ACTION, "category": "account", "title": title, "summary": summary,
                 "task_id": None, "subject_horse_ids": [], "occurred_at": now, "created_at": now, "read_at": None}
 
+    async def send(doc: Dict[str, Any], routed: bool):
+        try:
+            return await in_app_notices.insert_one(db, doc, already_routed=routed)
+        except Exception:
+            logger.exception("birthdate correction notice for %s was not written", doc["user_id"])
+            return None
+
     holder = row(str(target["id"]), "Your date of birth was corrected",
                  f"EquineSync support corrected the date of birth on your account to {change['birthdate']}. "
                  f"If this is wrong, contact {SUPPORT}.")
-    sends: List[tuple] = []
-    if in_effect():
-        sends.append((holder, False))         # C47 routes a minor's notice to their guardians, by its own rules
-    else:
-        sends.append((holder, True))
-        after = await guardians_who_may_be_told(db, {**target, **change})
-        for guardian_id in dict.fromkeys([*guardians_before, *after]):
-            sends.append((row(guardian_id, f"{name}'s date of birth was corrected",
-                              f"EquineSync support corrected the date of birth on {name}'s account to "
-                              f"{change['birthdate']}. If this is wrong, contact {SUPPORT}."), True))
-    told = 0
-    for doc, routed in sends:
-        try:
-            await in_app_notices.insert_one(db, doc, already_routed=routed)
+    c47 = in_effect()
+    told, held = 0, []
+    result = await send(holder, not c47)
+    if result is not None:
+        state = in_app_notices.outcome(result)
+        if state == in_app_notices.HELD:
+            held.append(holder["user_id"])     # C47: a minor with no guardian it may copy; nobody got the holder's row
+        elif state is None:
+            told += 1                          # the holder's own row was written
+    copied = set()
+    if c47 and result is not None:
+        rows = await db.notifications.find({"guardian_copy_for": holder["user_id"],
+                                            "id": {"$regex": "^" + re.escape(holder["id"]) + ":guardian:"}},
+                                           {"_id": 0, "user_id": 1}).to_list(50)
+        copied = {str(r["user_id"]) for r in rows}
+        told += len(copied)
+    after = await guardians_who_may_be_told(db, {**target, **change})
+    for guardian_id in dict.fromkeys([*guardians_before, *after]):
+        if guardian_id in copied:
+            continue
+        if await send(row(guardian_id, f"{name}'s date of birth was corrected",
+                          f"EquineSync support corrected the date of birth on {name}'s account to "
+                          f"{change['birthdate']}. If this is wrong, contact {SUPPORT}."), True) is not None:
             told += 1
-        except Exception:
-            logger.exception("birthdate correction notice for %s was not written", doc["user_id"])
+    if held:
+        # Lead, 9 Nov 2026: support can see that the person was not told, and why.
+        from core import audit
+        await audit.record(action=f"{AUDIT_ACTION}.notice_held", resource_type="user", resource_id=str(target["id"]),
+                           outcome="held", metadata={
+                               "held_for": held,
+                               "reason": ("C47: the account holder is a minor and the in-app writer found no guardian it "
+                                          "may copy, so the holder's notice reached nobody; guardians who may be told "
+                                          "got their own notice")})
     return told

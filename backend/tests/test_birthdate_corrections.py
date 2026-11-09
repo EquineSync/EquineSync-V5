@@ -236,7 +236,9 @@ def test_with_the_minor_sender_policy_on_the_holders_notice_goes_through_its_rou
     async def check(db):
         await _seed(db)
         assert (await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})).status_code == 200
-        assert calls == [("kid-1", False)]          # C47 decides: guardian-only for under 13, copies for 13 to 17
+        # C47 routes the holder's row (guardian-only under 13, copies for 13 to 17); each checked guardian still gets
+        # their own row, as an adult told about their ward.
+        assert calls == [("kid-1", False), ("par-1", True)]
     run_db(check)
 
 
@@ -290,3 +292,108 @@ def test_the_step_up_comes_before_any_read_and_the_route_is_classified():
     assert body.index("privileged_session.enforce_step_up(user)") < body.index("await ")
     from core import audit_policy
     assert audit_policy.classify("POST", "/api/admin/identity/birthdate-corrections/{user_id}") == "outside_p01e"
+
+
+# ------------------------------------------------------------------ moving someone to adult: their 18th birthday
+
+def test_switch_off_a_correction_to_adult_ends_guardian_access_as_turning_18_does(on):
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        link = await db.guardian_links.find_one({"id": "gl-1"})
+        assert (link["status"], link["revoked_reason"]) == ("revoked", "minor_reached_18")
+        assert (await db.student_profiles.find_one({"id": "stu-1"}))["minor_status"] == "adult"
+        assert resp.json()["adulthood"] == [{"student_profile_id": "stu-1", "guardian_links_ended": 1}]
+    run_db(check)
+
+
+def test_with_the_adulthood_transition_on_a_correction_completes_it_today(monkeypatch):
+    monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required, adulthood_transition")
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        case = await db.adulthood_transitions.find_one({"student_profile_id": "stu-1"}, {"_id": 0})
+        assert (case["status"], case["adult_on"]) == ("completed", "2026-11-09")
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "revoked"
+        assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "adult"
+    run_db(check)
+
+
+def test_with_the_adulthood_transition_on_a_guardians_choice_to_continue_is_honoured(monkeypatch):
+    monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required, adulthood_transition")
+
+    async def check(db):
+        await _seed(db)
+        await db.adulthood_transitions.insert_one({
+            "id": "adt_1", "student_profile_id": "stu-1", "barn_id": "barn-1", "majority_age": 18,
+            "threshold_version": "default", "adult_on": "2031-08-15", "status": "scheduled", "notices": {},
+            "continuations": {"gl-1": {"billing": True, "horse_care": False}}, "history": []})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 200, resp.text
+        case = await db.adulthood_transitions.find_one({"id": "adt_1"}, {"_id": 0})
+        assert case["status"] == "completed" and any(h.get("action") == "brought_forward" for h in case["history"])
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "continuing"
+    run_db(check)
+
+
+def test_a_correction_to_a_minor_leaves_guardian_links_as_they_are(on):
+    async def check(db):
+        await _seed(db, birthdate="2012-01-01", status="minor_13_to_17")
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-01-01", "reason": REASON})
+        assert resp.status_code == 200 and resp.json()["adulthood"] == []
+        assert (await db.guardian_links.find_one({"id": "gl-1"}))["status"] == "active"
+    run_db(check)
+
+
+def test_a_notice_c47_holds_is_recorded_for_support(on, monkeypatch, audit_rows):
+    from core import in_app_notices, minor_sender_policy
+    monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
+
+    class Held:
+        held, guardian_only = True, False
+
+    async def held(db, doc, **kwargs):
+        return Held()
+    monkeypatch.setattr(in_app_notices, "insert_one", held)
+
+    async def check(db):
+        await _seed(db, birthdate="2012-01-01", status="minor_13_to_17")
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2011-01-01", "reason": REASON})
+        assert resp.status_code == 200 and resp.json()["notified"] == 1      # the guardian's own row
+        held_rows = [meta for action, meta in audit_rows if action == "account.birthdate_corrected.notice_held"]
+        assert held_rows and held_rows[0]["held_for"] == ["kid-1"] and "C47" in held_rows[0]["reason"]
+    run_db(check)
+
+
+def test_an_age_on_a_rider_row_behind_an_ageless_profile_is_still_the_barns(on):
+    async def check(db):
+        await _seed(db)
+        await db.riders.insert_one({"id": "row-1", "barn_id": "barn-1", "user_id": "kid-1",
+                                    "birthdate": "2019-08-15", "minor_status": "under_13"})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 409 and "barn" in resp.json()["detail"]
+        assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "under_13"
+    run_db(check)
+
+
+@pytest.mark.parametrize("new_date,to_adult", [("2018-08-15", False), ("2012-08-15", False), ("1979-08-15", True)],
+                         ids=["still-under-13", "now-13-to-17", "to-adult"])
+def test_with_c47_on_the_real_writer_still_tells_each_guardian(on, monkeypatch, new_date, to_adult):
+    """The real in-app writer, with C47 in effect: the holder's row is routed by C47 (it finds no guardian to copy for
+    an account whose age its profile does not hold), and each checked guardian is told in their own row."""
+    from core import minor_sender_policy
+    monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
+
+    async def check(db):
+        await _seed(db)
+        body = {"birthdate": new_date, "reason": REASON, **({"evidence_note": NOTE} if to_adult else {})}
+        resp = await _call(db, PA, "kid-1", body)
+        assert resp.status_code == 200, resp.text
+        rows = await db.notifications.find({}, {"_id": 0, "user_id": 1, "title": 1}).to_list(10)
+        users = [r["user_id"] for r in rows]
+        assert users.count("par-1") == 1                            # told once, never twice
+        assert resp.json()["notified"] == len(rows)                 # counts only rows that reached someone
+    run_db(check)

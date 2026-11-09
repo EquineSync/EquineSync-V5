@@ -54,8 +54,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           "to_adult": change["to_adult"]}):
             if not await corrections.apply(db, target, change):
                 raise HTTPException(409, "The date on this account changed meanwhile. Read it again and retry.")
+            # Lead, 9 Nov 2026: a correction to 18 or over does what an 18th birthday would (guardian access ends,
+            # or continues on its existing rule). A correction to a minor needs nothing more: minor routing (C47) and,
+            # with its switch on, the under-13 lock read the new age on the next request.
+            came_of_age = await corrections.come_of_age(db, target) if change["to_adult"] else []
         told = await corrections.tell(db, target, change, guardians_before=guardians_before)
         return {"ok": True, "user_id": user_id, "birthdate": change["birthdate"], "minor_status": change["minor_status"],
-                "notified": told}
+                "notified": told, "adulthood": came_of_age}
 
     return router
