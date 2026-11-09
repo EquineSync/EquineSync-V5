@@ -2677,16 +2677,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         subject = body.horse_name or body.document_type or "document"
         key = build_key("default", "document", _safe_filename(subject), body.filename, barn_id=barn_id)
         intent = get_provider().prepare_upload(key=key, mime=body.mime_type, byte_size=body.byte_size)
-        draft_record = {
-            "document_type": body.document_type,
-            "horse_name": body.horse_name or "",
-            # FF-31-R006: never a durable, unsigned public address for a scan (it could not be revoked); the
-            # saved scan is read through an access-checked route.
-            "file_url": None,
-            "linked_module": body.linked_module or "document-scans",
-            "scan_status": "captured",
-            "notes": body.notes or f"Prepared upload for {body.filename}.",
-        }
         manifest = {
             "status": "upload_intent_ready",
             "provider": get_provider().name(),
@@ -2701,8 +2691,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "storage_key": intent.storage_key,
                 "expires_at": intent.expires_at,
             },
-            "draft_record": draft_record,
-            "message": "Upload intent only. Store through upload_url only when a real storage provider is configured, then save draft_record as the document scan.",
+            # FF-31-R006: no saveable scan record is handed back. It carried a durable, unsigned public address that
+            # could not be revoked, and nothing links a saved scan to this upload; scans are filed through the
+            # document editor, which reads them through an access-checked route.
+            "message": "Upload intent only. Store through upload_url only when a real storage provider is configured. "
+                       "This does not file a document scan.",
         }
         await write_audit(
             action="document_scan_upload_prepared",
