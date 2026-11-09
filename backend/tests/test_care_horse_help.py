@@ -205,3 +205,30 @@ def test_a_minor_owners_verified_guardian_is_listed_in_their_place(monkeypatch):
     db.users.rows.append({"id": "guardian-1", "role": "parent", "barn_id": "barn-1", "full_name": "Gwen Guardian"})
     first = _items(db, MANAGER)[0]
     assert (first["kind"], first["label"], first["name"]) == ("owner_guardian", "Owner's guardian", "Gwen Guardian")
+
+
+def test_a_provider_on_a_barnless_assignment_still_gets_404_from_a_disabled_barn():
+    db = _world()
+    db[hlg.COLLECTION].rows.clear()
+    db.horse_provider_assignments.rows.append({"id": "hpa-nobarn", "horse_id": "h-bella", "category": "vet",
+                                               "status": "active", "provider_user_id": "vet-1"})
+    assert _client(db, VET).get(PATH).status_code == 200   # the provider path, while the barn is active
+    db.barns.rows[0]["status"] = "disabled"
+    assert _client(db, VET).get(PATH).status_code == 404
+
+
+def test_trainer_id_decides_the_trainer_over_a_stale_trainer_user_id():
+    db = _world()
+    db.users.rows.append({"id": "trainer-old", "role": "trainer", "barn_id": "barn-1", "full_name": "Old Trainer"})
+    db.horses.rows[0]["trainer_user_id"] = "trainer-old"
+    trainers = [n for k, n in _names(_items(db, MANAGER)) if k == "trainer"]
+    assert trainers == ["Terry Trainer"]
+
+
+def test_a_catalogue_entry_linked_to_no_account_keeps_its_own_name():
+    db = _world()
+    db.service_providers.rows.append({"id": "sp-ghost", "barn_id": "barn-1", "name": "Hoof Care Co",
+                                      "linked_user_id": "ghost-1"})
+    db.horse_provider_assignments.rows.append({"id": "hpa-ghost", "horse_id": "h-bella", "barn_id": "barn-1",
+                                               "category": "farrier", "status": "active", "provider_id": "sp-ghost"})
+    assert ("farrier", "Hoof Care Co") in _names(_items(db, MANAGER))

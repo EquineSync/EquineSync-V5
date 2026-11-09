@@ -134,7 +134,6 @@ async def _owners(db, horse: Dict[str, Any]) -> List[tuple]:
 async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Each provider of the horse once: {"user_id" or None, "kind", "name", "company"}."""
     from core import horse_ledger_grants as hlg
-    removed = set(horse.get("removed_custodian_user_ids") or [])
     rows = await db.horse_provider_assignments.find(
         {"horse_id": horse["id"], "status": "active"}, {"_id": 0}).to_list(MAX_ROWS)
     rows = [r for r in rows if not r.get("barn_id") or r.get("barn_id") == horse.get("barn_id")]
@@ -162,7 +161,12 @@ async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
             entries.append({"user_id": uid, "kind": kind, "company": company})
         if listed and not members:
             entries.append({"user_id": linked, "kind": kind, "name": _text(listed.get("name")), "company": company})
-    names = await _names(db, [e["user_id"] for e in entries] + [g.get("grantee_user_id") for g in grants])
+    ids = [e["user_id"] for e in entries] + [g.get("grantee_user_id") for g in grants]
+    names = await _names(db, ids)
+    # Accounts that exist at all: one that exists but is not current is left out; a catalogue entry linked to an id
+    # with no account keeps its own name.
+    accounts = {r["id"] for r in await db.users.find(
+        {"id": {"$in": sorted({i for i in ids if isinstance(i, str)})}}, {"_id": 0, "id": 1}).to_list(MAX_ROWS)}
     assigned = {e["user_id"] for e in entries if e.get("user_id")}
     for g in grants:
         uid = g.get("grantee_user_id")
@@ -173,10 +177,10 @@ async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
     out, seen = [], set()
     for e in entries:
         uid = e.get("user_id")
-        if uid in removed:
-            continue
-        if uid and uid not in names:
-            continue   # not a current account (deleted, suspended, pending), or no one
+        if uid and hlg.is_removed_custodian({"id": uid}, horse):
+            continue   # FD-27: never someone the owner removed (an owner is never fenced)
+        if uid and uid in accounts and uid not in names:
+            continue   # an account that is not current (deleted, suspended, pending)
         person = names.get(uid) or {}
         name = _person_name(person) or e.get("name")
         company = e.get("company") or _text(person.get("business_name"))
@@ -201,8 +205,8 @@ async def help_list(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
                 items.append({"kind": kind, "label": LABELS[kind], "name": name, "company": None})
     # trainer_id first, as horse_moves, care_lifecycle and community_help read it (a move writes trainer_id).
     trainer_id = next((horse.get(f) for f in ("trainer_id", "trainer_user_id") if isinstance(horse.get(f), str)), None)
-    removed = set(horse.get("removed_custodian_user_ids") or [])
-    if trainer_id and trainer_id not in removed:
+    from core import horse_ledger_grants as hlg
+    if trainer_id and not hlg.is_removed_custodian({"id": trainer_id}, horse):
         trainer = await _names(db, [trainer_id])
         name = _person_name(trainer.get(trainer_id) or {})
         if name:
