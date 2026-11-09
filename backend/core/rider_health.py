@@ -372,7 +372,75 @@ async def read_session(db, person, session_id: str) -> Dict[str, Any]:
 
 async def list_sessions(db, person, limit: int = 50) -> List[Dict[str, Any]]:
     rows = await db[SESSIONS].find({"user_id": person["id"]}, {"_id": 0}).sort("started_at", -1).limit(limit).to_list(limit)
-    return [_project(r) for r in rows]
+    counts: Dict[str, Dict[str, int]] = {r["id"]: {t: 0 for t in sorted(SAMPLE_TYPES)} for r in rows}
+    if rows:  # which types each listed ride saved, in one read
+        async for g in db[SAMPLES].aggregate([
+                {"$match": {"user_id": person["id"], "session_id": {"$in": sorted(counts)}}},
+                {"$group": {"_id": {"session_id": "$session_id", "data_type": "$data_type"}, "n": {"$sum": 1}}}]):
+            key = g["_id"]
+            if key.get("session_id") in counts and key.get("data_type") in SAMPLE_TYPES:
+                counts[key["session_id"]][key["data_type"]] = int(g["n"])
+    return [_project(r, counts.get(r["id"])) for r in rows]
+
+
+# One session's readings, for the person's own read-back screen. More than this many readings in one session (about
+# five hours of one-second heart rate plus energy) comes back in part, with complete: false.
+READINGS_LIMIT = 20000
+
+
+def _seconds(start: Optional[str], end: Optional[str]) -> Optional[int]:
+    if not start or not end:
+        return None
+    try:
+        return max(0, int((datetime.fromisoformat(end) - datetime.fromisoformat(start)).total_seconds()))
+    except ValueError:
+        return None
+
+
+def _summary(readings: Dict[str, List[Dict[str, Any]]]) -> Dict[str, Any]:
+    """Plain arithmetic over the stored readings: no zones, no judgement, no advice."""
+    out: Dict[str, Any] = {}
+    hr = [r["value"] for r in readings.get("heart_rate") or []]
+    if hr:
+        out["heart_rate"] = {"unit": DATA_TYPES["heart_rate"]["unit"], "count": len(hr), "min": min(hr),
+                             "mean": round(sum(hr) / len(hr), 1), "max": max(hr)}
+    energy = [r["value"] for r in readings.get("active_energy") or []]
+    if energy:
+        out["active_energy"] = {"unit": DATA_TYPES["active_energy"]["unit"], "count": len(energy),
+                                "total": round(sum(energy), 1)}
+    return out
+
+
+async def read_readings(db, person, session_id: str) -> Dict[str, Any]:
+    """The person's own session with its readings, by segment and type, in time order, and per-segment and
+    per-session min, mean and max (heart rate) and totals (active energy). Revoked types still show: revoking stops
+    collection, and the readings stay the person's until they delete them. ``collecting`` says which types are being
+    collected now."""
+    session = _project(await own_session(db, person, session_id))
+    rows = await db[SAMPLES].find(
+        {"user_id": person["id"], "session_id": session_id},
+        {"_id": 0, "segment_id": 1, "data_type": 1, "value": 1, "start_at": 1, "end_at": 1},
+    ).sort([("start_at", 1), ("data_type", 1)]).to_list(READINGS_LIMIT + 1)
+    complete = len(rows) <= READINGS_LIMIT
+    by_segment: Dict[str, Dict[str, List[Dict[str, Any]]]] = {}
+    for row in rows[:READINGS_LIMIT]:
+        if row.get("data_type") in SAMPLE_TYPES:
+            by_segment.setdefault(row["segment_id"], {}).setdefault(row["data_type"], []).append(
+                {"at": row["start_at"], "end_at": row.get("end_at") or row["start_at"], "value": row["value"]})
+    every: Dict[str, List[Dict[str, Any]]] = {}
+    segments = []
+    for seg in session["segments"]:
+        readings = by_segment.get(seg["id"]) or {}
+        for data_type, values in readings.items():
+            every.setdefault(data_type, []).extend(values)
+        segments.append({**seg, "duration_seconds": _seconds(seg.get("started_at"), seg.get("ended_at")),
+                         "readings": readings, "summary": _summary(readings)})
+    counts = {t: len(every.get(t) or []) for t in sorted(SAMPLE_TYPES)}
+    states = {s["data_type"]: s["effective"] for s in await consent_states(db, person["id"])}
+    return {"session": {**session, "segments": segments, "sample_counts": counts,
+                        "duration_seconds": _seconds(session.get("started_at"), session.get("ended_at")),
+                        "summary": _summary(every)},
+            "collecting": {t: bool(states.get(t)) for t in DATA_TYPES}, "complete": complete}
 
 
 async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> Dict[str, Any]:
