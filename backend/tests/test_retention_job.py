@@ -272,8 +272,7 @@ def test_object_delete_failure_keeps_the_row_for_the_next_run(monkeypatch):
     _capture_audit(monkeypatch)
     run = _run(db, apply=True)
     docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["health_documents"]
-    assert docs == {"candidates": 1, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 1,
-                    "held_record_ids": []}
+    assert docs == {"candidates": 1, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 1}
     assert "hd-old" in _ids(db, "health_documents")
     assert run["totals"]["object_failures"] == 1
 
@@ -307,12 +306,13 @@ def test_legal_hold_blocks_every_pass_by_record_user_or_barn_and_lifts_only_once
 
     run = _run(db, apply=True, actor=SUPER)
     soft = run["phases"]["soft_delete_recovery_expired"]["collections"]
-    assert soft["health_documents"] == {"candidates": 1, "held": 1, "purged": 0, "objects_deleted": 0,
-                                        "object_failures": 0, "held_record_ids": ["hd-old"]}
-    assert soft["owner_media_updates"]["held"] == 1 and soft["owner_media_updates"]["held_record_ids"] == ["omu-old"]
+    # Held rows are counted, not listed, and take no place in the batch.
+    assert soft["health_documents"] == {"candidates": 0, "held": 1, "purged": 0, "objects_deleted": 0,
+                                        "object_failures": 0}
+    assert soft["owner_media_updates"]["held"] == 1 and soft["owner_media_updates"]["candidates"] == 0
     assert soft["owner_updates"]["purged"] == 1  # barn-1, no hold
     accounts = run["phases"]["deleted_accounts"]
-    assert accounts["held"] == 1 and accounts["held_user_ids"] == ["u-gone"] and accounts["purged"] == 0
+    assert accounts["held"] == 1 and accounts["purged"] == 0 and "u-gone" in _ids(db, "users")
     assert _ids(db, "refresh_tokens") == ["a", "b", "c"]
     assert storage.deleted == []
     assert run["totals"]["held"] == 3 and run["active_legal_holds"] == 3
@@ -376,14 +376,110 @@ def test_a_user_hold_keeps_that_persons_own_audit_rows_whatever_barn_they_sit_un
 
     dry = _run(db, apply=False)
     audit_pass = dry["phases"]["legal_records_expired"]["collections"]["audit_log"]
-    assert audit_pass["candidates"] == 5
-    assert audit_pass["held"] == 2 and audit_pass["held_record_ids"] == ["al-actor", "al-subject"]
-    assert audit_pass["purged"] == 3
+    assert audit_pass["candidates"] == 3 and audit_pass["held"] == 2 and audit_pass["purged"] == 3
     assert len(db.audit_log.rows) == 5  # dry run removes nothing
 
     applied = _run(db, apply=True, actor=SUPER)
     assert applied["phases"]["legal_records_expired"]["collections"]["audit_log"]["purged"] == 3
     assert _ids(db, "audit_log") == ["al-actor", "al-subject"]
+
+
+def test_a_hold_bigger_than_the_batch_never_stops_the_rest_of_the_collection_purging(monkeypatch, storage):
+    """Held rows used to fill the unsorted batch first, so a hold over a
+    batch's worth of expired rows left every run at held N, purged 0."""
+    _capture_audit(monkeypatch)
+    ancient = (NOW - timedelta(days=8 * 365)).isoformat()
+    db = _DB()
+    # Held rows are seeded first, where an unsorted batch reads them first.
+    db.seed("audit_log", [
+        *({"id": f"al-held-{i}", "ts": ancient, "barn_id": "platform", "actor_user_id": "u-held",
+           "action": "login"} for i in range(6)),
+        *({"id": f"al-free-{i}", "ts": ancient, "barn_id": "platform", "actor_user_id": "u-other",
+           "action": "login"} for i in range(2)),
+    ])
+    db.seed("group_messages", [
+        *({"id": f"gm-held-{i}", "barn_id": "barn-2", "archived_at": _ago(60)} for i in range(5)),
+        {"id": "gm-free", "barn_id": "barn-1", "archived_at": _ago(60)},
+    ])
+    db.seed("users", [
+        *({"id": f"u-gone-held-{i}", "account_status": "deleted", "deleted_at": _ago(120), "barn_id": "barn-2"}
+          for i in range(4)),
+        {"id": "u-gone-free", "account_status": "deleted", "deleted_at": _ago(120), "barn_id": "barn-1"},
+    ])
+    _projecting(db, "audit_log")
+    place = retention.place_legal_hold
+    asyncio.run(place(db, reference="Notice 2026-40", reason="Member dispute",
+                      scope={"user_id": "u-held"}, placed_by=PLATFORM))
+    asyncio.run(place(db, reference="Notice 2026-41", reason="Barn dispute",
+                      scope={"barn_id": "barn-2"}, placed_by=PLATFORM))
+
+    run = _run(db, apply=True, actor=SUPER, limit=3)
+    audit_pass = run["phases"]["legal_records_expired"]["collections"]["audit_log"]
+    assert (audit_pass["candidates"], audit_pass["held"], audit_pass["purged"]) == (2, 6, 2)
+    messages = run["phases"]["soft_delete_recovery_expired"]["collections"]["group_messages"]
+    assert (messages["candidates"], messages["held"], messages["purged"]) == (1, 5, 1)
+    accounts = run["phases"]["deleted_accounts"]
+    assert (accounts["candidates"], accounts["held"], accounts["purged"]) == (1, 4, 1)
+    assert accounts["purged_user_ids"] == ["u-gone-free"]
+    assert _ids(db, "audit_log") == [f"al-held-{i}" for i in range(6)]
+    assert _ids(db, "group_messages") == [f"gm-held-{i}" for i in range(5)]
+
+
+def test_a_dry_run_reports_the_same_counts_an_apply_then_carries_out(monkeypatch, storage):
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    for scope in ({"collection": "health_documents", "record_id": "hd-old"}, {"barn_id": "barn-2"}):
+        asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-42", reason="Hold",
+                                               scope=scope, placed_by=PLATFORM))
+
+    def counts(run):
+        out = {}
+        for phase in ("soft_delete_recovery_expired", "legal_records_expired"):
+            for name, stats in run["phases"][phase]["collections"].items():
+                out[name] = {k: stats[k] for k in ("candidates", "held", "purged", "objects_deleted")}
+        accounts = run["phases"]["deleted_accounts"]
+        out["deleted_accounts"] = {k: accounts[k] for k in ("candidates", "held", "purged")}
+        out["deleted_accounts"]["rows_removed"] = accounts["rows_removed"]
+        return out
+
+    dry = _run(db, apply=False)
+    applied = _run(db, apply=True, actor=SUPER)
+    assert counts(dry) == counts(applied)
+    assert dry["totals"] == applied["totals"]
+    assert applied["totals"]["purged"] > 0 and applied["totals"]["held"] == 2
+
+
+def test_the_hold_query_and_hold_for_hold_exactly_the_same_rows():
+    from test_community_help import _matches
+
+    rows = [
+        {"id": "r-1", "barn_id": "barn-1", "user_id": "u-1"},
+        {"id": "r-2", "barn_id": "barn-2", "owner_user_id": "u-2"},
+        {"id": "r-3", "barn_id": "platform", "actor_user_id": "u-1", "resource_type": "session", "resource_id": None},
+        {"id": "r-4", "barn_id": "barn-1", "actor_user_id": "u-9", "resource_type": "user", "resource_id": "u-1"},
+        {"id": "r-5", "barn_id": "barn-1", "actor_user_id": "u-9", "resource_type": "note", "resource_id": "u-1"},
+        {"id": "u-1", "barn_id": "barn-3"},
+        {"id": "r-7", "barn_id": None, "created_by": "u-3", "author_user_id": "u-4"},
+        {"id": "r-8", "uploaded_by_user_id": "u-1"},
+    ]
+    holds = [
+        {"status": "active", "scope": {"record_id": "r-2"}},
+        {"status": "active", "scope": {"record_id": "r-7", "user_id": "u-1"}},  # record_id wins
+        {"status": "active", "scope": {"user_id": "u-1"}},
+        {"status": "active", "scope": {"user_id": "u-4", "collection": "audit_log"}},
+        {"status": "active", "scope": {"user_id": "u-3", "collection": "health_documents"}},
+        {"status": "active", "scope": {"barn_id": "barn-2"}},
+        {"status": "active", "scope": {"barn_id": "barn-3", "collection": "users"}},
+        {"status": "lifted", "scope": {"barn_id": "barn-1"}},
+        {"status": "active", "scope": {"user_id": "", "barn_id": "barn-1"}},
+    ]
+    for collection in ("audit_log", "users", "health_documents", "expenses"):
+        for chosen in [[hold] for hold in holds] + [holds]:
+            clauses = retention.hold_clauses(collection, chosen)
+            for row in rows:
+                by_rule = retention.hold_for(row, collection, chosen) is not None
+                by_query = bool(clauses) and _matches(row, {"$or": clauses})
+                assert by_rule == by_query, (collection, chosen, row)
 
 
 def test_the_candidate_projection_reads_the_fields_an_audit_hold_matches():
