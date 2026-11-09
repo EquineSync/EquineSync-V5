@@ -43,7 +43,7 @@ const STEPS = [
     },
     renderStat: (d) => d && (
       <>
-        <Stat label="Right now"  value={d.right_now} accent="clay" />
+        <Stat label="Right now"  value={d.right_now} accent={d.right_now > 0 ? "clay" : "ivory"} />
         <Stat label="Next 4 hours" value={d.next_4h}  accent="lilac" />
         <Stat label="Later today" value={d.later}   accent="neutral" />
       </>
@@ -84,7 +84,7 @@ const STEPS = [
     },
     renderStat: (d) => d && (
       <>
-        <Stat label="Due"    value={d.due}    accent="clay" />
+        <Stat label="Due"    value={d.due}    accent={d.due > 0 ? "clay" : "ivory"} />
         <Stat label="Missed" value={d.missed} accent={d.missed > 0 ? "clay" : "sage"} />
       </>
     ),
