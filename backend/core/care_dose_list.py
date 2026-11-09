@@ -29,10 +29,16 @@ the role they hold now: a completion does not record the role held when the dose
 used as a name.
 
 Supplements given at feed time (lead, 8 Nov 2026: "include them"; founder: "name of medication or supplement"): a feed
-task carries the meal's supplements as text (core/feed_schedule ``supplements``), and its completion records the whole
-feed, not each supplement. So a feed whose task named supplements is listed once, as those supplements "given with the
-<meal> feed", with who and when from that feed's completion; a skipped feed lists them as not given. Only what a person
-recorded: a feed with no supplements on its task is not listed, and nothing is said per supplement.
+task carries the meal's supplements as text (core/feed_schedule ``supplements``; a list of names is joined), and its
+completion records the whole feed, not each supplement. So each completion of a feed whose task named supplements is
+one row: those supplements "given with the <meal> feed", with who and when from that completion, and for any other
+outcome the feed's own (the morning feed not given, partly given, refused): the record says what happened to the
+feed, never to each supplement. A partial record and the completion that closes the feed are two rows, as the task
+path keeps them. The owner side reads the supplements' text only on a given feed, as the owner timeline shows it;
+for any other outcome it reads "Supplements". Only what a person recorded: a feed with no supplements on its task is
+not listed. The text is the task's as the server recorded the completion: a task edited before a device that
+recorded offline syncs shows the edited text (the completion does not keep what the device showed), as for
+medication.
 
 The CARE_OWNER_DOSE_LIST_ENABLED switch starts off. While it is off, the route answers 404 and the owner's page leaves
 the section out.
@@ -81,6 +87,13 @@ def _fact(value: Any) -> Optional[str]:
         return None
     if isinstance(value, (int, float)):
         return format(value, "g") if math.isfinite(value) else None
+    return _text(value)
+
+
+def _supplements(value: Any) -> Optional[str]:
+    """A feed's supplements as one line: its text, or a list of names joined."""
+    if isinstance(value, list):
+        value = ", ".join(v.strip() for v in value if isinstance(v, str) and v.strip())
     return _text(value)
 
 
@@ -208,18 +221,19 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
         completion = completions.get(completion_id)
         if completion is None or completion_id in seen:
             continue  # voided, or a second event for the same dose
+        payload = (event.get("payload_snapshot") or {}).get("payload")
+        payload = payload if isinstance(payload, dict) else {}
+        supplements = _supplements(payload.get("supplements")) if event.get("category") == "feed" else None
+        if event.get("category") == "feed" and supplements is None:
+            continue   # a feed that named nothing: no dose to show (checked before the page fills, so "more" is true)
         if len(rows) >= limit:
             more = True  # one more dose than the page holds
             break
         seen.add(completion_id)
-        payload = (event.get("payload_snapshot") or {}).get("payload")
-        payload = payload if isinstance(payload, dict) else {}
         row: Dict[str, Any] = {"id": completion_id, "task_id": event.get("task_id")}
         if event.get("category") == "feed":
-            supplements = _text(payload.get("supplements"))
-            if supplements is None:
-                seen.discard(completion_id)
-                continue   # nothing named: no dose to show
+            if not staff and event.get("event_type") != "task.completed":
+                supplements = "Supplements"   # their text only where the owner timeline shows it: a given feed
             meal = _text(payload.get("meal"))
             row.update({"kind": "supplement", "medication": supplements, "dose": None, "unit": None, "route": None,
                         "with_feed": meal.lower() if meal else None})

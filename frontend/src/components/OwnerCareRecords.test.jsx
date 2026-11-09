@@ -167,6 +167,15 @@ test('a supplement given at feed time says which feed it came with',async()=>{
   render(<OwnerCareRecords horseId='h1'/>);
   const s1=await screen.findByTestId('owner-dose-s1');
   expect(s1).toHaveTextContent('1 scoop biotin');expect(s1).toHaveTextContent('Given with the morning feed');
-  expect(screen.getByTestId('owner-dose-s2')).toHaveTextContent('Not given with the feed');
+  expect(screen.getByTestId('owner-dose-s2')).toHaveTextContent('The feed was not given');
   expect(screen.getByText('Medication and supplements given')).toBeInTheDocument();
+});
+
+test.each([['partial','The evening feed was partly given'],['refused','The evening feed was refused'],
+           ['issue','A problem was recorded with the evening feed'],['odd','Recorded with the evening feed']])(
+  'a supplement row says what the record says about the feed (%s)',async(outcome,words)=>{
+  route({checks:{items:[]},open:{items:[]},closed:{items:[]},doses:{items:[{id:'s3',kind:'supplement',medication:'Supplements',
+    outcome,with_feed:'evening',corrected:false,given_at:'2026-11-08T17:05:00Z',time_known:true,given_by:{name:'Gina',profile_type:'Groom'}}]}});
+  render(<OwnerCareRecords horseId='h1'/>);
+  expect(await screen.findByTestId('owner-dose-s3')).toHaveTextContent(words);
 });

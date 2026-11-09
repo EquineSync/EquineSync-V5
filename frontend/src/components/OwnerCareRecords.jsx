@@ -88,6 +88,14 @@ function Notes({ row, texts }) {
 // the founder asked; the server sends only the text this reader may read, or that it is under review.
 const DOSE_OUTCOME = { done: "Given", refused: "Refused", skipped: "Not given", partial: "Partly given",
   issue: "Problem recorded" };
+// A supplement row: the feed's outcome, as the completion records the whole feed and never each supplement.
+const FEED_OUTCOME = { done: (f) => `Given with the ${f}`, skipped: (f) => `The ${f} was not given`,
+  refused: (f) => `The ${f} was refused`, partial: (f) => `The ${f} was partly given`,
+  issue: (f) => `A problem was recorded with the ${f}` };
+const feedOutcome = (d) => {
+  const feed = `${typeof d.with_feed === "string" && d.with_feed ? `${d.with_feed} ` : ""}feed`;
+  return (FEED_OUTCOME[d.outcome] || ((f) => `Recorded with the ${f}`))(feed);
+};
 function DoseRow({ d }) {
   const amount = [d.dose, d.unit].filter((v) => typeof v === "string" && v).join(" ");
   const who = d.given_by || {};
@@ -96,8 +104,7 @@ function DoseRow({ d }) {
       <span className="font-medium">{typeof d.medication === "string" && d.medication ? d.medication : "Medication"}</span>
       {amount && <Field name="Dose">{amount}</Field>}
       {typeof d.route === "string" && d.route && <Field name="Route">{d.route}</Field>}
-      <Field name="Outcome">{label(DOSE_OUTCOME, d.outcome)}{d.kind === "supplement"
-        ? ` with the ${typeof d.with_feed === "string" && d.with_feed ? `${d.with_feed} ` : ""}feed` : ""}{d.corrected ? " (corrected)" : ""}</Field>
+      <Field name="Outcome">{d.kind === "supplement" ? feedOutcome(d) : label(DOSE_OUTCOME, d.outcome)}{d.corrected ? " (corrected)" : ""}</Field>
       <span className="text-equine-inkMuted">
         By {typeof who.name === "string" && who.name ? who.name : "a person whose name is not recorded"}
         {typeof who.profile_type === "string" && who.profile_type ? `, ${who.profile_type}` : ""}
