@@ -96,7 +96,8 @@ ACCEPTING = "accepting"   # claimed by an accept in flight; a claim older than C
 CLAIM_SECONDS = 120
 NOTE_LIMIT = 2000
 MINOR_REFUSAL = "A minor owner does not decide a provider handover. Ask your guardian. It expires if it is not decided."
-SUCCESSOR_REFUSAL = "The provider taking over can't accept their own handover. Another owner decides."
+# Not "another owner decides" (lead, 9 Nov 2026): there may be nobody else, as when they bought in after the start.
+SUCCESSOR_REFUSAL = "You're the provider taking over, so you can't decide this handover yourself."
 NO_PREDECESSOR = "The departing provider no longer has access to this horse; grant the new provider directly if you want them."
 TAKING_EFFECT = "This handover is taking effect now. Try again in a minute."
 SUCCESSOR_CANT_HOLD = "The successor's account cannot hold provider access."
@@ -117,6 +118,7 @@ LOOKUP_REFUSAL = "Too many lookups. Try again later."
 # as an accepted handover's successor does. False would keep those records from them, and only them.
 NAMED_PROVIDER_READS_RECORDS = True
 CLOSED_SHOWN_DAYS = 30   # a closed request stays on the horse's page this long, so the page doesn't keep old news on top
+OWNED_NOTICE = "provider_succession.not_handed_to_owner"   # naming off: a horse the successor owns, told, not asked
 
 
 def enabled(env=None) -> bool:
@@ -287,11 +289,35 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
     expires = request_expiry(now, handover).isoformat() if successor else None
     skip = successor["id"] if successor else None
     made, requested = 0, []
+    leaving = user.get("full_name") or "Your provider"
+    on = f"{handover:%b} {handover.day}, {handover.year}"
     for horse_id, rows in sorted(by_horse.items()):
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-        if not horse or (successor and await hlg.owns_in_own_right(db, successor, horse)):   # nothing to hand over to its own owner
+        if not horse:
             continue
+        horse_name = horse.get("name") or "your horse"
+        # Nothing is handed to its own owner (#1256), nor to the only person who decides for it (they can't accept their
+        # own handover), but the provider's access still ends on the date. So everyone who decides is told now, before
+        # it does, the successor too as an owner (lead ruling, 9 Nov 2026: no owner loses a provider's access without
+        # being told): with naming on they can name a provider for it; with it off, they're told plainly.
+        owns = bool(successor) and await hlg.owns_in_own_right(db, successor, horse)
         answerers = await _answerers(db, horse, skip)
+        everyone = await _answerers(db, horse) if successor else answerers
+        alone = bool(successor) and not answerers and successor["id"] in everyone
+        owned = owns or alone   # not handed to the successor
+        if owned:
+            answerers = everyone
+        yours = "you, as you own it" if owns else "you, as you decide for it"
+        if owned and not naming_enabled():
+            for owner_id in answerers:
+                handed = yours if owner_id == successor["id"] else "the co-owner they named"
+                await _notify(db, owner_id, {"succession_id": succession["id"], "horse_id": horse_id,
+                                             "barn_id": horse.get("barn_id")},
+                              f"{leaving} is leaving",
+                              f"{leaving} is leaving on {on} and won't hand {horse_name} to {handed}. "
+                              f"You can give a provider access under Ledger access.",
+                              event=OWNED_NOTICE, link=f"/owner/horses/{horse_id}", link_label="Open horse")
+            continue
         owner = await hlg.horse_owner_user(db, horse)
         if not owner:   # an owner record, not an account: its first person with an account, a minor included
             people = await hlg.other_owner_ids(db, horse, None)
@@ -300,29 +326,42 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
                 if person in accounts and await hlg.owns_in_own_right(db, {"id": person}, horse):
                     owner = {"id": person}
                     break
+        if owned and owner and owner["id"] == successor["id"]:
+            # Ask an owner who isn't the successor where there is one, so the successor selling their share doesn't end
+            # the other owners' request (a sale ends a request for the owner who was asked).
+            for person in await hlg.other_owner_ids(db, horse, successor["id"]):
+                if await db.users.find_one({"id": person}, {"_id": 1}) and await hlg.owns_in_own_right(db, {"id": person}, horse):
+                    owner = {"id": person}
+                    break
         if not owner:
             continue
         # No fewer redactions than the predecessor's own ledger grant on this horse.
         redactions = sorted({r for g in rows for r in (g.get("redactions") or [])})
+        named = successor if successor and not owned else None   # an owned horse's request names nobody: they name one
         await db[REQUESTS].insert_one({
             "id": f"psr_{uuid.uuid4().hex[:24]}", "succession_id": succession["id"], "horse_id": horse_id,
             "horse_name": horse.get("name"), "barn_id": horse.get("barn_id"), "owner_user_id": owner["id"],
             "predecessor_user_id": user["id"], "predecessor_name": user.get("full_name"),
-            "successor_user_id": succession["successor_user_id"], "successor_name": succession["successor_name"],
+            "successor_user_id": named["id"] if named else None, "successor_name": named.get("full_name") if named else None,
             "handover_on": succession["handover_on"], "note": note, "redactions": redactions,
-            "status": PENDING, "expires_at": expires, "grant_id": None, "decided_at": None,
+            "status": PENDING, "expires_at": expires if named else None, "grant_id": None, "decided_at": None,
+            # whom the provider named but this horse isn't handed to, and why: so the horse's page says so
+            **({"not_handed_to": successor["id"], "not_handed_as": "owner" if owns else "decider"} if owned else {}),
             "created_at": now.isoformat(), "version": 1})
         from core import in_app_notices  # C47: the one in-app notice writer (call time)
-        leaving, horse_name = user.get("full_name") or "Your provider", horse.get("name") or "your horse"
-        if successor:
+        if named:
             event, title = "provider_succession.requested", f"{leaving} is handing over"
             summary = (f"{leaving} is handing over to {successor.get('full_name') or 'another provider'}. This handover "
                        f"gives them nothing on {horse_name} unless it's accepted.")
         else:
             event, title = "provider_succession.name_requested", f"{leaving} is leaving"
-            summary = (f"{leaving} is leaving on {handover:%b} {handover.day}, {handover.year} and hasn't named anyone to take over. "
+            summary = (f"{leaving} is leaving on {on} and hasn't named anyone to take over. "
                        f"You can name a provider for {horse_name}, now or later.")
         for owner_id in answerers:   # any one of them decides (founder C98, C104)
+            if owned:
+                handed = yours if owner_id == successor["id"] else "the co-owner they named"
+                summary = (f"{leaving} is leaving on {on} and won't hand {horse_name} to {handed}. "
+                           f"You can name a provider for {horse_name}, now or later.")
             await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": owner_id, "event_id": succession["id"], "barn_id": horse.get("barn_id"),
                 "event_type": event, "category": "providers", "title": title, "summary": summary,
@@ -465,6 +504,8 @@ async def _shown(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[D
                 and (await hlg.owns_in_own_right(db, user, horse) or await hlg.decides_as_owner(db, user, horse)):
             # The successor never reads who decided, even from the owner side.
             view = _request_view(row, for_owner=user.get("id") != row.get("successor_user_id"))
+            if row.get("not_handed_to"):   # never the successor's id: only whether it's this reader, and why
+                view.update({"not_handed_as": row.get("not_handed_as"), "named_you": user.get("id") == row["not_handed_to"]})
             out.append({**view, **await _choice(db, user, row, horse)})
     return out
 
@@ -930,13 +971,18 @@ async def _hand_over(db, row: Dict[str, Any], current: datetime) -> int:
         return ended
     day = date.fromisoformat(row["handover_on"])
     on = f"{day:%b} {day.day}, {day.year}"
-    waiting = await db[REQUESTS].find_one({"succession_id": row["id"], "horse_id": {"$in": horses},
-                                           "status": {"$in": [PENDING, ACCEPTING]}}, {"_id": 1}) if horses else None
+    waiting = await db[REQUESTS].find({"succession_id": row["id"], "horse_id": {"$in": horses},
+                                       "status": {"$in": [PENDING, ACCEPTING]}},
+                                      {"_id": 0, "successor_user_id": 1, "named_by": 1}).to_list(len(horses)) if horses else []
     if horses:
         summary = f"Grants naming you on {len(horses)} horse(s) ended on {on} (access through a practice listing is not changed)."
-        if waiting:   # promise only what an owner can still do
-            summary += (f" Owners can still accept {row['successor_name'] or 'your successor'}." if row.get("successor_user_id")
-                        else " Owners can still name a new provider.")
+        # Promise only what an owner can still do, by each request: a horse the successor owns names nobody, and a row
+        # an owner is naming someone on right now (named_by) isn't this handover's successor waiting to be accepted.
+        accept = any(w.get("successor_user_id") and not w.get("named_by") for w in waiting)
+        if accept:
+            summary += f" Owners can still accept {row['successor_name'] or 'your successor'}."
+        if naming_enabled() and any(not w.get("successor_user_id") for w in waiting):   # only while naming is on
+            summary += " Where nobody is named, owners can still name a new provider." if accept else " Owners can still name a new provider."
     else:   # nothing of their own was left to end
         summary = f"Your handover date, {on}, has passed. None of your own access to a horse was left to end."
     await _notify(db, pid, {"succession_id": row["id"], "horse_id": None}, "Your handover took effect", summary,

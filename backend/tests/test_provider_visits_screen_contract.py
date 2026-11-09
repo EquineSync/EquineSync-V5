@@ -244,6 +244,18 @@ def test_the_screens_fixture_is_what_the_routes_return(world, monkeypatch):
                          json={"email": VET + "@example.invalid"})
     assert lookup.status_code == 200, lookup.text
     captured["owner_provider_lookup"] = lookup.json()                              # what the owner confirms by name
+    # Lead, 9 Nov 2026: naming a co-owner of the horse doesn't hand it to them; the other owners name one instead.
+    assert client.post(f"/api/service-provider/succession/{gone.json()['id']}/cancel", headers=h(FREE)).status_code == 200
+    db.horses.update_one({"id": "pvs-h1"}, {"$addToSet": {"secondary_owner_ids": VET}})
+    named = client.post("/api/service-provider/succession", headers=h(FREE), json={
+        "successor_user_id": VET, "handover_on": later(days=21)[:10], "note": None})
+    assert named.status_code == 201, named.text
+    owned = client.get("/api/me/succession-requests", headers=h(OWNER), params={"horse_id": "pvs-h1"})
+    assert owned.status_code == 200, owned.text
+    captured["owner_handovers_not_handed"] = {"items": [row for row in owned.json()["items"]
+                                                        if row["needs_name"] and row["succession_id"] == named.json()["id"]]}
+    [not_handed] = captured["owner_handovers_not_handed"]["items"]
+    assert not_handed["not_handed_as"] == "owner" and not_handed["named_you"] is False and not_handed["can_name"] is True
     assert captured["free_capabilities"] == {"client_notes": "locked"}
 
     if os.environ.get("UPDATE_PROVIDER_VISITS_FIXTURE"):
