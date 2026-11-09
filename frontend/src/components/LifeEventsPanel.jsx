@@ -100,7 +100,7 @@ export default function LifeEventsPanel({ horseId }) {
       <ul className="grid gap-2">
         {state.facts.map((fact) => (
           <li key={fact.id} data-testid={`life-fact-${fact.id}`}
-            className={`rounded border border-equine-silver/10 p-2 text-[12px] ${fact.superseded_by ? "border-dashed" : ""}`}>
+            className={`rounded border border-equine-silver/10 p-2 text-[12px] ${fact.superseded_by ? "border-dashed !border-equine-graphite" : ""}`}>
             <div className="text-equine-ink">
               {EVENT_COPY[fact.event] || fact.event} · {fact.asserted_date} · {fact.source === "observed" ? "seen" : "reported"}
             </div>

@@ -54,7 +54,7 @@ export default function DocusignCallback() {
                   : "This page is available for DocuSign redirects. When the consent flow is retried, DocuSign should land here instead of an unreachable or generic page."}
             </p>
 
-            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px] text-equine-inkMuted">
+            <div className="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-3 text-[12px] text-equine-ink">
               <div data-testid="docusign-callback-code-ref">
                 <span className="text-equine-inkMuted">Code ref:</span> {codeRef || "none"}
               </div>

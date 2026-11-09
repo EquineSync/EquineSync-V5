@@ -258,7 +258,7 @@ export default function FormsSignatures() {
               const data = record.data || {};
               const status = data.status || "draft";
               return (
-                <div key={record.id} className={`rounded-xl border border-equine-hairline bg-equine-soft/55 p-4 ${savingId === record.id ? "opacity-60" : ""}`} data-testid={`form-row-${record.id}`}>
+                <div key={record.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4" aria-busy={savingId === record.id} data-testid={`form-row-${record.id}`}>
                   <div className="flex flex-col lg:flex-row lg:items-center gap-4">
                     <div className="flex-1 min-w-0">
                       <div className="font-display text-2xl text-equine-ink truncate">{data.form_name}</div>

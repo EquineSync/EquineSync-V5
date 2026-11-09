@@ -33,7 +33,7 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
   const colors = {
     ivory: "text-equine-ivory",
     sage: "text-equine-sage",
-    amber: "text-equine-clay",
+    amber: "text-equine-amber",
     clay: "text-equine-clay",
     brass: "text-equine-icyLight",
     steel: "text-equine-lilac",
