@@ -8,7 +8,7 @@ from __future__ import annotations
 import pytest
 
 from core import handover_notices as hn
-from tests.test_training_enrollment_handover import _hand, _row, _trainer, running, switch  # noqa: F401
+from tests.test_training_enrollment_handover import _hand, _passed, _row, _trainer, running, switch  # noqa: F401
 from tests.test_training_programs import BARN, ROLES, code, db, decide, h, ok, on, person, program, propose  # noqa: F401
 
 
@@ -183,6 +183,33 @@ def test_the_owner_now_is_asked_when_the_agreement_it_held_has_lapsed(client, db
     assert told["owner_other"]["id"] == f"handover-{new['id']}-owner_needed-v{new['version']}-owner_other"
     ok(decide(client, waiting, rid="tp-dec-new-owner", user="owner_other"))
     assert set(_told(db, "handed_over")) == {"trainer_2", "trainer_tp"}
+
+
+# ---------------------------------------------------------------- closed once the start passed (L3)
+
+@pytest.mark.parametrize("sender", ["owner_tp", "trainer_tp"])
+def test_whoever_sent_a_hand_over_closed_for_a_passed_start_is_told_by_the_retry_job(client, db, running, monkeypatch,
+                                                                                      sender):
+    old, target = running
+    new = ok(_hand(client, old, target, sender))["to"]
+    _passed(monkeypatch)
+    refused = _trainer(client, new, rid="tp-hd-late")   # the refusal answers the trainer; the sender isn't there
+    assert code(refused) == "start_passed" and not _told(db, "closed")
+    assert _sweep(db)["sent"] == 1
+    told = _told(db, "closed")
+    assert set(told) == {sender}
+    _reads(told[sender], "closed", new, "/owner/horses/h1" if sender == "owner_tp" else "/horses/h1")
+    _owes_nothing(db, new["id"])
+
+
+def test_a_proposal_that_frees_the_place_also_tells_the_sender(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    _passed(monkeypatch, today="2099-01-05")
+    ok(propose(client, target, rid="tp-enr-plain", user="trainer_2", effective_from="2099-02-01"))
+    _sweep(db)
+    assert set(_told(db, "closed")) == {"owner_tp"}
+    _owes_nothing(db, new["id"])
 
 
 # ---------------------------------------------------------------- owed, retried, dropped

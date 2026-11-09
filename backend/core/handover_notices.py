@@ -8,6 +8,9 @@ Who is told, in fixed words that carry no reason (the screen shows the reason to
 * **Declined** (either side): the same three.
 * **Owner needed**: when the receiving trainer's acceptance finds that the owner agreement it held no longer stands
   (the horse was sold, an account closed, a guardian link lapsed), the horse's owner side now, asked to accept.
+* **Closed**: when it is closed because its start date passed before both sides agreed (lead, 9 Nov 2026, L3), whoever
+  sent it, who may send it again with a new date. Owed with the close, and delivered by the retry job, since the
+  request that closed it was refused.
 
 Never the person who did it. Only someone who can act is asked to: an owner side that may agree as owner now (current
 here, and acting as the horse's owner: ``training_programs._owner_agrees``) reads "review it and accept or decline";
@@ -38,8 +41,8 @@ ENROLLMENTS = "training_enrollments"
 OUTBOX = "notice_outbox"
 TRIED = "notice_tried_at"   # on a row the sweep tried that stayed owed: tried rows go to the back
 SWEEP_LIMIT = 50
-SENT, HANDED_OVER, DECLINED, OWNER_NEEDED = "sent", "handed_over", "declined", "owner_needed"
-OPS = (SENT, HANDED_OVER, DECLINED, OWNER_NEEDED)
+SENT, HANDED_OVER, DECLINED, OWNER_NEEDED, CLOSED = "sent", "handed_over", "declined", "owner_needed", "closed"
+OPS = (SENT, HANDED_OVER, DECLINED, OWNER_NEEDED, CLOSED)
 WAITING_OPS = (SENT, OWNER_NEEDED)   # only worth sending while the hand-over still waits
 
 # (title, summary) for each kind of reader.
@@ -54,6 +57,9 @@ HANDED_OVER_TEXT = ("Training handed over for {horse}",
                     "{horse}'s training moves to {program} from {date}. The training before it ends the day before.")
 DECLINED_TEXT = ("Training hand-over declined for {horse}",
                  "The move of {horse}'s training to {program} was declined. The current training carries on.")
+CLOSED_TEXT = ("Training hand-over closed for {horse}",
+               "The move of {horse}'s training to {program} from {date} wasn't agreed by both sides before that date, so "
+               "it was closed. The current training carries on. Send it again with a new date if it's still wanted.")
 GUARDIAN_ACTS = ("A training change for a young rider you look after",
                  "Their horse's training would move to another program. You can review it and accept or decline it "
                  "for them.")
@@ -120,6 +126,16 @@ async def _audience(db, row: Dict[str, Any], horse: Dict[str, Any], owed: Dict[s
         if uid and uid != by and uid not in readers:
             readers[uid] = (key, link)
 
+    if op == CLOSED:
+        # Only whoever sent it, who may send it again: the old trainer (staff page) or the owner side (owner page).
+        sender = row.get("proposed_by_user_id")
+        source = await db[ENROLLMENTS].find_one({"barn_id": barn_id, "id": row.get("handover_from_enrollment_id")},
+                                                {"_id": 0, "trainer_user_id": 1})
+        page = staff_page if sender and sender == (source or {}).get("trainer_user_id") else owner_page
+        if sender and await _current(db, sender):
+            for person, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=[sender], exclude=[by]):
+                add(person, "guardian" if as_guardian else "closed", None if as_guardian else page)
+        return [(uid, key, link) for uid, (key, link) in readers.items()]
     owners_asked = op == OWNER_NEEDED or (op == SENT and "owner" in acts)
     trainer_asked = op == SENT and "trainer" in acts
     plain = {SENT: "proposed", OWNER_NEEDED: "proposed", HANDED_OVER: "handed_over", DECLINED: "declined"}[op]
@@ -147,7 +163,8 @@ async def _audience(db, row: Dict[str, Any], horse: Dict[str, Any], owed: Dict[s
 
 
 TEXTS = {"act_owner": ACT_OWNER, "act_trainer": ACT_TRAINER, "proposed": PROPOSED_TEXT,
-         "handed_over": HANDED_OVER_TEXT, "declined": DECLINED_TEXT, "guardian_acts": GUARDIAN_ACTS}
+         "handed_over": HANDED_OVER_TEXT, "declined": DECLINED_TEXT, "guardian_acts": GUARDIAN_ACTS,
+         "closed": CLOSED_TEXT}
 
 
 def _text(key: str, words: Dict[str, str]) -> Tuple[str, str]:

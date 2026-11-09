@@ -679,8 +679,14 @@ async def _close_passed_handovers(db, horse: Dict[str, Any], program_id: str, to
     before a later refusal in the same request loses nothing."""
     await db[ENROLLMENTS].update_many({"barn_id": horse["barn_id"], "horse_id": horse["id"], "program_id": program_id,
                                        "handover_from_enrollment_id": {"$ne": None}, "state": PROPOSED,
-                                       "effective_from": {"$lt": today}},
-                                      _stale_update(HANDOVER_START_PASSED, "start_passed"))
+                                       "effective_from": {"$lt": today}}, _passed_close())
+
+
+def _passed_close() -> Dict[str, Any]:
+    """Close a hand-over whose start has passed, owing its sender the notice that says so (core.handover_notices)."""
+    from core import handover_notices
+    return {**_stale_update(HANDOVER_START_PASSED, "start_passed"),
+            "$push": handover_notices.owe(handover_notices.CLOSED, "start", None)}
 
 
 def _refuse_closed_handover(row: Dict[str, Any]) -> None:
@@ -721,8 +727,7 @@ async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], 
         # here as above, and asked before "already accepted" for the same reason. Not tied to the version read: at any
         # version a proposal whose start has passed is closed.
         await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "state": PROPOSED,
-                                          "effective_from": {"$lt": today}},
-                                         _stale_update(HANDOVER_START_PASSED, "start_passed"))
+                                          "effective_from": {"$lt": today}}, _passed_close())
         raise te._changed("start_passed", START_PASSED)
     if row.get(f"{side}_accepted_at"):
         raise te._changed("already_accepted", "This side has already accepted the hand-over. It waits for the other side.")
