@@ -64,7 +64,7 @@ def test_a_rider_reads_their_own_ride_back_as_plain_numbers_in_time_order():
                 assert body["collecting"] == {"workout": True, "heart_rate": True, "active_energy": True}
                 session = body["session"]
                 assert session["sample_counts"] == {"active_energy": 2, "heart_rate": 4} == session["returned_counts"]
-                assert not any(seg["partial"] for seg in session["segments"])
+                assert not any(seg["readings_cut"] for seg in session["segments"])
                 assert session["proves_ride_occurred"] is False and session["basis"] == "observation"
                 assert session["missing_segments"] == [{"from": S1[1], "to": S2[0]}]
                 first, second = session["segments"]
@@ -130,12 +130,14 @@ def test_a_very_long_ride_comes_back_in_part_and_says_so():
         with patch.dict("os.environ", ON):
             async with Harness() as h:
                 sid = await _ride(h)
-                with patch.object(rh, "READINGS_LIMIT", 4):
+                with patch.object(rh, "READINGS_LIMIT", 5):
                     body = (await h.http.get(f"/api/rider-health/sessions/{sid}/readings")).json()
                 assert body["truncated"] is True
                 session = body["session"]
                 assert session["sample_counts"] == {"active_energy": 2, "heart_rate": 4}, "what is stored, as on the list"
-                assert sum(session["returned_counts"].values()) == 4, "the earliest four, in time order"
+                assert session["returned_counts"] == {"active_energy": 2, "heart_rate": 3}, "the earliest five, in time order"
                 first, second = session["segments"]
-                assert first["partial"] is True and second["partial"] is True and second["readings"] == {}
+                assert first["readings_cut"] is False and [p["value"] for p in first["readings"]["heart_rate"]] == [110, 150, 131]
+                assert second["readings_cut"] is True and second["readings"] == {}
+                assert second["state"] == "complete", "the segment's own state is separate from the cut"
     run(go())

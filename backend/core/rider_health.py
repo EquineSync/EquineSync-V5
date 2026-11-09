@@ -97,7 +97,7 @@ async def ensure_indexes(db) -> None:
     # from the index (the list of rides, read_session).
     await db[SAMPLES].create_index([("user_id", 1), ("session_id", 1), ("start_at", 1), ("data_type", 1)],
                                    name="rider_health_samples_in_order")
-    await db[SAMPLES].create_index([("user_id", 1), ("session_id", 1), ("data_type", 1)],
+    await db[SAMPLES].create_index([("user_id", 1), ("session_id", 1), ("data_type", 1), ("segment_id", 1)],
                                    name="rider_health_samples_by_type")
     _indexed = True
 
@@ -390,7 +390,7 @@ async def list_sessions(db, person, limit: int = 50) -> List[Dict[str, Any]]:
 
 
 # One session's readings, for the person's own read-back screen. More than this many readings in one session (about
-# five hours of one-second heart rate plus energy) comes back in part, with complete: false.
+# five hours of one-second heart rate plus energy) comes back in part, with truncated: true.
 READINGS_LIMIT = 20000
 
 
@@ -434,7 +434,7 @@ async def read_readings(db, person, session_id: str) -> Dict[str, Any]:
     per-session min, mean and max (heart rate) and totals (active energy). Revoked types still show: revoking stops
     collection, and the readings stay the person's until they delete them. ``collecting`` says which types are being
     collected now. A ride with more than READINGS_LIMIT readings comes back in time order up to the limit, with
-    ``truncated`` true and ``partial`` on each segment whose readings were cut; ``sample_counts`` is always what is
+    ``truncated`` true and ``readings_cut`` on each segment whose readings were cut; ``sample_counts`` is always what is
     stored, as on the list and the session read, and ``returned_counts`` what came back."""
     await ensure_indexes(db)
     session = _project(await own_session(db, person, session_id))
@@ -456,9 +456,10 @@ async def read_readings(db, person, session_id: str) -> Dict[str, Any]:
         for data_type, values in readings.items():
             every.setdefault(data_type, []).extend(values)
         kept = {t: len(readings.get(t) or []) for t in SAMPLE_TYPES}
-        partial = any(kept[t] < (stored.get(seg["id"]) or {}).get(t, 0) for t in SAMPLE_TYPES)
+        # Only a truncated read cuts a segment: a late sync landing between the two reads is not a cut.
+        cut = truncated and any(kept[t] < (stored.get(seg["id"]) or {}).get(t, 0) for t in SAMPLE_TYPES)
         segments.append({**seg, "duration_seconds": _seconds(seg.get("started_at"), seg.get("ended_at")),
-                         "readings": readings, "summary": _summary(readings), "partial": partial})
+                         "readings": readings, "summary": _summary(readings), "readings_cut": cut})
     stored_counts = {t: sum(by_type.get(t, 0) for by_type in stored.values()) for t in sorted(SAMPLE_TYPES)}
     returned = {t: len(every.get(t) or []) for t in sorted(SAMPLE_TYPES)}
     states = {s["data_type"]: s["effective"] for s in await consent_states(db, person["id"])}
