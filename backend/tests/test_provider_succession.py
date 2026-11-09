@@ -864,7 +864,7 @@ def test_the_read_says_who_can_answer_by_the_checks_deciding_applies(client, fam
     family.horses.update_one({"id": "su-h1"}, {"$addToSet": {"secondary_owner_ids": NEXT}})   # the successor bought in
     theirs = _row(client, NEXT, rid)
     assert theirs["can_decide"] is False and theirs["cannot_decide_reason"] == ps.SUCCESSOR_REFUSAL
-    assert "Someone else who decides for this horse can; if nobody does, it expires." in ps.SUCCESSOR_REFUSAL
+    assert "Another owner" not in ps.SUCCESSOR_REFUSAL and "can't decide this handover yourself" in ps.SUCCESSOR_REFUSAL
     assert decide(client, NEXT, rid).status_code == 409
     assert decide(client, OWNER, rid, "decline").status_code == 200
     decided = _row(client, OWNER, rid)
@@ -1954,3 +1954,52 @@ def test_when_the_date_comes_the_departing_provider_is_told_what_owners_can_stil
     [told] = _named(db, VET, "provider_succession.handed_over")
     assert "Owners can still accept Su-Next." in told["summary"]                     # Duke names them
     assert "Where nobody is named, owners can still name a new provider." in told["summary"]   # Bella names nobody
+
+
+def _guardian_vet_alone(db, monkeypatch):
+    """The minor owns Bella alone and her only guardian is a vet: the one person who decides for it."""
+    monkeypatch.setitem(ROLES, "su-mum", ("veterinarian", BARN))
+    db.users.update_one({"id": "su-mum"}, {"$set": {"role": "veterinarian"}})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": "su-teen", "secondary_owner_ids": []}})
+
+
+@pytest.mark.parametrize("switches", ["succession", "succession,succession_naming"])
+def test_a_successor_who_is_the_only_one_deciding_isnt_handed_it_and_is_told(client, family, monkeypatch, switches):
+    # They couldn't accept their own handover, so a request naming them would only expire while the access ends.
+    monkeypatch.setenv("PROVIDER_FEATURES", switches)
+    db = family
+    _guardian_vet_alone(db, monkeypatch)
+    assert handover(client, successor_user_id="su-mum").status_code == 201
+    row = db.provider_succession_requests.find_one({"horse_id": "su-h1"})
+    if "naming" in switches:
+        assert row["successor_user_id"] is None and row["expires_at"] is None
+        [told] = _named(db, "su-mum", "provider_succession.name_requested")
+    else:
+        assert row is None
+        [told] = _named(db, "su-mum", ps.OWNED_NOTICE)
+    assert "won't hand Bella to you, as you decide for it" in told["summary"]
+    assert db.notifications.count_documents({"user_id": "su-teen"}) == 0          # never the minor
+
+
+def test_the_date_message_doesnt_promise_an_accept_while_an_owner_is_naming(client, isolated_app_database, naming, staff):
+    db = seed(isolated_app_database)
+    unnamed(client, handover_on=today())
+    other = _third_provider(db)
+    # Bella mid-naming, exactly as name() claims it; Duke still names nobody.
+    db.provider_succession_requests.update_one({"horse_id": "su-h1"}, {"$set": {
+        "successor_user_id": other, "successor_name": "Su-Third", "named_by": OWNER, "status": "accepting",
+        "named_at": datetime.now(timezone.utc).isoformat(), "claimed_at": datetime.now(timezone.utc).isoformat()}})
+    run(client)
+    [told] = _named(db, VET, "provider_succession.handed_over")
+    assert "can still accept" not in told["summary"] and "Owners can still name a new provider." in told["summary"]
+
+
+def test_a_successor_selling_their_share_doesnt_end_the_other_owners_request(client, isolated_app_database, naming):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": NEXT, "secondary_owner_ids": [OWNER]}})
+    handover(client)
+    row = db.provider_succession_requests.find_one({"horse_id": "su-h1"})
+    assert row["owner_user_id"] == OWNER and row["successor_user_id"] is None       # asked: an owner who isn't them
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": OWNER, "secondary_owner_ids": []}})   # NEXT sells out
+    [bella] = [r for r in requests_for(client, OWNER) if r["horse_id"] == "su-h1"]
+    assert bella["status"] == "pending" and bella["can_name"] is True
