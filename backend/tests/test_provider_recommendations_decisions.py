@@ -1,0 +1,213 @@
+"""Providers Phase 4b (founder 20a, 20c, 20f; lead, 9 Nov 2026): deciding a provider's recommendation.
+
+The owner side decides. Barn management also decides where barn staff would carry it out (medication, feed, turnout,
+handling, a restriction). Any decline ends it, and it is accepted once every side it needs has accepted. Each side
+decides once and sees the other's decision. A decline may say why: the provider reads those words, never who wrote
+them. Accepting changes no care. The horse's trainer is told when exercise or training is accepted. After a decline the
+provider may ask again for that kind only after their next completed visit with the horse (20f).
+
+Real application, normal JWT, test DB; the provider-visits screen contract's world."""
+import pytest
+
+from core.auth import create_token
+from test_provider_visits_screen_contract import BARN, FREE, MANAGER, OWNER, VET, seed
+from test_provider_visits_screen_contract import h as contract_h
+
+ON = "provider_recommendations"
+MINE = "/api/service-provider/recommendations"
+MED = {"name": "Bute", "dosage": "1 g", "frequency": "twice daily"}
+TRAINER, STRANGER, ELSEWHERE = "pdr-trainer", "pdr-stranger", "pdr-other-manager"
+EXTRA = {TRAINER: ("trainer", BARN), STRANGER: ("horse_owner", BARN), ELSEWHERE: ("barn_manager", "pdr-barn-2")}
+
+
+def h(uid):
+    if uid in EXTRA:
+        role, barn = EXTRA[uid]
+        return {"Authorization": f"Bearer {create_token(uid, role, barn)}"}
+    return contract_h(uid)
+
+
+@pytest.fixture(autouse=True)
+def on(monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", ON)
+
+
+def _world(db):
+    seed(db)
+    for uid, (role, barn) in EXTRA.items():
+        db.users.insert_one({"id": uid, "barn_id": barn, "role": role, "full_name": uid.title(), "email": f"{uid}@example.invalid",
+                             "email_verified": True, "account_status": "active", "role_status": "active"})
+        db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": barn, "barn_id": barn,
+                                           "account_type": "facility", "role": role, "role_status": "active",
+                                           "membership_status": "active"})
+    db.barns.insert_one({"id": "pdr-barn-2", "name": "Other Barn", "status": "active", "timezone": "America/Chicago"})
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"trainer_id": TRAINER}})
+
+
+def _recommend(client, kind="medication", uid=VET, **over):
+    body = {"horse_id": "pvs-h1", "kind": kind, "text": "Hand walk ten minutes before work.", **over}
+    if kind == "medication":
+        body["medication"] = MED
+    made = client.post(MINE, headers=h(uid), json=body)
+    return made
+
+
+def _made(client, kind="medication"):
+    made = _recommend(client, kind)
+    assert made.status_code == 201, made.text
+    return made.json()["id"]
+
+
+def _decide(client, rid, side, decision, uid, explanation=None):
+    body = {"side": side, "decision": decision, **({"explanation": explanation} if explanation is not None else {})}
+    return client.post(f"/api/provider-recommendations/{rid}/decide", headers=h(uid), json=body)
+
+
+def _list(client, side, uid):
+    return client.get(f"/api/horses/pvs-h1/provider-recommendations?side={side}", headers=h(uid))
+
+
+def _notices(db, uid, event=None):
+    query = {"user_id": uid, **({"event_type": event} if event else {"event_type": {"$regex": "^provider\\.recommendation\\."}})}
+    return list(db.notifications.find(query, {"_id": 0}))
+
+
+def test_the_new_routes_are_404_while_the_switch_is_off(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "")
+    _world(isolated_app_database)
+    assert _list(client, "owner", OWNER).status_code == 404
+    assert _decide(client, "prec_x", "owner", "accept", OWNER).status_code == 404
+
+
+def test_whoever_decides_is_told_when_a_provider_recommends(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "medication")
+    [owner] = _notices(db, OWNER, "provider.recommendation.created")
+    assert owner["link"] == "/owner/horses/pvs-h1" and "Pvs-Vet" in owner["title"] and "medication" in owner["title"]
+    assert "Barn management decides too" in owner["summary"]
+    [manager] = _notices(db, MANAGER, "provider.recommendation.created")
+    assert manager["link"] == "/horses/pvs-h1" and manager["event_id"] == f"prec_new:{rid}"
+    assert _notices(db, VET) == [] and _notices(db, TRAINER) == []
+    _made(client, "exercise")   # the owner side's alone: management isn't told
+    assert len(_notices(db, OWNER, "provider.recommendation.created")) == 2
+    assert len(_notices(db, MANAGER, "provider.recommendation.created")) == 1
+
+
+def test_each_side_reads_its_own_and_nobody_else_does(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    med, exercise = _made(client, "medication"), _made(client, "exercise")
+    items = _list(client, "owner", OWNER).json()["items"]
+    assert {i["id"] for i in items} == {med, exercise}
+    row = next(i for i in items if i["id"] == med)
+    assert row["created_by_name"] == "Pvs-Vet" and row["can_decide"] is True and row["barn_decides"] is True
+    assert "provider_user_id" not in row and "created_by_user_id" not in row and row["owner_decision"] is None
+    # management reads only the barn's work: exercise is the owner side's alone
+    assert [i["id"] for i in _list(client, "management", MANAGER).json()["items"]] == [med]
+    for uid, side in ((STRANGER, "owner"), (MANAGER, "owner"), (OWNER, "management"), (ELSEWHERE, "management"),
+                      (FREE, "owner"), (VET, "owner"), (TRAINER, "management")):
+        assert _list(client, side, uid).status_code == 404, (uid, side)
+    assert _list(client, "neither", OWNER).status_code == 422
+
+
+@pytest.mark.parametrize("first", ["owner", "management"])
+def test_barn_work_is_accepted_once_both_sides_accept_in_either_order(client, isolated_app_database, first):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "medication")
+    second = "management" if first == "owner" else "owner"
+    uid = {"owner": OWNER, "management": MANAGER}
+    one = _decide(client, rid, first, "accept", uid[first])
+    assert one.status_code == 200, one.text
+    assert one.json()["status"] == "open" and one.json()["can_decide"] is False
+    assert one.json()[f"{first}_decision"]["decision"] == "accepted"
+    waiting = _notices(db, uid[second], "provider.recommendation.decided")
+    assert len(waiting) == 1 and "needs your decision" in waiting[0]["summary"]
+    # the other side sees the first side's decision, and may still decide
+    theirs = next(i for i in _list(client, second, uid[second]).json()["items"] if i["id"] == rid)
+    assert theirs[f"{first}_decision"]["decision"] == "accepted" and theirs["can_decide"] is True
+    assert _notices(db, VET) == []   # nothing for the provider until it's decided
+
+    two = _decide(client, rid, second, "accept", uid[second])
+    assert two.status_code == 200 and two.json()["status"] == "accepted" and two.json()["decided_at"]
+    stored = db.provider_recommendations.find_one({"id": rid})
+    assert stored["open_key"] is None and stored["owner_decision"]["by_user_id"] == OWNER
+    [told] = _notices(db, VET)
+    assert told["event_type"] == "provider.recommendation.accepted" and told["link"] == "/service-provider/recommendations"
+    assert OWNER not in str(told) and MANAGER not in str(told)
+    assert db.medications.count_documents({}) == 0 and db.medication_logs.count_documents({}) == 0   # no care changes
+    mine = next(i for i in client.get(MINE, headers=h(VET)).json()["items"] if i["id"] == rid)
+    assert mine["status"] == "accepted" and "owner_decision" not in mine
+
+
+def test_a_decline_ends_it_and_the_provider_reads_why_but_not_who(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "feed")
+    declined = _decide(client, rid, "management", "decline", MANAGER, "We feed her from the hay plan; ask us first.")
+    assert declined.status_code == 200 and declined.json()["status"] == "declined"
+    assert _decide(client, rid, "owner", "accept", OWNER).status_code == 409   # management can't be overruled, nor can the owner
+    [told] = _notices(db, VET)
+    assert told["event_type"] == "provider.recommendation.declined"
+    assert "We feed her from the hay plan" in told["summary"] and "Pvs-Manager" not in str(told) and MANAGER not in str(told)
+    [owner] = _notices(db, OWNER, "provider.recommendation.decided")
+    assert "declined" in owner["title"] and "nothing is waiting on you" in owner["summary"]
+    mine = next(i for i in client.get(MINE, headers=h(VET)).json()["items"] if i["id"] == rid)
+    assert mine["decline_explanation"] == "We feed her from the hay plan; ask us first."
+    silent = _made(client, "turnout")
+    _decide(client, silent, "owner", "decline", OWNER)
+    [quiet] = [n for n in _notices(db, VET, "provider.recommendation.declined") if n["event_id"] == silent]
+    assert "No reason was given" in quiet["summary"]
+
+
+def test_exercise_is_the_owner_sides_alone_and_the_trainer_is_told(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "exercise")
+    refused = _decide(client, rid, "management", "accept", MANAGER)
+    assert refused.status_code == 404   # management doesn't read the owner side's kinds at all
+    accepted = _decide(client, rid, "owner", "accept", OWNER)
+    assert accepted.status_code == 200 and accepted.json()["status"] == "accepted"
+    [trainer] = _notices(db, TRAINER)
+    assert trainer["event_type"] == "provider.recommendation.trainer_told" and "Hand walk ten minutes" in trainer["summary"]
+    assert trainer["link"] == "/horses/pvs-h1"
+    assert len(_notices(db, VET, "provider.recommendation.accepted")) == 1
+
+
+def test_each_side_decides_once_and_a_bad_decision_is_refused(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "medication")
+    assert _decide(client, rid, "owner", "accept", OWNER, explanation="Fine").status_code == 422
+    assert _decide(client, rid, "owner", "maybe", OWNER).status_code == 422
+    assert _decide(client, rid, "owner", "decline", OWNER, explanation="x" * 1001).status_code == 422
+    assert _decide(client, rid, "owner", "accept", OWNER).status_code == 200
+    assert _decide(client, rid, "owner", "decline", OWNER).status_code == 409   # decided once
+    assert _decide(client, rid, "management", "accept", ELSEWHERE).status_code == 404   # another barn's management
+    assert _decide(client, rid, "owner", "accept", STRANGER).status_code == 404
+    assert _decide(client, "prec_none", "owner", "accept", OWNER).status_code == 404
+    assert db.provider_recommendations.find_one({"id": rid})["status"] == "open"
+
+
+def _visit(db, vid, recorded_at, outcomes):
+    db.provider_visits.insert_one({"id": vid, "barn_id": BARN, "provider_user_id": VET, "horse_ids": ["pvs-h1"],
+                                   "status": "planned", "category": "vet", "created_at": recorded_at,
+                                   "results": [{"horse_id": "pvs-h1", "version": n + 1, "outcome": o, "recorded_at": recorded_at}
+                                               for n, o in enumerate(outcomes)]})
+
+
+def test_after_a_decline_the_provider_asks_again_only_after_a_completed_visit(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "feed")
+    _decide(client, rid, "owner", "decline", OWNER, "Not now.")
+    declined_at = db.provider_recommendations.find_one({"id": rid})["decided_at"]
+    again = _recommend(client, "feed")
+    assert again.status_code == 409 and "next completed visit" in again.json()["detail"]
+    assert _recommend(client, "turnout").status_code == 201   # another kind isn't held back
+    _visit(db, "v-before", "2020-01-01T00:00:00+00:00", ["completed"])            # before the decline: doesn't count
+    _visit(db, "v-undone", declined_at[:-6] + "9+00:00", ["completed", "partial"])  # corrected after: doesn't count
+    assert _recommend(client, "feed").status_code == 409
+    _visit(db, "v-after", "2999-01-01T00:00:00+00:00", ["completed"])
+    assert _recommend(client, "feed").status_code == 201

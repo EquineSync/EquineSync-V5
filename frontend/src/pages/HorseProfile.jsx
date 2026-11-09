@@ -30,6 +30,7 @@ import ContextualAssistantAvailability from "../components/ContextualAssistantAv
 import LifeEventsPanel from "../components/LifeEventsPanel";
 import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
+import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
@@ -193,6 +194,7 @@ function HorseProfileBody({id,user}) {
 
       {/* C72: turnout change requests and the owner's standing care authority (renders nothing when switched off). */}
       {tab === "Overview" && <TurnoutRequestsPanel key={id} horseId={horse.id || id} />}
+      {tab === "Overview" && <ProviderRecommendationsPanel key={id} horseId={horse.id || id} side="management" className="mb-4" />}
       {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && <EquipmentComparisonCard horseId={horse.id || id} />}
       {tab === "Overview" && <TrainerTackCard horseId={horse.id || id} />}
