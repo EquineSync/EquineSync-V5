@@ -28,7 +28,17 @@ def _world(db):
                                        "acknowledged_by_user_id": MANAGER, "closed_by_user_id": None})
     db.horse_provider_assignments.insert_one({"id": "pvs-hpa-gone", "horse_id": "pvs-h1", "barn_id": BARN,
                                               "provider_user_id": VET, "status": "revoked", "category": "vet",
-                                              "revoked_by_user_id": OWNER, "revoked_for_user_id": MINOR})
+                                              "revoked_by_user_id": OWNER, "revoked_for_user_id": MINOR,
+                                              "revoked_reason": "guardian_revoked_dormant_provider"})
+    # A medication order made from a provider's recommendation (core/medication_orders, #1304) names the provider in its
+    # source; whoever listed the horse is on the listing (set_listing).
+    db.medications.insert_one({"id": "med-1", "horse_id": "pvs-h1", "barn_id": BARN, "name": "Bute", "dosage": "1 g",
+                               "frequency": "twice daily", "source": {"kind": "provider_recommendation", "id": "prec_1",
+                                                                      "provider_user_id": VET}})
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"listing": {"state": "for_sale", "set_by_user_id": OWNER,
+                                                                 "set_by_role": "owner"},
+                                                     "trainer_id": "pvs-trainer", "primary_owner_id": OWNER,
+                                                     "secondary_owner_ids": [MINOR], "owner_user_ids": [OWNER, MINOR]}})
 
 
 def _view(db, **kw):
@@ -55,7 +65,10 @@ def test_a_share_hands_its_recipient_no_account_id_from_checks_alerts_or_assignm
     assert "pvs-hpa-gone" in {r["id"] for r in view["service_providers"]}          # the history still shows
     for section in ("daily_checks", "alerts", "service_providers"):
         assert _ids(view[section]) == set(), section
-    flat = str({k: view[k] for k in ("daily_checks", "alerts", "service_providers")})
+    [med] = view["health"]["medications"]
+    assert med["source"] == {"kind": "provider_recommendation", "id": "prec_1"}       # nested: the provider id goes too
+    assert view["identity"]["listing"]["state"] == "for_sale" and "set_by_user_id" not in view["identity"]["listing"]
+    flat = str({k: view[k] for k in ("daily_checks", "alerts", "service_providers", "health")}) + str(view["identity"]["listing"])
     for person in (MANAGER, OWNER, MINOR, VET):
         assert person not in flat, person                                          # never a minor's, staff's or owner's
     assert view["daily_checks"][0]["check_type"] == "water" and view["alerts"][0]["status"] == "acknowledged"
@@ -69,11 +82,45 @@ def test_support_keeps_the_account_ids_for_case_work(isolated_app_database):
     assert view["alerts"][0]["acknowledged_by_user_id"] == MANAGER
     gone = next(r for r in view["service_providers"] if r["id"] == "pvs-hpa-gone")
     assert (gone["revoked_by_user_id"], gone["revoked_for_user_id"], gone["provider_user_id"]) == (OWNER, MINOR, VET)
+    assert gone["revoked_reason"] == "guardian_revoked_dormant_provider"            # support reads why
+    assert view["identity"]["trainer_id"] == "pvs-trainer"   # (owner ids follow the grant's owner_identity redaction there)
+    assert view["health"]["medications"][0]["source"]["provider_user_id"] == VET
+    assert view["identity"]["listing"]["set_by_user_id"] == OWNER
 
 
-@pytest.mark.parametrize("field", ["acknowledged_by_user_id", "some_future_user_ids"])
-def test_a_field_added_later_is_left_out_too(isolated_app_database, field):
+@pytest.mark.parametrize("collection,section", [("horse_ledger_alerts", "alerts"), ("horse_daily_check_logs", "daily_checks")])
+def test_a_field_added_later_is_left_out_too_even_nested(isolated_app_database, collection, section):
     db = isolated_app_database
     _world(db)
-    db.horse_ledger_alerts.update_one({"id": "al-1"}, {"$set": {field: MANAGER}})
-    assert field not in _view(db)["alerts"][0]
+    db[collection].update_one({}, {"$set": {"some_future_user_ids": [MANAGER], "payload": {"seen": {"by_user_id": MANAGER}}}})
+    [row] = _view(db)[section]
+    assert "some_future_user_ids" not in row and MANAGER not in str(row)
+
+
+@pytest.mark.parametrize("redactions", [[], ["owner_identity"]])
+def test_the_horses_identity_carries_no_account_id_whatever_the_redaction(isolated_app_database, redactions):
+    # Lead, 9 Nov 2026: not the trainer's, not the owners' (their names still follow owner_identity), nor the lister's.
+    db = isolated_app_database
+    _world(db)
+    horse = db.horses.find_one({"id": "pvs-h1"}, {"_id": 0})
+
+    async def compose():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await hlg.compose_granted_view(motor[os.environ["DB_NAME"]], horse, {**GRANT, "redactions": redactions})
+        finally:
+            motor.close()
+    identity = asyncio.run(compose())["identity"]
+    assert not {"trainer_id", "owner_id", "primary_owner_id", "secondary_owner_ids", "owner_user_ids"} & set(identity)
+    assert identity["name"] == "Bella" and identity["listing"]["state"] == "for_sale"
+    for person in (OWNER, MINOR, "pvs-trainer"):
+        assert person not in str(identity), person
+
+
+def test_a_removed_assignment_says_only_removed_never_why(isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    gone = next(r for r in _view(db)["service_providers"] if r["id"] == "pvs-hpa-gone")
+    assert gone["revoked_reason"] == "Removed" and "guardian" not in str(gone)
+    still = next(r for r in _view(db)["service_providers"] if r["id"] != "pvs-hpa-gone")
+    assert "revoked_reason" not in still                                            # an active one has none to show

@@ -548,6 +548,11 @@ async def provider_grant_rows(db, user: Dict[str, Any], now: Optional[datetime] 
 
 # --- the granted read ----------------------------------------------------------------------------
 
+# Account ids on the horse's identity whose names don't end in _user_id(s): a share never carries them (lead, 9 Nov).
+IDENTITY_ACCOUNT_FIELDS = ("trainer_id", "owner_id", "primary_owner_id", "secondary_owner_ids")
+REMOVED = "Removed"   # the only reason a share shows for a removed provider assignment
+
+
 def _identity(horse: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("id", "barn_id", "name", "barn_name", "breed", "age", "dob", "color", "height_hands", "discipline",
             "sex", "markings", "photo_url", "registered_name", "show_name", "stall", "status", "microchip_number",
@@ -574,11 +579,31 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     horse_id = horse.get("id")
     redactions = list(grant_row.get("redactions") or [])
     identity = redact_horse(_identity(horse), redactions)
+
+    # A share never hands its recipient anyone's account id (lead, 9 Nov 2026): the barn's staff who checked a horse or
+    # answered an alert, a provider (even nested, as a medication order's source), whoever listed the horse, or the owner,
+    # guardian or minor a removed provider assignment names. Every *_user_id and *_user_ids key, at any depth, is left
+    # out of every section, so a field added later is too. EquineSync support's horse view (every_barn, platform_assist
+    # alone) keeps them all.
+    def strip_ids(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: strip_ids(v) for k, v in value.items() if not (k.endswith("_user_id") or k.endswith("_user_ids"))}
+        if isinstance(value, list):
+            return [strip_ids(v) for v in value]
+        return value
+
+    def without_account_ids(rows: Any) -> Any:
+        return rows if every_barn else strip_ids(rows)
+
+    # The horse's identity carries no account id either (lead, 9 Nov 2026): not the trainer's, and not the owners'
+    # whatever the owner_identity redaction (the owners' names still follow that rule), nor whoever listed it.
+    if not every_barn:
+        identity = {k: v for k, v in strip_ids(identity).items() if k not in IDENTITY_ACCOUNT_FIELDS}
     profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
     from core.care_ledger_turnout import project  # C72: turnout group, stall and time read from the horse record
     care_profile = {k: project(k, profile.get(k), horse, ledger_barn_id=profile.get("barn_id"))
                     for k in ("feeding", "hay_access", "stall_bedding", "turnout", "handling_behavior", "riding_training")}
-    care_profile = {k: v for k, v in care_profile.items() if v}
+    care_profile = without_account_ids({k: v for k, v in care_profile.items() if v})
     # FF-07-R004: each section says how many rows it shows and whether the
     # cap cut it short, so a long history is never silently partial.
     sections: Dict[str, Dict[str, Any]] = {}
@@ -592,11 +617,13 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     # each record twice and carry what didn't travel.
     from core.tenancy import current_barn_rows
     here = {"horse_id": horse_id} if every_barn else current_barn_rows(horse)
-    meds = await capped("medications", db.medications.find(here, {"_id": 0, **_NOT_SHARED}), 200)
-    vet_records = await capped("vet_records", db.vet_records.find(here, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100)
-    injuries = await capped("injuries", db.injuries.find(here, {"_id": 0, **_NOT_SHARED}), 200)
-    wellness = await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20)
-    farrier = await capped("farrier_history", db.farrier_history.find(here, {"_id": 0}).sort("date", -1), 100)
+    meds = without_account_ids(await capped("medications", db.medications.find(here, {"_id": 0, **_NOT_SHARED}), 200))
+    vet_records = without_account_ids(await capped("vet_records", db.vet_records.find(
+        here, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100))
+    injuries = without_account_ids(await capped("injuries", db.injuries.find(here, {"_id": 0, **_NOT_SHARED}), 200))
+    wellness = without_account_ids(await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20))
+    farrier = without_account_ids(await capped("farrier_history", db.farrier_history.find(
+        here, {"_id": 0}).sort("date", -1), 100))
     # Notes follow the horse (by horse_id), as before. Their author snapshot (14a) never reaches a grantee whole. A share
     # never hands its recipient a provider's email or account id (lead, 9 Nov 2026): the stored provider name (full name
     # or email) passes through safe_name, and the account id is left out, except for EquineSync support's horse view
@@ -615,7 +642,7 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
             row["provider_name"] = safe_name(row["provider_name"], fallback=None)
         return {**row, **({"attribution": pv.attribution(n)} if named else {})}
 
-    notes = [shared_note(n) for n in await capped(
+    notes = [without_account_ids(shared_note(n)) for n in await capped(
         "provider_visit_notes", db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)]
     # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
     # structured facts and who made each, never the provider's words. Only with the switch on.
@@ -627,15 +654,6 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
               for v in await capped("provider_visits", db.horse_provider_visit_entries.find(
                   {"horse_id": horse_id, "retracted": {"$ne": True}}, {"_id": 0}).sort("completed_at", -1), 100)] \
         if named else None
-    # A share never hands its recipient anyone's account id (lead, 9 Nov 2026): the barn's staff who checked or answered
-    # an alert, a provider, or the owner, guardian or minor a removed provider assignment names. Every *_user_id and
-    # *_user_ids key is left out of these sections, so a field added later is too. EquineSync support's horse view
-    # (every_barn, platform_assist alone) keeps them for case work.
-    def without_account_ids(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        if every_barn:
-            return rows
-        return [{k: v for k, v in r.items() if not (k.endswith("_user_id") or k.endswith("_user_ids"))} for r in rows]
-
     checks = await capped("daily_checks", db.horse_daily_check_logs.find(
         # A grant recipient reads the recorded check, never the AI review behind it (staff working material).
         here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
@@ -643,11 +661,13 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     checks = without_account_ids(checks)
     alerts = without_account_ids(await capped("alerts", db.horse_ledger_alerts.find(
         {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50))
-    equipment = await capped("equipment", db.horse_equipment.find(
-        {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
+    equipment = without_account_ids(await capped("equipment", db.horse_equipment.find(
+        {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100))
     # The barn's provider assignments, removed ones included (the horse's history), without any account id: the
     # provider's, and on a removed one who removed it and for whom (possibly a minor).
     providers = without_account_ids(await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0}), 100))
+    if not every_barn:   # a recipient reads only that it was removed, never why (it can reveal a minor or a guardian)
+        providers = [{**r, "revoked_reason": REMOVED} if r.get("revoked_reason") else r for r in providers]
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),
