@@ -729,8 +729,8 @@ async def claw_back(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dic
 
 CLAWBACK_LEASE_MINUTES = 15
 NOT_HELD = "This payment's credit is not held for a return"
-RELEASED_MEANWHILE = ("This payment's credit was released or changed meanwhile; repeat the same request to hold it "
-                      "again")
+RELEASED_MEANWHILE = ("This payment's credit was released, or another attempt to return it started, meanwhile. Nothing "
+                      "more was unwound or taken; repeat the same request if the return is still needed")
 ALREADY_TAKEN = ("This payment's credit has already been taken back; repeat the same return to finish it. "
                  "Nothing was changed.")
 
@@ -747,8 +747,10 @@ async def release_hold(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
         raise HTTPException(403, PAYS_THEMSELVES)
     done = next((r for r in lot.get("hold_releases") or []
                  if r.get("request_id") == body["request_id"] and r.get("actor_id") == user["id"]), None)
-    if done:  # the state now: a return repeated since may have held the credit again
-        return {"state": "held_again" if lot.get("claw_back") else "released", "credit": view(lot),
+    if done:  # the state now: a return repeated since may have held the credit again, or taken it
+        hold = lot.get("claw_back") or {}
+        state = "taken" if hold.get("taken_at") else "held_again" if hold else "released"
+        return {"state": state, "credit": view(lot),
                 "reopened_invoice_ids": done.get("reopened_invoice_ids") or [], "changed": False}
     if returned is not None or await db[ENTRIES].find_one({"source_ref": f"clawback:{lot['id']}"}, {"_id": 1}):
         raise HTTPException(409, ALREADY_TAKEN)
