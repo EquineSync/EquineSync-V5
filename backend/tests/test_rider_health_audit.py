@@ -37,8 +37,10 @@ async def _barn_audit_read(db, viewer):
         return dict(viewer)
     app = FastAPI()
     app.include_router(build_router(db=db, get_current_user=current), prefix="/api")
-    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as http:
-        r = await http.get("/api/audit-logs", params={"limit": 200})
+    # The route's own audit_logs.view row goes to the module's db: keep it in this test's database.
+    with patch.object(audit, "db", db):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://local") as http:
+            r = await http.get("/api/audit-logs", params={"limit": 200})
     assert r.status_code == 200, r.text
     return r.json()["items"]
 
@@ -70,9 +72,13 @@ def test_a_barn_never_sees_a_rider_turn_heart_rate_on_but_the_rider_and_support_
                     assert not [r for r in seen if str(r.get("action", "")).startswith("rider_health")
                                 or r.get("resource_type") == "rider_health"], viewer["role"]
 
-                # The rider's own export reads audit rows by actor.
-                mine = await h.db.audit_log.find({"actor_user_id": ADULT["id"]}, {"_id": 0}).to_list(50)
-                assert sum(1 for r in mine if r["action"].startswith("rider_health.")) == 4
+                # Each barn read was itself recorded, under that barn.
+                views = await h.db.audit_log.find({"action": "audit_logs.view"}, {"_id": 0}).to_list(10)
+                assert len(views) == 2 and {v["barn_id"] for v in views} == {ADULT["barn_id"]}
+                # The rider's own account export still carries them.
+                from core.account_lifecycle import export_user_data
+                export = await export_user_data(h.db, dict(ADULT))
+                assert sum(1 for r in export["audit_log_about_me"] if r["action"].startswith("rider_health.")) == 4
                 # EquineSync support's account view (FD-31) reads by actor too.
                 from core.platform_assist import account_view
                 view = await account_view(h.db, ADULT["id"])
