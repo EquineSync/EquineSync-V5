@@ -143,6 +143,8 @@ def test_a_trainer_who_owns_the_horse_moving_it_to_their_own_program_is_done_at_
     made = ok(_hand(client, old, mine, "trainer_tp"))
     assert made["to"]["state"] == "accepted" and made["from"]["state"] == "ended"
     _finished(db, old, made["to"]["id"])
+    stored = _row(db, made["to"]["id"])
+    assert stored["decided_by_user_id"] == "trainer_tp" and stored["owner_accepted_at"] and stored["trainer_accepted_at"]
     assert ok(_hand(client, old, mine, "trainer_tp")) == made   # an exact replay, after the old one has ended
     actions = [r["action"] for r in db.audit_log.find({"resource_id": old["id"]})]
     assert actions.count("training_enrollment.handed_over") == 1
@@ -322,6 +324,18 @@ def test_a_hand_over_for_a_period_already_over_is_refused(client, db, switch):
     target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
     over = _hand(client, old, target, "owner_tp", effective_from="2020-02-01", effective_to="2020-02-10")
     assert over.status_code == 409 and code(over) == "period_over"
+    assert _running_untouched(db, old)
+
+
+@pytest.mark.parametrize("side", ["owner", "trainer"])
+def test_neither_side_accepts_once_the_period_is_over(client, db, switch, side):
+    old = ok(decide(client, ok(propose(client, ok(program(client)), effective_from="2020-01-01"))))
+    target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
+    new = ok(_hand(client, old, target, "trainer_tp", effective_from="2020-02-01", effective_to="2099-12-31"))["to"]
+    # The clock passing the period's end, without waiting for it: the same row, with an end already behind us.
+    db.training_enrollments.update_one({"id": new["id"]}, {"$set": {"effective_to": "2020-03-01"}})
+    late = decide(client, new, rid="tp-dec-late") if side == "owner" else _trainer(client, new, rid="tp-hd-late")
+    assert late.status_code == 409 and code(late) == "period_over"
     assert _running_untouched(db, old)
 
 

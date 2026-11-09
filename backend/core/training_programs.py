@@ -622,19 +622,17 @@ async def _end_handed_over(db, source: Dict[str, Any], to_id: str, ends: str, re
         session=session)
     if result.modified_count != 1:
         raise te._changed("changed", "The training being handed over changed. Review it again.")
-    await _close_pending_handovers(db, source, except_id=to_id, session=session)
+    await _close_pending_handovers(db, source, session=session)   # the finished one is accepted already, so it stays
 
 
 HANDOVER_STALE = "The training it would hand over from has ended."
 
 
-async def _close_pending_handovers(db, source: Dict[str, Any], except_id: Optional[str] = None, session=None) -> None:
+async def _close_pending_handovers(db, source: Dict[str, Any], session=None) -> None:
     """Close the hand-overs still waiting on ``source``, which has just stopped running: none can finish now, and
     each would otherwise keep the horse's live place in its program."""
     now = _te()._now()
     query = {"barn_id": source["barn_id"], "handover_from_enrollment_id": source["id"], "state": PROPOSED}
-    if except_id:
-        query["id"] = {"$ne": except_id}
     await db[ENROLLMENTS].update_many(query, {
         "$set": {"state": ENDED, "ended_from_state": PROPOSED, "live_key": "closed", "end_reason": HANDOVER_STALE,
                  "ended_at": now, "updated_at": now}, "$inc": {"version": 1}}, session=session)
