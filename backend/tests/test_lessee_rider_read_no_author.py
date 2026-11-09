@@ -91,3 +91,20 @@ def test_a_row_with_no_single_horse_loses_its_author_and_never_fails(isolated_ap
             mongo.close()
     out = asyncio.run(run())
     assert [set(authorship.AUTHOR_FIELDS) & set(r) for r in out] == [set(), set()]
+
+
+@pytest.mark.parametrize("uid,role", [("buyer", "horse_owner"), ("adult", "horse_owner")])
+def test_a_route_listing_a_row_that_names_several_horses_still_answers_and_drops_the_author(client, isolated_app_database,
+                                                                                            uid, role):
+    """The list horse_id guard, through the route: a legacy vet record naming two horses reaches the lessee and the
+    owner of one of them (care_read_filter's $in matches the array). It isn't one horse's, so neither reads who
+    recorded it, and the list still answers 200."""
+    db = isolated_app_database
+    _seed(db, client)
+    _lease(db, "h_adult", "buyer")
+    db.vet_records.insert_one({"id": "vet_two", "horse_id": ["h_adult", "h_other"], "barn_id": BARN, "title": "Shared visit",
+                               "date": "2026-11-01", "created_at": "2026-11-01T10:00:00+00:00", **AUTHOR})
+    response = client.get("/api/vet-records", headers=_headers(uid, role))
+    assert response.status_code == 200, response.text
+    (row,) = [r for r in response.json() if r.get("id") == "vet_two"]
+    assert not set(authorship.AUTHOR_FIELDS) & set(row), row
