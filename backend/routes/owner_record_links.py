@@ -86,7 +86,15 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         await audit.record(action="owner_record.unlinked", user=user, request=request, resource_type="owner_record",
                            resource_id=owner_id, metadata={"user_id": removed["user_id"],
                                                            "invitation_id": removed["invitation_id"]}, _db=db)
-        return {"owner_record_id": owner_id, "linked_user_id": None}
+        # The lead: undoing removes the owner's decision rights only; the barn membership stays the barn's to end.
+        names = await links.who_can_act(db, record.get("barn_id"))
+        person = await db.users.find_one({"id": removed["user_id"]}, {"_id": 0, "full_name": 1}) or {}
+        who = ", ".join(names) if names else "The barn's owner or a manager"
+        name = person.get("full_name")
+        message = (f"Link removed. {name + ' no longer decides' if name else 'They no longer decide'} as this horse's "
+                   f"owner, but {'stays' if name else 'stay'} a member of the barn. {who} can remove them from the "
+                   "barn's members.")
+        return {"owner_record_id": owner_id, "linked_user_id": None, "message": message}
 
     @router.post("/owner-invitations/accept")
     async def accept_invitation(body: InvitationAccept, request: Request, user=Depends(get_current_user)):
@@ -96,13 +104,15 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         invitation, record = done["invitation"], done["record"]
         await audit.record(action="owner_record.linked", user=user, request=request, resource_type="owner_record",
                            resource_id=record["id"], barn_id=record.get("barn_id"),
-                           metadata={"invitation_id": invitation["id"], "sent_by_user_id": invitation.get("sent_by_user_id")},
+                           metadata={"invitation_id": invitation["id"], "sent_by_user_id": invitation.get("sent_by_user_id"),
+                                     "membership": done["membership"]},   # the lead: the barn membership, same row
                            _db=db)
         try:
             await links.renotify_waiting_requests(db, record)
         except Exception:  # noqa: BLE001 - the link stands; a waiting request can still be retried by its requester
             import logging
             logging.getLogger(__name__).exception("owner record link: re-notifying waiting requests failed")
-        return {"owner_record_id": record["id"], "barn_id": record.get("barn_id"), "linked": True}
+        return {"owner_record_id": record["id"], "barn_id": record.get("barn_id"), "linked": True,
+                "joined_barn": bool(done["membership"].get("attached"))}
 
     return router

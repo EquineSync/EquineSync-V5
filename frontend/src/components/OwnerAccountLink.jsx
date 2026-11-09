@@ -18,7 +18,7 @@ export default function OwnerAccountLink({ ownerId }) {
   if (!link) return null;
   const act = async (path, done) => {
     setBusy(true); setError(""); setNote("");
-    try { await api.post(`/owners/${encodeURIComponent(ownerId)}/${path}`); setNote(done); await load(); }
+    try { const r = await api.post(`/owners/${encodeURIComponent(ownerId)}/${path}`); setNote(r?.data?.message || done); await load(); }
     catch (err) { setError(message(err, "That didn't work. Try again.")); }
     finally { setBusy(false); }
   };

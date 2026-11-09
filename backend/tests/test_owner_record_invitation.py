@@ -40,6 +40,14 @@ def _world(db, *, pat_email=EMAIL, verified=True):
                          "email_verified": verified, "account_status": "active", "role_status": "active", "minor_status": "adult"})
 
 
+def _private(db):
+    db.users.update_one({"id": PAT}, {"$set": {"barn_id": f"acct_owner_{PAT}", "workspace": "private"}})
+
+
+def _memberships(db, barn=BARN):
+    return list(db.account_memberships.find({"user_id": PAT, "barn_id": barn}, {"_id": 0}))
+
+
 def _invite(client, headers=None):
     return client.post("/api/owners/own_rec/invitations", headers=headers or _admin())
 
@@ -144,9 +152,8 @@ def test_the_linked_owner_decides_and_undoing_the_link_takes_that_away(client, i
     decide as the owner; after the barn undoes the link they can't, and the unlink is audited."""
     db = isolated_app_database
     _world(db)
-    # Pat already belongs to the barn (a client with an account, never linked to their owner record). Linking alone
-    # doesn't make an outside account a member of the barn: that is a separate question for the lead.
-    db.users.update_one({"id": PAT}, {"$set": {"barn_id": BARN}})
+    # Pat signed up on their own (a private workspace): accepting makes them a member of the barn (the lead, 21:31Z).
+    _private(db)
     db.users.delete_one({"id": ADMIN})   # nobody at the barn either, so the request waits unnotified
     db.users.insert_one({"id": "r002_mgr", "email": "mgr@example.com", "full_name": "Mo Manager", "role": "barn_manager",
                          "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
@@ -202,3 +209,71 @@ def test_an_invitation_claimed_by_another_request_meanwhile_links_nothing(client
     monkeypatch.setattr(links, "refuse_if_linked", claimed_meanwhile)
     assert _accept(client, token).status_code == 404
     assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+
+
+def test_accepting_from_a_private_workspace_joins_the_barn_as_an_owner(client, isolated_app_database):
+    """The lead's ruling (9 Nov 21:31Z): accepting makes the owner a member of the record's barn with the owner role a
+    barn's owner invitation grants, so they can open the horse; the membership is on the link's audit row."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    pat = _headers(PAT, "horse_owner")
+    assert client.get("/api/horses/h_comet", headers=pat).status_code in (403, 404)
+    accepted = _accept(client, _token(_invite(client)))
+    assert accepted.status_code == 200 and accepted.json()["joined_barn"] is True
+    user = db.users.find_one({"id": PAT})
+    assert (user["barn_id"], user["role"], user["workspace"]) == (BARN, "horse_owner", "barn")
+    [row] = _memberships(db)
+    assert (row["role"], row["membership_status"], row["is_primary"]) == ("horse_owner", "active", True)
+    [linked] = _audits(db, "owner_record.linked")
+    assert linked["metadata"]["membership"]["attached"] is True and linked["metadata"]["membership"]["role"] == "horse_owner"
+    assert client.get("/api/horses/h_comet", headers=pat).status_code == 200
+
+
+def test_an_account_in_another_barn_keeps_it_and_gains_this_one(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)   # Pat's account belongs to "pat_home"
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    user = db.users.find_one({"id": PAT})
+    assert (user["barn_id"], user["role"]) == ("pat_home", "horse_owner")
+    [row] = _memberships(db)
+    assert (row["role"], row["is_primary"]) == ("horse_owner", False)
+
+
+def test_a_member_of_the_barn_keeps_their_role_and_nothing_is_added(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.users.update_one({"id": PAT}, {"$set": {"barn_id": BARN, "role": "trainer"}})
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    assert db.users.find_one({"id": PAT})["role"] == "trainer"
+    assert _memberships(db) == []
+    [linked] = _audits(db, "owner_record.linked")
+    assert linked["metadata"]["membership"] == {"attached": False, "barn_id": BARN, "role": "trainer"}
+
+
+def test_undoing_the_link_leaves_the_membership_and_says_who_can_remove_it(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    undone = client.post("/api/owners/own_rec/unlink", headers=_admin())
+    assert undone.status_code == 200
+    assert "Pat Owner no longer decides" in undone.json()["message"]
+    assert "stays a member of the barn. Ada Admin can remove them from the barn's members." in undone.json()["message"]
+    assert db.users.find_one({"id": PAT})["barn_id"] == BARN and _memberships(db)[0]["membership_status"] == "active"
+
+
+def test_a_failed_membership_undoes_the_link(client, isolated_app_database, monkeypatch):
+    """Never linked to a barn the owner can't open: if joining fails, the link and the invitation go with it."""
+    db = isolated_app_database
+    _world(db)
+    token = _token(_invite(client))
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("membership store unavailable")
+
+    monkeypatch.setattr(links, "join_barn", broken)
+    with pytest.raises(RuntimeError):
+        _accept(client, token)
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+    assert db[links.COLLECTION].find_one({"owner_record_id": "own_rec"})["status"] == links.REVOKED

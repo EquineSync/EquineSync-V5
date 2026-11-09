@@ -30,8 +30,10 @@ test('a linked record names the account and can be undone',async()=>{
   api.get.mockResolvedValue(link({linked_user_id:'u1',linked_name:'Pat Owner',linked_email:'pat@example.com',linked_at:'2026-11-09'}));
   render(<OwnerAccountLink ownerId='o1'/>);
   expect(await screen.findByTestId('owner-account-linked-o1')).toHaveTextContent('Linked to Pat Owner (pat@example.com)');
+  api.post.mockResolvedValueOnce({data:{message:'Link removed. Pat Owner no longer decides as this horse\'s owner, but stays a member of the barn. Ada Admin can remove them from the barn\'s members.'}});
   fireEvent.click(screen.getByTestId('owner-account-unlink-o1'));
   await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/owners/o1/unlink'));
+  expect(await screen.findByText(/stays a member of the barn\. Ada Admin can remove them/)).toBeInTheDocument();
 });
 
 test('a waiting invitation says where it went and when it expires',async()=>{

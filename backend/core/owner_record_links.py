@@ -37,6 +37,8 @@ FEATURE = hlc_features.OWNER_INVITATIONS
 LINK_FIELD = "linked_user_id"
 EXPIRES_DAYS = 14
 PENDING, ACCEPTED, REVOKED = "pending", "accepted", "revoked"
+# The role a barn's owner invitation grants (routes/invites.py, account_memberships.invite_membership_from_user).
+OWNER_ROLE = "horse_owner"
 
 
 def enabled() -> bool:
@@ -145,7 +147,44 @@ async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
                                                                      "revoked_reason": "already_linked"}})
         await refuse_if_linked(db, await db.owners.find_one({"id": record["id"]}, {"_id": 0}) or record)
         raise bad
-    return {"invitation": row, "record": {**record, LINK_FIELD: user.get("id")}}
+    try:
+        membership = await join_barn(db, user=user, record=record, invitation=row, now=now)
+    except Exception:
+        # The owner is never left linked to a barn they can't open: the link and the invitation are undone together.
+        await db.owners.update_one({"id": record["id"], LINK_FIELD: user.get("id"), "linked_via_invitation_id": row["id"]},
+                                   {"$unset": {LINK_FIELD: "", "linked_at": "", "linked_via_invitation_id": ""}})
+        await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"status": REVOKED, "revoked_at": now,
+                                                                     "revoked_reason": "membership_failed"}})
+        raise
+    return {"invitation": row, "record": {**record, LINK_FIELD: user.get("id")}, "membership": membership}
+
+
+async def join_barn(db, *, user: Dict[str, Any], record: Dict[str, Any], invitation: Dict[str, Any],
+                    now: str) -> Dict[str, Any]:
+    """The lead's ruling (9 Nov 2026, 21:31Z): accepting makes the owner a member of the record's barn, exactly as a
+    barn's owner invitation does (routes/invites.py), so the person named can open the horse and decide. Only the
+    owner role a barn's owner invitation grants, never staff or management. An account already a member of that barn
+    keeps its role and nothing changes. One still in its private workspace moves into the barn (FD-2026-10-05-47); one
+    in another barn keeps it and gains this barn as an added membership. Undoing the link leaves the membership: that
+    is the barn's to end through its member removal."""
+    from core import barn_joining
+    from core.account_memberships import MEMBERSHIP_COLLECTION, upsert_invite_membership
+    barn_id, uid = record.get("barn_id"), user.get("id")
+    private = barn_joining.in_private_workspace(user)
+    if not private and user.get("barn_id") == barn_id:
+        return {"attached": False, "barn_id": barn_id, "role": user.get("role")}
+    existing = await db[MEMBERSHIP_COLLECTION].find_one(
+        {"user_id": uid, "barn_id": barn_id, "membership_status": "active"}, {"_id": 0, "id": 1, "role": 1})
+    if existing:
+        return {"attached": False, "barn_id": barn_id, "role": existing.get("role"), "membership_id": existing.get("id")}
+    grant = {"id": invitation["id"], "role": OWNER_ROLE, "invited_by_id": invitation.get("sent_by_user_id")}
+    if private:
+        attach = barn_joining.attach_fields_for_invite(user, grant, barn_id, now)
+        moved = await db.users.update_one({"id": uid, "workspace": barn_joining.WORKSPACE_PRIVATE}, {"$set": attach})
+        private = bool(moved.modified_count)
+    membership = await upsert_invite_membership(db, {**user, "id": uid}, invite=grant, barn_id=barn_id, is_primary=private)
+    return {"attached": True, "barn_id": barn_id, "role": OWNER_ROLE, "membership_id": membership.get("id"),
+            "moved_from_private_workspace": private}
 
 
 async def unlink(db, *, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
