@@ -1737,3 +1737,18 @@ def test_an_owner_named_rows_records_line_follows_the_switch_too(client, isolate
     unnamed(client)
     done = name_one(client, OWNER, requests_for(client, OWNER)[0]["id"])
     assert done.status_code == 200 and not any("records" in line for line in done.json()["successor_gets"])
+
+
+def test_a_departing_provider_hidden_for_now_holds_the_request_open_and_says_so(client, isolated_app_database, naming):
+    # Their role changed for a while: provider_grants can't see their grant, but it still stands.
+    db = seed(isolated_app_database)
+    unnamed(client)
+    db.users.update_one({"id": VET}, {"$set": {"role": "horse_owner"}})
+    [mine] = requests_for(client, OWNER)
+    assert mine["status"] == "pending" and mine["can_name"] is False and mine["can_decide"] is True
+    assert mine["cannot_name_reason"] == "Naming a provider for this horse isn't available right now."
+    assert mine["access_ends_on"] is None                                           # no end date beside a refusal
+    refused = name_one(client, OWNER, mine["id"])
+    assert refused.status_code == 409 and "right now" in refused.json()["detail"]
+    assert db.provider_succession_requests.find_one({"id": mine["id"]})["status"] == "pending"   # not closed for good
+    assert client.post(f"{MINE}/{mine['id']}/later", headers=h(OWNER)).status_code == 200      # they can quiet it

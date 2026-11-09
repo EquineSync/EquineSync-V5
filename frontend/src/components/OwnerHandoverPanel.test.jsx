@@ -418,3 +418,13 @@ test("when naming isn't open to this reader, the row says why and offers nothing
   expect(screen.queryByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeNull();
   expect(screen.queryByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeNull();
 });
+
+
+test("when naming is held for now, the owner can still choose later, and no end date is claimed", async () => {
+  serve(unnamed({ can_name: false, cannot_name_reason: "Naming a provider for this horse isn't available right now.", access_ends_on: null }));
+  show();
+  expect(await screen.findByTestId(`owner-handover-why-${unnamedRow.id}`)).toHaveTextContent("isn't available right now");
+  expect(screen.queryByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeNull();
+  expect(screen.getByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeInTheDocument();
+  expect(screen.getByTestId(`owner-handover-unnamed-${unnamedRow.id}`)).not.toHaveTextContent("set to end");
+});

@@ -85,10 +85,10 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
       )}
       {(item.cannot_decide_reason || item.cannot_name_reason) && <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_name_reason}</p>}
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-handover-notice">{notice}</p>}
-      {item.can_name && !open && (
+      {item.can_decide && pending && !open && (item.can_name || !item.chose_later) && (
         <div className="mt-2 flex gap-2 flex-wrap items-center">
           {item.chose_later && <span className="text-[12px] text-equine-inkMuted" data-testid={`owner-handover-later-note-${item.id}`}>You chose to name one later.</span>}
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(true)} data-testid={`owner-handover-name-${item.id}`}>Name a provider</button>
+          {item.can_name && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(true)} data-testid={`owner-handover-name-${item.id}`}>Name a provider</button>}
           {!item.chose_later && <button type="button" className="btn-secondary" disabled={busy} onClick={() => onLater(item)} data-testid={`owner-handover-later-${item.id}`}>{saving ? "Saving..." : "Later"}</button>}
         </div>
       )}
