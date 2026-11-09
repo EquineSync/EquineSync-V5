@@ -181,6 +181,10 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
              "follow_up": _follow_up(follow_up),
              "completed_at": _instant(completed_at)}
     name = _text(provider.get("name") or "Provider", "provider.name", 160, required=True)
+    # 14a: the visit's own record of who made it and their practice, carried as it is (never re-read from today's
+    # profile). Absent for a visit made before 14a: the entry then has none either.
+    from core.authorship import AUTHOR_FIELDS   # at call time: harnesses stub core modules
+    author = {k: provider[k] for k in AUTHOR_FIELDS if k in provider}
     horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
     if not horse:
         raise HTTPException(404, "Horse not found")
@@ -193,7 +197,7 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
         if prior is None:
             row = {"_id": key, "id": key, "barn_id": barn_id, "horse_id": horse_id, "visit_id": visit_id,
                    "result_version": result_version, **facts, "provider_user_id": str(provider["user_id"]),
-                   "provider_name": name, "fingerprint": fingerprint, "retracted": False, "previous_versions": [],
+                   "provider_name": name, **author, "fingerprint": fingerprint, "retracted": False, "previous_versions": [],
                    "source": {"system": "provider_visit", "source_id": visit_id,
                               "author_user_id": str(provider["user_id"])},
                    "recorded_at": now}
@@ -216,7 +220,7 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
         earlier = _earlier(prior)  # no free text carried forward, from this version or any before it
         moved = await db[COLLECTION].update_one(
             {"_id": key, "result_version": version},
-            {"$set": {**facts, "result_version": result_version, "provider_name": name, "fingerprint": fingerprint,
+            {"$set": {**facts, "result_version": result_version, "provider_name": name, **author, "fingerprint": fingerprint,
                       "provider_user_id": str(provider["user_id"]),
                       "source": {"system": "provider_visit", "source_id": visit_id,
                                  "author_user_id": str(provider["user_id"])},
