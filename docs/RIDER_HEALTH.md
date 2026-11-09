@@ -10,7 +10,7 @@ Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple 
 - **Adults only, for now.**
   - Only an adult can consent for themself.
   - A minor, or a person whose age is unknown, is refused (`rider_health_guardian_consent_unavailable`). This uses the same age rule as `core/minor_safety`, where a minor birthdate wins over a stale label and unknown age fails closed.
-  - A guardian's health consent needs a health-data authority scope in Identity's guardian links, which does not exist yet. The founder's 6 Sep rule means no account exists for anyone under 13.
+  - A guardian's health consent needs a health-data authority scope in Identity's guardian links, which does not exist yet. The founder's 6 Sep rule means no account exists for anyone under 13. From 9 Nov (behind `IDENTITY_FEATURES=under_13_guardian_profiles`) an under-13 child may have a guardian-managed student profile, still with no login of their own.
   - **Coverage limit:** only rider signups record a birthdate. Trainer, staff and owner accounts without `minor_status`/`birthdate` are refused as "unknown age" until they record one.
 - **Consent is per data type and per purpose** (`ride_session_observations`). The data types are `workout` (session and segment times), `heart_rate` (count/min) and `active_energy` (kcal).
   - Every grant or revoke is an append-only event in `rider_health_consent_events`, holding the exact consent text version and its status. `rider_health_consent_state` holds the latest state per type.

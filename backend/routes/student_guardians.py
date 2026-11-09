@@ -50,6 +50,7 @@ from core.minor_safety import (
     release_adult_guardian_links,
     requires_guardian,
     student_workflow_gate,
+    under_13_guardian_profiles_enabled,
 )
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -58,6 +59,10 @@ STUDENT_MANAGER_ROLES = {"admin", "barn_manager", "trainer"}
 STUDENT_PROFILE_STATUSES = {"draft", "guardian_pending", "lesson_ready", "archived"}
 GUARDIAN_USER_ROLES = {"parent", "horse_owner"}
 GUARDIAN_MEMBERSHIP_RELATIONSHIPS = {"parent", "owner"}
+UNDER_13_NEW_PROFILE = (
+    "A profile for a rider under 13 is made only with their parent or guardian linked, and this form cannot link one. "
+    "Add the rider without an age and link their guardian; the guardian or the barn can then record the age."
+)
 GUARDIAN_RELATIONSHIPS = {
     "parent",
     "guardian",
@@ -370,10 +375,15 @@ def build_router(
         # Founder decision, 6 Sep 2026: no account or profile of any kind for a
         # rider under 13 -- checked here too, not just at self-signup, since
         # this is the staff-facing creation path.
+        # With IDENTITY_FEATURES=under_13_guardian_profiles (founder, 9 Nov
+        # 2026) a new under-13 profile needs an active guardian link made in
+        # the same step (lead, 9 Nov). This route is staff-only and cannot make
+        # one, so it still refuses; only the words change.
         if doc["minor_status"] == MINOR_STATUS_UNDER_13:
             raise HTTPException(
                 status_code=422,
-                detail="EquineSync does not create accounts or profiles for riders under 13.",
+                detail=UNDER_13_NEW_PROFILE if under_13_guardian_profiles_enabled()
+                else "EquineSync does not create accounts or profiles for riders under 13.",
             )
         await db[STUDENT_PROFILE_COLLECTION].insert_one(doc)
         await _audit_minor_event(
@@ -747,7 +757,12 @@ def build_router(
         if student.get("linked_user_id"):
             raise HTTPException(status_code=409, detail="This student already has a login")
 
-        creation_gate = account_creation_decision(student.get("minor_status"))
+        # With IDENTITY_FEATURES=under_13_guardian_profiles a profile may hold an
+        # under-13 recorded from a date, which ages with it (minor_safety
+        # AGE_BASIS_FIELD), so the gate reads the classified status there.
+        u13_switch = under_13_guardian_profiles_enabled()
+        age_now = minor_status_for_student(student) if u13_switch else student.get("minor_status")
+        creation_gate = account_creation_decision(age_now)
         if creation_gate["decision"] == "block":
             # under-13 -- should never reach here given the create-time block,
             # but this is the defense-in-depth backstop for it.
@@ -790,11 +805,28 @@ def build_router(
             "password_hash": hash_pwd(body.password),
             "email_verified": False,
             "birthdate": student.get("birthdate"),
-            "minor_status": student.get("minor_status"),
+            "minor_status": age_now,
             "student_profile_id": student_id,
             "created_at": now,
         }
-        await db.users.insert_one(dict(new_user))
+        if u13_switch:
+            # Claim the profile first, on the age the gate read: an under-13
+            # recorded meanwhile (missing_ages.record_age, which requires no
+            # linked login) and this login cannot both land.
+            claimed = await db[STUDENT_PROFILE_COLLECTION].update_one(
+                {"id": student_id, "barn_id": barn_id, "linked_user_id": {"$in": [None, ""]},
+                 "minor_status": student.get("minor_status"), "birthdate": student.get("birthdate")},
+                {"$set": {"linked_user_id": new_user_id}})
+            if claimed.matched_count != 1:
+                raise HTTPException(status_code=409, detail="This rider's record changed. Review it and try again.")
+            try:
+                await db.users.insert_one(dict(new_user))
+            except Exception:
+                await db[STUDENT_PROFILE_COLLECTION].update_one(
+                    {"id": student_id, "linked_user_id": new_user_id}, {"$set": {"linked_user_id": None}})
+                raise
+        else:
+            await db.users.insert_one(dict(new_user))
         await db[STUDENT_PROFILE_COLLECTION].update_one(
             {"id": student_id, "barn_id": barn_id},
             {
