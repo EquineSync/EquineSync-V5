@@ -72,7 +72,7 @@ from pymongo.errors import DuplicateKeyError
 from core import horse_ledger_grants as hlg
 from core import provider_features
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-from core.leasee_grants import is_owner_of, owner_clause
+from core.leasee_grants import owner_clause
 from core.horse_scope import NOT_MERGED
 from core.provider_access import grant_horse_filter, grant_redactions, is_provider_user, provider_grants, require_provider_horse_access
 
@@ -113,8 +113,8 @@ NOTHING_TO_HAND_OVER = ("The departing provider no longer has access to this hor
 NO_PROVIDER = "No provider with a current account uses that email."   # the same for no account (lead, 8 Nov)
 LOOKUP_LIMIT = "30/hour"   # email lookups per person (lead, 8 Nov 2026)
 LOOKUP_REFUSAL = "Too many lookups. Try again later."
-# Founder to confirm (lead, 8 Nov 2026): a provider an owner names reads the predecessor's records on that horse,
-# labelled, as an accepted handover's successor does. False keeps those records from them, and only them.
+# Founder 14g (9 Nov 2026, "Yes"): a provider an owner names reads the predecessor's records on that horse, labelled,
+# as an accepted handover's successor does. False would keep those records from them, and only them.
 NAMED_PROVIDER_READS_RECORDS = True
 CLOSED_SHOWN_DAYS = 30   # a closed request stays on the horse's page this long, so the page doesn't keep old news on top
 
@@ -289,7 +289,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
     made, requested = 0, []
     for horse_id, rows in sorted(by_horse.items()):
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-        if not horse or (successor and is_owner_of(successor, horse)):   # nothing to hand over to its own owner
+        if not horse or (successor and await hlg.owns_in_own_right(db, successor, horse)):   # nothing to hand over to its own owner
             continue
         answerers = await _answerers(db, horse, skip)
         owner = await hlg.horse_owner_user(db, horse)
@@ -507,7 +507,7 @@ async def _cannot_accept(db, row: Dict[str, Any], horse: Dict[str, Any]) -> Opti
         return SUCCESSOR_CANT_HOLD
     if (successor.get("role") or "").strip().lower() not in hlg.GRANTEE_ROLES[hlg.CATEGORY_PROVIDER]:
         return SUCCESSOR_CANT_HOLD
-    return SUCCESSOR_OWNS if is_owner_of(successor, horse) else None
+    return SUCCESSOR_OWNS if await hlg.owns_in_own_right(db, successor, horse) else None
 
 
 async def _access_ends_on(db, row: Dict[str, Any]) -> Optional[str]:
@@ -619,7 +619,7 @@ async def decide(db, user: Dict[str, Any], request_id: str, *, decision: str, re
         successor = await _current_provider(db, row["successor_user_id"])
         if (successor.get("role") or "").strip().lower() not in hlg.GRANTEE_ROLES[hlg.CATEGORY_PROVIDER]:
             raise HTTPException(409, SUCCESSOR_CANT_HOLD)
-        if is_owner_of(successor, horse):
+        if await hlg.owns_in_own_right(db, successor, horse):
             raise HTTPException(409, SUCCESSOR_OWNS)
         held = await _held_on_terms(db, row, horse, successor["id"], user["id"])
         if held:
@@ -695,8 +695,8 @@ async def _nameable(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[s
         raise HTTPException(422, NOT_YOURSELF)
     if (named.get("role") or "").strip().lower() not in hlg.GRANTEE_ROLES[hlg.CATEGORY_PROVIDER]:
         raise HTTPException(409, SUCCESSOR_CANT_HOLD)
-    if is_owner_of(named, horse):   # as for a successor the provider named: someone on an owner record may still be
-        raise HTTPException(409, SUCCESSOR_OWNS)   # handed over to, and another owner decides
+    if await hlg.owns_in_own_right(db, named, horse):   # an owner, directly or on an owner record, isn't its provider
+        raise HTTPException(409, SUCCESSOR_OWNS)
     return named
 
 

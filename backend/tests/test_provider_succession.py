@@ -972,13 +972,16 @@ def test_one_horses_read_shows_only_who_answers_for_it(client, family, enabled):
     assert _on_page(client, NEXT) == []
 
 
-def test_the_successor_isnt_asked_about_their_own_handover(client, isolated_app_database, enabled):
+def test_a_successor_who_owns_the_horse_on_an_owner_record_gets_no_request_for_it(client, isolated_app_database, enabled):
+    # Lead ruling (9 Nov 2026): someone who owns the horse, directly or on an owner record, isn't handed it as its
+    # provider, as a direct owner already isn't.
     db = seed(isolated_app_database)
     db.owners.insert_one({"id": "su-rec", "barn_id": BARN, "user_id": NEXT})
     db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
-    handover(client)
-    assert [n for n in _named(db, NEXT, "provider_succession.requested") if "su-h1" in n["subject_horse_ids"]] == []
-    assert [n for n in _named(db, OWNER, "provider_succession.requested") if "su-h1" in n["subject_horse_ids"]]
+    assert handover(client).json()["requests"] == 1                                 # Duke only
+    assert db.provider_succession_requests.count_documents({"horse_id": "su-h1"}) == 0
+    for uid in (NEXT, OWNER):
+        assert [n for n in _named(db, uid, "provider_succession.requested") if "su-h1" in n["subject_horse_ids"]] == []
 
 
 def test_the_successors_notice_keeps_a_hidden_owner_hidden(client, isolated_app_database, enabled):
@@ -1004,12 +1007,22 @@ def test_the_successor_is_told_when_they_already_held_the_owners_grant(client, i
     assert len(_named(db, NEXT, "provider_succession.accepted")) == 1
 
 
-def test_a_successor_on_the_owner_side_isnt_told_as_an_owner(client, isolated_app_database, enabled):
-    db = seed(isolated_app_database)
+def _successor_joins_the_owner_side_after_start(client, db):
+    handover(client)
     db.owners.insert_one({"id": "su-rec", "barn_id": BARN, "user_id": NEXT})
     db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
-    handover(client)
-    assert decide(client, OWNER, _bella(client)["id"], "decline").status_code == 200
+
+
+def test_a_successor_who_has_come_to_own_the_horse_on_a_record_isnt_accepted_or_told_as_an_owner(
+        client, isolated_app_database, enabled):
+    db = seed(isolated_app_database)
+    _successor_joins_the_owner_side_after_start(client, db)
+    bella = _bella(client)
+    assert bella["can_accept"] is False and bella["cannot_accept_reason"] == "The successor already owns this horse."
+    refused = decide(client, OWNER, bella["id"])
+    assert refused.status_code == 409 and refused.json()["detail"] == "The successor already owns this horse."
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 0
+    assert decide(client, OWNER, bella["id"], "decline").status_code == 200        # declining still stands
     assert _named(db, NEXT, "provider_succession.declined_by_owner") == []
 
 
@@ -1137,10 +1150,8 @@ def test_redactions_count_only_rows_that_reach_the_horses_barn():
 
 def test_a_successor_on_the_owner_side_doesnt_read_who_decided(client, isolated_app_database, enabled):
     db = seed(isolated_app_database)
-    db.owners.insert_one({"id": "su-rec", "barn_id": BARN, "user_id": NEXT})
-    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
-    handover(client)
-    assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
+    _successor_joins_the_owner_side_after_start(client, db)
+    assert decide(client, OWNER, _bella(client)["id"], "decline").status_code == 200
     theirs = _on_page(client, NEXT)
     assert theirs and all("decided_by_name" not in row for row in theirs)
     assert _on_page(client, OWNER)[0]["decided_by_name"] == OWNER.title()
@@ -1653,7 +1664,8 @@ def test_no_one_names_themself(client, isolated_app_database, naming, monkeypatc
     refused = name_one(client, NEXT, rid, NEXT)
     assert refused.status_code == 422 and "Another owner can" in refused.json()["detail"]
     assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 0
-    assert name_one(client, OWNER, rid, NEXT).status_code == 200                    # another owner may, as on main
+    owns = name_one(client, OWNER, rid, NEXT)                                        # nor may another owner:
+    assert owns.status_code == 409 and owns.json()["detail"] == "The successor already owns this horse."   # they own it
 
 
 def test_nobody_is_left_waiting_on_a_request_with_nothing_to_hand_over(client, isolated_app_database, naming):
