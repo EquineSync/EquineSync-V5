@@ -10,6 +10,7 @@ program").
 from __future__ import annotations
 
 import pytest
+from fastapi import HTTPException
 
 from core import training_programs as tp
 from tests.test_training_enrollment_handover import REFUSED, _hand, _row, _trainer, running, switch  # noqa: F401
@@ -140,6 +141,16 @@ def test_training_that_ended_before_yesterday_can_no_longer_be_handed_over(clien
                      effective_from="2099-01-10").status_code == 422
 
 
+def test_an_unread_barn_date_offers_no_hand_over_and_keeps_the_list(client, db, running, monkeypatch):
+    old, _ = running
+
+    async def unread(db_, barn_id):
+        raise HTTPException(503, {"code": "barn_date_unavailable"})
+    monkeypatch.setattr(tp, "_today", unread)
+    assert _flags(client, "owner_tp", old["id"])["handover"] is False   # sending would be refused the same way
+    assert _options(client, old).status_code == 503
+
+
 def test_a_waiting_hand_over_whose_start_passed_or_that_was_declined_holds_no_place(client, db, running, monkeypatch):
     old, target = running
     hacking = ok(program(client, rid="tp-prog-hack", user="trainer_2", name="Hacking program"))
@@ -149,6 +160,9 @@ def test_a_waiting_hand_over_whose_start_passed_or_that_was_declined_holds_no_pl
     ok(_trainer(client, declined, decision="decline", rid="tp-hd-ride"))
     _barn_today(monkeypatch, "2099-01-02")
     assert [i["id"] for i in ok(_options(client, old))["items"]] == [target["id"], hacking["id"], riding["id"]]
+    # And sending there succeeds: the send closes the passed one first, as the options assumed.
+    current = {**old, "version": _row(db, old["id"])["version"]}
+    assert ok(_hand(client, current, hacking, "owner_tp", rid="tp-ho-hack-2", effective_from="2099-01-02"))
 
 
 def test_another_barns_program_is_never_offered(client, db, running):

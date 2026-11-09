@@ -261,19 +261,32 @@ test("a hand-over of training that began today is offered from tomorrow, never b
   expect(screen.getByTestId("training-enrollment-handover-from")).toHaveAttribute("min", tomorrow);
 });
 
+test("the start's only floor is the day after the training began, as the viewer's today may be off the barn's", async () => {
+  serve([handing], [option]);   // began 2020-01-01
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  expect(screen.getByTestId("training-enrollment-handover-from")).toHaveAttribute("min", "2020-01-02");
+  expect(screen.getByTestId("training-enrollment-handover-from")).toHaveValue(viewerToday());
+});
+
 test("a refused hand-over closes the form once the list no longer offers it", async () => {
   let offered = true;
   api.get.mockImplementation((url) => Promise.resolve(url.endsWith("/handover-options")
     ? { data: { items: [option] } }
     : { data: { items: [{ ...handing, can: { ...handing.can, handover: offered } }], note: NOTE } }));
   api.post.mockImplementation(() => { offered = false; return Promise.reject(refusedWith(409, { code: "not_running", message: "Only training that is running can be handed over." })); });
-  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  const { rerender } = render(<TrainingEnrollmentsPanel horseId="h1" />);
   await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
   await userEvent.click(await screen.findByTestId("training-enrollment-handover-option-tp_9"));
   fill("training-enrollment-handover-reason", "Moving to jumping");
   await userEvent.click(screen.getByTestId("training-enrollment-handover-submit"));
   expect(await screen.findByText("Only training that is running can be handed over.")).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByTestId("training-enrollment-handover-form-ten_2")).toBeNull());
+  // Offered again on a later load: the button is back, and no old form returns with it.
+  offered = true;
+  rerender(<TrainingEnrollmentsPanel horseId="h2" />);   // a new load (the mock answers any horse the same)
+  expect(await screen.findByTestId("training-enrollment-handover-start-ten_2")).toBeInTheDocument();
+  expect(screen.queryByTestId("training-enrollment-handover-form-ten_2")).toBeNull();
 });
 
 test("an answer arriving after Not now says nothing", async () => {

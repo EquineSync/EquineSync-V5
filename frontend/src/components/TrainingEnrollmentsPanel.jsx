@@ -90,6 +90,14 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
       else { setFailed(true); setItems((current) => current || []); }
     }), [horseId]);
   useEffect(() => { load(); }, [load]);
+  // Once the list stops offering Hand over on the row being handed over, the form is closed for good: a later offer
+  // starts a fresh one, and an options answer still on its way is dropped.
+  useEffect(() => {
+    if (handing && !(items || []).some((item) => item.id === handing && item.can?.handover)) {
+      optionsFor.current += 1;
+      setHanding(null);
+    }
+  }, [items, handing]);
 
   if (hidden || items === null) return null;
 
@@ -150,7 +158,8 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
 
   // D2: hand running training over to another program. The programs offered, with their terms, come from the backend.
   // The first start offered: today, but never before the day after the current training began (the old one ends the
-  // day before the new one starts, inside its own dates). The backend checks the dates by the barn's calendar.
+  // day before the new one starts, inside its own dates). Only that day after is a floor: the viewer's today can be a
+  // day off the barn's, and the backend checks the dates by the barn's calendar.
   const firstStart = (row) => (today() > row.effective_from ? today() : dayAfter(row.effective_from));
   const closeHanding = () => { optionsFor.current += 1; setHanding(null); };   // an answer still on its way is dropped
 
@@ -269,7 +278,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
             <div className="flex flex-wrap items-end gap-2">
               <label className="flex flex-col">
                 <span className="text-[12px]">Starts</span>
-                <input type="date" value={handForm.effective_from} min={firstStart(item)} disabled={busy}
+                <input type="date" value={handForm.effective_from} min={dayAfter(item.effective_from)} disabled={busy}
                   onChange={(e) => setHandForm((f) => ({ ...f, effective_from: e.target.value }))}
                   className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-handover-from" />
               </label>
