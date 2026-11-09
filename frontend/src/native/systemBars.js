@@ -32,7 +32,7 @@ const loadCore = async () => {
   }
 };
 
-const useDefaultStyle = async () => {
+const switchToDefaultStyle = async () => {
   const mod = await loadCore();
   if (!mod) return false;
   try {
@@ -48,12 +48,12 @@ const useDefaultStyle = async () => {
 export const followBootScreenForSystemBars = (doc = typeof document !== "undefined" ? document : null) => {
   if (!doc || !isNativeShell()) return Promise.resolve(false);
   const html = doc.documentElement;
-  if (!html.classList.contains(BOOT_CLASS)) return useDefaultStyle();
+  if (!html.classList.contains(BOOT_CLASS)) return switchToDefaultStyle();
   return new Promise((resolve) => {
     const observer = new MutationObserver(() => {
       if (html.classList.contains(BOOT_CLASS)) return;
       observer.disconnect();
-      useDefaultStyle().then(resolve);
+      switchToDefaultStyle().then(resolve);
     });
     observer.observe(html, { attributes: true, attributeFilter: ["class"] });
   });
