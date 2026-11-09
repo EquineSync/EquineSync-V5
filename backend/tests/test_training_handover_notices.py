@@ -241,15 +241,41 @@ def test_a_sender_who_closes_their_own_stale_hand_over_by_sending_again_is_not_t
     _reads(told["trainer_2"], "closed_start", new, "/horses/h1")
 
 
-def test_a_proposal_that_frees_the_place_tells_the_sender_and_not_the_proposer(client, db, running, monkeypatch):
+def test_a_proposal_that_takes_the_place_tells_the_sender_without_asking_them_to_send_again(client, db, running,
+                                                                                            monkeypatch):
     old, target = running
     new = ok(_hand(client, old, target, "owner_tp"))["to"]
     _passed(monkeypatch, today="2099-01-05")
     ok(propose(client, target, rid="tp-enr-plain", user="trainer_2", effective_from="2099-02-01"))
     _sweep(db)
     told = _told(db, "closed")
-    assert set(told) == {"owner_tp", "trainer_tp"}
-    _reads(told["owner_tp"], "closed_resend", new, "/owner/horses/h1")
+    assert set(told) == {"owner_tp", "trainer_tp"}   # not the proposer
+    _reads(told["owner_tp"], "closed_start", new, "/owner/horses/h1")   # the place is taken: sending again would fail
+    _owes_nothing(db, new["id"])
+
+
+def test_a_trainer_sender_who_moved_barns_is_not_told_to_send_again(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"barn_id": "barn_tp_other"}})   # a trainer at another barn now
+    _passed(monkeypatch)
+    _trainer(client, new, rid="tp-hd-late")
+    _sweep(db)
+    told = _told(db, "closed")
+    assert set(told) == {"owner_tp"}   # not the trainer who left, by any role
+    _reads(told["owner_tp"], "closed_start", new, "/owner/horses/h1")
+
+
+def test_ending_a_waiting_hand_over_tells_the_others_it_was_withdrawn(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    ok(client.post(f"/api/training-enrollments/{new['id']}/end", headers=h("owner_tp"), json={
+        "request_id": "tp-end-ho", "version": new["version"], "effective_to": new["effective_from"],
+        "reason": "Not now"}))
+    told = _told(db, "closed")   # delivered by the end route
+    assert set(told) == {"trainer_2", "trainer_tp"}
+    _reads(told["trainer_2"], "closed_withdrawn", new, "/horses/h1")
+    assert told["trainer_2"]["id"] == f"handover-{new['id']}-closed-withdrawn-trainer_2"
     _owes_nothing(db, new["id"])
 
 

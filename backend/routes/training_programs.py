@@ -98,6 +98,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _on()
         view = await tp.end_enrollment(db, user, enrollment_id, body)
         await _audit("training_enrollment.ended", user, request, "training_enrollment", enrollment_id, {"effective_to": view["effective_to"]})
+        if view.get("handover_from_enrollment_id"):   # a waiting hand-over withdrawn (core.handover_notices)
+            await handover_notices.deliver_safely(db, view["id"])
         return view
 
     @router.post("/training-enrollments/{enrollment_id}/handover")

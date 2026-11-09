@@ -576,9 +576,13 @@ async def end_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> 
         raise HTTPException(422, "An enrollment cannot end before it starts.")
     if row.get("effective_to") and ended_on > row["effective_to"]:
         raise HTTPException(422, "An enrollment cannot be extended by ending it; propose a new one.")
+    withdrawn = {}
+    if row.get("handover_from_enrollment_id") and row["state"] == PROPOSED:   # a waiting hand-over, withdrawn
+        from core import handover_notices
+        withdrawn = {"$push": handover_notices.owe(handover_notices.CLOSED, handover_notices.WITHDRAWN, user.get("id"))}
     await _versioned(db, ENROLLMENTS, row, body, "end", user, {
         "$set": {"state": ENDED, "ended_from_state": row["state"], "live_key": "closed", "effective_to": ended_on, "end_reason": reason,
-                 "ended_at": te._now(), "ended_by_user_id": user.get("id")}})
+                 "ended_at": te._now(), "ended_by_user_id": user.get("id")}, **withdrawn})
     if row["state"] == ACCEPTED:
         await _close_pending_handovers(db, row, user.get("id"))
     return await _respond(db, user, enrollment_id)
