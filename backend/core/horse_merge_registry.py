@@ -40,6 +40,7 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
         "service_requests", "training", "training_program_work", "training_owner_updates", "training_enrollments",
         "planned_rides", "lesson_booking_requests", "service_opening_interests", "rider_assessments", "training_event_results",
         "community_help_alerts", "ai_barn_walk_care_proposals")},
+    "provider_recommendations": ("work", ("horse_id",)),   # open ones only (MOVE_SCOPES); its key follows (KEYED_BY_HORSE)
     "community_help_reports": ("work", ("linked_horse_ids",)),
     "provider_visit_requests": ("work", ("horse_ids",)),
     "training_plans": ("work", ("data.horse_id",)),
@@ -60,6 +61,18 @@ MOVE_SCOPES: Dict[str, Dict] = {
     "recurring_orders": {"no_barn": True},
     "private_document_share_links": {"no_barn": True},
     "clinical_record_authors": {"no_barn": True},   # kept for the horse, not a barn: it follows the horse's identity
+    # An open recommendation follows the horse so its decision does; a decided or withdrawn one is evidence (lead, 9 Nov 2026).
+    "provider_recommendations": {"only": {"status": "open"}},
+}
+# A unique key naming the horse as one of its ":" parts, so it follows the move. Where the kept horse already holds the
+# moved key, the moved row closes into the row holding it instead: "close" sets each field, HELD standing for the
+# holder's id and NOW for the time. The module named by "told" tells whoever it concerns once the move commits.
+HELD, NOW = "<held id>", "<now>"
+KEYED_BY_HORSE: Dict[str, Dict] = {
+    # One open recommendation of a kind per provider per horse (lead, 9 Nov 2026): a clash closes the moved one as
+    # merged into the open one already on the kept horse, and the provider is told.
+    "provider_recommendations": {"key": "open_key", "close": {"status": "merged", "merged_into": HELD, "merged_at": NOW},
+                                 "told": "core.provider_recommendations"},
 }
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
                                   "care_instruction_heads")
@@ -95,7 +108,6 @@ STAYS: Tuple[str, ...] = (
     "invoice_quick_items", "provider_invoices", "trainer_invoice_drafts", "dispute_cases", "board_moves", "billing_responsibilities",
     *RUNNING_MONEY, "provider_payer_designations", "provider_visits", "horse_provider_visit_entries",
     "horse_provider_visit_word_withdrawals", "provider_successions", "provider_dormancy", "provider_client_requests",
-    "provider_recommendations",
     "incidents", "specialist_incident_reports", "horse_profile_write_receipts",
     "quick_add_command_receipts", "care_assignment_proofs", "medication_logs", "task_completions", "task_events", "task_evidence",
     "notifications", "notification_digest_log", "horse_open_move_claims", "lesson_subject_fences", "care_ledger_c72_migration",
