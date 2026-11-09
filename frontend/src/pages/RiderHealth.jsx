@@ -4,14 +4,15 @@
  * Behind AI_FEATURES=rider_health: every /api/rider-health route answers 404 when it is off, and this page then says
  * the feature is not available. The readings are the person's own; no one else has a path to them.
  *
- * - Choices: each type's state. Turning a type ON is not offered until the founder approves the consent wording
- *   (the published text's status is no longer the placeholder). Turning one OFF always works.
- * - Your rides, and one ride: plain numbers per part of the ride, and one heart-rate line with its text equivalent
- *   and a table view. Nothing is interpreted.
+ * - Choices: each type's state. There is no way to turn a type ON here until the founder approves the consent wording
+ *   and a consent step is built; turning one OFF always works. Heart rate and active energy belong to a ride session,
+ *   so they are collected only while Ride sessions is on too.
+ * - Your rides, and one ride: plain numbers per part of the ride, and one heart-rate line whose numbers are always in
+ *   words and in a table. Nothing is interpreted.
  * - Delete: by type, after a confirmation that says it cannot be undone.
  * Turning a type off stops collection; its readings stay, visible only to the rider, until they delete them (lead).
  */
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { api, fmtDate, fmtTime } from "../lib/api";
 
@@ -21,7 +22,7 @@ const TYPES = [
   { key: "active_energy", label: "Active energy", detail: "Calories burned during a ride." },
 ];
 const LABEL = Object.fromEntries(TYPES.map((t) => [t.key, t.label]));
-const APPROVED = "approved";
+const LIST_LIMIT = 50; // GET /rider-health/sessions returns the newest 50 by default
 
 function newRequestId() {
   try {
@@ -31,7 +32,7 @@ function newRequestId() {
 }
 
 function duration(seconds) {
-  if (seconds == null) return "still open";
+  if (seconds == null) return "length not recorded";
   const h = Math.floor(seconds / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   const s = seconds % 60;
@@ -61,81 +62,83 @@ function savedTypes(counts) {
   return saved.length ? saved.join(" and ") : "Times only";
 }
 
-// One series: a navy line (#2E3448, 11.6:1 on the card) over hairline guides. Its numbers are always in text beside it.
-function HeartRateLine({ points, words }) {
+// A sample type is collected only while it is on AND ride sessions are on (samples belong to a ride session).
+function collectingNow(states) {
+  const workout = Boolean(states.workout);
+  return { workout, heart_rate: workout && Boolean(states.heart_rate), active_energy: workout && Boolean(states.active_energy) };
+}
+
+// One series: a navy line (#2E3448, 11.5:1 on the card) over hairline guides, a new line for each part of the ride so
+// pauses are not drawn through. Strokes keep their width at any size; the numbers are in words and a table beside it.
+function HeartRateLine({ parts, words }) {
   const [hover, setHover] = useState(null);
   const width = 640;
-  const height = 180;
-  const pad = { l: 40, r: 12, t: 12, b: 24 };
+  const height = 160;
+  const pad = 8;
   const geometry = useMemo(() => {
-    if (!points.length) return null;
-    const times = points.map((p) => new Date(p.at).getTime());
-    const values = points.map((p) => p.value);
+    const all = parts.flat();
+    if (!all.length) return null;
+    const times = all.map((p) => new Date(p.at).getTime());
+    const values = all.map((p) => p.value);
     const t0 = Math.min(...times);
     const t1 = Math.max(...times);
     const lo = Math.min(...values);
     const hi = Math.max(...values);
-    const span = hi - lo || 1;
-    const x = (t) => pad.l + (t1 === t0 ? 0.5 : (t - t0) / (t1 - t0)) * (width - pad.l - pad.r);
-    const y = (v) => pad.t + (1 - (v - lo) / span) * (height - pad.t - pad.b);
-    const xy = points.map((p, i) => ({ ...p, cx: x(times[i]), cy: y(p.value) }));
-    return { xy, lo, hi, y, path: xy.map((p, i) => `${i ? "L" : "M"}${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(" ") };
-  }, [points]); // eslint-disable-line react-hooks/exhaustive-deps
+    const x = (t) => pad + (t1 === t0 ? 0.5 : (t - t0) / (t1 - t0)) * (width - 2 * pad);
+    const y = (v) => pad + (1 - (v - lo) / (hi - lo || 1)) * (height - 2 * pad);
+    const lines = parts.filter((p) => p.length).map((p) => p.map((r) => ({ ...r, cx: x(new Date(r.at).getTime()), cy: y(r.value) })));
+    return { lines, points: lines.flat(), loY: y(lo), hiY: y(hi),
+             path: lines.map((l) => l.map((p, i) => `${i ? "L" : "M"}${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(" ")).join(" ") };
+  }, [parts]);
   if (!geometry) return null;
   const nearest = (clientX, rect) => {
     const px = ((clientX - rect.left) / rect.width) * width;
-    return geometry.xy.reduce((best, p) => (Math.abs(p.cx - px) < Math.abs(best.cx - px) ? p : best), geometry.xy[0]);
+    return geometry.points.reduce((best, p) => (Math.abs(p.cx - px) < Math.abs(best.cx - px) ? p : best), geometry.points[0]);
   };
   return (
     <figure className="mt-4" data-testid="rider-health-hr-line">
-      <svg
-        viewBox={`0 0 ${width} ${height}`}
-        className="w-full h-auto"
-        role="img"
-        aria-label={words}
+      <svg viewBox={`0 0 ${width} ${height}`} className="w-full h-auto" role="img" aria-label={words}
         onMouseMove={(e) => setHover(nearest(e.clientX, e.currentTarget.getBoundingClientRect()))}
-        onMouseLeave={() => setHover(null)}
-      >
-        {[geometry.lo, geometry.hi].map((v) => (
-          <g key={v}>
-            <line x1={pad.l} x2={width - pad.r} y1={geometry.y(v)} y2={geometry.y(v)} stroke="#E0DCEC" strokeWidth="1" />
-            <text x={pad.l - 6} y={geometry.y(v) + 4} textAnchor="end" fontSize="11" fill="#666674">{v}</text>
-          </g>
+        onMouseLeave={() => setHover(null)}>
+        {[geometry.loY, geometry.hiY].map((yy) => (
+          <line key={yy} x1={pad} x2={width - pad} y1={yy} y2={yy} stroke="#E0DCEC" strokeWidth="1" vectorEffect="non-scaling-stroke" />
         ))}
-        <path d={geometry.path} fill="none" stroke="#2E3448" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+        <path d={geometry.path} fill="none" stroke="#2E3448" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"
+          vectorEffect="non-scaling-stroke" />
         {hover && (
           <g>
-            <line x1={hover.cx} x2={hover.cx} y1={pad.t} y2={height - pad.b} stroke="#828292" strokeWidth="1" />
-            <circle cx={hover.cx} cy={hover.cy} r="4" fill="#2E3448" stroke="#FDFBFF" strokeWidth="2" />
+            <line x1={hover.cx} x2={hover.cx} y1={pad} y2={height - pad} stroke="#828292" strokeWidth="1" vectorEffect="non-scaling-stroke" />
+            <circle cx={hover.cx} cy={hover.cy} r="5" fill="#2E3448" stroke="#FDFBFF" strokeWidth="2" vectorEffect="non-scaling-stroke" />
           </g>
         )}
       </svg>
-      <figcaption className="text-[12.5px] text-equine-inkMuted mt-1" aria-live="polite">
-        {hover ? `${fmtTime(hover.at)}: ${hover.value} beats per minute` : words}
+      {/* Hover detail for pointer users; the same numbers are in the summary and the table, so it is not announced. */}
+      <figcaption className="text-[12.5px] text-equine-inkMuted mt-1 min-h-[1.25rem]" aria-hidden="true">
+        {hover ? `${fmtTime(hover.at)}: ${hover.value} beats per minute` : "Lowest and highest heart rate are the two guide lines."}
       </figcaption>
     </figure>
   );
 }
 
-function RideDetail({ sessionId }) {
+function RideDetail({ sessionId, refresh }) {
   const [data, setData] = useState(null);
   const [error, setError] = useState(null);
   const [showTable, setShowTable] = useState(false);
   useEffect(() => {
     let alive = true;
-    setData(null);
     setError(null);
     api.get(`/rider-health/sessions/${encodeURIComponent(sessionId)}/readings`)
       .then((r) => { if (alive) setData(r.data); })
-      .catch(() => { if (alive) setError("This ride could not be loaded."); });
+      .catch(() => { if (alive) setError("This ride could not be loaded. Try again."); });
     return () => { alive = false; };
-  }, [sessionId]);
+  }, [sessionId, refresh]);
   if (error) return <p className="text-sm text-equine-clay mt-4" role="alert">{error}</p>;
   if (!data) return <p className="text-sm text-equine-inkMuted mt-4">Loading the ride…</p>;
   const ride = data.session;
-  const points = ride.segments.flatMap((s) => (s.readings?.heart_rate || []));
+  const parts = ride.segments.map((s) => s.readings?.heart_rate || []);
   const words = heartRateWords(ride.summary);
-  const stopped = TYPES.filter((t) => t.key !== "workout" && !data.collecting?.[t.key] && (ride.sample_counts?.[t.key] || 0) > 0);
+  const collecting = collectingNow(data.collecting || {});
+  const stopped = TYPES.filter((t) => t.key !== "workout" && !collecting[t.key] && (ride.sample_counts?.[t.key] || 0) > 0);
   return (
     <div className="mt-4" data-testid="rider-health-ride">
       <p className="text-[13.5px] text-equine-ink">
@@ -143,25 +146,23 @@ function RideDetail({ sessionId }) {
       </p>
       {stopped.length > 0 && (
         <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="rider-health-stopped-note">
-          {stopped.map((t) => t.label).join(" and ")} {stopped.length > 1 ? "are" : "is"} off. Nothing new is saved;
-          these readings stay, visible only to you, until you delete them.
+          {stopped.map((t) => t.label).join(" and ")} {stopped.length > 1 ? "are" : "is"} not being saved now. These
+          readings stay, visible only to you, until you delete them.
         </p>
       )}
       {data.truncated && (
-        <p className="text-[12.5px] text-equine-clay mt-1" role="status">
+        <p className="text-[12.5px] text-equine-ink mt-1" role="status">
           This ride is very long, so only its first readings are shown, and the numbers below cover those readings only.
         </p>
       )}
-      {words && <HeartRateLine points={points} words={words} />}
+      {words && <HeartRateLine parts={parts} words={words} />}
       <div className="mt-3 space-y-1 text-[13.5px] text-equine-ink" data-testid="rider-health-ride-summary">
         {words && <p>{words}</p>}
         {energyWords(ride.summary) && <p>{energyWords(ride.summary)}</p>}
         {!words && !energyWords(ride.summary) && <p className="text-equine-inkMuted">No heart rate or energy readings were saved for this ride.</p>}
       </div>
       {ride.missing_segments?.length > 0 && (
-        <p className="text-[12.5px] text-equine-inkMuted mt-2">
-          Gaps: {ride.missing_segments.map(gapWords).join("; ")}.
-        </p>
+        <p className="text-[12.5px] text-equine-inkMuted mt-2">Gaps: {ride.missing_segments.map(gapWords).join("; ")}.</p>
       )}
       <button type="button" className="btn-secondary mt-3 text-sm" onClick={() => setShowTable((v) => !v)} aria-expanded={showTable}>
         {showTable ? "Hide the numbers by part" : "Show the numbers by part"}
@@ -192,22 +193,37 @@ function RideDetail({ sessionId }) {
   );
 }
 
+function deletedWords(deleted) {
+  const readings = Number(deleted?.samples) || 0;
+  const rides = Number(deleted?.sessions) || 0;
+  const parts = [`${readings} ${readings === 1 ? "reading" : "readings"}`];
+  if (deleted && "sessions" in deleted) parts.push(`${rides} ${rides === 1 ? "ride" : "rides"}`);
+  return `Deleted. ${parts.join(" and ")} removed.`;
+}
+
 function DeleteControl({ onDone }) {
   const [choice, setChoice] = useState(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
   const [error, setError] = useState(null);
+  const triggers = useRef({});
+  const confirmButton = useRef(null);
+  useEffect(() => { if (choice) confirmButton.current?.focus(); }, [choice]);
+  const close = (key) => {
+    setChoice(null);
+    setTimeout(() => triggers.current[key]?.focus(), 0);
+  };
   const confirmText = choice === "workout"
     ? "Delete all your ride sessions and every reading in them? This cannot be undone."
     : choice ? `Delete all your saved ${LABEL[choice].toLowerCase()} readings? This cannot be undone.` : "";
   const run = async () => {
+    const key = choice;
     setBusy(true);
     setError(null);
     try {
-      const r = await api.post("/rider-health/data/delete", { request_id: newRequestId(), data_types: [choice] });
-      const removed = Object.values(r.data?.deleted || {}).reduce((a, b) => a + (Number(b) || 0), 0);
-      setResult(`Deleted. ${removed} ${removed === 1 ? "record" : "records"} removed.`);
-      setChoice(null);
+      const r = await api.post("/rider-health/data/delete", { request_id: newRequestId(), data_types: [key] });
+      setResult(deletedWords(r.data?.deleted));
+      close(key);
       onDone?.();
     } catch {
       setError("Nothing was deleted. Try again.");
@@ -219,17 +235,19 @@ function DeleteControl({ onDone }) {
     <div data-testid="rider-health-delete">
       <div className="flex flex-wrap gap-2 mt-3">
         {TYPES.map((t) => (
-          <button key={t.key} type="button" className="btn-secondary text-sm" onClick={() => { setChoice(t.key); setResult(null); }}>
+          <button key={t.key} type="button" className="btn-secondary text-sm" ref={(el) => { triggers.current[t.key] = el; }}
+            onClick={() => { setChoice(t.key); setResult(null); setError(null); }}>
             Delete {t.label.toLowerCase()}
           </button>
         ))}
       </div>
       {choice && (
-        <div className="mt-3 rounded-lg border border-equine-clay/40 bg-equine-clay/10 px-3 py-2" role="alertdialog" aria-label="Confirm deletion">
-          <p className="text-[13.5px] text-equine-clay">{confirmText}</p>
+        <div className="mt-3 rounded-lg border border-equine-clay bg-equine-card px-3 py-2" role="group" aria-labelledby="rider-health-delete-question"
+          data-testid="rider-health-delete-confirm">
+          <p id="rider-health-delete-question" className="text-[13.5px] text-equine-ink">{confirmText}</p>
           <div className="flex gap-2 mt-2">
-            <button type="button" className="btn-primary text-sm" disabled={busy} onClick={run}>{busy ? "Deleting…" : "Delete"}</button>
-            <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => setChoice(null)}>Keep them</button>
+            <button type="button" ref={confirmButton} className="btn-primary text-sm" disabled={busy} onClick={run}>{busy ? "Deleting…" : "Delete"}</button>
+            <button type="button" className="btn-secondary text-sm" disabled={busy} onClick={() => close(choice)}>Keep them</button>
           </div>
         </div>
       )}
@@ -239,24 +257,33 @@ function DeleteControl({ onDone }) {
   );
 }
 
+function stateWords(states, key) {
+  if (!states[key]) return { on: false, text: "Off" };
+  if (key !== "workout" && !states.workout) return { on: false, text: "On, paused while Ride sessions is off" };
+  return { on: true, text: "On" };
+}
+
 export default function RiderHealth() {
-  const [available, setAvailable] = useState(null); // null loading, false off or refused, true on
-  const [text, setText] = useState(null);
+  const [available, setAvailable] = useState(null); // null loading, false switched off, true on
+  const [loadError, setLoadError] = useState(null);
   const [consents, setConsents] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [open, setOpen] = useState(null);
+  const [refresh, setRefresh] = useState(0);
   const [notice, setNotice] = useState(null);
 
   const load = useCallback(async () => {
     try {
-      const [t, c, s] = await Promise.all([
+      const [, c, s] = await Promise.all([
         api.get("/rider-health/consent-text"), api.get("/rider-health/consents"), api.get("/rider-health/sessions")]);
-      setText(t.data);
       setConsents(c.data?.consents || []);
       setSessions(s.data?.sessions || []);
+      setLoadError(null);
       setAvailable(true);
-    } catch {
-      setAvailable(false);
+      setRefresh((n) => n + 1);
+    } catch (e) {
+      if (e?.response?.status === 404) setAvailable(false);  // the switch is off: every route answers 404
+      else setLoadError("Rider health could not be loaded. Try again.");  // keep what was shown
     }
   }, []);
   useEffect(() => { load(); }, [load]);
@@ -275,8 +302,8 @@ export default function RiderHealth() {
     }
   };
 
-  if (available === null) return <div className="p-6 text-sm text-equine-inkMuted">Loading…</div>;
-  if (!available) {
+  if (available === null && !loadError) return <div className="p-6 text-sm text-equine-inkMuted">Loading…</div>;
+  if (available === false) {
     return (
       <div>
         <PageHeader eyebrow="Settings" title="Rider health" />
@@ -284,79 +311,90 @@ export default function RiderHealth() {
       </div>
     );
   }
-  const approved = text?.status === APPROVED;
-  const byType = Object.fromEntries(consents.map((c) => [c.data_type, c]));
+  const states = Object.fromEntries(consents.map((c) => [c.data_type, Boolean(c.effective)]));
   return (
     <div data-testid="rider-health-page">
       <PageHeader eyebrow="Settings" title="Rider health"
         subtitle="Readings from Apple Health that you chose to save while riding. Only you can see them." />
+      {loadError && (
+        <div className="mb-4 flex items-center gap-3" role="alert">
+          <p className="text-[13.5px] text-equine-clay">{loadError}</p>
+          <button type="button" className="btn-secondary text-sm" onClick={load}>Try again</button>
+        </div>
+      )}
 
-      <Card>
-        <div className="label-eyebrow">Your choices</div>
-        <ul className="mt-3 space-y-3" data-testid="rider-health-choices">
-          {TYPES.map((t) => {
-            const row = byType[t.key] || {};
-            const on = Boolean(row.effective);
-            return (
-              <li key={t.key} className="flex items-start justify-between gap-4 flex-wrap">
-                <div>
-                  <p className="text-[14px] text-equine-ink font-medium">{t.label}</p>
-                  <p className="text-[12.5px] text-equine-inkMuted">{t.detail}</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <StatusPill tone={on ? "success" : "neutral"}>{on ? "On" : "Off"}</StatusPill>
-                  {on && (
-                    <button type="button" className="btn-secondary text-sm" onClick={() => turnOff(t.key)}>Turn off</button>
-                  )}
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-        {!approved && (
-          <p className="text-[12.5px] text-equine-inkMuted mt-3" data-testid="rider-health-not-yet">
-            Turning these on opens once the wording that explains them is ready. You can always turn one off.
-          </p>
-        )}
-        <p className="text-[12.5px] text-equine-inkMuted mt-2">
-          Turning a type off stops new readings. Readings already saved stay, visible only to you, until you delete them.
-        </p>
-        {notice && <p className="text-[13.5px] text-equine-ink mt-2" role="status">{notice}</p>}
-      </Card>
+      {available && (
+        <>
+          <Card>
+            <div className="label-eyebrow">Your choices</div>
+            <ul className="mt-3 space-y-3" data-testid="rider-health-choices">
+              {TYPES.map((t) => {
+                const s = stateWords(states, t.key);
+                return (
+                  <li key={t.key} className="flex items-start justify-between gap-4 flex-wrap">
+                    <div>
+                      <p className="text-[14px] text-equine-ink font-medium">{t.label}</p>
+                      <p className="text-[12.5px] text-equine-inkMuted">{t.detail}</p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <StatusPill tone={s.on ? "success" : "neutral"}>{s.text}</StatusPill>
+                      {states[t.key] && (
+                        <button type="button" className="btn-secondary text-sm" onClick={() => turnOff(t.key)}>Turn off</button>
+                      )}
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+            <p className="text-[12.5px] text-equine-inkMuted mt-3" data-testid="rider-health-not-yet">
+              Turning these on will open for adults once the wording that explains them is ready. You can always turn one off.
+            </p>
+            <p className="text-[12.5px] text-equine-inkMuted mt-2">
+              Turning a type off stops new readings. Readings already saved stay, visible only to you, until you delete them.
+            </p>
+            {notice && <p className="text-[13.5px] text-equine-ink mt-2" role="status">{notice}</p>}
+          </Card>
 
-      <Card className="mt-6">
-        <div className="label-eyebrow">Your rides</div>
-        {sessions.length === 0 ? (
-          <p className="text-[13.5px] text-equine-inkMuted mt-3" data-testid="rider-health-no-rides">No rides saved yet.</p>
-        ) : (
-          <ul className="mt-3 divide-y divide-equine-hairline" data-testid="rider-health-rides">
-            {sessions.map((s) => {
-              const seconds = s.ended_at ? Math.max(0, Math.round((new Date(s.ended_at) - new Date(s.started_at)) / 1000)) : null;
-              return (
-                <li key={s.id} className="py-3">
-                  <button type="button" className="w-full text-left" aria-expanded={open === s.id}
-                    onClick={() => setOpen(open === s.id ? null : s.id)}>
-                    <span className="text-[14px] text-equine-ink">{fmtDate(s.started_at)}, {fmtTime(s.started_at)}</span>
-                    <span className="text-[12.5px] text-equine-inkMuted"> · {duration(seconds)} · {savedTypes(s.sample_counts)}</span>
-                    {s.missing_segments?.length > 0 && (
-                      <span className="text-[12.5px] text-equine-inkMuted"> · {s.missing_segments.map(gapWords).join("; ")}</span>
-                    )}
-                  </button>
-                  {open === s.id && <RideDetail sessionId={s.id} />}
-                </li>
-              );
-            })}
-          </ul>
-        )}
-      </Card>
+          <Card className="mt-6">
+            <div className="label-eyebrow">Your rides</div>
+            {sessions.length === 0 ? (
+              <p className="text-[13.5px] text-equine-inkMuted mt-3" data-testid="rider-health-no-rides">No rides saved yet.</p>
+            ) : (
+              <>
+                <ul className="mt-3 divide-y divide-equine-hairline" data-testid="rider-health-rides">
+                  {sessions.map((s) => {
+                    const seconds = s.ended_at ? Math.max(0, Math.round((new Date(s.ended_at) - new Date(s.started_at)) / 1000)) : null;
+                    return (
+                      <li key={s.id} className="py-3">
+                        <button type="button" className="w-full text-left" aria-expanded={open === s.id}
+                          onClick={() => setOpen(open === s.id ? null : s.id)}>
+                          <span className="text-[14px] text-equine-ink">{fmtDate(s.started_at)}, {fmtTime(s.started_at)}</span>
+                          <span className="text-[12.5px] text-equine-inkMuted"> · {s.ended_at ? duration(seconds) : "still recording"} · {savedTypes(s.sample_counts)}</span>
+                          {s.missing_segments?.length > 0 && (
+                            <span className="text-[12.5px] text-equine-inkMuted"> · {s.missing_segments.map(gapWords).join("; ")}</span>
+                          )}
+                        </button>
+                        {open === s.id && <RideDetail sessionId={s.id} refresh={refresh} />}
+                      </li>
+                    );
+                  })}
+                </ul>
+                {sessions.length >= LIST_LIMIT && (
+                  <p className="text-[12.5px] text-equine-inkMuted mt-2">Showing your {LIST_LIMIT} most recent rides.</p>
+                )}
+              </>
+            )}
+          </Card>
 
-      <Card className="mt-6">
-        <div className="label-eyebrow">Delete readings</div>
-        <p className="text-[13.5px] text-equine-inkMuted mt-2">
-          Deleting removes the readings for good. A record that you deleted them, with no readings in it, is kept.
-        </p>
-        <DeleteControl onDone={() => { setOpen(null); load(); }} />
-      </Card>
+          <Card className="mt-6">
+            <div className="label-eyebrow">Delete readings</div>
+            <p className="text-[13.5px] text-equine-inkMuted mt-2">
+              Deleting removes the readings for good. A record that you deleted them, with no readings in it, is kept.
+            </p>
+            <DeleteControl onDone={() => { setOpen(null); load(); }} />
+          </Card>
+        </>
+      )}
     </div>
   );
 }
