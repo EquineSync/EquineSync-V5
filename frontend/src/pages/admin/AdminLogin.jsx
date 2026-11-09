@@ -174,7 +174,8 @@ export default function AdminLogin() {
           <div className="mt-5 text-[10px] tracking-[0.36em] text-equinesync-lilac">
             EquineSync
           </div>
-          <h1 className="mt-2 font-display text-3xl tracking-tight font-medium">
+          {/* Its own colour: the global h1 rule sets --ink (dark), which measured 1.08:1 on this graphite page. */}
+          <h1 className="mt-2 font-display text-3xl tracking-tight font-medium text-equinesync-frost">
             Admin Portal
           </h1>
           <p className="mt-3 text-[13px] text-equinesync-frost/60 max-w-sm mx-auto">
@@ -295,7 +296,7 @@ export default function AdminLogin() {
           </button>
         </form>
 
-        <div className="mt-6 text-center text-[11.5px] tracking-wide text-equinesync-frost/45">
+        <div className="mt-6 text-center text-[11.5px] tracking-wide text-equinesync-frost/60">
           Not a platform admin?{" "}
           <a
             href="/login"
