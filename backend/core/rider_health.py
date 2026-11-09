@@ -164,31 +164,54 @@ async def _apply_state(db, event: Dict[str, Any]) -> None:
         # Another event created the state doc first. It may be older (a racing
         # first grant) or newer; the guarded update decides, now without upsert.
         await db[CONSENT_STATE].update_one(guard, change)
-    await _stamp_retention_from(db, key)
+    await _stamp_retention_from(db, key, at=event["created_at"])
 
 
-async def _stamp_retention_from(db, key: Dict[str, Any]) -> None:
+async def _holds_data(db, subject_user_id: str, data_type: str) -> bool:
+    """Whether readings of this type collected for the person may still be stored."""
+    if data_type == "workout":
+        return bool(await db[SESSIONS].find_one({"user_id": subject_user_id}, {"_id": 1}))
+    return bool(await db[SAMPLES].find_one({"user_id": subject_user_id, "data_type": data_type}, {"_id": 1}))
+
+
+async def _stamp_retention_from(db, key: Dict[str, Any], *, at: str) -> None:
     """Mark when each consent event stops being relied on (core/retention keeps the ledger seven years from it).
 
-    A revoke authorizes nothing, so it counts from when it was made. A grant is
-    relied on until the next event for the same person, type and purpose (in
-    seq order, whatever order the writes landed in) replaces it; a grant still
-    in force has no retention_from and is never a retention candidate. Each
-    stamp is written once and never moved."""
+    A revoke authorizes nothing, so it counts from when it was made (stamped at
+    insert; this catches any that missed it). A grant is relied on while it is
+    in force and while readings of its type may still be stored, since a
+    revoke stops collection but deletes nothing: it is stamped only once a
+    later event for the same person, type and purpose (in seq order) has
+    replaced it and none of that type's data remains, with the later of the
+    replacing event and ``at`` (the deletion or event that made it so). A grant
+    still in force, or whose data is still stored, has no retention_from and is
+    never a retention candidate. Each stamp is written once and never moved."""
     rows = await db[CONSENT_EVENTS].find(
         {**key, "kind": "consent"}, {"_id": 0, "id": 1, "seq": 1, "action": 1, "created_at": 1, "retention_from": 1},
     ).sort("seq", 1).to_list(None)
+    data_gone = None
     for i, row in enumerate(rows):
         if row.get("retention_from"):
             continue
         if row.get("action") == "grant":
             if i + 1 >= len(rows):
                 continue  # still in force
-            stamp = rows[i + 1]["created_at"]
+            if data_gone is None:
+                data_gone = not await _holds_data(db, key["subject_user_id"], key["data_type"])
+            if not data_gone:
+                continue  # what it authorized may still be stored
+            stamp = max(rows[i + 1]["created_at"], at)
         else:
             stamp = row["created_at"]
         await db[CONSENT_EVENTS].update_one({"id": row["id"], "retention_from": {"$exists": False}},
                                             {"$set": {"retention_from": stamp}})
+
+
+async def _stamp_after_deletion(db, subject_user_id: str, at: str) -> None:
+    """Readings were deleted: grants they kept relied on may now count down from this moment."""
+    for data_type in DATA_TYPES:
+        await _stamp_retention_from(db, {"subject_user_id": subject_user_id, "data_type": data_type,
+                                         "purpose": PURPOSE}, at=at)
 
 
 async def record_consent(db, person: Dict[str, Any], *, request_id: str, data_type: str, action: str,
@@ -211,6 +234,8 @@ async def record_consent(db, person: Dict[str, Any], *, request_id: str, data_ty
                  "consent_text_version": consent_text_version if action == "grant" else None,
                  "consent_text_status": text.get("status") if action == "grant" else None,
                  "seq": await _next_seq(db, person["id"]), "created_at": now()}
+        if action == "revoke":
+            event["retention_from"] = event["created_at"]  # a revoke authorizes nothing: it counts from now
         from pymongo.errors import DuplicateKeyError
         try:
             await db[CONSENT_EVENTS].insert_one(dict(event))
@@ -424,8 +449,10 @@ async def delete_data(db, person, *, request_id: str, data_types: List[str]) -> 
             return {"deleted": prior.get("deleted_counts") or {}, "data_types": chosen}  # the original result
         event = prior  # an interrupted deletion: finish it
     deleted = await _delete(db, person["id"], chosen)
+    done = now()
     await db[CONSENT_EVENTS].update_one({"id": event["id"], "state": "started"}, {"$set": {
-        "state": "completed", "deleted_counts": deleted, "completed_at": now()}})
+        "state": "completed", "deleted_counts": deleted, "completed_at": done}})
+    await _stamp_after_deletion(db, person["id"], done)
     return {"deleted": deleted, "data_types": chosen}
 
 
@@ -458,7 +485,7 @@ async def purge_for_account(db, user_id: str, *, at: str) -> Dict[str, int]:
                  "request_id": f"account_deleted_{data_type}", "data_type": data_type, "purpose": PURPOSE,
                  "action": "revoke", "granted_by_user_id": None, "relation": "account_deletion",
                  "consent_text_version": None, "consent_text_status": None,
-                 "seq": await _next_seq(db, user_id), "created_at": at}
+                 "seq": await _next_seq(db, user_id), "created_at": at, "retention_from": at}
         try:
             await db[CONSENT_EVENTS].insert_one(dict(event))
         except DuplicateKeyError:

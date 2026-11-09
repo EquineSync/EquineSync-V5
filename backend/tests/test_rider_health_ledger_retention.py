@@ -130,3 +130,41 @@ def test_the_ledger_stamps_when_each_event_stops_being_relied_on():
             client.close()
             rh._indexed = False
     asyncio.run(go())
+
+
+@needs_mongo
+def test_a_revoked_grant_is_kept_while_the_readings_it_authorized_are_stored():
+    # A revoke stops collection but deletes nothing: the grant stays the record of consent for the readings still
+    # held, and starts counting down only when they are deleted.
+    from motor.motor_asyncio import AsyncIOMotorClient
+    adult = {"id": "rider-kept", "role": "rider", "minor_status": "adult", "birthdate": "1990-04-02"}
+
+    async def go():
+        client = AsyncIOMotorClient(os.environ["INPUT_RECOVERY_TEST_MONGO_URL"], serverSelectionTimeoutMS=3000)
+        db = client["es_rh_ledger_reliance_" + uuid.uuid4().hex]
+        rh._indexed = False
+        try:
+            text = rh.CURRENT_TEXT_VERSION
+            grant, _ = await rh.record_consent(db, adult, request_id="g-" + uuid.uuid4().hex,
+                                               data_type="heart_rate", action="grant", consent_text_version=text)
+            await db[rh.SAMPLES].insert_one({"id": "rhx_kept", "user_id": adult["id"], "session_id": "rhs_1",
+                                             "segment_id": "segment_0001", "data_type": "heart_rate",
+                                             "unit": "count/min", "value": 128, "start_at": grant["created_at"],
+                                             "end_at": grant["created_at"], "source_sample_id": "hk_kept",
+                                             "basis": "observation", "created_at": grant["created_at"]})
+            revoke, _ = await rh.record_consent(db, adult, request_id="r-" + uuid.uuid4().hex,
+                                                data_type="heart_rate", action="revoke", consent_text_version=None)
+            stored = await db[rh.CONSENT_EVENTS].find_one({"id": grant["id"]})
+            assert "retention_from" not in stored, "its readings are still stored"
+            assert (await db[rh.CONSENT_EVENTS].find_one({"id": revoke["id"]}))["retention_from"] == revoke["created_at"]
+
+            await rh.delete_data(db, adult, request_id="d-" + uuid.uuid4().hex, data_types=["heart_rate"])
+            record = await db[rh.CONSENT_EVENTS].find_one({"kind": "delete", "subject_user_id": adult["id"]})
+            stored = await db[rh.CONSENT_EVENTS].find_one({"id": grant["id"]})
+            assert stored["retention_from"] == record["completed_at"] >= revoke["created_at"], \
+                "counts down from the deletion that removed what it authorized"
+        finally:
+            await client.drop_database(db.name)
+            client.close()
+            rh._indexed = False
+    asyncio.run(go())
