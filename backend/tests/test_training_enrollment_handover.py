@@ -426,6 +426,10 @@ def test_neither_side_accepts_once_the_period_is_over(client, db, switch, side):
 # ---------------------------------------------------------------- a start that has passed (lead, 9 Nov 2026, L3)
 
 START_PASSED = {"code": "start_passed", "message": "This hand-over's start date has passed. Send it again with a new date."}
+# Lead, 9 Nov 2026: a refusal names someone who can act, and the receiving trainer can't send a hand-over.
+START_PASSED_RECEIVING = {"code": "start_passed", "message": "This hand-over's start date has passed. Ask the owner or "
+                                                             "current trainer to send it again with a new date."}
+READS = {"owner": START_PASSED, "trainer": START_PASSED_RECEIVING}
 
 
 def _passed(monkeypatch, today="2099-01-02"):
@@ -450,7 +454,7 @@ def test_the_second_acceptance_is_refused_once_the_start_has_passed_and_the_old_
     halfway = ok(_trainer(client, new) if last == "owner" else decide(client, new, rid="tp-dec-first"))
     _passed(monkeypatch)
     late = decide(client, halfway, rid="tp-dec-late") if last == "owner" else _trainer(client, halfway, rid="tp-hd-late")
-    assert late.status_code == 409 and late.json()["detail"] == START_PASSED
+    assert late.status_code == 409 and late.json()["detail"] == READS[last]
     assert not _closed_as_passed(db, new["id"]).get(f"{last}_accepted_at")
     assert _running_untouched(db, old)
     # Sent again with a new date: the closed one no longer holds the horse's place in the program.
@@ -472,12 +476,12 @@ def test_a_first_acceptance_after_the_start_has_passed_closes_it(client, db, run
     new = ok(_hand(client, old, target, "trainer_tp"))["to"]   # neither side has agreed yet
     _passed(monkeypatch)
     late = decide(client, new, rid="tp-dec-late") if side == "owner" else _trainer(client, new, rid="tp-hd-late")
-    assert late.status_code == 409 and code(late) == "start_passed"
+    assert late.status_code == 409 and late.json()["detail"] == READS[side]   # each reader is told who can act
     row = _closed_as_passed(db, new["id"])
     assert not row.get("owner_accepted_at") and not row.get("trainer_accepted_at") and _running_untouched(db, old)
-    # A retry (the same request after a lost answer) says so again: no one decided it.
+    # A retry (the same request after a lost answer) says so again, in the same words: no one decided it.
     again = decide(client, new, rid="tp-dec-late") if side == "owner" else _trainer(client, new, rid="tp-hd-late")
-    assert again.status_code == 409 and again.json()["detail"] == START_PASSED
+    assert again.status_code == 409 and again.json()["detail"] == READS[side]
 
 
 def test_a_side_that_already_agreed_also_closes_it_once_the_start_has_passed(client, db, running, monkeypatch):
