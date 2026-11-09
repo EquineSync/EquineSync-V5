@@ -7,7 +7,7 @@ import {
 import { facilityBillingDisplay } from "../../lib/facilityBillingSummary";
 
 const TONES = {
-  warning:  "text-equine-amber",
+  warning:  "text-equine-clay",
   clay:     "text-equine-clay",
   sage:     "text-equine-sage",
   lilac:    "text-equine-lavender",
@@ -26,9 +26,9 @@ const AlertRow = ({ icon: Icon, tone, title, desc, to, testid }) => (
       </div>
       <div className="flex-1 min-w-0">
         <div className="text-equine-ivory text-[14px]">{title}</div>
-        <div className="text-equine-platinum/60 text-[12.5px] mt-0.5">{desc}</div>
+        <div className="text-equine-inkMuted text-[12.5px] mt-0.5">{desc}</div>
       </div>
-      <ChevronRight strokeWidth={1.5} className="w-4 h-4 text-equine-platinum/40 mt-3 flex-shrink-0" />
+      <ChevronRight strokeWidth={1.5} className="w-4 h-4 text-equine-inkMuted mt-3 flex-shrink-0" />
     </Link>
   </li>
 );

@@ -40,7 +40,7 @@ export default function CompactBillingCard() {
   const current = result?.context === context ? result : null;
   const data = current?.data;
   return (
-    <section className="rounded-2xl border border-equine-cloud bg-white p-6" aria-labelledby="compact-billing-heading" data-testid="compact-billing-card">
+    <section className="rounded-2xl border border-equine-hairline bg-white p-6" aria-labelledby="compact-billing-heading" data-testid="compact-billing-card">
       <h2 id="compact-billing-heading" className="font-display text-2xl text-equine-ink">Billing</h2>
       {!current && <p className="mt-3 text-sm" role="status">Loading your balance…</p>}
       {current?.error && <div className="mt-3" role="alert"><p>Your balance is unavailable.</p><button className="btn-secondary mt-2" onClick={() => setAttempt((n) => n + 1)}>Try again</button></div>}
@@ -48,7 +48,7 @@ export default function CompactBillingCard() {
       {data?.status === "ready" && <>
         <p className="mt-2 text-sm text-equine-inkMuted">{data.facility_name}</p>
         {data.groups.length === 0 ? <p className="mt-3">{data.has_invoices ? "No amount due" : "No invoices on file"}</p> : data.groups.map((group) => (
-          <div key={`${group.issuer_kind}:${group.issuer_id || "facility"}`} className="mt-4 border-t border-equine-cloud pt-3">
+          <div key={`${group.issuer_kind}:${group.issuer_id || "facility"}`} className="mt-4 border-t border-equine-hairline pt-3">
             <h3 className="text-sm font-medium">{group.issuer_name}</h3>
             <p className="mt-1 text-sm">Amount due <strong className="text-xl">{money(group.amount_due_cents)}</strong></p>
             <p className="text-xs mt-1 text-equine-inkMuted">Service charges {money(group.service_amount_cents)} plus {money(group.platform_fee_cents)} in platform service fees across {group.invoice_count} {group.invoice_count === 1 ? "bill" : "bills"}. Review available payment options in Billing.</p>

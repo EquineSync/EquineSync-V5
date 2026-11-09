@@ -110,7 +110,7 @@ export default function PerformanceAnalytics() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading performance analytics...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading performance analytics...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -123,7 +123,7 @@ export default function PerformanceAnalytics() {
         <Empty>
           <BarChart3 strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No performance data yet</div>
-          <div className="text-[13px] text-equine-platinum/60">Log rides, plans, shows, or GPS tracks to populate analytics.</div>
+          <div className="text-[13px] text-equine-inkMuted">Log rides, plans, shows, or GPS tracks to populate analytics.</div>
         </Empty>
       ) : (
         <>
@@ -197,7 +197,7 @@ export default function PerformanceAnalytics() {
 }
 
 const Metric = ({ label, value }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
   </div>
@@ -212,15 +212,15 @@ const InlineStat = ({ label, value }) => (
 
 const Progress = ({ value }) => (
   <div>
-    <div className="h-2 rounded-full bg-equine-cloud overflow-hidden">
+    <div className="h-2 rounded-full bg-equine-hairline overflow-hidden">
       <div className="h-full rounded-full bg-equine-lilac" style={{ width: `${value}%` }} />
     </div>
-    <div className="text-[11px] text-equine-inkSoft mt-1">Performance signal: {value}%</div>
+    <div className="text-[11px] text-equine-inkMuted mt-1">Performance signal: {value}%</div>
   </div>
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-cloud bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
     {text}
   </div>
 );

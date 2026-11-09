@@ -64,7 +64,7 @@ export default function BarnCatalogCard({ onChange }) {
     } catch (err) { fail(err, "Could not update the item."); }
   };
 
-  const input = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink outline-none text-[13.5px] min-h-[40px]";
+  const input = "bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink placeholder:text-equine-inkMuted outline-none text-[13.5px] min-h-[40px]";
   if (editor.locked) return <p>Protected price inputs are locked. Reopen after signing in.</p>;
   return (
     <Card className="mb-8" data-testid="barn-catalog">
@@ -73,11 +73,11 @@ export default function BarnCatalogCard({ onChange }) {
       <fieldset disabled={editor.disabled}>
       <div className="text-[12.5px] text-equine-inkMuted mb-4">What this barn bills for. Owners see these names on their invoices.</div>
 
-      {items === null && <div className="text-[13px] text-equine-inkSoft py-4">Loading…</div>}
-      {items !== null && items.length === 0 && <div className="text-[13px] text-equine-inkSoft py-4" data-testid="barn-catalog-empty">Nothing in the catalogue yet. Add board, blanketing, turnout and the things you bill per occurrence.</div>}
+      {items === null && <div className="text-[13px] text-equine-inkMuted py-4">Loading…</div>}
+      {items !== null && items.length === 0 && <div className="text-[13px] text-equine-inkMuted py-4" data-testid="barn-catalog-empty">Nothing in the catalogue yet. Add board, blanketing, turnout and the things you bill per occurrence.</div>}
       {(items || []).map((item) => (
         <div key={item.id} className="hairline py-3 flex items-center gap-3 flex-wrap" data-testid={`catalog-row-${item.id}`}>
-          <div className={`flex-1 min-w-[160px] ${item.active ? "text-equine-ink" : "text-equine-inkSoft line-through"}`}>{item.description}</div>
+          <div className={`flex-1 min-w-[160px] ${item.active ? "text-equine-ink" : "text-equine-inkMuted line-through"}`}>{item.description}</div>
           <StatusPill tone={item.billing_kind === "recurring" ? "info" : "brass"}>{KIND_LABEL[item.billing_kind] || item.billing_kind}</StatusPill>
           {item.category === "board" && <StatusPill tone="success" data-testid={`catalog-board-${item.id}`}>Board level</StatusPill>}
           {editing[item.id] !== undefined ? (

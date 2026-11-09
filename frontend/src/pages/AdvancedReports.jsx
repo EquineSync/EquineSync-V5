@@ -255,7 +255,7 @@ export default function AdvancedReports() {
           </div>
           <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
             {families.map((family) => (
-              <div key={family.key} className="rounded-lg border border-equine-cloud bg-white/70 px-4 py-3" data-testid={`report-family-${family.key}`}>
+              <div key={family.key} className="rounded-lg border border-equine-hairline bg-white/70 px-4 py-3" data-testid={`report-family-${family.key}`}>
                 <div className="flex items-center justify-between gap-2 mb-1">
                   <div className="text-equine-ink font-medium">{family.label}</div>
                   {!family.readable && <StatusPill tone="warning">no readable sources</StatusPill>}
@@ -334,18 +334,18 @@ export default function AdvancedReports() {
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 mb-5">
                   <label className="block">
                     <div className="label-eyebrow-muted mb-1.5">Name</div>
-                    <input value={reportName} onChange={(e) => setReportName(e.target.value)} className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="custom-report-name" />
+                    <input value={reportName} onChange={(e) => setReportName(e.target.value)} className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="custom-report-name" />
                   </label>
                   <label className="block">
                     <div className="label-eyebrow-muted mb-1.5">Filters JSON</div>
-                    <input value={filters} onChange={(e) => setFilters(e.target.value)} className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="custom-report-filters" />
+                    <input value={filters} onChange={(e) => setFilters(e.target.value)} className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac" data-testid="custom-report-filters" />
                   </label>
                 </div>
 
                 <div className="label-eyebrow-muted mb-2">Data sources</div>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-1">
                   {modules.map((module) => (
-                    <label key={module.key} className="flex items-center gap-3 rounded-lg border border-equine-cloud bg-white/70 px-3 py-2.5 text-[13px] text-equine-ink">
+                    <label key={module.key} className="flex items-center gap-3 rounded-lg border border-equine-hairline bg-white/70 px-3 py-2.5 text-[13px] text-equine-ink">
                       <input
                         type="checkbox"
                         checked={selected.includes(module.key)}
@@ -396,7 +396,7 @@ export default function AdvancedReports() {
 }
 
 const Metric = ({ label, value, caption }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
     {caption && <div className="text-[12px] text-equine-inkMuted mt-2">{caption}</div>}
@@ -409,7 +409,7 @@ const Bar = ({ label, value, invert }) => (
       <div className="text-[12.5px] text-equine-inkMuted">{label}</div>
       <div className="text-[12.5px] text-equine-ink">{value}%</div>
     </div>
-    <div className="h-3 rounded-full bg-equine-cloud overflow-hidden">
+    <div className="h-3 rounded-full bg-equine-hairline overflow-hidden">
       <div
         className={`h-full rounded-full ${invert ? "bg-equine-amber" : "bg-equine-lilac"}`}
         style={{ width: `${Math.max(0, Math.min(100, value))}%` }}
