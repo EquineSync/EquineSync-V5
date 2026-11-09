@@ -655,14 +655,20 @@ async def _start_passed(db, user, row: Dict[str, Any]) -> HTTPException:
     ``_handover_sender`` decides: the owner side, or the current trainer of the training it moves from, who may also be
     the trainer it moves to), "ask the owner or current trainer" for anyone else."""
     source = await db[ENROLLMENTS].find_one({"barn_id": row["barn_id"], "id": row.get("handover_from_enrollment_id")}, {"_id": 0})
+    if not source or source["state"] != ACCEPTED:
+        # Its training has ended since (a later hand-over, or someone ended it): nothing can be sent again from it, so
+        # a retry reads what a fresh acceptance would.
+        return _te()._changed("handover_source_ended", "The training this hands over from has already ended.")
     horse = await db.horses.find_one({"id": row.get("horse_id"), "barn_id": row["barn_id"]}, {"_id": 0})
     may_send = False
-    if source and horse:
+    if horse:
         try:
             await _handover_sender(db, user, source, horse)
             may_send = True
         except HTTPException:
             pass
+        except Exception:   # a read that failed: the words that send no one to act on a guess, never a 500
+            logger.exception("hand-over %s: who may send it again could not be read", row.get("id"))
     return _te()._changed("start_passed", START_PASSED if may_send else START_PASSED_RECEIVING)
 
 

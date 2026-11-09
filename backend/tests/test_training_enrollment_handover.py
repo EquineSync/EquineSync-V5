@@ -492,6 +492,29 @@ def test_a_side_that_already_agreed_also_closes_it_once_the_start_has_passed(cli
     _closed_as_passed(db, new["id"])
 
 
+def test_a_retry_once_the_old_training_has_ended_says_so_rather_than_send_it_again(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    _passed(monkeypatch)
+    assert code(_trainer(client, new, rid="tp-hd-late")) == "start_passed"   # closed for its start
+    ok(client.post(f"/api/training-enrollments/{old['id']}/end", headers=h("owner_tp"), json={
+        "request_id": "tp-end-old", "version": old["version"], "effective_to": "2098-12-31", "reason": "Season over"}))
+    for retry in (decide(client, new, rid="tp-dec-stale"), _trainer(client, new, rid="tp-hd-late")):
+        assert retry.status_code == 409 and code(retry) == "handover_source_ended"
+
+
+def test_a_failed_lookup_of_who_may_send_it_gives_the_words_that_ask_not_a_500(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    _passed(monkeypatch)
+
+    async def failing(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(tp, "_handover_sender", failing)
+    late = decide(client, new, rid="tp-dec-late")
+    assert late.status_code == 409 and late.json()["detail"] == START_PASSED_RECEIVING
+
+
 @pytest.mark.parametrize("who", ["trainer_moving_it", "receiving_trainer_who_owns_it"])
 def test_a_receiving_trainer_who_may_send_it_is_told_to_send_it_again(client, db, running, monkeypatch, who):
     # Words follow who may send it (_handover_sender), not which route they came by: a trainer moving the horse to
