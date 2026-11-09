@@ -156,7 +156,7 @@ export default function AdminLogin() {
   };
 
   const inputClass =
-    "mt-2 w-full rounded-lg bg-equinesync-graphite/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-frost placeholder-equinesync-frost/30 focus:outline-none focus:border-equinesync-lilac/40";
+    "mt-2 w-full rounded-lg bg-equinesync-graphite/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-frost placeholder-equinesync-frost/55 focus:outline-none focus:border-equinesync-lilac/40";
 
   return (
     <div

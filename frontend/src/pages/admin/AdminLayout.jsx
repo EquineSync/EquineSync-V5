@@ -229,7 +229,7 @@ export default function AdminLayout() {
         className="min-h-screen flex items-center justify-center bg-equinesync-frost"
         data-testid="admin-layout-loading"
       >
-        <div className="text-equinesync-graphite/60 text-sm tracking-wide">
+        <div className="text-equinesync-graphite/75 text-sm tracking-wide">
           Loading admin portal…
         </div>
       </div>
