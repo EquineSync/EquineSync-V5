@@ -635,7 +635,10 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
     equipment = await capped("equipment", db.horse_equipment.find(
         {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
-    providers = await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0}), 100)
+    # The barn's provider assignments, without the provider's account id (lead, 9 Nov 2026: a share never hands its
+    # recipient a provider's account id), except on EquineSync support's horse view, as for notes.
+    account_ids = {} if every_barn else {"provider_user_id": 0, "provider_user_ids": 0}
+    providers = await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0, **account_ids}), 100)
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),

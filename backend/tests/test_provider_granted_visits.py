@@ -156,3 +156,19 @@ def test_support_keeps_the_providers_account_id_for_case_work(client, isolated_a
     _note(client)
     [note] = _view(db, every_barn=True)["provider_visit_notes"]
     assert note["provider_user_id"] == VET
+
+
+@pytest.mark.parametrize("support", [False, True])
+def test_the_barns_provider_assignments_never_carry_the_providers_account_id_to_a_recipient(
+        client, isolated_app_database, monkeypatch, support):
+    # The same rule for the "service providers" section: the barn's assignment rows, read whole, held the account id.
+    monkeypatch.setenv("PROVIDER_FEATURES", OFF)
+    db = isolated_app_database
+    seed(db)
+    view = _view(db, every_barn=True) if support else _view(db)
+    rows = [r for r in view["service_providers"] if r.get("horse_id") == "pvs-h1"]
+    assert rows and all(r.get("category") for r in rows)                           # the rows themselves still show
+    if support:
+        assert {r.get("provider_user_id") for r in rows} >= {VET}                   # support keeps it for case work
+    else:
+        assert all("provider_user_id" not in r and "provider_user_ids" not in r for r in rows)
