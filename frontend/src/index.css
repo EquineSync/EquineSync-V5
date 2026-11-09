@@ -48,7 +48,7 @@
     --surface-3:       #FFFFFF;
     --hairline:        var(--es-mist);
     --border-soft:     var(--es-silver-blue);
-    --field-border:    #828292;   /* form controls: 3:1 or better on white, frost and soft */
+    --field-border:    #828292;   /* form controls: 3.10:1 on soft, 3.78:1 on white (#848494 is the lightest that clears 3:1 on soft) */
 
     /* Ink */
     --ink:             var(--es-text);
@@ -500,7 +500,8 @@
 :is(input, select, textarea):is(
   .border-equine-hairline, .border-equine-graphite, .border-equine-graphite\/40, .border-equine-graphite\/50,
   .border-equine-graphite\/60, .border-equine-silver\/10, .border-equine-silver\/15, .border-equine-silver\/20,
-  .border-equinesync-graphite\/10, .border-equinesync-graphite\/15, .border-equinesync-graphite\/20
+  .border-equinesync-graphite\/10, .border-equinesync-graphite\/15, .border-equinesync-graphite\/20,
+  .border-slate-300
 ) {
   border-color: var(--field-border);
 }
