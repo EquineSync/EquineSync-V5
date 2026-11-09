@@ -146,15 +146,18 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
   if (forbidden || !data) return null;
 
   const light = tone === "light";
-  const text = light ? "text-equine-ink" : "text-equine-silver/90";
-  const muted = light ? "text-equine-inkMuted" : "text-equine-platinum/60";
+  // Every caller uses the default tone, and every surface it renders on is light (the HorseProfile card,
+  // OwnerCareLedger): the old text and muted tokens measured 4.23:1 and 1.71:1 there, so text and muted are the
+  // light-surface tokens whatever the tone.
+  const text = "text-equine-ink";
+  const muted = "text-equine-inkMuted";
   const rowFrame = light
     ? "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4"
     : "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
   const input = light
-    ? "w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
-    : "w-full bg-equine-black/60 border border-equine-silver/20 rounded-lg px-3 py-2.5 text-equine-silver outline-none focus:border-equine-silver/50";
-  const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 px-4 py-2 rounded disabled:opacity-50";
+    ? "w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
+    : "w-full bg-equine-black/60 border border-equine-silver/20 rounded-lg px-3 py-2.5 text-equine-silver placeholder:text-equine-inkMuted outline-none focus:border-equine-silver/50";
+  const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 hover:text-equine-ink px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
   const isOwner = !!data.owner_controls;
