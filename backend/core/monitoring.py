@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 from typing import Any, Mapping
+from urllib.parse import urlsplit
 
 _SENSITIVE_KEYS = (
     "authorization",
@@ -48,17 +49,37 @@ def _redact_mapping(value: Any) -> Any:
 # Frames whose local variables can hold OAuth tokens or client secrets (FF-05-R009
 # inbox import and the HTTP client it calls): their variables are dropped from
 # every event, whatever their names.
+# Rider health (FF-48-R005) is consumer health data: its frames lose their variables wherever they run (export,
+# account deletion), and so does every frame of a request to the routes below, because FastAPI's own frames hold the
+# parsed body too.
 _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_leads", "routes.public_leads",
-                      "httpx", "httpcore")
+                      "httpx", "httpcore", "core.rider_health", "routes.rider_health")
+# Requests whose body or working data can carry rider-health readings: no request body and no frame variables are
+# sent for them, from any module. The account export carries the person's readings in its working data.
+_NO_DATA_PATHS = ("/api/rider-health", "/api/account/export")
+
+
+def _is_no_data_request(event: dict[str, Any]) -> bool:
+    url = str((event.get("request") or {}).get("url") or "")
+    path = urlsplit(url).path if url else ""
+    names = (path, str(event.get("transaction") or ""))
+    return any(name == p or name.startswith(p + "/") for name in names for p in _NO_DATA_PATHS)
 
 
 def _drop_sensitive_frame_vars(event: dict[str, Any]) -> None:
+    every_frame = _is_no_data_request(event)
     for section in ("exception", "threads"):
         for value in (event.get(section) or {}).get("values") or []:
             for frame in ((value or {}).get("stacktrace") or {}).get("frames") or []:
                 module = str(frame.get("module") or "")
-                if any(module == name or module.startswith(name + ".") for name in _NO_LOCALS_MODULES):
+                if every_frame or any(module == name or module.startswith(name + ".") for name in _NO_LOCALS_MODULES):
                     frame.pop("vars", None)
+
+
+def _drop_request_body(event: dict[str, Any]) -> None:
+    request = event.get("request")
+    if isinstance(request, dict) and "data" in request and _is_no_data_request(event):
+        request["data"] = "[Filtered]"
 
 
 _GOOGLE_HOSTS = ("googleapis.com", "accounts.google.com")
@@ -82,11 +103,13 @@ def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str,
 def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     for span in event.get("spans") or []:
         _scrub_google_http(span.get("data"))
+    _drop_request_body(event)
     return event
 
 
 def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     _drop_sensitive_frame_vars(event)
+    _drop_request_body(event)
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
         _scrub_google_http(crumb.get("data"))
     request = event.get("request") or {}
