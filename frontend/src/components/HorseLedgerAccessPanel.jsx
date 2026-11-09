@@ -442,7 +442,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
 
       {showForm && (
         <form onSubmit={submitReview} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
-          <PrivacyNudge context="ledger" />
+          <PrivacyNudge context="ledger" tone="light" />
           <label className={`text-[12px] ${muted} block`}>
             Who is this for
             <select disabled={editor.busy || editor.pending || editor.locked} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className={input} data-testid="ledger-grant-category">
