@@ -68,13 +68,17 @@ MOVE_SCOPES: Dict[str, Dict] = {
 # moved key, the moved row closes into the row holding it instead: "close" sets each field, HELD standing for the
 # holder's id and NOW for the time. The holder is written too ("touch_held"), so a change to it during the move is a
 # write conflict and the row is tried again, never closed into one that has since closed. The module named by "told"
-# tells whoever it concerns once the move commits.
+# tells whoever it concerns once the move commits. The close sets "untold" to False and that module sets it True
+# once the notice is written, so the sweep tells anyone a lost notice missed, late if need be.
 HELD, NOW = "<held id>", "<now>"
 KEYED_BY_HORSE: Dict[str, Dict] = {
     # One open recommendation of a kind per provider per horse (lead, 9 Nov 2026): a clash closes the moved one as
     # merged into the open one already on the kept horse, and the provider is told.
-    "provider_recommendations": {"key": "open_key", "close": {"status": "merged", "merged_into": HELD, "merged_at": NOW},
-                                 "touch_held": {"updated_at": NOW}, "told": "core.provider_recommendations"},
+    "provider_recommendations": {"key": "open_key",
+                                 "close": {"status": "merged", "merged_into": HELD, "merged_at": NOW, "updated_at": NOW,
+                                           "merge_told": False},
+                                 "touch_held": {"updated_at": NOW}, "untold": "merge_told",
+                                 "told": "core.provider_recommendations"},
 }
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
                                   "care_instruction_heads")

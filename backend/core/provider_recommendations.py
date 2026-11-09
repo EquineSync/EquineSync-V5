@@ -157,10 +157,13 @@ async def withdraw(db, user: Dict[str, Any], recommendation_id: str) -> Dict[str
 
 async def tell_merged(db, recommendation_id: str) -> None:
     """After a horse merge closed this recommendation into the provider's open one on the kept horse: tell the provider,
-    once (a stable id). Only while the feature is on, since the page it points to is off otherwise."""
+    once (a stable id), then mark it told. Only while the feature is on, since the page it points to is off otherwise;
+    until then it stays untold and the merge sweep (core/horse_merge_run.sweep) tells them once it is on."""
     if not enabled():
         return
-    row = await db[COLLECTION].find_one({"id": recommendation_id, "status": MERGED}, {"_id": 0})
+    row = await db[COLLECTION].find_one({"id": recommendation_id, "status": MERGED},
+                                        {"_id": 0, "provider_user_id": 1, "barn_id": 1, "kind": 1, "horse_name": 1,
+                                         "merged_into": 1})
     if not row:
         return
     held = await db[COLLECTION].find_one({"id": row.get("merged_into")}, {"_id": 0, "horse_id": 1, "horse_name": 1}) or {}
@@ -182,5 +185,7 @@ async def tell_merged(db, recommendation_id: str) -> None:
             "created_at": now})
     except DuplicateKeyError:
         pass   # told already
-    except Exception:  # noqa: BLE001 - the close stands; a lost notice is logged
+    except Exception:  # noqa: BLE001 - the close stands; the sweep tries again
         logging.getLogger(__name__).exception("Merged-recommendation notice failed for %s", recommendation_id)
+        return
+    await db[COLLECTION].update_one({"id": recommendation_id, "merge_told": False}, {"$set": {"merge_told": True}})

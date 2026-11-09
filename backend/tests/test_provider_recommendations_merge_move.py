@@ -71,6 +71,24 @@ def _merge_and_finish(client):
     raise AssertionError("the run never finished")
 
 
+def _sweep(db, times=1):
+    """The merge sweep, as core/lifespan runs it."""
+    from core import horse_merge_run as run_module
+
+    async def go():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            for _ in range(times):
+                await run_module.sweep(motor[db.name])
+        finally:
+            motor.close()
+    asyncio.run(go())
+
+
+def _told(db):
+    return [(n["user_id"], n["event_id"]) for n in db.notifications.find({"event_type": "provider.recommendation.merged"})]
+
+
 def _row(db, rid):
     return db.provider_recommendations.find_one({"id": rid}, {"_id": 0})
 
@@ -115,12 +133,14 @@ def test_a_clash_closes_the_moved_one_into_the_open_one_and_tells_the_provider_o
 
     clash, held = _row(db, "r_clash"), _row(db, "r_held")
     assert (clash["horse_id"], clash["status"], clash["merged_into"], clash["open_key"]) == ("h_main", "merged", "r_held", None)
-    assert isinstance(clash["merged_at"], str) and clash["merged_at"]
+    assert isinstance(clash["merged_at"], str) and clash["merged_at"] == clash["updated_at"]
+    assert clash["merge_told"] is True   # the notice was written, so the sweep has nothing left to tell
     assert (held["status"], held["open_key"], held["horse_id"]) == ("open", f"{VET}:h_main:medication", "h_main")
     # the move wrote the holder, so a withdraw or decision on it during the move conflicts and is retried
     assert held["updated_at"] == clash["merged_at"]
     entry = db.horse_merge_move_items.find_one({"collection": "provider_recommendations", "changes.after": "merged"})
-    assert {c["path"] for c in entry["changes"]} == {"horse_id", "open_key", "status", "merged_into", "merged_at"}
+    assert {c["path"] for c in entry["changes"]} == {"horse_id", "open_key", "status", "merged_into", "merged_at",
+                                                     "updated_at", "merge_told"}
     assert {c["path"]: c["before"] for c in entry["changes"]}["status"] == "open"
 
     told = list(db.notifications.find({"event_type": "provider.recommendation.merged"}, {"_id": 0}))
@@ -135,6 +155,7 @@ def test_a_clash_closes_the_moved_one_into_the_open_one_and_tells_the_provider_o
         asyncio.run(pr.tell_merged(motor[db.name], "r_clash"))
     finally:
         motor.close()
+    _sweep(db)
     assert db.notifications.count_documents({"event_type": "provider.recommendation.merged"}) == 1
 
     # the provider reads it as combined, and can't withdraw it
@@ -145,13 +166,35 @@ def test_a_clash_closes_the_moved_one_into_the_open_one_and_tells_the_provider_o
     assert refused.status_code == 409 and "combined" in refused.json()["detail"]
 
 
-def test_with_the_feature_off_the_close_still_happens_but_nobody_is_told(client, isolated_app_database, monkeypatch):
+def test_with_the_feature_off_the_close_happens_and_the_provider_is_told_once_it_is_on(client, isolated_app_database,
+                                                                                      monkeypatch):
     monkeypatch.setenv(provider_features.ENV_VAR, "")
     db = isolated_app_database
     _seed(db)
     _merge_and_finish(client)
-    assert _row(db, "r_clash")["status"] == "merged"
-    assert db.notifications.count_documents({"event_type": "provider.recommendation.merged"}) == 0
+    _sweep(db)
+    assert _row(db, "r_clash")["status"] == "merged" and _row(db, "r_clash")["merge_told"] is False
+    assert _told(db) == []   # the page it points to is off, so not yet
+    monkeypatch.setenv(provider_features.ENV_VAR, "provider_recommendations")
+    _sweep(db, times=2)
+    assert _told(db) == [(VET, "r_clash")] and _row(db, "r_clash")["merge_told"] is True
+
+
+def test_a_lost_notice_is_sent_by_the_sweep(client, isolated_app_database, monkeypatch):
+    from core import in_app_notices
+    db = isolated_app_database
+    _seed(db)
+    real = in_app_notices.insert_one
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("notices are down")
+
+    monkeypatch.setattr(in_app_notices, "insert_one", down)
+    _merge_and_finish(client)
+    assert _row(db, "r_clash")["status"] == "merged" and _row(db, "r_clash")["merge_told"] is False and _told(db) == []
+    monkeypatch.setattr(in_app_notices, "insert_one", real)
+    _sweep(db, times=2)
+    assert _told(db) == [(VET, "r_clash")] and _row(db, "r_clash")["merge_told"] is True
 
 
 def test_a_holder_withdrawn_mid_move_is_never_merged_into(client, isolated_app_database, monkeypatch):
@@ -177,3 +220,28 @@ def test_a_holder_withdrawn_mid_move_is_never_merged_into(client, isolated_app_d
     assert (clash["status"], clash["horse_id"], clash["open_key"]) == ("open", "h_main", f"{VET}:h_main:medication")
     assert clash.get("merged_into") is None and _row(db, "r_held")["status"] == "withdrawn"
     assert db.notifications.count_documents({"event_type": "provider.recommendation.merged"}) == 0
+
+
+def test_a_holder_created_mid_move_is_merged_into_not_duplicated(client, isolated_app_database, monkeypatch):
+    """The other race: the vet creates an open feed recommendation on the kept horse after the move's snapshot was taken
+    and before it commits. The snapshot shows no holder, so the move re-keys onto that key. Whatever MongoDB reports, a
+    write conflict (tried again, then closed into the new one) or a duplicate key (left for a person, still open on the
+    old profile), the provider never ends up with two open feed recommendations on the kept horse."""
+    from core import horse_merge_run as run_module
+    db = isolated_app_database
+    _seed(db)
+    real, raced = run_module._key_changes, []
+
+    async def racing(db_, collection, row, keyed, source, target, session):
+        if row.get("id") == "r_feed" and not raced:
+            raced.append(True)
+            db.provider_recommendations.insert_one(_rec("r_new", VET, "h_main", "feed", name="Comet"))
+        return await real(db_, collection, row, keyed, source, target, session)
+
+    monkeypatch.setattr(run_module, "_key_changes", racing)
+    _merge_and_finish(client)
+    assert raced
+    feed, new = _row(db, "r_feed"), _row(db, "r_new")
+    assert db.provider_recommendations.count_documents({"open_key": f"{VET}:h_main:feed"}) == 1
+    assert (new["status"], new["open_key"]) == ("open", f"{VET}:h_main:feed")
+    assert (feed["status"], feed["horse_id"], feed["merged_into"]) == ("merged", "h_main", "r_new")

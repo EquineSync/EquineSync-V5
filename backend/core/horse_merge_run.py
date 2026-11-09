@@ -18,7 +18,8 @@ writes a run, and this job moves the records afterwards:
 - **A key that names the horse follows it** (registry ``KEYED_BY_HORSE``), journalled like the reference. Where the kept
   horse already holds that key, the moved row closes into the holder instead, also journalled, and its module tells
   whoever it concerns once the move commits.
-- **Everyone hears, late if need be.** The history entry commits with the finish, and the sweep retries a notice that failed.
+- **Everyone hears, late if need be.** The history entry commits with the finish, and the sweep retries a notice that failed,
+  the run's own and a keyed close's.
 """
 from __future__ import annotations
 
@@ -135,7 +136,8 @@ async def _key_changes(db, collection: str, row: Dict[str, Any], keyed: Dict[str
 
 
 async def _tell_closed(db, keyed: Dict[str, Any], record_id: Any) -> None:
-    """After the commit. The close stands either way: a notice that fails is logged, never a failed move."""
+    """After the commit, and from the sweep for a close still untold. The close stands either way: a notice that fails is
+    logged, never a failed move, and the told module marks the row told only once its notice is written."""
     import importlib
     try:
         await importlib.import_module(keyed["told"]).tell_merged(db, record_id)
@@ -367,4 +369,7 @@ async def sweep(db) -> Dict[str, int]:
     for run in untold:
         if not (await _tell_people(db, run)).get("told_at"):
             failed += 1
+    for collection, keyed in registry.KEYED_BY_HORSE.items():   # a keyed close whose notice was lost (or held while off)
+        for row in await db[collection].find({keyed["untold"]: False}, {"_id": 0, "id": 1}).to_list(20):
+            await _tell_closed(db, keyed, row.get("id"))
     return {"runs": len(rows), "failed": failed}
