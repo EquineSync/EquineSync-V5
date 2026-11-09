@@ -86,7 +86,7 @@ export default function Reports() {
                 </div>
               </div>
               <Funnel funnel={health.funnel} totalSetups={Math.max(1, health.total_setups)} />
-              <div className="hairline mt-5 pt-4 text-[11.5px] text-equine-platinum/60 flex gap-4 flex-wrap">
+              <div className="hairline mt-5 pt-4 text-[11.5px] text-equine-inkMuted flex gap-4 flex-wrap">
                 <LegendDot tone="sage" label="Complete" />
                 <LegendDot tone="silverBlue" label="In progress" />
                 <LegendDot tone="slate" label="Skipped" />
@@ -100,7 +100,7 @@ export default function Reports() {
                 <div>
                   <div className="label-eyebrow">Automated outreach</div>
                   <h3 className="font-display text-2xl text-equine-ivory mt-1">Nudge stalled users</h3>
-                  <p className="text-[12.5px] text-equine-platinum/60 mt-1">Auto-runs daily. Manual override below.</p>
+                  <p className="text-[12.5px] text-equine-inkMuted mt-1">Auto-runs daily. Manual override below.</p>
                 </div>
               </div>
 
@@ -112,32 +112,32 @@ export default function Reports() {
                   data-testid="nudge-days"
                   className="w-16 bg-equine-soft border border-equine-graphite/60 rounded-lg px-2 py-1.5 text-equine-ivory text-[13px] focus:border-equine-lilac outline-none"
                 />
-                <span className="text-[12.5px] text-equine-platinum/70">days</span>
+                <span className="text-[12.5px] text-equine-inkMuted">days</span>
                 <div className="flex-1" />
                 <StatusPill tone="info">{candidates.length} candidate{candidates.length === 1 ? "" : "s"}</StatusPill>
               </div>
 
               <div className="space-y-2 max-h-60 overflow-y-auto scrollbar-luxe mb-4">
                 {candidates.length === 0 && (
-                  <div className="text-[13px] text-equine-platinum/60 py-4 text-center">
+                  <div className="text-[13px] text-equine-inkMuted py-4 text-center">
                     Nobody is stalled — every active setup updated within the last {days} day{days === 1 ? "" : "s"}.
                   </div>
                 )}
                 {candidates.map((c) => (
                   <div key={c.user_id} className="flex items-center gap-3 py-2 px-3 rounded-lg bg-equine-soft border border-equine-graphite/40" data-testid={`candidate-${c.user_id}`}>
-                    <div className="w-8 h-8 rounded-full bg-equine-amber/20 border border-equine-amber/40 flex items-center justify-center text-equine-amber text-[11px] font-medium flex-shrink-0">
+                    <div className="w-8 h-8 rounded-full bg-equine-amber/20 border border-equine-amber/40 flex items-center justify-center text-equine-ink text-[11px] font-medium flex-shrink-0">
                       {c.days_stalled}d
                     </div>
                     <div className="flex-1 min-w-0">
-                      <div className="text-equine-silver text-[13px] truncate">{c.full_name || c.email}</div>
-                      <div className="text-[11px] text-equine-platinum/60 truncate">Next: {c.next_step_label} · {c.percent_done}% done</div>
-                      <div className="text-[11px] text-equine-platinum/50 truncate" data-testid={`candidate-channel-${c.user_id}`}>
+                      <div className="text-equine-ink text-[13px] truncate">{c.full_name || c.email}</div>
+                      <div className="text-[11px] text-equine-inkMuted truncate">Next: {c.next_step_label} · {c.percent_done}% done</div>
+                      <div className="text-[11px] text-equine-inkMuted truncate" data-testid={`candidate-channel-${c.user_id}`}>
                         {c.will_skip_reason === "cooldown"
                           ? "Skipped this time: reminded within the last 24 hours"
                           : `Email to ${c.email}`}
                       </div>
                     </div>
-                    {c.last_nudged_at && <Clock className="w-3.5 h-3.5 text-equine-platinum/40" title="Recently nudged" />}
+                    {c.last_nudged_at && <Clock className="w-3.5 h-3.5 text-equine-inkMuted" title="Recently nudged" />}
                   </div>
                 ))}
               </div>
@@ -151,9 +151,9 @@ export default function Reports() {
                 <div className="mt-4 p-3 rounded-lg bg-equine-soft border border-equine-graphite/40" data-testid="last-run">
                   <div className="label-eyebrow mb-2">Last run</div>
                   <div className="text-[12.5px] text-equine-silver space-y-0.5">
-                    <div className="flex justify-between"><span>Sent</span><span className="text-equine-sage">{lastRun.sent}</span></div>
-                    <div className="flex justify-between"><span>Skipped (cooldown / sandbox)</span><span className="text-equine-platinum/70">{lastRun.skipped}</span></div>
-                    {lastRun.errors > 0 && <div className="flex justify-between text-equine-clay"><span>Errors</span><span>{lastRun.errors}</span></div>}
+                    <div className="flex justify-between"><span>Sent</span><span className="text-equine-ink font-medium">{lastRun.sent}</span></div>
+                    <div className="flex justify-between"><span>Skipped (cooldown / sandbox)</span><span className="text-equine-inkMuted">{lastRun.skipped}</span></div>
+                    {lastRun.errors > 0 && <div className="flex justify-between font-medium text-equine-ink"><span className="inline-flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5 text-equine-clay" aria-hidden="true" />Errors</span><span>{lastRun.errors}</span></div>}
                   </div>
                 </div>
               )}
@@ -161,7 +161,7 @@ export default function Reports() {
               {health.invites.acceptance_rate < 50 && health.invites.total > 0 && (
                 <div className="mt-4 p-3 rounded-lg bg-equine-amber/10 border border-equine-amber/40 flex items-start gap-2">
                   <AlertTriangle className="w-4 h-4 text-equine-amber flex-shrink-0 mt-0.5" />
-                  <div className="text-[12px] text-equine-platinum/80">
+                  <div className="text-[12px] text-equine-inkMuted">
                     Invite acceptance is low ({health.invites.acceptance_rate}%). Consider personalising the invitation message or verifying your sending domain in Resend.
                   </div>
                 </div>
@@ -188,15 +188,15 @@ export default function Reports() {
 }
 
 const Kpi = ({ label, value, icon: Icon, accent, caption }) => {
-  const c = { sage: "text-equine-sage", lilac: "text-equine-lilac", ivory: "text-equine-ivory" }[accent] || "text-equine-ivory";
+  const c = { sage: "text-equine-ink", lilac: "text-equine-navy", ivory: "text-equine-ivory" }[accent] || "text-equine-ivory";
   return (
     <Card>
       <div className="flex items-start justify-between">
         <div className="label-eyebrow">{label}</div>
-        <Icon strokeWidth={1.4} className="text-equine-platinum/60 w-4 h-4" />
+        <Icon strokeWidth={1.4} className="text-equine-inkMuted w-4 h-4" />
       </div>
       <div className={`font-display text-[40px] leading-none mt-3 ${c}`}>{value}</div>
-      {caption && <div className="mt-1.5 text-[11.5px] text-equine-platinum/55">{caption}</div>}
+      {caption && <div className="mt-1.5 text-[11.5px] text-equine-inkMuted">{caption}</div>}
     </Card>
   );
 };
@@ -221,8 +221,8 @@ const Funnel = ({ funnel, totalSetups }) => {
                 <div key={i} style={{ width: `${(s.v / max) * 100}%`, background: s.color }} className="h-full transition-all" />
               ) : null)}
             </div>
-            <div className="col-span-2 text-right text-[12.5px] text-equine-platinum/70">
-              <span className="text-equine-sage">{r.complete}</span> / {total}
+            <div className="col-span-2 text-right text-[12.5px] text-equine-inkMuted">
+              <span className="text-equine-ink font-medium">{r.complete}</span> / {total}
             </div>
           </div>
         );
@@ -241,7 +241,7 @@ const LegendDot = ({ tone, label }) => {
 };
 
 const InviteStat = ({ label, value, tone }) => {
-  const c = { sage: "text-equine-sage", lilac: "text-equine-lilac", clay: "text-equine-clay", neutral: "text-equine-platinum/70" }[tone] || "text-equine-ivory";
+  const c = { sage: "text-equine-ink", lilac: "text-equine-navy", clay: "text-equine-clay", neutral: "text-equine-inkMuted" }[tone] || "text-equine-ivory";
   return (
     <div className="p-4 rounded-xl bg-equine-soft border border-equine-graphite/40">
       <div className="label-eyebrow">{label}</div>

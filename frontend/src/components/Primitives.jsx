@@ -1,4 +1,5 @@
 import React from "react";
+import { TriangleAlert } from "lucide-react";
 import FeatureHomeTitle from "./FeatureHomeTitle";
 import BackLink from "./BackLink";
 
@@ -51,19 +52,23 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
   );
 };
 
+// The jewel ladder (founder, 7 Nov): every label is a tinted pill in its own deep ink, and only urgency adds weight.
+// `urgent` is the one solid label, for something a person must act on now. `warning` adds an amber edge. The colours
+// live in index.css, keyed on data-tone, and sit outside the brand colours by the founder's decision.
+// Only `urgent` carries an icon. The other tones mean different things on different screens (success is "done" on
+// one and "planned" on another), so a dot in their ink marks them rather than a picture that could contradict the words.
+const STATUS_ICONS = { urgent: TriangleAlert };
+const STATUS_TONES = ["urgent", "warning", "success", "critical", "info", "brass", "saddle", "neutral"];
+
 export const StatusPill = ({ tone = "info", children, dot, surface, ...rest }) => {
-  // Plain words in one ink with a small brand-colour dot (founder, 5 Nov). The words carry the meaning; the dot only supports them.
-  // Every label has a dot now, so `dot` is taken out here only to keep it off the span.
-  // surface="photo" adds a Frost White backing, because no text colour is safe on an unknown image. surface="dark" is for a navy panel.
-  const dotColor = {
-    success: "bg-[var(--es-success)]", warning: "bg-[var(--es-warning)]", critical: "bg-[var(--es-critical)]",
-    info: "bg-[var(--es-silver-blue)]", brass: "bg-[var(--status-navy-dot)]", saddle: "bg-[var(--es-lilac)]", neutral: "bg-[var(--es-disabled)]",
-  };
-  const known = dotColor[tone] ? tone : "neutral";     // a tone not listed here reads as neutral, never as no styling
+  // `dot` is still accepted from older callers and kept off the span. surface="dark" rings the solid label on a navy
+  // panel; surface="photo" rings every label, so its edge shows over the darker parts of a photo.
+  const known = STATUS_TONES.includes(tone) ? tone : "neutral";     // a tone not listed here reads as neutral, never as no styling
   const backing = { dark: " status-label-dark", photo: " status-label-photo" }[surface] || "";
+  const Icon = STATUS_ICONS[known];
   return (
     <span className={`status-label${backing}`} data-tone={known} {...rest}>
-      <span className={`status-label-dot ${dotColor[known]}`} />
+      {Icon ? <Icon className="status-label-icon" aria-hidden="true" strokeWidth={2.25} /> : <span className="status-label-dot" aria-hidden="true" />}
       {children}
     </span>
   );

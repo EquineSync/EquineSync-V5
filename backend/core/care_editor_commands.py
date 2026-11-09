@@ -239,6 +239,40 @@ def bind(router, db, get_current_user, name, action, callback, *, model=dict,
 NOT_YOURS_TO_RAISE = "This one isn't yours to report. Ask your guardian or the barn."
 
 
+async def _care_exception_preflight(db, user, incident_id, task_id):
+    """FF-41-R002: the refusals routes/operations.record_care_exception would give, before the claim, so one never leaves
+    the incident's editor held. A try already recorded or left half done passes: the route replays or finishes it."""
+    from core import barn_scope
+    from core.horse_scope import fenced_horse_ids
+    from core.tenancy import barn_filter
+    from task_engine import TERMINAL_TASK_STATUSES
+    import re
+    barn_scope.require_barn_staff(user)
+    incident = await db.incidents.find_one(barn_filter(user, {"id": incident_id}), {"_id": 0, "horse_id": 1, "status": 1})
+    if not incident:
+        raise HTTPException(404, "Incident not found")
+    task = await db.tasks.find_one(barn_filter(user, {"id": task_id}), {"_id": 0})
+    horse_ids = (task or {}).get("linked_horse_ids") or []
+    if not task or set(horse_ids) & set(await fenced_horse_ids(db, user)):
+        raise HTTPException(404, "Task not found")
+    if incident.get("horse_id") and incident["horse_id"] not in horse_ids:
+        raise HTTPException(409, "That task isn't for this incident's horse")
+    if task.get("category") in ("turnout_out", "turnout_in"):
+        raise HTTPException(409, "Record turnout on the turnout board, where the plan is checked")
+    prefix = f"incident-{incident_id}-{task_id}-"
+    live = await db.task_completions.find_one(barn_filter(user, {
+        "task_id": task_id, "voided": {"$ne": True}, "client_completion_id": {"$regex": f"^{re.escape(prefix)}"}}),
+        {"_id": 0, "id": 1, "outcome": 1})
+    if live and await db.incident_care_exceptions.find_one({"_id": live["id"]}, {"_id": 1}):
+        return  # recorded already: the route replays it
+    if live and live.get("outcome") not in ("skipped", "refused"):
+        raise HTTPException(409, "That task is already recorded")
+    if incident.get("status") == "resolved":
+        raise HTTPException(409, "A resolved incident can't take a care exception; report a new one")
+    if not live and task.get("status") in TERMINAL_TASK_STATUSES:  # a half-done try is finished by the route
+        raise HTTPException(409, "That task is already recorded")
+
+
 async def validate_registered(db, name, action, parsed, user, context):
     """Reject ordinary validation errors before acquiring an uncertain claim."""
     data = parsed if isinstance(parsed, dict) else parsed.model_dump()
@@ -260,6 +294,9 @@ async def validate_registered(db, name, action, parsed, user, context):
                 if not str(data.get('url') or '').startswith(('http://', 'https://')): raise HTTPException(422, 'Provide an HTTP or HTTPS evidence link.')
             elif data.get('kind') == 'document': required('document_id')
             else: raise HTTPException(422, 'Choose a supported evidence kind.')
+        if action == 'care_exception':
+            required('task_id'); required('reason')
+            await _care_exception_preflight(db, user, context['subject_id'], data['task_id'])
         if action == 'escalate' and data.get('level') not in {'manager', 'owner', 'vet', 'emergency_services'}: raise HTTPException(422, 'Choose an escalation level.')
     if name == 'provider':
         from core.onboarding_import_kinds import PROVIDER_CATEGORIES

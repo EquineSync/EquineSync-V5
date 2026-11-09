@@ -52,7 +52,7 @@ test("selected original file stays private until explicit attach and reload",asy
   fireEvent.change(screen.getByTestId("horse-documents-issuer"),{target:{value:"State Lab"}});
   fireEvent.click(screen.getByTestId("horse-documents-upload"));
   await waitFor(()=>expect(api.post).toHaveBeenCalledWith("/editor-commands/document_editor_upload/attach",expect.objectContaining({data:expect.objectContaining({kind:"coggins_eia",issuer:"State Lab",private_draft_id:"private-draft",private_attachment_id:"private-file"})}),expect.objectContaining({_expectedUser:"author",_expectedBarn:"barn"})));
-  await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
+  await waitFor(()=>expect(api.get.mock.calls.filter(([url])=>url.includes("/documents"))).toHaveLength(2));
 });
 
 test("a minor named on the horse opens a document and is offered no write and no share link", async () => {
@@ -78,4 +78,11 @@ test("the form says which file Add will use, since the file picker clears itself
   expect(await screen.findByTestId("horse-documents-file-to-add")).toHaveTextContent("Add will use this file");
   expect(screen.getByTestId("horse-documents-held-files")).toHaveTextContent("coggins.pdf");
   expect(screen.queryByRole("button",{name:"Use this file"})).toBeNull();
+});
+
+test("a typed issuer says so on the row", async () => {
+  api.get.mockReset();
+  api.get.mockResolvedValue(listing({ items: [{ ...doc, issuer: "Dr. Pell", issuer_entry: "typed" }] }));
+  render(<HorseDocumentsSection horseId="h1" />);
+  expect(await screen.findByTestId("horse-documents-row-hdoc_1")).toHaveTextContent("Dr. Pell (as typed)");
 });

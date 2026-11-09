@@ -30,7 +30,7 @@ from pathlib import Path
 from PIL import Image
 
 from common import HERE, load_items, load_source
-from services.ai_usage_estimator import IMAGE_DETAIL  # the app's own image detail (path set by common)
+from services.ai_model_shapes import GPT_41_MINI  # the app's own image detail (path set by common)
 
 RUNS = HERE / "runs"
 # Outside any checkout, so a fresh worktree cannot reset the whole-task total. LEDGER_PATH overrides.
@@ -39,7 +39,7 @@ PRICES = json.loads((HERE / "prices.json").read_text())
 
 # The model under test in each arm. "today" is the app as configured; the rest change one thing each.
 ARMS = {
-    "gpt41mini_today": {"provider": "openai", "model": "gpt-4.1-mini", "structured": False, "image_detail": IMAGE_DETAIL,
+    "gpt41mini_today": {"provider": "openai", "model": "gpt-4.1-mini", "structured": False, "image_detail": GPT_41_MINI.image_detail,
                         "max_output_tokens": 1800,
                         "about": "gpt-4.1-mini exactly as the app calls it: JSON by instruction, temperature 0.1, images at low detail"},
     "gpt41mini_schema": {"provider": "openai", "model": "gpt-4.1-mini", "structured": True, "image_detail": "low",
@@ -52,6 +52,22 @@ ARMS = {
     "gpt6_luna": {"provider": "openai", "model": "gpt-6-luna", "structured": True, "image_detail": "low",
                   "reasoning_effort": "low", "max_output_tokens": 8000,
                   "about": "GPT-6 Luna (OpenAI's high-volume model), strict schema, reasoning effort low"},
+    # The move off gpt-4.1-mini (shut down 14 Jan 2027). Each arm changes one thing from the app's request.
+    "luna_setting_only": {"provider": "openai", "model": "gpt-6-luna", "structured": False, "image_detail": "low",
+                          "max_output_tokens": 1800,
+                          "about": "Only OPENAI_EXTRACTION_MODEL changes: the app's request as it is, temperature 0.1, no reasoning setting"},
+    "luna_app": {"provider": "openai", "model": "gpt-6-luna", "structured": False, "image_detail": "low",
+                 "reasoning_effort": "low", "max_output_tokens": 1800,
+                 "about": "JSON by instruction as the app does, no temperature, reasoning effort low, the app's 1800 tokens"},
+    "luna_app_room": {"provider": "openai", "model": "gpt-6-luna", "structured": False, "image_detail": "low",
+                      "reasoning_effort": "low", "max_output_tokens": 8000,
+                      "about": "As luna_app with room for reasoning: 8000 output tokens"},
+    "luna_app_high": {"provider": "openai", "model": "gpt-6-luna", "structured": False, "image_detail": "high",
+                      "reasoning_effort": "low", "max_output_tokens": 8000,
+                      "about": "As luna_app_room with images at high detail"},
+    "luna_schema_high": {"provider": "openai", "model": "gpt-6-luna", "structured": True, "image_detail": "high",
+                         "reasoning_effort": "low", "max_output_tokens": 2600,
+                         "about": "What the app sends gpt-6-luna (services/ai_model_shapes): schema, high detail, 2600 tokens"},
     "gpt61_sol": {"provider": "openai", "model": "gpt-6.1-sol", "structured": True, "image_detail": "low",
                   "reasoning_effort": "low", "max_output_tokens": 8000,
                   "about": "GPT-6.1 Sol, strict schema, reasoning effort low"},

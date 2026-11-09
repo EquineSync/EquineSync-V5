@@ -588,6 +588,8 @@ def _build_medication(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "notes": row.get("notes") or None,
         "times": _split_list(row.get("times", ""), ";", ","),
         "created_at": _now_iso(),
+        # FF-06-R008: the person running the import entered it.
+        "created_by_user_id": ctx.user.get("id"), "created_by_name": ctx.user.get("full_name") or None,
     }
     return _result(STATUS_READY, doc, [], _key(horse["id"], name), f"{horse_name}: {name}", ctx)
 

@@ -8,10 +8,13 @@ export default function useWorkspaceEditor(options) {
   const [sourceReview,setSourceReview] = useState(null);
   const editor = useRegisteredEditor({...options, baseVersion, setBaseVersion, onSuccess: async (...args) => { await options.onSuccess?.(...args); await loadSource(); }});
   const live = useRef(editor); live.current = editor;
+  const sourceSeq = useRef(0);  // only the newest version read sets the base: an older answer arriving last can't
   const loadSource = useCallback(async (review = false) => {
     const currentEditor = live.current;
     if (currentEditor.locked) return false;
-    const current = currentEditor.capture();
+    const scope = currentEditor.capture();
+    const seq = review === true ? null : ++sourceSeq.current;
+    const current = () => scope() && (seq === null || seq === sourceSeq.current);
     try {
       const response = await api.get(`${options.routePrefix || ''}/editor-sources/${options.adapter}`, {...currentEditor.requestConfig, params:{...(review === true ? {review:true} : {}),subject_id:options.subjectId || currentEditor.barnId, ...(options.recordId ? {record_id:options.recordId} : {})}});
       if (!current()) return false;
@@ -24,5 +27,5 @@ export default function useWorkspaceEditor(options) {
   useEffect(() => { if (options.enabled !== false && editor.recovery.ready && !baseVersion) loadSource(); },[options.enabled,editor.recovery.ready,baseVersion,loadSource]);
   return {...editor,sourceError,sourceReview,refreshSource:loadSource,
     reviewSource:()=>loadSource(true),
-    acceptReviewedSource:()=>{if(editor.locked || editor.pending || !sourceReview?.source_version)return;setBaseVersion(sourceReview.source_version);setSourceReview(null);setSourceError('');editor.setError('');},disabled:editor.disabled || !baseVersion || Boolean(sourceError), execute:async(...args)=>!baseVersion||sourceError?null:editor.execute(...args)};
+    acceptReviewedSource:()=>{if(editor.locked || editor.pending || !sourceReview?.source_version)return;setBaseVersion(sourceReview.source_version);setSourceReview(null);setSourceError('');editor.setError('');options.onReviewAccepted?.();},disabled:editor.disabled || !baseVersion || Boolean(sourceError), execute:async(...args)=>!baseVersion||sourceError?null:editor.execute(...args)};
 }

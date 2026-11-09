@@ -406,7 +406,7 @@ function SubscriptionResumeBanner({ user }) {
 
   return (
     <div
-      className="mb-6 rounded-xl border border-equine-clay/30 bg-equine-clay/8 p-4 flex flex-wrap items-center gap-4"
+      className="mb-6 rounded-xl border border-equine-clay/30 bg-equine-clay/10 p-4 flex flex-wrap items-center gap-4"
       data-testid="dashboard-resume-banner"
     >
       <div className="inline-flex w-8 h-8 rounded-full bg-equine-clay/15 border border-equine-clay/30 items-center justify-center">

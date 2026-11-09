@@ -69,7 +69,6 @@
     --sage:            var(--es-success);
     --amber:           var(--es-warning);
     --clay:            var(--es-critical);
-    --status-navy-dot: var(--es-slate);
 
     /* shadcn tokens (HSL) — light theme */
     --background:      210 13% 97%;
@@ -113,7 +112,6 @@
     --lavender:        var(--es-lavender);
     --silver:          var(--es-silver-blue);
     --champagne:       var(--es-lilac);
-    --status-navy-dot: var(--es-ice);
 
     --background:      232 14% 12%;
     --foreground:      252 22% 95%;
@@ -399,21 +397,33 @@
     text-transform: none;
   }
 
-  /* ============ Status labels: words and a dot, no fill (StatusPill) ============ */
+  /* ============ Status labels: the jewel ladder (StatusPill, founder 7 Nov) ============ */
+  /* Each tone is a tinted pill in its own deep ink. `urgent` is the one solid label and `warning` the one with an edge,
+     so what needs a person stands out first. These colours sit outside the brand palette by the founder's decision;
+     StatusPill.test.jsx holds the words on every fill to 6.3:1, and the urgent fill and warning edge to 3:1. */
   .status-label {
     @apply inline-flex items-center w-fit gap-1.5 es-label;
     text-transform: none;
-    color: var(--ink);
+    padding: 1px 10px 1px 8px;
+    border-radius: 12px;     /* round at one line (23px tall), and still a tidy shape if a long label wraps */
+    color: var(--status-ink);
+    background: var(--status-tint);
+    box-shadow: var(--status-edge, 0 0 0 0 transparent), var(--status-ring, 0 0 0 0 transparent);
   }
-  .status-label-dot { @apply w-2 h-2 rounded-full shrink-0; }
-  /* A navy dot can't show on a navy panel, so Ice Blue stands in. */
-  .status-label-dark { --ink: var(--es-frost); --status-navy-dot: var(--es-ice); }
-  .status-label-photo {
-    padding: 1px 7px;
-    border-radius: 6px;     /* a fixed 6px: the theme's rounded-md is 12px, which is a pill at this height */
-    color: var(--es-text);
-    background: var(--es-frost);
-  }
+  .status-label-icon { @apply w-3.5 h-3.5 shrink-0; }
+  .status-label-dot { @apply w-2 h-2 rounded-full shrink-0; background: currentColor; }
+  .status-label[data-tone="urgent"] { --status-tint: #9E2B3A; --status-ink: #FFFFFF; }
+  .status-label[data-tone="critical"] { --status-tint: #FADDE0; --status-ink: #8E2233; }
+  .status-label[data-tone="warning"] { --status-tint: #FCE9BF; --status-ink: #6E4600; --status-edge: inset 0 0 0 1.5px #9A6B00; }
+  .status-label[data-tone="success"] { --status-tint: #DDF2E7; --status-ink: #17603F; }
+  .status-label[data-tone="info"] { --status-tint: #E1E9FB; --status-ink: #274690; }
+  .status-label[data-tone="brass"] { --status-tint: #E2E5F0; --status-ink: #2E3550; }
+  .status-label[data-tone="saddle"] { --status-tint: #ECE4F9; --status-ink: #5B3A9E; }
+  .status-label[data-tone="neutral"] { --status-tint: #ECEEF2; --status-ink: #4F5664; }
+  /* The solid label is close to navy, so on a navy panel it gets a Frost White ring. */
+  .status-label-dark[data-tone="urgent"] { --status-ring: 0 0 0 1px var(--es-frost); }
+  /* On a photo every label gets the ring, so its edge shows over the darker parts of the image. */
+  .status-label-photo { --status-ring: 0 0 0 1px var(--es-frost); }
 
   /* ============ Editorial section divider ============ */
   .section-eyebrow { @apply flex items-center gap-3 mb-5; }

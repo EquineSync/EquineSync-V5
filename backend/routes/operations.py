@@ -52,8 +52,8 @@ from core.minor_safety import (
     student_workflow_scope,
 )
 from core.permissions import require, require_capability
-from core.horse_scope import horse_read_filter
-from core.leasee_grants import is_owner_of
+from core.horse_scope import fenced_horse_ids, horse_read_filter
+from core.leasee_grants import asks_from_an_owner_record, is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.tenancy import resolve_barn_id, barn_filter, stamp_barn
 from core import audit, barn_grants, barn_scope
@@ -332,6 +332,17 @@ class IncidentIn(BaseModel):
     # was last seen" are what the vet and the search party need first.
     medication_error: Optional[Dict[str, Any]] = None
     loose_horse: Optional[Dict[str, Any]] = None
+    lesson_id: Optional[str] = None  # FF-41-R002: the session the incident interrupted
+
+
+SUBSTITUTE_PREFIX = "Done instead: "
+
+
+class IncidentCareExceptionIn(BaseModel):
+    """FF-41-R002: the care an incident stopped, recorded as not done. There is deliberately no way to say it was done."""
+    task_id: str
+    reason: str = Field(..., max_length=500)
+    substitute_action: Optional[str] = Field(None, max_length=500)
 
 
 INCIDENT_ESCALATION_LEVELS = ("manager", "owner", "vet", "emergency_services")
@@ -770,7 +781,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not started.tzinfo:  # a naive time is the barn's wall clock
             from core import barn_clock
             started = started.replace(tzinfo=await barn_clock.barn_zone(db, lesson["barn_id"]))
-        if started > now and attendance != "late_cancel":
+        # A family's late cancel can be cleared at once: "not recorded" claims nothing about a lesson that won't happen.
+        clearing = lesson.get("cancel_late") is True and attendance == "not_recorded" and actual_horse_id is None
+        if started > now and attendance != "late_cancel" and not clearing:
             raise te._changed("not_yet", "This lesson has not started yet, so nothing actual is known.")
         current = {"actual_horse_id": lesson.get("actual_horse_id"), "attendance": lesson.get("attendance")} if is_correction else None
         if is_correction and {"actual_horse_id": actual_horse_id, "attendance": attendance} == current:
@@ -1012,7 +1025,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             "cancel_request": op_identity.stamp(op, user) or None,
             "updated_at": now,
         }
-        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update(lesson_notices.with_owed({"$set": updates}, "cancelled", lesson_id, user["id"])))
+        changed = await db.lessons.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in op_identity.CANCEL_FENCE}}, proven_update(lesson_notices.with_owed({"$set": updates}, "cancelled", lesson_id, user["id"])))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
         await _record_lesson_training_event(
@@ -2131,6 +2144,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                 or uid in (horse.get("rider_user_ids") or [])
                 or await is_active_lessee(db, user, horse)  # FF-07-R004: the lease decides
                 or await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
+                or await asks_from_an_owner_record(db, user, horse)   # the same gate as authorize_horse, last as it can refuse
             )
             if not mine:
                 raise HTTPException(404, "Horse not found")
@@ -2359,10 +2373,100 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         evidence = await db.incident_evidence.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort("recorded_at", 1).to_list(500) if staff else []
         return {
             **clean(row),
+            "care_exceptions": await _care_exceptions_for_reader(row, user),
             "evidence": evidence,
             "emergency_contacts": await _emergency_contacts_for(user, row.get("horse_name")) if staff else [],
             "escalation_levels": list(INCIDENT_ESCALATION_LEVELS),
+            "safety_stops": await _lesson_stops(user, row),
         }
+
+    async def _care_exceptions(incident_id: str, user: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """What the incident stopped. They live in their own collection, not on the incident row, because everyone who
+        reads that row isn't someone who reads this care. ``stands`` is false once the task's record has moved on."""
+        rows = await db.incident_care_exceptions.find(barn_filter(user, {"incident_id": incident_id}), {"_id": 0}).sort(
+            "at", 1).to_list(200)
+        live = await db.task_completions.find(barn_filter(user, {
+            "id": {"$in": [row["completion_id"] for row in rows]}, "voided": {"$ne": True},
+            "outcome": {"$in": ["skipped", "refused"]}}), {"_id": 0, "id": 1}).to_list(200)
+        standing = {row["id"] for row in live}
+        return [{**row, "stands": row["completion_id"] in standing} for row in rows]
+
+    async def _care_exceptions_for_reader(incident: Dict[str, Any], user: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """Staff and the horse's owner side read them, as they read that care. Someone who reported an incident on another
+        family's horse doesn't."""
+        if not barn_scope.is_barn_staff(user):
+            from core.care_item_instructions import speaks_for_horse
+            horse_id = incident.get("horse_id")
+            horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0}) if horse_id else None
+            if not horse or not await speaks_for_horse(db, user, horse, resolve_barn_id(user)):
+                return []
+        return await _care_exceptions(incident["id"], user)
+
+    async def _lesson_stops(user: Dict[str, Any], incident: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """The stops raised on the session this incident interrupted. The stop stays the lesson's own record."""
+        if not incident.get("lesson_id") or not barn_scope.is_barn_lead(user):  # as /safety-stops: they name riders
+            return []
+        return await db.safety_stops.find(barn_filter(user, {"lesson_id": incident["lesson_id"]}), {"_id": 0}).to_list(20)
+
+    @router.post("/incidents/{incident_id}/care-exceptions")
+    async def record_care_exception(incident_id: str, body: IncidentCareExceptionIn, request: Request,
+                                    user=Depends(get_current_user)):
+        """FF-41-R002: an incident stopped this task, so it closes as skipped with the reason, through the Task Engine and
+        under the caller's own authority. It can't record the care as done, and it changes no medication or turnout plan."""
+        from task_engine import SkipBody, TaskEngine, TERMINAL_TASK_STATUSES
+        barn_scope.require_barn_staff(user)
+        incident = await _incident_or_404(incident_id, user)
+        reason = body.reason.strip()
+        if not reason:
+            raise HTTPException(422, "A reason is required")
+        task = await db.tasks.find_one(barn_filter(user, {"id": body.task_id}), {"_id": 0})
+        horse_ids = (task or {}).get("linked_horse_ids") or []
+        if not task or set(horse_ids) & set(await fenced_horse_ids(db, user)):
+            raise HTTPException(404, "Task not found")
+        if incident.get("horse_id") and incident["horse_id"] not in horse_ids:
+            raise HTTPException(409, "That task isn't for this incident's horse")
+        if task.get("category") in ("turnout_out", "turnout_in"):
+            raise HTTPException(409, "Record turnout on the turnout board, where the plan is checked")
+        # Every try for this task and incident: a live one is a retry, or a skip whose incident write failed. A void
+        # ends a try, so the same exception can be recorded again.
+        prefix = f"incident-{incident_id}-{body.task_id}-"
+        tries = await db.task_completions.find(barn_filter(user, {
+            "task_id": body.task_id, "client_completion_id": {"$regex": f"^{re.escape(prefix)}"}}), {"_id": 0}).to_list(50)
+        completion = next((row for row in tries if not row.get("voided")), None)
+        if completion:
+            recorded = await db.incident_care_exceptions.find_one({"_id": completion["id"]}, {"_id": 0})
+            if recorded:
+                return {**clean(incident), "care_exceptions": await _care_exceptions(incident_id, user),
+                        "care_exception": recorded, "duplicate": True}
+            if completion.get("outcome") not in ("skipped", "refused"):  # corrected since, so it no longer says not done
+                raise HTTPException(409, "That task is already recorded")
+        if incident.get("status") == "resolved":
+            raise HTTPException(409, "A resolved incident can't take a care exception; report a new one")
+        if not completion:
+            if task.get("status") in TERMINAL_TASK_STATUSES:
+                raise HTTPException(409, "That task is already recorded")
+            substitute = (body.substitute_action or "").strip()
+            result = await TaskEngine(db).skip_task(body.task_id, SkipBody(
+                client_completion_id=f"{prefix}{len(tries)}", reason=reason,
+                notes=f"{SUBSTITUTE_PREFIX}{substitute}" if substitute else None), user)
+            if result.get("duplicate_note_appended"):  # someone recorded the task first; theirs stands
+                raise HTTPException(409, "That task is already recorded")
+            completion = result["completion"]
+        notes = completion.get("notes") or ""
+        exception = {"id": new_id(), "barn_id": resolve_barn_id(user), "incident_id": incident_id, "task_id": body.task_id,
+                     "completion_id": completion["id"], "category": task.get("category"), "outcome": "not_done",
+                     "reason": (completion.get("payload_actual") or {}).get("reason") or reason,
+                     "substitute_action": notes.removeprefix(SUBSTITUTE_PREFIX) if notes.startswith(SUBSTITUTE_PREFIX) else None,
+                     "by_user_id": completion.get("completed_by_user_id"), "at": completion.get("completed_at") or _iso(_now_utc())}
+        written = await db.incident_care_exceptions.update_one(  # keyed on the completion, so a double submit writes one
+            {"_id": completion["id"]}, {"$setOnInsert": exception}, upsert=True)
+        if written.upserted_id is not None:
+            await audit.record(action="incident.care_exception", user=user, request=request, resource_type="incident",
+                               resource_id=incident_id, outcome="success", status_code=200,
+                               metadata={"task_id": body.task_id, "category": task.get("category")}, _db=db)
+        rows = await _care_exceptions(incident_id, user)
+        return {**clean(incident), "care_exceptions": rows,
+                "care_exception": next(row for row in rows if row["completion_id"] == completion["id"])}
 
     @router.post(
         "/incidents/{incident_id}/escalate",
@@ -2475,10 +2579,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             _fr.require_replay_author(repeat, "reported_by_user_id", user)
             return {**clean(repeat), "duplicate": True}
         doc = body.model_dump()
+        queued = _fr.is_queued_write(doc)
         from core.quick_add_commands import refusal_writes_nothing
         async with refusal_writes_nothing():  # a pure check of the report's own facts
             _validate_incident_facts(body)
-        queued = _fr.is_queued_write(doc)
+            if body.lesson_id and not await db.lessons.find_one(barn_filter(user, {"id": body.lesson_id}), {"_id": 1}):
+                if not queued:
+                    raise HTTPException(404, "Lesson not found")
+                # A queued safety report is never dropped: nobody is there to fix the link, so it stays beside the report.
+                doc["lesson_id_unmatched"] = doc.pop("lesson_id")
         if not queued:
             doc.pop("client_write_id", None)
             doc.pop("queued_at", None)
@@ -2536,6 +2645,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     care_editors.bind(router, db, get_current_user, "incident", "escalate", escalate_incident, model=IncidentEscalateIn, arguments={"incident_id": "subject_id"}, validator=incident_escalate_authority)
     care_editors.bind(router, db, get_current_user, "incident", "resolve", resolve_incident, model=IncidentResolveIn, arguments={"incident_id": "subject_id"}, validator=incident_resolve_authority)
     care_editors.bind(router, db, get_current_user, "incident", "evidence", add_incident_evidence, model=IncidentEvidenceIn, arguments={"incident_id": "subject_id"}, validator=incident_evidence_authority)
+    async def incident_care_exception_authority(body, user, context):
+        barn_scope.require_barn_staff(user)  # the same check as the direct route, which the editor doesn't run
+    care_editors.bind(router, db, get_current_user, "incident", "care_exception", record_care_exception,
+                      model=IncidentCareExceptionIn, arguments={"incident_id": "subject_id"},
+                      validator=incident_care_exception_authority,
+                      project_result=lambda row: {"ok": True, "id": row["id"], "care_exception": row["care_exception"]})
     care_editors.bind(router, db, get_current_user, "incident", "preserve", preserve_incident_evidence, arguments={"incident_id": "subject_id"}, validator=incident_resolve_authority,
                       project_result=lambda row: {"ok": True, "id": row["id"], "preserved_evidence_count": row.get("preserved_evidence_count", 0)})
 

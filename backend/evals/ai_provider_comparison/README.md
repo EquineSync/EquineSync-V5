@@ -18,7 +18,7 @@ customer or staging data goes to any provider. Anthropic is not yet a listed sub
 | `items.json` | 34 items across 8 source types, each with a task prompt and a hand-written expected answer (field-level checks). The prompts are the app's: the defaults in `frontend/src/pages/AiAutomation.jsx`, and the backend's cited-summary `SPEC.prompt` + `COMMON_PROMPT` (`score.py` stops if those drift). For `care_evidence`, the AI workflow panel (`AiWorkflowPanel.jsx`) has the user type the request; the Coggins prompt here is such a typed request. `AiAutomation.jsx` would fall back to its generic "Extract draft records…" prompt. `run_comparison.py` stops before any call if the six default prompts drift from `AiAutomation.jsx`. The day-plan source follows the app's record shape (`task:…`, `miss:…`, `kind`, `label`, `values`, `as_of`). The lesson-prep source only approximates it: the app's lesson prep sends the lesson, rider goals, earlier lessons, `horse_training` and stall rest, but no open tasks, and this fixture includes one. On the day plan, task t9 is due tomorrow, which the app would leave out |
 | `build_documents.py` | Renders the handwritten notes, photographed forms, invoices, PDFs and shelf photos into `documents/` (committed: these are the exact bytes every run sends; re-rendering gives near-identical images, since the photo noise is random) |
 | `common.py` | Builds the request text with the app's own functions: `draft_system_instruction`, `image_request_text`, `output_schema_hint` |
-| `schema.py` | Derives a strict JSON Schema from the app's example JSON shape, for the structured-output arms |
+| `services/ai_output_schema.py` (app code since the Luna move) | Derives a strict JSON Schema from the app's example JSON shape, for the structured-output arms |
 | `openai_runner.py`, `claude_runner.py` | One call per provider. OpenAI uses raw HTTP like the app; Claude uses the official Anthropic SDK |
 | `run_comparison.py` | Runs the arms. Prints the estimated cost first, enforces the spend cap and records outputs, latency and token usage |
 | `score.py` | Normalises each output with the app's `normalize_draft_payload`, then scores every check |
@@ -32,13 +32,14 @@ customer or staging data goes to any provider. Anthropic is not yet a listed sub
 | `gpt41mini_today` | gpt-4.1-mini | Nothing: JSON by instruction, temperature 0.1, images at `detail: low` |
 | `gpt41mini_schema` | gpt-4.1-mini | Adds the strict JSON schema (isolates the JSON mechanism) |
 | `gpt41mini_schema_high` | gpt-4.1-mini | Schema, plus images at `detail: high` (isolates image resolution) |
+| `luna_setting_only`, `luna_app`, `luna_app_room`, `luna_app_high`, `luna_schema_high` | gpt-6-luna | One change each from the app's request. `luna_setting_only` is refused with a 400. `luna_schema_high` is what the app sends this model (`services/ai_model_shapes.py`) |
 | `gpt6_luna` | gpt-6-luna | Newer OpenAI model at Haiku 5.5's price; schema; reasoning effort low |
 | `gpt61_sol` | gpt-6.1-sol | Newer OpenAI model at Sonnet 5.5's price; schema; reasoning effort low |
 | `sonnet55` | claude-sonnet-5-5 | JSON by instruction, as the app does today; adaptive thinking at effort low |
 | `haiku55` | claude-haiku-5-5 | JSON by instruction, as the app does today; adaptive thinking at effort low |
 | `sonnet55_schema`, `haiku55_schema` | as above | Claude structured outputs with the flattened schema |
 
-**Why the Claude schema is flattened.** Claude structured outputs reject more than 16 union-typed (nullable) fields per schema; the API's own error states the limit. The app's shapes have 7 to 48. `schema.py` therefore turns every union into a plain string for these arms. Even then, the invoice, farrier and voice schemas are rejected as "compiled grammar is too large", so those items show as failed.
+**Why the Claude schema is flattened.** Claude structured outputs reject more than 16 union-typed (nullable) fields per schema; the API's own error states the limit. The app's shapes have 7 to 48. `services/ai_output_schema.py` therefore turns every union into a plain string for these arms. Even then, the invoice, farrier and voice schemas are rejected as "compiled grammar is too large", so those items show as failed.
 
 **This flattening biases the two arms against themselves.** A flattened field can't be null, so checks that expect a blank, such as "don't choose a horse" on Coggins records, are harder for these arms than for every other arm. Read their restraint scores with that in mind.
 

@@ -23,7 +23,7 @@ const COPY = {
 export default function PrivacyNudge({ context = "invite", tone = "dark", className = "" }) {
   const dark = tone === "dark";
   const frame = dark
-    ? "border-equine-amber/40 bg-equine-amber/10 text-equine-platinum/85"
+    ? "border-equine-amber/40 bg-equine-amber/10 text-equine-inkMuted"
     : "border-equinesync-graphite/15 bg-equinesync-frost text-equinesync-graphite/80";
   const link = dark ? "text-equine-lilac underline" : "text-equinesync-graphite underline";
   return (

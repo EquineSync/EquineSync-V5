@@ -148,23 +148,23 @@ export default function OwnerDigestCard() {
 
       <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-5 py-4" data-testid="digest-preview-body">
         {loading ? (
-          <div className="text-[13px] text-equine-inkSoft inline-flex items-center gap-2">
+          <div className="text-[13px] text-equine-inkMuted inline-flex items-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin" /> Composing preview…
           </div>
         ) : !active || active.empty ? (
-          <div className="text-[13px] text-equine-inkSoft">
+          <div className="text-[13px] text-equine-inkMuted">
             {tab === "daily"
               ? "All quiet today — nothing meaningful to share yet. We'll write again when there's real news."
               : "A quiet week — no recap needed. We'll be back when there's something to share."}
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkSoft">
+            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkMuted">
               Preview · {active.payload?.updates_count} update{active.payload?.updates_count === 1 ? "" : "s"}
             </div>
             {(active.payload?.sections || []).map((sec) => (
               <div key={sec.horse_id} className="border-t border-equine-hairline pt-2.5 first:border-0 first:pt-0">
-                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkSoft mb-1">
+                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkMuted mb-1">
                   {sec.horse_name}
                 </div>
                 {sec.lines.map((ln, i) => (
@@ -174,7 +174,7 @@ export default function OwnerDigestCard() {
             ))}
             {tab === "weekly" && active.payload?.upcoming_count > 0 && (
               <div className="border-t border-equine-hairline pt-2.5">
-                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkSoft mb-1">
+                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkMuted mb-1">
                   Looking ahead
                 </div>
                 <p className="text-[14px] text-equine-ink leading-snug">

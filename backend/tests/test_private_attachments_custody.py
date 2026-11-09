@@ -171,13 +171,32 @@ def test_document_attach_is_byte_bound_reconciles_lost_receipt_and_sharing_revok
         monkeypatch.setattr(routes.audit,'record',AsyncMock())
         opened,attachment,path,_,_=await setup_file(c,'document_editor_upload','horse',source='everyday-editor:v1')
         body={'request_id':'attach-request','base_version':'new','context':{'subject_id':'horse','source_version':'everyday-editor:v1'},'data':{'kind':'coggins_eia','private_draft_id':opened['draft_id'],'private_attachment_id':attachment}}
+        body['data']['issuer']=' Dr. Pell '
+        certificate={'care_evidence':{'certificate':{'type':'coggins','veterinarian_name_clear':False}}}
+        for key,user_id in (('job-1','author'),('job-2','author'),('job-other','someone')):await db.ai_draft_jobs.insert_one({'id':key,'user_id':user_id,'barn_id':'barn','source_id':'src','source_type':'care_evidence','draft_result':certificate,'certificate_answer':{'veterinarian_name':'Dr. Pell','typed_at':'2026-11-07T00:00:00+00:00'}})
+        await db.ai_draft_jobs.insert_one({'id':'job-3','user_id':'author','barn_id':'barn','source_id':'src','source_type':'care_evidence','draft_result':certificate})   # a follow-up left unanswered
+        unspent=lambda:db.ai_draft_jobs.count_documents({'certificate_filed':{'$exists':True}})
+        # The link is advisory: a document always files, and spends the name only while the box holds it as saved.
+        for request_id,link,issuer in (('edited','job-1','Dr. Bell'),('not-theirs','job-other','Dr. Pell')):
+            filed=await c.post('/api/editor-commands/document_editor_upload/attach',json={**body,'request_id':request_id,'data':{**body['data'],'certificate_job_id':link,'issuer':issuer}})
+            assert filed.status_code==200 and filed.json()['state']=='completed',filed.text
+            assert await unspent()==0,request_id
+        body['data'].update(certificate_job_id='job-1',kind='cvi')
         result=await c.post('/api/editor-commands/document_editor_upload/attach',json=body);assert result.status_code==200,result.text
         docid=result.json()['result']['id'];assert result.json()['state']=='completed'
+        filed=await db.horse_documents.find_one({'id':docid});assert (filed['issuer'],filed['issuer_entry'])==('Dr. Pell','typed')
+        spent={row['id']:row.get('certificate_filed') async for row in db.ai_draft_jobs.find({})}
+        filed_as={'document_id':docid,'veterinarian_name':'Dr. Pell'}
+        assert spent=={'job-1':filed_as,'job-2':filed_as,'job-3':filed_as,'job-other':None}   # the person's word on the kind stands over the model's
+        again=await c.post('/api/editor-commands/document_editor_upload/attach',json={**body,'request_id':'another','data':{**body['data'],'certificate_job_id':'job-2'}})
+        assert again.json()['state']=='completed',again.text
+        assert {row['id']:row.get('certificate_filed') async for row in db.ai_draft_jobs.find({})}==spent
+        assert (await c.get('/api/editor-commands/document_editor_upload/attach/attach-request')).json()['state']=='completed'
         assert (await c.get(f'/api/horses/horse/documents/{docid}/download')).content==b'%PDF private original file'
         key=identity(actor,'document_editor_upload','attach','attach-request')
         await db.registered_editor_command_receipts.update_one(key,{'$set':{'state':'pending'},'$unset':{'result':''}})
         assert (await c.get('/api/editor-commands/document_editor_upload/attach/attach-request')).json()['state']=='completed'
-        assert await db.horse_documents.count_documents({})==1
+        assert await db.horse_documents.count_documents({'recovery_request_id':'attach-request'})==1   # the reconcile made no second
         share=await c.post(f'/api/horses/horse/documents/{docid}/share');assert share.status_code==200,share.text
         url=share.json()['url'];assert (await c.get(url)).content==b'%PDF private original file'
         assert url.rsplit('/',1)[1] not in str(await db.private_document_share_links.find().to_list(10))

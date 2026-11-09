@@ -119,6 +119,13 @@ test.each([
   expect(screen.getByLabelText("Name")).toBeDisabled(); expect(screen.getByText("Add")).toBeDisabled();
   expect(screen.getByRole("button", { name: "Check saved action" })).toBeInTheDocument();
 });
+test("a body too large for the server releases the hold and keeps the input editable", async () => {
+  api.post.mockRejectedValue(httpError(413, { detail: "Request body too large.", code: "quick_add_rejected" }));
+  render(<QuickAddSheet {...props} />); enter(); fireEvent.click(screen.getByText("Add"));
+  expect(await screen.findByTestId("owners-add-error")).toHaveTextContent("Request body too large.");
+  expect(mockPreserve).toHaveBeenLastCalledWith({ form: { name: "Private name" }, submission: null });
+  expect(screen.getByLabelText("Name")).toBeEnabled(); expect(screen.getByText("Add")).toBeEnabled();
+});
 test("a marked refusal stays held when the released draft cannot be saved", async () => {
   api.post.mockRejectedValue(httpError(403, { code: "quick_add_rejected", detail: "inactive" }));
   mockPreserve.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error("Private storage full"));

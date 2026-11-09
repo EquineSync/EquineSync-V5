@@ -185,10 +185,10 @@ async def _owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: 
 
 async def _acting_owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> None:
     """Care's rule for acting for the horse: the owner side, never a minor's own account (their guardian acts)."""
+    from core import care_item_instructions as ci
     if not await _owner_side(db, user, horse, barn_id):
         raise HTTPException(403, "Only the horse's owner or guardian can do this.")
-    from core.minor_communication import resolve_minor_recipients
-    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]):
+    if await ci.stopped_as_a_minor(db, user, barn_id):
         raise HTTPException(403, "A minor owner's guardian gives or withdraws a trainer's permission.")
 
 

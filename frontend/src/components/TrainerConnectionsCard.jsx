@@ -69,13 +69,13 @@ export default function TrainerConnectionsCard({ quiet = false }) {
   return (
     <Card className="mb-6" data-testid="trainer-connections-card">
       <h3 className="font-display text-2xl text-equine-ivory mb-1">Trainer connections</h3>
-      <p className="text-[13px] text-equine-platinum/60 mb-3">
+      <p className="text-[13px] text-equine-inkMuted mb-3">
         {isTrainer ? "Clients who accept your invitation let you look after their horses' care and turnout here."
           : "A trainer you connect with can look after your horses' care and turnout here. Either of you can end it."}
       </p>
       {isTrainer && (
         <form onSubmit={invite} className="flex flex-wrap gap-2 items-end mb-3" data-testid="trainer-connections-invite">
-          <label className="text-[12px] text-equine-platinum/70">Invite a client
+          <label className="text-[12px] text-equine-inkMuted">Invite a client
             <select className="input block" value={pick} data-testid="trainer-connections-pick"
               onChange={(e) => { setPick(e.target.value); setRequestId(newRequestId()); }}>
               <option value="">Choose…</option>
@@ -85,7 +85,7 @@ export default function TrainerConnectionsCard({ quiet = false }) {
           <button type="submit" className="btn-primary" disabled={busy || !pick} data-testid="trainer-connections-send">Send invitation</button>
         </form>
       )}
-      {links.length === 0 ? <div className="text-[13px] text-equine-platinum/60">No trainer connections yet.</div> : links.map((l) => {
+      {links.length === 0 ? <div className="text-[13px] text-equine-inkMuted">No trainer connections yet.</div> : links.map((l) => {
         const [label, tone] = STATE[l.state] || [l.state, "neutral"];
         return (
           <div key={l.id} className="rounded-lg border border-equine-graphite/60 p-3 mb-2 flex flex-wrap items-center justify-between gap-2"

@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from core.ai_cited_summaries import Spec, fail, text
 from core.ai_features import ASSISTANT_LESSON_PREP
-from core.ai_minor_names import THE_RIDER, barn_minor_names, redactor, scrub
+from core.ai_minor_names import THE_RIDER, barn_minor_names, day, redactor, scrub
 from core.barn_scope import role_of
 
 FEATURE = ASSISTANT_LESSON_PREP
@@ -105,7 +105,7 @@ async def sources(db, reader, lesson_id):
         omitted += await _left_out(db.lessons, earlier_q, earlier)
         for row in earlier:
             rows.append({"id": "past_lesson:" + row["id"], "kind": "earlier_lesson_with_rider",
-                         "label": clean(f"Earlier lesson {str(row.get('start_time') or '')[:10]}", 120),
+                         "label": clean(f"Earlier lesson {day(row.get('start_time'))}", 120),
                          "values": {"start_time": row.get("start_time"), "focus": clean(row.get("focus"), 300),
                                     "notes": clean(row.get("notes"), 800), "completed": bool(row.get("completed"))},
                          "as_of": row.get("updated_at") or row.get("created_at")})
@@ -118,7 +118,7 @@ async def sources(db, reader, lesson_id):
         omitted += await _left_out(db.training, training_q, training)
         for row in training:
             rows.append({"id": "training:" + row["id"], "kind": "horse_training",
-                         "label": clean(f"Training {str(row.get('date') or '')[:10]}", 120),
+                         "label": clean(f"Training {day(row.get('date'))}", 120),
                          "values": {"date": row.get("date"), "discipline": clean(row.get("discipline"), 100),
                                     "exercises": clean(row.get("exercises"), 500), "notes": clean(row.get("notes"), 800),
                                     "homework": clean(row.get("homework"), 300), "safety_stop": bool(row.get("safety_stop")),
@@ -132,7 +132,7 @@ async def sources(db, reader, lesson_id):
         for row in horse_lessons:
             # Other riders' lessons: when and what was worked on, never who or their notes.
             rows.append({"id": "horse_lesson:" + row["id"], "kind": "horse_lesson",
-                         "label": clean(f"{horse_name}'s lesson {str(row.get('start_time') or '')[:10]}", 120),
+                         "label": clean(f"{horse_name}'s lesson {day(row.get('start_time'))}", 120),
                          "values": {"start_time": row.get("start_time"), "focus": clean(row.get("focus"), 300)},
                          "as_of": row.get("updated_at") or row.get("created_at")})
 

@@ -158,11 +158,10 @@ def _history(row: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 
 async def _owner_side(db, user: Dict[str, Any], horse: Dict[str, Any], barn_id: str) -> None:
-    from core.care_item_instructions import speaks_for_horse
-    from core.minor_communication import resolve_minor_recipients
+    from core.care_item_instructions import speaks_for_horse, stopped_as_a_minor
     if not await speaks_for_horse(db, user, horse, barn_id):
         raise HTTPException(403, "Only the horse's owner or guardian can make this request")
-    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]):
+    if await stopped_as_a_minor(db, user, barn_id):
         raise HTTPException(403, "A minor's request is made by their guardian")
 
 

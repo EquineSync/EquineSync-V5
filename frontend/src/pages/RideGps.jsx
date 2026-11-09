@@ -88,7 +88,7 @@ export default function RideGps() {
           <MapPin className="w-4 h-4 text-equine-lilac mt-0.5 flex-shrink-0" />
           <div className="text-[13px] text-equine-inkMuted leading-relaxed">
             Native GPS capture and wearable integrations are deferred to mobile app wiring. This page stores ride track structure and external track references.
-            {placeholders[0] && <span className="block mt-1 text-equine-inkSoft">{placeholders[0].ready_for.join(" · ")}</span>}
+            {placeholders[0] && <span className="block mt-1 text-equine-inkMuted">{placeholders[0].ready_for.join(" · ")}</span>}
           </div>
         </div>
       </Card>
@@ -100,7 +100,7 @@ export default function RideGps() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading GPS rides…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading GPS rides…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -113,7 +113,7 @@ export default function RideGps() {
         <Empty>
           <Route strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No GPS rides tracked</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add a ride distance, duration, and track link.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add a ride distance, duration, and track link.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="ride-gps-empty-add">
             <Plus className="w-4 h-4" /> Add first ride
           </button>
@@ -140,7 +140,7 @@ export default function RideGps() {
                     <a href={data.track_url} target="_blank" rel="noreferrer" className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
                       Open track <ExternalLink className="w-3 h-3" />
                     </a>
-                  ) : <span className="text-[12px] text-equine-inkSoft">No track URL</span>}
+                  ) : <span className="text-[12px] text-equine-inkMuted">No track URL</span>}
                   <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>

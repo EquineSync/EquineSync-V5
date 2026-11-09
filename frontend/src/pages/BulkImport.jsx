@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Link, useLocation } from "react-router-dom";
+import { useLocation } from "react-router-dom";
 import { Card, PageHeader } from "../components/Primitives";
 import { CsvImportPanel } from "../components/onboarding/RecordsStep";
 import { api, activeBarn } from "../lib/api";
@@ -63,7 +63,6 @@ function ImportWorkspace({ user, barn }) {
         eyebrow="Records"
         title="Bulk import"
         subtitle="Load a spreadsheet of records. Private recovery preserves your CSV input; review the preview before importing official records."
-        action={<Link to="/settings" className="btn-secondary !py-1.5 !px-3 text-[12px]">Back to settings</Link>}
       />
       {switchError && <p role="alert">{switchError}</p>}
       {loadError && <p role="alert">Import types could not be loaded.<button className="btn-secondary ml-3" onClick={() => setRetry((n) => n + 1)}>Retry import types</button></p>}

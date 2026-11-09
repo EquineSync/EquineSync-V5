@@ -37,7 +37,7 @@ const RehabRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
   return (
     <div data-testid={`rehab-row-${task.id}`} className="py-3 hairline">
       <div className="flex items-center gap-3">
-        <Clock className="w-3.5 h-3.5 text-equine-inkSoft flex-shrink-0" />
+        <Clock className="w-3.5 h-3.5 text-equine-inkMuted flex-shrink-0" />
         <div className="font-mono text-[13px] text-equine-inkMuted w-16 flex-shrink-0">
           {fmtTime(task.scheduled_at)}
         </div>
@@ -118,7 +118,7 @@ export default function Rehab() {
             <Heart strokeWidth={1.5} className="w-4 h-4 text-equine-navy" />
           </div>
           <div>
-            <div className="text-[12px] uppercase tracking-[0.2em] text-equine-inkSoft">Today</div>
+            <div className="text-[12px] uppercase tracking-[0.2em] text-equine-inkMuted">Today</div>
             <div className="text-equine-ink text-[15px]">
               {done} of {tasks.length} sessions logged
             </div>
@@ -134,11 +134,11 @@ export default function Rehab() {
 
       <Card>
         {loading ? (
-          <div className="text-equine-inkSoft text-[13px] py-6 text-center">
+          <div className="text-equine-inkMuted text-[13px] py-6 text-center">
             Loading rehab plan…
           </div>
         ) : tasks.length === 0 ? (
-          <div className="text-equine-inkSoft text-[13px] py-8 text-center">
+          <div className="text-equine-inkMuted text-[13px] py-8 text-center">
             No rehab sessions scheduled for today. When a horse is placed on stall rest,
             sessions will appear here automatically.
           </div>

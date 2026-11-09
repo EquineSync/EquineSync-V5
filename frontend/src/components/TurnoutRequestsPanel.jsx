@@ -37,7 +37,7 @@ export function TurnoutRequestRow({ row, busy, onDecide, onWithdraw, showHorse =
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
       </div>
-      <div className="text-[12.5px] text-equine-platinum/60 mt-1">Asked by {row.requested_by_name}{row.reason ? ` · ${row.reason}` : ""}</div>
+      <div className="text-[12.5px] text-equine-inkMuted mt-1">Asked by {row.requested_by_name}{row.reason ? ` · ${row.reason}` : ""}</div>
       {(row.can_decide || row.can_withdraw) && (
         <div className="flex flex-wrap gap-2 mt-2">
           {row.can_decide && !declining && <>
@@ -48,7 +48,7 @@ export function TurnoutRequestRow({ row, busy, onDecide, onWithdraw, showHorse =
           </>}
           {row.can_decide && declining && (
             <form className="flex flex-wrap gap-2 items-end w-full" onSubmit={(e) => { e.preventDefault(); onDecide(row, "decline", reason); }}>
-              <label className="text-[12px] text-equine-platinum/70 flex-1 min-w-[12rem]">Why (the person who asked sees this)
+              <label className="text-[12px] text-equine-inkMuted flex-1 min-w-[12rem]">Why (the person who asked sees this)
                 <input className="input block w-full" required maxLength={500} value={reason} onChange={(e) => setReason(e.target.value)}
                   data-testid={`turnout-request-reason-${row.id}`} />
               </label>
@@ -112,7 +112,7 @@ export default function TurnoutRequestsPanel({ horseId }) {
   useEffect(() => { load(); }, [load]);
   const { busy, act, decide, withdraw } = useTurnoutRequestActions(load);
   if (failed) return (
-    <div role="alert" className="text-equine-platinum/60 text-sm flex items-center gap-3 mb-6" data-testid="turnout-requests-failed">
+    <div role="alert" className="text-equine-inkMuted text-sm flex items-center gap-3 mb-6" data-testid="turnout-requests-failed">
       Turnout requests could not be loaded.
       <button type="button" className="btn-secondary min-h-[44px]" onClick={load}>Try again</button>
     </div>
@@ -140,7 +140,7 @@ export default function TurnoutRequestsPanel({ horseId }) {
           <Link to="/turnout-requests" className="text-equine-lilac text-[13px]" data-testid="turnout-requests-inbox-link">All turnout requests</Link>}
       </div>
       {authority && (
-        <div className="text-[13px] text-equine-platinum/70 mb-3" data-testid="turnout-authority">
+        <div className="text-[13px] text-equine-inkMuted mb-3" data-testid="turnout-authority">
           {authority.granted
             ? `The barn may change ${panel.horse_name || "this horse"}'s turnout time without asking first; the owner is told each time.`
             : `The owner approves each change to ${panel.horse_name || "this horse"}'s turnout time.`}
@@ -161,14 +161,14 @@ export default function TurnoutRequestsPanel({ horseId }) {
       {form && (
         <form onSubmit={ask} className="rounded-lg border border-equine-graphite/60 p-3 mb-3 flex flex-wrap gap-2 items-end" data-testid="turnout-request-form">
           {panel.may_ask.length > 1 && (
-            <label className="text-[12px] text-equine-platinum/70">Change
+            <label className="text-[12px] text-equine-inkMuted">Change
               <select className="input block" value={form.field} data-testid="turnout-request-field"
                 onChange={(e) => change({ field: e.target.value, value: "" })}>
                 {panel.may_ask.map((f) => <option key={f.field} value={f.field}>{f.label}</option>)}
               </select>
             </label>
           )}
-          <label className="text-[12px] text-equine-platinum/70">
+          <label className="text-[12px] text-equine-inkMuted">
             {panel.may_ask.find((f) => f.field === form.field)?.label} (now {shown(form.field, panel.turnout[form.field])})
             {form.field === "turnout_schedule" ? (
               <select className="input block" required value={form.value} onChange={(e) => change({ value: e.target.value })}
@@ -186,7 +186,7 @@ export default function TurnoutRequestsPanel({ horseId }) {
         </form>
       )}
       {panel.requests.length === 0
-        ? <div className="text-[13px] text-equine-platinum/60">No turnout requests for this horse.</div>
+        ? <div className="text-[13px] text-equine-inkMuted">No turnout requests for this horse.</div>
         : panel.requests.map((r) => <TurnoutRequestRow key={r.id} row={r} busy={busy} onDecide={decide} onWithdraw={withdraw} />)}
     </Card>
   );

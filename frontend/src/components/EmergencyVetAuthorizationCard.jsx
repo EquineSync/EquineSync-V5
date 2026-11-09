@@ -51,16 +51,16 @@ export default function EmergencyVetAuthorizationCard({ horseId, className = "" 
       {!editing ? (
         <div className="mt-3 text-[13.5px]">
           <div className="text-equine-ivory" data-testid="emergency-authorization-summary">{authorizationSummary(data)}</div>
-          {data.preferred_vet && <div className="text-equine-platinum/70 mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
-          {data.notes && <div className="text-equine-platinum/60 mt-1">{data.notes}</div>}
-          {data.updated_at && <div className="text-[12px] text-equine-platinum/50 mt-1">Set {fmtDate(data.updated_at)} by {data.updated_by_name}</div>}
+          {data.preferred_vet && <div className="text-equine-inkMuted mt-1">Preferred vet: {data.preferred_vet}{data.preferred_vet_phone ? ` · ${data.preferred_vet_phone}` : ""}</div>}
+          {data.notes && <div className="text-equine-inkMuted mt-1">{data.notes}</div>}
+          {data.updated_at && <div className="text-[12px] text-equine-inkMuted mt-1">Set {fmtDate(data.updated_at)} by {data.updated_by_name}</div>}
           {data.can_edit && <button type="button" onClick={begin} data-testid="emergency-authorization-edit" className="btn-secondary text-[12px] !py-2 !px-3 mt-3">{data.set ? "Update" : "Set authorization"}</button>}
         </div>
       ) : (
         <form onSubmit={save} className="mt-3 grid grid-cols-1 md:grid-cols-2 gap-3" data-testid="emergency-authorization-form">
           <label className="flex items-center gap-2 text-[13.5px] text-equine-ivory md:col-span-2"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.authorized} onChange={(e) => setForm({ ...form, authorized: e.target.checked })} data-testid="emergency-authorization-authorized" /> The barn may authorize emergency treatment before reaching me</label>
           <label className="block"><div className="label-eyebrow mb-1.5">Up to (USD)</div><input disabled={editor.busy || editor.pending || editor.locked} type="text" inputMode="decimal" value={form.max_amount} onChange={(e) => setForm({ ...form, max_amount: e.target.value })} data-testid="emergency-authorization-amount" className={input} /></label>
-          <label className="flex items-end gap-2 text-[12.5px] text-equine-platinum/70 pb-3"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.call_owner_first} onChange={(e) => setForm({ ...form, call_owner_first: e.target.checked })} data-testid="emergency-authorization-call-first" /> Try to reach me first</label>
+          <label className="flex items-end gap-2 text-[12.5px] text-equine-inkMuted pb-3"><input disabled={editor.busy || editor.pending || editor.locked} type="checkbox" checked={!!form.call_owner_first} onChange={(e) => setForm({ ...form, call_owner_first: e.target.checked })} data-testid="emergency-authorization-call-first" /> Try to reach me first</label>
           <label className="block md:col-span-2"><div className="label-eyebrow mb-1.5">Conditions</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.conditions} onChange={(e) => setForm({ ...form, conditions: e.target.value })} placeholder="e.g. colic or laceration; no surgery without me" data-testid="emergency-authorization-conditions" className={input} /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Preferred vet</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.preferred_vet} onChange={(e) => setForm({ ...form, preferred_vet: e.target.value })} className={input} /></label>
           <label className="block"><div className="label-eyebrow mb-1.5">Vet phone</div><input disabled={editor.busy || editor.pending || editor.locked} value={form.preferred_vet_phone} onChange={(e) => setForm({ ...form, preferred_vet_phone: e.target.value })} className={input} /></label>

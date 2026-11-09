@@ -956,11 +956,11 @@ async def get(db, user: Dict[str, Any], barn_id: str, gid: str) -> Dict[str, Any
     row = await _load(db, barn_id, gid)
     if _is_management(user, barn_id):
         return await management_view(db, user, row)
-    from core.minor_communication import resolve_minor_recipients
     mine = await _own_on_roster(db, user, barn_id, row)
     own = await _own_horse_ids(db, user, barn_id) if row.get("status") == DRAFT else []
     # A minor reads its own horses but never signs up (sign_up's _require_owner_side): nothing is offered.
-    minor = bool(own) and bool(await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user.get("id")]))
+    from core import care_item_instructions as cii
+    minor = bool(own) and await cii.stopped_as_a_minor(db, user, barn_id)
     if not mine and not own:
         raise HTTPException(404, "Group visit not found")
     out = owner_view(row, mine, await _provider_access(db, row, mine))

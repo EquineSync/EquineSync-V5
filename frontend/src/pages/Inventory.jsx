@@ -156,7 +156,7 @@ export default function Inventory() {
         action={
           <div className="flex items-center gap-3">
             {lowStockCount > 0 && (
-              <div className="hidden sm:flex items-center gap-2 px-3 py-2 rounded-full bg-equine-amber/12 border border-equine-amber/30 text-equine-amber text-[12px]" data-testid="inventory-low-stock-badge">
+              <div className="hidden sm:flex items-center gap-2 px-3 py-2 rounded-full bg-equine-amber/10 border border-equine-amber/30 text-equine-ink text-[12px]" data-testid="inventory-low-stock-badge">
                 <AlertTriangle className="w-3.5 h-3.5" />
                 {lowStockCount} low stock
               </div>

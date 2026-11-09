@@ -177,15 +177,15 @@ def _db() -> _RichDB:
     db.horse_provider_assignments.rows.append({"id": "hpa-1", "horse_id": "h-bella", "barn_id": "barn-1",
                                                "category": "farrier", "provider_id": "sp-1", "status": "active",
                                                "next_due_date": "2026-10-01", "notes": "6-week cycle"})
-    db.medications.rows.append({"id": "med-1", "horse_id": "h-bella", "name": "Bute", "dosage": "1g", "frequency": "pm",
+    db.medications.rows.append({"id": "med-1", "horse_id": "h-bella", "barn_id": "barn-1", "name": "Bute", "dosage": "1g", "frequency": "pm",
                                 "route": "oral", "prescribing_vet": "Vic", "staff_notes": "hide in applesauce"})
-    db.medication_logs.rows.append({"id": "ml-1", "horse_id": "h-bella", "created_at": "2026-09-09T18:00:00+00:00",
+    db.medication_logs.rows.append({"id": "ml-1", "horse_id": "h-bella", "barn_id": "barn-1", "created_at": "2026-09-09T18:00:00+00:00",
                                     "given_by": "groom-1"})
-    db.vet_records.rows.append({"id": "vr-1", "horse_id": "h-bella", "title": "Lameness exam", "date": "2026-09-01",
+    db.vet_records.rows.append({"id": "vr-1", "horse_id": "h-bella", "barn_id": "barn-1", "title": "Lameness exam", "date": "2026-09-01",
                                 "vet_name": "Vic", "findings": "Grade 2/5 LF", "cost": 350})
-    db.injuries.rows.append({"id": "inj-1", "horse_id": "h-bella", "title": "LF abscess", "status": "open",
+    db.injuries.rows.append({"id": "inj-1", "horse_id": "h-bella", "barn_id": "barn-1", "title": "LF abscess", "status": "open",
                              "description": "Drained 9/1; poultice daily"})
-    db.wellness.rows.append({"id": "w-1", "horse_id": "h-bella", "created_at": "2026-09-08T08:00:00+00:00",
+    db.wellness.rows.append({"id": "w-1", "horse_id": "h-bella", "barn_id": "barn-1", "created_at": "2026-09-08T08:00:00+00:00",
                              "status": "watch", "score": 70, "summary": "off feed", "observer_notes": "dull coat"})
     db.horse_daily_check_logs.rows.append({"id": "dc-1", "horse_id": "h-bella", "barn_id": "barn-1",
                                            "checked_at": "2026-09-09T08:00:00+00:00", "check_type": "am",

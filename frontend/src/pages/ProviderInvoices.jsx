@@ -288,7 +288,7 @@ export default function ProviderInvoices() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading invoicing...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading invoicing...</div></Card>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-5 gap-6">
           <Card hover={false} className="xl:col-span-2">
@@ -310,7 +310,7 @@ export default function ProviderInvoices() {
                   <div key={index} className="flex gap-2">
                     <input value={line.description} onChange={(e) => setLine(index, { description: e.target.value })} placeholder="Description" className={fieldClass} data-testid={`provider-invoice-line-desc-${index}`} />
                     <input value={line.amount} onChange={(e) => setLine(index, { amount: e.target.value })} placeholder="0.00" type="text" inputMode="decimal" min="0" step="0.01" className={`${fieldClass} w-32`} data-testid={`provider-invoice-line-amount-${index}`} />
-                    <button type="button" onClick={() => setLines((c) => (c.length > 1 ? c.filter((_, i) => i !== index) : c))} className="text-equine-inkSoft hover:text-equine-clay" aria-label="Remove line">
+                    <button type="button" onClick={() => setLines((c) => (c.length > 1 ? c.filter((_, i) => i !== index) : c))} className="text-equine-inkMuted hover:text-equine-clay" aria-label="Remove line">
                       <Trash2 className="w-4 h-4" />
                     </button>
                   </div>
@@ -348,21 +348,21 @@ export default function ProviderInvoices() {
                   <legend className="label-eyebrow-muted px-1">Billed by</legend>
                   <label className="flex items-center gap-3 py-1.5 text-[13px] text-equine-ink">
                     <input type="radio" name="payee" value="individual" checked={payee === "individual"} onChange={() => setPayee("individual")} className="accent-equine-lilac" data-testid="provider-invoice-payee-individual" />
-                    <span>Me, individually ({payeeOptions?.individual?.name}) <span className="text-equine-inkSoft">· {labelFor(payeeOptions?.individual?.status)}</span></span>
+                    <span>Me, individually ({payeeOptions?.individual?.name}) <span className="text-equine-inkMuted">· {labelFor(payeeOptions?.individual?.status)}</span></span>
                   </label>
                   {eligiblePractices.map((p) => (
                     <label key={p.practice_id} className="flex items-center gap-3 py-1.5 text-[13px] text-equine-ink">
                       <input type="radio" name="payee" value={`practice:${p.practice_id}`} checked={payee === `practice:${p.practice_id}`} onChange={() => setPayee(`practice:${p.practice_id}`)} className="accent-equine-lilac" data-testid={`provider-invoice-payee-${p.practice_id}`} />
-                      <span>{p.name} <span className="text-equine-inkSoft">· {labelFor(p.membership_role)} · eligible</span></span>
+                      <span>{p.name} <span className="text-equine-inkMuted">· {labelFor(p.membership_role)} · eligible</span></span>
                     </label>
                   ))}
                   {otherPractices.map((p) => (
-                    <div key={p.practice_id} className="flex items-center gap-3 py-1.5 text-[13px] text-equine-inkSoft">
+                    <div key={p.practice_id} className="flex items-center gap-3 py-1.5 text-[13px] text-equine-inkMuted">
                       <input type="radio" disabled className="accent-equine-lilac" />
                       <span>{p.name} · {labelFor(p.status)}: cannot receive payments yet</span>
                     </div>
                   ))}
-                  <div className="text-[12px] text-equine-inkSoft mt-1">
+                  <div className="text-[12px] text-equine-inkMuted mt-1">
                     {choiceRequired
                       ? "You belong to more than one practice that can receive payments. Choose who bills this invoice."
                       : "The choice is stored on the invoice and shown to the owner as who billed it."}

@@ -182,6 +182,19 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       setError(receipt.message || "Completion not recorded. Review the current lesson before another action.");
       return null;
     }
+    if (receipt.state === "rejected" && (adapter === "workspace_module" || adapter === "workspace_invite_action")
+        && receipt.rejection_code === "module_action_not_applied" && receipt.requires_source_review === true) {
+      // The base stays the version the person last read: a stale one is refused before any claim, never written over.
+      // The page's onRejected reads the version and then its rows again, so the two stay together. A review-required
+      // base would leave a page restored after a reload with every action off and nothing offering the review.
+      const exactAttempt = () => current() && pendingRef.current === attempt && attemptGeneration.current === generation;
+      if (!exactAttempt()) return null;
+      await recovery.preserve(value(null));
+      if (!exactAttempt()) return null;
+      assignPending(null); onRejected?.();
+      setError(receipt.message || "Nothing was saved by this action. Review the current records before another.");
+      return null;
+    }
     if (receipt?.state !== "completed" || !receipt?.result || typeof receipt.result !== "object" || Array.isArray(receipt.result) || !Object.keys(receipt.result).length) {
       throw new Error("This action is still awaiting a verified receipt. Check again without submitting another action.");
     }

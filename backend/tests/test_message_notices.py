@@ -332,8 +332,8 @@ def test_the_subject_is_shown_as_the_inbox_shows_it(on_mongo):
 
 def test_inbox_off_or_access_lost_before_dispatch_writes_no_notice(on_mongo, monkeypatch):
     async def scenario(db, inbox_lists):
-        # A drain pass already holds the event when the send tries to deliver
-        # it, so the pass delivers it later and asks the read paths again then.
+        # A drain pass stuck on the event outlasts the send's wait, so the event
+        # goes out later and the read paths are asked again then.
         async def held(db, event_id, mailer=None):
             return False
         monkeypatch.setattr(N, "dispatch_now", held)
@@ -347,6 +347,96 @@ def test_inbox_off_or_access_lost_before_dispatch_writes_no_notice(on_mongo, mon
         await N.drain_once(db)
         assert await bell(db, "owner") == []
         assert await bell(db, "groom") == []
+    on_mongo(scenario)
+
+
+async def queued(db, mid):
+    """A sent message whose notice event is queued, as a drain pass finds it."""
+    row = message(mid, to_user_id="owner", participant_user_ids=["owner"])
+    await db.messages.insert_one(dict(row))
+    real = N.dispatch_now
+    async def not_yet(db, event_id, mailer=None):
+        return False
+    N.dispatch_now = not_yet
+    try:
+        await notices.emit(db, row, TRAINER)
+    finally:
+        N.dispatch_now = real
+    return notices.event_id(mid)
+
+
+def held_by_a_drain(monkeypatch, test_db, fail=False):
+    """Hold a drain pass inside its dispatch until released, as if the send
+    lost the race for the event's claim."""
+    started, release, real = asyncio.Event(), asyncio.Event(), N._dispatch_event
+    async def held(db, event, mailer):
+        if db is not test_db:                               # the app's own dispatcher, in a full run
+            return await real(db, event, mailer)
+        monkeypatch.setattr(N, "_dispatch_event", real)     # only this pass is held
+        started.set()
+        await release.wait()
+        if fail:
+            raise RuntimeError("the pass failed")
+        await real(db, event, mailer)
+    monkeypatch.setattr(N, "_dispatch_event", held)
+    return started, release
+
+
+def test_a_send_that_lost_the_claim_to_a_drain_returns_only_when_the_notice_exists(on_mongo, monkeypatch):
+    async def scenario(db, inbox_lists):
+        eid = await queued(db, "m-race")
+        started, release = held_by_a_drain(monkeypatch, db)
+        drain = asyncio.create_task(N.drain_once(db))
+        await asyncio.wait_for(started.wait(), 10)
+        send = asyncio.create_task(N.dispatch_now(db, eid))
+        await asyncio.sleep(0.2)
+        assert not send.done() and await bell(db, "owner") == []
+        release.set()
+        assert await send is True
+        assert [row["event_type"] for row in await bell(db, "owner")] == [notices.EVENT_TYPE]
+        await drain
+    on_mongo(scenario)
+
+
+def test_a_send_takes_over_when_the_drain_holding_its_event_fails(on_mongo, monkeypatch):
+    async def scenario(db, inbox_lists):
+        eid = await queued(db, "m-failed")
+        started, release = held_by_a_drain(monkeypatch, db, fail=True)
+        drain = asyncio.create_task(N.drain_once(db))
+        await asyncio.wait_for(started.wait(), 10)
+        send = asyncio.create_task(N.dispatch_now(db, eid))
+        await asyncio.sleep(0.1)
+        release.set()
+        assert await send is True
+        assert len(await bell(db, "owner")) == 1
+        await drain
+    on_mongo(scenario)
+
+
+def test_a_stuck_drain_costs_the_send_a_bounded_wait_and_the_lease_still_frees_the_event(on_mongo, monkeypatch):
+    async def scenario(db, inbox_lists):
+        eid = await queued(db, "m-stuck")
+        monkeypatch.setattr(N, "DISPATCH_WAIT_SECONDS", 0.2)
+        await db.task_events.update_one({"id": eid}, {"$set": {"dispatch_claim": {"token": "stuck", "until": "2999-01-01T00:00:00+00:00"}}})
+        assert await asyncio.wait_for(N.dispatch_now(db, eid), 3) is False
+        assert await bell(db, "owner") == []
+        await db.task_events.update_one({"id": eid}, {"$set": {"dispatch_claim.until": "2000-01-01T00:00:00+00:00"}})
+        await N.drain_once(db)
+        assert len(await bell(db, "owner")) == 1
+    on_mongo(scenario)
+
+
+def test_a_send_does_not_wait_for_an_event_nothing_is_working_on(on_mongo, monkeypatch):
+    async def scenario(db, inbox_lists):
+        monkeypatch.setattr(N, "DISPATCH_WAIT_SECONDS", 30)
+        assert await asyncio.wait_for(N.dispatch_now(db, "no-such-event"), 3) is False
+        held = await queued(db, "m-held")
+        await db.task_events.update_one({"id": held}, {"$set": {"hold_until": "2999-01-01T00:00:00+00:00"}})
+        assert await asyncio.wait_for(N.dispatch_now(db, held), 3) is False
+        sent = await queued(db, "m-sent")
+        assert await N.dispatch_now(db, sent) is True
+        assert await asyncio.wait_for(N.dispatch_now(db, sent), 3) is True
+        assert len(await bell(db, "owner")) == 1      # the sent one, once; the held one is still held
     on_mongo(scenario)
 
 

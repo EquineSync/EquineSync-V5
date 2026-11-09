@@ -417,11 +417,12 @@ class TaskEngine:
         await self.db.farrier_history.create_index([("linked_task_id", 1)])
         from core import care_task_reassignment
         await care_task_reassignment.ensure_indexes(self.db)  # FF-21-R003 planned carries
-        # FF-09-R010: one closing completion per task. Built last, and only
-        # where the lane is on, so a switched-off environment boots unchanged.
+        # FF-09-R010, FF-10-R002: one closing completion per task and one log per dose. Built switch or no switch, as a
+        # dose takes the claim either way. Both are partial, so rows that carry no claim can't fail the build. Only the
+        # lane's own switch makes a failure stop what follows: a switched-off environment boots as it did.
         from core import care_task_outcomes
-        if care_task_outcomes.enabled():
-            await care_task_outcomes.ensure_claim_index(self.db, strict=True)
+        await care_task_outcomes.ensure_claim_index(self.db, strict=care_task_outcomes.enabled())
+        await care_task_outcomes.ensure_med_occurrence_index(self.db)
         # FF-21-R002: find a moved occurrence by where it began, without a scan.
         from core import care_recurrence
         if care_recurrence.enabled():
@@ -820,6 +821,8 @@ class TaskEngine:
         try:
             if cat == "vet" and body.outcome in ("done", "partial"):
                 rec = self._build_vet_record(task, body, completion["id"], barn_id)
+                # FF-06-R008: the person who completed the visit recorded it.
+                rec.update({"created_by_user_id": user.get("id"), "created_by_name": user.get("full_name") or None})
                 await self.db.vet_records.insert_one(rec)
                 side_effects["vet_record_id"] = rec["id"]
                 side_effects["cost"] = rec["cost"]
@@ -941,10 +944,11 @@ class TaskEngine:
         if canonical:
             return await _as_duplicate(canonical)
 
-        if honest and not stays_open:
-            # FF-09-R010: one closing completion per task, enforced by the index.
-            await care_task_outcomes.ensure_claim_index(self.db)
-            completion[care_task_outcomes.CLAIM_FIELD] = task_id
+        if (honest or task.get("category") == "medication") and not stays_open:
+            # FF-09-R010: one closing completion per task, enforced by the index. A dose takes it whatever the
+            # switch says (FF-10-R002): it is the one record two people must never both commit.
+            if await care_task_outcomes.ensure_claim_index(self.db):
+                completion[care_task_outcomes.CLAIM_FIELD] = task_id
         try:
             await self.db.task_completions.insert_one(completion)
         except DuplicateKeyError as error:

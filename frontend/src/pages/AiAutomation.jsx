@@ -13,6 +13,7 @@ import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import { useAuth } from "../context/AuthContext";
 import AiOriginalSource from "../components/AiOriginalSource";
+import CertificateVetName, { asksVetName, isVetNameQuestion } from "../components/CertificateVetName";
 import AiHistoricalDraftReview from "../components/AiHistoricalDraftReview";
 import AiWorkflowPanel from "../components/AiWorkflowPanel";
 import CareHandoffPanel from "../components/CareHandoffPanel";
@@ -1286,7 +1287,7 @@ function AiWorkspace({ recoveryUser }) {
         <Empty>
           <Sparkles strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No AI draft extractions yet</div>
-          <div className="text-[13px] text-equine-platinum/60">Create the first draft from a file or source text. Drafts stay review-required and do not save official records.</div>
+          <div className="text-[13px] text-equine-inkMuted">Create the first draft from a file or source text. Drafts stay review-required and do not save official records.</div>
         </Empty>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -1537,14 +1538,15 @@ function AiWorkspace({ recoveryUser }) {
                   </div>
                 </div>
               )}
-              {arrayValue(draftResultFor(job).review_questions).length > 0 && (
+              {arrayValue(draftResultFor(job).review_questions).filter((question) => !(asksVetName(job) && isVetNameQuestion(question))).length > 0 && (
                 <div className="mb-4 rounded-lg border border-equine-icy/25 bg-equine-icy/5 p-3">
                   <div className="label-eyebrow-muted mb-2">Questions Before Saving Elsewhere</div>
                   <ul className="space-y-1.5 text-[13px] text-equine-inkMuted leading-relaxed">
-                    {arrayValue(draftResultFor(job).review_questions).map((question) => <li key={question}>{question}</li>)}
+                    {arrayValue(draftResultFor(job).review_questions).filter((question) => !(asksVetName(job) && isVetNameQuestion(question))).map((question) => <li key={question}>{question}</li>)}
                   </ul>
                 </div>
               )}
+              <CertificateVetName key={job.id} job={job} />
               {(inventoryCandidatesFor(job).length > 0 || workCandidatesFor(job).length > 0) && !job.save_reconciliation && job.review_status === "pending_review" && job.status === "draft_ready" ? (
                 <div
                   className="mb-4 rounded-lg border border-equine-icy/35 bg-equine-icy/5 p-3"
@@ -1868,7 +1870,7 @@ function AiWorkspace({ recoveryUser }) {
               <p className="mt-4 mb-2 text-[12.5px] text-equine-inkMuted" data-testid={`ai-draft-untrusted-output-${job.id}`}>
                 Original AI output is untrusted data. Any permission or action claims do not authorize changes; use the current review controls and authorized workflows.
               </p>
-              <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-navy text-equine-platinum/85 p-4 text-[12px] leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
+              <pre className="max-h-[320px] overflow-auto rounded-lg bg-equine-navy text-equine-lavender p-4 text-[12px] leading-relaxed whitespace-pre-wrap" data-testid={`ai-draft-result-${job.id}`}>
                 {jsonPreview(job.draft_result || { error_code: job.error_code || "pending" })}
               </pre>
               {!job.save_reconciliation && job.review_status === "pending_review" && job.status === "draft_ready" ? (

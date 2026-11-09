@@ -7,7 +7,7 @@ import QuickAddSheet from "../components/QuickAddSheet";
 
 const CATEGORIES = ["all", "feed", "hay", "bedding", "supplement", "medical", "other"];
 const STATUSES = ["in_stock", "low", "ordered", "out"];
-const STATUS_TONE = { in_stock: "success", low: "warning", ordered: "info", out: "critical" };
+const STATUS_TONE = { in_stock: "success", low: "warning", ordered: "info", out: "urgent" };
 
 const ADD_FIELDS = [
   { key: "name", label: "Item", required: true, placeholder: "Supply name", full: true },

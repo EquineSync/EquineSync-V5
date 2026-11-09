@@ -7,6 +7,7 @@ import pytest
 
 from core import minor_communication as mc
 from core.auth import create_token
+from core.tenancy import PRIMARY_BARN_ID
 
 BARN = "barn_c47"
 PEOPLE = (("c47_owner", "barn_owner"), ("c47_mgr", "barn_manager"), ("c47_admin", "admin"), ("c47_trainer", "trainer"),
@@ -114,6 +115,33 @@ def test_who_sets_runs_a_training_program(client, isolated_app_database):
     mgr_view = {p["user_id"]: p for p in client.get("/api/staff/training-program-runners", headers=_h("c47_mgr")).json()["people"]}
     assert mgr_view["c47_mgr"]["can_change"] is False
     assert client.get("/api/staff/training-program-runners", headers=_h("c47_groom")).status_code == 403
+
+
+def test_the_card_lists_who_manages_this_barn_by_the_read_path_rule(client, isolated_app_database):
+    """A manager with no barn on their account belongs to the primary barn; someone here by membership counts,
+    and an ended membership doesn't."""
+    db = isolated_app_database
+    def person(uid, role, **extra):
+        db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role, "email_verified": True,
+                             "account_status": "active", "role_status": "active", **extra})
+    def row(uid, status="active", **place):
+        db.account_memberships.insert_one({"id": f"am_{uid}", "user_id": uid, "account_type": "facility", "role": "barn_manager", "membership_status": status, **place})
+    person("home_owner", "barn_owner", barn_id=PRIMARY_BARN_ID)
+    person("legacy_mgr", "barn_manager")
+    person("guest_mgr", "trainer", barn_id="elsewhere")
+    row("guest_mgr", barn_id=PRIMARY_BARN_ID)
+    person("ended_mgr", "trainer", barn_id="elsewhere")
+    row("ended_mgr", status="ended", barn_id=PRIMARY_BARN_ID)
+    person("other_mgr", "barn_manager", barn_id="elsewhere")
+    token = create_token("home_owner", "barn_owner", PRIMARY_BARN_ID)
+    listed = client.get("/api/staff/training-program-runners", headers={"Authorization": f"Bearer {token}"})
+    assert listed.status_code == 200, listed.text
+    assert {p["user_id"] for p in listed.json()["people"]} == {"home_owner", "legacy_mgr", "guest_mgr"}
+
+
+def test_the_refusal_hints_name_the_page_the_card_is_on():
+    from core import minor_sender_policy as policy
+    assert policy.HINT_OWNER.endswith("in Settings.") and policy.HINT_STAFF_MANAGEMENT.endswith("in Settings.")
 
 
 def test_a_minor_reads_only_what_names_them(client, isolated_app_database):

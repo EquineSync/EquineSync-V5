@@ -110,17 +110,32 @@ async def trainer_set(db, user, rider_id: str, body: Dict[str, Any]) -> Dict[str
     return _trainer_view(rider["id"], sets, horses)
 
 
-async def family_read(db, user, rider_id: Any, trainer_user_id: Any) -> Dict[str, Any]:
-    """The rider's current approved horses for this trainer, for the family member who may ask for the rider."""
+async def family_read(db, user, rider_id: Any, trainer_user_id: Any, opening_id: Any = None) -> Dict[str, Any]:
+    """The rider's current approved horses for this trainer, for the family member who may ask for the rider.
+
+    The trainer is named by their id, or by an opening the rider may ask for (``opening_id``), as Find a lesson time
+    gives a family a time and the trainer's name, never the trainer's id. By opening, the reply names the opening and
+    not the trainer, and an opening the rider could not ask for is not found, as when asking for it."""
     from core import lesson_booking_requests as lbr
     rider = await lbr._asker(db, user, rider_id)
     barn_id = resolve_barn_id(user)
-    if not isinstance(trainer_user_id, str) or not trainer_user_id:
+    if (trainer_user_id is None) == (opening_id is None):
+        raise HTTPException(422, "Name the trainer one way: trainer_user_id or opening_id.")
+    if opening_id is not None:
+        from core import lesson_openings as lo
+        opening = await lo._opening(db, user, opening_id)
+        trainer = await lo.current_trainer(db, barn_id, opening["trainer_user_id"])
+        if opening["status"] != "active" or not lo._includes(opening.get("audience") or {}, rider["id"]) or not lo._active_person(trainer):
+            raise HTTPException(404, "Opening not found")  # as asking for it: a departed trainer's openings are gone
+        trainer_user_id, named = opening["trainer_user_id"], {"opening_id": opening["id"]}
+    elif not isinstance(trainer_user_id, str) or not trainer_user_id:
         raise HTTPException(422, "trainer_user_id is required.")
+    else:
+        named = {"trainer_user_id": trainer_user_id}
     row = await _row(db, barn_id, trainer_user_id, rider["id"])
     if not (row or {}).get("enabled"):
-        return {"rider_id": rider["id"], "trainer_user_id": trainer_user_id, "label": LABEL, "enabled": False, "horses": []}
-    return {"rider_id": rider["id"], "trainer_user_id": trainer_user_id, "label": LABEL, "enabled": True,
+        return {"rider_id": rider["id"], **named, "label": LABEL, "enabled": False, "horses": []}
+    return {"rider_id": rider["id"], **named, "label": LABEL, "enabled": True,
             "horses": await _current_horses(db, barn_id, trainer_user_id, list(row.get("horse_ids") or []))}
 
 

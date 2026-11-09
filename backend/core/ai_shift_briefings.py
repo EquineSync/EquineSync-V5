@@ -17,6 +17,7 @@ from datetime import datetime, timedelta
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from core.ai_minor_names import barn_minor_names, redactor, shorten, withheld_fields
 from core.ai_workflows import current_actor
 from core.permissions import require_permission
 from core.tenancy import resolve_barn_id
@@ -68,7 +69,7 @@ async def current_briefing_actor(db, user):
 
 
 def _text(value, limit=2000):
-    return value[:limit] if isinstance(value, str) else value if isinstance(value, (int, float, bool)) or value is None else None
+    return shorten(value, limit) if isinstance(value, str) else value if isinstance(value, (int, float, bool)) or value is None else None
 
 
 async def context(db, user):
@@ -142,9 +143,10 @@ class Briefings:
         available = {row["id"]: row for row in current["sources"]}
         if len(set(body.source_ids)) != len(body.source_ids) or any(key not in available for key in body.source_ids):
             fail("Select current handoffs or their open tasks.", 422)
+        clean = redactor(await barn_minor_names(self.db, actor))
         original = {"schema": SCHEMA, "source_version": current["source_version"],
-                    "sources": [available[key] for key in body.source_ids],
-                    "supplied_details": body.supplied_details,
+                    "sources": withheld_fields([available[key] for key in body.source_ids], clean),
+                    "supplied_details": clean(body.supplied_details, None),
                     "supplied_details_author": "The reader; unverified additional context"}
         text = json.dumps(original, sort_keys=True, ensure_ascii=False)
         if len(text) > 16000:

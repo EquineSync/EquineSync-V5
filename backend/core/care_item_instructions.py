@@ -133,9 +133,20 @@ async def owner_side_basis(db, user: Dict[str, Any], horse: Dict[str, Any], barn
     # A minor owner's guardians are those the message path resolves (an active guardian link, a current account,
     # not withheld); never an account or paying link (founder B7-5, as core/provider_dormancy.py). Each must also
     # hold a link that still stands.
-    if await _guardian_among(db, uid, guarded, guardian_scope):
+    if await _guardian_among(db, uid, await _wards_who_count(db, guarded, barn_id), guardian_scope):
         return OWNER_SIDE_GUARDIAN
     return None
+
+
+async def _wards_who_count(db, guarded: List[Dict[str, Any]], barn_id: str, *, known_only: bool = False) -> List[Dict[str, Any]]:
+    """The wards a guardian link counts for. The list holds a rider of unknown age too, who may be an adult answering for
+    their own horse: ``known_only`` leaves them out, as HLC_FEATURES=known_minor_guardians does for every caller. Each
+    age record is read on its own: one that says "unknown" never hides another that says minor."""
+    from core import hlc_features
+    if not known_only and not hlc_features.known_minors_only():
+        return guarded
+    from core.leasee_grants import _known_minor
+    return [m for m in guarded if await _known_minor(db, m.get("user_id"), barn_id)]
 
 
 async def _guardian_among(db, uid: str, guarded: List[Dict[str, Any]], scope: Optional[str]) -> bool:
@@ -149,16 +160,13 @@ async def guardian_of_minor_owner(db, user: Dict[str, Any], horse: Dict[str, Any
                                   guardian_scope: Optional[str] = None, known_only: bool = False) -> bool:
     """A verified guardian of a minor who owns the horse, through a guardian link that stands, whatever else this
     person is (a parent who also co-owns the horse is still the minor's guardian). Being named on the horse record
-    (guardian_user_id / guardian_user_ids) is never enough (founder B7-5; lead, 1 Nov 2026). The list holds a rider of
-    unknown age too; ``known_only`` leaves them out, as a person who may be an adult answers for their own horse."""
+    (guardian_user_id / guardian_user_ids) is never enough (founder B7-5; lead, 1 Nov 2026). ``known_only``: see
+    _wards_who_count."""
     uid = user.get("id")
     if not uid:
         return False
     guarded, _records, _people = await _minor_owners(db, horse, barn_id)
-    if known_only:  # each age record on its own: one that says "unknown" never hides another that says minor
-        from core.leasee_grants import _known_minor
-        guarded = [m for m in guarded if await _known_minor(db, m.get("user_id"), barn_id)]
-    return await _guardian_among(db, uid, guarded, guardian_scope)
+    return await _guardian_among(db, uid, await _wards_who_count(db, guarded, barn_id, known_only=known_only), guardian_scope)
 
 
 async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str, *, known_only: bool = False) -> List[str]:
@@ -167,6 +175,12 @@ async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str, *, known_on
     found as the message path finds them: any user field on the student profile (issue-login writes
     linked_user_id), a user account carrying the profile's id, or a rider row carrying it
     (minor_communication's rider fields)."""
+    return [h["id"] for h in await _ward_horses(db, user, barn_id)
+            if await guardian_of_minor_owner(db, user, h, barn_id, known_only=known_only)]
+
+
+async def _ward_horses(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
+    """The barn's horses owned by someone this person holds an active guardian link to, as candidates."""
     from core import leasee_grants as owners
     if not user.get("id") or not barn_id:
         return []
@@ -179,9 +193,37 @@ async def guardian_horse_ids(db, user: Dict[str, Any], barn_id: str, *, known_on
         {"_id": 0, "id": 1}).to_list(1000) if r.get("id")]
     named = names + records
     fields = list(owners.OWNER_FIELDS) + list(owners.OWNER_LIST_FIELDS)
-    candidates = await db.horses.find({"barn_id": barn_id, "$or": [{f: {"$in": named}} for f in fields]},
-                                      {"_id": 0}).sort("id", 1).to_list(1000)
-    return [h["id"] for h in candidates if await guardian_of_minor_owner(db, user, h, barn_id, known_only=known_only)]
+    return await db.horses.find({"barn_id": barn_id, "$or": [{f: {"$in": named}} for f in fields]},
+                                {"_id": 0}).sort("id", 1).to_list(1000)
+
+
+async def wards_waiting_on_an_age(db, user: Dict[str, Any], barn_id: str) -> List[Dict[str, Any]]:
+    """The wards whose horses this guardian would reach if an age were on file, so that a page can say why they don't.
+    Names only, never the horse: this ward may be an adult. Empty with the switch off, as nothing is held back then."""
+    from core import hlc_features, missing_ages, minor_safety
+    from core.leasee_grants import _known_minor
+    from core.rider_access import is_live_record
+    if not hlc_features.known_minors_only():
+        return []
+    waiting: Dict[str, Dict[str, Any]] = {}
+    for horse in await _ward_horses(db, user, barn_id):
+        if await owner_side_basis(db, user, horse, barn_id):
+            continue                                # a co-owner has this horse in front of them already
+        guarded, _records, _people = await _minor_owners(db, horse, barn_id)
+        for ward in guarded:
+            student_id = ward.get("student_profile_id")
+            if student_id in waiting or user.get("id") not in (ward.get("guardian_user_ids") or []):
+                continue
+            if await _known_minor(db, ward.get("user_id"), barn_id) \
+                    or not await guardian_stands_for_minor(db, user.get("id"), ward):
+                continue
+            profile = await db[minor_safety.STUDENT_PROFILE_COLLECTION].find_one({"id": student_id}, {"_id": 0}) or {}
+            if not is_live_record(profile):
+                continue                            # an ended record says nothing, and a date saved on it wouldn't either
+            waiting[student_id] = {"kind": missing_ages.KIND_STUDENT_PROFILE, "target_id": student_id, "relation": "guardian",
+                                   "name": profile.get("display_name") or profile.get("full_name") or "Your rider",
+                                   "can_add": missing_ages._missing(profile)}
+    return sorted(waiting.values(), key=lambda item: str(item["name"]).lower())
 
 
 async def guardian_ward_ids(db, user: Dict[str, Any]) -> Set[str]:
@@ -296,11 +338,22 @@ async def _minor_owners(db, horse: Dict[str, Any], barn_id: str
     return [m for m in minors if m.get("user_id") in current], minor_records, person_of
 
 
+async def stopped_as_a_minor(db, user: Dict[str, Any], barn_id: str) -> bool:
+    """A minor's own account doesn't act for a horse: their guardian does. The message path's list holds someone of unknown
+    age too. With the switch on the rule is the one for owner writes (leasee_grants.known_minor), or a person with no age
+    at all, whose guardian link no longer counts, would have nobody to act for them."""
+    from core import hlc_features
+    from core.minor_communication import resolve_minor_recipients
+    if hlc_features.known_minors_only():
+        from core.leasee_grants import known_minor
+        return await known_minor(db, user.get("id"), barn_id)
+    return bool(await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user.get("id")]))
+
+
 async def _require_owner_side(db, user, horse, barn_id) -> None:
     if not await speaks_for_horse(db, user, horse, barn_id):
         raise HTTPException(403, "Only the horse's owner or guardian can do this")
-    from core.minor_communication import resolve_minor_recipients
-    if await resolve_minor_recipients(db, barn_id=barn_id, user_ids=[user["id"]]):
+    if await stopped_as_a_minor(db, user, barn_id):
         raise HTTPException(403, "A minor's purchase is answered by their guardian")
 
 

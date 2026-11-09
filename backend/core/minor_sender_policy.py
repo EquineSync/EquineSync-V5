@@ -46,8 +46,8 @@ NOT_PERMITTED = {
     "message": ("Only trainers, and barn owners or managers who run a training program, can message a rider "
                 "under 18. You can message their guardian instead."),
 }
-HINT_OWNER = 'If you run a training program, turn on "Runs a training program" for your account in Staff.'
-HINT_STAFF_MANAGEMENT = 'If you run a training program, ask the barn owner to turn on "Runs a training program" for you in Staff.'
+HINT_OWNER = 'If you run a training program, turn on "Runs a training program" for your account in Settings.'
+HINT_STAFF_MANAGEMENT = 'If you run a training program, ask the barn owner to turn on "Runs a training program" for you in Settings.'
 
 
 def in_effect() -> bool:
@@ -140,16 +140,12 @@ def may_set(actor_id: str, actor_role: Optional[str], person_id: str, person_rol
 async def list_people(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
     """Barn management's view: each current owner, manager and admin, whether the setting is on, and
     whether this viewer may change it."""
+    from core.barn_members import member_ids
     from core.facility_maintenance import barn_principals
     actor_role = await role_here(db, barn_id, user)
     if actor_role not in MANAGEMENT_ROLES:
         raise HTTPException(403, "Only barn management sees who runs a training program.")
-    candidates = {r["id"] for r in await db.users.find({"barn_id": barn_id, "role": {"$in": sorted(MANAGEMENT_ROLES)}},
-                                                        {"_id": 0, "id": 1}).to_list(500) if r.get("id")}
-    candidates |= {r["user_id"] for r in await db.account_memberships.find(
-        {"account_type": "facility", "membership_status": "active", "role": {"$in": sorted(MANAGEMENT_ROLES)},
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500) if r.get("user_id")}
-    people = await barn_principals(db, barn_id, sorted(candidates))
+    people = await barn_principals(db, barn_id, await member_ids(db, barn_id, MANAGEMENT_ROLES))
     rows = {r["user_id"]: r for r in await db[COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).to_list(500)}
     out = []
     for uid, person in sorted(people.items(), key=lambda kv: (kv[1].get("name") or "", kv[0])):

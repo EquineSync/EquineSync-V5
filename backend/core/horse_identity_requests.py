@@ -131,21 +131,42 @@ async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[
 tell = _tell
 
 
-async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> None:
-    """The owner side, or barn management while there is no owner on file. A failed notice leaves the request standing."""
+async def _deciders(db, row: Dict[str, Any], horse: Dict[str, Any]) -> List[str]:
+    """The owner side, or barn management while there is no owner on file."""
     from core import barn_members
-    no_owner = authority.no_owner_on_file(horse)
-    people = await barn_members.member_ids(db, row["barn_id"], barn_scope.BARN_MANAGEMENT_ROLES) if no_owner else await owner_people(db, horse)
-    await _tell(db, barn_id=row["barn_id"], user_ids=people, exclude=[row.get("requester_user_id")], key=f"identity_request:{row['id']}",
-                event="horse_identity.requested", title=f"A change to {horse.get('name') or 'your horse'} is waiting for you",
-                summary=f"{row.get('requester_name') or 'The barn'} asked to change {_named(row)}.", horse_id=horse["id"], now=now,
-                minor_text=(f"A change to {horse.get('name') or 'your horse'} was asked for", "Your guardian decides this."))
+    if authority.no_owner_on_file(horse):
+        return await barn_members.member_ids(db, row["barn_id"], barn_scope.BARN_MANAGEMENT_ROLES)
+    return await owner_people(db, horse)
+
+
+def _reference(row: Dict[str, Any]) -> str:
+    """FF-06-R007: the request a notice is about, so the person can name it to the barn."""
+    return f" Request {row['id']}."
+
+
+async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> None:
+    """A failed notice leaves the request standing."""
+    await _tell(db, barn_id=row["barn_id"], user_ids=await _deciders(db, row, horse), exclude=[row.get("requester_user_id")],
+                key=f"identity_request:{row['id']}", event="horse_identity.requested",
+                title=f"A change to {horse.get('name') or 'your horse'} is waiting for you",
+                summary=f"{row.get('requester_name') or 'The barn'} asked to change {_named(row)}.{_reference(row)}", horse_id=horse["id"],
+                now=now, minor_text=(f"A change to {horse.get('name') or 'your horse'} was asked for", "Your guardian decides this."))
+
+
+async def tell_the_decider_it_was_withdrawn(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> None:
+    """FF-06-R007: whoever was asked to decide hears that there's nothing left to decide."""
+    await _tell(db, barn_id=row["barn_id"], user_ids=await _deciders(db, row, horse), exclude=[row.get("requester_user_id")],
+                key=f"identity_request:{row['id']}:withdrawn", event="horse_identity.withdrawn",
+                title=f"A change to {horse.get('name') or 'your horse'} was withdrawn",
+                summary=f"{row.get('requester_name') or 'The barn'} withdrew the request to change {_named(row)}, so there's nothing "
+                        f"to decide.{_reference(row)}", horse_id=horse["id"], now=now,
+                minor_text=(f"A change to {horse.get('name') or 'your horse'} was withdrawn", "Nothing changes."))
 
 
 async def tell_the_requester(db, row: Dict[str, Any], horse: Dict[str, Any], *, outcome: str, now: str) -> None:
     await _tell(db, barn_id=row["barn_id"], user_ids=[row.get("requester_user_id")], exclude=[], key=f"identity_request:{row['id']}:{outcome}",
                 event=f"horse_identity.{outcome}", title=f"Your change to {horse.get('name') or 'a horse'} was {OUTCOMES[outcome]}",
-                summary=f"The change to {_named(row)} was {OUTCOMES[outcome]}.", horse_id=horse["id"], now=now)
+                summary=f"The change to {_named(row)} was {OUTCOMES[outcome]}.{_reference(row)}", horse_id=horse["id"], now=now)
 
 
 def _named(row: Dict[str, Any]) -> str:

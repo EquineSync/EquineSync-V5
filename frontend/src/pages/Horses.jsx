@@ -91,12 +91,12 @@ export default function Horses() {
 
       {horses.length > 0 && (
         <Card hover={false} className="mb-6 !py-3 flex items-center gap-3">
-          <Search strokeWidth={1.5} className="w-4 h-4 text-equine-platinum/60" />
+          <Search strokeWidth={1.5} className="w-4 h-4 text-equine-inkMuted" />
           <input
             placeholder="Search by name, breed, discipline…"
             value={q} onChange={(e) => setQ(e.target.value)}
             data-testid="horse-search"
-            className="flex-1 bg-transparent outline-none text-equine-ivory placeholder:text-equine-platinum/40 py-1"
+            className="flex-1 bg-transparent outline-none text-equine-ivory placeholder:text-equine-inkMuted py-1"
           />
         </Card>
       )}
@@ -104,7 +104,7 @@ export default function Horses() {
       {horses.length === 0 ? (
         <Empty>
           <div className="font-display text-2xl text-equine-ivory mb-1">No horses yet</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add your first horse — or use guided setup to bulk-import via CSV.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add your first horse — or use guided setup to bulk-import via CSV.</div>
           <button onClick={() => setAddOpen(true)} data-testid="horses-empty-add" className="btn-primary inline-flex items-center gap-2">
             <Plus className="w-4 h-4" /> Add first horse
           </button>
@@ -121,7 +121,7 @@ export default function Horses() {
                 {h.photo_url ? (
                   <img src={h.photo_url} alt={h.name} className="w-full h-full object-cover group-hover:scale-[1.03] transition-transform duration-700" />
                 ) : (
-                  <div className="w-full h-full flex items-center justify-center text-equine-platinum/30 font-display text-5xl">
+                  <div className="w-full h-full flex items-center justify-center text-equine-inkMuted/30 font-display text-5xl">
                     {h.name?.[0]}
                   </div>
                 )}
@@ -137,7 +137,7 @@ export default function Horses() {
                 </div>
                 <div className="absolute bottom-3 left-4 right-4">
                   <div className="font-display text-2xl text-equine-ivory leading-none">{h.name}</div>
-                  <div className="text-[12px] text-equine-platinum/80 mt-1.5">
+                  <div className="text-[12px] text-equine-ink mt-1.5">
                     {[h.breed, h.age ? `${h.age}yrs` : null, h.height_hands ? `${h.height_hands}hh` : null]
                       .filter(Boolean).join(" · ")}
                   </div>
@@ -146,7 +146,7 @@ export default function Horses() {
               <div className="p-5">
                 <div className="flex justify-between items-center text-[12.5px]">
                   <span className="label-eyebrow">{h.discipline || "—"}</span>
-                  <span className="text-equine-platinum/60">{h.stall || "—"}</span>
+                  <span className="text-equine-inkMuted">{h.stall || "—"}</span>
                 </div>
                 <div className="mt-3 pt-3 hairline flex justify-between items-end">
                   <div>

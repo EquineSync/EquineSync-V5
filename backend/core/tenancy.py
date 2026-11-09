@@ -22,6 +22,13 @@ from typing import Any, Dict, Optional
 PRIMARY_BARN_ID = "primary"
 
 
+def current_barn_rows(horse: Dict[str, Any]) -> Dict[str, Any]:
+    """A horse's health rows in the barn it's at. After a move or a sale to another barn the old barn keeps its originals
+    under the same horse id and the new barn holds copies of what travels (horse_moves.carry_health_history), so a read
+    by horse id alone mixes both barns and shows each record twice."""
+    return {"horse_id": horse.get("id"), "barn_id": horse.get("barn_id")}
+
+
 def resolve_barn_id(user: Optional[Dict[str, Any]]) -> str:
     """Authoritative barn id for a user document.
 
@@ -150,11 +157,7 @@ def make_require_active_facility(db, get_current_user):
             if ((barn.get("dunning_read_only") or barn.get("dunning_restricted")) and not horse_owner
                     and request is not None and request.method not in ("GET", "HEAD", "OPTIONS")
                     and not _allowed_while_read_only(request)):
-                raise HTTPException(
-                    status_code=403,
-                    detail="This barn is read-only until the subscription payment is made. "
-                           "Viewing and exporting records still work.",
-                )
+                raise HTTPException(status_code=403, detail=READ_ONLY_DETAIL)
             return user
         if barn.get("dunning_restricted") and not horse_owner:
             raise HTTPException(
@@ -189,6 +192,7 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/notifications/digest/preview"),
     ("POST", "/api/notifications/weekly-recap/preview"),
     ("POST", "/api/inbox/gmail/search"),
+    ("POST", "/api/recovery-drafts/dispositions"),    # receipts for drafts already discarded: a find, nothing written
     # Customers keep paying the barn's and trainers' invoices (founder, C45, 2 Nov).
     ("POST", "/api/invoices/{invoice_id}/checkout"),
     ("POST", "/api/billing/trainer-invoices/{invoice_id}/checkout"),
@@ -200,7 +204,48 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
     ("POST", "/api/staff-portal/time-clock/clock-in"),
     ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
+    # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns,
+    # transfers for a minor owner and departures go ahead while the barn is read-only for nonpayment. Each route keeps
+    # its own check of who may act; this only stops the barn's nonpayment refusing it. The editor routes are the same
+    # create and cancel, as the owner's page sends them.
+    ("POST", "/api/horse-transfers"),
+    ("POST", "/api/horse-stays"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create"),
+    ("POST", "/api/horse-transfers/{transfer_id}/barn-approve"),
+    ("POST", "/api/horse-transfers/{transfer_id}/accept"),
+    ("POST", "/api/horse-transfers/{transfer_id}/cancel"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel"),
+    ("POST", "/api/horse-stays/{stay_id}/departure"),
+    ("POST", "/api/horse-stays/{stay_id}/finish"),
+    # The owner's page saves a private draft before it starts a transfer. routes/input_recovery.py opens these for the
+    # transfer editor's drafts only, as the gate can't see which editor a draft belongs to.
+    ("POST", "/api/recovery-drafts/open"),
+    ("PUT", "/api/recovery-drafts/{draft_id}"),
+    ("DELETE", "/api/recovery-drafts/{draft_id}"),
 })
+
+# The continuity group above (FF-07-R007), confirmed by the founder 8 Nov 22:29Z.
+HORSE_CONTINUITY_WHILE_READ_ONLY = frozenset(path for path in ALLOWED_WHILE_READ_ONLY
+                                             if path[1].startswith(("/api/horse-transfers", "/api/horse-stays"))
+                                             or path in {("POST", "/api/recovery-drafts/open"),
+                                                         ("PUT", "/api/recovery-drafts/{draft_id}"),
+                                                         ("DELETE", "/api/recovery-drafts/{draft_id}")})
+READ_ONLY_DETAIL = ("This barn is read-only until the subscription payment is made. "
+                    "Viewing and exporting records still work.")
+
+
+async def read_only_for(db, user: Dict[str, Any]) -> bool:
+    """The read-only gate's answer for this person, for a route the gate lets through but whose handler must narrow it:
+    the switch is on, their barn is past due, and they're neither a horse owner nor a platform admin in session."""
+    from core.dunning import read_only_enabled
+    from core.permissions import PLATFORM_ROLES, platform_role
+    if not read_only_enabled() or (user.get("role") or "").strip().lower() == "horse_owner":
+        return False
+    if platform_role(user) in PLATFORM_ROLES and _privileged_ok(user):
+        return False
+    barn_id = user.get("barn_id") or resolve_barn_id(user)
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1, "dunning_restricted": 1}) if barn_id else None
+    return bool(barn and (barn.get("dunning_read_only") or barn.get("dunning_restricted")))
 
 
 def _allowed_while_read_only(request) -> bool:

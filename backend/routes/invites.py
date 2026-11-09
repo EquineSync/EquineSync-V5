@@ -503,13 +503,25 @@ def build_router(
                     if await db.invites.find_one(barn_filter(user, {"email": parsed.email.lower(), "status": "pending"})): raise HTTPException(409, "An invitation is already pending. Review that invitation.")
                 elif not await db.invites.find_one({**_invite_scope(user, parsed.target_id), "status": "pending"}): raise HTTPException(404, "No current pending invitation found.")
             async def execute(parsed, request, user, context, base, request_id):
-                await preflight(parsed, user, context, base)
-                if action == "create": return await create_invite_with_link(parsed, request, user)
-                # Bind the exact reviewed snapshot, not a newer target read.
-                snapshot = await workspace.invitation_source(db, user)
-                if base != commands.version(snapshot): raise HTTPException(409, "Invitations changed. Review the current list before acting.")
-                target = next((row for row in snapshot if row.get("id") == parsed.target_id and row.get("status") == "pending"), None)
-                if not target: raise HTTPException(404, "No current pending invitation found.")
+                if action == "create":
+                    await preflight(parsed, user, context, base)
+                    return await create_invite_with_link(parsed, request, user)
+                # Only reads; a refusal here (another manager withdrew it, the list changed) saved nothing. Its text is
+                # stored on the receipt and shown, so a refusal added here must be fixed text naming no one.
+                try:
+                    await preflight(parsed, user, context, base)
+                    # Bind the exact reviewed snapshot, not a newer target read.
+                    snapshot = await workspace.invitation_source(db, user)
+                    if base != commands.version(snapshot): raise HTTPException(409, "Invitations changed. Review the current list before acting.")
+                    target = next((row for row in snapshot if row.get("id") == parsed.target_id and row.get("status") == "pending"), None)
+                    if not target: raise HTTPException(404, "No current pending invitation found.")
+                except HTTPException as refusal:
+                    if not 400 <= refusal.status_code < 500: raise
+                    from core.editor_commands import ModuleActionNotApplied
+                    raise ModuleActionNotApplied({"actor_id": user["id"], "barn_id": resolve_barn_id(user), "request_id": request_id,
+                        "action": action, "subject_id": context["subject_id"], "target_id": parsed.target_id,
+                        "effect": "not_recorded"}, refusal.detail) from refusal
+                # From here resend_invite and revoke_invite write and send mail, so any refusal in them stays held.
                 request.state.editor_invite_version = commands.version(target)
                 result = await (resend_invite(parsed.target_id, request, user) if action == "resend" else revoke_invite(parsed.target_id, request, user))
                 return {"id": parsed.target_id, **result}

@@ -19,7 +19,7 @@ FORMS = {
     "correction": {"field", "value", "reason", "evidence"},
     "reconcile": {"sourceId", "reason"},
     "passport": {"passport_number", "registry_name", "microchip_number", "issued_by", "document_url", "notes"},
-    "incident": {"level", "note", "resolution", "evKind", "evText"},
+    "incident": {"level", "note", "resolution", "evKind", "evText", "exTaskId", "exReason", "exSubstitute"},
     "stall_start": {"reason", "review_date", "turnout", "hand_walk_minutes", "restrictions_notes"},
     "stall_end": {"endReason", "outcome"},
     "task_evidence": {"files"},
