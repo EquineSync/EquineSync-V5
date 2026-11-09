@@ -184,3 +184,21 @@ def test_the_owner_picker_stops_saying_no_account_once_linked(client, isolated_a
     assert label() == "Pat Owner (no account yet)"
     assert _accept(client, _token(_invite(client))).status_code == 200
     assert label() == "Pat Owner"
+
+
+def test_an_invitation_claimed_by_another_request_meanwhile_links_nothing(client, isolated_app_database, monkeypatch):
+    """Condition 1, single use under a race: if another request claims the invitation after this one read it as
+    pending, the claim (filtered on pending) fails and this request links nothing."""
+    db = isolated_app_database
+    _world(db)
+    token = _token(_invite(client))
+    real = links.refuse_if_linked
+
+    async def claimed_meanwhile(app_db, record):
+        await app_db[links.COLLECTION].update_one({"owner_record_id": "own_rec", "status": links.PENDING},
+                                                  {"$set": {"status": links.ACCEPTED, "accepted_by_user_id": "other"}})
+        return await real(app_db, record)
+
+    monkeypatch.setattr(links, "refuse_if_linked", claimed_meanwhile)
+    assert _accept(client, token).status_code == 404
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
