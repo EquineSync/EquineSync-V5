@@ -334,7 +334,17 @@ export default function Signup() {
   const limitedAccess = !!enrollmentContext?.limitedAccess;
   // FD-30: a profile type decides the fields; the legacy enrollment ids keep theirs.
   const profileType = enrollmentContext && PROFILE_TYPE_BY_ID[enrollmentContext.id] ? enrollmentContext : null;
-  const needsBirthdate = !!profileType?.requiresBirthdate || form.role === "rider";
+  // IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every sign-up gives a date of birth; the server's
+  // profile-type catalog says whether it is on, and refuses a sign-up without one either way.
+  const [birthdateRequired, setBirthdateRequired] = useState(false);
+  useEffect(() => {
+    let alive = true;
+    api.get("/auth/signup/profile-types")
+      .then((r) => { if (alive) setBirthdateRequired(r.data?.birthdate_required === true); })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, []);
+  const needsBirthdate = birthdateRequired || !!profileType?.requiresBirthdate || form.role === "rider";
   const profileFields = useMemo(
     () => (profileType
       ? PROFILE_TYPE_PROFILE_FIELDS[profileType.id] || []
@@ -730,7 +740,11 @@ export default function Signup() {
                       className={inputCls}
                       data-testid="signup-birthdate"
                     />
-                    <div className="mt-1 text-[11.5px] text-white/45">Riders sign up directly only when over 18; younger riders join through a parent or guardian.</div>
+                    <div className="mt-1 text-[11.5px] text-equine-lavender" data-testid="signup-birthdate-hint">
+                      {birthdateRequired
+                        ? "Every account gives a date of birth. You sign up yourself only when you are 18 or over; anyone younger joins through a parent or guardian."
+                        : "Riders sign up directly only when over 18; younger riders join through a parent or guardian."}
+                    </div>
                   </Field>
                 )}
                 <Field label="Password" required full>

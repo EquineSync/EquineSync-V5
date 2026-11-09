@@ -291,6 +291,9 @@ def build_router(
                 {"_id": 0, "name": 1, "facility_type": 1},
             ) or {}
             inv["barn"] = barn
+            # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): the accept page asks every new account.
+            from core import signup_birthdate
+            inv["birthdate_required"] = signup_birthdate.enabled()
             return inv
 
         @router.post("/accept")

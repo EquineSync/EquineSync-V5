@@ -13,6 +13,7 @@ import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
 import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
+import BirthdateRequiredStep from "./BirthdateRequiredStep";
 import MissingAgesPrompt from "./MissingAgesPrompt";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
@@ -357,12 +358,12 @@ export default function AppShell() {
         </header>
 
         <MembershipBanners user={user} />
-        <RiderBirthdatePrompt />
+        {!user?.birthdate_required && <RiderBirthdatePrompt />}
         <MissingAgesPrompt />
         <ConnectionBanner />
 
         <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
-          <Outlet />
+          {user?.birthdate_required ? <BirthdateRequiredStep /> : <Outlet />}
         </main>
       </div>
     </div>
