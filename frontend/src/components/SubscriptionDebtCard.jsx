@@ -49,7 +49,7 @@ export default function SubscriptionDebtCard({ debt, loaded, nativeShell, busy, 
   const taxNote = debt.tax_at_checkout ? " Any tax is added at checkout." : "";
   const urls = debt.invoice_urls || [];
   return (
-    <Card hover={false} className="mb-6 border-equine-clay/40 bg-equine-clay/8" data-testid="subscription-debt-card">
+    <Card hover={false} className="mb-6 border-equine-clay/40 bg-equine-clay/10" data-testid="subscription-debt-card">
       <div className="flex items-start gap-4 flex-wrap">
         <div className="rounded-full bg-equine-clay/15 p-2 border border-equine-clay/30">
           <AlertTriangle className="w-4 h-4 text-equine-clay" />
