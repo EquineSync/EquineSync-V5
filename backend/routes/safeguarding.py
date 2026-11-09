@@ -10,7 +10,7 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import safeguarding as sg
-from core.horse_documents import VIEWER_OWNER, resolve_horse_for_reader
+from core.horse_documents import VIEWER_OWNER, VIEWER_PROVIDER, resolve_horse_for_reader
 
 
 class ProtectedReportIn(BaseModel):
@@ -87,6 +87,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/emergency-authorization")
     async def read_emergency_authorization(horse_id: str, user=Depends(get_current_user)):
         horse, viewer = await resolve_horse_for_reader(db, user, horse_id)
+        if viewer == VIEWER_PROVIDER:
+            # The owner who set it is named on the authorization: a provider's FD-27 owner_identity redaction hides that
+            # name here as on the horse (core/horse_ledger_grants.NESTED_REDACTIONS).
+            from core.provider_access import provider_grants, redact_for_grants
+            horse = redact_for_grants(horse, await provider_grants(db, user))
         return {"horse_id": horse["id"], "horse_name": horse.get("name"), "viewer": viewer, "can_edit": viewer == VIEWER_OWNER,
                 **sg.authorization_view(horse)}
 
