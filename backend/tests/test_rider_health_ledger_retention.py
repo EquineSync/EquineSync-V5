@@ -74,7 +74,8 @@ def test_only_events_no_longer_relied_on_for_seven_years_go_and_a_held_persons_s
                                            scope={"user_id": "rider-b"}, placed_by=SUPPORT))
     dry = asyncio.run(retention.run_retention_job(db, now=NOW, apply=False, actor=SUPER))
     ledger = dry["phases"]["legal_records_expired"]["collections"][rh.CONSENT_EVENTS]
-    assert (ledger["candidates"], ledger["held"], ledger["purged"]) == (3, 1, 2)
+    # candidates counts only unheld rows: the held row is left out of the batch and counted under held.
+    assert (ledger["candidates"], ledger["held"], ledger["purged"]) == (2, 1, 2)
     assert len(_ids(db)) == 5, "a dry run removes nothing"
 
     asyncio.run(retention.run_retention_job(db, now=NOW, apply=True, actor=SUPER))
