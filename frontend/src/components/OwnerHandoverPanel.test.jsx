@@ -428,3 +428,12 @@ test("when naming is held for now, the owner can still choose later, and no end 
   expect(screen.getByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeInTheDocument();
   expect(screen.getByTestId(`owner-handover-unnamed-${unnamedRow.id}`)).not.toHaveTextContent("set to end");
 });
+
+
+test("a reader who chose later while naming is held sees that, and nothing to press", async () => {
+  serve(unnamed({ can_name: false, chose_later: true, cannot_name_reason: "Naming a provider for this horse isn't available right now.", access_ends_on: null }));
+  show();
+  expect(await screen.findByTestId(`owner-handover-later-note-${unnamedRow.id}`)).toHaveTextContent("You chose to name one later.");
+  expect(screen.queryByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeNull();
+  expect(screen.queryByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeNull();
+});

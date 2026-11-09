@@ -442,6 +442,9 @@ async def settle_unnamed(db, row: Dict[str, Any], horse: Optional[Dict[str, Any]
         return row
     if await _raw_held(db, row, horse):
         return row
+    # Asked again: a handover pass that claimed or ended things since the first answer makes it nameable, not gone.
+    if await _no_premise(db, row, horse) != NO_PREDECESSOR:
+        return row
     await db[REQUESTS].update_one({"id": row["id"], "version": row.get("version"), "status": PENDING,
                                    "successor_user_id": None},
                                   {"$set": {"status": WITHDRAWN, "decided_at": _now().isoformat()}, "$inc": {"version": 1}})

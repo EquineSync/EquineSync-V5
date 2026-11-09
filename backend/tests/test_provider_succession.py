@@ -1331,8 +1331,8 @@ def name_one(client, uid, rid, provider=NEXT):
     return client.post(f"{MINE}/{rid}/name", headers=h(uid), json={"provider_user_id": provider})
 
 
-def unnamed(client):
-    return handover(client, successor_user_id=None)
+def unnamed(client, **over):
+    return handover(client, **{"successor_user_id": None, **over})
 
 
 def test_without_the_naming_switch_a_successor_is_still_required(client, isolated_app_database, enabled):
@@ -1754,13 +1754,34 @@ def test_a_departing_provider_hidden_for_now_holds_the_request_open_and_says_so(
     assert client.post(f"{MINE}/{mine['id']}/later", headers=h(OWNER)).status_code == 200      # they can quiet it
 
 
-def test_an_expired_grant_or_a_handover_already_taken_effect_holds_nothing_open(client, isolated_app_database, naming, staff):
+def test_an_expired_grant_holds_nothing_open_and_a_real_handover_leaves_a_hidden_provider_nameable(
+        client, isolated_app_database, naming, staff):
     db = seed(isolated_app_database)
-    unnamed(client)
+    unnamed(client, handover_on=today())
     db.users.update_one({"id": VET}, {"$set": {"role": "horse_owner"}})               # hidden from provider_grants
     db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"ends_at": "2026-01-02T00:00:00+00:00"}})
     bella = next(r for r in requests_for(client, OWNER) if r["horse_name"] == "Bella")
     assert bella["status"] == "withdrawn"                                          # ended on its own: nothing to hold
-    db.provider_successions.update_many({}, {"$set": {"status": "handed_over", "open_key": None}})
+    assert run(client)["handed_over"] == 1                                         # the real pass ends Duke's assignment
     duke = next(r for r in requests_for(client, OWNER2) if r["horse_name"] == "Duke")
-    assert duke["status"] == "withdrawn"                                           # taken effect: nothing "for now"
+    assert duke["status"] == "pending" and duke["can_name"] is True                # ended by the handover: nameable
+
+
+def test_a_pass_landing_mid_read_leaves_the_request_nameable(client, isolated_app_database, naming, monkeypatch):
+    from core import provider_succession as ps
+    db = seed(isolated_app_database)
+    unnamed(client, handover_on=today())
+    db.users.update_one({"id": VET}, {"$set": {"role": "horse_owner"}})               # hidden: the first answer is "none"
+    real, ran = ps._no_premise, []
+
+    async def racing(app_db, row, horse):
+        out = await real(app_db, row, horse)
+        if not ran:   # the daily pass lands right after the first answer
+            ran.append(await ps.run_handovers(app_db))
+        return out
+    monkeypatch.setattr(ps, "_no_premise", racing)
+    [bella] = [r for r in requests_for(client, OWNER) if r["horse_name"] == "Bella"]
+    assert ran and ran[0]["handed_over"] == 1
+    assert bella["status"] == "pending"                                            # not closed for good
+    monkeypatch.setattr(ps, "_no_premise", real)
+    assert next(r for r in requests_for(client, OWNER) if r["horse_name"] == "Bella")["can_name"] is True
