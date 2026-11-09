@@ -589,9 +589,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 await on_commit(session, correction, current)
             if updates and authority.enabled():
                 # After on_commit, so a request being accepted here is already closed and never goes stale itself.
+                changed_horse = {**current, **updates, **also}
                 staled = await requests.stale_on_change(db, current, [*updates, *also], by_user_id=user.get("id"),
-                                                        now=stamp, session=session)
-                changed_horse = current
+                                                        now=stamp, after=changed_horse, session=session)
             await db.horse_lifecycle_events.insert_one({
                 "id": new_id(), "barn_id": correction["barn_id"], "horse_id": horse_id,
                 "event_type": "horse.correction_applied" if updates else "horse.correction_recorded",

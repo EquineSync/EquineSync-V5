@@ -89,18 +89,23 @@ def requested_fields_changed(changed: Iterable[str]) -> List[str]:
 
 
 async def stale_on_change(db, horse: Dict[str, Any], changed: Iterable[str], *, by_user_id: Optional[str], now: str,
-                          session=None) -> List[Dict[str, Any]]:
+                          after: Optional[Dict[str, Any]] = None, session=None) -> List[Dict[str, Any]]:
     """Founder 14b: "If the underlying field changes while a request is pending, require renewed review before applying
     that request." A pending request about a detail that just changed goes stale now, not at accept, so nobody is left
-    waiting on a request that can no longer apply. Returns the requests it closed, for their requesters to be told."""
+    waiting on a request that can no longer apply. ``horse`` is the horse before the change and ``after`` after it: a
+    request goes stale only where the value it was asked against is no longer the value (a correction that restates
+    today's value changes nothing). Returns the requests it closed, for their requesters to be told."""
     fields = requested_fields_changed(changed)
     if not fields:
         return []
+    after = after if after is not None else horse
     rows = await db[COLLECTION].find({"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": PENDING,
                                       "fields": {"$in": fields}}, {"_id": 0}, session=session).to_list(LIST_LIMIT)
     staled = []
     for row in rows:
-        hit = sorted(set(row.get("fields") or []) & set(fields))
+        hit = sorted(set(row.get("fields") or []) & set(fields) & set(stale_fields(row, after)))
+        if not hit:
+            continue
         closed = await db[COLLECTION].update_one(
             {"id": row["id"], "status": PENDING},
             {"$set": {"status": STALE, "decided_at": now, "decided_by_user_id": by_user_id, "stale_fields": hit}},

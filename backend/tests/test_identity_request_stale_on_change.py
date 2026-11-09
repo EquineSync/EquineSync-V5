@@ -84,3 +84,44 @@ def test_which_details_a_stored_change_touches():
     assert requests.requested_fields_changed(["age_range", "date_of_birth_precision"]) == ["date_of_birth"]
     assert requests.requested_fields_changed(["breed", "updated_at", "profile_version"]) == ["breed"]
     assert requests.requested_fields_changed([]) == []
+
+
+def test_a_correction_that_restates_todays_value_leaves_the_request_waiting(client, isolated_app_database):
+    """Only a real change makes a request stale: a correction writing the value the request was asked against changes
+    nothing, so nobody is told it no longer applies."""
+    db = isolated_app_database
+    _seed(db, owner=None)
+    asked = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    restated = client.post("/api/horses/h_comet/corrections", json={"reason": "Registry", "updates": {"breed": "Morgan"}},
+                           headers=_admin())
+    assert restated.status_code == 200, restated.text
+    assert _status(db, asked)["status"] == "pending" and not _told_stale(db, asked)
+
+
+def test_acting_on_a_stale_request_says_so_with_its_fields(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    asked = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert _edit(client, {"breed": "Thoroughbred"}).status_code == 200
+    for path, headers in ((f"{URL}/requests/{asked}/accept", _owner()), (f"{URL}/requests/{asked}/withdraw", _trainer())):
+        refused = client.post(path, json={}, headers=headers)
+        assert refused.status_code == 409 and refused.json()["detail"]["code"] == "identity_request_stale", refused.text
+        assert refused.json()["detail"]["fields"] == ["breed"]
+
+
+def test_the_stale_notice_names_the_horse_as_it_is_now(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    asked = _rid(_ask(client, _trainer(), {"name": "Starlight"}))
+    assert _edit(client, {"name": "Comet II"}).status_code == 200
+    assert "Comet II" in _told_stale(db, asked)["title"]
+
+
+def test_with_the_switch_off_nothing_goes_stale(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, owner=None)
+    asked = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    monkeypatch.setenv("HLC_FEATURES", "")
+    assert client.post("/api/horses/h_comet/corrections", json={"reason": "Registry", "updates": {"breed": "Mustang"}},
+                       headers=_admin()).status_code == 200
+    assert _status(db, asked)["status"] == "pending"
