@@ -10,6 +10,7 @@ made it and their practice as they were then (14a, core/authorship.author_snapsh
 """
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from datetime import datetime, timezone
@@ -24,6 +25,9 @@ from core.provider_access import is_provider_user, require_provider_horse_access
 FEATURE = "provider_recommendations"
 COLLECTION = "provider_recommendations"
 OPEN, ACCEPTED, DECLINED, WITHDRAWN = "open", "accepted", "declined", "withdrawn"
+# A duplicate horse profile was merged into one that already had the same provider's open recommendation of this kind:
+# this one closed into that one (core/horse_merge_registry.KEYED_BY_HORSE; lead, 9 Nov 2026).
+MERGED = "merged"
 # What a provider may recommend. Barn staff carry out the first five, so barn management decides those too; exercise
 # and training are the owner side's alone, and the horse's trainer is told (lead, 9 Nov 2026, for 20a).
 KINDS = ("medication", "feed", "turnout", "handling", "restriction", "exercise", "training")
@@ -38,7 +42,7 @@ MEDICATION_REQUIRED = ("name", "dosage", "frequency")
 _DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 # The provider's own view: never the decision trail's people (a grant may hide who owns the horse).
 PROVIDER_FIELDS = ("id", "horse_id", "horse_name", "kind", "text", "medication", "status", "created_at", "decided_at",
-                   "withdrawn_at", "decline_explanation")
+                   "withdrawn_at", "decline_explanation", "merged_at")
 
 
 def enabled(env=None) -> bool:
@@ -147,5 +151,43 @@ async def withdraw(db, user: Dict[str, Any], recommendation_id: str) -> Dict[str
     if not row:
         raise HTTPException(404, "Recommendation not found")
     if not done.modified_count:
-        raise HTTPException(409, "This recommendation has already been decided or withdrawn.")
+        raise HTTPException(409, "This recommendation has already been decided, withdrawn or combined with another.")
     return provider_view(row)
+
+
+async def tell_merged(db, recommendation_id: str) -> None:
+    """After a horse merge closed this recommendation into the provider's open one on the kept horse: tell the provider,
+    once (a stable id), then mark it told. Only while the feature is on, since the page it points to is off otherwise;
+    until then it stays untold and the merge sweep (core/horse_merge_run.sweep) tells them once it is on."""
+    if not enabled():
+        return
+    row = await db[COLLECTION].find_one({"id": recommendation_id, "status": MERGED},
+                                        {"_id": 0, "provider_user_id": 1, "barn_id": 1, "kind": 1, "horse_name": 1,
+                                         "merged_into": 1})
+    if not row:
+        return
+    held = await db[COLLECTION].find_one({"id": row.get("merged_into")}, {"_id": 0, "horse_id": 1, "horse_name": 1}) or {}
+    kind = KIND_LABELS.get(row.get("kind"), "care").lower()
+    horse = held.get("horse_name") or row.get("horse_name") or "a horse"
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    now = _now()
+    notice_id = f"prec_merged_{recommendation_id}"
+    try:
+        await in_app_notices.insert_one(db, {
+            "_id": notice_id, "id": notice_id, "user_id": row.get("provider_user_id"), "barn_id": row.get("barn_id"),
+            "event_id": recommendation_id,
+            "event_type": "provider.recommendation.merged", "category": "providers",
+            "title": f"Two of your {kind} recommendations for {horse} were combined",
+            # Only what was true when the merge committed: the one it closed into may be decided or withdrawn by the time
+            # a late notice (the sweep) is read, so this never says it is still open.
+            "summary": (f"The barn merged a duplicate profile into {horse}'s. You already had an open {kind} "
+                        f"recommendation for {horse}, so the one on the duplicate was combined into it."),
+            "link": "/service-provider/recommendations", "link_label": "Open", "task_id": None,
+            "subject_horse_ids": [h for h in (held.get("horse_id"),) if h], "occurred_at": now, "read_at": None,
+            "created_at": now})
+    except DuplicateKeyError:
+        pass   # told already
+    except Exception:  # noqa: BLE001 - the close stands; the sweep tries again
+        logging.getLogger(__name__).exception("Merged-recommendation notice failed for %s", recommendation_id)
+        return
+    await db[COLLECTION].update_one({"id": recommendation_id, "merge_told": False}, {"$set": {"merge_told": True}})
