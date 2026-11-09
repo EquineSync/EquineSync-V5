@@ -426,6 +426,10 @@ def test_neither_side_accepts_once_the_period_is_over(client, db, switch, side):
 # ---------------------------------------------------------------- a start that has passed (lead, 9 Nov 2026, L3)
 
 START_PASSED = {"code": "start_passed", "message": "This hand-over's start date has passed. Send it again with a new date."}
+# Lead, 9 Nov 2026: a refusal names someone who can act, and the receiving trainer can't send a hand-over.
+START_PASSED_RECEIVING = {"code": "start_passed", "message": "This hand-over's start date has passed. Ask the owner or "
+                                                             "current trainer to send it again with a new date."}
+READS = {"owner": START_PASSED, "trainer": START_PASSED_RECEIVING}
 
 
 def _passed(monkeypatch, today="2099-01-02"):
@@ -450,7 +454,7 @@ def test_the_second_acceptance_is_refused_once_the_start_has_passed_and_the_old_
     halfway = ok(_trainer(client, new) if last == "owner" else decide(client, new, rid="tp-dec-first"))
     _passed(monkeypatch)
     late = decide(client, halfway, rid="tp-dec-late") if last == "owner" else _trainer(client, halfway, rid="tp-hd-late")
-    assert late.status_code == 409 and late.json()["detail"] == START_PASSED
+    assert late.status_code == 409 and late.json()["detail"] == READS[last]
     assert not _closed_as_passed(db, new["id"]).get(f"{last}_accepted_at")
     assert _running_untouched(db, old)
     # Sent again with a new date: the closed one no longer holds the horse's place in the program.
@@ -472,20 +476,62 @@ def test_a_first_acceptance_after_the_start_has_passed_closes_it(client, db, run
     new = ok(_hand(client, old, target, "trainer_tp"))["to"]   # neither side has agreed yet
     _passed(monkeypatch)
     late = decide(client, new, rid="tp-dec-late") if side == "owner" else _trainer(client, new, rid="tp-hd-late")
-    assert late.status_code == 409 and code(late) == "start_passed"
+    assert late.status_code == 409 and late.json()["detail"] == READS[side]   # each reader is told who can act
     row = _closed_as_passed(db, new["id"])
     assert not row.get("owner_accepted_at") and not row.get("trainer_accepted_at") and _running_untouched(db, old)
-    # A retry (the same request after a lost answer) says so again: no one decided it.
+    # A retry (the same request after a lost answer) says so again, in the same words: no one decided it.
     again = decide(client, new, rid="tp-dec-late") if side == "owner" else _trainer(client, new, rid="tp-hd-late")
-    assert again.status_code == 409 and again.json()["detail"] == START_PASSED
+    assert again.status_code == 409 and again.json()["detail"] == READS[side]
 
 
 def test_a_side_that_already_agreed_also_closes_it_once_the_start_has_passed(client, db, running, monkeypatch):
     old, target = running
     new = ok(_hand(client, old, target, "owner_tp"))["to"]   # the owner side agreed by sending
     _passed(monkeypatch)
-    assert code(decide(client, new, rid="tp-dec-again")) == "start_passed"
+    assert decide(client, new, rid="tp-dec-again").json()["detail"] == START_PASSED
     _closed_as_passed(db, new["id"])
+
+
+def test_a_retry_once_the_old_training_has_ended_says_so_rather_than_send_it_again(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    _passed(monkeypatch)
+    assert code(_trainer(client, new, rid="tp-hd-late")) == "start_passed"   # closed for its start
+    ok(client.post(f"/api/training-enrollments/{old['id']}/end", headers=h("owner_tp"), json={
+        "request_id": "tp-end-old", "version": old["version"], "effective_to": "2098-12-31", "reason": "Season over"}))
+    for retry in (decide(client, new, rid="tp-dec-stale"), _trainer(client, new, rid="tp-hd-late")):
+        assert retry.status_code == 409 and code(retry) == "handover_source_ended"
+
+
+def test_a_failed_lookup_of_who_may_send_it_gives_the_words_that_ask_not_a_500(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    _passed(monkeypatch)
+
+    async def failing(*args, **kwargs):
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(tp, "_handover_sender", failing)
+    late = decide(client, new, rid="tp-dec-late")
+    assert late.status_code == 409 and late.json()["detail"] == START_PASSED_RECEIVING
+
+
+@pytest.mark.parametrize("who", ["trainer_moving_it", "receiving_trainer_who_owns_it"])
+def test_a_receiving_trainer_who_may_send_it_is_told_to_send_it_again(client, db, running, monkeypatch, who):
+    # Words follow who may send it (_handover_sender), not which route they came by: a trainer moving the horse to
+    # another of their own programs is its current trainer too, and a receiving trainer may own it.
+    old, target = running
+    if who == "trainer_moving_it":
+        target = ok(program(client, rid="tp-prog-mine", name="Second program"))
+        reader = "trainer_tp"
+    else:
+        db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_2"]}})
+        reader = "trainer_2"
+    new = ok(_hand(client, old, target, "owner_tp" if who != "trainer_moving_it" else "trainer_tp"))["to"]
+    _passed(monkeypatch)
+    late = _trainer(client, new, user=reader, rid="tp-hd-late")
+    assert late.status_code == 409 and late.json()["detail"] == START_PASSED
+    again = _trainer(client, new, user=reader, rid="tp-hd-late")   # and on a retry
+    assert again.json()["detail"] == START_PASSED
 
 
 def test_a_hand_over_cannot_be_sent_to_start_in_the_past(client, db, running, monkeypatch):
