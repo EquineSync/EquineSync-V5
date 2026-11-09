@@ -708,6 +708,25 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_LESSON_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_lesson_notice_retry_loop())
 
+        # Founder 11c, PR C2: training hand-over notices still owed are retried, a bounded batch, with their fixed ids.
+        async def _handover_notice_retry_loop():
+            await asyncio.sleep(8 * 60)
+            while True:
+                try:
+                    from core.handover_notices import sweep as handover_notice_sweep
+                    handover_counts = await handover_notice_sweep(db)
+                    if handover_counts.get("sent"):
+                        logger.info("Hand-over notice retry sweep: %s", handover_counts)
+                    if handover_counts.get("failed") or handover_counts.get("stuck"):  # a write failed, or still owed after an earlier try
+                        runtime_state.mark_job_failure("handover_notice_retry")
+                except Exception:
+                    logger.exception("Hand-over notice retry sweep failed")
+                    runtime_state.mark_job_failure("handover_notice_retry")
+                await asyncio.sleep(15 * 60)
+
+        if os.environ.get("DISABLE_HANDOVER_NOTICE_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_handover_notice_retry_loop())
+
         # C73 (founder 3 Nov): each owner is told once that the barn holds standing care authority over the
         # horse's turnout time until they choose; a no-op unless the C72 turnout switches are on.
         async def _c73_owner_notice_loop():

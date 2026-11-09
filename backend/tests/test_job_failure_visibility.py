@@ -53,7 +53,7 @@ def test_every_loop_failure_handler_in_lifespan_reports_its_job():
     loop_handlers = re.findall(
         r'logger\.(?:exception|error)\("((?:[^"]*) (?:loop failed|loop iteration failed|sweep failed|crashed; restarting|exited unexpectedly; restarting\.))"\)\n(\s*)(\S.*)',
         LIFESPAN)
-    assert len(loop_handlers) == 31, [h[0] for h in loop_handlers]  # + payment_recovery (FF-34-R006), facility_authority_notice (C73), lesson_notice_retry (FF-15-R010), horse_merge_sweep (C81), sale_arrival_sweep, rider_health_purge_retry (FF-48-R005)
+    assert len(loop_handlers) == 32, [h[0] for h in loop_handlers]  # + payment_recovery (FF-34-R006), facility_authority_notice (C73), lesson_notice_retry (FF-15-R010), horse_merge_sweep (C81), sale_arrival_sweep, rider_health_purge_retry (FF-48-R005), handover_notice_retry (11c)
     for message, _indent, following in loop_handlers:
         assert re.fullmatch(r'runtime_state\.mark_job_failure\("([a-z_]+)"\)', following), message
     reported = set(re.findall(r'runtime_state\.mark_job_failure\("([a-z_]+)"\)', LIFESPAN))
