@@ -3,10 +3,8 @@
 Gated by the narrowest existing admin capability (`admin:access` = ``{"admin"}``).
 All endpoints are read-only operational/observability surfaces over the existing
 Phase 15.A–D collections (`subscriptions`, `subscription_invoices`,
-`billing_events`, `subscription_email_log`). The sole write is the
-role-elevation action, which is audited via `core.audit.record` with minimal
-metadata per the 15.E guardrail (`from_role`, `to_role`, `barn_id`,
-`created_barn`).
+`billing_events`, `subscription_email_log`). The role-elevation write that
+used to live here was removed (founder answer 14, 9 Nov 2026).
 
 Strict guardrails honoured:
 * No edits to `routes/subscriptions.py`, `routes/subscriptions_webhook_handlers.py`,
@@ -66,10 +64,6 @@ def _safe_regex(q: Optional[str]) -> Optional[str]:
     if not trimmed:
         return None
     return re.escape(trimmed)
-
-
-def _now_iso() -> str:
-    return datetime.now(timezone.utc).isoformat()
 
 
 def _stuck_threshold_minutes() -> int:
@@ -441,8 +435,8 @@ def build_router(*, db, get_current_user):
     @router.get("/admin/barns")
     async def list_barns(q: Optional[str] = Query(None, max_length=SEARCH_MAX_LEN),
                          user=Depends(get_current_user)):
-        """Tiny admin-only barn list. It fed the retired 'Grant facility access'
-        picker (removed 9 Nov 2026, founder answer 14). Read-only; returns up to 200 barns with id+name only. No PII.
+        """Tiny admin-only barn list (it fed the retired 'Grant facility access'
+        picker). Read-only; returns up to 200 barns with id+name only. No PII.
         """
         require_platform_role(user, *_PLATFORM_BILLING_READ)
         flt: Dict[str, Any] = {}
