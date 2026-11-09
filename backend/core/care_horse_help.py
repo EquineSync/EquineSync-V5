@@ -19,7 +19,11 @@ What it lists (Providers, 8 Nov 2026: four sources, read live):
   active FD-27 ``provider`` ledger grants on the horse. Nobody the owner removed is listed.
 
 Each entry is a name, the company or practice where one is recorded, and what they are to the horse. No phone number,
-email or address: whether those reach the owner side is undecided (Providers, 8 Nov), so nothing here shows them.
+email or address: whether those reach the owner side is undecided (Providers, 8 Nov), so nothing here shows them, and a
+name or company that holds one (an "@" or a run of digits, core.participant_inbox.safe_name's rule) is not shown.
+Only current accounts are listed (core.barn_members.person_is_current): not a deleted, closed, suspended, pending or
+rejected one. A minor is never named here: a minor owner's verified guardians are listed instead, and when none
+stands, the owner is left out. The horse in a disabled barn answers 404 to everyone.
 
 Behind ``CARE_HORSE_HELP_ENABLED``, off: the route is not mounted and the profile shows no Help.
 """
@@ -50,7 +54,9 @@ def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
 
 
 def _text(value: Any) -> Optional[str]:
-    return value.strip()[:200] if isinstance(value, str) and value.strip() else None
+    """Text a person may be shown by name: never one holding an email address or a phone number."""
+    from core.participant_inbox import safe_name
+    return safe_name(value, fallback=None) if isinstance(value, str) and value.strip() else None
 
 
 def _kind(category: Any) -> str:
@@ -66,22 +72,30 @@ async def _reader(db, user: Dict[str, Any], horse_id: str):
         grants = [g for g in await provider_grants(db, user) if g.get("horse_id") == horse_id]
         horse = await db.horses.find_one({"id": horse_id, "archived_at": {"$exists": False}}, {"_id": 0}) if grants else None
         here = [g for g in grants if horse and (not g.get("barn_id") or g.get("barn_id") == horse.get("barn_id"))]
-        if not here:
-            raise HTTPException(404, NOT_FOUND)
-        return horse, "provider", grant_redactions(here, horse_id, horse.get("barn_id"))
+        if here:
+            await _require_active_barn(db, horse)
+            return horse, "provider", grant_redactions(here, horse_id, horse.get("barn_id"))
+        # No grant here: a provider who owns the horse reads it as its owner, below.
     from core.care_item_instructions import speaks_for_horse
     from core.care_owner_requests import horse_for
     from core.provider_lessee_reads import is_active_lessee
     from core.tenancy import resolve_barn_id
     barn_id = resolve_barn_id(user)
     horse = await horse_for(db, user, barn_id, horse_id)   # this barn, not archived, never to someone removed (FD-27)
+    await _require_active_barn(db, horse)
     if await speaks_for_horse(db, user, horse, barn_id):
         return horse, "owner", []
     if barn_scope.is_barn_staff(user) and user.get("barn_id") == horse.get("barn_id"):
         return horse, "staff", []
-    if await is_active_lessee(db, user, horse):
+    if not is_provider_user(user) and await is_active_lessee(db, user, horse):
         return horse, "lessee", []
     raise HTTPException(404, NOT_FOUND)
+
+
+async def _require_active_barn(db, horse: Dict[str, Any]) -> None:
+    barn = await db.barns.find_one({"id": horse.get("barn_id")}, {"_id": 0, "status": 1}) or {}
+    if (barn.get("status") or "").strip().lower() == "disabled":
+        raise HTTPException(404, NOT_FOUND)   # as provider_access: nothing reaches a disabled barn
 
 
 async def _names(db, user_ids: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -89,8 +103,10 @@ async def _names(db, user_ids: List[str]) -> Dict[str, Dict[str, Any]]:
     ids = sorted({i for i in user_ids if isinstance(i, str) and i})
     if not ids:
         return {}
+    from core.barn_members import person_is_current
     rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, **{f: 0 for f in USER_SECRET_FIELDS}}).to_list(MAX_ROWS)
-    return {r["id"]: r for r in rows}
+    # Never a deleted, closed, suspended (account or role), pending or rejected account (core.barn_members).
+    return {r["id"]: r for r in rows if person_is_current(r)}
 
 
 def _person_name(person: Dict[str, Any]) -> Optional[str]:
@@ -105,23 +121,27 @@ async def _owners(db, horse: Dict[str, Any]) -> List[tuple]:
     ids = [horse.get(f) for f in OWNER_FIELDS]
     for field in OWNER_LIST_FIELDS:
         ids.extend(horse.get(field) or [])
+    from core.minor_communication import resolve_minor_recipients
     people = await people_behind(db, [i for i in ids if isinstance(i, str) and i])
-    return await hlc_notices.routed(db, barn_id=horse.get("barn_id"), user_ids=people)
+    minors = {m.get("user_id") for m in await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "",
+                                                                       user_ids=people)} if people else set()
+    # Who a notice reaches, less any minor: a list shown to others names a minor owner's guardians, never the minor.
+    return [(uid, as_guardian) for uid, as_guardian in await hlc_notices.routed(db, barn_id=horse.get("barn_id"),
+                                                                                user_ids=people)
+            if uid not in minors]
 
 
 async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Each provider of the horse once: {"user_id" or None, "kind", "name", "company"}."""
     from core import horse_ledger_grants as hlg
     removed = set(horse.get("removed_custodian_user_ids") or [])
-    barn = await db.barns.find_one({"id": horse.get("barn_id")}, {"_id": 0, "status": 1}) or {}
-    if (barn.get("status") or "").strip().lower() == "disabled":
-        return []   # as provider_access: nothing reaches a disabled barn
     rows = await db.horse_provider_assignments.find(
         {"horse_id": horse["id"], "status": "active"}, {"_id": 0}).to_list(MAX_ROWS)
     rows = [r for r in rows if not r.get("barn_id") or r.get("barn_id") == horse.get("barn_id")]
     catalog_ids = sorted({r["provider_id"] for r in rows if isinstance(r.get("provider_id"), str)})
     catalog = {c["id"]: c for c in await db.service_providers.find(
-        {"id": {"$in": catalog_ids}}, {"_id": 0, "id": 1, "name": 1, "business_name": 1, "company": 1,
+        {"id": {"$in": catalog_ids}, "status": {"$ne": "archived"}},   # as provider_access: an archived entry is no one's
+        {"_id": 0, "id": 1, "name": 1, "business_name": 1, "company": 1,
                                        "provider_user_id": 1, "user_id": 1, "linked_user_id": 1}
     ).to_list(MAX_ROWS)} if catalog_ids else {}
     grants = await db[hlg.COLLECTION].find(
@@ -143,8 +163,11 @@ async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
         if listed and not members:
             entries.append({"user_id": linked, "kind": kind, "name": _text(listed.get("name")), "company": company})
     names = await _names(db, [e["user_id"] for e in entries] + [g.get("grantee_user_id") for g in grants])
+    assigned = {e["user_id"] for e in entries if e.get("user_id")}
     for g in grants:
         uid = g.get("grantee_user_id")
+        if uid in assigned:
+            continue   # already listed by what they do for the horse
         entries.append({"user_id": uid, "kind": ROLE_KIND.get(str((names.get(uid) or {}).get("role") or "")
                                                                   .strip().lower(), "other"), "company": None})
     out, seen = [], set()
@@ -152,6 +175,8 @@ async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
         uid = e.get("user_id")
         if uid in removed:
             continue
+        if uid and uid not in names:
+            continue   # not a current account (deleted, suspended, pending), or no one
         person = names.get(uid) or {}
         name = _person_name(person) or e.get("name")
         company = e.get("company") or _text(person.get("business_name"))
@@ -174,7 +199,8 @@ async def help_list(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
             if name:
                 kind = "owner_guardian" if as_guardian else "owner"
                 items.append({"kind": kind, "label": LABELS[kind], "name": name, "company": None})
-    trainer_id = next((horse.get(f) for f in ("trainer_user_id", "trainer_id") if isinstance(horse.get(f), str)), None)
+    # trainer_id first, as horse_moves, care_lifecycle and community_help read it (a move writes trainer_id).
+    trainer_id = next((horse.get(f) for f in ("trainer_id", "trainer_user_id") if isinstance(horse.get(f), str)), None)
     removed = set(horse.get("removed_custodian_user_ids") or [])
     if trainer_id and trainer_id not in removed:
         trainer = await _names(db, [trainer_id])

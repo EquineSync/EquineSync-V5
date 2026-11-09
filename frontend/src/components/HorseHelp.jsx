@@ -7,7 +7,7 @@ import { api } from "../lib/api";
 // email). While CARE_HORSE_HELP_ENABLED is off the route is not there, so nothing shows.
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 
-export default function HorseHelp({ horseId }) {
+export default function HorseHelp({ horseId, className = "" }) {
   const [data, setData] = useState(null);
   const [open, setOpen] = useState(false);
   useEffect(() => {
@@ -24,8 +24,8 @@ export default function HorseHelp({ horseId }) {
   const items = data.items.filter((i) => text(i?.name));
   const listId = `horse-help-list-${horseId}`;
   return (
-    <div data-testid="horse-help">
-      <button type="button" className="btn-secondary" aria-expanded={open} aria-controls={listId}
+    <div className={className} data-testid="horse-help">
+      <button type="button" className="btn-secondary" aria-expanded={open} aria-controls={open ? listId : undefined}
               onClick={() => setOpen((v) => !v)} data-testid="horse-help-button">Help</button>
       {open && (
         <section id={listId} className="rounded-xl border border-equine-hairline bg-equine-card p-4 mt-2 space-y-2"

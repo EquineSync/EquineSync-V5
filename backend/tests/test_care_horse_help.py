@@ -35,7 +35,8 @@ def _world():
                       {"id": "trainer-1", "role": "trainer", "barn_id": "barn-1", "full_name": "Terry Trainer"},
                       {"id": "fay-1", "role": "farrier", "barn_id": "barn-1", "full_name": "Fay Farrier"},
                       {"id": "dee-1", "role": "service_provider", "barn_id": "barn-1", "full_name": "Dee Dentist"},
-                      {"id": "dan-1", "role": "service_provider", "barn_id": "barn-1", "full_name": "Dan Dentist"}]
+                      {"id": "dan-1", "role": "service_provider", "barn_id": "barn-1", "full_name": "Dan Dentist"},
+                      {"id": "vet-elsewhere", "role": "veterinarian", "barn_id": "barn-old", "full_name": "Old Vet"}]
     db.users.rows = [u for u in db.users.rows if not (u["id"] == "owner-1" and "full_name" not in u)]
     db.barns.rows.append({"id": "barn-1", "status": "active"})
     db.service_providers.rows.append({"id": "sp-1", "barn_id": "barn-1", "name": "Fay Farrier", "company": "Fay's Forge",
@@ -65,13 +66,6 @@ def _items(db, user):
 
 def _names(items):
     return [(i["kind"], i["name"]) for i in items]
-
-
-@pytest.fixture(autouse=True)
-def _quiet(monkeypatch):
-    async def routed(db, *, barn_id, user_ids, exclude=()):
-        return [(u, False) for u in user_ids if u not in exclude]
-    monkeypatch.setattr("core.hlc_notices.routed", routed)
 
 
 def test_the_switch_starts_off():
@@ -111,7 +105,8 @@ def test_a_company_or_practice_is_named_and_no_phone_or_email_is_ever_shown():
 
 def test_only_current_providers_where_the_horse_is_now():
     names = [n for _, n in _names(_items(_world(), MANAGER))]
-    assert "vet-elsewhere" not in str(names) and names.count("Dan Dentist") == 1  # the ended chiropractor row is gone
+    assert "Old Vet" not in names  # an assignment from a barn the horse left
+    assert names.count("Dan Dentist") == 1  # the ended chiropractor row is gone
 
 
 def test_nobody_the_owner_removed_is_listed_or_answered():
@@ -136,14 +131,74 @@ def test_a_stranger_and_another_barns_staff_get_404():
         assert _client(db, user).get(PATH).status_code == 404, user
 
 
-def test_a_disabled_barn_lists_no_providers():
+def test_a_disabled_barn_answers_404_to_everyone():
     db = _world()
     db.barns.rows[0]["status"] = "disabled"
-    assert [k for k, _ in _names(_items(db, MANAGER))] == ["owner", "trainer"]
+    for user in (MANAGER, OWNER, LESSEE, VET):
+        assert _client(db, user).get(PATH).status_code == 404, user["id"]
+
+
+def test_a_name_or_company_holding_an_email_or_phone_is_not_shown():
+    db = _world()
+    db.service_providers.rows.append({"id": "sp-9", "barn_id": "barn-1", "name": "drsmith@vetclinic.test 555-867-5309",
+                                      "company": "Call 555 867 5309"})
+    db.horse_provider_assignments.rows.append({"id": "hpa-9", "horse_id": "h-bella", "barn_id": "barn-1",
+                                               "category": "chiropractor", "status": "active", "provider_id": "sp-9"})
+    next(u for u in db.users.rows if u["id"] == "fay-1")["display_name"] = "fay@forge.test"
+    items = _items(db, MANAGER)
+    assert "@" not in str(items) and "867" not in str(items)
+    assert ("farrier", "Fay Farrier") in _names(items)  # her full name stands in for the email-shaped display name
+
+
+def test_deleted_suspended_and_pending_accounts_are_not_listed():
+    db = _world()
+    for uid, extra in (("dan-1", {"account_status": "deleted", "display_name": "Dan D."}),   # as account deletion writes
+                       ("dee-1", {"role_status": "suspended"}), ("vet-1", {"role_status": "pending_review"})):
+        next(u for u in db.users.rows if u["id"] == uid).update(extra)
+    names = [n for _, n in _names(_items(db, MANAGER))]
+    assert not {"Dan D.", "Dan Dentist", "Dee Dentist", "Val Vet"} & set(names)
+
+
+def test_an_archived_catalogue_entry_is_not_listed():
+    db = _world()
+    db.service_providers.rows.append({"id": "sp-old", "barn_id": "barn-1", "name": "Old Vet Practice", "status": "archived"})
+    db.horse_provider_assignments.rows.append({"id": "hpa-old2", "horse_id": "h-bella", "barn_id": "barn-1",
+                                               "category": "vet", "status": "active", "provider_id": "sp-old"})
+    assert "Old Vet Practice" not in [n for _, n in _names(_items(db, MANAGER))]
+
+
+def test_a_provider_with_an_assignment_and_a_grant_is_listed_once_by_what_they_do():
+    db = _world()
+    db[hlg.COLLECTION].rows.append({"id": "g-2", "horse_id": "h-bella", "barn_id": "barn-1", "grant_type": hlg.GRANT_TYPE,
+                                    "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_ACTIVE,
+                                    "grantee_user_id": "dee-1", "redactions": []})
+    dee = [k for k, n in _names(_items(db, MANAGER)) if n == "Dee Dentist"]
+    assert dee == ["dentist"]
+
+
+def test_a_provider_who_owns_a_horse_reads_it_as_its_owner():
+    db = _world()
+    vet_owner = {"id": "owner-1", "role": "veterinarian", "barn_id": "barn-1", "full_name": "Olive Owner"}
+    items = _items(db, vet_owner)
+    assert "owner" not in [k for k, _ in _names(items)] and items  # their own horse, without themselves
+
+
+def test_a_minor_owner_is_never_named_only_their_guardian(monkeypatch):
+    async def minors(db, *, barn_id, user_ids):
+        return [{"user_id": u} for u in user_ids if u == "owner-1"]
+    async def routed(db, *, barn_id, user_ids, exclude=()):
+        return [("owner-1", False), ("guardian-1", True)]   # guardian_copy: the minor kept, the guardian added
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", minors)
+    monkeypatch.setattr("core.hlc_notices.routed", routed)
+    db = _world()
+    db.users.rows.append({"id": "guardian-1", "role": "parent", "barn_id": "barn-1", "full_name": "Gwen Guardian"})
+    owners = [(k, n) for k, n in _names(_items(db, MANAGER)) if k.startswith("owner")]
+    assert owners == [("owner_guardian", "Gwen Guardian")]
 
 
 def test_a_minor_owners_verified_guardian_is_listed_in_their_place(monkeypatch):
     async def routed(db, *, barn_id, user_ids, exclude=()):
+        assert list(user_ids) == ["owner-1"]   # the owner record's own people go in
         return [("guardian-1", True)]
     monkeypatch.setattr("core.hlc_notices.routed", routed)
     db = _world()
