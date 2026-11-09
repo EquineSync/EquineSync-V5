@@ -1,6 +1,7 @@
 import React, { useRef, useState } from "react";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
+import ArenaRecurrencePreview from "./ArenaRecurrencePreview";
 
 // FF-19-R002 (FACILITY_FEATURES=arena_resources): each arena's booking mode
 // and limit come from its own record. The board says which arenas have none
@@ -94,6 +95,7 @@ export default function ArenaResourcesCard({ board, canManage, onSaved }) {
           {error && <div className="w-full text-[13px] text-equine-clay" role="alert">{error}</div>}
         </form>
       )}
+      {canManage && <ArenaRecurrencePreview arenas={board.resources.map((row) => row.name)} />}
     </Card>
   );
 }

@@ -1,0 +1,132 @@
+// FF-19-R007: a weekly booking is checked date by date before anyone books it; nothing is saved.
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+jest.mock("../lib/api", () => ({ api: { post: jest.fn() } }));
+import { api } from "../lib/api";
+import ArenaRecurrencePreview, { occurrenceStatus } from "./ArenaRecurrencePreview";
+import ArenaResourcesCard from "./ArenaResourcesCard";
+
+const ok = { start: "ok", end: "ok" };
+const clear = { state: "clear", overlaps: [], requires_review: false };
+const PRIVATE = { id: "b9", title: "Private lesson for Dana", status: "booked" };
+
+beforeEach(() => api.post.mockReset());
+
+const fill = () => {
+  const field = (name) => screen.getByLabelText(name);
+  fireEvent.change(field("Arena to check"), { target: { value: " Indoor " } });
+  fireEvent.change(field("Starts"), { target: { value: "09:00" } });
+  fireEvent.change(field("Ends"), { target: { value: "10:00" } });
+  fireEvent.change(field("From"), { target: { value: "2026-11-02" } });
+  fireEvent.change(field("Until"), { target: { value: "2026-11-16" } });
+  fireEvent.click(screen.getByLabelText("Mon"));
+};
+const submit = () => fireEvent.click(screen.getByRole("button", { name: "Check these dates" }));
+
+test.each([
+  [{ local_time: { start: "nonexistent", end: "ok" }, would_save: false, conflict: clear }, "critical", "Time doesn't exist"],
+  [{ local_time: { start: "ok", end: "ambiguous" }, would_save: false, conflict: clear }, "critical", "Time happens twice"],
+  [{ local_time: { start: "unreadable", end: "ok" }, would_save: false, conflict: clear }, "critical", "Time unreadable"],
+  [{ local_time: { ...ok, order: "local_time_order" }, would_save: false, conflict: clear }, "critical", "Ends before it starts"],
+  [{ local_time: ok, would_save: true, conflict: clear }, "success", "Would save"],
+  [{ local_time: ok, would_save: false, conflict: { state: "review_required", reason: "exclusive_or_capacity_conflict", overlaps: [PRIVATE] } }, "warning", "Needs review"],
+])("each date says in words what it would meet (%#)", (row, tone, label) => {
+  expect(occurrenceStatus(row)).toEqual(expect.objectContaining({ tone, label }));
+});
+
+test("the reason for a review is said without naming any other booking", () => {
+  const review = (conflict) => occurrenceStatus({ local_time: ok, would_save: false, conflict: { state: "review_required", ...conflict } }).text;
+  expect(review({ reason: "exclusive_or_capacity_conflict", overlaps: [PRIVATE, { ...PRIVATE, id: "b8" }] })).toBe("Overlaps 2 bookings in this arena.");
+  expect(review({ reason: "times_unknown", overlaps: [PRIVATE] })).toMatch(/times that can't be read/);
+  expect(review({ reason: "capacity_not_configured", overlaps: [PRIVATE] })).toBe("Shares the arena with 1 booking, but this arena has no limit set.");
+  expect(review({ reason: "exclusive_or_capacity_conflict", overlaps: [PRIVATE], capacity: { limit: 4, peak_count: 5, unknown_count: 0, requires_review: true } }))
+    .toBe("5 at once would be over this arena's limit of 4.");
+  expect(review({ reason: "exclusive_or_capacity_conflict", overlaps: [PRIVATE], capacity: { limit: 4, peak_count: 3, unknown_count: 1, requires_review: true } }))
+    .toMatch(/don't say how many riders/);
+  // The server's would_save decides: an allowed overlap that would save says so.
+  expect(occurrenceStatus({ local_time: ok, would_save: true, conflict: { state: "allowed_overlap", overlaps: [PRIVATE] } }).text)
+    .toBe("Shares the arena with 1 booking, which this arena allows.");
+});
+
+test("checking sends the pattern as entered, shows every date with its result, and never a booking's title", async () => {
+  api.post.mockResolvedValue({ data: {
+    occurrences: [
+      { date: "2026-11-02", local_time: ok, conflict: clear, would_save: true },
+      { date: "2026-11-09", local_time: ok, conflict: { state: "review_required", reason: "exclusive_or_capacity_conflict", overlaps: [PRIVATE], requires_review: true }, would_save: false },
+      { date: "2026-11-16", local_time: { start: "ambiguous", end: "ok" }, conflict: clear, would_save: false },
+    ],
+    count: 3, truncated: false, preview_limit: 60, timezone: "America/New_York", timezone_configured: true,
+  } });
+  render(<ArenaRecurrencePreview arenas={["Indoor"]} />);
+  fill();
+  fireEvent.change(screen.getByLabelText("If a time happens twice"), { target: { value: "later" } });
+  submit();
+  await screen.findByTestId("arena-recurrence-result");
+  expect(api.post).toHaveBeenCalledTimes(1);
+  expect(api.post).toHaveBeenCalledWith("/arena-resources/recurrence-preview", {
+    arena_name: "Indoor", start_time: "09:00", end_time: "10:00", weekdays: [0],
+    start_date: "2026-11-02", until_date: "2026-11-16", start_fold: "later", end_fold: "later",
+  });
+  expect(screen.getByTestId("arena-recurrence-summary")).toHaveTextContent("3 dates: 1 would save, 2 need attention. Times are America/New_York.");
+  expect(screen.getByTestId("arena-recurrence-2026-11-02")).toHaveTextContent("Monday 2026-11-02Would save");
+  expect(screen.getByTestId("arena-recurrence-2026-11-09")).toHaveTextContent("Needs reviewOverlaps 1 booking in this arena.");
+  expect(screen.getByTestId("arena-recurrence-2026-11-16")).toHaveTextContent("Time happens twice");
+  expect(screen.queryByText(/Dana/)).toBeNull();
+  expect(screen.getByText(/Nothing was saved/)).toBeInTheDocument();
+});
+
+test("no fold chosen sends none, so a repeated time is flagged rather than guessed", async () => {
+  api.post.mockResolvedValue({ data: { occurrences: [], count: 0, truncated: false, preview_limit: 60, timezone: "UTC", timezone_configured: false } });
+  render(<ArenaRecurrencePreview arenas={[]} />);
+  fill();
+  submit();
+  await screen.findByTestId("arena-recurrence-result");
+  expect(api.post.mock.calls[0][1]).toEqual(expect.objectContaining({ start_fold: null, end_fold: null }));
+  expect(screen.getByTestId("arena-recurrence-summary")).toHaveTextContent("No dates in that range fall on the days chosen. Times are UTC (barn timezone not set; using the default).");
+});
+
+test("with no day of the week chosen, nothing is sent", () => {
+  render(<ArenaRecurrencePreview arenas={[]} />);
+  fill();
+  fireEvent.click(screen.getByLabelText("Mon"));  // unchecked again
+  submit();
+  expect(screen.getByRole("alert")).toHaveTextContent("Choose at least one day of the week.");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("more dates than the preview shows says so; a refusal shows the server's reason", async () => {
+  api.post.mockResolvedValueOnce({ data: { occurrences: [{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true }],
+    count: 1, truncated: true, preview_limit: 60, timezone: "UTC", timezone_configured: true } });
+  render(<ArenaRecurrencePreview arenas={[]} />);
+  fill();
+  submit();
+  expect(await screen.findByTestId("arena-recurrence-truncated")).toHaveTextContent("Only the first 60 dates are shown.");
+  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: "until_date is before start_date." } } });
+  fireEvent.change(screen.getByLabelText("Until"), { target: { value: "2026-11-01" } });
+  expect(screen.queryByTestId("arena-recurrence-result")).toBeNull();  // the old result answered other fields
+  submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent("until_date is before start_date.");
+});
+
+test("an answer for fields changed since is dropped", async () => {
+  let answer;
+  api.post.mockImplementationOnce(() => new Promise((resolve) => { answer = resolve; }));
+  render(<ArenaRecurrencePreview arenas={[]} />);
+  fill();
+  submit();
+  expect(screen.getByRole("button", { name: "Checking..." })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Ends"), { target: { value: "11:00" } });
+  expect(screen.getByRole("button", { name: "Check these dates" })).toBeEnabled();
+  await act(async () => { answer({ data: { occurrences: [{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true }],
+    count: 1, truncated: false, preview_limit: 60, timezone: "UTC", timezone_configured: true } }); });
+  expect(screen.queryByTestId("arena-recurrence-result")).toBeNull();
+});
+
+test("the arena card offers the check to managers only", () => {
+  const board = { resources: [{ name: "Indoor", booking_mode: "exclusive", capacity_limit: null }], unconfigured_arenas: [], timezone: "UTC", timezone_configured: true };
+  const { rerender } = render(<ArenaResourcesCard board={board} canManage={false} />);
+  expect(screen.queryByTestId("arena-recurrence-preview")).toBeNull();
+  rerender(<ArenaResourcesCard board={board} canManage />);
+  expect(screen.getByTestId("arena-recurrence-preview")).toBeInTheDocument();
+  expect(document.querySelector("#arena-recurrence-arenas option").value).toBe("Indoor");
+});
