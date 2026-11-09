@@ -2,8 +2,9 @@
 
 Lead's reading: any active lessee, not only a lease with care rights; read-only, no new switch; it ends when the lease
 ends, and a pending or ended lease reads nothing. The given list is GET /horse-ledger/{id}/medications-given (behind
-CARE_OWNER_DOSE_LIST_ENABLED, as for the owner); the medication list is health.medications on the owner summary,
-the lessee's care screen (OwnerCareLedger).
+CARE_OWNER_DOSE_LIST_ENABLED, as for the owner). The medication list is GET /horse-ledger/{id}/lessee-medications, a
+lessee-only read (no switch: the medication list has none). The lead, 9 Nov: the two lists only, so a rider-role lessee
+still doesn't read the owner summary; both lists show on the rider's home (LeasedHorseMedications).
 Fake DB, no network, no Mongo.
 """
 from __future__ import annotations
@@ -12,10 +13,11 @@ import pytest
 
 from core import care_dose_list, care_note_release, leasee_grants
 from test_care_owner_dose_list import PATH, VISITOR, _dose, _items, _world
-from test_owner_sees_everything import OWNER, _client
+from test_owner_sees_everything import MANAGER, OWNER, _client
 from test_owner_side_lessee import LAPSED, LESSEE
 
 SUMMARY = "/api/horse-ledger/h-bella/owner-summary"
+MEDS = "/api/horse-ledger/h-bella/lessee-medications"
 # The lessee fixtures elsewhere hold the rider role; a lessee may hold any of leasee_grants.LESSEE_ROLES.
 OWNER_ROLE_LESSEE = {"id": "lessee-2", "role": "horse_owner", "barn_id": "barn-1", "email": "lou@x.test",
                      "full_name": "Lou Lessee"}
@@ -88,20 +90,39 @@ def test_the_given_list_stays_off_for_a_lessee_while_its_switch_is_off(monkeypat
     assert _client(db, LESSEE).get(PATH).status_code == 404
 
 
-# ---- The medication list (the owner summary's health section, the lessee's care screen) ----
+# ---- The medication list (a lessee-only read; the lead, 9 Nov: these two lists, not the owner summary) ----
 
-def test_an_active_lessee_reads_the_medication_list():
-    db = _leased_to(_world(), OWNER_ROLE_LESSEE, permitted_uses=["riding"])
-    r = _client(db, OWNER_ROLE_LESSEE).get(SUMMARY)
+def _with_author(db):
+    med = next(m for m in db.medications.rows if m["id"] == "med-1")
+    med.update({"created_by_user_id": "mgr-1", "created_by_name": "Mona Manager", "created_by": "mgr-1",
+                "created_at": "2026-09-01T08:00:00+00:00"})
+    return db
+
+
+@LESSEES
+def test_an_active_lessee_reads_the_medication_list(lessee):
+    db = _with_author(_leased_to(_world(), lessee, permitted_uses=["riding"]))
+    r = _client(db, lessee).get(MEDS)
     assert r.status_code == 200, r.text
-    meds = r.json()["visible_sections"]["health"]["medications"]
-    assert [(m["id"], m["name"], m["dosage"], m["frequency"]) for m in meds] == [("med-1", "Bute", "1g", "pm")]
+    body = r.json()
+    assert body["horse_id"] == "h-bella" and body["horse_name"] == "Bella"
+    assert body["items"] == [{"id": "med-1", "horse_id": "h-bella", "name": "Bute", "dosage": "1g", "frequency": "pm",
+                              "route": "oral", "prescribing_vet": "Vic"}]
+    assert "Mona" not in r.text and "mgr-1" not in r.text  # who entered it stays with the barn
 
 
+def test_the_medication_list_is_the_horses_current_barn_only():
+    db = _leased_to(_world(), LESSEE)
+    db.medications.rows.append({"id": "med-old", "horse_id": "h-bella", "barn_id": "barn-old", "name": "Old barn's"})
+    r = _client(db, LESSEE).get(MEDS)
+    assert r.status_code == 200 and [m["id"] for m in r.json()["items"]] == ["med-1"]
+
+
+@LESSEES
 @NOT_ACTIVE
-def test_a_lease_that_is_not_active_reads_no_medication_list(lease):
-    db = _leased_to(_world(), OWNER_ROLE_LESSEE, **lease)
-    r = _client(db, OWNER_ROLE_LESSEE).get(SUMMARY)
+def test_a_lease_that_is_not_active_reads_no_medication_list(lessee, lease):
+    db = _leased_to(_world(), lessee, **lease)
+    r = _client(db, lessee).get(MEDS)
     assert r.status_code == 404 and "Bute" not in r.text
 
 
@@ -109,5 +130,18 @@ def test_a_lease_that_is_not_active_reads_no_medication_list(lease):
 def test_a_stranger_reads_no_medication_list(stranger):
     db = _world()
     db.users.rows.append(dict(stranger))
-    r = _client(db, stranger).get(SUMMARY)
+    r = _client(db, stranger).get(MEDS)
     assert r.status_code == 404 and "Bute" not in r.text
+
+
+def test_the_lessee_read_is_for_lessees_only():
+    # The owner and the barn read the list where they already do (the owner summary, the ledger).
+    for person in (OWNER, MANAGER):
+        assert _client(_world(), person).get(MEDS).status_code == 404, person["role"]
+
+
+def test_a_rider_role_lessee_still_does_not_read_the_owner_summary():
+    # The lead, 9 Nov: the two lists only. Whether a lessee reads the whole summary whatever their role is the
+    # founder's question; until then a rider-role lessee reads it as before.
+    db = _leased_to(_world(), LESSEE)
+    assert _client(db, LESSEE).get(SUMMARY).status_code == 404

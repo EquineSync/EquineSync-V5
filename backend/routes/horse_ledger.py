@@ -2433,6 +2433,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
         page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, days=days, limit=limit)
         return _scrub_strings(page)
 
+    # Founder answer 11 (9 Nov 2026 07:56Z): an active lessee may see the horse's medication list. The lead's ruling:
+    # that list and the given list only, whatever the account's role, so a lessee reads this rather than the owner
+    # summary. The fields are the medication record's own, as the owner reads them; who entered it stays with the barn.
+    _LESSEE_MEDICATION_FIELDS = ("id", "horse_id", "name", "dosage", "route", "frequency", "start_date", "end_date",
+                                 "prescribing_vet", "notes", "times")
+
+    @router.get("/horse-ledger/{horse_id}/lessee-medications")
+    async def lessee_medications(horse_id: str, user=Depends(get_current_user)):
+        """The medication list of a horse the reader leases. Only an active lease reads it (pending, ended, revoked or
+        past its end: 404, as for anyone else); the owner and the barn read the list where they already do."""
+        horse = await _load_horse_or_404(horse_id, user)
+        if not await is_active_lessee(db, user, horse):
+            raise HTTPException(404, "Horse not found")
+        rows = await db.medications.find(barns_rows(horse), {"_id": 0}).sort("created_at", -1).to_list(200)
+        items = [{k: row[k] for k in _LESSEE_MEDICATION_FIELDS if k in row} for row in rows]
+        return _scrub_strings({"horse_id": horse["id"], "horse_name": horse.get("name"), "items": items})
+
     @router.patch("/horse-ledger/{horse_id}/alerts/{alert_id}")
     async def patch_alert(horse_id: str, alert_id: str,
                           body: Dict[str, Any],

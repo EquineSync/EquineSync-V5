@@ -131,6 +131,23 @@ function AlertRow({ a, showNotes }) {
   );
 }
 
+// The given list alone, for a lessee's home (founder answer 11, 9 Nov 2026: an active lessee sees the medication given
+// list; LeasedHorseMedications). The same rows and rules as on the owner's care page; the server decides who reads it.
+export function MedicationsGiven({ horseId, title = "Medication and supplements given" }) {
+  const clears = useRef([]);
+  const read = useCareRead(() => clears.current.forEach((clear) => clear()), horseId);
+  const [doses, reloadDoses, clearDoses] = useList(read, horseId, "medications-given", { days: 30, limit: 50 });
+  clears.current = [clearDoses];
+  if (!horseId) return null;
+  return (
+    <Section title={title} testid={`lessee-medications-given-${horseId}`} state={doses} reload={reloadDoses}
+      empty="No medication or supplements are recorded for this horse in the last 30 days."
+      more="Not every dose from the last 30 days is shown here: these are the latest.">
+      {(doses.rows || []).map((d) => <DoseRow key={d.id} d={d} />)}
+    </Section>
+  );
+}
+
 export default function OwnerCareRecords({ horseId }) {
   const clears = useRef([]);
   const read = useCareRead(() => clears.current.forEach((clear) => clear()), horseId);
