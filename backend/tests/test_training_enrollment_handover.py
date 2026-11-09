@@ -18,6 +18,7 @@ REFUSED = "Only the horse's owner or its current trainer can hand over this trai
 MINOR = ("A minor can't hand over this training as an owner. Ask your guardian, or ask the barn to correct the age on "
          "file if it's wrong.")
 TRAINER_ONLY = "Only the trainer of the program it moves to accepts or declines this hand-over."
+OWNER_ONLY = "Only the horse's owner accepts or declines its training program."
 
 
 @pytest.fixture
@@ -247,7 +248,57 @@ def test_a_closed_owner_account_cannot_accept_a_hand_over(client, db, running):
     new = ok(_hand(client, old, target, "trainer_tp"))["to"]
     db.users.update_one({"id": "owner_tp"}, {"$set": {"account_status": "closed"}})
     refused = decide(client, new, rid="tp-dec-closed")
-    assert refused.status_code in (401, 403) and not _row(db, new["id"]).get("owner_accepted_at")
+    assert refused.status_code == 403 and refused.json()["detail"] == OWNER_ONLY
+    assert not _row(db, new["id"]).get("owner_accepted_at")
+
+
+def test_an_owner_record_person_or_an_owner_with_no_age_on_file_accepts_a_hand_over(client, db, running, person):
+    old, target = running
+    person("record_person", "horse_owner")
+    db.owners.insert_one({"id": "rec_tp", "barn_id": BARN, "full_name": "Record family", "user_id": "record_person"})
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "rec_tp"}})
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    assert ok(decide(client, new, rid="tp-dec-rec", user="record_person"))["owner_accepted_at"]
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_tp"}})
+    db.users.update_one({"id": "owner_tp"}, {"$set": {"minor_status": None}})   # signup records no age (C26)
+    third = ok(program(client, rid="tp-prog-c", user="trainer_2", name="Hacking program"))
+    other = ok(_hand(client, old, third, "trainer_tp", rid="tp-ho-noage"))["to"]
+    assert ok(decide(client, other, rid="tp-dec-noage"))["owner_accepted_at"]
+
+
+def test_a_minor_owners_guardian_accepts_a_hand_over_the_trainer_sent_and_the_minor_cannot(client, db, switch, person):
+    person("kid_tp", "horse_owner", minor_status="minor_13_to_17")
+    person("parent_tp", "parent")
+    db.student_profiles.insert_one({"id": "stu_kid", "barn_id": BARN, "full_name": "Kid", "birthdate": "2011-05-01",
+                                    "minor_status": "minor_13_17", "user_id": "kid_tp", "status": "lesson_ready",
+                                    "created_at": "2026-09-01T00:00:00+00:00"})
+    linked = client.post("/api/student-profiles/stu_kid/guardian-links", headers=h("manager_tp"),
+                         json={"guardian_user_id": "parent_tp", "relationship": "parent", "is_primary": True})
+    assert linked.status_code in (200, 201), linked.text
+    db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dapple", "owner_id": "kid_tp"})
+    old = ok(propose(client, ok(program(client)), horse="h4"))
+    db.training_enrollments.update_one({"id": old["id"]}, {"$set": {"state": "accepted"}})   # as a guardian's acceptance would
+    target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    minor = decide(client, new, rid="tp-dec-kid", user="kid_tp")
+    assert minor.status_code == 403 and minor.json()["detail"] == OWNER_ONLY
+    assert ok(decide(client, new, rid="tp-dec-parent", user="parent_tp"))["owner_accepted_at"]
+
+
+@pytest.mark.parametrize("change", ["sold", "closed"])
+def test_the_owners_agreement_lapses_if_they_no_longer_own_it_when_the_trainer_accepts(client, db, running, change):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    if change == "sold":
+        db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_other"}})
+    else:
+        db.users.update_one({"id": "owner_tp"}, {"$set": {"account_status": "closed"}})
+    waiting = ok(_trainer(client, new))
+    assert waiting["state"] == "proposed" and waiting["trainer_accepted_at"] and not waiting["owner_accepted_at"]
+    assert _running_untouched(db, old) and _row(db, new["id"])["owner_accepted_by_user_id"] is None
+    if change == "sold":   # the new owner agrees, and it finishes
+        assert ok(decide(client, waiting, rid="tp-dec-new-owner", user="owner_other"))["state"] == "accepted"
+        _finished(db, old, new["id"])
 
 
 def test_the_receiving_trainers_side_checks_the_body(client, db, running):
@@ -285,15 +336,18 @@ def test_ending_the_old_training_closes_its_waiting_hand_overs(client, db, runni
     assert code(_trainer(client, waiting)) == "not_proposed"
 
 
-def test_a_hand_over_whose_old_training_already_ended_cannot_be_accepted(client, db, running):
+@pytest.mark.parametrize("side", ["owner", "trainer"])
+def test_a_hand_over_whose_old_training_already_ended_is_refused_and_closed(client, db, running, side):
     old, target = running
     waiting = ok(_hand(client, old, target, "trainer_tp"))["to"]
-    # Ended before this change, so nothing closed the hand-over: each side's acceptance refuses it.
+    # Ended before this change (or between a send's read and its insert), so nothing closed the hand-over yet.
     db.training_enrollments.update_one({"id": old["id"]}, {"$set": {"state": "ended", "effective_to": "2026-11-20"}})
-    for stale in (decide(client, waiting, rid="tp-dec-half"), _trainer(client, waiting)):
-        assert stale.status_code == 409 and code(stale) == "handover_source_ended"
+    stale = decide(client, waiting, rid="tp-dec-half") if side == "owner" else _trainer(client, waiting)
+    assert stale.status_code == 409 and code(stale) == "handover_source_ended"
     row = _row(db, waiting["id"])
-    assert row["state"] == "proposed" and not row.get("owner_accepted_at") and not row.get("trainer_accepted_at")
+    assert row["state"] == "ended" and row["live_key"] == "closed" and row["end_reason"] == tp.HANDOVER_STALE
+    assert not row.get("owner_accepted_at") and not row.get("trainer_accepted_at")
+    assert ok(propose(client, target, rid="tp-enr-freed", user="trainer_2", effective_from="2027-02-01"))["state"] == "proposed"
 
 
 # ---------------------------------------------------------------- dates, terms and the program

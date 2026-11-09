@@ -468,12 +468,18 @@ async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) 
     te = _te()
     row = await _enrollment(db, user, enrollment_id)
     horse = await _horse(db, user, row["horse_id"])
-    if not _is_owner(user, horse):
+    handover = bool(row.get("handover_from_enrollment_id"))
+    if handover:
+        # A hand-over's owner side is decided by whoever may send one as owner (``_owner_agrees``), so a hand-over
+        # sent for a guardian's or an owner record's horse can finish. The rule for other proposals moves with D1.
+        if not await _owner_agrees(db, user, horse):
+            raise HTTPException(403, "Only the horse's owner accepts or declines its training program.")
+    elif not _is_owner(user, horse):
         raise HTTPException(403, "Only the horse's owner accepts or declines its training program.")
     decision = body.get("decision")
     if decision not in ("accept", "decline"):
         raise HTTPException(422, "decision must be accept or decline.")
-    if not await billing_age.eligible(db, user):
+    if not handover and not await billing_age.eligible(db, user):
         raise HTTPException(403, "Accepting or declining a training commitment needs a current adult account.")
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["decide", body])):
         return await _respond(db, user, enrollment_id)
@@ -492,13 +498,9 @@ async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) 
     state = ACCEPTED if decision == "accept" else DECLINED
     changes = {"$set": {"state": state, "decided_at": te._now(), "decided_by_user_id": user.get("id"),
                         **({"live_key": "closed"} if state == DECLINED else {})}}
-    if state == ACCEPTED and row.get("handover_from_enrollment_id"):
+    if state == ACCEPTED and handover:
         # The owner's half of a hand-over (``_handover_accept``). Read from the row, not the switch, so a hand-over
-        # sent while the switch was on can still finish, and never leaves two trainers. Accepting one ends training,
-        # so a closed account is refused here as ending would refuse it.
-        from core.barn_members import person_is_current  # call time: harnesses stub core modules
-        if not person_is_current(user):
-            raise HTTPException(403, "Only the horse's owner accepts or declines its training program.")
+        # sent while the switch was on can still finish, and never leaves two trainers.
         await _handover_accept(db, user, row, body, "owner", "decide")
     else:
         await _versioned(db, ENROLLMENTS, row, body, "decide", user, changes)
@@ -581,16 +583,23 @@ HANDOVER_MINOR = ("A minor can't hand over this training as an owner. Ask your g
                   "on file if it's wrong.")
 
 
+async def _owner_agrees(db, user, horse: Dict[str, Any]) -> bool:
+    """May agree to a hand-over as the horse's owner now: current here, and acting as its owner (named, owner record,
+    or a minor owner's guardian; known minors only, founder C26), as ending asks (``_may_end_owner_or_trainer``)."""
+    from core import leasee_grants
+    from core.barn_members import person_is_current  # call time: harnesses stub core modules
+    return bool(user) and person_is_current(user) and await leasee_grants.acts_as_owner(db, user, horse)
+
+
 async def _handover_sender(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> str:
     """``owner`` or ``trainer``: the same two people who may end it (``_may_end_owner_or_trainer``).
 
     The owner side is asked first: a trainer who also owns the horse chooses the new terms as its owner, so their
     hand-over needs no further owner acceptance (founder 11c: the owner accepts "unless originally the granted access
     was sent from owner")."""
-    from core import leasee_grants
     from core.barn_members import person_is_current  # call time: harnesses stub core modules
     current = person_is_current(user)
-    if current and await leasee_grants.acts_as_owner(db, user, horse):
+    if await _owner_agrees(db, user, horse):
         return "owner"
     if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
         return "trainer"
@@ -631,11 +640,14 @@ HANDOVER_STALE = "The training it would hand over from has ended."
 async def _close_pending_handovers(db, source: Dict[str, Any], session=None) -> None:
     """Close the hand-overs still waiting on ``source``, which has just stopped running: none can finish now, and
     each would otherwise keep the horse's live place in its program."""
-    now = _te()._now()
     query = {"barn_id": source["barn_id"], "handover_from_enrollment_id": source["id"], "state": PROPOSED}
-    await db[ENROLLMENTS].update_many(query, {
-        "$set": {"state": ENDED, "ended_from_state": PROPOSED, "live_key": "closed", "end_reason": HANDOVER_STALE,
-                 "ended_at": now, "updated_at": now}, "$inc": {"version": 1}}, session=session)
+    await db[ENROLLMENTS].update_many(query, _stale_update(), session=session)
+
+
+def _stale_update() -> Dict[str, Any]:
+    now = _te()._now()
+    return {"$set": {"state": ENDED, "ended_from_state": PROPOSED, "live_key": "closed", "end_reason": HANDOVER_STALE,
+                     "ended_at": now, "updated_at": now}, "$inc": {"version": 1}}
 
 
 async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], side: str, op: str) -> None:
@@ -647,11 +659,24 @@ async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], 
         raise te._changed("already_accepted", "This side has already accepted the hand-over. It waits for the other side.")
     source = await db[ENROLLMENTS].find_one({"barn_id": row["barn_id"], "id": row["handover_from_enrollment_id"]}, {"_id": 0})
     if not source or source["state"] != ACCEPTED:
+        # It can never finish now; close it so it stops holding the horse's live place in its program.
+        await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"], "state": PROPOSED},
+                                         _stale_update())
         raise te._changed("handover_source_ended", "The training this hands over from has already ended.")
     ends = _handover_end(source, row["effective_from"])
     now = te._now()
     sets = {f"{side}_accepted_at": now, f"{side}_accepted_by_user_id": user.get("id")}
-    if not row.get(("trainer" if side == "owner" else "owner") + "_accepted_at"):
+    finishes = bool(row.get(("trainer" if side == "owner" else "owner") + "_accepted_at"))
+    if finishes and side == "trainer":
+        # The owner's agreement stands only while whoever gave it still may: the horse may have been sold, their
+        # account closed or a guardian link lapsed. If not, the trainer's agreement is kept and it waits for the owner.
+        # (The other way round, the owner's acceptance asks that the receiving trainer is still current.)
+        agreed_by = await db.users.find_one({"id": row.get("owner_accepted_by_user_id")}, {"_id": 0})
+        horse = await db.horses.find_one({"id": row["horse_id"], "barn_id": row["barn_id"]}, {"_id": 0})
+        if not (agreed_by and horse and await _owner_agrees(db, agreed_by, horse)):
+            sets.update({"owner_accepted_at": None, "owner_accepted_by_user_id": None})
+            finishes = False
+    if not finishes:
         await _versioned(db, ENROLLMENTS, row, body, op, user, {"$set": sets})
         return
     sets.update({"state": ACCEPTED, "decided_at": now, "decided_by_user_id": user.get("id")})
