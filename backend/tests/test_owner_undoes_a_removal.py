@@ -129,8 +129,19 @@ def test_an_undo_cut_short_after_its_claim_is_finished_by_undoing_again(_quiet_a
     assert "trainer-1" in fd27._horse(db)["removed_custodian_user_ids"]
     assert _undo(db, rid).status_code == 200
     assert "trainer-1" not in (fd27._horse(db).get("removed_custodian_user_ids") or [])
-    # Finishing tells nobody again: everyone was told when it was first undone.
-    assert not [n for n in db.notifications.rows if n.get("event_type") == "custodian_removal.undone"]
+    # The first pass stopped before anyone was told, so finishing tells them now.
+    assert [n["user_id"] for n in db.notifications.rows if n.get("event_type") == "custodian_removal.undone"] == ["trainer-1"]
+
+
+def test_finishing_an_undo_already_told_tells_nobody_twice(_quiet_audit, switch_on):
+    db = fd27._db()
+    rid, _ = _removed(db)
+    _row(db, rid)["status"] = "undone"
+    db.notifications.rows.append({"id": "n-first", "user_id": "trainer-1", "event_id": rid,
+                                  "event_type": "custodian_removal.undone"})
+    assert _undo(db, rid).status_code == 200
+    assert "trainer-1" not in (fd27._horse(db).get("removed_custodian_user_ids") or [])
+    assert [n["id"] for n in db.notifications.rows if n.get("event_type") == "custodian_removal.undone"] == ["n-first"]
 
 
 def test_another_approved_removal_of_the_same_person_keeps_them_off(_quiet_audit, switch_on):
@@ -240,3 +251,14 @@ def test_the_editor_command_refuses_before_its_receipt_with_the_switch_off(_requ
         assert await db.registered_editor_command_receipts.count_documents({}) == 0
         assert "trainer" in (await db.horses.find_one({"id": "horse"}))[hlg.REMOVED_FIELD]
     run_db(check)
+
+
+def test_a_row_approved_before_the_role_was_stored_reads_the_successors_account(_quiet_audit, switch_on):
+    """No successor_role on an older row: the successor's own account says whether care passed to a trainer, so a trainer
+    the barn assigned again isn't cleared."""
+    db = fd27._db()
+    rid, _ = _removed(db)
+    _row(db, rid).pop("successor_role", None)
+    fd27._horse(db)["trainer_id"] = "trainer-1"
+    assert _undo(db, rid).status_code == 200
+    assert fd27._horse(db)["trainer_id"] == "trainer-1"

@@ -615,11 +615,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # A guardian who was the custodian removed, or took over, leaves it to someone else, as with approving.
         if await hlg.recused_from_removal(db, user, horse, row, row.get("successor_user_id")):
             raise HTTPException(403, hlg.REMOVAL_RECUSAL)
-        finishing = row.get("status") == hlg.REMOVAL_UNDONE   # an undo cut short: everyone was told the first time
         try:
             updated = await hlg.undo_removal(db, row=row, owner=user, horse=horse, request=request)
         except hlg.RemovalConflict as exc:
             raise HTTPException(409, str(exc)) from None
+        # Finishing an undo cut short tells nobody twice, but only where the first pass got as far as telling them: it
+        # can stop after its claim and before any notice.
+        finishing = bool(await db.notifications.find_one({"event_id": removal_id, "event_type": "custodian_removal.undone"},
+                                                         {"_id": 0, "id": 1}))
         name = horse.get("name") or "a horse"
         target = row.get("target_user_id")
         after = await db.horses.find_one({"id": horse_id}, {"_id": 0, **hlg.FENCE_FIELDS}) or {}
