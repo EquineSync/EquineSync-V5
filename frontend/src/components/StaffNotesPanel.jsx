@@ -101,37 +101,37 @@ export default function StaffNotesPanel({ horseId, userId, role, className = "" 
     <Card id="staff-notes" className={className} data-testid="staff-notes">
       <div className="label-eyebrow mb-1">Staff only</div>
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><LockKeyhole className="w-5 h-5 text-equine-lilac" /> Staff notes (the owner never sees these)</h3>
-      <p className="text-[12.5px] text-equine-platinum/60 mt-1 mb-3">Care notes are the owner's to read. Write here only what the barn keeps from the owner.</p>
-      {state.failed && <div className="mb-3"><p className="text-[13px] text-equine-platinum/70" role="status">Staff notes could not be loaded. They are not shown, not missing.</p>
-        <button type="button" className="text-[13px] text-equine-lilac" onClick={load}>Try loading staff notes again</button></div>}
+      <p className="text-[12.5px] text-equine-inkMuted mt-1 mb-3">Care notes are the owner's to read. Write here only what the barn keeps from the owner.</p>
+      {state.failed && <div className="mb-3"><p className="text-[13px] text-equine-inkMuted" role="status">Staff notes could not be loaded. They are not shown, not missing.</p>
+        <button type="button" className="text-[13px] text-equine-ink underline" onClick={load}>Try loading staff notes again</button></div>}
       {state.rows && <form onSubmit={write} className="mb-4 space-y-2" data-testid="staff-note-form">
         <label className="block"><div className="label-eyebrow mb-1.5">New staff note</div>
           <textarea className={input} rows={2} maxLength={2000} value={draft} disabled={busy} onChange={(e) => setDraft(e.target.value)} data-testid="staff-note-text" /></label>
         <button type="submit" className="btn-primary disabled:opacity-40" disabled={busy || !draft.trim()} data-testid="staff-note-save">Save staff note</button>
       </form>}
       <p className={message ? "text-[13px] text-equine-ivory mb-3" : "sr-only"} role="status" data-testid="staff-note-message">{message}</p>
-      {state.rows && state.rows.length === 0 && <p className="text-[13px] text-equine-platinum/60" role="status">No staff notes for this horse.</p>}
+      {state.rows && state.rows.length === 0 && <p className="text-[13px] text-equine-inkMuted" role="status">No staff notes for this horse.</p>}
       {(state.rows || []).map((note) => (
         <div key={note.id} className="py-3 hairline" data-testid={`staff-note-${note.id}`}>
           {editing?.id === note.id ? (
             <div className="space-y-2">
-              {editing.current && <div className="text-[13px] text-equine-platinum/80" data-testid="staff-note-current">
+              {editing.current && <div className="text-[13px] text-equine-inkMuted" data-testid="staff-note-current">
                 <span className="label-eyebrow">Now reads ({editing.current.written_by?.name || "barn staff"}'s note, changed {fmtDateTime(editing.current.updated_at)})</span>
                 <p className="text-equine-ivory whitespace-pre-wrap">{editing.current.text}</p></div>}
               <label className="block"><span className="sr-only">Edit staff note</span>
                 <textarea className={input} rows={2} maxLength={2000} value={editing.text} disabled={busy} onChange={(e) => setEditing({ ...editing, text: e.target.value })} data-testid="staff-note-edit-text" /></label>
               <div className="flex gap-3 text-[13px]">
-                <button type="button" className="text-equine-lilac disabled:opacity-40" disabled={busy || !editing.text.trim()} onClick={() => saveEdit(note)}>Save changes</button>
-                <button type="button" className="text-equine-platinum/70" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
+                <button type="button" className="text-equine-ink underline disabled:opacity-40" disabled={busy || !editing.text.trim()} onClick={() => saveEdit(note)}>Save changes</button>
+                <button type="button" className="text-equine-inkMuted" disabled={busy} onClick={() => setEditing(null)}>Cancel</button>
               </div>
             </div>
           ) : <p className="text-equine-ivory text-[13.5px] whitespace-pre-wrap">{note.text}</p>}
-          <div className="text-[12.5px] text-equine-platinum/60 mt-0.5 flex flex-wrap gap-x-3">
+          <div className="text-[12.5px] text-equine-inkMuted mt-0.5 flex flex-wrap gap-x-3">
             <span>{note.written_by?.name || "Barn staff"} · {fmtDateTime(note.created_at)}{note.version > 1 ? " · edited" : ""}</span>
             {mayChange(note) && editing?.id !== note.id && <>
-              <button type="button" className="text-equine-lilac" disabled={busy} aria-label={`Edit the staff note from ${fmtDateTime(note.created_at)}`}
+              <button type="button" className="text-equine-ink underline" disabled={busy} aria-label={`Edit the staff note from ${fmtDateTime(note.created_at)}`}
                 onClick={() => setEditing({ id: note.id, text: note.text, version: note.version, current: null })}>Edit</button>
-              <button type="button" className="text-equine-lilac" disabled={busy} aria-label={`Archive the staff note from ${fmtDateTime(note.created_at)}`}
+              <button type="button" className="text-equine-ink underline" disabled={busy} aria-label={`Archive the staff note from ${fmtDateTime(note.created_at)}`}
                 onClick={() => archive(note)}>Archive</button>
             </>}
           </div>

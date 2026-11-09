@@ -13,7 +13,7 @@ import { StatusPill } from "./Primitives";
 import { can } from "../lib/permissions";
 import { authorizationSummary } from "./EmergencyVetAuthorizationCard";
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory focus:border-equine-lilac outline-none text-[13.5px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[13.5px]";
 const when = (iso) => (iso ? `${fmtDate(iso)} ${fmtTime(iso)}` : "");
 const humanize = (v) => String(v || "").replace(/_/g, " ");
 // backend/core/barn_scope.BARN_STAFF_ROLES
@@ -141,7 +141,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         {(data.evidence || []).length === 0 ? <div className="text-[13px] text-equine-inkMuted mb-2">No evidence recorded.</div>
           : (data.evidence || []).map((e) => (
             <div key={e.id} className="py-1.5 hairline text-[13px]" data-testid={`incident-evidence-${e.id}`}>
-              <div className="text-equine-ivory">{e.kind === "link" ? <a href={e.url} target="_blank" rel="noreferrer" className="text-equine-lilac break-all">{e.url}</a> : e.kind === "document" ? `Document ${e.document_id}` : e.text}</div>
+              <div className="text-equine-ivory">{e.kind === "link" ? <a href={e.url} target="_blank" rel="noreferrer" className="text-equine-ink underline break-all">{e.url}</a> : e.kind === "document" ? `Document ${e.document_id}` : e.text}</div>
               <div className="text-[12px] text-equine-inkMuted">{e.recorded_by_name} · {when(e.recorded_at)} · {String(e.sha256 || "").slice(0, 10)}…{data.preserved_at && !preservedIds.has(e.id) ? " · after the seal" : ""}</div>
             </div>
           ))}
@@ -164,23 +164,23 @@ export default function IncidentDetail({ incidentId, onChanged }) {
         {(data.safety_stops || []).map((stop) => (
           <div key={stop.id} className="py-1.5 hairline text-[13px]" data-testid={`incident-safety-stop-${stop.id}`}>
             <span className="text-equine-ivory">Safety stop on the {stop.subject_type === "rider" ? "rider" : "horse"}</span>
-            <span className="text-equine-platinum/55"> · {humanize(stop.status)}</span>
-            {stop.reason && <div className="text-equine-platinum/70">{stop.reason}</div>}
+            <span className="text-equine-inkMuted"> · {humanize(stop.status)}</span>
+            {stop.reason && <div className="text-equine-inkMuted">{stop.reason}</div>}
           </div>
         ))}
-        {(data.care_exceptions || []).length === 0 ? <div className="text-[13px] text-equine-platinum/60 mb-2">No care recorded as stopped.</div>
+        {(data.care_exceptions || []).length === 0 ? <div className="text-[13px] text-equine-inkMuted mb-2">No care recorded as stopped.</div>
           : (data.care_exceptions || []).map((ex) => (
             <div key={ex.id} className="py-1.5 hairline text-[13px]" data-testid={`incident-care-exception-${ex.id}`}>
               <span className="text-equine-ivory">{humanize(ex.category) || "Care"} not done</span>
-              <span className="text-equine-platinum/55"> · {when(ex.at)}</span>
+              <span className="text-equine-inkMuted"> · {when(ex.at)}</span>
               {!ex.stands && <span className="ml-1"><StatusPill tone="neutral">record changed since</StatusPill></span>}
-              <div className="text-equine-platinum/70">{ex.reason}</div>
-              {ex.substitute_action && <div className="text-equine-platinum/70">Done instead: {ex.substitute_action}</div>}
+              <div className="text-equine-inkMuted">{ex.reason}</div>
+              {ex.substitute_action && <div className="text-equine-inkMuted">Done instead: {ex.substitute_action}</div>}
             </div>
           ))}
         {!resolved && canEvidence && isBarnStaff && data.horse_id && (
           <div className="mt-2 space-y-2" data-testid="incident-care-exception-form">
-            {openTasks.length === 0 ? <div className="text-[12.5px] text-equine-platinum/60">No open care for {data.horse_name || "this horse"}.</div> : <>
+            {openTasks.length === 0 ? <div className="text-[12.5px] text-equine-inkMuted">No open care for {data.horse_name || "this horse"}.</div> : <>
               <select disabled={editor.busy || editor.pending || editor.locked} value={exTaskId} onChange={(e) => setExTaskId(e.target.value)} data-testid="incident-care-exception-task" className={input} aria-label="Care the incident stopped">
                 <option value="">Choose the care it stopped</option>
                 {openTasks.map((t) => <option key={t.id} value={t.id}>{t.title || humanize(t.category)} · {when(t.scheduled_at)}</option>)}
@@ -190,7 +190,7 @@ export default function IncidentDetail({ incidentId, onChanged }) {
               <button type="button" disabled={!exTaskId || !exReason.trim() || busy === "care_exception" || editor.disabled}
                 onClick={() => act("care_exception", () => editor.execute("care_exception", { task_id: exTaskId, reason: exReason, substitute_action: exSubstitute || null }).then((done) => { if (done) { setExTaskId(""); setExReason(""); setExSubstitute(""); setTasksRead((n) => n + 1); } return done; }), "Recorded as not done")}
                 className="btn-secondary text-[12.5px]" data-testid="incident-care-exception-submit">Record as not done</button>
-              <div className="text-[11.5px] text-equine-platinum/50">This closes the task as not done. It doesn't change a medication or care plan.</div>
+              <div className="text-[11.5px] text-equine-inkMuted">This closes the task as not done. It doesn't change a medication or care plan.</div>
             </>}
           </div>
         )}

@@ -66,7 +66,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
     catch { toast.error("Could not withdraw"); }
   };
 
-  const input = "w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[13px] text-equine-silver focus:border-equine-lilac outline-none";
+  const input = "w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[13px] text-equine-silver placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none";
 
   return (
     <Card hover={false} className={`mb-10 ${className}`} data-testid="guardian-contact-restrictions">
@@ -102,13 +102,13 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
         </div>
       </form>
       <div className="label-eyebrow mb-2">Active · {active.length}</div>
-      {active.length === 0 && <div className="text-[12.5px] text-equine-platinum/60 mb-3">No active requests.</div>}
+      {active.length === 0 && <div className="text-[12.5px] text-equine-inkMuted mb-3">No active requests.</div>}
       {active.map((r) => (
         <div key={r.id} className="flex items-center justify-between py-2 border-t border-equine-graphite/30 text-[13px]" data-testid={`restriction-${r.id}`}>
           <div>
             <span className="text-equine-ivory">{nameOf(r.student_profile_id)}</span>
             {" · "}{r.scope === "adult" ? `no contact from ${adultName(r.adult_user_id)}` : "no contact from the barn"}
-            {r.reason && <div className="text-[11.5px] text-equine-platinum/60">{r.reason}</div>}
+            {r.reason && <div className="text-[11.5px] text-equine-inkMuted">{r.reason}</div>}
           </div>
           <div className="flex items-center gap-2">
             <StatusPill tone="warning">active</StatusPill>
@@ -117,7 +117,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
         </div>
       ))}
       {withdrawn.length > 0 && (
-        <div className="mt-3 text-[11.5px] text-equine-platinum/60" data-testid="restrictions-withdrawn">
+        <div className="mt-3 text-[11.5px] text-equine-inkMuted" data-testid="restrictions-withdrawn">
           {withdrawn.length} withdrawn request{withdrawn.length > 1 ? "s" : ""} kept on record.
         </div>
       )}
