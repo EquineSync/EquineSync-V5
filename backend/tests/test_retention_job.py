@@ -355,7 +355,7 @@ def test_a_user_hold_keeps_that_persons_own_audit_rows_whatever_barn_they_sit_un
     db.seed("audit_log", [
         # The held person acted (filed under the platform barn since #1299).
         {"id": "al-actor", "ts": ancient, "barn_id": PLATFORM_AUDIT_BARN_ID, "actor_user_id": "u-held",
-         "action": "rider_health.updated", "resource_type": "rider_health", "resource_id": "rh-1"},
+         "action": "rider_health.data.delete", "resource_type": "rider_health", "resource_id": "rh-1"},
         # Someone acted on the held person's account.
         {"id": "al-subject", "ts": ancient, "barn_id": "barn-1", "actor_user_id": "u-admin",
          "action": "user.role_changed", "resource_type": "user", "resource_id": "u-held"},

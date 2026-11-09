@@ -148,9 +148,10 @@ _USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by",
 
 # Audit rows name their person differently: ``actor_user_id`` is who acted,
 # and a ``resource_type`` of "user" with ``resource_id`` is who was acted on.
-# Without these a user hold never covered that person's audit trail, and
-# since #1299 rows written with no barn sit under the platform barn, so a
-# barn hold does not cover them either. Rows that name a person only by
+# Without these a user hold never covered that person's audit trail. Rows
+# written with no barn (and, since #1299, every rider-health audit row)
+# sit under the platform barn, so a barn hold does not cover them
+# either. Rows that name a person only by
 # ``actor_email`` (failed and locked logins) are not matched: see
 # docs/DATA_RETENTION_JOB.md section 3.
 _AUDIT_USER_FIELDS = ("actor_user_id",)
