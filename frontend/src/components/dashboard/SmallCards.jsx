@@ -15,14 +15,14 @@ export const OperationsCard = ({ summary }) => (
     </div>
     <div className="text-equine-inkMuted text-sm">
       <Row label="Lessons today" value={summary?.lessons_today ?? 0} />
-      <Row label="Owner requests" value={summary?.pending_service_requests ?? 0} accent="amber" />
+      <Row label="Owner requests" value={summary?.pending_service_requests ?? 0} />
       <Row label="Feed tasks remaining" value={summary?.feed_pending ?? 0} />
       <Row label="Stall rest horses" value={summary?.stall_rest ?? 0} accent="clay" last />
     </div>
   </Card>
 );
 
-const ACCENTS = { ivory: "text-equine-ivory", amber: "text-equine-clay", clay: "text-equine-clay" };
+const ACCENTS = { ivory: "text-equine-ivory", clay: "text-equine-clay" };
 
 const Row = ({ label, value, accent = "ivory", last = false }) => (
   <div className={`flex justify-between py-2.5 ${last ? "" : "hairline"}`}>

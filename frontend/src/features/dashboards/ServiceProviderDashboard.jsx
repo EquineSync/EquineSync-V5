@@ -122,10 +122,10 @@ function ProviderWorkspace() {
 
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-5 mb-10">
             <Stat label="Active Grants" value={counts.active_grants || 0} caption="Explicit horse access" icon={Stethoscope} testid="provider-stat-grants" />
-            <Stat label="Shared Horses" value={counts.shared_horses || 0} caption="Grant-scoped only" accent="ice" icon={HeartPulse} testid="provider-stat-horses" />
-            <Stat label="Vet Records" value={counts.recent_vet_records || 0} caption="Provider-safe context" accent="sage" icon={Stethoscope} testid="provider-stat-vet" />
-            <Stat label="Farrier Records" value={counts.recent_farrier_records || 0} caption="Provider-safe context" accent="lilac" icon={CalendarDays} testid="provider-stat-farrier" />
-            <Stat label="Visit Notes" value={counts.visit_notes || 0} caption="Provider-authored" accent="amber" icon={FileText} testid="provider-stat-notes" />
+            <Stat label="Shared Horses" value={counts.shared_horses || 0} caption="Grant-scoped only" icon={HeartPulse} testid="provider-stat-horses" />
+            <Stat label="Vet Records" value={counts.recent_vet_records || 0} caption="Provider-safe context" icon={Stethoscope} testid="provider-stat-vet" />
+            <Stat label="Farrier Records" value={counts.recent_farrier_records || 0} caption="Provider-safe context" icon={CalendarDays} testid="provider-stat-farrier" />
+            <Stat label="Visit Notes" value={counts.visit_notes || 0} caption="Provider-authored" icon={FileText} testid="provider-stat-notes" />
           </div>
 
           <ProviderVisitsPointer />
