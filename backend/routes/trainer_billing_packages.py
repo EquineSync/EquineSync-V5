@@ -134,9 +134,39 @@ def checkout_idempotency_key(purchase_id: str) -> str:
     return "trainer-package-checkout:" + purchase_id
 
 
+# Everything the buyer is shown and charged for on this attempt. A reused purchase
+# must carry the same terms, or the buyer would get what an earlier click showed.
+CHECKOUT_TERM_FIELDS = (
+    "package_id", "package_name", "checkout_product_name", "trainer_user_id", "trainer_connect_account_id",
+    "rider_id", "payment_rail", "amount_cents", "package_price_cents", "discount_cents",
+    "trainer_proceeds_cents", "platform_service_fee_cents", "platform_service_fee_bps",
+    "lesson_credits_total", "credit_expiry",
+)
+
+
+def checkout_terms_key(doc: Dict[str, Any]) -> str:
+    import json
+    terms = {field: doc.get(field) for field in CHECKOUT_TERM_FIELDS}
+    return hashlib.sha256(json.dumps(terms, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def stripe_key_in_flight(exc: Exception) -> bool:
+    """Stripe answers 409 idempotency_key_in_use while another request holds the key;
+    stripe 15 raises that as a plain APIError."""
+    return getattr(exc, "http_status", None) == 409 or getattr(exc, "code", None) == "idempotency_key_in_use"
+
+
+def stripe_error_is_transient(exc: Exception) -> bool:
+    """A failure Stripe does not store against the key, so the same key may be retried."""
+    return isinstance(exc, (stripe.APIConnectionError, stripe.RateLimitError))
+
+
 def attempt_is_open(row: Optional[Dict[str, Any]], now: datetime) -> bool:
-    """Still reusable: pending, and inside its reuse window."""
+    """Still reusable: pending, never authorised or paid, and inside its reuse window.
+    (The webhook also closes the attempt on completion; this is the second line.)"""
     if not row or row.get("status") != "pending":
+        return False
+    if row.get("settlement_status") not in (None, "awaiting_authorization") or row.get("authorized_at"):
         return False
     until = row.get("checkout_open_until")
     try:
@@ -1070,40 +1100,33 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "trainer_connect_account_id": connect_account_id,
             "checkout_base_url": base_url,
         }
+        purchase_doc["checkout_terms"] = checkout_terms_key(purchase_doc)
         stamp_barn(user, purchase_doc)
 
         # FF-01-R010: reuse the open purchase for this buyer, package, rider and rail,
-        # unless its price, fee or payout account changed since (then it is closed).
+        # unless it is no longer open or its terms changed since (then it is closed,
+        # and its Session expired so the earlier tab can no longer pay for it).
         existing = await db.trainer_package_purchases.find_one({"open_attempt_key": attempt_key}, {"_id": 0})
         if existing and not (attempt_is_open(existing, now)
-                             and existing.get("amount_cents") == amount_cents
-                             and existing.get("platform_service_fee_cents") == fee_cents
-                             and existing.get("trainer_connect_account_id") == connect_account_id):
-            await db.trainer_package_purchases.update_one(
-                {"id": existing["id"], "open_attempt_key": attempt_key},
-                {"$set": {"open_attempt_key": None, "open_attempt_closed_at": _iso(now)}},
-            )
+                             and existing.get("checkout_terms") == purchase_doc["checkout_terms"]):
+            await _close_attempt(client, existing, now)
             existing = None
-        created = False
         if existing is None:
             try:
                 await db.trainer_package_purchases.insert_one(dict(purchase_doc))
-                created = True
             except DuplicateKeyError:
                 # A second click raced the first: use the row it stored.
                 existing = await db.trainer_package_purchases.find_one({"open_attempt_key": attempt_key}, {"_id": 0})
                 if existing is None:
                     raise HTTPException(409, "This purchase is already being started. Try again in a moment.")
-        purchase = purchase_doc if created else existing
+        purchase = existing or purchase_doc
         purchase_id = purchase["id"]
 
-        session_obj = await _checkout_session_for(client, purchase)
-        if created:
-            await audit.record(
-                action="trainer_package.checkout_created", user=user, request=request,
-                resource_type="trainer_package_purchase", resource_id=purchase_id,
-                metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live},
-            )
+        session_obj = await _checkout_session_for(
+            client, purchase, user=user, request=request,
+            audit_metadata={"amount_cents": purchase["amount_cents"], "fee_cents": purchase["platform_service_fee_cents"],
+                            "is_live": is_live},
+        )
         return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id"),
                 "trainer_package_purchase_id": purchase_id}
 
@@ -1146,10 +1169,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
             params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         return params
 
-    async def _checkout_session_for(client, purchase: Dict[str, Any]) -> Dict[str, Any]:
+    async def _close_attempt(client, row: Dict[str, Any], now: datetime) -> None:
+        """Stop reusing a purchase. While it is still pending with a Session, expire
+        that Session first, so an earlier tab cannot pay for it; if Stripe will not
+        expire it (it was just paid), nothing new is started."""
+        if row.get("status") == "pending" and row.get("stripe_checkout_session_id"):
+            try:
+                client.v1.checkout.sessions.expire(row["stripe_checkout_session_id"])
+            except stripe.StripeError as exc:
+                logger.warning("trainer package checkout %s could not be expired: %s", row.get("id"), exc)
+                raise HTTPException(409, "Your earlier checkout for this package may have just gone through. "
+                                         "Refresh your purchases before buying again.")
+        await db.trainer_package_purchases.update_one(
+            {"id": row["id"], "open_attempt_key": row.get("open_attempt_key")},
+            {"$set": {"open_attempt_key": None, "open_attempt_closed_at": _iso(now)}},
+        )
+
+    async def _checkout_session_for(client, purchase: Dict[str, Any], *, user, request: Request,
+                                    audit_metadata: Dict[str, Any]) -> Dict[str, Any]:
         """The purchase's one Checkout Session: the stored one, or Stripe's answer
         for its idempotency key. A second request that arrives while the first is
-        still talking to Stripe waits for the stored Session rather than racing it."""
+        still talking to Stripe (409 idempotency_key_in_use) waits for the stored
+        Session rather than racing it. A failure Stripe stores against the key
+        (anything but a connection or rate-limit error) would replay for 24 hours,
+        so the Session-less purchase is removed and the next click starts fresh."""
         purchase_id = purchase["id"]
         last_error: Optional[Exception] = None
         for attempt in range(CHECKOUT_REPLAY_ATTEMPTS):
@@ -1160,17 +1203,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     params=_checkout_params(purchase),
                     options={"idempotency_key": checkout_idempotency_key(purchase_id)},
                 )
-            except stripe.IdempotencyError as exc:  # the same key is in flight on the other request
-                last_error = exc
-                await asyncio.sleep(0.5 * (attempt + 1))
-                purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0}) or purchase
-                continue
+            except stripe.StripeError as exc:
+                if stripe_key_in_flight(exc):
+                    last_error = exc
+                    await asyncio.sleep(0.5 * (attempt + 1))
+                    purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0}) or purchase
+                    continue
+                if not stripe_error_is_transient(exc):
+                    await db.trainer_package_purchases.delete_one(
+                        {"id": purchase_id, "stripe_checkout_session_id": {"$exists": False}})
+                raise
             session_obj = session if isinstance(session, dict) else session.to_dict()
-            await db.trainer_package_purchases.update_one(
-                {"id": purchase_id},
+            stored = await db.trainer_package_purchases.update_one(
+                {"id": purchase_id, "stripe_checkout_session_id": {"$exists": False}},
                 {"$set": {"stripe_checkout_session_id": session_obj.get("id"),
                           "stripe_checkout_url": session_obj.get("url")}},
             )
+            if getattr(stored, "matched_count", 1):
+                # This request stored the Session, so it records the checkout (once per purchase).
+                await audit.record(
+                    action="trainer_package.checkout_created", user=user, request=request,
+                    resource_type="trainer_package_purchase", resource_id=purchase_id, metadata=audit_metadata,
+                )
             return session_obj
         raise HTTPException(409, "This purchase is already being started. Try again in a moment.") from last_error
 
@@ -1393,6 +1447,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         obj = (event.get("data") or {}).get("object") or {}
         outcome, summary, resource_id = ledger.STATUS_IGNORED, f"ignored {event_type}", None
         try:
+            if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded",
+                              "checkout.session.async_payment_failed"):
+                # FF-01-R010: a paid, authorised or failed checkout is never reused.
+                closing_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
+                if closing_id:
+                    await db.trainer_package_purchases.update_one(
+                        {"id": closing_id}, {"$set": {"open_attempt_key": None}})
             if event_type == "checkout.session.completed":
                 purchase_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
                 if not purchase_id:

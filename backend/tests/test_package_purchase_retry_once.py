@@ -4,15 +4,16 @@ trainer package purchase.
 A double click, a network retry or a second tab reuses the one open pending
 purchase for the same buyer, package, rider and rail, and its one Checkout
 Session. Stripe gets an idempotency key built from the stored purchase id, with
-parameters built only from the stored purchase. A completed, failed or expired
-attempt, or a changed price, starts a fresh purchase. Two buyers never share a
-key.
+parameters built only from the stored purchase. A completed, authorised, failed
+or expired attempt, or changed terms, starts a fresh purchase, and the earlier
+Session is expired so an old tab can no longer pay for it. Two buyers never
+share a key.
 
-The fake Stripe behaves like Stripe's idempotency layer: the same key with the
-same parameters returns the same Session, the same key with different
-parameters is an error, and a key still in flight can answer IdempotencyError.
-The fake database enforces the unique open-attempt index the app creates at
-startup.
+The fake Stripe follows Stripe's idempotency rules: the same key with the same
+parameters returns the same Session; the same key with other parameters is a
+400 IdempotencyError; a key still in flight is a 409 idempotency_key_in_use
+(stripe 15 raises it as APIError). The fake database enforces the unique
+open-attempt index the app creates at startup.
 """
 from __future__ import annotations
 
@@ -32,22 +33,30 @@ for _p in (_HERE, _HERE.parent):
         sys.path.insert(0, str(_p))
 
 from test_trainer_billing_packages import (  # noqa: E402
-    _Collection, _FakeDB, _FakeStripeObj, _client, _owner, _package_row, _trainer,
+    _Collection, _FakeDB, _FakeStripeObj, _client, _matches, _owner, _package_row, _trainer, _webhook_client,
 )
 from routes import trainer_billing_packages as route  # noqa: E402
 
 
+def _in_flight():
+    return stripe.APIError("A request with this idempotency key is already in progress",
+                           http_status=409, code="idempotency_key_in_use")
+
+
 class _IdempotentStripe:
-    """Stripe's idempotency rules, for Checkout Session create only."""
+    """Stripe's idempotency rules, for Checkout Session create and expire."""
 
     def __init__(self):
         self.calls: List[Dict[str, Any]] = []
+        self.expired: List[str] = []
         self.by_key: Dict[str, Dict[str, Any]] = {}
         self.sessions_made = 0
         self.fail_next: Exception | None = None
+        self.refuse_expire = False
         self.on_create = None  # side effect run before answering (the other request finishing)
         self.v1 = self
-        self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {"create": self._create})()})()
+        self.checkout = type("Checkout", (), {"sessions": type("Sessions", (), {
+            "create": self._create, "expire": self._expire})()})()
 
     def _create(self, params, options=None):
         key = (options or {}).get("idempotency_key")
@@ -61,13 +70,21 @@ class _IdempotentStripe:
         if key in self.by_key:
             stored = self.by_key[key]
             if stored["params"] != params:
-                raise stripe.IdempotencyError("Keys for idempotent requests can only be used with the same parameters")
+                raise stripe.IdempotencyError("Keys for idempotent requests can only be used with the same parameters",
+                                              http_status=400)
             return _FakeStripeObj(stored["session"])
         self.sessions_made += 1
         session = {"id": f"cs_test_{self.sessions_made}", "url": f"https://checkout.stripe.com/c/s{self.sessions_made}"}
         if key:
             self.by_key[key] = {"params": copy.deepcopy(params), "session": session}
         return _FakeStripeObj(session)
+
+    def _expire(self, session_id, params=None, options=None):
+        if self.refuse_expire:
+            raise stripe.InvalidRequestError("Only Checkout Sessions with a status of open can be expired.", None,
+                                             http_status=400)
+        self.expired.append(session_id)
+        return _FakeStripeObj({"id": session_id, "status": "expired"})
 
 
 class _UniqueOpenAttempts(_Collection):
@@ -78,6 +95,13 @@ class _UniqueOpenAttempts(_Collection):
         if isinstance(key, str) and any(r.get("open_attempt_key") == key for r in self.rows):
             raise DuplicateKeyError("E11000 duplicate key error collection: trainer_package_purchases")
         return await super().insert_one(doc, **kwargs)
+
+    async def delete_one(self, query, **kwargs):
+        for i, row in enumerate(self.rows):
+            if _matches(row, query or {}):
+                del self.rows[i]
+                return type("DeleteResult", (), {"deleted_count": 1})()
+        return type("DeleteResult", (), {"deleted_count": 0})()
 
 
 RIDER = {"id": "rider-1", "barn_id": "barn-1", "full_name": "Sam Rider", "minor_status": "adult",
@@ -90,11 +114,18 @@ def world(monkeypatch):
     fake = _IdempotentStripe()
     monkeypatch.setattr("routes.trainer_billing_packages.stripe_client", lambda api_key=None: fake)
     monkeypatch.setattr(route.asyncio, "sleep", _no_sleep)
+    audits: List[Dict[str, Any]] = []
+
+    async def record(**kwargs):
+        audits.append(kwargs)
+
+    monkeypatch.setattr(route.audit, "record", record)
     db = _FakeDB()
     db._collections["trainer_package_purchases"] = _UniqueOpenAttempts([])
     db.trainer_packages.rows.append(_package_row())
     db.riders.rows.append(dict(RIDER))
     db.users.rows.append(_trainer(stripe_connect_account_id="acct_1", stripe_connect_status="active"))
+    fake.audits = audits
     return db, fake
 
 
@@ -111,6 +142,10 @@ def _rows(db):
     return db.trainer_package_purchases.rows
 
 
+def _checkouts(fake):
+    return [a for a in fake.audits if a.get("action") == "trainer_package.checkout_created"]
+
+
 def test_a_double_click_makes_one_pending_purchase_and_one_session(world):
     db, fake = world
     first, second = _buy(db), _buy(db)
@@ -121,6 +156,7 @@ def test_a_double_click_makes_one_pending_purchase_and_one_session(world):
     # The first click asked Stripe once; the second answered from the stored Session.
     assert [c["key"] for c in fake.calls] == [route.checkout_idempotency_key(purchase_id)]
     assert _rows(db)[0]["stripe_checkout_url"] == first.json()["url"]
+    assert len(_checkouts(fake)) == 1
 
 
 def test_a_retry_after_a_lost_stripe_answer_reuses_the_purchase_and_its_key(world):
@@ -137,6 +173,24 @@ def test_a_retry_after_a_lost_stripe_answer_reuses_the_purchase_and_its_key(worl
     assert [c["key"] for c in fake.calls] == [key, key]
     # Same key, same request: Stripe would refuse a key reused with other parameters.
     assert fake.calls[0]["params"] == fake.calls[1]["params"]
+    # The retry stored the Session, so it records the checkout.
+    assert len(_checkouts(fake)) == 1 and _checkouts(fake)[0]["resource_id"] == _rows(db)[0]["id"]
+
+
+@pytest.mark.parametrize("failure", [
+    stripe.APIError("Stripe had a problem", http_status=500),
+    stripe.InvalidRequestError("bad request", None, http_status=400),
+    stripe.IdempotencyError("Keys can only be used with the same parameters", http_status=400),
+], ids=["stripe-500", "invalid-request", "key-mismatch"])
+def test_a_failure_stripe_stores_against_the_key_removes_the_purchase_so_the_next_click_is_fresh(world, failure):
+    db, fake = world
+    fake.fail_next = failure
+    with pytest.raises(type(failure)):
+        _buy(db)
+    assert _rows(db) == []  # no Session-less pending purchase left behind
+    again = _buy(db)
+    assert again.status_code == 200, again.text
+    assert len(_rows(db)) == 1 and fake.calls[0]["key"] != fake.calls[1]["key"]
 
 
 def test_two_clicks_that_race_the_insert_share_one_purchase(world, monkeypatch):
@@ -172,18 +226,20 @@ def test_a_request_while_the_key_is_in_flight_waits_for_the_stored_session(world
         row["stripe_checkout_session_id"], row["stripe_checkout_url"] = session_id, url
 
     fake.on_create = other_request_finishes
-    fake.fail_next = stripe.IdempotencyError("A request with this key is already in progress")
+    fake.fail_next = _in_flight()
     waiter = _buy(db)
     assert waiter.status_code == 200, waiter.text
     assert waiter.json()["url"] == url and fake.sessions_made == 1 and len(_rows(db)) == 1
+    assert _rows(db)  # the in-flight answer never removes the purchase
 
 
 @pytest.mark.parametrize("finish", [
     lambda row: row.update(status="active"),
     lambda row: row.update(status="failed"),
+    lambda row: row.update(settlement_status="processing", authorized_at="2026-11-09T12:00:00+00:00"),
     lambda row: row.update(checkout_open_until=(datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()),
-], ids=["completed", "failed", "expired"])
-def test_a_new_attempt_after_completion_failure_or_expiry_is_fresh(world, finish):
+], ids=["completed", "failed", "bank-transfer-authorised", "expired"])
+def test_a_new_attempt_after_completion_authorisation_failure_or_expiry_is_fresh(world, finish):
     db, fake = world
     assert _buy(db).status_code == 200
     old = _rows(db)[0]
@@ -196,23 +252,63 @@ def test_a_new_attempt_after_completion_failure_or_expiry_is_fresh(world, finish
     assert fake.calls[-1]["key"] == route.checkout_idempotency_key(new["id"])
 
 
-def test_a_changed_price_starts_a_fresh_purchase(world):
+@pytest.mark.parametrize("event_type", ["checkout.session.completed", "checkout.session.async_payment_succeeded",
+                                        "checkout.session.async_payment_failed"])
+def test_the_webhook_closes_the_attempt(world, monkeypatch, event_type):
+    db, fake = world
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    assert _buy(db).status_code == 200
+    row = _rows(db)[0]
+    payment_status = "unpaid" if event_type == "checkout.session.completed" else "paid"
+    r = _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={
+        "id": f"evt_{event_type}", "type": event_type,
+        "data": {"object": {"metadata": {"trainer_package_purchase_id": row["id"]}, "payment_intent": "pi_1",
+                            "payment_status": payment_status}},
+    })
+    assert r.status_code == 200, r.text
+    assert row["open_attempt_key"] is None
+    again = _buy(db)
+    assert again.status_code == 200 and len(_rows(db)) == 2
+
+
+@pytest.mark.parametrize("change", [
+    lambda pkg: pkg.update(price=pkg["price"] + 100),
+    lambda pkg: pkg.update(lesson_credits=pkg["lesson_credits"] + 2),
+    lambda pkg: pkg.update(credit_expiry={"months": 6}),
+    lambda pkg: pkg.update(name="12-Lesson Package"),
+], ids=["price", "credits", "expiry", "name"])
+def test_changed_terms_start_a_fresh_purchase_and_expire_the_old_session(world, change):
     db, fake = world
     assert _buy(db).status_code == 200
-    db.trainer_packages.rows[0]["price"] = db.trainer_packages.rows[0]["price"] + 100
+    old = _rows(db)[0]
+    change(db.trainer_packages.rows[0])
     again = _buy(db)
     assert again.status_code == 200, again.text
     assert len(_rows(db)) == 2 and fake.sessions_made == 2
-    assert _rows(db)[0]["open_attempt_key"] is None
+    assert old["open_attempt_key"] is None
+    assert fake.expired == [old["stripe_checkout_session_id"]]  # the old tab can no longer pay
+
+
+def test_an_old_session_stripe_will_not_expire_starts_nothing_new(world):
+    db, fake = world
+    assert _buy(db).status_code == 200
+    db.trainer_packages.rows[0]["price"] += 100
+    fake.refuse_expire = True  # it was just paid
+    r = _buy(db)
+    assert r.status_code == 409 and "may have just gone through" in r.json()["detail"]
+    assert len(_rows(db)) == 1 and fake.sessions_made == 1 and _rows(db)[0]["open_attempt_key"]
 
 
 def test_another_rail_or_rider_is_its_own_attempt(world, monkeypatch):
     db, fake = world
-    monkeypatch.setattr(route, "_bank_transfer_available", lambda: True, raising=False)
+    monkeypatch.setattr(route, "_bank_transfer_available", lambda: True)
     db.riders.rows.append({**RIDER, "id": "rider-2", "full_name": "Kim Rider"})
     assert _buy(db).status_code == 200
+    bank = _buy(db, rail="bank_transfer")
+    assert bank.status_code == 200, bank.text
     assert _buy(db, rider_id="rider-2").status_code == 200
-    assert len({r["open_attempt_key"] for r in _rows(db)}) == 2
+    assert len({r["open_attempt_key"] for r in _rows(db)}) == 3 and fake.sessions_made == 3
+    assert {r["payment_rail"] for r in _rows(db)} == {"card", "bank_transfer"}
 
 
 def test_two_buyers_never_share_a_key():
@@ -244,6 +340,14 @@ def test_the_session_expires_after_the_reuse_window_and_both_are_stored(world):
     assert fake.calls[0]["params"]["expires_at"] == row["checkout_expires_at"]
     assert route.CHECKOUT_SESSION_LIFETIME - route.CHECKOUT_REUSE_WINDOW >= timedelta(minutes=30)
     assert route.CHECKOUT_SESSION_LIFETIME <= timedelta(hours=24)
+
+
+def test_stripe_error_classification():
+    assert route.stripe_key_in_flight(_in_flight())
+    assert not route.stripe_key_in_flight(stripe.IdempotencyError("mismatch", http_status=400))
+    assert route.stripe_error_is_transient(stripe.APIConnectionError("down"))
+    assert route.stripe_error_is_transient(stripe.RateLimitError("slow down", http_status=429))
+    assert not route.stripe_error_is_transient(stripe.APIError("boom", http_status=500))
 
 
 def test_the_unique_open_attempt_index_is_created_at_startup():
