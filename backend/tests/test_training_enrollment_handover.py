@@ -554,6 +554,49 @@ def test_today_is_the_barns_date(client, db, running, monkeypatch, zone, ok_):
     assert made.status_code == (200 if ok_ else 422), made.text
 
 
+@pytest.mark.parametrize("zone, finishes", [("America/New_York", True), ("Pacific/Kiritimati", False)])
+def test_an_acceptance_goes_by_the_barns_date_too(client, db, running, monkeypatch, zone, finishes):
+    from datetime import datetime, timezone
+    old, target = running
+    monkeypatch.setattr(tp, "_utc_now", lambda: datetime(2098, 12, 31, 12, 0, tzinfo=timezone.utc))
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]   # from 1 Jan 2099, sent the day before
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": zone}})
+    # Noon UTC on 1 Jan: the start day in New York, already 2 Jan at Kiritimati.
+    monkeypatch.setattr(tp, "_utc_now", lambda: datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc))
+    done = _trainer(client, new)
+    if finishes:
+        ok(done)
+        _finished(db, old, new["id"])
+    else:
+        assert code(done) == "start_passed" and _running_untouched(db, old)
+
+
+def test_an_unreadable_barn_refuses_rather_than_guess_its_date(client, db, running, monkeypatch):
+    import sys
+    from core import tenancy
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    real = tenancy.find_barn_doc
+
+    async def failing(*args, **kwargs):   # only the read that decides the barn's date fails
+        if sys._getframe(1).f_code.co_name == "_today":
+            raise RuntimeError("store unavailable")
+        return await real(*args, **kwargs)
+    monkeypatch.setattr(tenancy, "find_barn_doc", failing)
+    refused = _trainer(client, new)
+    assert refused.status_code == 503 and code(refused) == "barn_date_unavailable"
+    assert _row(db, new["id"])["state"] == "proposed" and _running_untouched(db, old)
+
+
+def test_an_end_reason_that_reads_like_the_close_isnt_one(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    ok(client.post(f"/api/training-enrollments/{new['id']}/end", headers=h("owner_tp"), json={
+        "request_id": "tp-end-new", "version": new["version"], "effective_to": "2099-01-01",
+        "reason": tp.HANDOVER_START_PASSED}))
+    assert code(_trainer(client, new, rid="tp-hd-ended")) == "not_proposed"
+
+
 def test_only_running_training_is_handed_over(client, db, switch):
     prog = ok(program(client))
     target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))

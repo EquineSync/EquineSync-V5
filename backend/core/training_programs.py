@@ -648,9 +648,18 @@ def _utc_now() -> datetime:
 
 
 async def _today(db, barn_id: Optional[str]) -> str:
-    """The barn's date (barn_clock: its time zone, default America/New_York), the day its people read a start date by."""
-    from core import barn_clock  # call time: harnesses stub core modules
-    return _utc_now().astimezone(await barn_clock.barn_zone(db, barn_id)).date().isoformat()
+    """The barn's date (its time zone, default America/New_York), the day its people read a start date by.
+
+    The barn is read here, not through barn_clock.barn_settings, which answers {} when the read fails: the default
+    zone would then make "today" a day early for a barn east of it, and a passed start could still finish."""
+    from core import barn_clock
+    from core.tenancy import find_barn_doc  # call time: harnesses stub core modules
+    try:
+        barn = await find_barn_doc(db, barn_id) or {}
+    except Exception:
+        raise HTTPException(503, {"code": "barn_date_unavailable",
+                                  "message": "The barn's date can't be read right now. Try again in a moment."}) from None
+    return _utc_now().astimezone(barn_clock.zone_for(barn.get("timezone"))).date().isoformat()
 
 
 async def _close_passed_handovers(db, horse: Dict[str, Any], program_id: str, today: str) -> None:
@@ -663,8 +672,9 @@ async def _close_passed_handovers(db, horse: Dict[str, Any], program_id: str, to
 
 
 def _refuse_closed_handover(row: Dict[str, Any]) -> None:
-    """A hand-over closed because its start passed says so again on a retry, not "already decided": no one decided it."""
-    if row.get("handover_from_enrollment_id") and row.get("end_reason") == HANDOVER_START_PASSED:
+    """A hand-over closed because its start passed says so again on a retry, not "already decided": no one decided it.
+    Read from ``closed_code``, which only these closes write (an end reason is text a person may type)."""
+    if row.get("closed_code") == "start_passed":
         raise _te()._changed("start_passed", START_PASSED)
 
 
@@ -677,8 +687,9 @@ async def _close_pending_handovers(db, source: Dict[str, Any], session=None) -> 
 
 def _stale_update(reason: str = HANDOVER_STALE) -> Dict[str, Any]:
     now = _te()._now()
+    code = "start_passed" if reason == HANDOVER_START_PASSED else "handover_source_ended"
     return {"$set": {"state": ENDED, "ended_from_state": PROPOSED, "live_key": "closed", "end_reason": reason,
-                     "ended_at": now, "updated_at": now}, "$inc": {"version": 1}}
+                     "closed_code": code, "ended_at": now, "updated_at": now}, "$inc": {"version": 1}}
 
 
 async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], side: str, op: str) -> None:
