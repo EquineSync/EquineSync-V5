@@ -89,7 +89,8 @@ async def who_can_act(db, barn_id: str) -> List[str]:
 async def refuse_if_linked(db, record: Dict[str, Any]) -> None:
     if linked_to(record):
         names = await who_can_act(db, record.get("barn_id"))
-        who = f" {', '.join(names)} at the barn can undo the link." if names else " Barn management can undo the link."
+        act = "can undo the link" if record.get(LINK_FIELD) else "manage this owner record"
+        who = f" {', '.join(names)} at the barn {act}." if names else f" Barn management {act}."
         raise HTTPException(409, {"code": "owner_record_linked",
                                   "message": "This owner record is already linked to an EquineSync account." + who})
 
@@ -113,13 +114,21 @@ async def create(db, *, record: Dict[str, Any], user: Dict[str, Any]) -> Dict[st
     return {**row, "token": raw}
 
 
+async def _home(db, uid: str) -> Dict[str, Any]:
+    """The account as stored, with its home barn resolved: never the request's view, which an active-barn header
+    switches to another barn and role (core/active_barn.py)."""
+    from core.tenancy import resolve_barn_id
+    stored = await db.users.find_one({"id": uid}, {"_id": 0, "password_hash": 0}) or {"id": uid}
+    return {**stored, "barn_id": resolve_barn_id(stored)}
+
+
 async def refuse_if_works_at_the_barn(db, *, user: Dict[str, Any], invitation: Dict[str, Any]) -> None:
     """Founder 14b is the owner reviewing the barn's requests, so no one at the barn can stand in for them: the sender,
     and any account with a staff or management role in the record's barn (its home barn or an active membership), is
     refused, even if the record's email was set to theirs. Such a person is named on a horse directly, in the open."""
     from core.account_memberships import MEMBERSHIP_COLLECTION
     uid, barn_id = user.get("id"), invitation.get("barn_id")
-    stored = await db.users.find_one({"id": uid}, {"_id": 0, "barn_id": 1, "role": 1}) or {}
+    stored = await _home(db, uid)
     staff = sorted(barn_scope.BARN_STAFF_ROLES)
     works_here = uid == invitation.get("sent_by_user_id") \
         or (stored.get("barn_id") == barn_id and stored.get("role") in barn_scope.BARN_STAFF_ROLES) \
@@ -144,8 +153,11 @@ async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
     record = await db.owners.find_one({"id": row["owner_record_id"], "barn_id": row.get("barn_id")}, {"_id": 0})
     if not record or normalize_email(record.get("email")) != row["email"]:
         raise bad   # the record is gone, or its email changed since sending: the invitation died with it
-    # Condition 2: a verified inbox, strictly (an account with no verification flag is not one here).
-    if normalize_email(user.get("email")) != row["email"] or user.get("email_verified") is not True:
+    # Condition 2: a verified inbox, by the codebase's rule for binding anything addressed to an email
+    # (core/config.inbox_proven): only an explicit email_verified False is unproven. A missing flag is a legacy or
+    # backfilled account, or one made by accepting an emailed barn invite, which proved the inbox.
+    from core.config import inbox_proven
+    if normalize_email(user.get("email")) != row["email"] or not inbox_proven(user):
         raise HTTPException(403, {"code": "owner_invitation_wrong_account",
                                   "message": "Sign in with the verified email address this invitation was sent to."})
     await refuse_if_works_at_the_barn(db, user=user, invitation=row)
@@ -189,21 +201,31 @@ async def join_barn(db, *, user: Dict[str, Any], record: Dict[str, Any], invitat
     from core import barn_joining
     from core.account_memberships import MEMBERSHIP_COLLECTION, upsert_invite_membership
     barn_id, uid = record.get("barn_id"), user.get("id")
+    user = await _home(db, uid)
     private = barn_joining.in_private_workspace(user)
     if not private and user.get("barn_id") == barn_id:
-        return {"attached": False, "barn_id": barn_id, "role": user.get("role")}
+        return {"attached": False, "barn_id": barn_id, "role": user.get("role"), "home_barn": True}
     existing = await db[MEMBERSHIP_COLLECTION].find_one(
         {"user_id": uid, "barn_id": barn_id, "membership_status": "active"}, {"_id": 0, "id": 1, "role": 1})
     if existing:
-        return {"attached": False, "barn_id": barn_id, "role": existing.get("role"), "membership_id": existing.get("id")}
+        return {"attached": False, "barn_id": barn_id, "role": existing.get("role"), "membership_id": existing.get("id"),
+                "home_barn": False}
     grant = {"id": invitation["id"], "role": OWNER_ROLE, "invited_by_id": invitation.get("sent_by_user_id")}
     if private:
+        before = {k: user.get(k) for k in ("barn_id", "role", "workspace")}
         attach = barn_joining.attach_fields_for_invite(user, grant, barn_id, now)
         moved = await db.users.update_one({"id": uid, "workspace": barn_joining.WORKSPACE_PRIVATE}, {"$set": attach})
         private = bool(moved.modified_count)
-    membership = await upsert_invite_membership(db, {**user, "id": uid}, invite=grant, barn_id=barn_id, is_primary=private)
+    try:
+        membership = await upsert_invite_membership(db, user, invite=grant, barn_id=barn_id, is_primary=private)
+    except Exception:
+        if private:   # the account goes back to its own workspace, as it was
+            await db.users.update_one({"id": uid, "joined_via_invite_id": invitation["id"]},
+                                      {"$set": before, "$unset": {"previous_workspace_id": "", "joined_barn_at": "",
+                                                                  "joined_via_invite_id": ""}})
+        raise
     return {"attached": True, "barn_id": barn_id, "role": OWNER_ROLE, "membership_id": membership.get("id"),
-            "moved_from_private_workspace": private}
+            "moved_from_private_workspace": private, "home_barn": private}
 
 
 async def unlink(db, *, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:

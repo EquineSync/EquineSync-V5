@@ -42,13 +42,16 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         return record
 
     @router.get("/owners/{owner_id}/link")
-    async def read_link(owner_id: str, user=Depends(get_current_user)):
+    async def read_link(owner_id: str, user=Depends(get_current_user), _active=Depends(facility)):
         """Condition 4: who the record is linked to, and any invitation still waiting."""
         record = await _record(user, owner_id)
         uid = record.get(links.LINK_FIELD)
         person = await db.users.find_one({"id": uid}, {"_id": 0, "full_name": 1, "email": 1}) if uid else None
-        waiting = await db[links.COLLECTION].find_one({"owner_record_id": owner_id, "status": links.PENDING},
-                                                      {"_id": 0, "id": 1, "email": 1, "created_at": 1, "expires_at": 1})
+        # Only one that can still be accepted: unexpired, and to the record's email as it stands now.
+        waiting = await db[links.COLLECTION].find_one(
+            {"owner_record_id": owner_id, "status": links.PENDING, "email": links.normalize_email(record.get("email")),
+             "expires_at": {"$gt": links._now().isoformat()}},
+            {"_id": 0, "id": 1, "email": 1, "created_at": 1, "expires_at": 1})
         return {"owner_record_id": owner_id, "linked_user_id": uid,
                 "linked_name": (person or {}).get("full_name"), "linked_email": (person or {}).get("email"),
                 "linked_at": record.get("linked_at"), "linked_via_invitation_id": record.get("linked_via_invitation_id"),
@@ -116,7 +119,9 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         except Exception:  # noqa: BLE001 - the link stands; a waiting request can still be retried by its requester
             import logging
             logging.getLogger(__name__).exception("owner record link: re-notifying waiting requests failed")
-        return {"owner_record_id": record["id"], "barn_id": record.get("barn_id"), "linked": True,
-                "joined_barn": bool(done["membership"].get("attached"))}
+        barn = await db.barns.find_one({"id": record.get("barn_id")}, {"_id": 0, "name": 1}) or {}
+        return {"owner_record_id": record["id"], "barn_id": record.get("barn_id"), "barn_name": barn.get("name"),
+                "linked": True, "joined_barn": bool(done["membership"].get("attached")),
+                "home_barn": bool(done["membership"].get("home_barn"))}
 
     return router

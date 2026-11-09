@@ -5,17 +5,20 @@ import React, { useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { activateBarnContext } from "../components/BarnSwitcher";
 
 export default function OwnerInvitation() {
   const [query] = useSearchParams();
   const token = query.get("token") || "";
   const [state, setState] = useState("ready");
   const [error, setError] = useState("");
+  const [joined, setJoined] = useState(null);
   const auth = useAuth();
   const accept = async () => {
     setState("busy"); setError("");
     try {
-      await api.post("/owner-invitations/accept", { token });
+      const r = await api.post("/owner-invitations/accept", { token });
+      setJoined(r?.data || {});
       // Accepting can add this account to the barn (the lead, 9 Nov): reload who is signed in so the barn shows.
       try { await auth?.refreshMe?.(); } catch { /* the link stands; the next sign-in shows the barn */ }
       setState("done");
@@ -30,8 +33,10 @@ export default function OwnerInvitation() {
       <h1 className="font-display text-3xl">Your horse at the barn</h1>
       {state === "done"
         ? <div role="status" className="space-y-2" data-testid="owner-invitation-done">
-          <p>You're now linked to your owner record and a member of the barn as a horse owner. You decide as the horse's owner, including changes the barn asks you to review.</p>
-          <Link to="/my-horses" className="underline">Go to my horses</Link>
+          <p>You're now linked to your owner record{joined?.barn_name ? ` at ${joined.barn_name}` : ""}. You decide as the horse's owner, including changes the barn asks you to review.</p>
+          {joined?.home_barn === false && joined?.barn_id
+            ? <button type="button" className="btn-primary min-h-11" onClick={() => activateBarnContext(joined.barn_id, "/my-horses")} data-testid="owner-invitation-open-barn">Open {joined.barn_name || "the barn"}</button>
+            : <Link to="/my-horses" className="underline">Go to my horses</Link>}
         </div>
         : <>
           <p className="text-equine-inkMuted">A barn invited you to EquineSync as a horse's owner. Accepting links their owner record to this account, which must use the email address the invitation was sent to.</p>

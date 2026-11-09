@@ -6,6 +6,8 @@ jest.mock('../lib/api',()=>({...jest.requireActual('../lib/api'),api:{get:jest.f
 import {api} from '../lib/api';
 import OwnerAccountLink from './OwnerAccountLink';
 import OwnerInvitation from '../pages/OwnerInvitation';
+jest.mock('./BarnSwitcher',()=>({activateBarnContext:jest.fn()}));
+import {activateBarnContext} from './BarnSwitcher';
 
 beforeEach(()=>{jest.clearAllMocks();api.post.mockResolvedValue({data:{}});});
 const link=(over={})=>({data:{owner_record_id:'o1',linked_user_id:null,linked_name:null,linked_email:null,linked_at:null,invitation:null,other_links:[],...over}});
@@ -66,4 +68,13 @@ test('an invitation whose email failed says so, and a link made another way offe
   render(<OwnerAccountLink ownerId='o1'/>);
   expect(await screen.findByTestId('owner-account-elsewhere-o1')).toBeInTheDocument();
   expect(screen.queryByTestId('owner-account-invite-o1')).toBeNull();
+});
+
+test('an owner whose home is another barn is offered that barn',async()=>{
+  api.post.mockResolvedValueOnce({data:{barn_id:'b2',barn_name:'Willow Barn',home_barn:false,linked:true}});
+  render(<MemoryRouter initialEntries={['/owner-invitation?token=abc']}><OwnerInvitation/></MemoryRouter>);
+  fireEvent.click(screen.getByTestId('owner-invitation-accept'));
+  expect(await screen.findByTestId('owner-invitation-done')).toHaveTextContent('linked to your owner record at Willow Barn');
+  fireEvent.click(screen.getByTestId('owner-invitation-open-barn'));
+  expect(activateBarnContext).toHaveBeenCalledWith('b2','/my-horses');
 });

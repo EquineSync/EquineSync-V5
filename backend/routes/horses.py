@@ -241,9 +241,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         records = await db.owners.find(barn_filter(user, {}), {"_id": 0, "id": 1, "full_name": 1, "user_id": 1,
                                                                "linked_user_id": 1}).to_list(1000)
         for record in records:
-            if record.get("id") and record.get("user_id") not in linked and record.get("linked_user_id") not in linked:
-                # An invitation can link the record to an account (core/owner_record_links); then it has one.
-                note = "" if record.get("linked_user_id") else " (no account yet)"
+            if record.get("id") and record.get("user_id") not in linked:
+                # An invitation can link the record to an account (core/owner_record_links); then it has one, and the
+                # record stays its own choice (an unlink then takes the owner's rights with it).
+                note = " (owner record)" if record.get("linked_user_id") else " (no account yet)"
                 out.append({"id": record["id"], "label": f"{record.get('full_name') or 'Owner record'}{note}"})
         return out
 

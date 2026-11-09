@@ -97,12 +97,10 @@ def test_the_invited_verified_owner_links_the_record_once_and_it_is_audited(clie
     assert view["linked_user_id"] == PAT and view["linked_name"] == "Pat Owner"
 
 
-@pytest.mark.parametrize("pat_email,verified", [("someone.else@example.com", True), (EMAIL, False), (EMAIL, None)])
+@pytest.mark.parametrize("pat_email,verified", [("someone.else@example.com", True), (EMAIL, False)])
 def test_only_the_invited_verified_inbox_links_it(client, isolated_app_database, pat_email, verified):
     db = isolated_app_database
     _world(db, pat_email=pat_email, verified=verified)
-    if verified is None:
-        db.users.update_one({"id": PAT}, {"$unset": {"email_verified": ""}})
     refused = _accept(client, _token(_invite(client)))
     assert refused.status_code == 403 and refused.json()["detail"]["code"] == "owner_invitation_wrong_account"
     assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
@@ -194,7 +192,7 @@ def test_the_owner_picker_stops_saying_no_account_once_linked(client, isolated_a
                          if o["id"] == "own_rec")
     assert label() == "Pat Owner (no account yet)"
     assert _accept(client, _token(_invite(client))).status_code == 200
-    assert label() == "Pat Owner"
+    assert label() == "Pat Owner (owner record)"
 
 
 def test_an_invitation_claimed_by_another_request_meanwhile_links_nothing(client, isolated_app_database, monkeypatch):
@@ -252,7 +250,7 @@ def test_a_member_of_the_barn_keeps_their_role_and_nothing_is_added(client, isol
     assert db.users.find_one({"id": PAT})["role"] == "rider"
     assert _memberships(db) == []
     [linked] = _audits(db, "owner_record.linked")
-    assert linked["metadata"]["membership"] == {"attached": False, "barn_id": BARN, "role": "rider"}
+    assert linked["metadata"]["membership"] == {"attached": False, "barn_id": BARN, "role": "rider", "home_barn": True}
 
 
 def test_undoing_the_link_leaves_the_membership_and_says_who_can_remove_it(client, isolated_app_database):
@@ -320,3 +318,69 @@ def test_a_record_email_edited_during_accepting_links_nothing(client, isolated_a
     monkeypatch.setattr(links, "refuse_if_linked", edited_meanwhile)
     assert _accept(client, token).status_code == 404
     assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+
+
+def test_an_account_with_no_verification_flag_counts_as_its_inbox(client, isolated_app_database):
+    """core/config.inbox_proven, the codebase's rule for binding anything addressed to an email: a missing flag is a
+    legacy account or one made by accepting an emailed barn invite; only an explicit False is unproven."""
+    db = isolated_app_database
+    _world(db)
+    db.users.update_one({"id": PAT}, {"$unset": {"email_verified": ""}})
+    assert _accept(client, _token(_invite(client))).status_code == 200
+
+
+def _elsewhere(db):
+    db.barns.insert_one({"id": "other_b", "name": "Other Barn", "status": "active"})
+    db.account_memberships.insert_one({"id": "m_other", "user_id": PAT, "barn_id": "other_b", "role": "horse_owner",
+                                       "membership_status": "active", "account_type": "facility", "source": "invite"})
+
+
+def test_a_member_switched_to_another_barn_still_keeps_their_role(client, isolated_app_database):
+    """Membership is judged on the account as stored, never the request's active-barn view."""
+    db = isolated_app_database
+    _world(db)
+    db.users.update_one({"id": PAT}, {"$set": {"barn_id": BARN, "role": "rider"}})
+    _elsewhere(db)
+    accepted = client.post("/api/owner-invitations/accept", json={"token": _token(_invite(client))},
+                           headers={**_headers(PAT, "rider"), "X-Active-Barn": "other_b"})
+    assert accepted.status_code == 200, accepted.text
+    assert accepted.json()["joined_barn"] is False and accepted.json()["home_barn"] is True
+    assert _memberships(db) == [] and db.users.find_one({"id": PAT})["role"] == "rider"
+
+
+def test_staff_switched_to_another_barn_are_still_refused(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.users.update_one({"id": PAT}, {"$set": {"barn_id": BARN, "role": "trainer"}})
+    _elsewhere(db)
+    refused = client.post("/api/owner-invitations/accept", json={"token": _token(_invite(client))},
+                          headers={**_headers(PAT, "trainer"), "X-Active-Barn": "other_b"})
+    assert refused.status_code == 403 and refused.json()["detail"]["code"] == "owner_invitation_barn_staff"
+
+
+def test_a_failed_membership_puts_a_moved_account_back(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    token = _token(_invite(client))
+    from core import account_memberships
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("membership store unavailable")
+
+    monkeypatch.setattr(account_memberships, "upsert_invite_membership", broken)
+    with pytest.raises(RuntimeError):
+        _accept(client, token)
+    user = db.users.find_one({"id": PAT})
+    assert (user["barn_id"], user["role"], user["workspace"]) == (f"acct_owner_{PAT}", "horse_owner", "private")
+    assert "joined_via_invite_id" not in user
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+
+
+def test_a_dead_invitation_is_not_shown_as_waiting(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    _invite(client)
+    assert client.get("/api/owners/own_rec/link", headers=_admin()).json()["invitation"]["email"] == EMAIL
+    db.owners.update_one({"id": "own_rec"}, {"$set": {"email": "new.address@example.com"}})
+    assert client.get("/api/owners/own_rec/link", headers=_admin()).json()["invitation"] is None
