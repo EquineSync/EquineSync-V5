@@ -198,6 +198,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "people_shown": full,
             "custodian_removals": removals,
             "owner_controls": owner,
+            # Founder, 8 Nov (item 2): an owner may undo an approved removal, behind HLC_FEATURES=removal_undo.
+            "removal_undo": bool(owner and full and hlg.removal_undo_on()),
             # FF-07-R006: who may be named, so nobody types a raw user id.
             "custodian_candidates": (await hlg.custodian_candidates(db, horse)
                                      if full and (owner or hlg.custodian_role_of(user, horse))
@@ -599,6 +601,54 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 summary=f"{user.get('full_name') or 'Someone'} cancelled the request. Nothing changes.",
                 resource_id=removal_id, now=_now(),
             )
+        return {"ok": True, "removal": hlg.removal_view(updated)}
+
+    @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/undo")
+    async def undo_custodian_removal(horse_id: str, removal_id: str, request: Request, user=Depends(get_current_user)):
+        """Founder, 8 Nov 2026 (item 2): an owner undoes a removal. Only the fence lifts; the transfer of care stands."""
+        if not hlg.removal_undo_on():
+            raise HTTPException(404, "Not found")
+        horse, owner, _reads = await _load_horse_for_grantor(horse_id, user)
+        if not owner or not await hlg.decides_as_owner(db, user, horse):
+            raise HTTPException(403, "Only the horse's owner may undo a removal.")
+        row = await _load_removal(horse_id, removal_id)
+        # A guardian who was the custodian removed, or took over, leaves it to someone else, as with approving.
+        if await hlg.recused_from_removal(db, user, horse, row, row.get("successor_user_id")):
+            raise HTTPException(403, hlg.REMOVAL_RECUSAL)
+        try:
+            updated = await hlg.undo_removal(db, row=row, owner=user, horse=horse, request=request)
+        except hlg.RemovalConflict as exc:
+            raise HTTPException(409, str(exc)) from None
+        # Finishing an undo cut short tells nobody twice, but only where the first pass got as far as telling them: it
+        # can stop after its claim and before any notice.
+        finishing = bool(await db.notifications.find_one({"event_id": removal_id, "event_type": "custodian_removal.undone"},
+                                                         {"_id": 0, "id": 1}))
+        name = horse.get("name") or "a horse"
+        target = row.get("target_user_id")
+        after = await db.horses.find_one({"id": horse_id}, {"_id": 0, **hlg.FENCE_FIELDS}) or {}
+        # Another removal of theirs keeps them off: they aren't told they see again, and the owners are told why.
+        still_off = hlg.is_removed_custodian({"id": target}, after) if target else False
+        notices = []
+        stamp = _now().isoformat()
+        for uid, title, summary in () if finishing else (
+            *(() if still_off else ((target, f"Your removal from {name} was undone",
+             "The horse's owner undid your removal. You see what your role at the barn gives you again. "
+             "Access that ended with the transfer of care stays ended."),)),
+            *((uid, f"A removal was undone for {horse.get('name') or 'your horse'}",
+               f"{user.get('full_name') or 'A co-owner'} undid a removal. The transfer of care stays as it was."
+               + (" Another removal of the same person still keeps them off." if still_off else ""))
+              for uid in await hlg.other_owner_ids(db, horse, user.get("id")) if uid != target),
+        ):
+            if uid:
+                notices.append({"user_id": uid, "event_id": removal_id, "event_type": "custodian_removal.undone",
+                                "category": "ledger_access", "title": title, "summary": summary, "task_id": None,
+                                "subject_horse_ids": [horse_id], "occurred_at": stamp, "created_at": stamp,
+                                "read_at": None})
+        notices = await hlc_notices.route_notice_batch(db, horse=horse, notices=notices)
+        if notices:
+            await notify_final_batch(db, notices, result=updated)
+        else:
+            await acknowledge_noop(db, hlg.REMOVAL_COLLECTION, updated)
         return {"ok": True, "removal": hlg.removal_view(updated)}
 
     from core.access_editor_commands import register as register_access_editors

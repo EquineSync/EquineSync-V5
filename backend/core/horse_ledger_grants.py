@@ -164,7 +164,11 @@ REMOVAL_CANCELLED = "cancelled"
 # chosen grant ends follow, then the request is marked approved. A request left
 # ``approving`` (a failure in between) is finished by approving it again.
 REMOVAL_APPROVING = "approving"
-REMOVAL_STATUSES = (REMOVAL_PENDING, REMOVAL_BLOCKED, REMOVAL_APPROVING, REMOVAL_APPROVED, REMOVAL_CANCELLED)
+# Founder, 8 Nov 2026 22:29Z (item 2, #1187): an owner may undo a removal. The transfer of care stays as it was; only the
+# FD-27 fence on that person is lifted (undo_removal). Behind HLC_FEATURES=removal_undo.
+REMOVAL_UNDONE = "undone"
+REMOVAL_STATUSES = (REMOVAL_PENDING, REMOVAL_BLOCKED, REMOVAL_APPROVING, REMOVAL_APPROVED, REMOVAL_CANCELLED,
+                    REMOVAL_UNDONE)
 REMOVAL_OPEN = (REMOVAL_PENDING, REMOVAL_BLOCKED)
 # FF-07-R006: a request whose custodian no longer holds the custody it named
 # (the trainer was replaced, the manager left the barn) stays open but is held:
@@ -954,7 +958,8 @@ def new_removal_request(*, horse: Dict[str, Any], initiator: Dict[str, Any], ini
 REMOVAL_VIEW_KEYS = ("id", "barn_id", "horse_id", "owner_user_id", "target_user_id", "target_role",
                      "initiated_by_user_id", "initiated_by_role", "reason", "successor_user_id", "successor_role",
                      "status", "account_standing", "history", "created_at", "updated_at", "approved_at",
-                     "approved_by_user_id", "cancelled_at", "effective_at", "ended_grant_ids")
+                     "approved_by_user_id", "cancelled_at", "effective_at", "ended_grant_ids", "undone_at",
+                     "undone_by_user_id")
 
 
 def removal_view(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -1190,6 +1195,88 @@ async def approve_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], hor
                   "target_role": row.get("target_role"), "successor_user_id": successor.get("id"),
                   "successor_role": _role(successor), "retroactive": False, "effective_at": effective_at,
                   "ended_grant_ids": end_ids, "resumed": resuming},
+    )
+    return await db[REMOVAL_COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
+
+
+def removal_undo_on() -> bool:
+    from core import hlc_features  # read when used: harnesses stub core modules
+    return hlc_features.enabled(hlc_features.REMOVAL_UNDO)
+
+
+UNDO_NOT_APPROVED = "Only a removal that was approved can be undone, and only once."
+
+
+async def _still_removed(db, horse: Dict[str, Any], row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Another removal of the same person on this horse that keeps them off: approved, or part-way through approval."""
+    return await db[REMOVAL_COLLECTION].find_one(
+        {"horse_id": horse.get("id"), "target_user_id": row.get("target_user_id"),
+         "status": {"$in": [REMOVAL_APPROVED, REMOVAL_APPROVING]}, "id": {"$ne": row.get("id")}}, {"_id": 0, "id": 1})
+
+
+async def undo_unfinished(db, row: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """An undo cut short after its claim: the request says undone and the person is still listed, with nothing else
+    keeping them there. Undoing again finishes it; nothing else counts as undoing twice."""
+    return row.get("status") == REMOVAL_UNDONE and row.get("target_user_id") in (horse.get(REMOVED_FIELD) or []) \
+        and not await _still_removed(db, horse, row)
+
+
+UNDO_RETRY = "The horse's record changed while this was being undone. Undo it again to finish."
+
+
+async def _lift_the_fence(db, horse: Dict[str, Any], target: str, *, clear_trainer: bool = False) -> None:
+    """Take the person off the list, as approve_removal writes it: the list as read, less this person, only while it is
+    still that list. ``clear_trainer``: a removed trainer whose care passed to someone who isn't a trainer is still named
+    in the trainer field, as approval moves it only to a trainer successor. With the fence lifted that would make them the
+    assigned trainer again, which the undo never does, so the field is cleared in the same write. In every other case the
+    trainer field is the barn's current choice and is left as it is."""
+    for _attempt in range(3):
+        listed = list(horse.get(REMOVED_FIELD) or [])
+        if target not in listed:
+            return
+        named = [f for f in fd08.TRAINER_FIELDS if horse.get(f) == target] if clear_trainer else []
+        query = {"id": horse["id"], REMOVED_FIELD: listed, **{f: target for f in named}}
+        result = await access_update(db, "horses", query, {"$set": {REMOVED_FIELD: [u for u in listed if u != target],
+                                                                    **{f: None for f in named}}})
+        if result is None or getattr(result, "matched_count", 1):
+            return
+        horse = await db.horses.find_one({"id": horse["id"]}, {"_id": 0}) or {}
+    raise RemovalConflict(UNDO_RETRY)
+
+
+async def undo_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse: Dict[str, Any], request=None,
+                       now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Founder, 8 Nov 2026 (item 2): an owner may undo a removal they made. Only the FD-27 fence on that person is lifted,
+    so they see again what their own role gives them. The transfer of care stands: the successor keeps the role, the
+    removed person isn't made the assigned trainer again, and the access the removal ended stays ended (the owner shares
+    it again if they want to). The request is marked first, then the person comes off the horse's list; an undo cut short
+    in between is finished by undoing again (``undo_unfinished``). Another removal of the same person on this horse,
+    approved or being approved, keeps them listed."""
+    current = now or now_utc()
+    target = row.get("target_user_id")
+    if row.get("status") == REMOVAL_APPROVED:
+        history = list(row.get("history") or []) + [_history("undone", owner.get("id"), current)]
+        await _claim_removal(db, row, {"status": REMOVAL_UNDONE, "undone_at": iso(current),
+                                       "undone_by_user_id": owner.get("id"), "history": history,
+                                       "updated_at": iso(current)})
+    elif not await undo_unfinished(db, row, horse):
+        raise RemovalConflict(UNDO_NOT_APPROVED)
+    still = await _still_removed(db, horse, row)
+    if target and not still:
+        # The one state approval leaves a trainer field behind: a trainer removed, care passed to a non-trainer.
+        successor_role = row.get("successor_role")
+        if successor_role is None:   # a row approved before the role was stored on it: the approval's own record first
+            successor_role = next((h.get("successor_role") for h in reversed(row.get("history") or [])
+                                   if h.get("successor_role")), None)
+        if successor_role is None and row.get("successor_user_id"):   # then their account, read today
+            successor_role = _role(await db.users.find_one({"id": row["successor_user_id"]}, {"_id": 0, "role": 1}) or {})
+        left_behind = row.get("target_role") == "trainer" and successor_role != "trainer"
+        await _lift_the_fence(db, horse, target, clear_trainer=left_behind)
+    await audit.record(
+        action="custodian_removal.undone", user=owner, request=request, barn_id=horse.get("barn_id"),
+        resource_type="custodian_removal_request", resource_id=row["id"],
+        metadata={"horse_id": horse.get("id"), "target_user_id": target, "target_role": row.get("target_role"),
+                  "still_removed_by": still.get("id") if still else None},
     )
     return await db[REMOVAL_COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
 

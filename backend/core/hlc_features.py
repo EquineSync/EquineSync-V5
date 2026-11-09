@@ -37,6 +37,9 @@ KNOWN_MINOR_GUARDIANS = "known_minor_guardians"
 # Founder, 8 Nov 22:29Z (#1191, option C): "a guardian account can never be a minor". No guardian link is made for a known
 # minor, and a known minor holding one acts as nobody's owner through it (routes/student_guardians.py, core/leasee_grants.py).
 GUARDIAN_NEVER_MINOR = "guardian_never_minor"
+# Founder, 8 Nov 22:29Z (item 2, #1187): an owner may undo a removal they made on a horse (core/horse_ledger_grants.py
+# undo_removal; the owner's access panel shows "undo removal" on an approved one).
+REMOVAL_UNDO = "removal_undo"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
