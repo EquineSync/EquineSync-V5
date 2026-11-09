@@ -55,6 +55,8 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
 
   const authorities = Object.values(data?.authority || {});
   const canEdit = authorities.includes("edit"), canAsk = authorities.includes("request");
+  // Founder answer 18: with the owner on file unreachable, the profile's manager decides others' requests.
+  const decidesFor = (row) => canEdit || (data?.decides_for_owner && row.requester_user_id !== user?.id);
   if (!data || !(canEdit || canAsk)) return null;
   const changedBirth = "date_of_birth" in updates || "age_range" in updates;
   const dirtyAny = Object.keys(updates).length > 0;
@@ -97,15 +99,16 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
           ? <p className="text-sm text-equine-inkMuted" data-testid="identity-acting-note">No owner is on file, so the barn can change these until one is set. The horse's history says so.</p>
           : canEdit ? <p className="text-sm text-equine-inkMuted">Your changes save straight away and stay in the horse's history.</p>
             : <p className="text-sm text-equine-inkMuted" data-testid="identity-ask-note">These belong to the horse's owner. Change what's wrong and say why, and it goes to them to accept.</p>}
+        {data.decides_for_owner && <p className="text-sm text-equine-inkMuted" data-testid="identity-decides-for-owner">The owner on file can't be reached in EquineSync, so you decide others' requests about this horse until they can.</p>}
       </div>
       {data.requests?.length > 0 && <div className="space-y-2" data-testid="identity-requests">
-        <h3 className="font-medium">{canEdit ? "Waiting for you" : "Waiting for the owner"}</h3>
+        <h3 className="font-medium">{canEdit || data.decides_for_owner ? "Waiting for you" : "Waiting for the owner"}</h3>
         <ul className="space-y-3 text-sm">
           {data.requests.map((row) => (
             <li key={row.id} className="border border-equine-hairline rounded-lg p-3" data-testid={`identity-request-${row.id}`}>
               <p>{row.requester_name || "The barn"} asks to change {row.fields.map((field) => `${field.replace(/_/g, " ")} from ${shown(row.previous?.[field])} to ${shown(row.updates?.[field])}`).join("; ")}.</p>
               <p className="text-equine-inkMuted">{row.reason}</p>
-              {canEdit && <div className="flex gap-2 mt-2">
+              {decidesFor(row) && <div className="flex gap-2 mt-2">
                 <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "accept")} data-testid={`identity-accept-${row.id}`}>Accept</button>
                 <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "decline")} data-testid={`identity-decline-${row.id}`}>Decline</button>
               </div>}

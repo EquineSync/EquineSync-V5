@@ -184,3 +184,16 @@ test('founder 14b: each reason has its own next step, and a retry that still rea
   await waitFor(()=>expect(toast.error).toHaveBeenCalledWith('Request saved. The owner has not been notified.'));
   mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
 });
+
+test("founder answer 18: with the owner unreachable, the profile's manager decides others' requests, never their own",async()=>{
+  mockActor={id:'maker',role:'trainer',barn_id:'barn'};
+  const row=(id,requester)=>({id,status:'pending',fields:['breed'],updates:{breed:'Arabian'},previous:{breed:'Morgan'},reason:'Paper',
+    requester_user_id:requester,requester_name:'Someone',notification:{state:'notified',via:'profile_manager'}});
+  api.get.mockResolvedValue(reading({acting:null,authority:Object.fromEntries(fields.map(f=>[f,'request'])),decides_for_owner:true,
+    requests:[row('theirs','trainer2'),row('mine','maker')],closed_requests:[]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  expect(await screen.findByTestId('identity-decides-for-owner')).toHaveTextContent("can't be reached in EquineSync, so you decide others' requests");
+  expect(screen.getByTestId('identity-accept-theirs')).toBeInTheDocument();
+  expect(screen.queryByTestId('identity-accept-mine')).toBeNull();
+  mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
+});
