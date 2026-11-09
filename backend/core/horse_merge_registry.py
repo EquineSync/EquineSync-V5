@@ -95,6 +95,7 @@ STAYS: Tuple[str, ...] = (
     "invoice_quick_items", "provider_invoices", "trainer_invoice_drafts", "dispute_cases", "board_moves", "billing_responsibilities",
     *RUNNING_MONEY, "provider_payer_designations", "provider_visits", "horse_provider_visit_entries",
     "horse_provider_visit_word_withdrawals", "provider_successions", "provider_dormancy", "provider_client_requests",
+    "provider_recommendations",
     "incidents", "specialist_incident_reports", "horse_profile_write_receipts",
     "quick_add_command_receipts", "care_assignment_proofs", "medication_logs", "task_completions", "task_events", "task_evidence",
     "notifications", "notification_digest_log", "horse_open_move_claims", "lesson_subject_fences", "care_ledger_c72_migration",
