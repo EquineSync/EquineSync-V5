@@ -281,9 +281,18 @@ async def user_safe_with_context(db, user: dict) -> dict:
         completed = bool((mine or {}).get("completed") or launched)
         safe["onboarding_completed"] = completed
         safe["facility_setup_complete"] = completed
-    # FF-04-R008: a rider account with no age is asked for its date of birth.
+    # FF-04-R008: a rider account with no age is asked for its date of birth. With IDENTITY_FEATURES=
+    # birthdate_required (founder, 9 Nov 2026) every account with no age is, and the app makes it a step that cannot
+    # be skipped (birthdate_required tells it which), unless a barn record already speaks for the age.
     from routes.adulthood import rider_age_missing
-    if rider_age_missing(user):
+    from core import signup_birthdate
+    if signup_birthdate.enabled():
+        if not signup_birthdate.has_age(user):
+            from core.minor_communication import barn_records_age_for
+            if not await barn_records_age_for(db, user):
+                safe["needs_birthdate"] = True
+                safe["birthdate_required"] = True
+    elif rider_age_missing(user):
         safe["needs_birthdate"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     trial = limited_trial.limited_trial_state(user)
@@ -320,6 +329,8 @@ class UserCreate(BaseModel):
     email: EmailStr
     password: str
     full_name: str
+    # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): required then; ignored with the switch off.
+    birthdate: Optional[str] = None
     # NOTE: `role` is intentionally accepted-but-ignored on public registration.
     # Any client-supplied value is discarded; the server forces a safe default.
     role: Optional[str] = None
@@ -491,10 +502,21 @@ def build_router(db) -> APIRouter:
         existing = await db.users.find_one({"email": body.email.lower()})
         if existing:
             raise HTTPException(400, "Email already registered")
+        from core import signup_birthdate
+        age: dict = {}
+        if signup_birthdate.enabled():   # founder, 9 Nov 2026: every sign-up gives a date of birth
+            age = signup_birthdate.age_for_new_account(body.birthdate)
+            gate = signup_birthdate.creation_gate(age["minor_status"])
+            if gate["decision"] != "allow":
+                await audit.record(action="auth.signup_blocked", actor_email=body.email.lower(), request=request,
+                                   resource_type="user", outcome="denied",
+                                   metadata={"reason_code": gate["reason_code"], "role": PUBLIC_REGISTRATION_ROLE})
+                raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
         user = {
             "id": new_id(),
             "email": body.email.lower(),
             "full_name": body.full_name,
+            **age,
             "role": PUBLIC_REGISTRATION_ROLE,
             # FD-2026-10-02-44: a public signup starts in a private workspace of
             # its own (set below), never the shared primary barn. It then
@@ -547,7 +569,9 @@ def build_router(db) -> APIRouter:
     async def signup_profile_types():
         """FD-2026-09-09-30: the public sign-up profile types, in the founder's
         order, with the role each creates and the fields it needs."""
+        from core import signup_birthdate
         return {"decision": profile_types.DECISION, "profile_types": profile_types.catalog(),
+                "birthdate_required": signup_birthdate.enabled(),
                 "facility_contact_fields": [{"name": n, "label": lb} for n, lb in profile_types.FACILITY_CONTACT_FIELDS]}
 
     @router.post("/auth/signup", dependencies=[Depends(auth_rate_limiter)])
@@ -584,7 +608,9 @@ def build_router(db) -> APIRouter:
         # so no client can create a thinner account than the sign-up page.
         missing, invalid = signup_rules.validate_marketplace_signup(
             role, body.model_dump(), body.profile, profile_type=ptype.id if ptype else None)
-        if ptype and ptype.requires_birthdate and not body.birthdate:
+        from core import signup_birthdate
+        birthdate_required = signup_birthdate.enabled()   # founder, 9 Nov 2026: every sign-up gives a date of birth
+        if ((ptype and ptype.requires_birthdate) or birthdate_required) and not body.birthdate:
             missing.append("birthdate")
         if missing or invalid:
             await audit.record(
@@ -605,10 +631,11 @@ def build_router(db) -> APIRouter:
         # minor could plausibly be signing up as. Require a birthdate and run
         # the age gate before this path can ever create a login for one.
         minor_status = None
-        if role == "rider":
+        if role == "rider" or birthdate_required:
             if not body.birthdate:
                 raise HTTPException(422, "birthdate is required to sign up as a rider")
-            minor_status = minor_status_from_birthdate(body.birthdate)
+            minor_status = (signup_birthdate.age_for_new_account(body.birthdate)["minor_status"] if birthdate_required
+                            else minor_status_from_birthdate(body.birthdate))
             gate = account_creation_decision(minor_status)
             if gate["decision"] != "allow":
                 await audit.record(
@@ -660,8 +687,8 @@ def build_router(db) -> APIRouter:
                 if limited_trial.is_limited_trial_path(enrollment_path, role) else None),
             "signup_consent": signup_rules.consent_record(
                 body.model_dump(), now_iso=now_iso(), ip=(await client_meta(request))[1]),
-            "birthdate": body.birthdate if role == "rider" else None,
-            "minor_status": minor_status if role == "rider" else None,
+            "birthdate": body.birthdate if (role == "rider" or birthdate_required) else None,
+            "minor_status": minor_status if (role == "rider" or birthdate_required) else None,
             "membership_tier": chosen_tier,
             "subscription_plan_code": chosen_tier,
             "subscription_customer_type": (
