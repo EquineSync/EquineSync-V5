@@ -12,6 +12,9 @@ import { ADMIN_ROLES } from "../lib/permissions";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import ArenaResourcesCard from "../components/ArenaResourcesCard";
+// The server's reason when it is words; a structured detail is read for its message, never rendered whole.
+const loadErrorText = (err) => { const detail = err?.response?.data?.detail;
+  return typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : ""; };
 
 const STATUSES = ["open", "requested", "reserved", "lesson", "maintenance", "private"];
 const STATUS_TONE = {
@@ -133,7 +136,7 @@ export default function ArenaSchedule() {
       setBoard(shareRes.data);
       setRecords(canManage ? (moduleRes.data.records || []) : (shareRes.data.blocks || []).map((row) => ({ id: row.id, data: row })));
     } catch (err) {
-      if (current()) setError(err?.response?.data?.detail || "Arena schedule is not available.");
+      if (current()) setError(loadErrorText(err) || "Arena schedule is not available.");
     } finally {
       if (current()) setLoading(false);
     }
@@ -284,6 +287,11 @@ export default function ArenaSchedule() {
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Arena schedule unavailable</div>
             <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            {/* The rows and their actions are not shown, so none is offered against a list that was not read. Other
+                header actions (Add block, sharing) write on their own and are not affected. The note names actions, so
+                it is said only to people who have them; others get the reason alone (an owner on an unpublished board
+                gets the server's, where Refresh would not help). */}
+            {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="arena-load-error">The bookings, and the actions on them, are hidden until the board loads. Use Refresh to try again.</div>}
           </div>
         </Card>
       ) : (

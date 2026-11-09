@@ -12,6 +12,9 @@ import TackLoansCard from "../components/TackLoansCard";
 import { ClientTackKeptHere } from "../components/OwnerTackCard";
 import { Link } from "react-router-dom";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
+// The server's reason when it is words; a structured detail is read for its message, never rendered whole.
+const loadErrorText = (err) => { const detail = err?.response?.data?.detail;
+  return typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : ""; };
 
 const CATEGORIES = ["all", "tack", "equipment", "blanket", "vehicle", "tool"];
 const CONDITIONS = ["excellent", "good", "repair", "retired"];
@@ -119,7 +122,7 @@ export default function Equipment() {
       const r = await api.get("/feature-modules/equipment", requestConfig);
       if(current()) setRecords(r.data.records || []);
     } catch (err) {
-      if(current()) setError(err?.response?.data?.detail || "Could not load equipment.");
+      if(current()) setError(loadErrorText(err) || "Could not load equipment.");
     } finally {
       if(current()) setLoading(false);
     }
@@ -187,7 +190,10 @@ export default function Equipment() {
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      {/* The counts come from the list, so they show only once a read has succeeded: while one runs, or after one
+          fails, they would read 0 or stay from an older read. */}
+      {!error && !loading && (<>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6" data-testid="equipment-condition-summary">
         {CONDITIONS.map((condition) => (
           <Card key={condition} hover={false} className="p-4">
             <div className="label-eyebrow-muted mb-2 capitalize">{condition}</div>
@@ -203,6 +209,7 @@ export default function Equipment() {
           {unrecorded} {unrecorded === 1 ? "item has" : "items have"} no condition recorded.
         </p>
       )}
+      </>)}
 
       <TackLoansCard />
       <ClientTackKeptHere />
@@ -247,6 +254,10 @@ export default function Equipment() {
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Equipment unavailable</div>
             <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            {/* The items and their actions are not shown, so none is offered against a list that was not read. Add item
+                and the lending card write on their own and are not affected. The note names actions, so it is said
+                only to people who have them. */}
+            {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="equipment-load-error">The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.</div>}
           </div>
         </Card>
       ) : records.length === 0 ? (
