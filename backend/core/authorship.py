@@ -53,6 +53,35 @@ def without_snapshot(rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [strip_snapshot(row) for row in rows]
 
 
+async def reads_as_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Founder 14d: the owner side of a horse, the one reader its authors are kept for beside the barn's own staff:
+    someone who owns it in their own right, or a guardian acting for a minor owner. A lessee, a rider, a payer or staff
+    is not. Read when used: harnesses stub core modules."""
+    from core.horse_ledger_grants import owns_in_own_right
+    from core import care_item_instructions as cii
+    if await owns_in_own_right(db, user, horse):
+        return True
+    barn = horse.get("barn_id") or ""
+    if (user.get("role") or "").strip().lower() == "parent" and await cii.guardian_of_minor_owner(db, user, horse, barn):
+        return True
+    return await cii.guardian_of_minor_owner(db, user, horse, barn, known_only=True)
+
+
+async def authors_for_the_owner_side(db, user: Dict[str, Any], rows: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """A reader who isn't barn staff lists their own horses' rows (core/horse_scope.care_read_filter): owner, co-owner,
+    guardian, rider or lessee. Who recorded an entry stays on the rows of a horse whose owner side they are, and leaves
+    every other row (lead, 9 Nov 2026: a lessee or rider never reads it)."""
+    rows = list(rows)
+    horse_ids = sorted({r.get("horse_id") for r in rows if r.get("horse_id")})
+    owner_side = set()
+    if horse_ids:
+        async for horse in db.horses.find({"id": {"$in": horse_ids}}, {"_id": 0}):
+            if await reads_as_owner(db, user, horse):
+                owner_side.add(horse.get("id"))
+    return [row if row.get("horse_id") in owner_side else {k: v for k, v in row.items() if k not in AUTHOR_FIELDS}
+            for row in rows]
+
+
 def has_author(row: Dict[str, Any]) -> bool:
     return bool(row.get("created_by_user_id") or row.get("created_by_name"))
 
