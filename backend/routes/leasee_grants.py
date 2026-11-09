@@ -174,10 +174,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ends_at = _parse_ends_at(body.ends_at)
         terms = _clean_terms(body.terms)
         query: Dict[str, Any] = {"id": body.user_id} if body.user_id else {"email": body.email.strip().lower()}
-        projection = {**PRINCIPAL_STATUS_PROJECTION, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}
+        projection = {**PRINCIPAL_STATUS_PROJECTION, "email": 1, "role": 1, "barn_id": 1, "full_name": 1,
+                      "email_verified": 1}
         grantee = await db.users.find_one(query, projection)
         if body.user_id and not grantee:
             raise HTTPException(404, "No account matches that user id")
+        from core.config import inbox_proven
+        if grantee and not body.user_id and not inbox_proven(grantee):
+            # Leased by email to an account that hasn't verified it: it waits for that email, as for no account.
+            grantee = None
         if grantee:
             # FF-04-R014: read at commit, so a stale editor cannot grant to an
             # account that ended after it opened. Suspension does not stop

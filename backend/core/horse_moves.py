@@ -50,9 +50,8 @@ KIND_TRAINER = "trainer"
 OPEN_STATUSES = ("awaiting_owner", "awaiting_destination", "awaiting_new_trainer", "awaiting_release")
 
 # Barn-specific details that do not describe the horse and are cleared when it
-# arrives somewhere new.
-_CLEARED_ON_ARRIVAL = ("stall", "turnout_group", "turnout_schedule", "trainer_id", "trainer_user_id", "trainer_name", "rider_id", "rider_name",
-                       "removed_custodian_user_ids")
+# arrives somewhere new. An owner's removal of someone (FD-27) isn't one: it's about a person and goes with the horse.
+_CLEARED_ON_ARRIVAL = ("stall", "turnout_group", "turnout_schedule", "trainer_id", "trainer_user_id", "trainer_name", "rider_id", "rider_name")
 # What travels in each health record. Anything not named here stays behind.
 CARRIED_FIELDS: Dict[str, tuple] = {
     "medications": ("name", "dosage", "route", "frequency", "start_date", "end_date", "prescribing_vet", "notes", "times"),

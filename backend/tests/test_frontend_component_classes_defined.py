@@ -13,8 +13,9 @@ SRC = Path(__file__).resolve().parents[2] / "frontend" / "src"
 
 # Component-class families written by hand in CSS. Tailwind has no utilities with these names.
 COMPONENT_CLASS = re.compile(r"(?<![\w-])((?:btn|input)-[a-z0-9]+(?:-[a-z0-9]+)*|[a-z][a-z0-9]*(?:-[a-z0-9]+)*-luxe)(?![\w-])")
-# The bare names are ordinary words too (`createElement("input")`, "your input here"), so they count only inside a
-# class list: a className value, or a string whose every word looks like a class (lowercase-led, no sentence marks).
+# The bare names are ordinary words too (`createElement("input")`), so they count only inside a class list: a
+# className value, or a string whose every word looks like a class (lowercase-led, no sentence marks). A short
+# lowercase phrase such as "text input" still passes that test and would be counted.
 BARE_CLASS = re.compile(r"(?<![\w{$-])(btn|input)(?![\w}-])")
 CLASS_TOKEN = re.compile(r"[!-]?[a-z0-9\[$][\w\-:/\[\].#%(){}$]*")
 CLASSNAME_VALUE = re.compile(r"""className=\{?\s*["'`]([^"'`]*)["'`]""")

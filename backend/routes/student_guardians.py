@@ -523,7 +523,7 @@ def build_router(
         )
         out = await db.invites.find_one({"id": invite["id"]}, {"_id": 0, "token_hash": 0})
         out["existing_user"] = bool(existing_user)
-        if mail.get("dev"):
+        if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
             out["dev_accept_url"] = accept_url
         return out
 

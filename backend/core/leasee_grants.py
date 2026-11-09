@@ -931,12 +931,16 @@ async def mark_agreement_in_effect(db, *, grant_row: Dict[str, Any], agreement: 
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
-async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
-    """Called when an account is created or accepts a barn invite: every
-    pending grant addressed to this email, on a horse in this user's barn,
-    becomes active. Returns the number activated."""
+async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None,
+                                  via_invite: bool = False) -> int:
+    """Called when an account verifies its email, joins a barn or accepts a barn invite: every pending grant addressed
+    to this email, on a horse in this user's barn, becomes active. Returns the number activated. An account whose email
+    isn't verified gets nothing yet (``config.inbox_proven``); ``via_invite``: accepting an emailed invite proves it."""
+    from core.config import inbox_proven
     email = (user.get("email") or "").strip().lower()
     if not email or not is_lessee_role(user):
+        return 0
+    if not via_invite and not inbox_proven(user):
         return 0
     current = now or now_utc()
     rows = await db[COLLECTION].find(

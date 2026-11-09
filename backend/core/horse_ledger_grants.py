@@ -479,12 +479,17 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
-async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
-    """When an account is created: every pending FD-27 grant addressed to this
-    email whose category admits the account's role becomes active. Cross-barn
-    is allowed; prospective parties are usually outside the barn."""
+async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None,
+                                  via_invite: bool = False) -> int:
+    """When an account shows it holds this email: every pending FD-27 grant addressed to the email whose category
+    admits the account's role becomes active. Cross-barn is allowed; prospective parties are usually outside the barn.
+    An account whose email isn't verified gets nothing yet (``config.inbox_proven``): the grant waits, and verifying
+    the email activates it (routes/auth.py verify_email). ``via_invite``: accepting an emailed invite proves the inbox."""
+    from core.config import inbox_proven
     email = (user.get("email") or "").strip().lower()
     if not email or not user.get("id"):
+        return 0
+    if not via_invite and not inbox_proven(user):
         return 0
     current = now or now_utc()
     rows = await db[COLLECTION].find(
@@ -710,9 +715,16 @@ async def check_share(db, *, horse_id: str, user: Dict[str, Any], body: Dict[str
     query = {"id": user_id} if user_id else {"email": email}
     projection = {**(user_projection or {"_id": 0, "id": 1, "email": 1, "role": 1, "barn_id": 1, "full_name": 1}),
                   **PRINCIPAL_STATUS_PROJECTION}
-    grantee = await db.users.find_one(query, projection)
+    grantee = await db.users.find_one(query, {**projection, "email_verified": 1})
     if user_id and not grantee:
         raise ShareRefused(404, "No account matches that user id")
+    from core.config import inbox_proven
+    if grantee and not user_id and not inbox_proven(grantee):
+        # Shared by email to an account that hasn't verified it: the share waits for that email, as for no account,
+        # and goes to whoever verifies the inbox, never to whoever signed up with the address first.
+        grantee = None
+    if grantee is not None:
+        grantee.pop("email_verified", None)
     allowed_roles = GRANTEE_ROLES[category]
     if grantee:
         # FF-04-R014: read at commit, so a stale editor cannot grant to an
