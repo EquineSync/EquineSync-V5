@@ -161,9 +161,13 @@ test("items read, then a refresh that fails: the items, their actions and the co
   expect(screen.queryByTestId("equipment-card-e1")).toBeNull();
   expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
   expect(screen.queryByTestId("equipment-condition-summary")).toBeNull();  // counts from the old list would be stale
-  api.get.mockImplementation(items);
+  let answer;
+  api.get.mockImplementation((url) => url === "/feature-modules/equipment" ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({ data: {} }));
   await act(async () => { screen.getByTestId("equipment-refresh").click(); });
+  expect(screen.queryByTestId("equipment-condition-summary")).toBeNull();  // not while the retry runs, either
+  await act(async () => { answer({ data: { records: [{ id: "e1", data: { name: "Saddle", category: "tack", condition: "good" } }] } }); });
   expect(await screen.findByTestId("equipment-card-e1")).toBeInTheDocument();
+  expect(screen.getByTestId("equipment-condition-summary")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
   expect(screen.queryByTestId("equipment-load-error")).toBeNull();
 });

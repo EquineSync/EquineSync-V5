@@ -288,8 +288,9 @@ export default function ArenaSchedule() {
             <div className="text-equine-ink mb-2">Arena schedule unavailable</div>
             <div className="text-[13px] text-equine-inkMuted">{error}</div>
             {/* The rows and their actions are not shown, so none is offered against a list that was not read. Other
-                header actions (Add block, sharing) write on their own and are not affected. Said only to managers:
-                an owner reading an unpublished board gets the server's reason, and Refresh would not help. */}
+                header actions (Add block, sharing) write on their own and are not affected. The note names actions, so
+                it is said only to people who have them; others get the reason alone (an owner on an unpublished board
+                gets the server's, where Refresh would not help). */}
             {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="arena-load-error">The bookings, and the actions on them, are hidden until the board loads. Use Refresh to try again.</div>}
           </div>
         </Card>

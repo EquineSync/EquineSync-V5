@@ -190,8 +190,9 @@ export default function Equipment() {
         }
       />
 
-      {/* The counts come from the list, so with the list unavailable they would read 0, or stay from an older read. */}
-      {!error && (<>
+      {/* The counts come from the list, so they show only once a read has succeeded: while one runs, or after one
+          fails, they would read 0 or stay from an older read. */}
+      {!error && !loading && (<>
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6" data-testid="equipment-condition-summary">
         {CONDITIONS.map((condition) => (
           <Card key={condition} hover={false} className="p-4">
@@ -254,7 +255,8 @@ export default function Equipment() {
             <div className="text-equine-ink mb-2">Equipment unavailable</div>
             <div className="text-[13px] text-equine-inkMuted">{error}</div>
             {/* The items and their actions are not shown, so none is offered against a list that was not read. Add item
-                and the lending card write on their own and are not affected. Said only to managers. */}
+                and the lending card write on their own and are not affected. The note names actions, so it is said
+                only to people who have them. */}
             {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="equipment-load-error">The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.</div>}
           </div>
         </Card>
