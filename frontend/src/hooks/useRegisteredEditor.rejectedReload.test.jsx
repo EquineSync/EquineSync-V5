@@ -36,7 +36,8 @@ const deferred = () => { let resolve, reject; const promise = new Promise((y, n)
 test.each([
   ["workspace_module", "update", "module_action_not_applied", "Nothing was saved; the module changed."],
   ["workspace_invite_action", "resend", "module_action_not_applied", "Invitations changed."],
-  // Training's lesson completion, outside Facilities, takes the same path.
+  // The lesson completion branch, with an async callback here. In the app, Lessons passes useFinanceEditor's
+  // synchronous onRejected, so nothing there waits; the branch itself is what this pins.
   ["lesson_completion", "complete", "lesson_completion_not_applied", "Completion not recorded."],
 ])("%s: the controls stay off until the page has reloaded, then the reason shows", async (adapter, action, code, message) => {
   const reload = deferred();

@@ -164,7 +164,7 @@ export default function useRegisteredEditor({ adapter, subjectId, recordId = nul
       rejectionSave.current = hold;
       const clearedCurrent = () => current() && pendingRef.current === null
         && attemptGeneration.current === hold.clearedGeneration;
-      try { await onRejected?.(); } catch { /* A callback cannot undo the confirmed no-effect receipt. */ }
+      await rejected();  // a callback cannot undo the confirmed no-effect receipt
       if (clearedCurrent()) setError(notAppliedMessage);
       return null;
     }
