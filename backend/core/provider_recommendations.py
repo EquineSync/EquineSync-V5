@@ -178,8 +178,10 @@ async def tell_merged(db, recommendation_id: str) -> None:
             "event_id": recommendation_id,
             "event_type": "provider.recommendation.merged", "category": "providers",
             "title": f"Two of your {kind} recommendations for {horse} were combined",
-            "summary": (f"The barn merged a duplicate profile for {horse}. You already had an open {kind} recommendation "
-                        "there, so that one stays open and the other is closed."),
+            # Only what was true when the merge committed: the one it closed into may be decided or withdrawn by the time
+            # a late notice (the sweep) is read, so this never says it is still open.
+            "summary": (f"The barn merged a duplicate profile for {horse}, where you already had an open {kind} "
+                        "recommendation. The duplicate's one was combined into it."),
             "link": "/service-provider/recommendations", "link_label": "Open", "task_id": None,
             "subject_horse_ids": [h for h in (held.get("horse_id"),) if h], "occurred_at": now, "read_at": None,
             "created_at": now})

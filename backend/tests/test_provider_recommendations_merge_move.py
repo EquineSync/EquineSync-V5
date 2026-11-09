@@ -146,6 +146,7 @@ def test_a_clash_closes_the_moved_one_into_the_open_one_and_tells_the_provider_o
     told = list(db.notifications.find({"event_type": "provider.recommendation.merged"}, {"_id": 0}))
     assert [(n["user_id"], n["event_id"]) for n in told] == [(VET, "r_clash")]
     assert "Comet" in told[0]["title"] and "medication" in told[0]["title"]
+    assert "stays open" not in told[0]["summary"] and "combined into it" in told[0]["summary"]   # true when read late too
     assert told[0]["subject_horse_ids"] == ["h_main"] and told[0]["link"] == "/service-provider/recommendations"
     assert OWNER not in str(told[0])   # the notice names no owner
     assert told[0]["barn_id"] == BARN   # so a provider based elsewhere reads which barn
@@ -224,9 +225,9 @@ def test_a_holder_withdrawn_mid_move_is_never_merged_into(client, isolated_app_d
 
 def test_a_holder_created_mid_move_is_merged_into_not_duplicated(client, isolated_app_database, monkeypatch):
     """The other race: the vet creates an open feed recommendation on the kept horse after the move's snapshot was taken
-    and before it commits. The snapshot shows no holder, so the move re-keys onto that key. Whatever MongoDB reports, a
-    write conflict (tried again, then closed into the new one) or a duplicate key (left for a person, still open on the
-    old profile), the provider never ends up with two open feed recommendations on the kept horse."""
+    and before it commits. The snapshot shows no holder, so the move re-keys onto that key. MongoDB reports a write
+    conflict (the unique index is checked against what is committed, not the snapshot), so the row is tried again and
+    closes into the new one: the provider never ends up with two open feed recommendations on the kept horse."""
     from core import horse_merge_run as run_module
     db = isolated_app_database
     _seed(db)
