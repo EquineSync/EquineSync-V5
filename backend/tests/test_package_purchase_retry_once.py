@@ -319,7 +319,23 @@ def test_a_buyer_back_after_the_session_expired_buys_afresh(world):
         r = _buy(db)
         assert r.status_code == 200, r.text
     assert len(_rows(db)) == 2 and old["open_attempt_key"] is None
-    assert fake.expire_attempts == []  # past its expires_at, Stripe is not even asked
+    assert fake.expire_attempts == []  # Stripe reports it expired, so there is nothing to expire
+
+
+def test_a_session_paid_before_expiry_whose_webhook_never_came_never_allows_a_second_payment(world):
+    """Past expires_at the clock says nothing: a Session paid before its expiry stays
+    complete. With its webhook late or lost, buying again must not open a second
+    payable Session (two charges once the late event lands)."""
+    db, fake = world
+    assert _buy(db).status_code == 200
+    old = _rows(db)[0]
+    past = datetime.now(timezone.utc) - timedelta(hours=2)
+    old["checkout_open_until"] = past.isoformat()
+    old["checkout_expires_at"] = int(past.timestamp())
+    fake.session_status[old["stripe_checkout_session_id"]] = "complete"
+    r = _buy(db)
+    assert r.status_code == 409 and "may have just gone through" in r.json()["detail"]
+    assert len(_rows(db)) == 1 and fake.sessions_made == 1 and old["open_attempt_key"]
 
 
 def test_an_expire_refused_because_stripe_already_expired_it_starts_fresh(world):
@@ -340,6 +356,27 @@ def test_a_double_click_after_a_terms_change_shares_the_new_purchase(world):
     first, second = _buy(db), _buy(db)
     assert first.status_code == 200 and second.status_code == 200, (first.text, second.text)
     assert first.json() == second.json() and len(_rows(db)) == 2 and fake.sessions_made == 2
+
+
+def test_a_raced_click_started_on_other_terms_is_not_reused(world, monkeypatch):
+    db, fake = world
+    assert _buy(db).status_code == 200
+    db.trainer_packages.rows[0]["price"] += 100  # this click sees the new price
+    coll = db.trainer_package_purchases
+    real_find_one, real_update_one = coll.find_one, coll.update_one
+    hidden = {"once": True}
+
+    async def find_one(query, projection=None, **kw):
+        # Read before the other click's row (old terms) was visible, so no close happens.
+        if "open_attempt_key" in (query or {}) and hidden["once"]:
+            hidden["once"] = False
+            return None
+        return await real_find_one(query, projection, **kw)
+
+    monkeypatch.setattr(coll, "find_one", find_one)
+    r = _buy(db)
+    assert r.status_code == 409, r.text
+    assert len(_rows(db)) == 1 and fake.sessions_made == 1
 
 
 def test_a_url_is_never_returned_for_a_purchase_another_request_removed(world):

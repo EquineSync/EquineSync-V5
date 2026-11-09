@@ -1117,7 +1117,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             except DuplicateKeyError:
                 # A second click raced the first: use the row it stored.
                 existing = await db.trainer_package_purchases.find_one({"open_attempt_key": attempt_key}, {"_id": 0})
-                if existing is None:
+                if existing is None or existing.get("checkout_terms") != purchase_doc["checkout_terms"]:
+                    # Gone already, or started on terms that changed in between: never reuse it as this click.
                     raise HTTPException(409, "This purchase is already being started. Try again in a moment.")
         purchase = existing or purchase_doc
         purchase_id = purchase["id"]
@@ -1169,30 +1170,33 @@ def build_router(*, db, get_current_user) -> APIRouter:
             params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
         return params
 
+    def _stripe_session_status(client, session_id: str) -> Optional[str]:
+        try:
+            found = client.v1.checkout.sessions.retrieve(session_id)
+        except stripe.StripeError as exc:
+            logger.warning("trainer package checkout session %s could not be read: %s", session_id, exc)
+            return None
+        return (found if isinstance(found, dict) else found.to_dict()).get("status")
+
     async def _close_attempt(client, row: Dict[str, Any], now: datetime) -> None:
-        """Stop reusing a purchase. While it is still pending with a Session, expire
-        that Session first, so an earlier tab cannot pay for it; if Stripe will not
-        expire it (it was just paid), nothing new is started."""
+        """Stop reusing a purchase. A pending purchase with a Session is closed only
+        once Stripe says that Session is expired: an open one is expired first, so an
+        earlier tab cannot pay for it; a complete one (paid, perhaps with its webhook
+        still on the way) or one Stripe cannot report starts nothing new. Stripe is
+        always asked: a Session paid before its expiry stays complete, not expired."""
         session_id = row.get("stripe_checkout_session_id")
-        still_payable = row.get("status") == "pending" and session_id and not (
-            row.get("checkout_expires_at") and now.timestamp() >= row["checkout_expires_at"])
-        if still_payable:
-            try:
-                client.v1.checkout.sessions.expire(session_id)
-            except stripe.StripeError as exc:
-                # Stripe refuses to expire a Session that is no longer open. Expired is fine;
-                # complete (or unknown) means it may have just been paid, so nothing new starts.
-                status = None
+        if row.get("status") == "pending" and session_id:
+            status = _stripe_session_status(client, session_id)
+            if status == "open":
                 try:
-                    found = client.v1.checkout.sessions.retrieve(session_id)
-                    status = (found if isinstance(found, dict) else found.to_dict()).get("status")
+                    client.v1.checkout.sessions.expire(session_id)
+                    status = "expired"
                 except stripe.StripeError:
-                    pass
-                if status != "expired":
-                    logger.warning("trainer package checkout %s could not be expired (%s): %s",
-                                   row.get("id"), status, exc)
-                    raise HTTPException(409, "Your earlier checkout for this package may have just gone through. "
-                                             "Refresh your purchases before buying again.")
+                    status = _stripe_session_status(client, session_id)
+            if status != "expired":
+                logger.warning("trainer package checkout %s not closed: Session %s is %s", row.get("id"), session_id, status)
+                raise HTTPException(409, "Your earlier checkout for this package may have just gone through. "
+                                         "Refresh your purchases before buying again.")
         await db.trainer_package_purchases.update_one(
             {"id": row["id"], "open_attempt_key": row.get("open_attempt_key")},
             {"$set": {"open_attempt_key": None, "open_attempt_closed_at": _iso(now)}},
