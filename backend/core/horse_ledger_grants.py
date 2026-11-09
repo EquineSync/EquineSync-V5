@@ -627,18 +627,27 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
               for v in await capped("provider_visits", db.horse_provider_visit_entries.find(
                   {"horse_id": horse_id, "retracted": {"$ne": True}}, {"_id": 0}).sort("completed_at", -1), 100)] \
         if named else None
+    # A share never hands its recipient anyone's account id (lead, 9 Nov 2026): the barn's staff who checked or answered
+    # an alert, a provider, or the owner, guardian or minor a removed provider assignment names. Every *_user_id and
+    # *_user_ids key is left out of these sections, so a field added later is too. EquineSync support's horse view
+    # (every_barn, platform_assist alone) keeps them for case work.
+    def without_account_ids(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        if every_barn:
+            return rows
+        return [{k: v for k, v in r.items() if not (k.endswith("_user_id") or k.endswith("_user_ids"))} for r in rows]
+
     checks = await capped("daily_checks", db.horse_daily_check_logs.find(
         # A grant recipient reads the recorded check, never the AI review behind it (staff working material).
         here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
                                  "notes_review": 0}).sort("checked_at", -1), 20)  # the barn's note review is staff-side
-    alerts = await capped("alerts", db.horse_ledger_alerts.find(
-        {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
+    checks = without_account_ids(checks)
+    alerts = without_account_ids(await capped("alerts", db.horse_ledger_alerts.find(
+        {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50))
     equipment = await capped("equipment", db.horse_equipment.find(
         {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
-    # The barn's provider assignments, without the provider's account id (lead, 9 Nov 2026: a share never hands its
-    # recipient a provider's account id), except on EquineSync support's horse view, as for notes.
-    account_ids = {} if every_barn else {"provider_user_id": 0, "provider_user_ids": 0}
-    providers = await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0, **account_ids}), 100)
+    # The barn's provider assignments, removed ones included (the horse's history), without any account id: the
+    # provider's, and on a removed one who removed it and for whom (possibly a minor).
+    providers = without_account_ids(await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0}), 100))
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),
