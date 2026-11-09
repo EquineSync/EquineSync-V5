@@ -109,8 +109,9 @@ const under13Item = { kind: "student_profile", target_id: "sp-9", user_id: null,
 
 test.each([
   [422, "This rider's profile is linked to a login, and EquineSync does not keep a login for a rider under 13. Barn management reviews this rider's record.", 2],
+  [409, "An age is already on file for this rider. Correct it from the rider's record.", 2],
   [500, undefined, 1],
-])("a refused Under 13 (%p) says why, records nothing, and re-reads the list only on 422", async (status, detail, gets) => {
+])("a refused Under 13 (%p) says why, records nothing, and re-reads the list only on a 4xx", async (status, detail, gets) => {
   api.get.mockResolvedValue({ data: { items: [under13Item] } });
   api.put.mockRejectedValue({ response: { status, data: detail ? { detail } : {} } });
   render(<MissingAgesPrompt />);

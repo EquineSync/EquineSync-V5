@@ -30,7 +30,8 @@ export function AgeRow({ item, onSaved }) {
     } catch (err) {
       const detail = err?.response?.data?.detail;
       toast.error(typeof detail === "string" ? detail : "Could not record this rider as under 13");
-      if (err?.response?.status === 422) onSaved();         // e.g. a login linked since the list loaded: re-read it
+      const status = err?.response?.status;
+      if (status >= 400 && status < 500) onSaved();        // the list may be stale (a login linked, or recorded meanwhile)
     } finally {
       setBusy(null);
     }
