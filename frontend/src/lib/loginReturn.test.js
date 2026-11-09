@@ -41,3 +41,12 @@ test("history failure falls back to plain login without putting a target in its 
   expect(browser.location.assign).toHaveBeenCalledWith("/login");
   expect(browser.location.reload).not.toHaveBeenCalled();
 });
+
+test("a reason for the sign-in page rides in router state beside the return target (founder answer 13)", () => {
+  const path = "/my-lessons";
+  const browser = browserAt(path);
+  redirectToLoginAfterExpiry(browser, { notice: "This account is managed by your parent or guardian. Ask them to sign in to EquineSync." });
+  expect(browser.history.replaceState.mock.calls[0][0].usr).toEqual({
+    returnTo: path, notice: "This account is managed by your parent or guardian. Ask them to sign in to EquineSync.",
+  });
+});

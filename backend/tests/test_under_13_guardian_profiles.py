@@ -4,8 +4,8 @@ Behind ``IDENTITY_FEATURES=under_13_guardian_profiles``, off. With it on:
 
 - a linked guardian records any date under 18 on their child's profile;
 - barn management and trainers record a date, or "under 13" with no date;
-- an under-13 age goes only on a profile with no login of its own (open founder item 14l keeps main's
-  behaviour for a login whose age turns out under 13);
+- an under-13 age may also go on a profile with a login (founder answer 13, 9 Nov 2026): that login stays
+  guardian-only until a guardian is linked and is then locked (test_under_13_login_lock.py);
 - a band may later be made exact by a date, and an under-13 written from a date ages with it to 13 to 17;
 - a login is still never created for a rider under 13, and POST /student-profiles, which cannot link a
   guardian in the same step, still refuses a new under-13 profile.
@@ -107,7 +107,7 @@ def test_switch_on_a_guardian_records_their_child_s_under_13_date(client, isolat
     _profiles(db)
     listed = {i["target_id"]: i for i in client.get("/api/me/ages-to-record", headers=_h("c47_parent")).json()["items"]}
     assert listed["stu_child"]["can_record_under_13"] is True
-    assert listed["stu_login"]["can_record_under_13"] is False        # a login of its own
+    assert listed["stu_login"]["can_record_under_13"] is True         # a login of its own no longer stops it (answer 13)
     saved = _put_date(client, "c47_parent", "stu_child")
     assert saved.status_code == 200, saved.text
     assert saved.json() == {"ok": True, "minor_status": MINOR_STATUS_UNDER_13}
@@ -185,23 +185,40 @@ def test_switch_on_the_band_is_for_a_profile_only(client, isolated_app_database,
     assert db.users.find_one({"id": "c47_new"}).get("minor_status") is None
 
 
-# --------------------------------------------------- a profile with a login (14l)
+# ------------------------------------- a profile with a login (founder answer 13, 9 Nov 2026)
 
 @pytest.mark.parametrize("by_band", [False, True])
-def test_switch_on_a_profile_with_its_own_login_is_not_marked_under_13(client, isolated_app_database, monkeypatch, by_band):
-    """Founder item 14l is open; main's behaviour stands: nothing is written, the login's age stays unknown."""
+def test_switch_on_a_profile_with_its_own_login_takes_an_under_13_age(client, isolated_app_database, monkeypatch, by_band):
+    """Answer 13: an existing login whose age is under 13 stays a login, guardian-only and locked once a guardian is
+    linked; its profile records the age like any other."""
     _on(monkeypatch)
     db = isolated_app_database
     _seed(db, client)
     _profiles(db)
-    for who in ("c47_parent", "c47_trainer"):
-        refused = _put_band(client, who, "stu_login") if by_band else _put_date(client, who, "stu_login")
-        assert refused.status_code == 422 and "linked to a login" in refused.json()["detail"]
-    assert _age(db, "stu_login") == (None, None)
-    assert db.users.find_one({"id": "c47_loginkid"}).get("minor_status") is None
+    saved = _put_band(client, "c47_trainer", "stu_login") if by_band else _put_date(client, "c47_trainer", "stu_login")
+    assert saved.status_code == 200, saved.text
+    assert _age(db, "stu_login") == ((None if by_band else KID_DATE), MINOR_STATUS_UNDER_13)
 
 
-def test_switch_on_a_login_through_a_linked_rider_row_counts_too(client, isolated_app_database, monkeypatch):
+def test_switch_on_an_under_13_age_is_copied_to_a_linked_account_that_says_unknown(client, isolated_app_database, monkeypatch):
+    """Only the age reaches the account (lead, 9 Nov 2026), with the basis that lets it age, and the audit row
+    counts the accounts it reached."""
+    _on(monkeypatch)
+    db = isolated_app_database
+    _seed(db, client)
+    _profiles(db)
+    db.users.update_one({"id": "c47_loginkid"}, {"$set": {"minor_status": "unknown"}})
+    before = db.users.find_one({"id": "c47_loginkid"}, {"_id": 0})
+    assert _put_date(client, "c47_trainer", "stu_login").status_code == 200
+    after = db.users.find_one({"id": "c47_loginkid"}, {"_id": 0})
+    assert (after["birthdate"], after["minor_status"], after[AGE_BASIS_FIELD]) == (KID_DATE, MINOR_STATUS_UNDER_13, AGE_BASIS_BIRTHDATE)
+    assert {k: v for k, v in after.items() if k not in ("birthdate", "minor_status", AGE_BASIS_FIELD)} == \
+        {k: v for k, v in before.items() if k not in ("birthdate", "minor_status")}
+    row = db.audit_log.find_one({"action": "account.birthdate_recorded", "resource_id": "stu_login"}, {"_id": 0})
+    assert row["metadata"] == {"minor_status": MINOR_STATUS_UNDER_13, "source": "barn_staff_entry", "accounts_filled": 1}
+
+
+def test_switch_on_a_login_through_a_linked_rider_row_does_not_stop_the_band(client, isolated_app_database, monkeypatch):
     _on(monkeypatch)
     db = isolated_app_database
     _seed(db, client)
@@ -210,8 +227,8 @@ def test_switch_on_a_login_through_a_linked_rider_row_counts_too(client, isolate
                          "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active"})
     db.riders.insert_one({"id": "row-kid", "barn_id": BARN, "full_name": "Child", "user_id": "c47_rowkid",
                           "student_profile_id": "stu_child"})
-    assert _put_band(client, "c47_parent", "stu_child").status_code == 422
-    assert _age(db, "stu_child") == (None, None)
+    assert _put_band(client, "c47_parent", "stu_child").status_code == 200
+    assert _age(db, "stu_child") == (None, MINOR_STATUS_UNDER_13)
 
 
 # ------------------------------------------------- creating a profile or a login
@@ -360,15 +377,16 @@ def test_issue_login_reads_the_aged_status_only_with_the_switch_on(client, isola
 
 # ------------------------------------------- review: recording and issuing a login cannot both land
 
-def test_switch_on_an_under_13_is_not_written_once_a_login_is_linked_meanwhile(client, isolated_app_database, monkeypatch):
-    """The check reads accounts that exist; the write itself requires the profile's login fields to be empty."""
+def test_switch_on_an_under_13_is_written_even_when_a_login_is_linked_meanwhile(client, isolated_app_database, monkeypatch):
+    """Answer 13: a login on an under-13 profile is allowed (and locked once a guardian is linked), so the write no
+    longer requires the profile's login fields to be empty."""
     _on(monkeypatch)
     db = isolated_app_database
     _seed(db, client)
     _profiles(db)
     db.student_profiles.update_one({"id": "stu_nobody"}, {"$set": {"linked_user_id": "being-issued"}})  # no users row yet
-    assert _put_band(client, "c47_trainer", "stu_nobody").status_code == 409
-    assert _age(db, "stu_nobody") == (None, None)
+    assert _put_band(client, "c47_trainer", "stu_nobody").status_code == 200
+    assert _age(db, "stu_nobody") == (None, MINOR_STATUS_UNDER_13)
 
 
 def test_switch_on_issue_login_claims_the_profile_on_the_age_it_read(client, isolated_app_database, monkeypatch):
