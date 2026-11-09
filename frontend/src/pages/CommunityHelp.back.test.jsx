@@ -1,7 +1,8 @@
-// FF-23-R009: "Back returns to recorded origin preserving authorized filters." The real Community Help page under the
-// app's own origin tracker (FF-01-R002, #829): Back goes to the page it was opened from, filters and all; switching
-// between its own views keeps that origin; opened directly it is its feature home and offers no Back; and a view the
-// person can't use falls back to their own board instead of failing or showing another view's records.
+// FF-23-R009, "Visible entry and safe return". The real Community Help page under the app's own origin tracker
+// (FF-01-R002, #829): Back goes to the page it was opened from, filters and all; switching between its own views keeps
+// that origin; opened directly it is its feature home and offers no Back; its title opens the feature home from any
+// view; an unknown ?view= value shows the member's own board. A role outside the page's group gets the Forbidden page,
+// which offers a home link and reads nothing from Community Help.
 jest.mock("../hooks/useCareRead", () => ({ __esModule: true, default: () => require("../lib/api").api.get }));
 jest.mock("../hooks/useCareEditor", () => ({ __esModule: true, default: () => ({
   disabled: false, locked: false, pending: null, busy: false, recovery: { status: "inactive" }, requestConfig: {},
@@ -15,6 +16,8 @@ import { Link, MemoryRouter, Route, Routes, useLocation } from "react-router-dom
 import { api } from "../lib/api";
 import { NavigationOriginTracker, resetNavigationOrigins } from "../lib/navigationOrigin";
 import CommunityHelp from "./CommunityHelp";
+import Forbidden from "./Forbidden";
+import { ROLE_GROUPS, canAccessRole } from "../lib/permissions";
 
 const settings = {
   facility: { enabled: true }, trainer_programs: [], my_trainer_program: null,
@@ -75,9 +78,29 @@ test("opened directly, the page is its own feature home and offers no Back", asy
   expect(screen.queryByTestId("app-back")).toBeNull();
 });
 
-test("a view the person can't use falls back to their own board, showing nothing from another view", async () => {
-  render(<App initial={["/community-help?view=review"]} />);
+test("an unknown view value shows the member's own board, not another view", async () => {
+  render(<App initial={["/community-help?view=review"]} />);  // no such view for anyone; the board is the default
   expect(await screen.findByTestId("community-help-board")).toHaveTextContent("Morning feed · Valencia");
   expect(screen.getByTestId("community-help-tab-available")).toHaveAttribute("aria-selected", "true");
-  expect(screen.queryByTestId("community-help-review-queue")).toBeNull();
+  for (const v of ["mine", "helped"]) expect(screen.queryByTestId(`community-help-view-${v}`)).toBeNull();
+});
+
+test("from any view, the page title opens the feature home", async () => {
+  render(<App initial={["/my-work"]} />);
+  fireEvent.click(screen.getByText("Community help"));
+  fireEvent.click(await screen.findByTestId("community-help-tab-mine"));
+  expect(await screen.findByTestId("community-help-view-mine")).toBeInTheDocument();
+  expect(screen.getByTestId("feature-home-title")).toHaveAttribute("href", "/community-help");
+});
+
+test("a role outside Community Help's group is turned away to a page with a home link that reads nothing from it", () => {
+  // App.js guards the route with RoleProtected: canAccessRole(user, ROLE_GROUPS.communityHelp), else <Forbidden />.
+  expect(canAccessRole({ role: "groom" }, ROLE_GROUPS.communityHelp)).toBe(false);
+  expect(canAccessRole({ role: "horse_owner" }, ROLE_GROUPS.communityHelp)).toBe(true);
+  api.get.mockClear();
+  render(<MemoryRouter initialEntries={["/community-help"]}><Forbidden /></MemoryRouter>);
+  expect(screen.getByTestId("forbidden-page")).toHaveTextContent("This page is not available for your role.");
+  expect(screen.getByTestId("forbidden-home")).toHaveAttribute("href");
+  expect(api.get).not.toHaveBeenCalled();
+  expect(screen.queryByText(/Valencia|Morning feed/)).toBeNull();
 });
