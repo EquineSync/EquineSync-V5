@@ -26,7 +26,8 @@ from fastapi import HTTPException
 
 from core import horse_ledger_grants as hlg
 from core import provider_features
-from core.provider_access import ACTIVE_GRANT_STATUS, _category_allowed, is_provider_user, redact_for_grants
+from core.provider_access import (ACTIVE_GRANT_STATUS, _category_allowed, catalog_email_clause, is_provider_user,
+                                  redact_for_grants)
 
 FEATURE = provider_features.LOCATION_ROSTER
 # Far above any real practice; past it the roster is refused, never cut.
@@ -62,8 +63,7 @@ async def complete_grants(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     links: List[Dict[str, Any]] = []
     if uid:
         links += [{"provider_user_id": uid}, {"user_id": uid}, {"linked_user_id": uid}]
-    if user.get("email"):
-        links.append({"email": user["email"]})
+    links += await catalog_email_clause(db, user)
     provider_ids: List[str] = []
     if links:
         catalog = await _all(db.service_providers.find(
