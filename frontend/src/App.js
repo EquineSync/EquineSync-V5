@@ -362,7 +362,7 @@ function App() {
                 regression test
                 backend/tests/test_admin_portal_admin1.py::test_no_app_js_admin_path_collision
                 enforces this invariant. */}
-            <Route path="/admin/portal" element={<BirthdateGate><AdminLayout /></BirthdateGate>}>
+            <Route path="/admin/portal" element={<AdminLayout />}>
               <Route index element={<Navigate to="/admin/portal/dashboard" replace />} />
               <Route path="dashboard" element={<AdminDashboard />} />
               <Route path="users" element={<AdminUsers />} />

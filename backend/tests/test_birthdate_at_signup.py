@@ -297,3 +297,37 @@ def test_switch_off_a_band_only_profile_cannot_take_a_date_as_on_main(client, is
                           json={"birthdate": TEEN})
     assert recorded.status_code == 409
     assert db.student_profiles.find_one({"id": "stu_band"}).get("birthdate") is None
+
+
+@pytest.mark.parametrize("band,date_given", [("minor_13_to_17", ADULT), ("minor_13_17", ADULT), ("adult", TEEN)],
+                         ids=["teen-band-adult-date", "legacy-teen-band-adult-date", "adult-band-teen-date"])
+def test_switch_on_a_date_outside_the_recorded_band_is_refused(client, isolated_app_database, monkeypatch, band, date_given):
+    """A 13 to 17 or adult band is made exact only by a date in that band: a guardian's or trainer's date never turns
+    a minor into an adult (the adulthood transition does, or a platform correction), and nothing linked changes."""
+    _on(monkeypatch)
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
+    db = isolated_app_database
+    _seed(db, client)
+    db.student_profiles.insert_one({"id": "stu_band", "barn_id": BARN, "display_name": "Band", "status": "draft",
+                                    "minor_status": band, "linked_user_id": "c47_teen",
+                                    "created_at": "2026-09-01T00:00:00+00:00"})
+    before = db.users.find_one({"id": "c47_teen"}, {"_id": 0, "birthdate": 1, "minor_status": 1})
+    resp = client.put("/api/me/ages-to-record/student_profile/stu_band", headers=_h("c47_trainer"),
+                      json={"birthdate": date_given})
+    assert resp.status_code in (409, 422), resp.text   # a legacy band name is refused earlier, as already on file
+    row = db.student_profiles.find_one({"id": "stu_band"})
+    assert (row.get("birthdate"), row["minor_status"]) == (None, band)
+    assert db.users.find_one({"id": "c47_teen"}, {"_id": 0, "birthdate": 1, "minor_status": 1}) == before
+
+
+def test_switch_on_an_under_13_band_still_takes_any_date_as_before(client, isolated_app_database, monkeypatch):
+    """The under-13 rule is unchanged: a band "under 13" made exact by a date the child has since grown past."""
+    monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required, under_13_guardian_profiles")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
+    db = isolated_app_database
+    _seed(db, client)
+    db.student_profiles.insert_one({"id": "stu_u13", "barn_id": BARN, "display_name": "Small", "status": "draft",
+                                    "minor_status": "under_13", "created_at": "2026-09-01T00:00:00+00:00"})
+    resp = client.put("/api/me/ages-to-record/student_profile/stu_u13", headers=_h("c47_trainer"), json={"birthdate": TEEN})
+    assert resp.status_code == 200, resp.text
+    assert db.student_profiles.find_one({"id": "stu_u13"})["minor_status"] == "minor_13_to_17"

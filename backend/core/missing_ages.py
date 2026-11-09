@@ -265,6 +265,11 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
         band_only = _band_only(profile)
         if not (_missing(profile) or (band_only and birthdate)):
             raise HTTPException(409, ALREADY_RECORDED)  # a band may be made exact by a date, never replaced by a band
+        recorded_band = normalize_minor_status(profile.get("minor_status"))
+        if band_only and recorded_band != MINOR_STATUS_UNDER_13 and normalize_minor_status(status) != recorded_band:
+            # IDENTITY_FEATURES=birthdate_required: a 13 to 17 or adult band is made exact only by a date in that band,
+            # so a date never moves a minor to adult (that is the adulthood transition, or a platform correction).
+            raise HTTPException(422, "This date doesn't match the age on this rider's record. Ask the barn to check it.")
         if status == MINOR_STATUS_UNDER_13:
             # Switch off (founder, 6 Sep 2026): no profile is kept for a rider under 13 (POST /student-profiles
             # refuses one), so the profile stays unknown age, which is guardian-only, the same as under 13.

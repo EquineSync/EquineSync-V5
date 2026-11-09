@@ -102,7 +102,8 @@ test("every signed-in route guard renders through the gate: the app shell's guar
   expect(protectedGuard).toContain("return <BirthdateGate>{children}</BirthdateGate>;");
   const setupGuard = app.slice(app.indexOf("const SetupProtected"), app.indexOf("const permit ="));
   expect(setupGuard).toContain("if (user.birthdate_required) return <BirthdateGate>{null}</BirthdateGate>;");
-  expect(app).toContain('<Route path="/admin/portal" element={<BirthdateGate><AdminLayout /></BirthdateGate>}>');
+  const admin = fs.readFileSync(path.join(__dirname, "..", "pages", "admin", "AdminLayout.jsx"), "utf8");
+  expect(admin).toContain("export default function AdminLayout() {\n  return <BirthdateGate><AdminPortalLayout /></BirthdateGate>;");
 });
 
 test("switch off: main's rider banner shows above the page as before", () => {
