@@ -20,10 +20,13 @@ Nothing here charges, invoices or changes a fee: prices stay with Finance.
 """
 from __future__ import annotations
 
+import logging
 from datetime import date, datetime, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
+
+logger = logging.getLogger("equinesync.training_programs")
 
 PROGRAMS = "training_programs"
 ENROLLMENTS = "training_enrollments"
@@ -647,16 +650,21 @@ def _utc_now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def _barn_doc(db, barn_id: Optional[str]) -> Optional[Dict[str, Any]]:
+    from core.tenancy import find_barn_doc  # call time: harnesses stub core modules
+    return await find_barn_doc(db, barn_id)
+
+
 async def _today(db, barn_id: Optional[str]) -> str:
     """The barn's date (its time zone, default America/New_York), the day its people read a start date by.
 
     The barn is read here, not through barn_clock.barn_settings, which answers {} when the read fails: the default
     zone would then make "today" a day early for a barn east of it, and a passed start could still finish."""
     from core import barn_clock
-    from core.tenancy import find_barn_doc  # call time: harnesses stub core modules
     try:
-        barn = await find_barn_doc(db, barn_id) or {}
+        barn = await _barn_doc(db, barn_id) or {}
     except Exception:
+        logger.exception("barn %s: its date could not be read; the hand-over or enrollment change is refused", barn_id)
         raise HTTPException(503, {"code": "barn_date_unavailable",
                                   "message": "The barn's date can't be read right now. Try again in a moment."}) from None
     return _utc_now().astimezone(barn_clock.zone_for(barn.get("timezone"))).date().isoformat()
@@ -668,12 +676,13 @@ async def _close_passed_handovers(db, horse: Dict[str, Any], program_id: str, to
     before a later refusal in the same request loses nothing."""
     await db[ENROLLMENTS].update_many({"barn_id": horse["barn_id"], "horse_id": horse["id"], "program_id": program_id,
                                        "handover_from_enrollment_id": {"$ne": None}, "state": PROPOSED,
-                                       "effective_from": {"$lt": today}}, _stale_update(HANDOVER_START_PASSED))
+                                       "effective_from": {"$lt": today}},
+                                      _stale_update(HANDOVER_START_PASSED, "start_passed"))
 
 
 def _refuse_closed_handover(row: Dict[str, Any]) -> None:
     """A hand-over closed because its start passed says so again on a retry, not "already decided": no one decided it.
-    Read from ``closed_code``, which only these closes write (an end reason is text a person may type)."""
+    Read from ``closed_code``, which only the hand-over closes write (an end reason is text a person may type)."""
     if row.get("closed_code") == "start_passed":
         raise _te()._changed("start_passed", START_PASSED)
 
@@ -685,9 +694,8 @@ async def _close_pending_handovers(db, source: Dict[str, Any], session=None) -> 
     await db[ENROLLMENTS].update_many(query, _stale_update(), session=session)
 
 
-def _stale_update(reason: str = HANDOVER_STALE) -> Dict[str, Any]:
+def _stale_update(reason: str = HANDOVER_STALE, code: str = "handover_source_ended") -> Dict[str, Any]:
     now = _te()._now()
-    code = "start_passed" if reason == HANDOVER_START_PASSED else "handover_source_ended"
     return {"$set": {"state": ENDED, "ended_from_state": PROPOSED, "live_key": "closed", "end_reason": reason,
                      "closed_code": code, "ended_at": now, "updated_at": now}, "$inc": {"version": 1}}
 
@@ -710,7 +718,8 @@ async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], 
         # here as above, and asked before "already accepted" for the same reason. Not tied to the version read: at any
         # version a proposal whose start has passed is closed.
         await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "state": PROPOSED,
-                                          "effective_from": {"$lt": today}}, _stale_update(HANDOVER_START_PASSED))
+                                          "effective_from": {"$lt": today}},
+                                         _stale_update(HANDOVER_START_PASSED, "start_passed"))
         raise te._changed("start_passed", START_PASSED)
     if row.get(f"{side}_accepted_at"):
         raise te._changed("already_accepted", "This side has already accepted the hand-over. It waits for the other side.")

@@ -5,7 +5,8 @@ and the trainer of the program it moves to. The sender's own side counts as agre
 naming the old one until both have agreed, in either order; then it is accepted and the old one ends the day before,
 in one transaction. A decline by either side changes nothing.
 
-Real app and MongoDB. Dates are fixed and never compared with today, except one far-future period.
+Real app and MongoDB. A hand-over never starts before the barn's date (lead, 9 Nov 2026, L3), so hand-over dates sit
+in 2099 and stay ahead of the real date; the tests about a passed start move ``tp._today`` or ``tp._utc_now``.
 """
 from __future__ import annotations
 
@@ -437,6 +438,7 @@ def _passed(monkeypatch, today="2099-01-02"):
 def _closed_as_passed(db, enrollment_id):
     row = _row(db, enrollment_id)
     assert row["state"] == "ended" and row["live_key"] == "closed" and row["end_reason"] == tp.HANDOVER_START_PASSED
+    assert row["closed_code"] == "start_passed"
     return row
 
 
@@ -572,17 +574,12 @@ def test_an_acceptance_goes_by_the_barns_date_too(client, db, running, monkeypat
 
 
 def test_an_unreadable_barn_refuses_rather_than_guess_its_date(client, db, running, monkeypatch):
-    import sys
-    from core import tenancy
     old, target = running
     new = ok(_hand(client, old, target, "owner_tp"))["to"]
-    real = tenancy.find_barn_doc
 
-    async def failing(*args, **kwargs):   # only the read that decides the barn's date fails
-        if sys._getframe(1).f_code.co_name == "_today":
-            raise RuntimeError("store unavailable")
-        return await real(*args, **kwargs)
-    monkeypatch.setattr(tenancy, "find_barn_doc", failing)
+    async def failing(db_, barn_id):   # only the read that decides the barn's date fails
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(tp, "_barn_doc", failing)
     refused = _trainer(client, new)
     assert refused.status_code == 503 and code(refused) == "barn_date_unavailable"
     assert _row(db, new["id"])["state"] == "proposed" and _running_untouched(db, old)
