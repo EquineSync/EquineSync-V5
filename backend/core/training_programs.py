@@ -441,6 +441,7 @@ async def propose_enrollment(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     if _terms_version(body) != program["terms_version"]:
         raise te._changed("terms_changed", "The program's terms changed. Review them again.", program_view(program))
     effective_from, effective_to = _period(body)
+    await _close_passed_handovers(db, horse, program["id"], await _today(db, horse["barn_id"]))
     await _refuse_overlap(db, horse, program["id"], effective_from, effective_to)
     await _enrollment_indexes(db)
     now = te._now()
@@ -484,6 +485,7 @@ async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) 
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["decide", body])):
         return await _respond(db, user, enrollment_id)
     if row["state"] != PROPOSED:
+        _refuse_closed_handover(row)
         raise te._changed("not_proposed", "This enrollment was already decided.")
     if decision == "accept":
         if _terms_version(body) != row["terms_version"]:
@@ -641,8 +643,29 @@ START_PASSED = "This hand-over's start date has passed. Send it again with a new
 HANDOVER_START_PASSED = "The hand-over's start date passed before both sides agreed."
 
 
-def _today() -> str:
-    return date.today().isoformat()
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+async def _today(db, barn_id: Optional[str]) -> str:
+    """The barn's date (barn_clock: its time zone, default America/New_York), the day its people read a start date by."""
+    from core import barn_clock  # call time: harnesses stub core modules
+    return _utc_now().astimezone(await barn_clock.barn_zone(db, barn_id)).date().isoformat()
+
+
+async def _close_passed_handovers(db, horse: Dict[str, Any], program_id: str, today: str) -> None:
+    """Hand-overs of this horse into this program still waiting with a start already passed can't finish (L3); close
+    them, so the place they hold there doesn't refuse a new hand-over or proposal. They never ran, so closing one
+    before a later refusal in the same request loses nothing."""
+    await db[ENROLLMENTS].update_many({"barn_id": horse["barn_id"], "horse_id": horse["id"], "program_id": program_id,
+                                       "handover_from_enrollment_id": {"$ne": None}, "state": PROPOSED,
+                                       "effective_from": {"$lt": today}}, _stale_update(HANDOVER_START_PASSED))
+
+
+def _refuse_closed_handover(row: Dict[str, Any]) -> None:
+    """A hand-over closed because its start passed says so again on a retry, not "already decided": no one decided it."""
+    if row.get("handover_from_enrollment_id") and row.get("end_reason") == HANDOVER_START_PASSED:
+        raise _te()._changed("start_passed", START_PASSED)
 
 
 async def _close_pending_handovers(db, source: Dict[str, Any], session=None) -> None:
@@ -670,11 +693,13 @@ async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], 
         await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"], "state": PROPOSED},
                                          _stale_update())
         raise te._changed("handover_source_ended", "The training this hands over from has already ended.")
-    if row["effective_from"] < _today():
+    today = await _today(db, row["barn_id"])
+    if row["effective_from"] < today:
         # Either side: once the start has passed, the second acceptance would be refused, so none can finish it. Closed
-        # here as above, and asked before "already accepted" for the same reason.
-        await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"], "state": PROPOSED},
-                                         _stale_update(HANDOVER_START_PASSED))
+        # here as above, and asked before "already accepted" for the same reason. Not tied to the version read: at any
+        # version a proposal whose start has passed is closed.
+        await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "state": PROPOSED,
+                                          "effective_from": {"$lt": today}}, _stale_update(HANDOVER_START_PASSED))
         raise te._changed("start_passed", START_PASSED)
     if row.get(f"{side}_accepted_at"):
         raise te._changed("already_accepted", "This side has already accepted the hand-over. It waits for the other side.")
@@ -725,6 +750,7 @@ async def trainer_decide_handover(db, user, enrollment_id: str, body: Dict[str, 
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["handover_decide", body])):
         return await _respond(db, user, enrollment_id)
     if row["state"] != PROPOSED:
+        _refuse_closed_handover(row)
         raise te._changed("not_proposed", "This hand-over was already decided.")
     if decision == "decline":
         await _versioned(db, ENROLLMENTS, row, body, "handover_decide", user, {"$set": {
@@ -800,15 +826,11 @@ async def handover_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]
     effective_from, effective_to = _period(body)
     if effective_to and effective_to < date.today().isoformat():
         raise te._changed("period_over", "This period has already ended.")
-    today = _today()
+    today = await _today(db, row["barn_id"])
     if effective_from < today:   # a hand-over both sides agree to at once would back-date the old end (L3)
-        raise HTTPException(422, "A hand-over starts today or later.")
+        raise HTTPException(422, "A hand-over starts today or later, by the barn's date.")
     ends = _handover_end(row, effective_from)
-    # Hand-overs from this training still waiting with a start already passed can't finish; close them so one sent
-    # again with a new date isn't refused for the place they hold.
-    await db[ENROLLMENTS].update_many({"barn_id": row["barn_id"], "handover_from_enrollment_id": row["id"],
-                                       "state": PROPOSED, "effective_from": {"$lt": today}},
-                                      _stale_update(HANDOVER_START_PASSED))
+    await _close_passed_handovers(db, horse, program["id"], today)
     await _refuse_overlap(db, horse, program["id"], effective_from, effective_to)
     await _enrollment_indexes(db)
     now = te._now()

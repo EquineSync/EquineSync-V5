@@ -428,8 +428,10 @@ START_PASSED = {"code": "start_passed", "message": "This hand-over's start date 
 
 
 def _passed(monkeypatch, today="2099-01-02"):
-    """The clock passing the hand-over's start (1 Jan 2099), without waiting for it."""
-    monkeypatch.setattr(tp, "_today", lambda: today)
+    """The barn's date passing the hand-over's start (1 Jan 2099), without waiting for it."""
+    async def barn_today(db_, barn_id):
+        return today
+    monkeypatch.setattr(tp, "_today", barn_today)
 
 
 def _closed_as_passed(db, enrollment_id):
@@ -471,6 +473,9 @@ def test_a_first_acceptance_after_the_start_has_passed_closes_it(client, db, run
     assert late.status_code == 409 and code(late) == "start_passed"
     row = _closed_as_passed(db, new["id"])
     assert not row.get("owner_accepted_at") and not row.get("trainer_accepted_at") and _running_untouched(db, old)
+    # A retry (the same request after a lost answer) says so again: no one decided it.
+    again = decide(client, new, rid="tp-dec-late") if side == "owner" else _trainer(client, new, rid="tp-hd-late")
+    assert again.status_code == 409 and again.json()["detail"] == START_PASSED
 
 
 def test_a_side_that_already_agreed_also_closes_it_once_the_start_has_passed(client, db, running, monkeypatch):
@@ -486,29 +491,67 @@ def test_a_hand_over_cannot_be_sent_to_start_in_the_past(client, db, running, mo
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_2"]}})   # both sides at once
     _passed(monkeypatch)
     late = _hand(client, old, target, "trainer_2")   # from 1 Jan 2099, now yesterday
-    assert late.status_code == 422 and late.json()["detail"] == "A hand-over starts today or later."
+    assert late.status_code == 422 and late.json()["detail"] == "A hand-over starts today or later, by the barn's date."
     assert _running_untouched(db, old) and db.training_enrollments.count_documents({}) == 1
     today = ok(_hand(client, old, target, "trainer_2", rid="tp-ho-today", effective_from="2099-01-02"))
     assert today["to"]["state"] == "accepted" and today["from"]["effective_to"] == "2099-01-01"
 
 
-def test_sending_again_closes_only_the_waiting_hand_overs_whose_start_has_passed(client, db, running, monkeypatch):
+def test_sending_again_closes_the_hand_over_into_that_program_whose_start_has_passed(client, db, running, monkeypatch):
     old, target = running
-    waiting = ok(_hand(client, old, target, "owner_tp"))["to"]
+    waiting = ok(_hand(client, old, target, "owner_tp"))["to"]   # from 1 Jan, never answered
     third = ok(program(client, rid="tp-prog-c", user="trainer_2", name="Hacking program"))
-    today = ok(_hand(client, old, third, "owner_tp", rid="tp-ho-third", effective_from="2099-03-01"))["to"]
-    # Another horse's training, handed over from 1 Jan too: not this training's, so sending this one leaves it alone.
+    other_program = ok(_hand(client, old, third, "owner_tp", rid="tp-ho-third"))["to"]   # passed too, another program
+    # Another horse's hand-over into the same program, passed too: not the place this one needs.
     db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Clover", "owner_id": "owner_tp"})
     other = ok(decide(client, ok(propose(client, ok(client.get("/api/training-programs", headers=h()))["items"][0],
                                          rid="tp-enr-h3", horse="h3")), rid="tp-dec-h3"))
-    elsewhere = ok(_hand(client, other, target, "owner_tp", rid="tp-ho-h3"))["to"]
-    _passed(monkeypatch, today="2099-03-01")
-    again = ok(_hand(client, old, target, "owner_tp", rid="tp-ho-again", effective_from="2099-04-01"))["to"]
+    other_horse = ok(_hand(client, other, target, "owner_tp", rid="tp-ho-h3"))["to"]
+    _passed(monkeypatch, today="2099-01-05")
+    again = ok(_hand(client, old, target, "owner_tp", rid="tp-ho-again", effective_from="2099-02-01"))["to"]
     _closed_as_passed(db, waiting["id"])
-    assert _row(db, today["id"])["state"] == "proposed"   # starts today, so it can still finish
-    assert _row(db, elsewhere["id"])["state"] == "proposed" and _running_untouched(db, old)
+    assert _row(db, other_program["id"])["state"] == "proposed" and _row(db, other_horse["id"])["state"] == "proposed"
+    assert _running_untouched(db, old)
     ok(_trainer(client, again, rid="tp-hd-again"))
-    _finished(db, old, again["id"], ends="2099-03-31")
+    _finished(db, old, again["id"], ends="2099-01-31")
+
+
+@pytest.mark.parametrize("by", ["proposal", "another_training"])
+def test_a_hand_over_whose_start_has_passed_holds_no_place_against_anything_else(client, db, running, monkeypatch, by):
+    old, target = running
+    second = ok(decide(client, ok(propose(client, ok(program(client, rid="tp-prog-2nd", name="Second program")),
+                                          rid="tp-enr-2nd")), rid="tp-dec-2nd"))
+    waiting = ok(_hand(client, old, target, "owner_tp"))["to"]
+    _passed(monkeypatch, today="2099-01-05")
+    if by == "proposal":   # the receiving trainer proposes the horse into their program directly
+        made = ok(propose(client, target, rid="tp-enr-plain", user="trainer_2", effective_from="2099-02-01"))
+    else:                  # the horse's other running training is handed over into the same program
+        made = ok(_hand(client, second, target, "owner_tp", rid="tp-ho-2nd", effective_from="2099-02-01"))["to"]
+    assert made["state"] == "proposed"
+    _closed_as_passed(db, waiting["id"])
+
+
+@pytest.mark.parametrize("holder", ["starts_today", "plain_proposal"])
+def test_what_can_still_finish_keeps_its_place(client, db, running, monkeypatch, holder):
+    old, target = running
+    if holder == "starts_today":
+        held = ok(_hand(client, old, target, "owner_tp", effective_from="2099-03-01"))["to"]
+    else:   # not a hand-over, so this rule leaves it alone whatever its start
+        held = ok(propose(client, target, rid="tp-enr-plain", user="trainer_2", effective_from="2099-01-01"))
+    _passed(monkeypatch, today="2099-03-01")
+    assert code(_hand(client, old, target, "owner_tp", rid="tp-ho-again", effective_from="2099-04-01")) == "already_enrolled"
+    assert _row(db, held["id"])["state"] == "proposed"
+
+
+@pytest.mark.parametrize("zone, ok_", [("America/New_York", True), ("Pacific/Kiritimati", False)])
+def test_today_is_the_barns_date(client, db, running, monkeypatch, zone, ok_):
+    from datetime import datetime, timezone
+    old, target = running
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": zone}})
+    # Noon UTC on 1 Jan 2099: 07:00 that day in New York, but 02:00 on 2 Jan at Kiritimati (UTC+14), where 1 Jan has passed.
+    monkeypatch.setattr(tp, "_utc_now", lambda: datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc))
+    made = _hand(client, old, target, "owner_tp")   # from 1 Jan 2099
+    assert made.status_code == (200 if ok_ else 422), made.text
 
 
 def test_only_running_training_is_handed_over(client, db, switch):
