@@ -193,6 +193,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(422, "category must be a known provider note type")
         horse = await require_provider_horse_access(db, user, body.horse_id)
         doc = body.model_dump()
+        from core import provider_visits as pv   # 14a: who made the note and their practice, as they were now
+        from core.authorship import author_snapshot
+        doc.update(await author_snapshot(db, user, org_name=await pv.practice_name(db, user)))
         doc.update({
             "id": new_id(),
             "provider_user_id": user.get("id"),

@@ -597,8 +597,24 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     injuries = await capped("injuries", db.injuries.find(here, {"_id": 0, **_NOT_SHARED}), 200)
     wellness = await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20)
     farrier = await capped("farrier_history", db.farrier_history.find(here, {"_id": 0}).sort("date", -1), 100)
-    notes = await capped("provider_visit_notes",
-                         db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)
+    # Notes follow the horse (by horse_id), as before. Their author snapshot (14a) never reaches a grantee whole: with
+    # PROVIDER_FEATURES=visit_attribution on, each note says who made it and their practice, and nothing else new.
+    from core import provider_visits as pv
+    from core.authorship import AUTHOR_FIELDS
+    named = pv.attribution_enabled()
+    notes = [{**{k: v for k, v in n.items() if k not in AUTHOR_FIELDS},
+              **({"attribution": pv.attribution(n)} if named else {})}
+             for n in await capped("provider_visit_notes",
+                                   db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1),
+                                   100)]
+    # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
+    # structured facts and who made each, never the provider's words. Only with the switch on.
+    visits = [{"id": v.get("id"), "completed_at": v.get("completed_at"), "category": v.get("category"),
+               "follow_up_due": (v.get("follow_up") or {}).get("due_date") if isinstance(v.get("follow_up"), dict) else None,
+               "attribution": pv.attribution(v)}
+              for v in await capped("provider_visits", db.horse_provider_visit_entries.find(
+                  {"horse_id": horse_id, "retracted": {"$ne": True}}, {"_id": 0}).sort("completed_at", -1), 100)] \
+        if named else None
     checks = await capped("daily_checks", db.horse_daily_check_logs.find(
         # A grant recipient reads the recorded check, never the AI review behind it (staff working material).
         here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
@@ -624,6 +640,7 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
                    "allergies": horse.get("allergies") or []},
         "farrier_history": farrier,
         "provider_visit_notes": notes,
+        **({"provider_visits": visits} if visits is not None else {}),
         "daily_checks": checks,
         "alerts": alerts,
         "equipment": equipment,
