@@ -87,16 +87,60 @@ test("without the switch the list carries no flag and no Under 13 button shows",
   expect(screen.getByTestId("missing-age-row-sp-1")).not.toHaveTextContent("under 13");
 });
 
-test("a guardian is asked for the date of a child recorded as under 13, and the refusal reason shows", async () => {
+test("a guardian is asked for the date of a child recorded as under 13, in words true of that child", async () => {
   api.get.mockResolvedValue({ data: { items: [{ kind: "student_profile", target_id: "sp-2", user_id: null, name: "Eli", relation: "guardian",
     has_guardian: true, under_13_without_date: true, can_record_under_13: false }] } });
   api.put.mockRejectedValue({ response: { data: { detail: "This rider's profile is linked to a login." } } });
   render(<MissingAgesPrompt />);
   fireEvent.click(await screen.findByTestId("missing-ages-toggle"));
-  expect(screen.getByTestId("missing-age-row-sp-2")).toHaveTextContent("Eli · recorded as under 13, date of birth needed");
+  expect(screen.getByTestId("missing-ages-prompt")).toHaveTextContent("Messages about them already go to you. A date of birth lets EquineSync tell when they turn 13.");
+  expect(screen.getByTestId("missing-ages-prompt")).not.toHaveTextContent("Without an age");
+  expect(screen.getByTestId("missing-age-row-sp-2")).toHaveTextContent("Eli · recorded as under 13; add a date of birth so their age stays current");
+  expect(screen.getByTestId("missing-age-input-sp-2")).toHaveAttribute("aria-describedby", "missing-age-student_profile-sp-2-note");
   expect(screen.queryByTestId("missing-age-under13-sp-2")).toBeNull();
   fireEvent.change(screen.getByTestId("missing-age-input-sp-2"), { target: { value: "2016-02-02" } });
   fireEvent.click(screen.getByTestId("missing-age-save-sp-2"));
   await waitFor(() => expect(api.put).toHaveBeenCalledWith("/me/ages-to-record/student_profile/sp-2", { birthdate: "2016-02-02" }));
   expect(toast.error).toHaveBeenCalledWith("This rider's profile is linked to a login.");
+});
+
+
+const under13Item = { kind: "student_profile", target_id: "sp-9", user_id: null, name: "Dot", relation: "rider", has_guardian: false, can_record_under_13: true };
+
+test.each([
+  [422, "This rider's profile is linked to a login, and EquineSync does not keep a login for a rider under 13. Barn management reviews this rider's record.", 2],
+  [500, undefined, 1],
+])("a refused Under 13 (%p) says why, records nothing, and re-reads the list only on 422", async (status, detail, gets) => {
+  api.get.mockResolvedValue({ data: { items: [under13Item] } });
+  api.put.mockRejectedValue({ response: { status, data: detail ? { detail } : {} } });
+  render(<MissingAgesPrompt />);
+  fireEvent.click(await screen.findByTestId("missing-ages-toggle"));
+  fireEvent.click(screen.getByTestId("missing-age-under13-sp-9"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(detail || "Could not record this rider as under 13"));
+  expect(toast.success).not.toHaveBeenCalled();
+  await waitFor(() => expect(api.get).toHaveBeenCalledTimes(gets));
+});
+
+test("while Under 13 is saving, both buttons are disabled and the pressed one says so", async () => {
+  api.get.mockResolvedValue({ data: { items: [under13Item] } });
+  let finish;
+  api.put.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+  render(<MissingAgesPrompt />);
+  fireEvent.click(await screen.findByTestId("missing-ages-toggle"));
+  fireEvent.click(screen.getByTestId("missing-age-under13-sp-9"));
+  await waitFor(() => expect(screen.getByTestId("missing-age-under13-sp-9")).toBeDisabled());
+  expect(screen.getByTestId("missing-age-under13-sp-9")).toHaveTextContent("Saving…");
+  expect(screen.getByTestId("missing-age-save-sp-9")).toBeDisabled();
+  expect(screen.getByTestId("missing-age-save-sp-9")).toHaveTextContent("Save");
+  finish({ data: { ok: true } });
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("Recorded Dot as under 13."));
+});
+
+test("a typed date of birth takes the place of the Under 13 choice", async () => {
+  api.get.mockResolvedValue({ data: { items: [under13Item] } });
+  render(<MissingAgesPrompt />);
+  fireEvent.click(await screen.findByTestId("missing-ages-toggle"));
+  expect(screen.getByTestId("missing-age-under13-sp-9")).not.toBeDisabled();
+  fireEvent.change(screen.getByTestId("missing-age-input-sp-9"), { target: { value: "2010-05-01" } });
+  expect(screen.getByTestId("missing-age-under13-sp-9")).toBeDisabled();
 });
