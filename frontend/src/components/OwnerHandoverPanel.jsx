@@ -8,7 +8,9 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 // FF-46-R009 part C: a provider handing over, on the horse's page, for the owner side to accept or decline. The server
 // says who may answer (can_decide on each request) and what accepting gives; this panel only shows it. Handover
-// notices link here (#provider-handover). The route is 404 while PROVIDER_FEATURES omits `succession`.
+// notices link here (#provider-handover). The route is 404 while PROVIDER_FEATURES omits `succession`. A provider may
+// leave without naming anyone (founder, 8 Nov 2026; succession_naming): the owner side then names one, now or later
+// (NamingRow), confirming by name what they found by email, before anything is sent.
 const STATE = {
   pending: ["warning", "Waiting for a decision"], accepting: ["info", "Being accepted"], accepted: ["success", "Accepted"],
   declined: ["neutral", "Declined"], withdrawn: ["neutral", "No longer open"], expired: ["neutral", "Expired"],
@@ -34,6 +36,93 @@ function Terms({ item }) {
       {item.access_ends_on && <div>{item.predecessor_name || "The provider"}'s own access is set to end on {dayLabel(item.access_ends_on)}, whether or not this is accepted.</div>}
       <div className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told. If nobody decides by {closesAt(item.expires_at)}, it expires and the handover gives {successor} nothing.</div>
     </div>
+  );
+}
+
+function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, requestConfig }) {
+  const [open, setOpen] = useState(false);
+  const [email, setEmail] = useState("");
+  const [found, setFound] = useState(null);
+  const [why, setWhy] = useState(null);
+  const [finding, setFinding] = useState(false);
+  const lookups = useRef(0);   // only the latest lookup lands
+  const pending = item.status === "pending";
+  const [tone, label] = pending ? ["warning", "No provider named yet"] : STATE[item.status] || ["neutral", item.status];
+  const predecessor = item.predecessor_name || "The provider";
+  const horse = item.horse_name || "this horse";
+  const close = () => { lookups.current += 1; setOpen(false); setFound(null); setEmail(""); setWhy(null); setFinding(false); };
+  useEffect(() => { if (!item.can_name) close(); }, [item.can_name]);   // no longer on offer
+  const find = async (event) => {
+    event.preventDefault();
+    const mine = ++lookups.current;
+    setFinding(true); setWhy(null); setFound(null); onClear();
+    try {
+      const { data } = await api.post(`/me/succession-requests/${encodeURIComponent(item.id)}/provider`,
+        { email: email.trim() }, requestConfig);
+      if (mine === lookups.current) setFound(data);
+    } catch (error) {
+      if (mine === lookups.current) setWhy(refusal(error, "That couldn't be checked. Try again."));
+    } finally {
+      if (mine === lookups.current) setFinding(false);
+    }
+  };
+  const name = found?.name || "this provider";
+  return (
+    <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-handover-${item.id}`}>
+      <div className="flex items-start justify-between gap-3 flex-wrap">
+        <div className="min-w-0">
+          <div className="text-equine-ivory break-words">{pending ? `${predecessor} is leaving` : `Handover from ${predecessor}`}</div>
+          {item.handover_on && <div className="text-[12px] text-equine-inkMuted">Handover date {dayLabel(item.handover_on)}</div>}
+        </div>
+        <StatusPill tone={tone}>{label}</StatusPill>
+      </div>
+      {item.note && <p className="mt-2 text-[13px] text-equine-ivory whitespace-pre-wrap break-words">{item.note}</p>}
+      {pending && (
+        <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-unnamed-${item.id}`}>
+          They haven't named anyone to take over {horse}.{item.can_name ? " You can name a provider, now or later." : ""}
+          {item.access_ends_on ? ` ${predecessor}'s own access to ${horse} is set to end on ${dayLabel(item.access_ends_on)}.` : ""}
+        </p>
+      )}
+      {(item.cannot_decide_reason || item.cannot_name_reason) && <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_name_reason}</p>}
+      {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-handover-notice">{notice}</p>}
+      {item.can_decide && pending && !open && (
+        <div className="mt-2 flex gap-2 flex-wrap items-center">
+          {item.chose_later && <span className="text-[12px] text-equine-inkMuted" data-testid={`owner-handover-later-note-${item.id}`}>You chose to name one later.</span>}
+          {item.can_name && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(true)} data-testid={`owner-handover-name-${item.id}`}>Name a provider</button>}
+          {!item.chose_later && <button type="button" className="btn-secondary" disabled={busy} onClick={() => onLater(item)} data-testid={`owner-handover-later-${item.id}`}>{saving ? "Saving..." : "Later"}</button>}
+        </div>
+      )}
+      {item.can_name && open && !found && (
+        <form className="mt-2 space-y-2 max-w-md" onSubmit={find} data-testid={`owner-handover-find-${item.id}`}>
+          <label className="block text-[13px] text-equine-ivory" htmlFor={`owner-handover-email-${item.id}`}>The provider's email</label>
+          <input id={`owner-handover-email-${item.id}`} type="email" className="input w-full" value={email} maxLength={320}
+            onChange={(event) => { lookups.current += 1; setEmail(event.target.value); setWhy(null); setFinding(false); }} />
+          {why && <p className="text-[13px] text-equine-clay break-words" role="status" data-testid={`owner-handover-find-why-${item.id}`}>{why}</p>}
+          <div className="flex gap-2 flex-wrap">
+            <button type="submit" className="btn-secondary" disabled={busy || finding || !email.trim()} data-testid={`owner-handover-find-go-${item.id}`}>{finding ? "Checking..." : "Find"}</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not now</button>
+          </div>
+        </form>
+      )}
+      {item.can_name && open && found && (
+        <div className="mt-2 space-y-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-confirm-${item.id}`}>
+          <p>Name {name} for {horse}? They get, now:</p>
+          <ul className="list-disc pl-5">{item.successor_gets.map((line) => <li key={line}>{line}</li>)}</ul>
+          <div>They don't get:</div>
+          <ul className="list-disc pl-5">{item.successor_does_not_get.map((line) => <li key={line}>{line}</li>)}</ul>
+          <p>{found.grant_terms?.hidden?.length > 0 ? `This access hides: ${found.grant_terms.hidden.join(", ")}. Access they already hold isn't changed.` : "This access hides nothing extra."}</p>
+          <p>This access has no end date. Whoever names them can end it later under Ledger access on this page.</p>
+          <p className="text-[12px] text-equine-inkMuted">One decision stands for every owner, and the others who can decide are told.</p>
+          <div className="flex gap-2 flex-wrap">
+            <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onName(item, found)) close(); }} data-testid={`owner-handover-name-yes-${item.id}`}>
+              {saving ? "Saving..." : `Yes, name ${name}`}
+            </button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setFound(null); onClear(); }}>Use a different email</button>
+            <button type="button" className="btn-secondary" disabled={busy} onClick={close}>Not now</button>
+          </div>
+        </div>
+      )}
+    </li>
   );
 }
 
@@ -142,6 +231,34 @@ export default function OwnerHandoverPanel({ horseId, onDecided }) {
     }
   };
 
+  const act = async (item, path, body, done) => {
+    if (acting) return false;
+    const current = capture();
+    setActing(item.id); setNotice(null);
+    try {
+      await api.post(`/me/succession-requests/${encodeURIComponent(item.id)}/${path}`, body, requestConfig);
+      if (!current()) return false;
+      done();
+      await load();
+      return true;
+    } catch (error) {
+      if (!current()) return false;
+      setNotice({ id: item.id, text: refusal(error, "That could not be saved. Try again.") });
+      if ([403, 404, 409].includes(error?.response?.status)) {   // what the page offered is out of date
+        if (error.response.status === 409) onDecided?.();   // someone else may have named one first
+        await load();
+      }
+      return false;
+    } finally {
+      if (current()) setActing(null);
+    }
+  };
+  const name = (item, found) => act(item, "name", { provider_user_id: found.user_id }, () => {
+    toast.success(`${found.name || "The provider"} now has access to ${item.horse_name || "this horse"}.`);
+    onDecided?.();
+  });
+  const later = (item) => act(item, "later", {}, () => toast.success("We won't ask you about this again."));
+
   // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
   if (failed && !ready && landing !== null) {
     return (
@@ -161,10 +278,13 @@ export default function OwnerHandoverPanel({ horseId, onDecided }) {
         </p>
       )}
       <ul className="space-y-3">
-        {items.map((item) => (
+        {items.map((item) => (item.needs_name ? (
+          <NamingRow key={item.id} item={item} busy={acting !== null} saving={acting === item.id} requestConfig={requestConfig}
+            notice={notice?.id === item.id ? notice.text : null} onName={name} onLater={later} onClear={() => setNotice(null)} />
+        ) : (
           <HandoverRow key={item.id} item={item} busy={acting !== null} saving={acting === item.id}
             notice={notice?.id === item.id ? notice.text : null} onDecide={decide} onClear={() => setNotice(null)} />
-        ))}
+        )))}
       </ul>
     </section>
   );

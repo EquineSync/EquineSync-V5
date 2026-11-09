@@ -83,7 +83,7 @@ def world(client, isolated_app_database, monkeypatch):
     return client, isolated_app_database
 
 
-def test_the_screens_fixture_is_what_the_routes_return(world):
+def test_the_screens_fixture_is_what_the_routes_return(world, monkeypatch):
     client, db = world
     captured = {}
     ask(client, "Spring vaccinations")   # stays open
@@ -223,6 +223,27 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     captured["successor_center"] = {"handovers_enabled": free_center.json()["handovers_enabled"],
                                     "shared_horses": [{"id": row["id"], "name": row["name"]} for row in free_center.json()["shared_horses"]]}
     assert captured["successor_center"]["handovers_enabled"] is True
+    # Founder, 8 Nov 2026: a provider may leave without naming anyone, and owners name one (succession_naming).
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,service_closure,word_sharing,succession,succession_naming")
+    free_mine = client.get("/api/service-provider/succession", headers=h(FREE))   # the START form is offered
+    assert free_mine.status_code == 200 and free_mine.json()["can_start"] is True, free_mine.text
+    captured["provider_succession_can_start"] = free_mine.json()
+    found = client.post("/api/service-provider/succession/provider", headers=h(FREE), json={"email": VET + "@example.invalid"})
+    assert found.status_code == 200, found.text
+    captured["succession_provider_lookup"] = found.json()                          # what START confirms by name
+    gone = client.post("/api/service-provider/succession", headers=h(FREE), json={
+        "successor_user_id": None, "handover_on": later(days=21)[:10], "note": None})
+    assert gone.status_code == 201, gone.text
+    captured["provider_succession_unnamed"] = client.get("/api/service-provider/succession", headers=h(FREE)).json()
+    unnamed = client.get("/api/me/succession-requests", headers=h(OWNER), params={"horse_id": "pvs-h1"})
+    assert unnamed.status_code == 200, unnamed.text
+    captured["owner_handovers_unnamed"] = {"items": [row for row in unnamed.json()["items"] if row["needs_name"]]}
+    [waiting] = captured["owner_handovers_unnamed"]["items"]
+    assert waiting["can_name"] is True and waiting["horse_id"] == "pvs-h1"
+    lookup = client.post(f"/api/me/succession-requests/{waiting['id']}/provider", headers=h(OWNER),
+                         json={"email": VET + "@example.invalid"})
+    assert lookup.status_code == 200, lookup.text
+    captured["owner_provider_lookup"] = lookup.json()                              # what the owner confirms by name
     assert captured["free_capabilities"] == {"client_notes": "locked"}
 
     if os.environ.get("UPDATE_PROVIDER_VISITS_FIXTURE"):
