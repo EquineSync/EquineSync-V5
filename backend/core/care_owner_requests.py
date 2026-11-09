@@ -17,10 +17,12 @@ never a change to who sees the horse, which stays the owner's. Their request is 
 and every notice it causes also reaches the owner (the lease's standing notice: care decisions and any issue with the
 horse are always relayed to the owner), the owner's verified guardian in a minor owner's place, as HLC's notices do.
 They see, withdraw and are told about only their own requests, and only while their lease still grants the right and
-the owner has not removed them from the horse (FD-27). The owner side reads a lessee's requests on its horse too, so
-what was asked is relayed, not only that something was. The barn sees ``requested_as`` on the request, in its audit
-and in its notice. Writing to a lessee about their request is held (409): the shared message path's recipients are
-the horse's care contacts, which do not include a lessee.
+the owner has not removed them from the horse (FD-27). The people told are fixed when the request is made
+(``relayed_to``: the owner record's own people, a minor owner's verified guardians in their place; never a payer or
+linked account, B7-5). They, and only they while they still stand for the horse, read what the lessee asked and are
+told of each later change, so the people who read it and the people told are the same; a later owner is neither.
+The barn sees ``requested_as`` on the request, in its audit and in its notices. Messages about a lessee's request are
+held (409): the shared message path's recipients are the horse's care contacts, which do not include a lessee.
 
 A request may name up to five of the horse's documents the requester uploaded
 (today the horse documents module holds compliance documents only: Coggins,
@@ -317,13 +319,15 @@ async def submit(db, *, user: Dict[str, Any], barn_id: str, horse_id: str, body:
     if basis == LESSEE and body.get("category") == "visibility":
         raise HTTPException(403, {"code": "care_request_owner_only",
                                   "message": "Who sees this horse's information is the owner's to change."})
+    # Who is told is fixed before anything is written: a request a lessee makes is always relayed to the owner.
+    relayed = await _owners_to_tell(db, horse, exclude=[user["id"]]) if basis == LESSEE else None
     clean = await _clean(db, user, horse, barn_id, body)
     stamp = (now or datetime.now(timezone.utc)).isoformat()
     row = {"_id": key, "id": key, "barn_id": barn_id, "horse_id": horse_id, **clean, "status": "submitted",
            "requested_by": {"user_id": user["id"], "name": user.get("full_name") or user.get("email")},
            "request_id": request_id, "fingerprint": fingerprint, "created_at": stamp,
            "status_history": [{"status": "submitted", "at": stamp, "by": user["id"]}],
-           **({"requested_as": LESSEE} if basis == LESSEE else {})}
+           **({"requested_as": LESSEE, "relayed_to": relayed} if basis == LESSEE else {})}
     from pymongo.errors import DuplicateKeyError
     try:
         await db[COLLECTION].insert_one(dict(row))
@@ -362,8 +366,8 @@ async def list_for(db, *, user: Dict[str, Any], barn_id: str, horse_id: str) -> 
         basis = await standing(db, user, horse, barn_id)
         if basis is None:
             raise HTTPException(404, "Horse not found")
-        if basis == OWNER:   # the owner side sees its own requests and, relayed, every lessee's request on its horse
-            q["$or"] = [{"requested_by.user_id": user["id"]}, {"requested_as": LESSEE}]
+        if basis == OWNER:   # the owner side sees its own requests, and a lessee's request that was relayed to them
+            q["$or"] = [{"requested_by.user_id": user["id"]}, {"requested_as": LESSEE, "relayed_to": user["id"]}]
         else:
             q["requested_by.user_id"] = user["id"]  # a lessee sees their own
     rows = await db[COLLECTION].find(q, {"_id": 0}).sort("created_at", -1).to_list(100)
@@ -547,6 +551,16 @@ _OWNER_EVENTS = {
 }
 
 
+_BARN_LESSEE_EVENTS = {
+    "submitted": ("New care request for {horse}", "{lessee}, who leases {horse}, asked for a {label}."),
+    "withdrawn": ("Care request withdrawn for {horse}", "{lessee}, who leases {horse}, withdrew their {label} request."),
+    "cancelled": ("Care request cancelled for {horse}", "{actor} cancelled the {label} request {lessee}, who leases "
+                                                        "{horse}, made."),
+    "end_reviewed": ("Temporary change reviewed for {horse}", "{actor} reviewed the end of the temporary change "
+                                                              "{lessee}, who leases {horse}, asked for: {outcome}."),
+}
+
+
 async def _owners_to_tell(db, horse: Dict[str, Any], exclude: List[Any]) -> List[str]:
     """The horse's owners as HLC tells them: an owner record's own people, a minor owner's verified guardians in
     their place (core.hlc_notices)."""
@@ -580,14 +594,17 @@ async def notify(db, row: Dict[str, Any], horse: Dict[str, Any], event: str, act
         (r_title, r_summary), (b_title, b_summary) = _EVENTS[event]
         sends = []
         if row.get("requested_as") == LESSEE:   # the barn is told it is a lessee's request
-            words["who"] = f"{words['who']} (who leases {words['horse']})"
             words["lessee"] = (row.get("requested_by") or {}).get("name") or "The lessee"
+            b_title, b_summary = _BARN_LESSEE_EVENTS[event]
         if requester in people and await standing(db, people[requester], horse, row["barn_id"]) is not None:
             sends.append((requester, r_title, r_summary, f"/owner/horses/{row['horse_id']}"))
         if row.get("requested_as") == LESSEE:
             o_title, o_summary = _OWNER_EVENTS[event]
-            for uid in await _owners_to_tell(db, horse, exclude=[requester, actor.get("id")]):
-                sends.append((uid, o_title, o_summary, f"/owner/horses/{row['horse_id']}"))
+            # The people it was relayed to, while they still are the horse's owner side.
+            current = set(await _owners_to_tell(db, horse, exclude=[requester, actor.get("id")]))
+            for uid in row.get("relayed_to") or []:
+                if uid in current:
+                    sends.append((uid, o_title, o_summary, f"/owner/horses/{row['horse_id']}"))
         for uid, person in people.items():
             # FD-27: never a manager the owner removed
             if uid not in (requester, actor.get("id")) and not is_removed_custodian({"id": uid}, horse) \
@@ -627,8 +644,8 @@ def _subject(row: Dict[str, Any], horse: Dict[str, Any]) -> str:
 def _held_for_lessee(row: Dict[str, Any]) -> None:
     if row.get("requested_as") == LESSEE:
         raise HTTPException(409, {"code": "lessee_request_messages_held",
-                                  "message": "Writing to a lessee about their request is not available yet. The owner "
-                                             "is told of the request; nothing was sent."})
+                                  "message": "Messages about a lessee's request are not available yet. The owner is "
+                                             "told of the request and of each change; nothing was sent."})
 
 
 def _held_for_owner_side(lead: bool) -> None:
@@ -644,8 +661,8 @@ async def message_draft(db, *, user, barn_id: str, horse_id: str, rid: str) -> D
     the minor owner whose verified guardian asked). Nothing is stored or sent."""
     from core.message_recipients import public_scope, recipient_scope
     row, horse, lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
+    _held_for_lessee(row)   # first: true for whoever asks
     _held_for_owner_side(lead)
-    _held_for_lessee(row)
     scope = await recipient_scope(db, user, horse_id)
     public = public_scope(scope)
     requester = (row.get("requested_by") or {}).get("user_id")
@@ -670,8 +687,8 @@ async def send_message(db, *, user, barn_id: str, horse_id: str, rid: str, body:
     if not isinstance(body.get("request_id"), str) or not re.match(r"^[A-Za-z0-9_-]{6,128}$", body["request_id"]):
         raise _bad("request_id must be 6 to 128 letters, digits, - or _")
     row, horse, lead, _mine = await _visible(db, user, barn_id, horse_id, rid)
+    _held_for_lessee(row)   # first: true for whoever asks
     _held_for_owner_side(lead)
-    _held_for_lessee(row)
     text = _text(body.get("body"), "body", 2000)
     doc = {"horse_id": horse_id, "selected_recipient_ids": body.get("selected_recipient_ids"),
            "recipient_context_version": body.get("recipient_context_version"),

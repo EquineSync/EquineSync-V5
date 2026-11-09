@@ -214,7 +214,7 @@ def test_the_barn_sees_a_lessees_request_as_one(on, monkeypatch):
     rows = _client(db, MANAGER).get(URL).json()["items"]
     assert rows[0]["requested_as"] == "lessee"
     told = {n["user_id"]: n for n in db.notifications.rows}
-    assert "(who leases Bella)" in told[MANAGER["id"]]["summary"]
+    assert told[MANAGER["id"]]["summary"] == "Lee Lessee, who leases Bella, asked for a care change."
     assert audits[0]["metadata"]["requested_as"] == "lessee"
     _care_change(db, OWNER, request_id="req-owner-1")
     owners = {r["id"]: r for r in _client(db, OWNER).get(URL).json()["items"]}
@@ -229,6 +229,10 @@ def test_the_owner_reads_what_the_lessee_asked_and_the_barn_cannot_write_to_the_
     assert _client(db, OWNER).post(f"{URL}/{rid}/withdraw").status_code in (403, 404)  # reading is not acting
     held = _client(db, MANAGER).get(f"{URL}/{rid}/messages/draft")
     assert held.status_code == 409 and held.json()["detail"]["code"] == "lessee_request_messages_held"
+    mine = _client(db, LESSEE).post(f"{URL}/{rid}/messages", json={"request_id": "msg-000001", "body": "hi",
+                                                                   "selected_recipient_ids": [],
+                                                                   "recipient_context_version": "v"})
+    assert mine.status_code == 409 and "can write to you" not in mine.text  # never a promise the barn cannot keep
 
 
 def test_the_owner_is_told_of_a_cancel_and_an_end_review_while_the_lease_stands(on):
@@ -253,8 +257,12 @@ def test_a_minor_owners_verified_guardian_is_told_in_their_place(on, monkeypatch
     assert "guardian-1" in told and OWNER["id"] not in told
 
 
-def test_a_guardians_lease_does_not_make_its_minor_a_sender_nor_another_horses_lease_or_barn(on):
+def test_a_guardians_lease_does_not_make_its_minor_a_sender_nor_another_horses_lease_or_barn(on, monkeypatch):
     db = _leased(_db())
+
+    async def covering(db_, **kwargs):   # as if minor-1's verified guardian held this lease (C80)
+        return list(kwargs["leases"])
+    monkeypatch.setattr(lease_terms, "covering_guardian_leases", covering)
     assert _permits(db, person="minor-1")["reason"] == "not_the_lessee"
     db[grants.COLLECTION].rows[0]["horse_id"] = "horse-1"   # the lease is on another horse
     assert _permits(db)["allowed"] is False
@@ -269,3 +277,48 @@ def test_turning_the_switch_off_closes_the_lessees_list_and_receipts(on, monkeyp
     monkeypatch.delenv(lease_terms.CARE_REQUESTS_ENV)
     assert _client(db, LESSEE).get(URL).status_code == 404
     assert _client(db, LESSEE).post(f"{URL}/{rid}/withdraw").status_code == 404
+    db.notifications.rows.clear()
+    assert _client(db, MANAGER).post(f"{URL}/{rid}/cancel", json={"reason": "Closed."}).status_code == 200
+    assert LESSEE["id"] not in {n["user_id"] for n in db.notifications.rows}  # no receipt once the right is gone
+
+
+def _owned_through_record(db):
+    horse = next(h for h in db.horses.rows if h["id"] == "horse-2")
+    horse["owner_id"] = "own-rec-1"
+    db.seed("owners", [{"id": "own-rec-1", "barn_id": "barn-1", "user_id": OWNER["id"], "account_user_id": "payer-1"}])
+    db.users.rows.append({"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1", "full_name": "Pay Er"})
+    return db
+
+
+def test_only_the_people_told_read_what_the_lessee_asked(on):
+    db = _owned_through_record(_leased(_db()))
+    rid = _care_change(db).json()["request"]["id"]
+    assert db[cor.COLLECTION].rows[0]["relayed_to"] == [OWNER["id"]]  # the record's own person, never its payer
+    assert [r["id"] for r in _client(db, OWNER).get(URL).json()["items"]] == [rid]
+    payer = _client(db, {"id": "payer-1", "role": "horse_owner", "barn_id": "barn-1"}).get(URL)
+    assert payer.status_code in (200, 404) and "fly sheet" not in payer.text
+    assert "payer-1" not in {n["user_id"] for n in db.notifications.rows}
+
+
+def test_a_later_owner_neither_reads_nor_is_told_and_a_former_owner_is_no_longer_told(on):
+    db = _leased(_db())
+    rid = _care_change(db).json()["request"]["id"]
+    db.users.rows.append({"id": "owner-new", "role": "horse_owner", "barn_id": "barn-1", "full_name": "New Owner"})
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["owner_id"] = "owner-new"
+    newcomer = {"id": "owner-new", "role": "horse_owner", "barn_id": "barn-1"}
+    assert _client(db, newcomer).get(URL).json()["items"] == []
+    db.notifications.rows.clear()
+    assert _client(db, MANAGER).post(f"{URL}/{rid}/cancel", json={"reason": "Closed."}).status_code == 200
+    told = {n["user_id"] for n in db.notifications.rows}
+    assert "owner-new" not in told and OWNER["id"] not in told
+
+
+def test_a_minor_owner_told_only_through_their_guardian_does_not_read_it_either(on, monkeypatch):
+    async def routed(db, *, barn_id, user_ids, exclude=()):
+        return [("guardian-1", True)]   # the minor owner is replaced by their guardian
+    monkeypatch.setattr("core.hlc_notices.routed", routed)
+    db = _leased(_db())
+    db.users.rows.append({"id": "guardian-1", "role": "parent", "barn_id": "barn-1", "full_name": "Gwen"})
+    _care_change(db)
+    assert db[cor.COLLECTION].rows[0]["relayed_to"] == ["guardian-1"]
+    assert _client(db, OWNER).get(URL).json()["items"] == []  # owner-1 stands in for the minor here
