@@ -7,6 +7,8 @@ them. Accepting changes no care. The horse's trainer is told when exercise or tr
 provider may ask again for that kind only after their next completed visit with the horse (20f).
 
 Real application, normal JWT, test DB; the provider-visits screen contract's world."""
+from datetime import datetime, timedelta
+
 import pytest
 
 from core.auth import create_token
@@ -17,7 +19,9 @@ ON = "provider_recommendations"
 MINE = "/api/service-provider/recommendations"
 MED = {"name": "Bute", "dosage": "1 g", "frequency": "twice daily"}
 TRAINER, STRANGER, ELSEWHERE = "pdr-trainer", "pdr-stranger", "pdr-other-manager"
-EXTRA = {TRAINER: ("trainer", BARN), STRANGER: ("horse_owner", BARN), ELSEWHERE: ("barn_manager", "pdr-barn-2")}
+MINOR, BARN_OWNER = "pdr-minor", "pdr-barn-owner"
+EXTRA = {TRAINER: ("trainer", BARN), STRANGER: ("horse_owner", BARN), ELSEWHERE: ("barn_manager", "pdr-barn-2"),
+         MINOR: ("horse_owner", BARN), BARN_OWNER: ("barn_owner", BARN)}
 
 
 def h(uid):
@@ -42,6 +46,7 @@ def _world(db):
                                            "membership_status": "active"})
     db.barns.insert_one({"id": "pdr-barn-2", "name": "Other Barn", "status": "active", "timezone": "America/Chicago"})
     db.horses.update_one({"id": "pvs-h1"}, {"$set": {"trainer_id": TRAINER}})
+    db.users.update_one({"id": MINOR}, {"$set": {"minor_status": "minor_13_to_17"}})   # a known minor (founder C26)
 
 
 def _recommend(client, kind="medication", uid=VET, **over):
@@ -129,6 +134,7 @@ def test_barn_work_is_accepted_once_both_sides_accept_in_either_order(client, is
     assert theirs[f"{first}_decision"]["decision"] == "accepted" and theirs["can_decide"] is True
     assert _notices(db, VET) == []   # nothing for the provider until it's decided
 
+    assert "still needs your decision" in waiting[0]["summary"]   # true whenever it is read
     two = _decide(client, rid, second, "accept", uid[second])
     assert two.status_code == 200 and two.json()["status"] == "accepted" and two.json()["decided_at"]
     stored = db.provider_recommendations.find_one({"id": rid})
@@ -137,6 +143,7 @@ def test_barn_work_is_accepted_once_both_sides_accept_in_either_order(client, is
     assert told["event_type"] == "provider.recommendation.accepted" and told["link"] == "/service-provider/recommendations"
     assert OWNER not in str(told) and MANAGER not in str(told)
     assert db.medications.count_documents({}) == 0 and db.medication_logs.count_documents({}) == 0   # no care changes
+    assert _notices(db, TRAINER) == []   # only exercise and training are the trainer's to hear about
     mine = next(i for i in client.get(MINE, headers=h(VET)).json()["items"] if i["id"] == rid)
     assert mine["status"] == "accepted" and "owner_decision" not in mine
 
@@ -207,7 +214,94 @@ def test_after_a_decline_the_provider_asks_again_only_after_a_completed_visit(cl
     assert again.status_code == 409 and "next completed visit" in again.json()["detail"]
     assert _recommend(client, "turnout").status_code == 201   # another kind isn't held back
     _visit(db, "v-before", "2020-01-01T00:00:00+00:00", ["completed"])            # before the decline: doesn't count
-    _visit(db, "v-undone", declined_at[:-6] + "9+00:00", ["completed", "partial"])  # corrected after: doesn't count
+    after = (datetime.fromisoformat(declined_at) + timedelta(seconds=1)).isoformat()
+    _visit(db, "v-undone", after, ["completed", "partial"])                       # corrected after: doesn't count
+    # a completed result from before the decline, corrected after it: the same visit, not a new one
+    db.provider_visits.insert_one({"id": "v-old", "barn_id": BARN, "provider_user_id": VET, "horse_ids": ["pvs-h1"],
+                                   "status": "planned", "category": "vet", "created_at": "2020-01-01T00:00:00+00:00",
+                                   "results": [{"horse_id": "pvs-h1", "version": 1, "outcome": "completed", "recorded_at": "2020-01-01T00:00:00+00:00"},
+                                               {"horse_id": "pvs-h1", "version": 2, "outcome": "completed", "recorded_at": after}]})
     assert _recommend(client, "feed").status_code == 409
     _visit(db, "v-after", "2999-01-01T00:00:00+00:00", ["completed"])
     assert _recommend(client, "feed").status_code == 201
+
+
+def test_a_known_minor_owner_is_told_but_never_decides(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.horses.insert_one({"id": "pdr-h3", "barn_id": BARN, "name": "Pip", "owner_id": MINOR, "status": "active"})
+    db.horse_provider_assignments.insert_one({"id": "pdr-hpa-3", "horse_id": "pdr-h3", "barn_id": BARN,
+                                              "provider_user_id": VET, "status": "active", "category": "vet"})
+    made = _recommend(client, "exercise", horse_id="pdr-h3")
+    assert made.status_code == 201, made.text
+    assert client.get("/api/horses/pdr-h3/provider-recommendations?side=owner", headers=h(MINOR)).status_code == 404
+    assert _decide(client, made.json()["id"], "owner", "accept", MINOR).status_code == 404
+    assert db.provider_recommendations.find_one({"id": made.json()["id"]})["status"] == "open"
+
+
+def test_a_barn_owner_who_owns_the_horse_decides_as_the_owner_side_from_the_staff_page(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.horses.update_one({"id": "pvs-h2"}, {"$set": {"owner_id": BARN_OWNER}})
+    made = _recommend(client, "exercise", horse_id="pvs-h2")
+    assert made.status_code == 201, made.text
+    [told] = _notices(db, BARN_OWNER, "provider.recommendation.created")
+    assert told["link"] == "/horses/pvs-h2"   # their role doesn't open the owner's page; the staff page shows the owner side
+    read = client.get("/api/horses/pvs-h2/provider-recommendations?side=owner", headers=h(BARN_OWNER))
+    assert read.status_code == 200 and read.json()["items"][0]["can_decide"] is True
+    assert _decide(client, made.json()["id"], "owner", "accept", BARN_OWNER).json()["status"] == "accepted"
+
+
+@pytest.mark.parametrize("closed", ["withdrawn", "merged"])
+def test_a_withdrawn_or_combined_recommendation_is_never_decided(client, isolated_app_database, closed):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "medication")
+    if closed == "withdrawn":
+        assert client.post(f"{MINE}/{rid}/withdraw", headers=h(VET)).status_code == 200
+    else:   # as core/horse_merge_run closes it into the provider's open one on the kept horse (#1329)
+        db.provider_recommendations.update_one({"id": rid}, {"$set": {"status": "merged", "open_key": None,
+                                                                      "merged_into": "prec_other"}})
+    assert _decide(client, rid, "owner", "accept", OWNER).status_code == 409
+    assert _decide(client, rid, "management", "decline", MANAGER).status_code == 409
+    assert db.provider_recommendations.find_one({"id": rid})["owner_decision"] is None
+
+
+def test_one_person_on_both_sides_decides_each_as_its_own_decision(client, isolated_app_database):
+    """Lead, 9 Nov 2026 (reading 20a): a barn owner's own horse at their own barn. They may decide both sides, as two
+    separate, explicit decisions; one click never counts for both. Each records the role it relied on, and the provider
+    is told one person decided both, so it never reads as two people agreeing. Another manager could decide instead."""
+    db = isolated_app_database
+    _world(db)
+    db.horses.update_one({"id": "pvs-h2"}, {"$set": {"owner_id": BARN_OWNER}})
+    made = _recommend(client, "medication", horse_id="pvs-h2")
+    assert made.status_code == 201, made.text
+    rid = made.json()["id"]
+
+    def mine(side):
+        got = client.get(f"/api/horses/pvs-h2/provider-recommendations?side={side}", headers=h(BARN_OWNER))
+        assert got.status_code == 200, got.text
+        return next(i for i in got.json()["items"] if i["id"] == rid)
+
+    assert mine("owner")["also_decided_other_side"] is False
+    first = _decide(client, rid, "owner", "accept", BARN_OWNER).json()
+    assert first["status"] == "open"   # one click is one side
+    assert first["owner_decision"]["as_role"] == "owner"
+    second_screen = mine("management")
+    assert second_screen["can_decide"] is True and second_screen["also_decided_other_side"] is True
+    done = _decide(client, rid, "management", "accept", BARN_OWNER).json()
+    assert done["status"] == "accepted" and done["management_decision"]["as_role"] == "barn_owner"
+    assert done["owner_decision"]["by_name"] == done["management_decision"]["by_name"] == "Pdr-Barn-Owner"
+    [told] = _notices(db, VET, "provider.recommendation.accepted")
+    assert "one person deciding both as the owner side and as barn management" in told["summary"]
+    assert "Pdr-Barn-Owner" not in str(told) and BARN_OWNER not in str(told)
+
+
+def test_two_people_accepting_never_reads_as_one(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "medication")
+    _decide(client, rid, "owner", "accept", OWNER)
+    _decide(client, rid, "management", "accept", MANAGER)
+    [told] = _notices(db, VET, "provider.recommendation.accepted")
+    assert "one person" not in told["summary"]

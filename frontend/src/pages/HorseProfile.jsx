@@ -194,7 +194,10 @@ function HorseProfileBody({id,user}) {
 
       {/* C72: turnout change requests and the owner's standing care authority (renders nothing when switched off). */}
       {tab === "Overview" && <TurnoutRequestsPanel key={id} horseId={horse.id || id} />}
-      {tab === "Overview" && <ProviderRecommendationsPanel key={id} horseId={horse.id || id} side="management" className="mb-4" />}
+      {/* Providers 4b: management decides barn work here; a barn owner or trainer who owns the horse decides as the owner
+          side here too (their role doesn't open the owner's page). Each panel hides itself for anyone not on that side. */}
+      {tab === "Overview" && <ProviderRecommendationsPanel key={`${id}:management`} horseId={horse.id || id} side="management" className="mb-4" />}
+      {tab === "Overview" && <ProviderRecommendationsPanel key={`${id}:owner`} horseId={horse.id || id} side="owner" className="mb-4" />}
       {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && <EquipmentComparisonCard horseId={horse.id || id} />}
       {tab === "Overview" && <TrainerTackCard horseId={horse.id || id} />}

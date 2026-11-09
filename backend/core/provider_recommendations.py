@@ -210,7 +210,13 @@ DECIDER_FIELDS = ("id", "horse_id", "horse_name", "kind", "text", "medication", 
 
 
 def _decision_view(decision: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    return {k: decision.get(k) for k in ("decision", "at", "by_name")} if decision else None
+    return {k: decision.get(k) for k in ("decision", "at", "by_name", "as_role")} if decision else None
+
+
+def _one_person_both(row: Dict[str, Any]) -> bool:
+    """The same person decided as the owner side and as barn management (lead, 9 Nov 2026, reading 20a)."""
+    owner, management = row.get("owner_decision") or {}, row.get("management_decision") or {}
+    return bool(owner.get("by_user_id")) and owner.get("by_user_id") == management.get("by_user_id")
 
 
 def needs(row: Dict[str, Any]) -> tuple:
@@ -218,13 +224,19 @@ def needs(row: Dict[str, Any]) -> tuple:
     return SIDES if row.get("kind") in BARN_WORK else (OWNER_SIDE,)
 
 
-def decider_view(row: Dict[str, Any], side: str) -> Dict[str, Any]:
-    """Each side sees the other's decision (20a), and whether it may decide now."""
+def decider_view(row: Dict[str, Any], side: str, viewer_id: Optional[str] = None) -> Dict[str, Any]:
+    """Each side sees the other's decision (20a), and whether it may decide now. Someone who holds both roles decides
+    each side as its own, explicit decision (lead, 9 Nov 2026): ``also_decided_other_side`` lets the second screen say
+    so, and one click never counts for both."""
+    other = next((s for s in needs(row) if s != side), None)
+    can = row.get("status") == OPEN and side in needs(row) and not row.get(f"{side}_decision")
     return {**{k: row.get(k) for k in DECIDER_FIELDS},
             "kind_label": KIND_LABELS.get(row.get("kind"), row.get("kind")), "barn_decides": row.get("kind") in BARN_WORK,
             "owner_decision": _decision_view(row.get("owner_decision")),
             "management_decision": _decision_view(row.get("management_decision")),
-            "can_decide": row.get("status") == OPEN and side in needs(row) and not row.get(f"{side}_decision")}
+            "can_decide": can,
+            "also_decided_other_side": bool(can and other and viewer_id
+                                            and (row.get(f"{other}_decision") or {}).get("by_user_id") == viewer_id)}
 
 
 async def _owner_horse(db, user: Dict[str, Any], horse_id: Any) -> Dict[str, Any]:
@@ -261,7 +273,7 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str, side: str) -> List[
     if side == MANAGEMENT_SIDE:
         query["kind"] = {"$in": sorted(BARN_WORK)}
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
-    return [decider_view(r, side) for r in rows]
+    return [decider_view(r, side, user.get("id")) for r in rows]
 
 
 async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, decision: str,
@@ -287,8 +299,13 @@ async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, de
     if side not in needs(row):
         raise HTTPException(404, "Recommendation not found")   # management doesn't read the owner side's kinds
     now = _now()
+    from core.barn_scope import role_of
+    from core.leasee_grants import is_owner_of
+    # The side it was made for (its field) and the role it relied on: an owner or a minor owner's guardian on the owner
+    # side, the barn role on management's (lead, 9 Nov 2026).
+    as_role = ("owner" if is_owner_of(user, horse) else "guardian") if side == OWNER_SIDE else role_of(user)
     stamp = {"decision": "accepted" if decision == "accept" else "declined", "at": now, "by_user_id": user.get("id"),
-             "by_name": user.get("full_name") or user.get("name") or None}
+             "by_name": user.get("full_name") or user.get("name") or None, "as_role": as_role}
     change: Dict[str, Any] = {f"{side}_decision": stamp, "updated_at": now}
     if decision == "decline":
         change |= {"status": DECLINED, "decided_at": now, "decline_explanation": words, "open_key": None}
@@ -307,7 +324,9 @@ async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, de
 
 async def _may_ask_again(db, user: Dict[str, Any], horse: Dict[str, Any], kind: str) -> None:
     """20f: after a decline the provider may recommend that kind for that horse again only once they have completed a
-    visit with it since. Their latest result for the horse on that visit is what counts (a correction can undo one)."""
+    visit with it since. On that visit, their first result for the horse was recorded after the decline (a correction
+    to an earlier visit's result is no new visit) and their latest result for it is still completed (a correction can
+    undo one)."""
     declined = await db[COLLECTION].find({"provider_user_id": user.get("id"), "horse_id": horse.get("id"), "kind": kind,
                                           "status": DECLINED}, {"_id": 0, "decided_at": 1}).sort("decided_at", -1).to_list(1)
     if not declined or not declined[0].get("decided_at"):
@@ -316,11 +335,11 @@ async def _may_ask_again(db, user: Dict[str, Any], horse: Dict[str, Any], kind: 
     visits = await db.provider_visits.find(
         {"provider_user_id": user.get("id"), "horse_ids": horse.get("id"), "status": {"$ne": "cancelled"},
          "results": {"$elemMatch": {"horse_id": horse.get("id"), "outcome": "completed", "recorded_at": {"$gt": since}}}},
-        {"_id": 0, "results": 1}).to_list(50)
+        {"_id": 0, "results": 1}).sort("created_at", -1).to_list(50)
     for visit in visits:
-        mine = [r for r in visit.get("results") or [] if r.get("horse_id") == horse.get("id")]
-        latest = max(mine, key=lambda r: r.get("version") or 0, default=None)
-        if latest and latest.get("outcome") == "completed" and str(latest.get("recorded_at") or "") > since:
+        mine = sorted((r for r in visit.get("results") or [] if r.get("horse_id") == horse.get("id")),
+                      key=lambda r: r.get("version") or 0)
+        if mine and mine[-1].get("outcome") == "completed" and str(mine[0].get("recorded_at") or "") > since:
             return
     raise HTTPException(409, f"Your last {KIND_LABELS[kind].lower()} recommendation for this horse was declined. You can "
                              "recommend it again after your next completed visit with this horse.")
@@ -344,24 +363,37 @@ async def _write(db, *, uid: str, key: str, barn_id: Any, event: str, title: str
         upsert=True, already_routed=already_routed)
 
 
+OWNER_PAGE_ROLES = frozenset({"horse_owner", "rider", "parent"})   # who opens /owner/horses/:id as their own page
+
+
+def owner_side_link(role: Optional[str], horse_id: str) -> str:
+    """Where this owner-side reader decides: the owner's horse page, or, for someone whose role here is staff (a barn
+    owner or trainer who owns the horse), the staff horse page, which shows the owner side's panel to them too."""
+    return f"/owner/horses/{horse_id}" if role in OWNER_PAGE_ROLES else f"/horses/{horse_id}"
+
+
 async def _tell_owner_side(db, horse: Dict[str, Any], *, key: str, event: str, title: str, summary: str,
-                           exclude: List[Any], now: str) -> None:
-    """The owner side, guardians routed as HLC notices route them: a minor owner reads that their guardian decides."""
-    from core import hlc_notices
+                           exclude: List[Any], now: str, minor_summary: Optional[str] = None) -> None:
+    """The owner side, guardians routed as HLC notices route them. ``minor_summary`` is what a minor owner reads instead
+    on a notice that asks for a decision (their guardian decides)."""
+    from core import barn_members, hlc_notices
     from core import horse_identity_requests as requests
+    from core.barn_scope import BARN_LEAD_ROLES
     from core.minor_communication import resolve_minor_recipients
     people = await requests.owner_people(db, horse)
     routed = await hlc_notices.routed(db, barn_id=horse.get("barn_id"), user_ids=people, exclude=exclude)
     ids = [uid for uid, _ in routed]
     roles = {u["id"]: u.get("role") for u in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "role": 1}).to_list(None)}
+    # A person's role here, which may differ from their home role when they work here by a membership (as _tell).
+    roles.update(await barn_members.members(db, horse.get("barn_id"), BARN_LEAD_ROLES | {"groom", "working_student"}))
     minors = {m.get("user_id") for m in await resolve_minor_recipients(db, barn_id=horse.get("barn_id"), user_ids=ids)}
     for uid, as_guardian in routed:
         minor = uid in minors and not as_guardian
         await _write(db, uid=uid, key=key, barn_id=horse.get("barn_id"), event=event,
                      title=hlc_notices.GUARDIAN_TITLE if as_guardian else title,
                      summary=(hlc_notices.GUARDIAN_SUMMARY if as_guardian
-                              else "Your guardian decides it." if minor else summary),
-                     link=requests.link_for(roles.get(uid), horse["id"]), horse_id=horse["id"], now=now, already_routed=True)
+                              else minor_summary if minor and minor_summary else summary),
+                     link=owner_side_link(roles.get(uid), horse["id"]), horse_id=horse["id"], now=now, already_routed=True)
 
 
 async def _tell_management(db, horse: Dict[str, Any], *, key: str, event: str, title: str, summary: str,
@@ -386,7 +418,7 @@ async def tell_created(db, recommendation_id: str) -> None:
         exclude = [row.get("provider_user_id")]
         both = row.get("kind") in BARN_WORK
         await _tell_owner_side(db, horse, key=f"prec_new:{recommendation_id}", event="provider.recommendation.created",
-                               title=title, now=now, exclude=exclude,
+                               title=title, now=now, exclude=exclude, minor_summary="Your guardian decides it.",
                                summary=("Nothing changes until it's accepted. Barn management decides too, because barn "
                                         "staff would carry it out." if both else "Nothing changes until it's accepted."))
         if both:
@@ -397,47 +429,61 @@ async def tell_created(db, recommendation_id: str) -> None:
         logging.getLogger(__name__).exception("Recommendation notice failed for %s", recommendation_id)
 
 
-async def tell_decided(db, row: Dict[str, Any], side: str, user: Dict[str, Any]) -> None:
-    """After one side decides: the other side while it still has a decision to make or one it made is overtaken; the
-    provider on the outcome (the decliner's words, never who); the horse's trainer when exercise or training is
-    accepted (lead, 9 Nov 2026)."""
-    try:
-        horse = row.get("_horse") or await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0}) or {}
-        if not horse.get("id"):
-            return
-        now, kind = _now(), KIND_LABELS.get(row.get("kind"), "care").lower()
-        name, rid = horse.get("name") or "a horse", row["id"]
-        this = "The owner side" if side == OWNER_SIDE else "Barn management"
-        status = row.get("status")
-        other = next((s for s in needs(row) if s != side), None)
-        if other:
-            tell = _tell_owner_side if other == OWNER_SIDE else _tell_management
+async def tell_decided(db, row: Dict[str, Any], side: str, user: Dict[str, Any], decision: str) -> None:
+    """After one side decides: the other side, the provider on the outcome (the decliner's words, never who) and the
+    horse's trainer when exercise or training is accepted (lead, 9 Nov 2026). ``decision`` is what this side decided:
+    the stored status may be the other side's concurrent decline. Each group of notices stands on its own, and every
+    line stays true when read later."""
+    log = logging.getLogger(__name__)
+    horse = row.get("_horse") or await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0}) or {}
+    if not horse.get("id"):
+        return
+    now, kind = _now(), KIND_LABELS.get(row.get("kind"), "care").lower()
+    name, rid, status = horse.get("name") or "a horse", row["id"], row.get("status")
+    did = "accepted" if decision == "accept" else "declined"
+    this = "The owner side" if side == OWNER_SIDE else "Barn management"
+    other = next((s for s in needs(row) if s != side), None)
+    if other:
+        try:
+            title = f"{this} {did} {_who(row)}'s {kind} recommendation for {name}"
             if status == OPEN:
-                title, summary = (f"{this} accepted {_who(row)}'s {kind} recommendation for {name}",
-                                  "It needs your decision too. Nothing changes until it's accepted.")
+                summary, minor = ("Open the horse to see whether it still needs your decision. Nothing changes until it's "
+                                  "accepted."), "Your guardian decides it."
             else:
-                title, summary = (f"{this} {'declined' if status == DECLINED else 'accepted'} {_who(row)}'s {kind} "
-                                  f"recommendation for {name}", "It is decided: nothing is waiting on you.")
-            await tell(db, horse, key=f"prec_{side}:{rid}", event="provider.recommendation.decided", title=title,
-                       summary=summary, exclude=[user.get("id"), row.get("provider_user_id")], now=now)
-        if status in (ACCEPTED, DECLINED):
-            from core import in_app_notices  # C47 (call time)
-            notice_id = f"prec_outcome_{rid}"
-            if status == ACCEPTED:
-                summary = "It was accepted. Nothing changes by itself: the barn or the owner carries it out."
+                summary, minor = f"It was {status}: nothing is waiting on you.", None
+            if other == OWNER_SIDE:
+                await _tell_owner_side(db, horse, key=f"prec_{side}:{rid}", event="provider.recommendation.decided",
+                                       title=title, summary=summary, minor_summary=minor, now=now,
+                                       exclude=[user.get("id"), row.get("provider_user_id")])
             else:
-                why = row.get("decline_explanation")
-                summary = f"It was declined. Their reason: {why}" if why else "It was declined. No reason was given."
-            try:
-                await in_app_notices.insert_one(db, {
-                    "_id": notice_id, "id": notice_id, "user_id": row.get("provider_user_id"), "barn_id": horse.get("barn_id"),
-                    "event_id": rid, "event_type": f"provider.recommendation.{status}", "category": "providers",
-                    "title": f"Your {kind} recommendation for {name} was {status}", "summary": summary[:300],
-                    "link": "/service-provider/recommendations", "link_label": "Open", "task_id": None,
-                    "subject_horse_ids": [horse["id"]], "occurred_at": now, "read_at": None, "created_at": now})
-            except DuplicateKeyError:
-                pass
-        if status == ACCEPTED and row.get("kind") in ("exercise", "training"):
+                await _tell_management(db, horse, key=f"prec_{side}:{rid}", event="provider.recommendation.decided",
+                                       title=title, summary=summary, now=now,
+                                       exclude=[user.get("id"), row.get("provider_user_id")])
+        except Exception:  # noqa: BLE001
+            log.exception("Recommendation notice to the other side failed for %s", rid)
+    if status in (ACCEPTED, DECLINED):
+        from core import in_app_notices  # C47 (call time)
+        notice_id = f"prec_outcome_{rid}"
+        if status == ACCEPTED:
+            summary = ("It was accepted by one person deciding both as the owner side and as barn management. "
+                       if _one_person_both(row) else "It was accepted. ")
+            summary += "Nothing changes by itself: the barn or the owner carries it out."
+        else:
+            why = row.get("decline_explanation")
+            summary = f"It was declined. Their reason: {why}" if why else "It was declined. No reason was given."
+        try:
+            await in_app_notices.insert_one(db, {
+                "_id": notice_id, "id": notice_id, "user_id": row.get("provider_user_id"), "barn_id": horse.get("barn_id"),
+                "event_id": rid, "event_type": f"provider.recommendation.{status}", "category": "providers",
+                "title": f"Your {kind} recommendation for {name} was {status}", "summary": summary[:300],
+                "link": "/service-provider/recommendations", "link_label": "Open", "task_id": None,
+                "subject_horse_ids": [horse["id"]], "occurred_at": now, "read_at": None, "created_at": now})
+        except DuplicateKeyError:
+            pass
+        except Exception:  # noqa: BLE001
+            log.exception("Recommendation outcome notice failed for %s", rid)
+    if status == ACCEPTED and row.get("kind") in ("exercise", "training"):
+        try:
             from core.community_help import assigned_trainer_id
             trainer = await assigned_trainer_id(db, horse.get("barn_id"), horse)
             if trainer and trainer not in (user.get("id"), row.get("provider_user_id")):
@@ -447,5 +493,5 @@ async def tell_decided(db, row: Dict[str, Any], side: str, user: Dict[str, Any])
                              title=f"An accepted {kind} recommendation for {name}",
                              summary=f"{_who(row)} recommended: {words}" if words else f"From {_who(row)}.",
                              link=f"/horses/{horse['id']}", horse_id=horse["id"], now=now)
-    except Exception:  # noqa: BLE001
-        logging.getLogger(__name__).exception("Recommendation decision notice failed for %s", row.get("id"))
+        except Exception:  # noqa: BLE001
+            log.exception("Recommendation trainer notice failed for %s", rid)

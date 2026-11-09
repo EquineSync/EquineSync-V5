@@ -85,7 +85,9 @@ test("declining says plainly that the provider reads the reason, and sends it", 
   fireEvent.click(await screen.findByTestId(`recommendation-decline-${turnout.id}`));
   expect(screen.getByTestId(`recommendation-why-hint-${turnout.id}`)).toHaveTextContent(
     "The provider will read exactly what you write here. It won't show who declined, so leave out your name");
-  fireEvent.change(screen.getByLabelText("Why are you declining? (optional)"), { target: { value: "  Not in winter.  " } });
+  const box = screen.getByLabelText("Why are you declining? (optional)");
+  expect(box).toHaveAccessibleDescription(expect.stringContaining("The provider will read exactly what you write here."));
+  fireEvent.change(box, { target: { value: "  Not in winter.  " } });
   fireEvent.click(screen.getByTestId(`recommendation-decline-yes-${turnout.id}`));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(`/provider-recommendations/${turnout.id}/decide`,
     { side: "management", decision: "decline", explanation: "Not in winter." }, expect.anything()));
@@ -101,6 +103,16 @@ test("a decline with no reason sends none", async () => {
   fireEvent.click(screen.getByTestId(`recommendation-decline-yes-${turnout.id}`));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(`/provider-recommendations/${turnout.id}/decide`,
     { side: "owner", decision: "decline" }, expect.anything()));
+});
+
+test("one person deciding the second side is told it is a separate decision, and each reads with its role", async () => {
+  const med = byKind(routes.management_after.items, "medication");
+  const both = { ...med, also_decided_other_side: true };
+  serve({ items: [both], side: "management" });
+  show("management");
+  expect(await screen.findByTestId(`recommendation-also-${med.id}`)).toHaveTextContent("You're also deciding as barn management. This is a separate decision");
+  expect(screen.getByTestId(`recommendation-decisions-${med.id}`)).toHaveTextContent("Owner side: accepted by Pvs-Owner as owner");
+  expect(screen.getByTestId(`recommendation-accept-${med.id}`)).toBeInTheDocument();   // still its own click
 });
 
 test("a refusal says why in the server's words and reloads what is out of date", async () => {

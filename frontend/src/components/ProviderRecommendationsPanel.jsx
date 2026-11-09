@@ -16,9 +16,14 @@ const STATUS = {
 const SIDE_NAME = { owner: "Owner side", management: "Barn management" };
 const MED_FIELDS = ["name", "dosage", "frequency", "route"];
 
+// The role each decision relied on, so one person deciding both sides reads as two decisions, never two people.
+const AS_ROLE = { owner: "owner", guardian: "guardian", admin: "barn admin", barn_owner: "barn owner", barn_manager: "barn manager" };
+const ALSO = { owner: "You're also deciding as the owner side.", management: "You're also deciding as barn management." };
+
 const decisionLine = (label, decision) => {
   if (!decision) return `${label}: not decided yet`;
-  return `${label}: ${decision.decision}${decision.by_name ? ` (${decision.by_name})` : ""}`;
+  const as = AS_ROLE[decision.as_role];
+  return `${label}: ${decision.decision}${decision.by_name ? ` by ${decision.by_name}` : ""}${as ? ` as ${as}` : ""}`;
 };
 
 function Recommendation({ item, side, busy, saving, notice, onDecide, onClear }) {
@@ -52,6 +57,9 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onClear })
         {item.status === "open" && <div>Nothing changes until {item.barn_decides ? "both sides accept" : "it's accepted"}.</div>}
       </div>
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="recommendation-panel-notice">{notice}</p>}
+      {item.can_decide && item.also_decided_other_side && (
+        <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`recommendation-also-${item.id}`}>{ALSO[side]} This is a separate decision from the one you made for the other side.</p>
+      )}
       {item.can_decide && !declining && (
         <div className="mt-2 flex gap-2 flex-wrap">
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => onDecide(item, "accept")} data-testid={`recommendation-accept-${item.id}`}>{saving ? "Saving..." : "Accept"}</button>
@@ -61,8 +69,8 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onClear })
       {item.can_decide && declining && (
         <div className="mt-2 space-y-2" data-testid={`recommendation-decline-form-${item.id}`}>
           <label className="block text-[13px] text-equine-ivory" htmlFor={`recommendation-why-${item.id}`}>Why are you declining? (optional)</label>
-          <p className="text-[12px] text-equine-inkMuted" data-testid={`recommendation-why-hint-${item.id}`}>The provider will read exactly what you write here. It won't show who declined, so leave out your name and anything else you don't want them to see.</p>
-          <textarea id={`recommendation-why-${item.id}`} className="input block w-full" rows={3} maxLength={1000} value={why} onChange={(e) => setWhy(e.target.value)} />
+          <p id={`recommendation-why-hint-${item.id}`} className="text-[12px] text-equine-inkMuted" data-testid={`recommendation-why-hint-${item.id}`}>The provider will read exactly what you write here. It won't show who declined, so leave out your name and anything else you don't want them to see.</p>
+          <textarea id={`recommendation-why-${item.id}`} aria-describedby={`recommendation-why-hint-${item.id}`} className="input block w-full" rows={3} maxLength={1000} value={why} onChange={(e) => setWhy(e.target.value)} />
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onDecide(item, "decline", why)) { setDeclining(false); setWhy(""); } }} data-testid={`recommendation-decline-yes-${item.id}`}>{saving ? "Saving..." : "Decline it"}</button>
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDeclining(false); onClear(); }}>Not now</button>

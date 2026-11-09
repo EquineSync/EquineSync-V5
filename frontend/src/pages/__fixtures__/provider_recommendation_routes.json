@@ -1,8 +1,9 @@
 {
   "decided_by_owner": {
+    "also_decided_other_side": false,
     "barn_decides": true,
     "can_decide": false,
-    "created_at": "2026-11-09T22:13:23.957916+00:00",
+    "created_at": "2026-11-09T23:08:22.118480+00:00",
     "created_by_name": "Pvs-Vet",
     "created_by_org": "Cedar Equine Vets",
     "created_by_role": "veterinarian",
@@ -10,7 +11,7 @@
     "decline_explanation": null,
     "horse_id": "pvs-h1",
     "horse_name": "Bella",
-    "id": "prec_32f0999431a04f72ae84c882",
+    "id": "prec_16d8ae3835754f68b07ae2b2",
     "kind": "medication",
     "kind_label": "Medication",
     "management_decision": null,
@@ -21,7 +22,8 @@
       "start_date": "2026-11-10"
     },
     "owner_decision": {
-      "at": "2026-11-09T22:13:25.385311+00:00",
+      "as_role": "owner",
+      "at": "2026-11-09T23:08:23.807820+00:00",
       "by_name": "Pvs-Owner",
       "decision": "accepted"
     },
@@ -31,21 +33,23 @@
   "management_after": {
     "items": [
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": false,
-        "created_at": "2026-11-09T22:13:24.767784+00:00",
+        "created_at": "2026-11-09T23:08:23.095408+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
-        "decided_at": "2026-11-09T22:13:25.461566+00:00",
+        "decided_at": "2026-11-09T23:08:23.900304+00:00",
         "decline_explanation": "Ask us first; she's on the hay plan.",
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_6e034c01ed7648aa9ff49911",
+        "id": "prec_3aba28bcb4d54c3290a9945a",
         "kind": "feed",
         "kind_label": "Feed",
         "management_decision": {
-          "at": "2026-11-09T22:13:25.461566+00:00",
+          "as_role": "barn_manager",
+          "at": "2026-11-09T23:08:23.900304+00:00",
           "by_name": "Pvs-Manager",
           "decision": "declined"
         },
@@ -55,9 +59,10 @@
         "text": "Feed as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:24.518320+00:00",
+        "created_at": "2026-11-09T23:08:22.724503+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -65,7 +70,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_581fc341d0514f038561f4b9",
+        "id": "prec_fa32d149e76148f6a8dbcdd9",
         "kind": "turnout",
         "kind_label": "Turnout",
         "management_decision": null,
@@ -75,9 +80,10 @@
         "text": "Turnout as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:23.957916+00:00",
+        "created_at": "2026-11-09T23:08:22.118480+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -85,7 +91,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_32f0999431a04f72ae84c882",
+        "id": "prec_16d8ae3835754f68b07ae2b2",
         "kind": "medication",
         "kind_label": "Medication",
         "management_decision": null,
@@ -96,7 +102,8 @@
           "start_date": "2026-11-10"
         },
         "owner_decision": {
-          "at": "2026-11-09T22:13:25.385311+00:00",
+          "as_role": "owner",
+          "at": "2026-11-09T23:08:23.807820+00:00",
           "by_name": "Pvs-Owner",
           "decision": "accepted"
         },
@@ -109,9 +116,10 @@
   "management_open": {
     "items": [
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:24.767784+00:00",
+        "created_at": "2026-11-09T23:08:23.095408+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -119,7 +127,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_6e034c01ed7648aa9ff49911",
+        "id": "prec_3aba28bcb4d54c3290a9945a",
         "kind": "feed",
         "kind_label": "Feed",
         "management_decision": null,
@@ -129,9 +137,10 @@
         "text": "Feed as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:24.518320+00:00",
+        "created_at": "2026-11-09T23:08:22.724503+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -139,7 +148,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_581fc341d0514f038561f4b9",
+        "id": "prec_fa32d149e76148f6a8dbcdd9",
         "kind": "turnout",
         "kind_label": "Turnout",
         "management_decision": null,
@@ -149,9 +158,10 @@
         "text": "Turnout as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:23.957916+00:00",
+        "created_at": "2026-11-09T23:08:22.118480+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -159,7 +169,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_32f0999431a04f72ae84c882",
+        "id": "prec_16d8ae3835754f68b07ae2b2",
         "kind": "medication",
         "kind_label": "Medication",
         "management_decision": null,
@@ -179,23 +189,25 @@
   "owner_after": {
     "items": [
       {
+        "also_decided_other_side": false,
         "barn_decides": false,
         "can_decide": false,
-        "created_at": "2026-11-09T22:13:25.064878+00:00",
+        "created_at": "2026-11-09T23:08:23.304660+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
-        "decided_at": "2026-11-09T22:13:25.567350+00:00",
+        "decided_at": "2026-11-09T23:08:24.071040+00:00",
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_0176a57065f84c82854f559a",
+        "id": "prec_0a5a30a6719e47408f3a6141",
         "kind": "exercise",
         "kind_label": "Exercise",
         "management_decision": null,
         "medication": null,
         "owner_decision": {
-          "at": "2026-11-09T22:13:25.567350+00:00",
+          "as_role": "owner",
+          "at": "2026-11-09T23:08:24.071040+00:00",
           "by_name": "Pvs-Owner",
           "decision": "accepted"
         },
@@ -203,21 +215,23 @@
         "text": "Exercise as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": false,
-        "created_at": "2026-11-09T22:13:24.767784+00:00",
+        "created_at": "2026-11-09T23:08:23.095408+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
-        "decided_at": "2026-11-09T22:13:25.461566+00:00",
+        "decided_at": "2026-11-09T23:08:23.900304+00:00",
         "decline_explanation": "Ask us first; she's on the hay plan.",
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_6e034c01ed7648aa9ff49911",
+        "id": "prec_3aba28bcb4d54c3290a9945a",
         "kind": "feed",
         "kind_label": "Feed",
         "management_decision": {
-          "at": "2026-11-09T22:13:25.461566+00:00",
+          "as_role": "barn_manager",
+          "at": "2026-11-09T23:08:23.900304+00:00",
           "by_name": "Pvs-Manager",
           "decision": "declined"
         },
@@ -227,9 +241,10 @@
         "text": "Feed as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:24.518320+00:00",
+        "created_at": "2026-11-09T23:08:22.724503+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -237,7 +252,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_581fc341d0514f038561f4b9",
+        "id": "prec_fa32d149e76148f6a8dbcdd9",
         "kind": "turnout",
         "kind_label": "Turnout",
         "management_decision": null,
@@ -247,9 +262,10 @@
         "text": "Turnout as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": false,
-        "created_at": "2026-11-09T22:13:23.957916+00:00",
+        "created_at": "2026-11-09T23:08:22.118480+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -257,7 +273,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_32f0999431a04f72ae84c882",
+        "id": "prec_16d8ae3835754f68b07ae2b2",
         "kind": "medication",
         "kind_label": "Medication",
         "management_decision": null,
@@ -268,7 +284,8 @@
           "start_date": "2026-11-10"
         },
         "owner_decision": {
-          "at": "2026-11-09T22:13:25.385311+00:00",
+          "as_role": "owner",
+          "at": "2026-11-09T23:08:23.807820+00:00",
           "by_name": "Pvs-Owner",
           "decision": "accepted"
         },
@@ -281,9 +298,10 @@
   "owner_open": {
     "items": [
       {
+        "also_decided_other_side": false,
         "barn_decides": false,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:25.064878+00:00",
+        "created_at": "2026-11-09T23:08:23.304660+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -291,7 +309,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_0176a57065f84c82854f559a",
+        "id": "prec_0a5a30a6719e47408f3a6141",
         "kind": "exercise",
         "kind_label": "Exercise",
         "management_decision": null,
@@ -301,9 +319,10 @@
         "text": "Exercise as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:24.767784+00:00",
+        "created_at": "2026-11-09T23:08:23.095408+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -311,7 +330,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_6e034c01ed7648aa9ff49911",
+        "id": "prec_3aba28bcb4d54c3290a9945a",
         "kind": "feed",
         "kind_label": "Feed",
         "management_decision": null,
@@ -321,9 +340,10 @@
         "text": "Feed as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:24.518320+00:00",
+        "created_at": "2026-11-09T23:08:22.724503+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -331,7 +351,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_581fc341d0514f038561f4b9",
+        "id": "prec_fa32d149e76148f6a8dbcdd9",
         "kind": "turnout",
         "kind_label": "Turnout",
         "management_decision": null,
@@ -341,9 +361,10 @@
         "text": "Turnout as discussed at the visit."
       },
       {
+        "also_decided_other_side": false,
         "barn_decides": true,
         "can_decide": true,
-        "created_at": "2026-11-09T22:13:23.957916+00:00",
+        "created_at": "2026-11-09T23:08:22.118480+00:00",
         "created_by_name": "Pvs-Vet",
         "created_by_org": "Cedar Equine Vets",
         "created_by_role": "veterinarian",
@@ -351,7 +372,7 @@
         "decline_explanation": null,
         "horse_id": "pvs-h1",
         "horse_name": "Bella",
-        "id": "prec_32f0999431a04f72ae84c882",
+        "id": "prec_16d8ae3835754f68b07ae2b2",
         "kind": "medication",
         "kind_label": "Medication",
         "management_decision": null,
