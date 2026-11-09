@@ -158,6 +158,7 @@ _STEP_UP_FINANCIAL_POLICY = {
 _STEP_UP_FINANCIAL_REPAIR = {
     ("POST", "/api/admin/billing/resync"),
     ("POST", "/api/admin/billing/subscriptions/{subscription_id}/resync"),
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004 (Finance, 9 Nov 2026)
     ("POST", "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync"),
     ("POST", "/api/admin/billing/payouts/backfill"),
 }
