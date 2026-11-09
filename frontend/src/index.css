@@ -474,7 +474,7 @@
   }
   .input-field:focus { border-color: var(--icy); box-shadow: 0 0 0 3px rgba(167,183,231,0.2); }
   .input-field::placeholder { color: theme('colors.equine.inkMuted'); }
-  /* `input-luxe` (86 fields) and `input` (about 140) were used before any stylesheet defined them, so they drew with
+  /* `input-luxe` (86 fields) and `input` (120) were used before any stylesheet defined them, so they drew with
      no border or padding. Field border, rounded-lg, ink value, inkMuted placeholder; width and margins stay with each
      caller. */
   .input-luxe, .input {

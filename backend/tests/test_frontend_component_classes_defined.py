@@ -1,6 +1,6 @@
 """Every component-style class the frontend uses must be defined in a stylesheet.
 
-`input-luxe` sat on 86 fields, and `input` on about 140, before any stylesheet defined them. An undefined class
+`input-luxe` sat on 86 fields, and `input` on 120, before any stylesheet defined them. An undefined class
 emits no CSS and no error, so those fields drew with no border and no padding. This scan names the component-class
 families the app defines by hand in CSS (`btn`, `btn-*`, `input`, `input-*`, `*-luxe`) and fails when JSX uses one
 that no `.css` file under frontend/src defines.
