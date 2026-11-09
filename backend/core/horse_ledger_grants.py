@@ -1256,7 +1256,10 @@ async def undo_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse:
     if target and not still:
         # The one state approval leaves a trainer field behind: a trainer removed, care passed to a non-trainer.
         successor_role = row.get("successor_role")
-        if successor_role is None and row.get("successor_user_id"):   # a row approved before the role was stored
+        if successor_role is None:   # a row approved before the role was stored on it: the approval's own record first
+            successor_role = next((h.get("successor_role") for h in reversed(row.get("history") or [])
+                                   if h.get("successor_role")), None)
+        if successor_role is None and row.get("successor_user_id"):   # then their account, read today
             successor_role = _role(await db.users.find_one({"id": row["successor_user_id"]}, {"_id": 0, "role": 1}) or {})
         left_behind = row.get("target_role") == "trainer" and successor_role != "trainer"
         await _lift_the_fence(db, horse, target, clear_trainer=left_behind)

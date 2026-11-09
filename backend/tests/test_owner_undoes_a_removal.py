@@ -262,3 +262,23 @@ def test_a_row_approved_before_the_role_was_stored_reads_the_successors_account(
     fd27._horse(db)["trainer_id"] = "trainer-1"
     assert _undo(db, rid).status_code == 200
     assert fd27._horse(db)["trainer_id"] == "trainer-1"
+
+
+
+def test_an_older_row_reads_the_role_its_approval_recorded_before_the_account(_quiet_audit, switch_on):
+    """The approval's history says care passed to a manager; the account says trainer today. The history decides."""
+    db = fd27._db()
+    rid, _ = _removed(db, successor=fd27.MANAGER["id"])
+    row = _row(db, rid)
+    row.pop("successor_role", None)
+    assert any(h.get("successor_role") == "barn_manager" for h in row["history"])
+    next(u for u in db.users.rows if u["id"] == fd27.MANAGER["id"])["role"] = "trainer"
+    assert _undo(db, rid).status_code == 200
+    assert fd27._horse(db).get("trainer_id") is None
+
+
+def test_an_undos_notices_can_be_repaired_from_the_editor(client):
+    """The owner's page repairs a notice batch an editor command cut short, as for approve and cancel."""
+    paths = {getattr(r, "path", "") for r in client.app.routes}
+    for action in ("approve_removal", "undo_removal"):
+        assert f"/api/editor-commands/care_editor_access_ledger/{action}/{{request_id}}/local-notices" in paths, action
