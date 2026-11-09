@@ -64,9 +64,9 @@ export function routeDenied(route) {
 // The denied routes and denied state keys do not apply: the wave plays before
 // any screen or data has loaded, so there is nothing to classify yet. That is
 // an exception to NAV-REQ-017 (unknown classification means suppression)
-// for this one surface, stated here and open for the founder's review (the
-// founder approved the wave itself, not this exception by name); it covers
-// the app for at most about 1.3 s and ends at once on a tap or a notification open.
+// for this one surface, approved by the founder on 9 Nov 2026 (item 14e); it
+// covers the app for at most about 1.3 s and ends at once on a tap or a
+// notification open.
 export const STEAD_LAUNCH_WAVE_FLAG = "REACT_APP_ENABLE_STEAD_LAUNCH_WAVE";
 export const LAUNCH_WAVE_START_PATHS = Object.freeze(["/"]);
 
