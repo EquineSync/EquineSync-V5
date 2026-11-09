@@ -22,7 +22,12 @@ _SENSITIVE_KEYS = (
     "docusign",
     "storage_access_key",
     "storage_secret",
+    # Assist reads: the stated reason often names a person (X-Assist-Reason / X-Assist-Case-Ref).
+    "x-assist",
 )
+# Assist reads (FD-31): the query string can carry a person's email or name (search) or the
+# reason and reference from an older client, so it never leaves in an event.
+_ASSIST_PATH = "/admin/portal/assist"
 
 
 def sentry_configured(env: Mapping[str, str] | None = None) -> bool:
@@ -79,9 +84,21 @@ def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str,
     return crumb
 
 
+def _scrub_request(event: dict[str, Any]) -> None:
+    request = event.get("request") or {}
+    headers = request.get("headers") or {}
+    if isinstance(headers, dict):
+        for key in list(headers):
+            if any(marker in str(key).lower() for marker in _SENSITIVE_KEYS):
+                headers[key] = "[Filtered]"
+    if _ASSIST_PATH in str(request.get("url") or "") and request.get("query_string"):
+        request["query_string"] = "[Filtered]"
+
+
 def _before_send_transaction(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     for span in event.get("spans") or []:
         _scrub_google_http(span.get("data"))
+    _scrub_request(event)
     return event
 
 
@@ -89,12 +106,7 @@ def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] 
     _drop_sensitive_frame_vars(event)
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
         _scrub_google_http(crumb.get("data"))
-    request = event.get("request") or {}
-    headers = request.get("headers") or {}
-    if isinstance(headers, dict):
-        for key in list(headers):
-            if any(marker in str(key).lower() for marker in _SENSITIVE_KEYS):
-                headers[key] = "[Filtered]"
+    _scrub_request(event)
     event["extra"] = _redact_mapping(event.get("extra") or {})
     event["contexts"] = _redact_mapping(event.get("contexts") or {})
     return event

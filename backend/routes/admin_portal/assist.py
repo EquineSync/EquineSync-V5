@@ -6,9 +6,9 @@ usability view and the Admin / Barn Admin naming rule. The rule and the
 composition live in core/platform_assist.py.
 
 * ``GET /admin/portal/assist/search?q=``                     super_admin, platform_admin, support_admin
-* ``GET /admin/portal/assist/accounts/{user_id}?reason=``     the same; the whole account
-* ``GET /admin/portal/assist/horses/{horse_id}?reason=``      the same; the whole ledger, unredacted
-* ``GET /admin/portal/assist/facilities/{barn_id}?reason=``   the same; the facility, its members, horses
+* ``GET /admin/portal/assist/accounts/{user_id}``             the same; the whole account
+* ``GET /admin/portal/assist/horses/{horse_id}``              the same; the whole ledger, unredacted
+* ``GET /admin/portal/assist/facilities/{barn_id}``           the same; the facility, its members, horses
 * ``GET /admin/portal/assist/features?days=``                 every platform role; usability signals
 * ``GET /admin/portal/assist/naming``                         every platform role; the naming rule
 

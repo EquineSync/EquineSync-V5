@@ -120,6 +120,10 @@ def from_header_or_query(header_value: Optional[str], query_value: Optional[str]
     """The header (percent-decoded, UTF-8) when sent, else the query parameter."""
     if header_value is None:
         return query_value
+    if not header_value.isascii():
+        # A browser cannot send this; a raw UTF-8 header would be stored mis-decoded.
+        raise HTTPException(422, {"code": "assist_header_invalid",
+                                  "message": "The reason or reference header must be percent-encoded UTF-8."})
     try:
         return unquote(header_value, encoding="utf-8", errors="strict")
     except UnicodeDecodeError:

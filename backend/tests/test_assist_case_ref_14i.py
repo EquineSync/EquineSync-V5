@@ -317,3 +317,41 @@ def test_cr7_the_assist_screen_sends_headers_not_url_parameters():
     assert '"X-Assist-Reason": encodeURIComponent(' in page and '"X-Assist-Case-Ref"' in page
     assert "params: { reason" not in page and "case_ref:" not in page
     assert "not a person's name" in page
+
+
+@pytest.mark.parametrize("path,target,scope", READS)
+def test_cr7_a_raw_non_ascii_header_is_refused_not_stored_mis_decoded(store, views, path, target, scope):
+    r = _client().get(f"/api/admin/portal/assist/{path}/{target}",
+                      headers={"X-Assist-Reason": UNICODE_REASON.encode("utf-8")})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "assist_header_invalid" and store.rows == []
+
+
+@pytest.mark.parametrize("bad", ["%FF", "ST-1".encode("utf-8") + "é".encode("utf-8")])
+def test_cr7_search_refuses_a_bad_reference_header(store, views, monkeypatch, bad):
+    def must_not_run(*a, **k):
+        raise AssertionError("the search ran before the header was checked")
+
+    monkeypatch.setattr(assist_core, "search_accounts", must_not_run)
+    r = _client().get("/api/admin/portal/assist/search", params={"q": "u1"}, headers={"X-Assist-Case-Ref": bad})
+    assert r.status_code == 422 and store.rows == []
+
+
+def test_cr8_monitoring_never_sends_the_assist_reason_reference_or_query():
+    from core import monitoring
+
+    def event():
+        return {"request": {"url": "https://api.example/api/admin/portal/assist/accounts/u1",
+                            "query_string": "reason=Owner%20Zoe&case_ref=ST-1",
+                            "headers": {"X-Assist-Reason": "Owner%20Zoe", "X-Assist-Case-Ref": "ST-1",
+                                        "Accept": "application/json"}}}
+
+    for hook in (monitoring._before_send, monitoring._before_send_transaction):
+        out = hook(event(), {})["request"]
+        assert out["headers"]["X-Assist-Reason"] == "[Filtered]" and out["headers"]["X-Assist-Case-Ref"] == "[Filtered]"
+        assert out["headers"]["Accept"] == "application/json"
+        assert out["query_string"] == "[Filtered]"
+        assert "Zoe" not in str(out)
+
+    other = {"request": {"url": "https://api.example/api/horses", "query_string": "page=2", "headers": {}}}
+    assert monitoring._before_send_transaction(other, {})["request"]["query_string"] == "page=2"
