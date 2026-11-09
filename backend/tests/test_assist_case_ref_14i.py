@@ -14,6 +14,9 @@ Pins, over the real assist router with a fake audit store:
   record is read or any row written.
 * CR-5 the assist screen's registered editor accepts ``caseRef`` and still
   refuses unknown form fields.
+* CR-6 with break-glass on, a horse or facility refused for want of a grant
+  writes a ``denied`` row before the 403 (so 403 against 404 is not an
+  unaudited existence answer), and a refused row turns the 403 into 503.
 """
 from __future__ import annotations
 
@@ -55,8 +58,10 @@ class _AuditColl:
     def __init__(self):
         self.rows: List[Dict[str, Any]] = []
         self.fail = False
+        self.calls = 0
 
     async def insert_one(self, doc):
+        self.calls += 1
         if self.fail:
             raise RuntimeError("audit store down")
         self.rows.append(dict(doc))
@@ -102,9 +107,10 @@ def views(monkeypatch):
     return found
 
 
-def _client() -> TestClient:
+def _client(horses=()) -> TestClient:
     db = _RichDB()
     db.users.rows.append(dict(SUP))
+    db.horses.rows.extend(dict(h) for h in horses)
 
     async def get_current_user():
         return dict(SUP)
@@ -124,7 +130,8 @@ def test_cr1_horse_and_facility_reads_disclose_nothing_when_audit_fails(store, v
     assert r.status_code == 503, r.text
     assert r.json()["detail"]["code"] == "audit_unavailable"
     assert r.json()["detail"]["action"] == f"admin.assist.read.{scope}"
-    assert MARKER not in r.text and store.rows == []
+    # The row was attempted (and refused) before anything was returned.
+    assert MARKER not in r.text and store.calls == 1 and store.rows == []
 
 
 @pytest.mark.parametrize("path,target,scope", READS)
@@ -176,18 +183,29 @@ def test_cr3_case_ref_is_never_required(store, views, path, target, scope, param
     assert len(rows) == 1 and "case_ref" not in rows[0]["metadata"]
 
 
-@pytest.mark.parametrize("bad", ["x" * 121, "ST-1\nforged line", "ST-1\x00"])
+@pytest.mark.parametrize("bad", ["x" * 121, "ST-1\nforged line", "ST-1\x00", "ST-1\u2028forged", "ST-\u202e1",
+                                 "ST-\u00851", "ST-\u200b1"])
 @pytest.mark.parametrize("path,target,scope", READS)
 def test_cr4_a_bad_case_ref_is_refused_before_any_read(store, views, monkeypatch, path, target, scope, bad):
     def must_not_run(*a, **k):
         raise AssertionError("the record was read before the reference was checked")
 
-    for name in ("account_view", "horse_view", "facility_view"):
+    for name in ("account_view", "horse_view", "facility_view", "search_accounts"):
         monkeypatch.setattr(assist_core, name, must_not_run)
     r = _client().get(f"/api/admin/portal/assist/{path}/{target}", params={"reason": REASON, "case_ref": bad})
     assert r.status_code == 422, r.text
     assert r.json()["detail"]["code"] == "assist_case_ref_invalid"
     assert store.rows == []
+
+
+@pytest.mark.parametrize("bad", ["x" * 121, "ST-\u202e1"])
+def test_cr4_search_refuses_a_bad_case_ref_too(store, views, monkeypatch, bad):
+    def must_not_run(*a, **k):
+        raise AssertionError("the search ran before the reference was checked")
+
+    monkeypatch.setattr(assist_core, "search_accounts", must_not_run)
+    r = _client().get("/api/admin/portal/assist/search", params={"q": "u1", "case_ref": bad})
+    assert r.status_code == 422 and store.rows == []
 
 
 def test_cr4_the_limit_is_inclusive():
@@ -200,3 +218,40 @@ def test_cr5_the_assist_editor_accepts_case_ref_and_nothing_unregistered():
     editors.validate_payload("admin_assist_editor", {"form": form})
     with pytest.raises(HTTPException):
         editors.validate_payload("admin_assist_editor", {"form": {**form, "ticketSecret": "x"}})
+
+
+@pytest.fixture
+def glass(store, monkeypatch):
+    monkeypatch.setattr(break_glass, "enabled", lambda *a, **k: True)
+    return store
+
+
+HORSE = {"id": "h1", "barn_id": "b1", "name": "Ash"}
+
+
+@pytest.mark.parametrize("path,target,scope,horses", [
+    ("horses", "h1", "horse", [HORSE]),
+    ("facilities", "b1", "facility", []),
+])
+def test_cr6_a_break_glass_refusal_is_recorded_before_the_403(glass, views, path, target, scope, horses):
+    r = _client(horses).get(f"/api/admin/portal/assist/{path}/{target}",
+                            params={"reason": REASON, "case_ref": "INC-9"})
+    assert r.status_code == 403, r.text
+    assert r.json()["detail"]["code"] == "break_glass_required"
+    rows = glass.by_action(f"admin.assist.read.{scope}")
+    assert len(rows) == 1 and rows[0]["outcome"] == "denied" and rows[0]["status_code"] == 403
+    assert set(rows[0]["metadata"]) == {"reason", "decision", "includes_minor_data", "operator_platform_role",
+                                        "case_ref"}
+    assert MARKER not in r.text
+
+    glass.rows.clear()
+    glass.fail = True
+    r = _client(horses).get(f"/api/admin/portal/assist/{path}/{target}", params={"reason": REASON})
+    assert r.status_code == 503 and glass.rows == []
+
+
+def test_cr6_a_missing_horse_with_break_glass_on_is_recorded_before_the_404(glass, views):
+    r = _client().get("/api/admin/portal/assist/horses/nope", params={"reason": REASON})
+    assert r.status_code == 404, r.text
+    rows = glass.by_action("admin.assist.read.horse")
+    assert len(rows) == 1 and rows[0]["outcome"] == "not_found" and rows[0]["resource_id"] == "nope"

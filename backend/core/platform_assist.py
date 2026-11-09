@@ -41,6 +41,7 @@ identifiers.
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -103,7 +104,9 @@ def require_reason(reason: Optional[str]) -> str:
 
 
 CASE_REF_MAX = 120
-_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+# Control, format (bidi overrides, zero-width) and line/paragraph separators: a
+# reference is one visible line, so none of these may appear in it.
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
 
 
 def clean_case_ref(case_ref: Optional[str]) -> Optional[str]:
@@ -112,7 +115,7 @@ def clean_case_ref(case_ref: Optional[str]) -> Optional[str]:
     clean = (case_ref or "").strip()
     if not clean:
         return None
-    if len(clean) > CASE_REF_MAX or _CONTROL_CHARS.search(clean):
+    if len(clean) > CASE_REF_MAX or any(unicodedata.category(ch) in _UNSAFE_CATEGORIES for ch in clean):
         raise HTTPException(422, {"code": "assist_case_ref_invalid",
                                   "message": f"A ticket or incident reference is optional; when given it must be "
                                              f"one line of at most {CASE_REF_MAX} characters."})
@@ -124,15 +127,20 @@ def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
     return bool(user) and status not in ("", "adult")
 
 
+_RESULT_STATUS = {"success": 200, "not_found": 404, "denied": 403}
+
+
 async def record_access(db, operator: Dict[str, Any], *, scope: str, target_kind: str, target_id: Optional[str],
                         reason: str, request=None, includes_minor_data: bool = False,
                         extra: Optional[Dict[str, Any]] = None, required: bool = False,
-                        case_ref: Optional[str] = None, found: bool = True) -> None:
+                        case_ref: Optional[str] = None, result: str = "success") -> None:
     """Write the ``admin.assist.read.<scope>`` row. With ``required`` (P01-E, D-08: the
     customer-data reads) the store must acknowledge the row first, or
     ``audit.AuditUnavailable`` (503) is raised and the caller returns nothing.
-    ``found=False`` records a lookup of an id that does not exist, written before the
-    404 so whether an id exists is never answered without a row."""
+    ``result`` is ``success`` (the view is returned), ``not_found`` (written before the
+    404) or ``denied`` (written before a break-glass 403), so whether an id exists is
+    never answered without a row."""
+    status_code = _RESULT_STATUS[result]
     write = audit.record_required if required else audit.record
     metadata = {"reason": reason, "decision": DECISION, "includes_minor_data": includes_minor_data,
                 "operator_platform_role": (operator.get("platform_role") or ""), **(extra or {})}
@@ -141,7 +149,7 @@ async def record_access(db, operator: Dict[str, Any], *, scope: str, target_kind
     await write(
         action=f"admin.assist.read.{scope}", user=operator, request=request,
         resource_type=target_kind, resource_id=target_id,
-        outcome="success" if found else "not_found", status_code=200 if found else 404,
+        outcome=result, status_code=status_code,
         metadata=metadata,
     )
 

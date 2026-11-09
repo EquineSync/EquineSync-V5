@@ -18,7 +18,8 @@ customer-data reads (search, account, horse, facility) are **fail-closed**
 (P01-E, decision D-08): the row must be acknowledged before the view is
 returned, otherwise 503 ``audit_unavailable`` and nothing is disclosed. A
 lookup of an id that does not exist writes its row (outcome ``not_found``)
-before the 404, so whether an id exists is never answered unaudited.
+before the 404, and a break-glass refusal writes its row (outcome ``denied``)
+before the 403, so whether an id exists is never answered unaudited.
 ``features`` and ``naming`` carry no customer records and stay routine.
 
 Founder 14i (9 Nov 2026): each read may carry an optional ``case_ref``, the
@@ -46,8 +47,13 @@ def register(router, ctx) -> None:
     async def _not_found(user, request, *, scope, target_kind, target_id, why, ref, message):
         # Whether an id exists is itself a disclosure: record the lookup first (fail-closed), then 404.
         await assist.record_access(db, user, scope=scope, target_kind=target_kind, target_id=target_id, reason=why,
-                                   request=request, required=True, case_ref=ref, found=False)
+                                   request=request, required=True, case_ref=ref, result="not_found")
         raise HTTPException(404, message)
+
+    async def _denied(user, request, *, scope, target_kind, target_id, why, ref):
+        # A break-glass 403 for an existing record differs from a missing one's 404: record it first too.
+        await assist.record_access(db, user, scope=scope, target_kind=target_kind, target_id=target_id,
+                                   reason=why, request=request, required=True, case_ref=ref, result="denied")
 
     @router.get("/admin/portal/assist/search")
     async def assist_search(request: Request, q: str = "", case_ref: Optional[str] = None,
@@ -92,7 +98,12 @@ def register(router, ctx) -> None:
             if located is None:
                 await _not_found(user, request, scope="horse", target_kind="horse", target_id=horse_id, why=why,
                                  ref=ref, message="Horse not found.")
-            grant = await break_glass.require_grant(db, user, located.get("barn_id"))
+            try:
+                grant = await break_glass.require_grant(db, user, located.get("barn_id"))
+            except HTTPException:
+                await _denied(user, request, scope="horse", target_kind="horse", target_id=horse_id, why=why,
+                              ref=ref)
+                raise
         view = await assist.horse_view(db, horse_id)
         if view is None:
             await _not_found(user, request, scope="horse", target_kind="horse", target_id=horse_id, why=why,
@@ -111,7 +122,14 @@ def register(router, ctx) -> None:
         _require_assist(user)
         why = assist.require_reason(reason)
         ref = assist.clean_case_ref(case_ref)
-        grant = await break_glass.require_grant(db, user, barn_id) if break_glass.enabled() else None
+        grant = None
+        if break_glass.enabled():
+            try:
+                grant = await break_glass.require_grant(db, user, barn_id)
+            except HTTPException:
+                await _denied(user, request, scope="facility", target_kind="barn", target_id=barn_id, why=why,
+                              ref=ref)
+                raise
         view = await assist.facility_view(db, barn_id)
         if view is None:
             await _not_found(user, request, scope="facility", target_kind="barn", target_id=barn_id, why=why,
