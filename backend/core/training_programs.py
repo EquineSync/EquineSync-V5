@@ -475,25 +475,27 @@ async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) 
 
 
 END_REFUSED = "Only the horse's owner or its current trainer can end this training."
+# A named owner who is a known minor (the only one acts_as_owner refuses among those named on the horse).
+END_MINOR = ("A minor can't end this as an owner. Ask your guardian, or ask the barn to correct the age on file if "
+             "it's wrong.")
 
 
 async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:
     """Founder item 11a (lead session, 8 Nov 2026 ~22:29Z): "only an owner or trainer currently assigned".
 
     The enrollment's own trainer while they are a current trainer here (TRAINER_ROLES, so a manager who is the
-    program's trainer counts), checked first so a trainer who is also an owner isn't held to the owner's rule. Or
-    whoever acts as the horse's owner (leasee_grants.acts_as_owner: named on it, a person on its owner record, or a
-    minor owner's guardian through a link that stands, never a known minor), as a current adult. Barn owners,
+    program's trainer counts). Or whoever acts as the horse's owner (leasee_grants.acts_as_owner: named
+    on it, a person on its owner record, or a minor owner's guardian through a link that stands). That check refuses
+    known minors only (founder C26, 2 Nov 2026), so an adult whose age isn't on file acts. Billing's self-declared age
+    (billing_age.eligible) is not asked here: signup records no age for staff roles and only owners and parents can
+    declare one, so it would refuse a barn owner or manager ending training on a horse they own. Barn owners,
     managers and admins are refused otherwise."""
-    from core import billing_age
     from core import leasee_grants
     if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
         return
     if await leasee_grants.acts_as_owner(db, user, horse):
-        if not await billing_age.eligible(db, user):
-            raise HTTPException(403, "Ending a training commitment needs a current adult account.")
         return
-    raise HTTPException(403, leasee_grants.MINOR_OWNER_MESSAGE if _is_owner(user, horse) else END_REFUSED)
+    raise HTTPException(403, END_MINOR if _is_owner(user, horse) else END_REFUSED)
 
 
 async def _may_end_staff_or_owner(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:

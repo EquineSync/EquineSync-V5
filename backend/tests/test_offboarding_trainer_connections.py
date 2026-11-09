@@ -216,11 +216,12 @@ def test_with_owner_or_trainer_ending_on_the_owner_is_named_as_who_ends_it(clien
     program(db)
     enrollment(db, "ten_on")
     assert preview(client)["enrollments_note"] == ("These stay in place. Ending their access doesn't end them. "
-                                                   "Each horse's owner, or a minor owner's guardian, can end theirs.")
+                                                   "Once they've left, only each horse's owner or a minor owner's guardian "
+                                                   "may end theirs.")
     left = [i for i in offboard(client)["left"] if i["kind"] == "training_enrollment"]
     assert [(i["id"], i["how"]) for i in left] == [
         ("ten_on", "This stays in place. Ending their access doesn't end it. "
-                   "The horse's owner, or a minor owner's guardian, can end it.")]
+                   "Once they've left, only the horse's owner or a minor owner's guardian may end it.")]
     assert db.training_enrollments.find_one({"id": "ten_on"})["state"] == "accepted"
 
 

@@ -556,10 +556,17 @@ def test_a_former_owner_cannot_end_it(client, db, accepted):
     assert refused.status_code == 403 and refused.json()["detail"] == REFUSED_11A
 
 
-def test_an_owner_whose_age_is_not_recorded_still_needs_a_current_adult_account(client, db, owner_or_trainer):
-    enr = ok(propose(client, ok(program(client)), horse="h2"))   # owner_minor: no minor_status on file
-    refused = _end(client, enr, "owner_minor")
-    assert refused.status_code == 403 and refused.json()["detail"] == "Ending a training commitment needs a current adult account."
+def test_an_owner_whose_age_is_not_on_file_ends_it_known_minors_only(client, db, owner_or_trainer):
+    enr = ok(propose(client, ok(program(client)), horse="h2"))   # owner_minor: no minor_status on file (founder C26)
+    assert ok(_end(client, enr, "owner_minor"))["state"] == "ended"
+
+
+@pytest.mark.parametrize("role", ["admin", "barn_owner", "barn_manager"])
+def test_management_with_no_age_on_file_ends_training_on_a_horse_it_owns(client, db, accepted, person, role):
+    # Signup records no age for staff roles (routes/auth.py), and billing's age declaration is for owners and parents.
+    person("staff_owner", role, minor_status=None)
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "staff_owner"}})
+    assert ok(_end(client, accepted, "staff_owner"))["state"] == "ended"
 
 
 def test_a_person_on_the_horses_owner_record_ends_it(client, db, owner_or_trainer, person):
@@ -582,7 +589,8 @@ def test_a_minor_owners_guardian_ends_it_and_the_minor_cannot(client, db, owner_
     db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dapple", "owner_id": "kid_tp"})
     enr = ok(propose(client, ok(program(client)), horse="h4"))
     minor = _end(client, enr, "kid_tp", rid="tp-end-kid")
-    assert minor.status_code == 403 and minor.json()["detail"].startswith("A minor can't do this as an owner.")
+    assert minor.status_code == 403 and minor.json()["detail"] == (
+        "A minor can't end this as an owner. Ask your guardian, or ask the barn to correct the age on file if it's wrong.")
     assert ok(_end(client, enr, "parent_tp"))["state"] == "ended"
     db.guardian_links.update_many({"guardian_user_id": "parent_tp"}, {"$set": {"status": "revoked"}})
     again = ok(propose(client, ok(program(client, rid="tp-prog-2")), rid="tp-enr-kid-2", horse="h4", effective_from="2026-12-02"))
@@ -591,8 +599,8 @@ def test_a_minor_owners_guardian_ends_it_and_the_minor_cannot(client, db, owner_
 
 
 def test_a_current_trainer_who_also_co_owns_ends_it_as_its_trainer(client, db, accepted):
-    # No adult age on file, so as an owner they'd be refused (billing_age.eligible); as the current trainer they aren't.
-    db.users.update_one({"id": "trainer_tp"}, {"$set": {"minor_status": "unknown"}})
+    # Recorded as a minor (so as an owner acts_as_owner refuses them); as the current trainer they still end it.
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"minor_status": "minor_13_to_17"}})
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_tp"]}})
     assert ok(_end(client, accepted, "trainer_tp"))["state"] == "ended"
 
@@ -623,5 +631,7 @@ def test_a_delegate_of_the_trainer_cannot_end_it(client, db, accepted):
     db.delegations.insert_one({"id": "dlg_11a", "from_user_id": "trainer_tp", "to_user_id": "groom_tp", "barn_id": BARN,
                                "status": "active", "capabilities": ["training:write"],
                                "starts_at": "2026-01-01T00:00:00+00:00", "ends_at": "2099-01-01T00:00:00+00:00"})
+    seen = ok(client.get("/api/training-programs", headers=h("groom_tp")))["items"]
+    assert [p["trainer_user_id"] for p in seen] == ["trainer_tp"]          # a delegate: reads the trainer's programs
     refused = _end(client, accepted, "groom_tp")
     assert refused.status_code == 403 and refused.json()["detail"] == REFUSED_11A
