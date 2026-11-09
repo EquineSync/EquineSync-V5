@@ -1,5 +1,5 @@
 """FF-07-R007 on a read-only barn (founder C37), through the stay routes: a horse physically leaving is still planned, recorded
-and closed, by whoever each step names, and nothing else is. Lead 7 Nov; the founder confirms before the switch goes on."""
+and closed, by whoever each step names, and nothing else is. Lead 7 Nov; the founder confirmed it 8 Nov 22:29Z."""
 from __future__ import annotations
 
 import pytest

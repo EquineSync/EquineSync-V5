@@ -12,6 +12,8 @@ Platform staff (super_admin, platform_admin):
 """
 from __future__ import annotations
 
+from typing import Optional
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 
 from core import audit
@@ -29,8 +31,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     gated = [Depends(_enabled)]
 
     @router.get("/me/dormant-providers", dependencies=gated)
-    async def owner_view(user=Depends(get_current_user)):
-        return {"items": await pd.owner_view(db, user)}
+    async def owner_view(horse_id: Optional[str] = None, user=Depends(get_current_user)):
+        return {"items": await pd.owner_view(db, user, horse_id)}
 
     @router.post("/me/dormant-providers/{provider_user_id}/revoke", dependencies=gated)
     async def revoke(provider_user_id: str, request: Request, user=Depends(get_current_user)):

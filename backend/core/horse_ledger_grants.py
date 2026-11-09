@@ -557,10 +557,15 @@ def _identity(horse: Dict[str, Any]) -> Dict[str, Any]:
 _NOT_SHARED = {"created_by_user_id": 0, "created_by_name": 0}
 
 
-async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any]) -> Dict[str, Any]:
+async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any], *,
+                               every_barn: bool = False) -> Dict[str, Any]:
     """What a grantee sees: the horse's ledger with only the grant's identity
     redactions applied. Every material record section is always present
-    (empty when nothing is recorded), which is how the no-hide rule reads."""
+    (empty when nothing is recorded), which is how the no-hide rule reads.
+
+    ``every_barn`` is for EquineSync support only (platform_assist): it reads
+    every barn's rows for the horse, as the support view did before reads were
+    scoped to the current barn. Grantees never get it."""
     horse_id = horse.get("id")
     redactions = list(grant_row.get("redactions") or [])
     identity = redact_horse(_identity(horse), redactions)
@@ -578,22 +583,26 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         sections[name] = {"shown": min(len(rows), cap), "truncated": len(rows) > cap, "cap": cap}
         return rows[:cap]
 
-    meds = await capped("medications", db.medications.find({"horse_id": horse_id}, {"_id": 0, **_NOT_SHARED}), 200)
-    vet_records = await capped("vet_records", db.vet_records.find({"horse_id": horse_id}, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100)
-    injuries = await capped("injuries", db.injuries.find({"horse_id": horse_id}, {"_id": 0, **_NOT_SHARED}), 200)
-    wellness = await capped("wellness", db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 20)
-    farrier = await capped("farrier_history", db.farrier_history.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1), 100)
+    # What the horse's current barn holds: after a move or a sale the old barn keeps its originals, which would show
+    # each record twice and carry what didn't travel.
+    from core.tenancy import current_barn_rows
+    here = {"horse_id": horse_id} if every_barn else current_barn_rows(horse)
+    meds = await capped("medications", db.medications.find(here, {"_id": 0, **_NOT_SHARED}), 200)
+    vet_records = await capped("vet_records", db.vet_records.find(here, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100)
+    injuries = await capped("injuries", db.injuries.find(here, {"_id": 0, **_NOT_SHARED}), 200)
+    wellness = await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20)
+    farrier = await capped("farrier_history", db.farrier_history.find(here, {"_id": 0}).sort("date", -1), 100)
     notes = await capped("provider_visit_notes",
                          db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)
     checks = await capped("daily_checks", db.horse_daily_check_logs.find(
         # A grant recipient reads the recorded check, never the AI review behind it (staff working material).
-        {"horse_id": horse_id}, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
+        here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
                                  "notes_review": 0}).sort("checked_at", -1), 20)  # the barn's note review is staff-side
     alerts = await capped("alerts", db.horse_ledger_alerts.find(
-        {"horse_id": horse_id, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
+        {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
     equipment = await capped("equipment", db.horse_equipment.find(
-        {"horse_id": horse_id, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
-    providers = await capped("service_providers", db.horse_provider_assignments.find({"horse_id": horse_id}, {"_id": 0}), 100)
+        {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
+    providers = await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0}), 100)
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),

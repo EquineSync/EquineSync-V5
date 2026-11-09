@@ -178,18 +178,57 @@ def test_repository_holds_no_stead_component():
                "frontend/src/components/dashboard/EmptyBarnCard.jsx", "frontend/src/components/dashboard/EmptyBarnCard.test.jsx",
                "frontend/src/components/dashboard/EmptyBarnCard.truth.test.jsx",
                "frontend/src/components/onboarding/SetupCompletePanel.jsx", "frontend/src/components/onboarding/SetupCompletePanel.test.jsx",
-               "frontend/src/pages/Dashboard.jsx", "frontend/src/pages/Onboarding.jsx"}
+               "frontend/src/pages/Dashboard.jsx", "frontend/src/pages/Onboarding.jsx",
+               # the launch wave, V5 Stead 1.1.0 (founder answer, 8 Nov 2026: "Yes, once a day")
+               # (mounted from LaunchMoment.jsx so the app root never names Stead)
+               "frontend/src/components/stead/SteadLaunchWave.jsx", "frontend/src/components/LaunchMoment.jsx",
+               "frontend/src/components/SteadLaunchWave.test.jsx",
+               "backend/scripts/stead_wave_frames.py",
+               "docs/stead/STEAD_V5_1.1.0_ACCESSION.json", "docs/stead/STEAD_LAUNCH_WAVE_2026-11-08.md"}
     assert set(hits) <= allowed, sorted(set(hits) - allowed)
-    # the accession record covers exactly the component directory, by exact bytes
+    # the latest accession record (1.1.0) covers exactly the component
+    # directory, by exact bytes; the 1.0.0 files it grew from are unchanged
     import hashlib, json
-    record = json.loads(_read(ROOT / "docs" / "stead" / "STEAD_V5_1.0.0_ACCESSION.json"))
+    record = json.loads(_read(ROOT / "docs" / "stead" / "STEAD_V5_1.1.0_ACCESSION.json"))
     component = ROOT / "frontend" / "src" / "components" / "stead"
     on_disk = sorted(p.relative_to(component).as_posix() for p in component.rglob("*") if p.is_file())
-    assert [f["path"] for f in record["files"]] == on_disk
+    assert [f["path"] for f in record["files"]] == on_disk and record["version"] == "1.1.0"
     for f in record["files"]:
         assert hashlib.sha256((component / f["path"]).read_bytes()).hexdigest() == f["sha256"], f["path"]
+    first = json.loads(_read(ROOT / "docs" / "stead" / "STEAD_V5_1.0.0_ACCESSION.json"))
+    assert {f["path"] for f in first["files"]} == {"Stead.jsx", "stead-default.png", "stead.css"}
+    for f in first["files"]:
+        assert hashlib.sha256((component / f["path"]).read_bytes()).hexdigest() == f["sha256"], f["path"]
     note = _read(STEAD)
-    assert record["manifest_sha256"] in note and "FD-2026-09-20-29" in note
+    assert first["manifest_sha256"] in note and "FD-2026-09-20-29" in note
+    v11 = next(line for line in note.splitlines() if line.startswith("| 1.1.0 (V5) |"))
+    assert record["manifest_sha256"] in v11 and "docs/stead/STEAD_V5_1.1.0_ACCESSION.json" in v11
+
+
+def test_wave_frames_are_derived_from_the_accessioned_strip(tmp_path):
+    """The three launch-wave poses in the component directory are what
+    backend/scripts/stead_wave_frames.py derives from the accessioned V0.3.1
+    wave strip, so the shipped frames trace to the founder's artwork. Pixels
+    are compared premultiplied (colour weighted by alpha), within two levels
+    not file bytes: PNG compression may differ by platform or Pillow build
+    while the image does not, and un-premultiplied colour at near-transparent
+    edge pixels would turn a one-level drift into a large one. The shipped
+    bytes themselves are pinned by the 1.1.0 accession."""
+    import numpy as np
+    from PIL import Image
+    from scripts import stead_wave_frames
+    source = ROOT / "docs" / "stead" / "v0.3.1" / "Equine Sync Stead Wave.jpeg"
+    assert stead_wave_frames.main(["--source", str(source), "--out", str(tmp_path)]) == 0
+    component = ROOT / "frontend" / "src" / "components" / "stead"
+    names = [name for _, name in stead_wave_frames.FRAMES]
+    assert names == ["stead-wave-rest.png", "stead-wave-lift.png", "stead-wave-reach.png"]
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(names)
+    for name in names:
+        made = np.asarray(Image.open(tmp_path / name).convert("RGBa"), dtype=np.int16)
+        shipped = np.asarray(Image.open(component / name).convert("RGBa"), dtype=np.int16)
+        assert made.shape == shipped.shape == (360, 360, 4), name
+        # two: one level of drift in both colour and alpha moves a premultiplied value by two
+        assert int(np.abs(made - shipped).max()) <= 2, name
 
 
 def test_accession_record_is_byte_exact_and_stable(tmp_path):

@@ -12,10 +12,18 @@ may use a leased horse in a given way under the leases in effect on it. A horse 
 these terms is not restricted by a lease.
 
 Money (who is invoiced, the lease fee, deposits) is recorded here and acted on only after Finance's review.
+
+Care requests (founder C70, 8 Nov 2026: "yes", a lessee with care rights may send care requests): a right the owner
+chooses for each lease (``rights.care_requests``) and the lessee accepts by signing, as every right here. Unlike riding,
+it is granted only where a lease in effect says so: a lessee whose lease has no terms here, or one made before the
+right existed, may not (HLC, 8 Nov: the record-only ``permitted_uses`` tick is not enforced and is not read). Behind
+``CARE_LESSEE_CARE_REQUESTS_ENABLED``, off: the right is not offered, a lease cannot be given it, and nobody holds it.
+The standing notice holds: every request a lessee sends is relayed to the owner (core.care_owner_requests).
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import os
+from typing import Any, Dict, List, Mapping, Optional
 
 RIDING_MODES = ("none", "unlimited", "per_week")
 OTHER_RIDERS = ("owner", "barn_trainer", "lesson_students")
@@ -23,7 +31,13 @@ COST_CATEGORIES = ("board", "care", "training")
 TRAINING_LEVELS = ("half", "full")
 OFF_PROPERTY = ("allowed", "approval", "not_allowed")
 PROFESSIONALS = ("trainer", "vet", "farrier")
-USES = ("ride", "lesson", "training_ride", "compete", "visit")
+USES = ("ride", "lesson", "training_ride", "compete", "visit", "care_request")
+CARE_REQUESTS_ENV = "CARE_LESSEE_CARE_REQUESTS_ENABLED"
+
+
+def care_requests_offered(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (env if env is not None else os.environ).get(CARE_REQUESTS_ENV) or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
 # The wording the owner agrees to before a show organizer receives their name and contact (privacy, lead 3 Nov).
 DISCLOSURE_WORDING = ("When the lessee enters this horse in a show, the show organizer receives the owner's name and "
                       "the contact the owner chose to share.")
@@ -36,7 +50,7 @@ class TermsError(ValueError):
 
 
 KNOWN_KEYS = {
-    "rights": {"riding", "lessons", "compete_and_haul", "visit_at_will", "other_riders", "no_sublease"},
+    "rights": {"riding", "lessons", "compete_and_haul", "visit_at_will", "other_riders", "no_sublease", "care_requests"},
     "rights.riding": {"mode", "rides_per_week", "independent"},
     "rights.other_riders": {*OTHER_RIDERS, "named_user_ids"},
     "requirements": {"costs", "lease_fee", "training_minimum", "ride_notice_hours", "rider_restrictions",
@@ -135,6 +149,10 @@ def clean(raw: Any) -> Dict[str, Any]:
                          "named_user_ids": _strings(others, "named_user_ids", "rights.other_riders", limit=64, count=10)},
         "no_sublease": _bool(r, "no_sublease", "rights", default=True),
     }
+    if care_requests_offered():
+        rights["care_requests"] = _bool(r, "care_requests", "rights")
+    elif "care_requests" in r:   # not offered: refused as any unknown term, as before
+        raise TermsError("Unknown rights terms: care_requests")
 
     q = _obj(raw.get("requirements"), "requirements")
     costs = _obj(q.get("costs"), "requirements.costs")
@@ -213,12 +231,19 @@ def _lessee_allowed(terms: Dict[str, Any], grant: Dict[str, Any], use: str) -> D
     if use == "visit":
         return {"allowed": bool(rights.get("visit_at_will")),
                 **({} if rights.get("visit_at_will") else {"reason": "visit_not_granted"})}
+    if use == "care_request":
+        if not care_requests_offered():
+            return {"allowed": False, "reason": "care_requests_not_offered"}
+        return {"allowed": rights.get("care_requests") is True,
+                **({} if rights.get("care_requests") is True else {"reason": "care_requests_not_granted"})}
     return {"allowed": False, "reason": "not_a_lessee_use"}
 
 
 def lease_answer(lease: Dict[str, Any], use: str) -> Dict[str, Any]:
     """What one lease allows its lessee (and the minors it covers): the answer from that lease alone."""
     terms = lease.get("lease_terms_v2")
+    if not terms and use == "care_request":   # granted only where the lease says so
+        return {"restricted": True, "allowed": False, "reason": "care_requests_not_granted", "lease_id": lease.get("id")}
     if not terms:
         return {"restricted": False, "allowed": True, "lease_id": lease.get("id")}
     return {"restricted": True, **_lessee_allowed(terms, lease, use), "lease_id": lease.get("id")}
@@ -274,6 +299,17 @@ async def permits(db, *, horse_id: str, person_user_id: str, use: str, now=None,
     rows = await db[grants.COLLECTION].find(
         {"horse_id": horse_id, "grant_type": grants.GRANT_TYPE, "status": grants.STATUS_ACTIVE}, {"_id": 0}).to_list(50)
     in_effect = [r for r in rows if grants.effective_status(r, now) == grants.STATUS_ACTIVE]
+    if use == "care_request":
+        # Granted, never assumed: only the person's own lease in effect, only where its terms say so. A guardian's
+        # lease does not make its minors senders (a minor's request is made by their guardian).
+        horse = await db.horses.find_one({"id": horse_id}, {"_id": 0, "barn_id": 1}) or {}
+        # Only a lease at the horse's barn now: one left from a barn it moved from grants nothing.
+        own = [lease_answer(r, use) for r in in_effect
+               if r.get("grantee_user_id") == person_user_id and r.get("barn_id") == horse.get("barn_id")]
+        if not own:
+            return {"restricted": True, "allowed": False, "reason": "not_the_lessee"}
+        best = next((a for a in own if a["allowed"]), own[0])
+        return {"role": "lessee", **best}
     leases = [r for r in in_effect if r.get("lease_terms_v2")]
     if not leases:
         return {"restricted": False, "allowed": True}

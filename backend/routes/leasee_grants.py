@@ -94,7 +94,9 @@ def _terms_context() -> Dict[str, Any]:
                                        "cost_categories": list(lease_terms.COST_CATEGORIES),
                                        "training_levels": list(lease_terms.TRAINING_LEVELS),
                                        "off_property": list(lease_terms.OFF_PROPERTY),
-                                       "professionals": list(lease_terms.PROFESSIONALS)},
+                                       "professionals": list(lease_terms.PROFESSIONALS),
+                                       # C70: offered only while CARE_LESSEE_CARE_REQUESTS_ENABLED is on.
+                                       **({"care_requests": True} if lease_terms.care_requests_offered() else {})},
             "disclosure_wording": lease_terms.DISCLOSURE_WORDING,
             "standing_notices": list(lease_terms.STANDING_NOTICES)}
 
