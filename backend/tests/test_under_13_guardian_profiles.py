@@ -291,6 +291,8 @@ def test_switch_on_management_and_trainers_are_listed_the_barn_s_login_less_prof
     assert listed["stu_child"]["has_guardian"] is True and listed["stu_child"]["can_record_under_13"] is True
     assert listed["stu_nobody"]["has_guardian"] is False and listed["stu_nobody"]["user_id"] is None
     assert "stu_child" not in {i["target_id"] for i in client.get("/api/me/ages-to-record", headers=_h("c47_groom")).json()["items"]}
+    db.student_profiles.update_one({"id": "stu_child"}, {"$set": {"status": "archived"}})
+    assert "stu_child" not in {i["target_id"] for i in client.get("/api/me/ages-to-record", headers=_h("c47_trainer")).json()["items"]}
     db.student_profiles.update_one({"id": "stu_nobody"}, {"$set": {"barn_id": "other_barn"}})
     assert "stu_nobody" not in {i["target_id"] for i in client.get("/api/me/ages-to-record", headers=_h("c47_trainer")).json()["items"]}
 
@@ -305,6 +307,7 @@ def test_switch_on_a_guardian_adds_the_date_to_a_trainer_s_band(client, isolated
     assert _put_band(client, "c47_trainer", "stu_child").status_code == 200
     asked = {i["target_id"]: i for i in client.get("/api/me/ages-to-record", headers=_h("c47_parent")).json()["items"]}
     assert asked["stu_child"]["under_13_without_date"] is True
+    assert asked["stu_child"]["can_record_under_13"] is False                   # only a date can be added now
     assert _put_band(client, "c47_parent", "stu_child").status_code == 409          # a band never replaces a band
     saved = _put_date(client, "c47_parent", "stu_child", "2012-03-04")              # 14 today: the date decides
     assert saved.status_code == 200 and saved.json()["minor_status"] == "minor_13_to_17"

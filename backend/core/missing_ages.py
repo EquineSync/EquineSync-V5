@@ -183,7 +183,8 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
             # The barn's profiles with no login and no age (a child's profile, which may now be under 13) are not
             # reached through a rider account above, so they are listed here; absent while the switch is off.
             for profile in await db[STUDENT_PROFILE_COLLECTION].find(
-                    {"barn_id": barn_id, "birthdate": {"$in": [None, ""]}}, {"_id": 0}).to_list(500):
+                    {"barn_id": barn_id, "birthdate": {"$in": [None, ""]}, "status": {"$ne": "archived"}},
+                    {"_id": 0}).to_list(500):
                 profile_id = str(profile.get("id") or "")
                 if (not profile_id or (KIND_STUDENT_PROFILE, profile_id) in seen or not _missing(profile)
                         or minor_status_for_student(profile) != MINOR_STATUS_UNKNOWN or await profile_logins(db, profile)):
@@ -213,7 +214,8 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
         for item in items:
             if item["kind"] == KIND_STUDENT_PROFILE:
                 profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": item["target_id"]}, {"_id": 0})
-                item["can_record_under_13"] = bool(profile) and await _under_13_refusal(db, profile) is None
+                item["can_record_under_13"] = (bool(profile) and not _band_only(profile)   # a band is never re-banded
+                                               and await _under_13_refusal(db, profile) is None)
     items.sort(key=lambda i: (i["relation"] != "guardian", str(i["name"]).lower()))
     return {"items": items}
 
