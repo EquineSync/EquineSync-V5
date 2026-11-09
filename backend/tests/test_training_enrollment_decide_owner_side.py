@@ -207,6 +207,15 @@ def test_a_suspended_guardian_cannot_read_the_list(client, db, switch, person):
     assert _listed(client, "parent_tp", horse="h4").status_code == 404
 
 
+@pytest.mark.parametrize("handover_on", [False, True])
+def test_end_is_offered_to_management_by_the_rule_the_switch_chooses(client, db, monkeypatch, handover_on):
+    # #1249: with the switch off, management may end an enrollment; with it on, only the owner side or its trainer.
+    monkeypatch.setenv("TRAINING_FEATURES", "programs,enrollment_handover" if handover_on else "programs")
+    _proposed(client)
+    item = ok(_listed(client, "manager_tp"))["items"][0]
+    assert item["can"] == {"accept": False, "decline": False, "end": not handover_on}
+
+
 def test_with_the_switch_off_only_the_named_owner_reads_as_owner(client, db, monkeypatch, person):
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
     _kid_horse(client, db, person)

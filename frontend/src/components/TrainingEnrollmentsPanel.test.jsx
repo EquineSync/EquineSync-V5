@@ -1,6 +1,6 @@
 // FF-13-R001 (D1): a horse's training programs, the owner side's decision and End.
 import React from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
@@ -158,8 +158,11 @@ test("earlier training sits apart, and an ended one says why", async () => {
 test.each([403, 404])("the panel hides itself when the list answers %i", async (status) => {
   api.get.mockRejectedValue(refusedWith(status, "Not found"));
   const { container } = render(<TrainingEnrollmentsPanel horseId="h1" />);
-  await waitFor(() => expect(api.get).toHaveBeenCalled());
-  await waitFor(() => expect(container).toBeEmptyDOMElement());
+  // It renders nothing while loading too, so let the refusal arrive before looking.
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+  expect(api.get).toHaveBeenCalled();
+  expect(screen.queryByText(/could not be loaded/)).toBeNull();
+  expect(container).toBeEmptyDOMElement();
 });
 
 test("a list that couldn't load says so and offers a retry", async () => {
