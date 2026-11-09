@@ -1653,19 +1653,31 @@ def test_a_named_providers_records_read_follows_one_switch(client, isolated_app_
     assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 404 and received() == []
 
 
-def test_no_one_names_themself(client, isolated_app_database, naming, monkeypatch):
-    # A provider who also decides for the horse (a vet on an owner record, or a guardian) would decide alone.
+def test_an_owner_on_a_record_is_not_named_by_anyone_themself_included(client, isolated_app_database, naming):
+    # An owner, directly or on an owner record, isn't the horse's provider: the same answer whoever names them.
     db = seed(isolated_app_database)
     db.owners.insert_one({"id": "rec-next", "barn_id": BARN, "user_id": NEXT})
     db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["rec-next"]}})
     unnamed(client)
     rid = db.provider_succession_requests.find_one({"horse_id": "su-h1"})["id"]
-    assert lookup(client, NEXT, rid, NEXT + "@example.invalid").status_code == 422
-    refused = name_one(client, NEXT, rid, NEXT)
-    assert refused.status_code == 422 and "Another owner can" in refused.json()["detail"]
+    for who in (NEXT, OWNER):
+        assert lookup(client, who, rid, NEXT + "@example.invalid").status_code == 409
+        owns = name_one(client, who, rid, NEXT)
+        assert owns.status_code == 409 and owns.json()["detail"] == "The successor already owns this horse."
     assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 0
-    owns = name_one(client, OWNER, rid, NEXT)                                        # nor may another owner:
-    assert owns.status_code == 409 and owns.json()["detail"] == "The successor already owns this horse."   # they own it
+
+
+def test_a_guardian_who_is_a_provider_doesnt_name_themself(client, family, naming, monkeypatch):
+    # They decide for their ward's horse without owning it: naming themself would be deciding alone.
+    db = family
+    monkeypatch.setitem(ROLES, "su-mum", ("veterinarian", BARN))
+    db.users.update_one({"id": "su-mum"}, {"$set": {"role": "veterinarian"}})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": "su-teen", "secondary_owner_ids": []}})
+    unnamed(client)
+    rid = db.provider_succession_requests.find_one({"horse_id": "su-h1"})["id"]
+    refused = name_one(client, "su-mum", rid, "su-mum")
+    assert refused.status_code == 422 and "can't name yourself" in refused.json()["detail"]
+    assert db.horse_access_grants.count_documents({"grantee_user_id": "su-mum", "horse_id": "su-h1"}) == 0
 
 
 def test_nobody_is_left_waiting_on_a_request_with_nothing_to_hand_over(client, isolated_app_database, naming):
@@ -1840,3 +1852,22 @@ def test_the_took_effect_notice_promises_only_what_owners_can_still_do(client, i
     assert run(client)["handed_over"] == 1
     told = db.notifications.find_one({"user_id": VET, "event_type": "provider_succession.handed_over"})
     assert "ended on" in told["summary"] and "can still" not in told["summary"]
+
+
+
+@pytest.mark.parametrize("record", [{"user_ids": [STRANGER, NEXT]}, {"owner_user_id": NEXT}, {"linked_user_id": NEXT}])
+def test_any_person_on_an_owner_record_counts_as_owning_it(client, isolated_app_database, enabled, record):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "su-rec", "barn_id": BARN, **record})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
+    assert handover(client).json()["requests"] == 1
+    assert db.provider_succession_requests.count_documents({"horse_id": "su-h1"}) == 0
+
+
+def test_a_paying_account_link_alone_isnt_owning_so_they_can_be_handed_it(client, isolated_app_database, enabled):
+    # Founder C27: an account link on a record is never the owner.
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "su-rec", "barn_id": BARN, "user_id": STRANGER, "account_user_id": NEXT})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
+    assert handover(client).json()["requests"] == 2
+    assert decide(client, OWNER, _bella(client)["id"]).status_code == 200

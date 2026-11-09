@@ -687,16 +687,17 @@ async def _open_unnamed(db, user: Dict[str, Any], request_id: str):
 async def _nameable(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str, Any],
                     provider_id: Any) -> Dict[str, Any]:
     """The provider this person may name on this request: current, able to hold a provider grant, not the one leaving,
-    not the person naming (as a successor never answers their own handover), and not a direct owner of the horse."""
+    not an owner of the horse (directly or on an owner record), and not the person naming (a guardian who is a
+    provider: as a successor never answers their own handover). Owning is checked first: it's the answer for anyone."""
     named = await _current_provider(db, provider_id)
     if named["id"] == row.get("predecessor_user_id"):
         raise HTTPException(422, NOT_THE_PREDECESSOR)
-    if named["id"] == user.get("id"):
-        raise HTTPException(422, NOT_YOURSELF)
     if (named.get("role") or "").strip().lower() not in hlg.GRANTEE_ROLES[hlg.CATEGORY_PROVIDER]:
         raise HTTPException(409, SUCCESSOR_CANT_HOLD)
     if await hlg.owns_in_own_right(db, named, horse):   # an owner, directly or on an owner record, isn't its provider
         raise HTTPException(409, SUCCESSOR_OWNS)
+    if named["id"] == user.get("id"):
+        raise HTTPException(422, NOT_YOURSELF)
     return named
 
 
