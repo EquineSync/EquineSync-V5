@@ -488,7 +488,7 @@ async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) 
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["decide", body])):
         return await _respond(db, user, enrollment_id)
     if row["state"] != PROPOSED:
-        _refuse_closed_handover(row, "owner")
+        await _refuse_closed_handover(db, user, row)
         raise te._changed("not_proposed", "This enrollment was already decided.")
     if decision == "accept":
         if _terms_version(body) != row["terms_version"]:
@@ -643,16 +643,27 @@ HANDOVER_STALE = "The training it would hand over from has ended."
 # Lead, 9 Nov 2026 (L3): a hand-over never back-dates the old enrollment's end. Once its start date has passed it
 # can't finish, so it is closed, which frees the horse's place in the program for one sent again with a new date.
 START_PASSED = "This hand-over's start date has passed. Send it again with a new date."
-# Lead, 9 Nov 2026: a refusal must name someone who can act, and the receiving trainer can't send a hand-over (only
+# Lead, 9 Nov 2026: a refusal must name someone who can act, and a receiving trainer can't send a hand-over (only
 # the owner side or the current trainer can), so they read who may.
 START_PASSED_RECEIVING = ("This hand-over's start date has passed. Ask the owner or current trainer to send it again "
                           "with a new date.")
 HANDOVER_START_PASSED = "The hand-over's start date passed before both sides agreed."
 
 
-def _start_passed(side: str) -> HTTPException:
-    """``owner``: the owner side, who may send it again; ``trainer``: the trainer of the program it moves to."""
-    return _te()._changed("start_passed", START_PASSED if side == "owner" else START_PASSED_RECEIVING)
+async def _start_passed(db, user, row: Dict[str, Any]) -> HTTPException:
+    """The refusal in words for whoever reads it: "send it again" for someone who may send this hand-over (as
+    ``_handover_sender`` decides: the owner side, or the current trainer of the training it moves from, who may also be
+    the trainer it moves to), "ask the owner or current trainer" for anyone else."""
+    source = await db[ENROLLMENTS].find_one({"barn_id": row["barn_id"], "id": row.get("handover_from_enrollment_id")}, {"_id": 0})
+    horse = await db.horses.find_one({"id": row.get("horse_id"), "barn_id": row["barn_id"]}, {"_id": 0})
+    may_send = False
+    if source and horse:
+        try:
+            await _handover_sender(db, user, source, horse)
+            may_send = True
+        except HTTPException:
+            pass
+    return _te()._changed("start_passed", START_PASSED if may_send else START_PASSED_RECEIVING)
 
 
 def _utc_now() -> datetime:
@@ -689,11 +700,11 @@ async def _close_passed_handovers(db, horse: Dict[str, Any], program_id: str, to
                                       _stale_update(HANDOVER_START_PASSED, "start_passed"))
 
 
-def _refuse_closed_handover(row: Dict[str, Any], side: str) -> None:
+async def _refuse_closed_handover(db, user, row: Dict[str, Any]) -> None:
     """A hand-over closed because its start passed says so again on a retry, not "already decided": no one decided it.
     Read from ``closed_code``, which only the hand-over closes write (an end reason is text a person may type)."""
     if row.get("closed_code") == "start_passed":
-        raise _start_passed(side)
+        raise await _start_passed(db, user, row)
 
 
 async def _close_pending_handovers(db, source: Dict[str, Any], session=None) -> None:
@@ -729,7 +740,7 @@ async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], 
         await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "state": PROPOSED,
                                           "effective_from": {"$lt": today}},
                                          _stale_update(HANDOVER_START_PASSED, "start_passed"))
-        raise _start_passed(side)
+        raise await _start_passed(db, user, row)
     if row.get(f"{side}_accepted_at"):
         raise te._changed("already_accepted", "This side has already accepted the hand-over. It waits for the other side.")
     ends = _handover_end(source, row["effective_from"])
@@ -779,7 +790,7 @@ async def trainer_decide_handover(db, user, enrollment_id: str, body: Dict[str, 
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["handover_decide", body])):
         return await _respond(db, user, enrollment_id)
     if row["state"] != PROPOSED:
-        _refuse_closed_handover(row, "trainer")
+        await _refuse_closed_handover(db, user, row)
         raise te._changed("not_proposed", "This hand-over was already decided.")
     if decision == "decline":
         await _versioned(db, ENROLLMENTS, row, body, "handover_decide", user, {"$set": {

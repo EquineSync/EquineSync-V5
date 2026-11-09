@@ -488,8 +488,27 @@ def test_a_side_that_already_agreed_also_closes_it_once_the_start_has_passed(cli
     old, target = running
     new = ok(_hand(client, old, target, "owner_tp"))["to"]   # the owner side agreed by sending
     _passed(monkeypatch)
-    assert code(decide(client, new, rid="tp-dec-again")) == "start_passed"
+    assert decide(client, new, rid="tp-dec-again").json()["detail"] == START_PASSED
     _closed_as_passed(db, new["id"])
+
+
+@pytest.mark.parametrize("who", ["trainer_moving_it", "receiving_trainer_who_owns_it"])
+def test_a_receiving_trainer_who_may_send_it_is_told_to_send_it_again(client, db, running, monkeypatch, who):
+    # Words follow who may send it (_handover_sender), not which route they came by: a trainer moving the horse to
+    # another of their own programs is its current trainer too, and a receiving trainer may own it.
+    old, target = running
+    if who == "trainer_moving_it":
+        target = ok(program(client, rid="tp-prog-mine", name="Second program"))
+        reader = "trainer_tp"
+    else:
+        db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_2"]}})
+        reader = "trainer_2"
+    new = ok(_hand(client, old, target, "owner_tp" if who != "trainer_moving_it" else "trainer_tp"))["to"]
+    _passed(monkeypatch)
+    late = _trainer(client, new, user=reader, rid="tp-hd-late")
+    assert late.status_code == 409 and late.json()["detail"] == START_PASSED
+    again = _trainer(client, new, user=reader, rid="tp-hd-late")   # and on a retry
+    assert again.json()["detail"] == START_PASSED
 
 
 def test_a_hand_over_cannot_be_sent_to_start_in_the_past(client, db, running, monkeypatch):
