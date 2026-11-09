@@ -339,8 +339,8 @@ export default function Signup() {
   const [birthdateRequired, setBirthdateRequired] = useState(false);
   useEffect(() => {
     let alive = true;
-    api.get("/auth/signup/profile-types")
-      .then((r) => { if (alive) setBirthdateRequired(r.data?.birthdate_required === true); })
+    Promise.resolve().then(() => api.get("/auth/signup/profile-types"))
+      .then((r) => { if (alive) setBirthdateRequired(r?.data?.birthdate_required === true); })
       .catch(() => {});
     return () => { alive = false; };
   }, []);
