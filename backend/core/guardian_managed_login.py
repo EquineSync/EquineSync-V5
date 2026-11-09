@@ -90,17 +90,29 @@ async def guardian_managed(db, user: Optional[Dict[str, Any]], *, as_of: Optiona
 
 async def login_state(db, profile: Dict[str, Any], *, as_of: Optional[date] = None) -> Optional[str]:
     """For the guardian's and the barn's view of a student profile: "guardian_managed" when a login linked to it is
-    locked, "active" when it has a login that is not, None when it has no login. Switch off: None."""
+    locked, "active" when it has a usable login that is not, None when it has no login, or only ended ones (deleted,
+    disabled or suspended). Switch off: None."""
     if not under_13_guardian_profiles_enabled():
         return None
     from core.missing_ages import profile_logins
     login_ids = await profile_logins(db, profile)
     if not login_ids:
         return None
-    for account in await db.users.find({"id": {"$in": login_ids}}, {"_id": 0, "password_hash": 0}).to_list(20):
+    accounts = [account for account in await db.users.find({"id": {"$in": login_ids}}, {"_id": 0, "password_hash": 0}).to_list(20)
+                if not _ended(account)]
+    if not accounts:
+        return None                     # only ended logins: nothing anyone can sign in with
+    for account in accounts:
         if await guardian_managed(db, account, as_of=as_of):
             return "guardian_managed"
     return "active"
+
+
+def _ended(account: Dict[str, Any]) -> bool:
+    """A login nobody can use: deleted, disabled (the flag core.auth refuses a token for, or the status), or
+    suspended."""
+    return bool(account.get("deleted_at")) or bool(account.get("disabled")) or str(
+        account.get("account_status") or "active").strip().lower() in {"deleted", "disabled", "suspended"}
 
 
 async def refuse_if_guardian_managed(db, user: Optional[Dict[str, Any]], *, status_code: int = 401) -> None:

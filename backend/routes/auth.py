@@ -873,8 +873,14 @@ def build_router(db) -> APIRouter:
         # Founder answer 13 (9 Nov 2026): only now, with the password and any second factor proved, may the reply say
         # this login is a child's that a guardian manages; before this point it stays "Invalid credentials".
         if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
-            from core.guardian_managed_login import refuse_if_guardian_managed
-            await refuse_if_guardian_managed(db, user, status_code=403)
+            from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
+            if await guardian_managed(db, user):
+                await audit.record(
+                    action="auth.login.failure", user=user, request=request,
+                    resource_type="session", outcome="denied", status_code=403,
+                    metadata={"reason": "guardian_managed", "amr": list(amr)},
+                )
+                raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
         # P01-D (D-03): the sign-in session is opened once, with the factors it
         # used; the access token and the refresh token both carry its claims
         # and the account's session epoch (#462).

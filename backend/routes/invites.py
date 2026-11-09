@@ -352,6 +352,17 @@ def build_router(
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
                     raise HTTPException(401, "Invalid email or password")
+                # Founder answer 13: a child's login a guardian now manages is refused here, after the password and
+                # before any membership, grant or invite change, with the words the sign-in page shows.
+                if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+                    from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
+                    if await guardian_managed(db, existing_user):
+                        await audit.record(
+                            action="invite.accept_blocked", user=existing_user, request=request,
+                            resource_type="invite", resource_id=inv["id"], outcome="denied", status_code=403,
+                            metadata={"reason_code": "guardian_managed"},
+                        )
+                        raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
                 accepted_user = existing_user
                 accepted_existing_user = True
             else:

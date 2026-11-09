@@ -39,6 +39,7 @@ class PlanIn(BaseModel):
     service: str = Field(..., min_length=1, max_length=200)
     timing: Dict[str, Any]
     operation_id: Optional[str] = None
+    visit_mode: Optional[str] = Field(None, max_length=20)   # in_person (default) or virtual, with visit_modes on
 
 
 class RescheduleIn(BaseModel):
@@ -88,7 +89,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def plan(body: PlanIn, request: Request, user=Depends(get_current_user)):
         await _provider(user, request)
         row, created = await pv.plan(db, user, horse_ids=body.horse_ids, category=body.category,
-                                     service=body.service, timing=body.timing, operation_id=body.operation_id)
+                                     service=body.service, timing=body.timing, operation_id=body.operation_id,
+                                     visit_mode=body.visit_mode)
         if created:
             await _audit("planned", user, request, row, horse_ids=row["horse_ids"], mode=row["timing"]["mode"])
         return await pv.view(db, row)
@@ -96,7 +98,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/service-provider/visits", dependencies=gated)
     async def own(request: Request, user=Depends(get_current_user)):
         await _provider(user, request)
-        return {"items": await pv.for_provider(db, user)}
+        return {"items": await pv.for_provider(db, user), **({"visit_modes": True} if pv.modes_enabled() else {})}
 
     @router.post("/service-provider/visits/{visit_id}/reschedule", dependencies=gated)
     async def reschedule(visit_id: str, body: RescheduleIn, request: Request, user=Depends(get_current_user)):

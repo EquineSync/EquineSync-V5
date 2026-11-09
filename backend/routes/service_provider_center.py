@@ -143,6 +143,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             },
             "entitlements": entitlements,
             "handovers_enabled": provider_features.enabled("succession"),   # so the screens offer what's really there
+            **({"recommendations_enabled": True} if provider_features.enabled("provider_recommendations") else {}),
             "counts": {
                 "active_grants": len(grants),
                 "shared_horses": len(horses),

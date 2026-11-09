@@ -88,6 +88,9 @@ def test_switch_on_signing_in_says_so_only_after_the_password(client, isolated_a
     right = _login(client)
     assert (right.status_code, right.json()["detail"]) == (403, MESSAGE)
     assert "access_token" not in right.json()
+    # The refusal is on record for the operations team, as a suspended account's is.
+    row = db.audit_log.find_one({"action": "auth.login.failure", "actor_user_id": "c47_kid"}, {"_id": 0})
+    assert row and row["metadata"]["reason"] == "guardian_managed" and row.get("outcome") == "denied", row
 
 
 def test_switch_on_a_refresh_is_refused_with_the_guardian_message(client, isolated_app_database, monkeypatch):
@@ -309,6 +312,72 @@ def test_switch_on_the_barn_and_the_guardian_see_the_login_is_managed(client, is
     students = {s["id"]: s for s in client.get("/api/minor-contact-restrictions", headers=_h("c47_parent")).json()["students"]}
     assert students["stu_kid"]["login_state"] == "guardian_managed"
     assert students["stu_teen"]["login_state"] == "active"
+
+
+def test_switch_on_an_ended_login_is_not_shown_as_active(client, isolated_app_database, monkeypatch):
+    """A deleted, disabled or suspended login is nothing anyone can sign in with, so it is neither "active" nor
+    "managed by their guardian"."""
+    _on(monkeypatch)
+    db = isolated_app_database
+    _seed(db, client)
+    _kid(db, link_status="revoked")              # not locked, so the state would read "active"
+    links = lambda: client.get("/api/student-profiles/stu_kid/guardian-links", headers=_h("c47_admin")).json()
+    assert links()["login_state"] == "active"
+    for ended in ({"account_status": "disabled"}, {"account_status": "deleted"}, {"account_status": "suspended"},
+                  {"deleted_at": "2026-11-01T00:00:00+00:00"}, {"disabled": True}):
+        db.users.update_one({"id": "c47_kid"}, {"$set": ended})
+        assert links().get("login_state") is None, ended
+        db.users.update_one({"id": "c47_kid"}, {"$set": {"account_status": "active"}, "$unset": {"deleted_at": "", "disabled": ""}})
+        assert links()["login_state"] == "active"
+
+
+# ------------------------------------------------------------------ accepting an invitation
+
+def _invite_kid(db):
+    """A pending rider invitation to the child's own email, in the child's barn."""
+    from datetime import datetime, timedelta, timezone
+    from uuid import uuid4
+    from routes.invites import hash_token
+    token = uuid4().hex
+    db.invites.insert_one({"id": "inv_kid", "token_hash": hash_token(token), "email": "c47_kid@example.test",
+                           "full_name": "Kid", "role": "rider", "barn_id": BARN, "status": "pending",
+                           "invited_by_id": "c47_admin", "invited_by": "Admin",
+                           "expires_at": (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()})
+    return token
+
+
+def _side_effects(db):
+    return (db.invites.find_one({"id": "inv_kid"})["status"],
+            db.account_memberships.count_documents({"user_id": "c47_kid", "invite_id": "inv_kid"}),
+            db.onboarding_progress.count_documents({"user_id": "c47_kid"}))
+
+
+def test_switch_on_a_locked_child_accepting_an_invitation_is_refused_before_anything_changes(client, isolated_app_database, monkeypatch):
+    _on(monkeypatch)
+    db = isolated_app_database
+    _seed(db, client)
+    _kid(db)
+    token = _invite_kid(db)
+    before = _side_effects(db)
+    wrong = client.post("/api/invites/accept", json={"token": token, "password": "not-the-password"})
+    assert wrong.status_code == 401 and wrong.json()["detail"] == "Invalid email or password"   # nothing learned
+    refused = client.post("/api/invites/accept", json={"token": token, "password": PASSWORD})
+    assert (refused.status_code, refused.json()["detail"]) == (403, MESSAGE)
+    assert "token" not in refused.json()
+    assert _side_effects(db) == before and before[0] == "pending"
+    row = db.audit_log.find_one({"action": "invite.accept_blocked", "resource_id": "inv_kid"}, {"_id": 0})
+    assert row["metadata"] == {"reason_code": "guardian_managed"}
+
+
+def test_switch_off_the_same_child_accepts_the_invitation_as_on_main(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    _kid(db)
+    token = _invite_kid(db)
+    accepted = client.post("/api/invites/accept", json={"token": token, "password": PASSWORD})
+    assert accepted.status_code == 200, accepted.text
+    assert db.invites.find_one({"id": "inv_kid"})["status"] == "accepted"
+    assert db.audit_log.count_documents({"action": "invite.accept_blocked"}) == 0
 
 
 def test_the_app_shows_the_same_words_the_server_sends():
