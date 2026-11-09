@@ -73,3 +73,21 @@ def test_it_is_decided_horse_by_horse(client, isolated_app_database):
     by_horse = {r["horse_id"]: r for r in response.json()}
     assert by_horse["h_buyer"]["created_by_name"] == "Mia Manager"
     assert "created_by_name" not in by_horse["h_adult"] and "created_by_user_id" not in by_horse["h_adult"]
+
+
+def test_a_row_with_no_single_horse_loses_its_author_and_never_fails(isolated_app_database):
+    """A legacy row naming several horses, or none, isn't any one horse's: it reads without the author."""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    db = isolated_app_database
+    rows = [{"id": "a", "horse_id": ["h1", "h2"], **AUTHOR}, {"id": "b", **AUTHOR}]
+
+    async def run():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await authorship.authors_for_the_owner_side(mongo[db.name], {"id": "adult", "role": "horse_owner"}, rows)
+        finally:
+            mongo.close()
+    out = asyncio.run(run())
+    assert [set(authorship.AUTHOR_FIELDS) & set(r) for r in out] == [set(), set()]

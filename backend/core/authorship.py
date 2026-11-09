@@ -72,13 +72,14 @@ async def authors_for_the_owner_side(db, user: Dict[str, Any], rows: Iterable[Di
     guardian, rider or lessee. Who recorded an entry stays on the rows of a horse whose owner side they are, and leaves
     every other row (lead, 9 Nov 2026: a lessee or rider never reads it)."""
     rows = list(rows)
-    horse_ids = sorted({r.get("horse_id") for r in rows if r.get("horse_id")})
+    horse_ids = sorted({r["horse_id"] for r in rows if isinstance(r.get("horse_id"), str) and r["horse_id"]})
     owner_side = set()
     if horse_ids:
         async for horse in db.horses.find({"id": {"$in": horse_ids}}, {"_id": 0}):
             if await reads_as_owner(db, user, horse):
                 owner_side.add(horse.get("id"))
-    return [row if row.get("horse_id") in owner_side else {k: v for k, v in row.items() if k not in AUTHOR_FIELDS}
+    return [row if isinstance(row.get("horse_id"), str) and row["horse_id"] in owner_side
+            else {k: v for k, v in row.items() if k not in AUTHOR_FIELDS}
             for row in rows]
 
 
