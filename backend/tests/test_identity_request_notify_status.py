@@ -33,22 +33,30 @@ def test_an_owner_who_is_reached_is_notified(client, isolated_app_database):
     assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
 
 
-def test_an_owner_with_no_account_leaves_the_request_saved_and_says_why(client, isolated_app_database):
+def _nobody_at_the_barn(db):
+    """Founder answer 18 sends a request whose owner can't be reached to the profile's manager (here, with no creator
+    on record, the barn's management). Without anyone there either, nobody who can decide is reached."""
+    db.users.delete_one({"id": ADMIN})
+
+
+def test_an_owner_with_no_account_and_nobody_at_the_barn_leaves_the_request_saved_and_says_why(client, isolated_app_database):
     db = isolated_app_database
     _no_account_owner(db)
+    _nobody_at_the_barn(db)
     made = _ask(client, _trainer(), {"breed": "Arabian"})
     assert made.status_code == 200, made.text
     body = made.json()
     assert body["status"] == "pending"
-    assert body["notification"]["state"] == "not_notified" and body["notification"]["reason"] == "no_account"
+    assert body["notification"]["state"] == "not_notified" and body["notification"]["reason"] == "no_decider"
     assert db.notifications.count_documents({"event_type": "horse_identity.requested"}) == 0
     listed = client.get(f"{URL}/authority", headers=_trainer()).json()["requests"]
-    assert listed[0]["notification"]["reason"] == "no_account"
+    assert listed[0]["notification"]["reason"] == "no_decider"
 
 
 def test_trying_again_reuses_the_saved_request_and_tells_the_owner_once(client, isolated_app_database):
     db = isolated_app_database
     _no_account_owner(db)
+    _nobody_at_the_barn(db)
     rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
     db.owners.update_one({"id": "own_rec"}, {"$set": {"user_id": OWNER}})   # the owner now has an account
     again = client.post(f"{URL}/requests/{rid}/notify", headers=_trainer())
@@ -91,9 +99,10 @@ def test_only_the_requester_tries_again_and_only_while_it_waits(client, isolated
 def test_my_requests_shows_whether_the_owner_was_told(client, isolated_app_database):
     db = isolated_app_database
     _no_account_owner(db)
+    _nobody_at_the_barn(db)
     rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
     mine = {r["id"]: r for r in client.get("/api/me/identity-requests", headers=_trainer()).json()["items"]}
-    assert mine[rid]["notification"]["reason"] == "no_account"
+    assert mine[rid]["notification"]["reason"] == "no_decider"
 
 
 @pytest.mark.parametrize("policy,kid_told", [("", True), ("minor_sender_policy", False)])
@@ -118,12 +127,17 @@ def test_a_minor_owners_standing_guardian_is_someone_who_decides(client, isolate
     assert _ask(client, _trainer(), {"breed": "Arabian"}).json()["notification"]["state"] == "notified"
 
 
-def test_an_owner_whose_account_is_not_active_is_not_notified(client, isolated_app_database):
+def test_an_owner_whose_account_is_not_active_goes_to_the_profiles_manager(client, isolated_app_database):
+    """Founder answer 18: "should the horse's owner not be enrolled, or is inactive then it goes to whomever made the
+    profile". No creator is on record for this horse, so the barn's management decides."""
     db = isolated_app_database
     _seed(db)
     db.users.update_one({"id": OWNER}, {"$set": {"account_status": "suspended"}})
     body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
-    assert body["notification"] == {"state": "not_notified", "reason": "owner_inactive", "at": body["notification"]["at"]}
+    assert body["notification"]["state"] == "notified" and body["notification"]["via"] == "profile_manager"
+    told = db.notifications.find_one({"user_id": ADMIN, "event_type": "horse_identity.requested"})
+    assert told and "can't be reached in EquineSync, so you decide" in told["summary"]
+    assert not db.notifications.find_one({"user_id": OWNER, "event_type": "horse_identity.requested"})
 
 
 def test_no_owner_on_file_and_nobody_at_the_barn_to_decide(client, isolated_app_database):
@@ -143,12 +157,13 @@ def test_a_minor_owners_only_guardian_whose_account_is_not_active_reads_as_no_gu
     assert body["notification"]["state"] == "not_notified" and body["notification"]["reason"] == "no_guardian"
 
 
-def test_an_owner_record_linked_to_an_account_that_does_not_exist_reads_as_no_account(client, isolated_app_database):
+def test_an_owner_record_linked_to_an_account_that_does_not_exist_is_an_owner_not_enrolled(client, isolated_app_database):
     db = isolated_app_database
     _seed(db, owner="own_rec")
     db.owners.insert_one({"id": "own_rec", "barn_id": BARN, "full_name": "Pat Owner", "user_id": "gone_user"})
     body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
-    assert body["notification"]["reason"] == "no_account"
+    assert body["notification"]["via"] == "profile_manager"
+    assert not db.notifications.find_one({"user_id": "gone_user"})
 
 
 def test_a_retry_on_a_request_decided_meanwhile_tells_nobody_and_writes_nothing(isolated_app_database):

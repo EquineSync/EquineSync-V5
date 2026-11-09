@@ -62,6 +62,7 @@ MOVE_SCOPES: Dict[str, Dict] = {
     "clinical_record_authors": {"no_barn": True},   # kept for the horse, not a barn: it follows the horse's identity
 }
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
+                                  "horse_profile_creators",
                                   "care_instruction_heads")
 # A versioned care instruction moves whole, with its head.
 FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
