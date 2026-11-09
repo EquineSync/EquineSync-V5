@@ -1,0 +1,148 @@
+"""Who accepts or declines a training enrollment (lead, 9 Nov 2026, with D1): whoever acts as the horse's owner.
+
+With ``TRAINING_FEATURES=enrollment_handover`` on, any proposal is decided by someone current here who acts as the
+horse's owner (``training_programs._owner_agrees``): its named owner, a co-owner, a person on its owner record, or a
+minor owner's verified guardian. Known minors are refused and told to ask their guardian (founder C26); a lessee never
+decides. With it off, the earlier rule stands: a named owner who is a current adult. One test per relationship.
+
+Real app and MongoDB, on the training-programs fixtures (h1 "Apple" is owner_tp's; trainer_tp's program).
+"""
+from __future__ import annotations
+
+import pytest
+
+from tests.test_training_programs import BARN, ROLES, code, db, decide, h, ok, on, person, program, propose  # noqa: F401
+
+REFUSED = "Only the horse's owner accepts or declines its training program."
+MINOR = ("A minor can't accept or decline training as an owner. Ask your guardian, or ask the barn to correct the age "
+         "on file if it's wrong.")
+
+
+@pytest.fixture
+def switch(db, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "programs,enrollment_handover")
+
+
+def _proposed(client, horse="h1", rid="tp-enr-d"):
+    return ok(propose(client, ok(program(client)), rid=rid, horse=horse))
+
+
+def test_the_named_owner_accepts(client, db, switch):
+    enr = _proposed(client)
+    assert ok(decide(client, enr))["state"] == "accepted"
+
+
+def test_a_co_owner_accepts(client, db, switch):
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["owner_other"]}})
+    enr = _proposed(client)
+    assert ok(decide(client, enr, user="owner_other"))["state"] == "accepted"
+
+
+def test_a_person_on_the_horses_owner_record_declines(client, db, switch, person):
+    person("record_person", "horse_owner")
+    db.owners.insert_one({"id": "own_rec", "barn_id": BARN, "user_id": "record_person"})
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "own_rec"}})
+    enr = _proposed(client)
+    assert ok(decide(client, enr, decision="decline", user="record_person"))["state"] == "declined"
+
+
+def _kid_horse(client, db, person):
+    person("kid_tp", "horse_owner", minor_status="minor_13_to_17")
+    person("parent_tp", "parent")
+    db.student_profiles.insert_one({"id": "stu_kid", "barn_id": BARN, "full_name": "Kid", "birthdate": "2011-05-01",
+                                    "minor_status": "minor_13_17", "user_id": "kid_tp", "status": "lesson_ready",
+                                    "created_at": "2026-09-01T00:00:00+00:00"})
+    linked = client.post("/api/student-profiles/stu_kid/guardian-links", headers=h("manager_tp"),
+                         json={"guardian_user_id": "parent_tp", "relationship": "parent", "is_primary": True})
+    assert linked.status_code in (200, 201), linked.text
+    db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dapple", "owner_id": "kid_tp"})
+    return _proposed(client, horse="h4", rid="tp-enr-kid")
+
+
+def test_a_minor_owners_verified_guardian_accepts_and_the_minor_is_told_to_ask_them(client, db, switch, person):
+    enr = _kid_horse(client, db, person)
+    minor = decide(client, enr, rid="tp-dec-kid", user="kid_tp")
+    assert minor.status_code == 403 and minor.json()["detail"] == MINOR
+    assert ok(decide(client, enr, rid="tp-dec-parent", user="parent_tp"))["state"] == "accepted"
+
+
+def test_a_lessee_is_refused(client, db, switch, person):
+    person("tenant_tp", "rider")
+    db.horse_access_grants.insert_one({"id": "lease_h1", "barn_id": BARN, "horse_id": "h1", "grant_type": "lessee",
+                                       "grantee_user_id": "tenant_tp", "status": "active", "scope": ["read", "request"],
+                                       "ends_at": "2099-12-31T00:00:00+00:00"})
+    db.horses.update_one({"id": "h1"}, {"$set": {"lessee_user_ids": ["tenant_tp"]}})
+    enr = _proposed(client)
+    refused = decide(client, enr, user="tenant_tp")
+    assert (refused.status_code, refused.json()["detail"]) == (403, REFUSED), refused.text   # a lessee never decides
+    assert ok(client.get("/api/horses/h1/training-enrollments", headers=h("owner_tp")))["items"][0]["state"] == "proposed"
+
+
+def test_an_owner_with_no_age_on_file_accepts(client, db, switch):
+    db.users.update_one({"id": "owner_tp"}, {"$unset": {"minor_status": ""}})   # signup records no age (founder C26)
+    enr = _proposed(client)
+    assert ok(decide(client, enr))["state"] == "accepted"
+
+
+def test_a_suspended_owner_is_refused_and_not_called_a_minor(client, db, switch):
+    db.users.update_one({"id": "owner_tp"}, {"$set": {"role_status": "suspended"}})
+    enr = _proposed(client)
+    refused = decide(client, enr)
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED, refused.text   # not told it's their age
+
+
+@pytest.mark.parametrize("who", ["co_owner", "guardian"])
+def test_with_the_switch_off_the_earlier_rule_stands(client, db, monkeypatch, person, who):
+    monkeypatch.setenv("TRAINING_FEATURES", "programs")
+    if who == "co_owner":   # named on the horse: the earlier rule's owner fields include co-owners
+        db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["owner_other"]}})
+        assert ok(decide(client, _proposed(client), user="owner_other"))["state"] == "accepted"
+    else:                   # a guardian isn't named on the horse, so the earlier rule refuses them
+        enr = _kid_horse(client, db, person)
+        refused = decide(client, enr, rid="tp-dec-parent", user="parent_tp")
+        assert refused.status_code == 403 and refused.json()["detail"] == REFUSED
+
+
+# ---------------------------------------------------------------- the list a screen reads (D1)
+
+def _listed(client, user, horse="h1"):
+    return client.get(f"/api/horses/{horse}/training-enrollments", headers=h(user))
+
+
+def test_whoever_may_decide_may_see_the_list_and_is_offered_the_decision(client, db, switch, person):
+    enr = _kid_horse(client, db, person)
+    items = ok(_listed(client, "parent_tp", horse="h4"))["items"]
+    assert [i["id"] for i in items] == [enr["id"]] and items[0]["can"] == {"decide": True, "end": True}
+    kid = ok(_listed(client, "kid_tp", horse="h4"))["items"]   # a minor owner reads, and isn't offered what they can't do
+    assert kid[0]["can"] == {"decide": False, "end": False}
+
+
+def test_the_trainer_is_offered_end_and_not_the_decision(client, db, switch):
+    enr = _proposed(client)
+    item = ok(_listed(client, "trainer_tp"))["items"][0]
+    assert item["id"] == enr["id"] and item["can"] == {"decide": False, "end": True}
+    other = ok(_listed(client, "trainer_2"))["items"][0]   # not this enrollment's trainer
+    assert other["can"] == {"decide": False, "end": False}
+
+
+def test_a_decided_enrollment_offers_no_decision(client, db, switch):
+    enr = ok(decide(client, _proposed(client)))
+    item = ok(_listed(client, "owner_tp"))["items"][0]
+    assert item["state"] == "accepted" and item["can"] == {"decide": False, "end": True}
+    ok(client.post(f"/api/training-enrollments/{enr['id']}/end", headers=h("owner_tp"), json={
+        "request_id": "tp-end-d", "version": enr["version"], "effective_to": "2026-12-31", "reason": "Done"}))
+    assert ok(_listed(client, "owner_tp"))["items"][0]["can"] == {"decide": False, "end": False}
+
+
+def test_a_lessee_still_cannot_read_the_list(client, db, switch, person):
+    person("tenant_tp", "rider")
+    db.horses.update_one({"id": "h1"}, {"$set": {"lessee_user_ids": ["tenant_tp"]}})
+    _proposed(client)
+    assert _listed(client, "tenant_tp").status_code == 404
+
+
+def test_with_the_switch_off_only_the_named_owner_reads_as_owner(client, db, monkeypatch, person):
+    monkeypatch.setenv("TRAINING_FEATURES", "programs")
+    _kid_horse(client, db, person)
+    assert _listed(client, "parent_tp", horse="h4").status_code == 404
+    assert ok(_listed(client, "kid_tp", horse="h4"))["items"][0]["can"] == {"decide": False, "end": False}

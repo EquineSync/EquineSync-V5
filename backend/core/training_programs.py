@@ -374,20 +374,51 @@ async def _respond(db, user, enrollment_id: str) -> Dict[str, Any]:
     return enrollment_view(row, staff=_te().is_staff(user), trainer_names=await _trainer_names(db, [row]))
 
 
+async def _reads_as_owner_side(db, user, horse: Dict[str, Any]) -> bool:
+    """Reads the horse's enrollments as its owner side. With ``TRAINING_FEATURES=enrollment_handover`` on, everyone
+    who may decide one (D1) may see it: anyone current here who reads as the horse's owner (leasee_grants: named, on its
+    owner record, a minor owner, or a minor owner's guardian through a link that stands). Otherwise the named owner."""
+    from core import leasee_grants, training_features
+    from core.barn_members import person_is_current  # call time: harnesses stub core modules
+    if _is_owner(user, horse):
+        return True
+    return (training_features.enabled(training_features.ENROLLMENT_HANDOVER) and person_is_current(user)
+            and await leasee_grants.reads_as_owner(db, user, horse))
+
+
+async def _may_end(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    from core import training_features
+    check = (_may_end_owner_or_trainer if training_features.enabled(training_features.ENROLLMENT_HANDOVER)
+             else _may_end_staff_or_owner)
+    try:
+        await check(db, user, row, horse)
+    except HTTPException:
+        return False
+    return True
+
+
 async def enrollments_view(db, user, horse_id: str) -> Dict[str, Any]:
+    """The horse's enrollments, each with what this viewer may do with it now (``can``: decide, end), by the same
+    rules the routes apply, so a screen offers only what will be accepted."""
     te = _te()
     horse = await _horse(db, user, horse_id)
     staff = te.is_staff(user)
-    if not staff and not _is_owner(user, horse):
+    owner_side = await _reads_as_owner_side(db, user, horse)
+    if not staff and not owner_side:
         raise HTTPException(404, "Horse not found")
     scope: Dict[str, Any] = {}
     delegators = await _delegated_trainers(db, user)
-    if delegators and not _is_owner(user, horse):  # a trainer's delegate reads only that trainer's enrollments
+    if delegators and not owner_side:  # a trainer's delegate reads only that trainer's enrollments
         scope = {"trainer_user_id": {"$in": sorted(delegators)}}
     rows = await db[ENROLLMENTS].find({"barn_id": horse["barn_id"], "horse_id": horse["id"], **scope}, {"_id": 0}
                                       ).sort([("proposed_at", 1), ("id", 1)]).to_list(200)
     names = await _trainer_names(db, rows)
-    return {"horse_id": horse["id"], "items": [enrollment_view(r, staff=staff, trainer_names=names) for r in rows],
+    items = []
+    for r in rows:
+        can = {"decide": r["state"] == PROPOSED and await _decide_refusal(db, user, r, horse) is None,
+               "end": r["state"] in (PROPOSED, ACCEPTED) and await _may_end(db, user, r, horse)}
+        items.append({**enrollment_view(r, staff=staff, trainer_names=names), "can": can})
+    return {"horse_id": horse["id"], "items": items,
             "note": "Enrollment is not ownership. Nothing here charges or changes a fee."}
 
 
@@ -466,25 +497,45 @@ async def propose_enrollment(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     return await _respond(db, user, row["id"])
 
 
+async def _decide_refusal(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> Optional[HTTPException]:
+    """Why this person may not accept or decline ``row``, or None when they may (see ``decide_enrollment``). One rule
+    for the decision route and for what the enrollment list offers them."""
+    from core import billing_age, training_features
+    from core.barn_members import person_is_current  # call time: harnesses stub core modules
+    if row.get("handover_from_enrollment_id") or training_features.enabled(training_features.ENROLLMENT_HANDOVER):
+        if not await _owner_agrees(db, user, horse):
+            return HTTPException(403, DECIDE_MINOR if person_is_current(user) and _is_owner(user, horse) else DECIDE_REFUSED)
+        return None
+    if not _is_owner(user, horse):
+        return HTTPException(403, DECIDE_REFUSED)
+    if not await billing_age.eligible(db, user):
+        return HTTPException(403, "Accepting or declining a training commitment needs a current adult account.")
+    return None
+
+
+DECIDE_REFUSED = "Only the horse's owner accepts or declines its training program."
+DECIDE_MINOR = ("A minor can't accept or decline training as an owner. Ask your guardian, or ask the barn to correct the "
+                "age on file if it's wrong.")
+
+
 async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    """A current owner of the horse, who is a current adult, accepts or declines the exact frozen terms."""
-    from core import billing_age
+    """Whoever acts as the horse's owner accepts or declines the exact frozen terms.
+
+    With ``TRAINING_FEATURES=enrollment_handover`` on (lead, 9 Nov 2026, with D1), any proposal is decided as a
+    hand-over's owner side is: by someone current here who acts as the horse's owner (``_owner_agrees``: named on it,
+    a person on its owner record, or a minor owner's verified guardian; known minors only, founder C26), as ending one
+    asks. A lessee never decides. With it off, a hand-over still follows that rule (one sent while it was on can
+    finish), and any other proposal the earlier one: a named owner who is a current adult (billing_age)."""
     te = _te()
     row = await _enrollment(db, user, enrollment_id)
     horse = await _horse(db, user, row["horse_id"])
     handover = bool(row.get("handover_from_enrollment_id"))
-    if handover:
-        # A hand-over's owner side is decided by whoever may send one as owner (``_owner_agrees``), so a hand-over
-        # sent for a guardian's or an owner record's horse can finish. The rule for other proposals moves with D1.
-        if not await _owner_agrees(db, user, horse):
-            raise HTTPException(403, "Only the horse's owner accepts or declines its training program.")
-    elif not _is_owner(user, horse):
-        raise HTTPException(403, "Only the horse's owner accepts or declines its training program.")
+    refusal = await _decide_refusal(db, user, row, horse)
+    if refusal:
+        raise refusal
     decision = body.get("decision")
     if decision not in ("accept", "decline"):
         raise HTTPException(422, "decision must be accept or decline.")
-    if not handover and not await billing_age.eligible(db, user):
-        raise HTTPException(403, "Accepting or declining a training commitment needs a current adult account.")
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["decide", body])):
         return await _respond(db, user, enrollment_id)
     if row["state"] != PROPOSED:

@@ -284,7 +284,7 @@ def test_a_minor_owners_guardian_accepts_a_hand_over_the_trainer_sent_and_the_mi
     target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
     new = ok(_hand(client, old, target, "trainer_tp"))["to"]
     minor = decide(client, new, rid="tp-dec-kid", user="kid_tp")
-    assert minor.status_code == 403 and minor.json()["detail"] == OWNER_ONLY
+    assert minor.status_code == 403 and minor.json()["detail"] == tp.DECIDE_MINOR   # told who can act: the guardian
     assert ok(decide(client, new, rid="tp-dec-parent", user="parent_tp"))["owner_accepted_at"]
 
 
