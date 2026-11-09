@@ -425,6 +425,8 @@ def test_support_may_correct_its_own_correction_again(monkeypatch, features):
 
     async def check(db):
         await _seed(db)
+        # The barn's usual shape: a rider row naming the account and linking its profile (no age of its own).
+        await db.riders.insert_one({"id": "row-1", "barn_id": "barn-1", "user_id": "kid-1", "student_profile_id": "stu-1"})
         first = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
         assert first.status_code == 200, first.text
         again = await _call(db, PA, "kid-1", {"birthdate": "1997-08-15", "reason": "Second typo: 1979 should be 1997"})

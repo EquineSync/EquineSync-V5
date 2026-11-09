@@ -89,12 +89,17 @@ async def barn_record_holds_age(db, target: Dict[str, Any]) -> bool:
         if _holds_age(profile) and not await _age_from_a_correction(db, profile):
             return True
     for rider in await db.riders.find({"$or": [{field: uid} for field in _RIDER_USER_FIELDS]}, {"_id": 0}).to_list(50):
-        if _holds_age(rider):
+        linked = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0}) \
+            if rider.get("student_profile_id") else None
+        from_correction = bool(linked) and await _age_from_a_correction(db, linked)
+        # A rider row whose only age is the "adult" the adulthood transition settled onto it after a correction
+        # (no date or age of its own, its profile support's own entry) is support's too.
+        settled = (from_correction and not str(rider.get("birthdate") or "").strip() and rider.get("age") is None
+                   and normalize_minor_status(rider.get("minor_status")) in (MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN))
+        if _holds_age(rider) and not settled:
             return True
-        if rider.get("student_profile_id"):
-            linked = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": str(rider["student_profile_id"])}, {"_id": 0})
-            if _holds_age(linked):
-                return True
+        if _holds_age(linked) and not from_correction:
+            return True
     return False
 
 
@@ -160,7 +165,12 @@ async def come_of_age(db, target: Dict[str, Any], *, today=None) -> List[Dict[st
     from core import minor_safety
     today = today or minor_safety._today_utc()
     done: List[Dict[str, Any]] = []
-    for profile_id in await linked_profile_ids(db, target):
+    try:
+        profile_ids = await linked_profile_ids(db, target)
+    except Exception as exc:   # noted (uncertain) like a profile's failure; the notices still go out
+        logger.exception("linked profiles for %s could not be read after a birthdate correction", target.get("id"))
+        return [{"student_profile_id": None, "error": type(exc).__name__}]
+    for profile_id in profile_ids:
         try:
             done.append(await _come_of_age_one(db, profile_id, today=today))
         except Exception as exc:   # one profile never stops the others; the outcome names it (uncertain)
@@ -275,8 +285,11 @@ async def tell(db, target: Dict[str, Any], change: Dict[str, Any], *, guardians_
     for guardian_id in dict.fromkeys([*guardians_before, *after]):
         if guardian_id in copied:
             continue
-        ended = (f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18, unless you "
-                 "chose to continue for billing or horse care.") if change.get("to_adult") else ""
+        from core import adulthood
+        ended = ""
+        if change.get("to_adult"):
+            ended = f" {name} is now recorded as 18 or over, so your guardian access ends as it does at 18"
+            ended += (", unless you chose to continue for billing or horse care." if adulthood.enabled() else ".")
         if await send(row(guardian_id, f"{name}'s date of birth was corrected",
                           f"EquineSync support corrected the date of birth on {name}'s account to "
                           f"{change['birthdate']}.{ended} If this is wrong, contact {SUPPORT}."), True) is not None:
