@@ -586,7 +586,7 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     # _user_ids, is left out at any depth of every section, so such a field added later is too. An account id stored
     # under any other name is not caught: a writer must use one of those names, or add the field to
     # IDENTITY_ACCOUNT_FIELDS (identity) or strip it here. EquineSync support's horse view (every_barn, platform_assist
-    # alone) keeps them all.
+    # alone) keeps everything this strips (the clinical rows' created_by_* stay out for everyone, as _NOT_SHARED says).
     def is_account_key(k: str) -> bool:
         return k in ("user_id", "user_ids") or k.endswith("_user_id") or k.endswith("_user_ids")
 

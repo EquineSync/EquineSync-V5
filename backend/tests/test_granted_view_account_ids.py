@@ -159,3 +159,34 @@ def test_supports_real_call_keeps_the_owner_ids_too(isolated_app_database):
     identity = asyncio.run(compose())["identity"]
     assert (identity["primary_owner_id"], identity["owner_user_ids"], identity["trainer_id"]) == \
         (OWNER, [OWNER, MINOR], "pvs-trainer")
+
+
+SECTIONS = [  # collection, the view's rows, an extra field the row needs to be read into that section
+    ("vet_records", lambda v: v["health"]["vet_records"], {"date": "2026-11-01", "title": "Exam"}),
+    ("injuries", lambda v: v["health"]["injuries"], {"title": "Cut"}),
+    ("wellness", lambda v: v["health"]["wellness"], {"created_at": "2026-11-01T00:00:00+00:00"}),
+    ("farrier_history", lambda v: v["farrier_history"], {"date": "2026-11-01"}),
+    ("horse_equipment", lambda v: v["equipment"], {"status": "in_use", "name": "Saddle"}),
+    ("provider_visit_notes", lambda v: v["provider_visit_notes"], {"title": "Note", "created_at": "2026-11-01T00:00:00+00:00"}),
+]
+
+
+@pytest.mark.parametrize("collection,rows,extra", SECTIONS, ids=[s[0] for s in SECTIONS])
+def test_every_section_leaves_out_account_ids_top_level_and_nested(isolated_app_database, collection, rows, extra):
+    db = isolated_app_database
+    _world(db)
+    db[collection].insert_one({"id": f"x-{collection}", "horse_id": "pvs-h1", "barn_id": BARN, **extra,
+                               "reviewed_by_user_id": MANAGER, "detail": {"user_id": MANAGER, "kept": "yes"}})
+    [row] = [r for r in rows(_view(db)) if r.get("id") == f"x-{collection}"]
+    assert MANAGER not in str(row) and row["detail"] == {"kept": "yes"}
+    [kept] = [r for r in rows(_view(db, every_barn=True)) if r.get("id") == f"x-{collection}"]
+    assert kept["reviewed_by_user_id"] == MANAGER                                    # support keeps it
+
+
+def test_the_care_profile_leaves_out_account_ids_too(isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.horse_care_profiles.insert_one({"horse_id": "pvs-h1", "barn_id": BARN,
+                                       "handling_behavior": {"notes": "Calm", "noted_by_user_id": MANAGER}})
+    profile = _view(db)["care_profile"]
+    assert profile["handling_behavior"]["notes"] == "Calm" and MANAGER not in str(profile)
