@@ -5,7 +5,8 @@ and the trainer of the program it moves to. The sender's own side counts as agre
 naming the old one until both have agreed, in either order; then it is accepted and the old one ends the day before,
 in one transaction. A decline by either side changes nothing.
 
-Real app and MongoDB. Dates are fixed and never compared with today, except one far-future period.
+Real app and MongoDB. A hand-over never starts before the barn's date (lead, 9 Nov 2026, L3), so hand-over dates sit
+in 2099 and stay ahead of the real date; the tests about a passed start move ``tp._today`` or ``tp._utc_now``.
 """
 from __future__ import annotations
 
@@ -36,7 +37,9 @@ def running(client, db, switch, person):
     return old, target
 
 
-def _hand(client, enr, prog, user, rid="tp-ho-main", effective_from="2026-12-01", **extra):
+# A hand-over never starts in the past (lead, 9 Nov 2026, L3), so its dates are far ahead and stay ahead; the tests
+# about a start that has passed move tp._today instead of waiting.
+def _hand(client, enr, prog, user, rid="tp-ho-main", effective_from="2099-01-01", **extra):
     return client.post(f"/api/training-enrollments/{enr['id']}/handover", headers=h(user), json={
         "request_id": rid, "version": enr["version"], "program_id": prog["id"], "terms_version": prog["terms_version"],
         "effective_from": effective_from, "reason": "Moving to jumping", **extra})
@@ -56,7 +59,7 @@ def _running_untouched(db, old):
     return row["state"] == "accepted" and row["version"] == old["version"] and row.get("effective_to") is None
 
 
-def _finished(db, old, new_id, ends="2026-11-30"):
+def _finished(db, old, new_id, ends="2098-12-31"):
     row = _row(db, old["id"])
     assert row["state"] == "ended" and row["effective_to"] == ends and row["handed_over_to_enrollment_id"] == new_id
     assert row["end_reason"] == "Moving to jumping" and _row(db, new_id)["state"] == "accepted"
@@ -378,14 +381,15 @@ def test_a_hand_over_whose_old_training_already_ended_is_refused_and_closed(clie
 
 # ---------------------------------------------------------------- dates, terms and the program
 
-@pytest.mark.parametrize("effective_from, ok_", [("2026-11-02", False), ("2026-11-03", True)])
-def test_a_hand_over_starts_at_least_a_day_after_the_old_training_began(client, db, running, effective_from, ok_):
-    old, target = running
+@pytest.mark.parametrize("effective_from, ok_", [("2099-01-01", False), ("2099-01-02", True)])
+def test_a_hand_over_starts_at_least_a_day_after_the_old_training_began(client, db, switch, effective_from, ok_):
+    old = ok(decide(client, ok(propose(client, ok(program(client)), effective_from="2099-01-01"))))
+    target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
     db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_2"]}})   # both sides at once
     made = _hand(client, old, target, "trainer_2", effective_from=effective_from)
     assert made.status_code == (200 if ok_ else 422), made.text
     if ok_:
-        assert made.json()["from"]["effective_to"] == "2026-11-02"
+        assert made.json()["from"]["effective_to"] == "2099-01-01"
 
 
 @pytest.mark.parametrize("effective_from, ok_", [("2100-01-02", False), ("2100-01-01", True)])
@@ -411,12 +415,183 @@ def test_a_hand_over_for_a_period_already_over_is_refused(client, db, switch):
 def test_neither_side_accepts_once_the_period_is_over(client, db, switch, side):
     old = ok(decide(client, ok(propose(client, ok(program(client)), effective_from="2020-01-01"))))
     target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
-    new = ok(_hand(client, old, target, "trainer_tp", effective_from="2020-02-01", effective_to="2099-12-31"))["to"]
+    new = ok(_hand(client, old, target, "trainer_tp", effective_to="2099-12-31"))["to"]
     # The clock passing the period's end, without waiting for it: the same row, with an end already behind us.
     db.training_enrollments.update_one({"id": new["id"]}, {"$set": {"effective_to": "2020-03-01"}})
     late = decide(client, new, rid="tp-dec-late") if side == "owner" else _trainer(client, new, rid="tp-hd-late")
     assert late.status_code == 409 and code(late) == "period_over"
     assert _running_untouched(db, old)
+
+
+# ---------------------------------------------------------------- a start that has passed (lead, 9 Nov 2026, L3)
+
+START_PASSED = {"code": "start_passed", "message": "This hand-over's start date has passed. Send it again with a new date."}
+
+
+def _passed(monkeypatch, today="2099-01-02"):
+    """The barn's date passing the hand-over's start (1 Jan 2099), without waiting for it."""
+    async def barn_today(db_, barn_id):
+        return today
+    monkeypatch.setattr(tp, "_today", barn_today)
+
+
+def _closed_as_passed(db, enrollment_id):
+    row = _row(db, enrollment_id)
+    assert row["state"] == "ended" and row["live_key"] == "closed" and row["end_reason"] == tp.HANDOVER_START_PASSED
+    assert row["closed_code"] == "start_passed"
+    return row
+
+
+@pytest.mark.parametrize("last", ["owner", "trainer"])
+def test_the_second_acceptance_is_refused_once_the_start_has_passed_and_the_old_end_never_moves_back(
+        client, db, running, monkeypatch, last):
+    old, target = running
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    halfway = ok(_trainer(client, new) if last == "owner" else decide(client, new, rid="tp-dec-first"))
+    _passed(monkeypatch)
+    late = decide(client, halfway, rid="tp-dec-late") if last == "owner" else _trainer(client, halfway, rid="tp-hd-late")
+    assert late.status_code == 409 and late.json()["detail"] == START_PASSED
+    assert not _closed_as_passed(db, new["id"]).get(f"{last}_accepted_at")
+    assert _running_untouched(db, old)
+    # Sent again with a new date: the closed one no longer holds the horse's place in the program.
+    again = ok(_hand(client, old, target, "trainer_tp", rid="tp-ho-again", effective_from="2099-02-01"))["to"]
+    assert again["state"] == "proposed"
+
+
+def test_a_hand_over_starting_today_still_finishes(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    _passed(monkeypatch, today="2099-01-01")
+    ok(_trainer(client, new))
+    _finished(db, old, new["id"])
+
+
+@pytest.mark.parametrize("side", ["owner", "trainer"])
+def test_a_first_acceptance_after_the_start_has_passed_closes_it(client, db, running, monkeypatch, side):
+    old, target = running
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]   # neither side has agreed yet
+    _passed(monkeypatch)
+    late = decide(client, new, rid="tp-dec-late") if side == "owner" else _trainer(client, new, rid="tp-hd-late")
+    assert late.status_code == 409 and code(late) == "start_passed"
+    row = _closed_as_passed(db, new["id"])
+    assert not row.get("owner_accepted_at") and not row.get("trainer_accepted_at") and _running_untouched(db, old)
+    # A retry (the same request after a lost answer) says so again: no one decided it.
+    again = decide(client, new, rid="tp-dec-late") if side == "owner" else _trainer(client, new, rid="tp-hd-late")
+    assert again.status_code == 409 and again.json()["detail"] == START_PASSED
+
+
+def test_a_side_that_already_agreed_also_closes_it_once_the_start_has_passed(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]   # the owner side agreed by sending
+    _passed(monkeypatch)
+    assert code(decide(client, new, rid="tp-dec-again")) == "start_passed"
+    _closed_as_passed(db, new["id"])
+
+
+def test_a_hand_over_cannot_be_sent_to_start_in_the_past(client, db, running, monkeypatch):
+    old, target = running
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_2"]}})   # both sides at once
+    _passed(monkeypatch)
+    late = _hand(client, old, target, "trainer_2")   # from 1 Jan 2099, now yesterday
+    assert late.status_code == 422 and late.json()["detail"] == "A hand-over starts today or later, by the barn's date."
+    assert _running_untouched(db, old) and db.training_enrollments.count_documents({}) == 1
+    today = ok(_hand(client, old, target, "trainer_2", rid="tp-ho-today", effective_from="2099-01-02"))
+    assert today["to"]["state"] == "accepted" and today["from"]["effective_to"] == "2099-01-01"
+
+
+def test_sending_again_closes_the_hand_over_into_that_program_whose_start_has_passed(client, db, running, monkeypatch):
+    old, target = running
+    waiting = ok(_hand(client, old, target, "owner_tp"))["to"]   # from 1 Jan, never answered
+    third = ok(program(client, rid="tp-prog-c", user="trainer_2", name="Hacking program"))
+    other_program = ok(_hand(client, old, third, "owner_tp", rid="tp-ho-third"))["to"]   # passed too, another program
+    # Another horse's hand-over into the same program, passed too: not the place this one needs.
+    db.horses.insert_one({"id": "h3", "barn_id": BARN, "name": "Clover", "owner_id": "owner_tp"})
+    other = ok(decide(client, ok(propose(client, ok(client.get("/api/training-programs", headers=h()))["items"][0],
+                                         rid="tp-enr-h3", horse="h3")), rid="tp-dec-h3"))
+    other_horse = ok(_hand(client, other, target, "owner_tp", rid="tp-ho-h3"))["to"]
+    _passed(monkeypatch, today="2099-01-05")
+    again = ok(_hand(client, old, target, "owner_tp", rid="tp-ho-again", effective_from="2099-02-01"))["to"]
+    _closed_as_passed(db, waiting["id"])
+    assert _row(db, other_program["id"])["state"] == "proposed" and _row(db, other_horse["id"])["state"] == "proposed"
+    assert _running_untouched(db, old)
+    ok(_trainer(client, again, rid="tp-hd-again"))
+    _finished(db, old, again["id"], ends="2099-01-31")
+
+
+@pytest.mark.parametrize("by", ["proposal", "another_training"])
+def test_a_hand_over_whose_start_has_passed_holds_no_place_against_anything_else(client, db, running, monkeypatch, by):
+    old, target = running
+    second = ok(decide(client, ok(propose(client, ok(program(client, rid="tp-prog-2nd", name="Second program")),
+                                          rid="tp-enr-2nd")), rid="tp-dec-2nd"))
+    waiting = ok(_hand(client, old, target, "owner_tp"))["to"]
+    _passed(monkeypatch, today="2099-01-05")
+    if by == "proposal":   # the receiving trainer proposes the horse into their program directly
+        made = ok(propose(client, target, rid="tp-enr-plain", user="trainer_2", effective_from="2099-02-01"))
+    else:                  # the horse's other running training is handed over into the same program
+        made = ok(_hand(client, second, target, "owner_tp", rid="tp-ho-2nd", effective_from="2099-02-01"))["to"]
+    assert made["state"] == "proposed"
+    _closed_as_passed(db, waiting["id"])
+
+
+@pytest.mark.parametrize("holder", ["starts_today", "plain_proposal"])
+def test_what_can_still_finish_keeps_its_place(client, db, running, monkeypatch, holder):
+    old, target = running
+    if holder == "starts_today":
+        held = ok(_hand(client, old, target, "owner_tp", effective_from="2099-03-01"))["to"]
+    else:   # not a hand-over, so this rule leaves it alone whatever its start
+        held = ok(propose(client, target, rid="tp-enr-plain", user="trainer_2", effective_from="2099-01-01"))
+    _passed(monkeypatch, today="2099-03-01")
+    assert code(_hand(client, old, target, "owner_tp", rid="tp-ho-again", effective_from="2099-04-01")) == "already_enrolled"
+    assert _row(db, held["id"])["state"] == "proposed"
+
+
+@pytest.mark.parametrize("zone, ok_", [("America/New_York", True), ("Pacific/Kiritimati", False)])
+def test_today_is_the_barns_date(client, db, running, monkeypatch, zone, ok_):
+    from datetime import datetime, timezone
+    old, target = running
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": zone}})
+    # Noon UTC on 1 Jan 2099: 07:00 that day in New York, but 02:00 on 2 Jan at Kiritimati (UTC+14), where 1 Jan has passed.
+    monkeypatch.setattr(tp, "_utc_now", lambda: datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc))
+    made = _hand(client, old, target, "owner_tp")   # from 1 Jan 2099
+    assert made.status_code == (200 if ok_ else 422), made.text
+
+
+@pytest.mark.parametrize("zone, finishes", [("America/New_York", True), ("Pacific/Kiritimati", False)])
+def test_an_acceptance_goes_by_the_barns_date_too(client, db, running, monkeypatch, zone, finishes):
+    from datetime import datetime, timezone
+    old, target = running
+    monkeypatch.setattr(tp, "_utc_now", lambda: datetime(2098, 12, 31, 12, 0, tzinfo=timezone.utc))
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]   # from 1 Jan 2099, sent the day before
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": zone}})
+    # Noon UTC on 1 Jan: the start day in New York, already 2 Jan at Kiritimati.
+    monkeypatch.setattr(tp, "_utc_now", lambda: datetime(2099, 1, 1, 12, 0, tzinfo=timezone.utc))
+    done = _trainer(client, new)
+    if finishes:
+        ok(done)
+        _finished(db, old, new["id"])
+    else:
+        assert code(done) == "start_passed" and _running_untouched(db, old)
+
+
+def test_an_unreadable_barn_refuses_rather_than_guess_its_date(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+
+    async def failing(db_, barn_id):   # only the read that decides the barn's date fails
+        raise RuntimeError("store unavailable")
+    monkeypatch.setattr(tp, "_barn_doc", failing)
+    refused = _trainer(client, new)
+    assert refused.status_code == 503 and code(refused) == "barn_date_unavailable"
+    assert _row(db, new["id"])["state"] == "proposed" and _running_untouched(db, old)
+
+
+def test_an_end_reason_that_reads_like_the_close_isnt_one(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    ok(client.post(f"/api/training-enrollments/{new['id']}/end", headers=h("owner_tp"), json={
+        "request_id": "tp-end-new", "version": new["version"], "effective_to": "2099-01-01",
+        "reason": tp.HANDOVER_START_PASSED}))
+    assert code(_trainer(client, new, rid="tp-hd-ended")) == "not_proposed"
 
 
 def test_only_running_training_is_handed_over(client, db, switch):
@@ -452,19 +627,19 @@ def test_stale_terms_or_a_stale_version_are_refused(client, db, running):
 def test_the_body_is_checked(client, db, running):
     old, target = running
     assert _hand(client, old, target, "owner_tp", rid="tp-ho-r", reason="").status_code == 422
-    assert _hand(client, old, target, "owner_tp", rid="tp-ho-d", effective_to="2026-11-15").status_code == 422
+    assert _hand(client, old, target, "owner_tp", rid="tp-ho-d", effective_to="2098-12-15").status_code == 422
     assert _hand(client, old, target, "owner_tp", rid="tp-ho-f", effective_from="soon").status_code == 422
 
 
 def test_the_horse_cannot_join_a_program_it_is_already_in_for_those_dates(client, db, running):
     old, target = running
-    # Ran in the target program from 10 Nov and ended 20 Dec: no longer live, but its dates still cover 1 Dec.
-    there = ok(decide(client, ok(propose(client, target, rid="tp-enr-b", user="trainer_2", effective_from="2026-11-10")),
+    # In the target program from 10 Nov 2098, ended at 20 Feb 2099: no longer live, but its dates still cover 1 Jan 2099.
+    there = ok(decide(client, ok(propose(client, target, rid="tp-enr-b", user="trainer_2", effective_from="2098-11-10")),
                       rid="tp-dec-b"))
     ok(client.post(f"/api/training-enrollments/{there['id']}/end", headers=h("trainer_2"), json={
-        "request_id": "tp-end-b", "version": there["version"], "effective_to": "2026-12-20", "reason": "Paused"}))
+        "request_id": "tp-end-b", "version": there["version"], "effective_to": "2099-02-20", "reason": "Paused"}))
     assert code(_hand(client, old, target, "owner_tp")) == "already_enrolled"
-    assert ok(_hand(client, old, target, "owner_tp", rid="tp-ho-later", effective_from="2026-12-21"))["to"]["state"] == "proposed"
+    assert ok(_hand(client, old, target, "owner_tp", rid="tp-ho-later", effective_from="2099-02-21"))["to"]["state"] == "proposed"
 
 
 # ---------------------------------------------------------------- request ids and races
@@ -474,7 +649,7 @@ def test_a_request_id_used_for_something_else_is_refused(client, db, running):
     reused = _hand(client, old, target, "owner_tp", rid="tp-enr")   # the id that proposed the old enrollment
     assert reused.status_code == 409 and code(reused) == "request_id_reused"
     ok(_hand(client, old, target, "trainer_tp", rid="tp-ho-x"))
-    assert code(_hand(client, old, target, "trainer_tp", rid="tp-ho-x", effective_from="2026-12-02")) == "request_id_reused"
+    assert code(_hand(client, old, target, "trainer_tp", rid="tp-ho-x", effective_from="2099-01-02")) == "request_id_reused"
 
 
 @pytest.mark.parametrize("same_body", [True, False])
@@ -491,7 +666,7 @@ def test_a_concurrent_insert_with_the_same_request_id(client, db, running, monke
                                             "create_request_id": "tp-ho-race", "create_body_hash": hashed})
     monkeypatch.setattr(tp, "_enrollment_indexes", racing)
     first["body"] = {"request_id": "tp-ho-race", "version": old["version"], "program_id": target["id"],
-                     "terms_version": target["terms_version"], "effective_from": "2026-12-01", "reason": "Moving to jumping"}
+                     "terms_version": target["terms_version"], "effective_from": "2099-01-01", "reason": "Moving to jumping"}
     made = client.post(f"/api/training-enrollments/{old['id']}/handover", headers=h("owner_tp"), json=first["body"])
     if same_body:
         assert ok(made)["to"]["id"] == "ten_race"
