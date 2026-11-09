@@ -71,7 +71,7 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
     <li className="border-t border-equine-silver/10 first:border-t-0 pt-3 first:pt-0" data-testid={`owner-handover-${item.id}`}>
       <div className="flex items-start justify-between gap-3 flex-wrap">
         <div className="min-w-0">
-          <div className="text-equine-ivory break-words">{pending ? `${predecessor} is leaving` : `${predecessor} left without naming anyone`}</div>
+          <div className="text-equine-ivory break-words">{pending ? `${predecessor} is leaving` : `Handover from ${predecessor}`}</div>
           {item.handover_on && <div className="text-[12px] text-equine-inkMuted">Handover date {dayLabel(item.handover_on)}</div>}
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>
@@ -79,7 +79,7 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
       {item.note && <p className="mt-2 text-[13px] text-equine-ivory whitespace-pre-wrap break-words">{item.note}</p>}
       {pending && (
         <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-unnamed-${item.id}`}>
-          They haven't named anyone to take over {horse}. You can name a provider, now or later.
+          They haven't named anyone to take over {horse}.{item.can_name ? " You can name a provider, now or later." : ""}
           {item.access_ends_on ? ` ${predecessor}'s own access to ${horse} is set to end on ${dayLabel(item.access_ends_on)}.` : ""}
         </p>
       )}

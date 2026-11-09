@@ -103,7 +103,7 @@ async def _break_glass_review_overdue(db, items, user) -> Dict[str, bool]:
             for n in items}
 
 
-async def _provider_succession_requested(db, items, user) -> Dict[str, bool]:
+async def _provider_succession_requested(db, items, user, *, naming: bool = False) -> Dict[str, bool]:
     """A provider is handing over: one notice per horse (all share the
     succession id), so each waits while its own horse's request is pending
     and the reader can still answer it, as decide() requires: any owner, or
@@ -128,6 +128,9 @@ async def _provider_succession_requested(db, items, user) -> Dict[str, bool]:
         horse = horses.get(r.get("horse_id"))
         if not horse or user.get("id") in (r.get("later_by") or []):   # "later" stops asking this reader
             continue
+        if naming:   # asking for a name: only while naming is on, and while there's something to hand over
+            if not ps.naming_enabled() or (await ps.settle_unnamed(db, r, horse)).get("status") != ps.PENDING:
+                continue
         asked = {"id": r.get("owner_user_id")}
         if is_owner_of(asked, horse) and is_owner_of(user, horse) and not user.get("minor_status") and not user.get("student_profile_id"):
             if user.get("id") != r.get("successor_user_id"):
@@ -148,7 +151,7 @@ RESOLVERS: Dict[str, BatchResolver] = {
     "trainer_package.expiry_refund_due": _trainer_refund_due,
     "break_glass_review_overdue": _break_glass_review_overdue,
     "provider_succession.requested": _provider_succession_requested,
-    "provider_succession.name_requested": _provider_succession_requested,   # naming one is the same kind of answer
+    "provider_succession.name_requested": lambda db, items, user: _provider_succession_requested(db, items, user, naming=True),
 }
 TRACKED = frozenset(RESOLVERS)
 

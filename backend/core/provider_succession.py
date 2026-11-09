@@ -54,8 +54,8 @@ any one of them may name a provider for that horse, now or later: "later" hides 
 only, and the request stays open (no expiry) while the horse's owner is the one asked. Naming is accepting a
 handover to the provider named, with what accepting gives (founder P3a, P3b): the owner's own grant with the
 predecessor's redactions, and the predecessor's records on that horse, labelled. A provider is found by their
-account's email, and only a current provider account is shown, by name, to confirm; the departing provider in
-START and the horse's deciders when naming are the only ones who look (``find_provider``).
+account's email, and only a current provider account is shown, by name, to confirm; only a provider who may start a
+handover (START) and the horse's deciders when naming look, each limited per person (``find_provider``).
 
 Not in this part: dormancy (section A) and account-end effects (section B).
 """
@@ -105,6 +105,8 @@ NAME_FIRST = "No provider is named for this horse yet. Name one, or choose later
 MINOR_NAMING_REFUSAL = "A minor owner doesn't name a provider. Ask your guardian."
 ALREADY_NAMED = "A provider is already named for this horse."
 NOT_THE_PREDECESSOR = "Name someone other than the provider who is leaving."
+NOT_YOURSELF = "You can't name yourself. Another owner can."   # as SUCCESSOR_REFUSAL: one person never decides alone
+NAMING_OFF = "Naming a provider isn't available right now."
 NO_PROVIDER = "No provider with a current account uses that email."   # the same for no account (lead, 8 Nov)
 LOOKUP_LIMIT = "30/hour"   # email lookups per person (lead, 8 Nov 2026)
 LOOKUP_REFUSAL = "Too many lookups. Try again later."
@@ -213,7 +215,9 @@ def _request_view(row: Dict[str, Any], *, for_owner: bool = False) -> Dict[str, 
             "needs_name": not row.get("successor_user_id"),   # nobody named yet: an owner names one
             # who decided is for the owner's side: a provider may hold a redacted owner identity
             **({"decided_by_name": row.get("decided_by_name")} if for_owner else {}),
-            "successor_gets": list(SUCCESSOR_GETS), "successor_does_not_get": list(SUCCESSOR_DOES_NOT_GET),
+            "successor_gets": list(SUCCESSOR_GETS if row.get("successor_user_id") or NAMED_PROVIDER_READS_RECORDS
+                                   else SUCCESSOR_GETS[:1]),   # a provider an owner names reads records only with it
+            "successor_does_not_get": list(SUCCESSOR_DOES_NOT_GET),
             # the grant accepting would issue: no end date until the owner revokes it (P3a), these redactions
             "grant_terms": _terms(row.get("redactions") or [])}
 
@@ -334,11 +338,25 @@ async def mine(db, user: Dict[str, Any]) -> Dict[str, Any]:
         .sort("created_at", -1).to_list(50)
     out = []
     for row in rows:
-        reqs = await db[REQUESTS].find({"succession_id": row["id"]}, {"_id": 0}).to_list(1000)
-        out.append({**row, "requests": [_request_view(r) for r in reqs]})
-    busy = any(row.get("status") in (OPEN, HANDING_OVER) for row in rows)
-    can_start = naming_enabled() and is_provider_user(user) and not busy and bool(await provider_grants(db, user))
-    return {"items": out, "can_start": can_start}
+        reqs = []
+        for r in await db[REQUESTS].find({"succession_id": row["id"]}, {"_id": 0}).to_list(1000):
+            r = await settle_unnamed(db, r, await db.horses.find_one({"id": r["horse_id"]}, {"_id": 0}))
+            # Whom an owner named is the owner's choice: the departing provider sees only that someone was.
+            reqs.append({**_request_view(r), **({"successor_name": None} if r.get("named_by") else {})})
+        out.append({**row, "requests": reqs})
+    return {"items": out, "can_start": await _may_start(db, user, rows)}
+
+
+async def _may_start(db, user: Dict[str, Any], rows: Optional[List[Dict[str, Any]]] = None) -> bool:
+    """START is offered (and its lookup answers) with succession_naming on, to a provider with horse grants to hand
+    over and no handover open or taking effect."""
+    if not naming_enabled() or not is_provider_user(user):
+        return False
+    if rows is None:
+        rows = await db[SUCCESSIONS].find({"predecessor_user_id": user.get("id")}, {"_id": 0, "status": 1}).to_list(50)
+    if any(row.get("status") in (OPEN, HANDING_OVER) for row in rows):
+        return False
+    return bool(await provider_grants(db, user))
 
 
 async def received(db, user: Dict[str, Any]) -> Dict[str, Any]:
@@ -396,6 +414,18 @@ async def owner_requests(db, user: Dict[str, Any], horse_id: Optional[str] = Non
     return await _shown(db, user, await db[REQUESTS].find(query, {"_id": 0}).sort("created_at", -1).to_list(200))
 
 
+async def settle_unnamed(db, row: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """A request naming nobody whose departing provider has lost the horse (the owner or the barn ended their access)
+    has nothing left to hand over: it's withdrawn when read, as naming it would, so nobody is left waiting on it."""
+    if row.get("successor_user_id") or request_status(row) != PENDING or not horse \
+            or await _no_premise(db, row, horse) != NO_PREDECESSOR:
+        return row
+    await db[REQUESTS].update_one({"id": row["id"], "version": row.get("version"), "status": PENDING,
+                                   "successor_user_id": None},
+                                  {"$set": {"status": WITHDRAWN, "decided_at": _now().isoformat()}, "$inc": {"version": 1}})
+    return await db[REQUESTS].find_one({"id": row["id"]}, {"_id": 0}) or row
+
+
 async def _shown(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     out = []
     oldest = (_now() - timedelta(days=CLOSED_SHOWN_DAYS)).isoformat()
@@ -403,6 +433,7 @@ async def _shown(db, user: Dict[str, Any], rows: List[Dict[str, Any]]) -> List[D
         if request_status(row) not in (PENDING, ACCEPTING) and (row.get("decided_at") or row.get("expires_at") or "") < oldest:
             continue
         horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0})
+        row = await settle_unnamed(db, row, horse)
         if horse and await hlg.owns_in_own_right(db, {"id": row.get("owner_user_id")}, horse) \
                 and (await hlg.owns_in_own_right(db, user, horse) or await hlg.decides_as_owner(db, user, horse)):
             # The successor never reads who decided, even from the owner side.
@@ -478,6 +509,8 @@ async def _choice(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str
     if not row.get("successor_user_id"):   # nobody named: this person may name one (founder, 8 Nov 2026)
         if why:
             return {**out, "cannot_decide_reason": why}
+        if not naming_enabled():   # switched off since: nothing to offer, and the bell doesn't ask
+            return {**out, "cannot_decide_reason": NAMING_OFF}
         refused = await _no_premise(db, row, horse)
         return {**out, "can_decide": True, "can_name": not refused, "cannot_name_reason": refused,
                 "access_ends_on": await _access_ends_on(db, row)}
@@ -617,12 +650,15 @@ async def _open_unnamed(db, user: Dict[str, Any], request_id: str):
     return row, horse
 
 
-async def _nameable(db, row: Dict[str, Any], horse: Dict[str, Any], provider_id: Any) -> Dict[str, Any]:
-    """The provider an owner may name on this request: current, able to hold a provider grant, not the one leaving,
-    and not an owner of the horse (``decide`` checks the last two again)."""
+async def _nameable(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str, Any],
+                    provider_id: Any) -> Dict[str, Any]:
+    """The provider this person may name on this request: current, able to hold a provider grant, not the one leaving,
+    not the person naming (as a successor never answers their own handover), and not a direct owner of the horse."""
     named = await _current_provider(db, provider_id)
     if named["id"] == row.get("predecessor_user_id"):
         raise HTTPException(422, NOT_THE_PREDECESSOR)
+    if named["id"] == user.get("id"):
+        raise HTTPException(422, NOT_YOURSELF)
     if (named.get("role") or "").strip().lower() not in hlg.GRANTEE_ROLES[hlg.CATEGORY_PROVIDER]:
         raise HTTPException(409, SUCCESSOR_CANT_HOLD)
     if is_owner_of(named, horse):   # as for a successor the provider named: someone on an owner record may still be
@@ -636,6 +672,8 @@ async def find_successor(db, user: Dict[str, Any], email: Any) -> Dict[str, Any]
         raise HTTPException(404, "Not found")
     if not is_provider_user(user):
         raise HTTPException(403, "Service provider account required")
+    if not await _may_start(db, user):   # only while they could start a handover
+        raise HTTPException(409, "You can look someone up only while you can start a handover.")
     found = await find_provider(db, email, user)
     if found["user_id"] == user.get("id"):
         raise HTTPException(422, "Name someone other than yourself.")
@@ -647,7 +685,7 @@ async def find_for_request(db, user: Dict[str, Any], request_id: str, email: Any
     what naming them issues (the redactions accepting would hide, for them)."""
     row, horse = await _open_unnamed(db, user, request_id)
     found = await find_provider(db, email, user)
-    named = await _nameable(db, row, horse, found["user_id"])
+    named = await _nameable(db, user, row, horse, found["user_id"])
     return {"user_id": named["id"], "name": named.get("full_name"),
             "grant_terms": _terms(await _issued_redactions(db, row, horse, named))}
 
@@ -666,7 +704,7 @@ async def name(db, user: Dict[str, Any], request_id: str, provider_id: Any, *, r
     succession = await db[SUCCESSIONS].find_one({"id": row["succession_id"]}, {"_id": 0, "status": 1}) or {}
     if succession.get("status") not in (OPEN, HANDING_OVER, HANDED_OVER):
         raise HTTPException(409, "The provider cancelled this handover.")
-    named = await _nameable(db, row, horse, provider_id)
+    named = await _nameable(db, user, row, horse, provider_id)
     at = _now().isoformat()
     claim = await db[REQUESTS].update_one(
         {"id": request_id, "version": row["version"], "status": row["status"], "successor_user_id": None},

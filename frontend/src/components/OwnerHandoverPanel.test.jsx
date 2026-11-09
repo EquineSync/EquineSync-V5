@@ -414,6 +414,7 @@ test("when naming isn't open to this reader, the row says why and offers nothing
   serve(unnamed({ can_name: false, can_decide: false, cannot_decide_reason: "A minor owner doesn't name a provider. Ask your guardian." }));
   show();
   expect(await screen.findByTestId(`owner-handover-why-${unnamedRow.id}`)).toHaveTextContent("Ask your guardian.");
+  expect(screen.getByTestId(`owner-handover-unnamed-${unnamedRow.id}`)).not.toHaveTextContent("You can name");   // no promise beside the refusal
   expect(screen.queryByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeNull();
   expect(screen.queryByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeNull();
 });
