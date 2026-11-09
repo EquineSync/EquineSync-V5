@@ -343,6 +343,11 @@ def register_lifecycle(app, *, send_nudges):
             await db.store_billing_events.create_index("event_id", unique=True)
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
+            # FF-01-R010: one open pending purchase per buyer, package, rider and
+            # rail, so two clicks that race reuse one row and one Checkout Session.
+            await db.trainer_package_purchases.create_index(
+                "open_attempt_key", unique=True, name="open_attempt_key_unique",
+                partialFilterExpression={"open_attempt_key": {"$type": "string"}})
             # Partial, not sparse: a sparse unique index still indexes an
             # explicit null, so two manual/free rows (which have no Stripe
             # subscription) collided on it. Only real Stripe ids are unique.
