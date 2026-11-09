@@ -582,12 +582,17 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
 
     # A share never hands its recipient anyone's account id (lead, 9 Nov 2026): the barn's staff who checked a horse or
     # answered an alert, a provider (even nested, as a medication order's source), whoever listed the horse, or the owner,
-    # guardian or minor a removed provider assignment names. Every *_user_id and *_user_ids key, at any depth, is left
-    # out of every section, so a field added later is too. EquineSync support's horse view (every_barn, platform_assist
+    # guardian or minor a removed provider assignment names. Every key named user_id or user_ids, or ending _user_id or
+    # _user_ids, is left out at any depth of every section, so such a field added later is too. An account id stored
+    # under any other name is not caught: a writer must use one of those names, or add the field to
+    # IDENTITY_ACCOUNT_FIELDS (identity) or strip it here. EquineSync support's horse view (every_barn, platform_assist
     # alone) keeps them all.
+    def is_account_key(k: str) -> bool:
+        return k in ("user_id", "user_ids") or k.endswith("_user_id") or k.endswith("_user_ids")
+
     def strip_ids(value: Any) -> Any:
         if isinstance(value, dict):
-            return {k: strip_ids(v) for k, v in value.items() if not (k.endswith("_user_id") or k.endswith("_user_ids"))}
+            return {k: strip_ids(v) for k, v in value.items() if not is_account_key(k)}
         if isinstance(value, list):
             return [strip_ids(v) for v in value]
         return value
@@ -666,8 +671,10 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     # The barn's provider assignments, removed ones included (the horse's history), without any account id: the
     # provider's, and on a removed one who removed it and for whom (possibly a minor).
     providers = without_account_ids(await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0}), 100))
-    if not every_barn:   # a recipient reads only that it was removed, never why (it can reveal a minor or a guardian)
-        providers = [{**r, "revoked_reason": REMOVED} if r.get("revoked_reason") else r for r in providers]
+    if not every_barn:   # a recipient reads only that it was removed, never why (it can reveal a minor or a guardian);
+        # a reactivated one keeps an old reason on the row, which says nothing true now, so it shows none
+        providers = [{**{k: v for k, v in r.items() if k != "revoked_reason"},
+                      **({"revoked_reason": REMOVED} if r.get("status") == "revoked" else {})} for r in providers]
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),

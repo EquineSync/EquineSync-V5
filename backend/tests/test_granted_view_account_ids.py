@@ -124,3 +124,38 @@ def test_a_removed_assignment_says_only_removed_never_why(isolated_app_database)
     assert gone["revoked_reason"] == "Removed" and "guardian" not in str(gone)
     still = next(r for r in _view(db)["service_providers"] if r["id"] != "pvs-hpa-gone")
     assert "revoked_reason" not in still                                            # an active one has none to show
+
+
+def test_a_key_named_just_user_id_is_left_out_too(isolated_app_database):
+    # A marker like Care's note review holds {"by": {"user_id": ...}}: the bare name is an account id too.
+    db = isolated_app_database
+    _world(db)
+    db.horse_ledger_alerts.update_one({"id": "al-1"}, {"$set": {"seen": {"by": {"user_id": MANAGER}, "user_ids": [MANAGER]}}})
+    [alert] = _view(db)["alerts"]
+    assert MANAGER not in str(alert) and alert["seen"] == {"by": {}}
+
+
+def test_a_reactivated_assignment_shows_no_old_removal_reason(isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.horse_provider_assignments.update_one({"id": "pvs-hpa-gone"}, {"$set": {"status": "active"}})   # PATCH back on
+    row = next(r for r in _view(db)["service_providers"] if r["id"] == "pvs-hpa-gone")
+    assert "revoked_reason" not in row
+
+
+def test_supports_real_call_keeps_the_owner_ids_too(isolated_app_database):
+    # platform_assist calls with the horse's own view (no redactions): support keeps the owner and trainer ids.
+    db = isolated_app_database
+    _world(db)
+    horse = db.horses.find_one({"id": "pvs-h1"}, {"_id": 0})
+
+    async def compose():
+        motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await hlg.compose_granted_view(motor[os.environ["DB_NAME"]], horse, {**GRANT, "redactions": []},
+                                                  every_barn=True)
+        finally:
+            motor.close()
+    identity = asyncio.run(compose())["identity"]
+    assert (identity["primary_owner_id"], identity["owner_user_ids"], identity["trainer_id"]) == \
+        (OWNER, [OWNER, MINOR], "pvs-trainer")
