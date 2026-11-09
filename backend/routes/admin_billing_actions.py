@@ -60,6 +60,7 @@ can't drift from the rate the checkout actually charges.
 """
 from __future__ import annotations
 
+import asyncio
 import os
 import uuid
 from datetime import datetime, timezone
@@ -74,6 +75,7 @@ from pydantic import BaseModel, Field
 from pymongo.errors import DuplicateKeyError
 
 from core import audit
+from core import finance_features
 from core import operations as ops
 from core.audit_route import AuditedRoute, remember_user
 from core import barn_platform_fee as barn_fee
@@ -229,6 +231,10 @@ class KycReviewBody(BaseModel):
     """A recorded review of one account's KYC state (architecture §4.2)."""
     outcome: str = Field(..., pattern="^(cleared|needs_follow_up|escalate)$")
     note: str = Field(..., min_length=3, max_length=2000)
+
+
+class KycResyncBody(BaseModel):
+    reason: str = Field(..., min_length=3, max_length=2000)
 
 
 class KycOverrideBody(BaseModel):
@@ -1547,7 +1553,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         "stripe_connect_account_id": 1, "stripe_connect_status": 1, "stripe_connect_business_type": 1,
         "stripe_connect_created_at": 1, "stripe_connect_updated_at": 1, "payout_eligibility": 1,
     }
-    _KYC_LEDGER_ACTIONS = ["kyc.review", "kyc.override.hold", "kyc.override.lift"]
+    _KYC_LEDGER_ACTIONS = ["kyc.review", "kyc.override.hold", "kyc.override.lift", "kyc.resync"]
 
     async def _load_kyc_individual(user_id: str) -> Dict[str, Any]:
         row = await db.users.find_one({"id": user_id}, _KYC_PROJECTION)
@@ -1657,6 +1663,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # the first-payout summary the tripwire reads.
             "payouts": await payouts.list_payouts(db, row.get("stripe_connect_account_id")),
             "payout_summary": await payouts.payout_summary(db, row.get("stripe_connect_account_id")),
+            "resync_enabled": finance_features.enabled(finance_features.CONNECT_RESYNC),
         }
         if kind == "practice":
             memberships = await db.provider_practice_memberships.find(
@@ -1761,6 +1768,70 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         return {"ok": True, "previous_status": before, "status": after, "action": entry,
                 "eligibility": target["eligibility_view"]({**row, "payout_eligibility": updated}, now=now_dt)}
+
+    @router.post("/admin/billing/kyc/accounts/{kind}/{account_id}/resync")
+    async def resync_kyc_account(kind: str, account_id: str, body: KycResyncBody, request: Request,
+                                 user=Depends(get_current_user)):
+        """Re-read one Connected Account from Stripe and write it through the
+        account.updated handler (FF-33-R004, lead's follow-up after the 29 Oct
+        staging proof): Stripe's resend of an event already answered as handled
+        never heals a row, and an account whose webhook was lost or rejected
+        otherwise stays stale. Reads Stripe, never writes to it; no money moves.
+        A webhook that lands while Stripe is being read wins: nothing is written.
+        Behind FINANCE_FEATURES=connect_resync."""
+        _require_platform_billing_authority(user)
+        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): a financial repair, as the other resyncs
+        if not finance_features.enabled(finance_features.CONNECT_RESYNC):
+            raise HTTPException(404, "Not found")
+        target = await _load_kyc_target(kind, account_id)
+        row = target["row"]
+        acct = row.get("stripe_connect_account_id")
+        if not acct:
+            raise HTTPException(409, "This account has not started Connect onboarding; there is nothing to read.")
+        seen = row.get("stripe_connect_updated_at")
+        client = stripe_client(os.environ.get("STRIPE_API_KEY"))
+        try:
+            account = await asyncio.to_thread(client.v1.accounts.retrieve, acct)
+        except stripe.InvalidRequestError as exc:
+            logger.warning("connect resync: Stripe has no such account (%s)", type(exc).__name__)
+            raise HTTPException(409, "Stripe has no account with this id for the platform key; nothing was changed.")
+        except stripe.StripeError as exc:
+            logger.warning("connect resync refused by Stripe: %s", type(exc).__name__)
+            raise HTTPException(502, "Stripe could not be read; nothing was changed. Try again.")
+        snapshot = account.to_dict()
+        if snapshot.get("id") != acct:
+            raise HTTPException(502, "Stripe answered with another account; nothing was changed.")
+        owner = await kyc.resolve_account_target(db, snapshot)
+        if not owner or owner[0]["collection"] != target["collection"] or owner[1].get("id") != row.get("id"):
+            raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
+        now_dt = datetime.now(timezone.utc)
+        before = kyc.effective_status(row.get("payout_eligibility") or {}, now_dt)
+        current = await db[target["collection"]].find_one({"id": row["id"]}, {"_id": 0, "stripe_connect_updated_at": 1})
+        if (current or {}).get("stripe_connect_updated_at") != seen:
+            raise HTTPException(409, "Stripe updated this account while it was being read; nothing was changed. "
+                                     "Open it again to see Stripe's latest.")
+        elig = await kyc.apply_account_update(db, snapshot, now=now_dt, request=request, source="stripe.resync")
+        if elig is None:
+            raise HTTPException(409, "Another record carries this Connected Account; nothing was changed.")
+        after = kyc.effective_status(elig, now_dt)
+        entry = {
+            "id": f"billing_action_{uuid.uuid4().hex[:12]}",
+            "action": "kyc.resync", "tier": "platform",
+            **target["ledger"],
+            "previous_status": before, "new_status": after, "stripe_status": elig.get("stripe_status"),
+            "reason": body.reason,
+            "performed_by": user.get("id"), "performed_by_platform_role": user.get("platform_role"),
+            "created_at": kyc.iso(now_dt),
+        }
+        await db.billing_actions.insert_one(entry)
+        await audit.record(
+            action="admin.billing.kyc.resync", user=user, request=request,
+            resource_type="stripe_connect_account", resource_id=acct, outcome="success", status_code=200,
+            metadata={**target["audit_ident"], "kind": kind, "previous_status": before, "new_status": after,
+                      "stripe_status": elig.get("stripe_status"), "reason": body.reason},
+        )
+        return {"ok": True, "previous_status": before, "status": after, "changed": before != after, "action": entry,
+                "eligibility": target["eligibility_view"]({**row, "payout_eligibility": elig}, now=now_dt)}
 
     @router.post("/admin/billing/kyc/reminders/run")
     async def run_kyc_reminders(request: Request, user=Depends(get_current_user)):

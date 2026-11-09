@@ -136,6 +136,7 @@ UNRESOLVED = frozenset({
     ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
     ("GET", "/api/admin/billing/barn-platform-fee"),
     ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
     ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),

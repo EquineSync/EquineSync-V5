@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 import pytest
+import stripe
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from privileged_session_support import proven_verdict  # noqa: E402  (P01-D: the verdict the auth layer attaches)
@@ -949,3 +950,135 @@ def test_reminder_tick_reminds_a_barn_s_admins_before_its_deadline():
     assert told == ["u-mgr"]
     assert "Pilot Stable" in db.notifications.rows[0]["summary"]
 
+
+
+# ---------------------------------------------------------------------------
+# FF-33-R004: an operator re-reads a Connected Account from Stripe
+# ---------------------------------------------------------------------------
+
+RESYNC = "/api/admin/billing/kyc/accounts/individual/vet-1/resync"
+
+
+class _RetrieveStripe:
+    """A platform client whose accounts.retrieve returns ``account`` (or raises it), from a worker thread."""
+
+    def __init__(self, account, during=None):
+        self.account, self.during, self.calls = account, during, []
+        self.v1 = self
+        self.accounts = type("A", (), {"retrieve": self._retrieve})()
+
+    def _retrieve(self, account_id, *args, **kwargs):
+        with pytest.raises(RuntimeError):
+            asyncio.get_running_loop()  # never on the event loop: a slow Stripe would stop every request
+        self.calls.append(account_id)
+        if self.during:
+            self.during()
+        if isinstance(self.account, Exception):
+            raise self.account
+        return _FakeStripeObj(self.account)
+
+
+def _resync_client(monkeypatch, db, fake, user=BILLING_ADMIN, on=True):
+    monkeypatch.setenv("FINANCE_FEATURES", "connect_resync" if on else "")
+    monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
+    return _client(build_admin_router, user, db)
+
+
+def test_a_resync_heals_a_stale_account_from_stripe_and_is_ledgered_and_audited(monkeypatch):
+    captured = _capture_audit(monkeypatch)
+    db = _DB()
+    _seed_vet(db, _account(requirements={"currently_due": ["individual.id_number"], "current_deadline": 1789000000}))
+    assert _vet_row(db)["payout_eligibility"]["status"] == kyc.PENDING_VERIFICATION
+    fake = _RetrieveStripe(_account())  # the webhook that cleared it was lost
+    admin = _resync_client(monkeypatch, db, fake)
+    detail = admin.get("/api/admin/billing/kyc/accounts/individual/vet-1")
+    assert detail.status_code == 200 and detail.json()["resync_enabled"] is True
+    r = admin.post(RESYNC, json={"reason": "Webhook lost during the A2 secret correction"})
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert (body["previous_status"], body["status"], body["changed"]) == (kyc.PENDING_VERIFICATION, kyc.ELIGIBLE, True)
+    assert fake.calls == ["acct_1"]
+    row = _vet_row(db)
+    assert row["payout_eligibility"]["status"] == kyc.ELIGIBLE and row["stripe_connect_status"] == "active"
+    assert row["payout_eligibility"]["history"][-1]["source"] == "stripe.resync"
+    [entry] = db.billing_actions.rows
+    assert (entry["action"], entry["provider_user_id"], entry["reason"]) == (
+        "kyc.resync", "vet-1", "Webhook lost during the A2 secret correction")
+    assert (entry["previous_status"], entry["new_status"]) == (kyc.PENDING_VERIFICATION, kyc.ELIGIBLE)
+    audited = [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+    assert len(audited) == 1 and audited[0]["resource_id"] == "acct_1"
+    assert audited[0]["metadata"]["reason"] == "Webhook lost during the A2 secret correction"
+    # The detail's action list shows it, and the same Stripe state again changes nothing but is still recorded.
+    assert "kyc.resync" in [a["action"] for a in admin.get("/api/admin/billing/kyc/accounts/individual/vet-1").json()["actions"]]
+    again = admin.post(RESYNC, json={"reason": "Checking again"})
+    assert again.status_code == 200 and again.json()["changed"] is False
+    assert len(db.billing_actions.rows) == 2
+
+
+def test_a_resync_is_switched_off_by_default_and_only_for_platform_billing_authority(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    _seed_vet(db, _account())
+    fake = _RetrieveStripe(_account())
+    off = _resync_client(monkeypatch, db, fake, on=False)
+    assert off.post(RESYNC, json={"reason": "try it"}).status_code == 404
+    assert off.get("/api/admin/billing/kyc/accounts/individual/vet-1").json()["resync_enabled"] is False
+    for who in (SUPPORT_ADMIN, VET, {**OWNER, "role": "admin"}):
+        c = _resync_client(monkeypatch, db, fake, user=who)
+        assert c.post(RESYNC, json={"reason": "try it"}).status_code == 403, who
+    on = _resync_client(monkeypatch, db, fake)
+    assert on.post(RESYNC, json={"reason": "x"}).status_code == 422  # a reason is required
+    assert fake.calls == [] and db.billing_actions.rows == []
+
+
+@pytest.mark.parametrize("error, status", [
+    (stripe.InvalidRequestError("No such account: 'acct_1'", "account"), 409),
+    (stripe.APIConnectionError("timed out"), 502),
+    (stripe.AuthenticationError("bad key"), 502),
+])
+def test_a_resync_stripe_refuses_changes_nothing(monkeypatch, error, status):
+    captured = _capture_audit(monkeypatch)
+    db = _DB()
+    _seed_vet(db, _account(requirements={"currently_due": ["individual.id_number"]}))
+    before = copy.deepcopy(_vet_row(db))
+    admin = _resync_client(monkeypatch, db, _RetrieveStripe(error))
+    r = admin.post(RESYNC, json={"reason": "Read it again"})
+    assert r.status_code == status and "nothing was changed" in r.json()["detail"]
+    assert _vet_row(db) == before and db.billing_actions.rows == []
+    assert not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]
+
+
+def test_a_resync_refuses_without_onboarding_another_owner_or_another_account(monkeypatch):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.users.rows.append({**VET})  # no Connect account yet
+    fake = _RetrieveStripe(_account())
+    admin = _resync_client(monkeypatch, db, fake)
+    assert admin.post(RESYNC, json={"reason": "Read it"}).status_code == 409 and fake.calls == []
+    db.users.rows.clear()
+    db.users.rows.append({**TRAINER, "stripe_connect_account_id": "acct_1"})  # found first for this account
+    _seed_vet(db)
+    taken = admin.post(RESYNC, json={"reason": "Read it"})
+    assert taken.status_code == 409 and "Another record" in taken.json()["detail"]
+    assert "payout_eligibility" not in _vet_row(db) and db.billing_actions.rows == []
+    other = _resync_client(monkeypatch, db, _RetrieveStripe(_account(id="acct_other")))
+    db.users.rows[:] = [r for r in db.users.rows if r["id"] != "trainer-1"]
+    assert other.post(RESYNC, json={"reason": "Read it"}).status_code == 502
+    assert "payout_eligibility" not in _vet_row(db) and db.billing_actions.rows == []
+
+
+def test_a_webhook_during_the_read_wins_and_the_resync_writes_nothing(monkeypatch):
+    captured = _capture_audit(monkeypatch)
+    db = _DB()
+    _seed_vet(db, _account(requirements={"currently_due": ["individual.id_number"]}))
+
+    def webhook_lands():  # a fresher account.updated is handled while Stripe is being read
+        asyncio.run(kyc.apply_account_update(db, _account(payouts_enabled=False, requirements={
+            "disabled_reason": "requirements.past_due"}), now=NOW + timedelta(minutes=1)))
+    admin = _resync_client(monkeypatch, db, _RetrieveStripe(_account(), during=webhook_lands))
+    r = admin.post(RESYNC, json={"reason": "Read it"})
+    assert r.status_code == 409 and "while it was being read" in r.json()["detail"]
+    row = _vet_row(db)
+    assert row["payout_eligibility"]["history"][-1]["source"] == "stripe.account.updated"
+    assert row["payout_eligibility"]["stripe_status"] != kyc.ELIGIBLE  # the webhook's state stands
+    assert db.billing_actions.rows == [] and not [c for c in captured if c["action"] == "admin.billing.kyc.resync"]

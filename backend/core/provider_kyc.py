@@ -528,7 +528,7 @@ def _audit_barn_id(target: Dict[str, Any], row: Dict[str, Any]) -> Optional[str]
 
 
 async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional[datetime] = None,
-                               request=None) -> Optional[Dict[str, Any]]:
+                               request=None, source: str = "stripe.account.updated") -> Optional[Dict[str, Any]]:
     """Write the eligibility object (and the legacy four-value status) for
     the row that owns this Connected Account — a user (KYC-1) or a practice
     (KYC-2). Returns the stored object, or None when nothing carries the
@@ -540,7 +540,8 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
     email when the staged-automation flag allows, and the audit trail
     records ``provider.kyc.step_up_required``. A move into ``restricted``
     or ``disabled`` is audited too. Idempotent: the same Stripe snapshot
-    twice changes nothing and notifies nobody.
+    twice changes nothing and notifies nobody. ``source`` names what supplied
+    the snapshot in the history (an operator's resync passes ``stripe.resync``).
     """
     current = now or now_utc()
     account_id = account_obj.get("id")
@@ -564,7 +565,7 @@ async def apply_account_update(db, account_obj: Dict[str, Any], *, now: Optional
     if status_changed:
         elig["history"] = (elig["history"] + [{
             "at": iso(current), "from": previous_stripe_status, "to": elig["stripe_status"],
-            "source": "stripe.account.updated", "reasons": elig["reasons"],
+            "source": source, "reasons": elig["reasons"],
         }])[-HISTORY_LIMIT:]
     if now_due and not previously_due:
         # A fresh requirement cycle: earlier reminders no longer apply.
