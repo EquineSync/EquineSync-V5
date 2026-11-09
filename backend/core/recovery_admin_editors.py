@@ -3,7 +3,7 @@ from fastapi import HTTPException
 from core.permissions import require_platform_role
 SOURCE_VERSION='everyday-editor:v1'
 FORM_FIELDS={
- 'admin_assist_editor':{'kind','targetId','reason'},
+ 'admin_assist_editor':{'kind','targetId','reason','caseRef'},
  'admin_emergency_access_editor':{'barnId','reason','summary'},
  'admin_facility_editor':{'name','address','phone','contact_email','timezone','notes'},
  'admin_facility_status_editor':{'category','details'},

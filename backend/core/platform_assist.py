@@ -102,6 +102,23 @@ def require_reason(reason: Optional[str]) -> str:
     return clean
 
 
+CASE_REF_MAX = 120
+_CONTROL_CHARS = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def clean_case_ref(case_ref: Optional[str]) -> Optional[str]:
+    """The optional ticket or incident reference for an assist read (founder 14i,
+    9 Nov 2026): recorded when one exists, never required. Blank means none."""
+    clean = (case_ref or "").strip()
+    if not clean:
+        return None
+    if len(clean) > CASE_REF_MAX or _CONTROL_CHARS.search(clean):
+        raise HTTPException(422, {"code": "assist_case_ref_invalid",
+                                  "message": f"A ticket or incident reference is optional; when given it must be "
+                                             f"one line of at most {CASE_REF_MAX} characters."})
+    return clean
+
+
 def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
     status = ((user or {}).get("minor_status") or "").strip().lower()
     return bool(user) and status not in ("", "adult")
@@ -109,16 +126,23 @@ def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
 
 async def record_access(db, operator: Dict[str, Any], *, scope: str, target_kind: str, target_id: Optional[str],
                         reason: str, request=None, includes_minor_data: bool = False,
-                        extra: Optional[Dict[str, Any]] = None, required: bool = False) -> None:
+                        extra: Optional[Dict[str, Any]] = None, required: bool = False,
+                        case_ref: Optional[str] = None, found: bool = True) -> None:
     """Write the ``admin.assist.read.<scope>`` row. With ``required`` (P01-E, D-08: the
     customer-data reads) the store must acknowledge the row first, or
-    ``audit.AuditUnavailable`` (503) is raised and the caller returns nothing."""
+    ``audit.AuditUnavailable`` (503) is raised and the caller returns nothing.
+    ``found=False`` records a lookup of an id that does not exist, written before the
+    404 so whether an id exists is never answered without a row."""
     write = audit.record_required if required else audit.record
+    metadata = {"reason": reason, "decision": DECISION, "includes_minor_data": includes_minor_data,
+                "operator_platform_role": (operator.get("platform_role") or ""), **(extra or {})}
+    if case_ref:
+        metadata["case_ref"] = case_ref
     await write(
         action=f"admin.assist.read.{scope}", user=operator, request=request,
-        resource_type=target_kind, resource_id=target_id, outcome="success", status_code=200,
-        metadata={"reason": reason, "decision": DECISION, "includes_minor_data": includes_minor_data,
-                  "operator_platform_role": (operator.get("platform_role") or ""), **(extra or {})},
+        resource_type=target_kind, resource_id=target_id,
+        outcome="success" if found else "not_found", status_code=200 if found else 404,
+        metadata=metadata,
     )
 
 
