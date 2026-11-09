@@ -5,6 +5,8 @@ HLC_FEATURES=identity_authority. Real app and Mongo.
 """
 from __future__ import annotations
 
+import pytest
+
 from core import horse_identity_requests as requests
 from test_ff06_r002_identity_requests import (ADMIN, BARN, OWNER, URL, _admin, _ask, _minor_owned, _owner, _rid, _seed,
                                               _trainer, switched_on)  # noqa: F401 (switched_on is a fixture)
@@ -94,14 +96,18 @@ def test_my_requests_shows_whether_the_owner_was_told(client, isolated_app_datab
     assert mine[rid]["notification"]["reason"] == "no_account"
 
 
-def test_a_minor_owner_told_alone_is_not_someone_who_decides(client, isolated_app_database, monkeypatch):
-    """A 13-17 owner whose guardian link no longer stands is told "your guardian decides this": nobody who can decide was
-    reached, so the request isn't notified, and the requester is told a guardian is missing."""
+@pytest.mark.parametrize("policy,kid_told", [("", True), ("minor_sender_policy", False)])
+def test_a_minor_owner_told_alone_is_not_someone_who_decides(client, isolated_app_database, monkeypatch, policy, kid_told):
+    """A 13-17 owner whose guardian link no longer stands. Without the minor sender policy they are told alone, "your
+    guardian decides this"; with it, not at all. Either way nobody who can decide was reached: not notified, and the
+    requester is told a guardian is missing."""
     db = isolated_app_database
     _minor_owned(db, "minor_13_to_17")
-    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    monkeypatch.setenv("COMMS_FEATURES", policy)
     db.guardian_links.update_one({"id": "gl-kid"}, {"$set": {"status": "revoked"}})
     body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
+    told = [n["user_id"] for n in db.notifications.find({"event_type": "horse_identity.requested"})]
+    assert told == (["r002_kid"] if kid_told else [])
     assert body["notification"]["state"] == "not_notified" and body["notification"]["reason"] == "no_guardian"
 
 
