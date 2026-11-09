@@ -16,6 +16,11 @@ the linked rider row, else the account. Only a missing age is filled; a recorded
 one is never replaced here (the rider record's own editor corrects it). A rider
 row is left to its own route (``PUT /riders/{id}/age``), which keeps that
 record's editor proof and its paying-account rule; the list names that route.
+
+An under-13 age: refused on a profile while IDENTITY_FEATURES does not name
+under_13_guardian_profiles (founder, 6 Sep 2026). With it on (founder, 9 Nov
+2026) it is written by the same people, as a date or as the "under 13" band,
+on a profile with no login of its own (_under_13_refusal).
 """
 from __future__ import annotations
 
@@ -24,12 +29,17 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 
 from core.minor_safety import (GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION, MINOR_STATUS_UNDER_13, MINOR_STATUS_UNKNOWN,
-                               STUDENT_PROFILE_COLLECTION, minor_status_for_student, minor_status_from_birthdate)
+                               STUDENT_PROFILE_COLLECTION, minor_status_for_student, minor_status_from_birthdate,
+                               under_13_guardian_profiles_enabled)
 
 KIND_ACCOUNT = "account"
 KIND_STUDENT_PROFILE = "student_profile"
 KIND_RIDER = "rider"
 ALREADY_RECORDED = "An age is already on file for this rider. Correct it from the rider's record."
+NO_UNDER_13_PROFILE = "EquineSync does not keep profiles for riders under 13. Ask the barn to review this rider's profile."
+UNDER_13_HAS_LOGIN = ("This rider has a login of their own, and EquineSync does not keep a login for a rider under 13. "
+                      "Barn management reviews this rider's record.")
+UNDER_13_BAND = MINOR_STATUS_UNDER_13
 _ENDED = {"deleted", "disabled", "suspended"}
 
 
@@ -74,6 +84,30 @@ async def _also_fill_unknown_accounts(db, profile: Dict[str, Any], birthdate: st
     query = {"$or": [{"student_profile_id": profile["id"]}, *([{"id": {"$in": sorted(linked)}}] if linked else [])],
              "minor_status": MINOR_STATUS_UNKNOWN, "birthdate": {"$in": [None, ""]}}
     await db.users.update_many(query, {"$set": {"birthdate": birthdate, "minor_status": status}})
+
+
+async def profile_logins(db, profile: Dict[str, Any]) -> List[str]:
+    """The accounts whose age this profile speaks for (the fields _also_fill_unknown_accounts writes and
+    hlc_notices.an_age_was_recorded tells), that exist. Founder, 9 Nov 2026: an under-13 child has no login of
+    their own, so an under-13 age goes only on a profile with none."""
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS
+    ids = {str(profile.get(field)) for field in _STUDENT_USER_FIELDS if profile.get(field)}
+    for rider in await db.riders.find({"student_profile_id": profile["id"]}, {"_id": 0}).to_list(20):
+        ids.update(str(rider.get(field)) for field in _RIDER_USER_FIELDS if rider.get(field))
+    query = {"$or": [{"student_profile_id": profile["id"]}, *([{"id": {"$in": sorted(ids)}}] if ids else [])]}
+    return sorted({str(row["id"]) for row in await db.users.find(query, {"_id": 0, "id": 1}).to_list(20)})
+
+
+async def _under_13_refusal(db, profile: Dict[str, Any]) -> Optional[str]:
+    """Why an under-13 age cannot go on this profile, or None when it can."""
+    if not under_13_guardian_profiles_enabled():
+        return NO_UNDER_13_PROFILE                # founder, 6 Sep 2026: no profile for a rider under 13
+    if await profile_logins(db, profile):
+        # Founder list item 14l is open: an existing login whose age is under 13 stays a login (made guardian-only
+        # where the age is recorded on it), and its profile is not marked under 13 here. Only this branch changes
+        # if the founder rules otherwise.
+        return UNDER_13_HAS_LOGIN
+    return None
 
 
 async def _barn_rider_ids(db, barn_id: str) -> List[str]:
@@ -148,14 +182,31 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
         items.append({"kind": KIND_STUDENT_PROFILE, "target_id": profile_id, "user_id": None,
                       "name": profile.get("display_name") or profile.get("full_name") or "Your rider",
                       "relation": "guardian", "has_guardian": True})
+    if under_13_guardian_profiles_enabled():
+        # Whether "under 13" may be recorded on each profile item (no login of its own); absent while the switch
+        # is off, so the list reads as before.
+        for item in items:
+            if item["kind"] == KIND_STUDENT_PROFILE:
+                profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": item["target_id"]}, {"_id": 0})
+                item["can_record_under_13"] = bool(profile) and await _under_13_refusal(db, profile) is None
     items.sort(key=lambda i: (i["relation"] != "guardian", str(i["name"]).lower()))
     return {"items": items}
 
 
 async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: str, target_id: str,
-                     birthdate: str) -> Dict[str, Any]:
-    """Fill a missing age on a student profile or a rider account. Returns what was written, for the audit row."""
-    status = minor_status_from_birthdate(birthdate)
+                     birthdate: Optional[str] = None, band: Optional[str] = None) -> Dict[str, Any]:
+    """Fill a missing age on a student profile or a rider account. Returns what was written, for the audit row.
+
+    ``band`` is ``"under_13"`` with no date (IDENTITY_FEATURES=under_13_guardian_profiles; founder, 9 Nov 2026: a
+    trainer may record a client as under 13): a student profile only, by the same people as a date."""
+    if band is not None:
+        if not under_13_guardian_profiles_enabled():
+            raise HTTPException(404, "Not found")
+        if band != UNDER_13_BAND or kind != KIND_STUDENT_PROFILE:
+            raise HTTPException(422, "Only a rider's profile can be recorded as under 13 without a date of birth")
+        status, birthdate = MINOR_STATUS_UNDER_13, None
+    else:
+        status = minor_status_from_birthdate(birthdate)
     if status == MINOR_STATUS_UNKNOWN:
         raise HTTPException(422, "Enter a valid date of birth")
     if kind == KIND_STUDENT_PROFILE:
@@ -168,13 +219,19 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
         if not _missing(profile):
             raise HTTPException(409, ALREADY_RECORDED)
         if status == MINOR_STATUS_UNDER_13:
-            # Founder, 6 Sep 2026: no profile is kept for a rider under 13 (POST /student-profiles refuses one).
-            # The profile stays unknown age, which is guardian-only, the same as under 13.
-            raise HTTPException(422, "EquineSync does not keep profiles for riders under 13. Ask the barn to review this rider's profile.")
+            # Switch off (founder, 6 Sep 2026): no profile is kept for a rider under 13 (POST /student-profiles
+            # refuses one), so the profile stays unknown age, which is guardian-only, the same as under 13.
+            # Switch on (founder, 9 Nov 2026): a guardian, management or a trainer records it on a profile with no
+            # login of its own; it is guardian-only everywhere, so recording it before a guardian is linked sends
+            # nothing to anyone (lead, 9 Nov).
+            refusal = await _under_13_refusal(db, profile)
+            if refusal:
+                raise HTTPException(422, refusal)
         result = await db[STUDENT_PROFILE_COLLECTION].update_one(
             {"id": target_id, "birthdate": {"$in": [None, ""]}, "minor_status": {"$in": [None, "", MINOR_STATUS_UNKNOWN]}},
             {"$set": {"birthdate": birthdate, "minor_status": status}})
-        if result.matched_count == 1:
+        if result.matched_count == 1 and status != MINOR_STATUS_UNDER_13:
+            # An under-13 age is written only where no account is linked (_under_13_refusal), so there is none to fill.
             await _also_fill_unknown_accounts(db, profile, birthdate, status)
         source = "guardian_entry" if guardian else "barn_staff_entry"
     elif kind == KIND_ACCOUNT:

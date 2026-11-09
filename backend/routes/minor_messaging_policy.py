@@ -7,6 +7,9 @@ asked to record (core/missing_ages.py).
   PUT /staff/training-program-runners/{user_id}     the owner; an admin for managers
   GET /me/ages-to-record                            management, trainers, guardians
   PUT /me/ages-to-record/{kind}/{target_id}         fills a missing age only
+  PUT /me/ages-to-record/student_profile/{id}/under-13
+                                                    the "under 13" band, no date; 404 unless IDENTITY_FEATURES
+                                                    names under_13_guardian_profiles (founder, 9 Nov 2026)
 
 All 404 unless ``COMMS_FEATURES`` names ``minor_sender_policy_setup`` or
 ``minor_sender_policy``. Audit rows carry ids and statuses only, never a date."""
@@ -20,6 +23,7 @@ from pydantic import BaseModel
 from core import audit
 from core import missing_ages
 from core import minor_sender_policy as policy
+from core.minor_safety import under_13_guardian_profiles_enabled
 from core.tenancy import resolve_barn_id
 
 
@@ -65,6 +69,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="account.birthdate_recorded", user=user, request=request, barn_id=barn_id,
                            resource_type="student_profile" if kind == missing_ages.KIND_STUDENT_PROFILE else "user",
                            resource_id=target_id, outcome="success", status_code=200,
+                           metadata={"minor_status": result["minor_status"], "source": result["source"]}, _db=db)
+        return {"ok": True, "minor_status": result["minor_status"]}
+
+    @router.put("/me/ages-to-record/{kind}/{target_id}/under-13")
+    async def record_under_13(kind: str, target_id: str, request: Request, user=Depends(get_current_user)):
+        _require_open()
+        if not under_13_guardian_profiles_enabled():
+            raise HTTPException(404, "Not found")
+        barn_id = resolve_barn_id(user)
+        result = await missing_ages.record_age(db, barn_id, user, kind=kind, target_id=target_id,
+                                               band=missing_ages.UNDER_13_BAND)
+        await audit.record(action="account.birthdate_recorded", user=user, request=request, barn_id=barn_id,
+                           resource_type="student_profile", resource_id=target_id, outcome="success", status_code=200,
                            metadata={"minor_status": result["minor_status"], "source": result["source"]}, _db=db)
         return {"ok": True, "minor_status": result["minor_status"]}
 

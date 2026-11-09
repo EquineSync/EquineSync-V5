@@ -9,7 +9,8 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import hashlib
 import json
-from typing import Any, Dict, Iterable, Optional
+import os
+from typing import Any, Dict, Iterable, Mapping, Optional
 
 
 STUDENT_PROFILE_COLLECTION = "student_profiles"
@@ -59,6 +60,18 @@ WORKFLOW_DECISIONS = {
 }
 
 UNDER_13_POLICY_PARENT_MANAGED_ONLY = "parent_managed_only"
+
+# Founder, 9 Nov 2026 (item 14): the under-13 rule is about creating a profile of the child's own. A guardian may
+# record any age under 18 for their child, and barn management or a trainer may record a rider as under 13; the
+# child then exists only inside their guardian's management, never with a login of their own. Behind
+# IDENTITY_FEATURES=under_13_guardian_profiles, off: while it is off the 6 Sep 2026 rule below stands unchanged.
+IDENTITY_FEATURES_ENV = "IDENTITY_FEATURES"
+UNDER_13_GUARDIAN_PROFILES = "under_13_guardian_profiles"
+
+
+def under_13_guardian_profiles_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(IDENTITY_FEATURES_ENV) or ""
+    return UNDER_13_GUARDIAN_PROFILES in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 WORKFLOW_INDEPENDENT_LOGIN = "independent_login"
 WORKFLOW_LESSON_READY = "lesson_ready"
@@ -297,6 +310,8 @@ def can_create_independent_student_account(
 ACCOUNT_CREATION_ALLOW = "allow"
 ACCOUNT_CREATION_BLOCKED_UNDER_13 = "blocked_under_13"
 ACCOUNT_CREATION_GUARDIAN_MUST_INITIATE = "guardian_must_initiate"
+UNDER_13_NO_ACCOUNT = ("EquineSync does not create accounts for riders under 13. "
+                       "A parent or guardian manages their child's profile.")
 
 
 def account_creation_decision(minor_status: Any) -> Dict[str, str]:
@@ -313,10 +328,13 @@ def account_creation_decision(minor_status: Any) -> Dict[str, str]:
     """
     status = normalize_minor_status(minor_status)
     if status == MINOR_STATUS_UNDER_13:
+        # With IDENTITY_FEATURES=under_13_guardian_profiles (founder, 9 Nov 2026) the block is the same; only the
+        # words change, since a guardian-managed profile for the child may then exist.
         return {
             "decision": "block",
             "reason_code": ACCOUNT_CREATION_BLOCKED_UNDER_13,
-            "message": "EquineSync does not create accounts or profiles for riders under 13.",
+            "message": UNDER_13_NO_ACCOUNT if under_13_guardian_profiles_enabled()
+            else "EquineSync does not create accounts or profiles for riders under 13.",
         }
     if status in (MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNKNOWN):
         return {

@@ -50,6 +50,7 @@ from core.minor_safety import (
     release_adult_guardian_links,
     requires_guardian,
     student_workflow_gate,
+    under_13_guardian_profiles_enabled,
 )
 from core.tenancy import barn_filter, resolve_barn_id
 
@@ -58,6 +59,10 @@ STUDENT_MANAGER_ROLES = {"admin", "barn_manager", "trainer"}
 STUDENT_PROFILE_STATUSES = {"draft", "guardian_pending", "lesson_ready", "archived"}
 GUARDIAN_USER_ROLES = {"parent", "horse_owner"}
 GUARDIAN_MEMBERSHIP_RELATIONSHIPS = {"parent", "owner"}
+UNDER_13_NEW_PROFILE = (
+    "A profile for a rider under 13 is made only with their parent or guardian linked, and this form cannot link one. "
+    "Add the rider without an age and link their guardian; the guardian or the barn can then record the age."
+)
 GUARDIAN_RELATIONSHIPS = {
     "parent",
     "guardian",
@@ -370,10 +375,15 @@ def build_router(
         # Founder decision, 6 Sep 2026: no account or profile of any kind for a
         # rider under 13 -- checked here too, not just at self-signup, since
         # this is the staff-facing creation path.
+        # With IDENTITY_FEATURES=under_13_guardian_profiles (founder, 9 Nov
+        # 2026) a new under-13 profile needs an active guardian link made in
+        # the same step (lead, 9 Nov). This route is staff-only and cannot make
+        # one, so it still refuses; only the words change.
         if doc["minor_status"] == MINOR_STATUS_UNDER_13:
             raise HTTPException(
                 status_code=422,
-                detail="EquineSync does not create accounts or profiles for riders under 13.",
+                detail=UNDER_13_NEW_PROFILE if under_13_guardian_profiles_enabled()
+                else "EquineSync does not create accounts or profiles for riders under 13.",
             )
         await db[STUDENT_PROFILE_COLLECTION].insert_one(doc)
         await _audit_minor_event(
