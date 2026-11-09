@@ -120,6 +120,10 @@ LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     "payment_profiles": "created_at",
     "recurring_billing_rules": "created_at",
     "time_clock_entries": "created_at",
+    # Rider-health consent ledger (FF-48-R005): grants, revokes and deletion records, ids and text versions only,
+    # no readings. A consent record in the register's legal class (lead, 9 Nov 2026; consent draft 7.4). It outlives
+    # the account, which keeps the proof of what was agreed and when.
+    "rider_health_consent_events": "created_at",
 }
 
 # Safeguarding evidence: never purged by this job and never deleted by any
@@ -143,8 +147,9 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
     "inbox_imports",
 )
 
-# Row fields a legal hold's ``user_id`` scope is matched against.
-_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id")
+# Row fields a legal hold's ``user_id`` scope is matched against. ``subject_user_id`` names the person a
+# rider-health consent ledger row is about; adding a field only ever holds more rows, never fewer.
+_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id")
 
 # The only fields the job reads from a candidate row. Content never leaves
 # the collection through this module.
