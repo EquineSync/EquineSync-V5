@@ -317,3 +317,42 @@ def test_a_removed_custodian_and_another_barn_get_404():
     assert _client(db, REMOVED_TRAINER).get(PATH).status_code == 404
     outsider = {**MANAGER, "id": "mgr-9", "barn_id": "barn-2"}
     assert _client(db, outsider).get(PATH).status_code == 404
+
+
+
+# ---------------- supplements given at feed time (lead, 8 Nov 2026) ----------------
+
+FEED = {"meal": "morning", "supplements": "1 scoop biotin", "hay_lbs": 10}
+
+
+def test_a_feed_that_named_supplements_lists_them_with_the_feed_and_who_recorded_it():
+    db = _world()
+    _dose(db, "feed-1", category="feed", payload=dict(FEED), notes="Ate it all")
+    row = _items(db, OWNER)["feed-1"]
+    assert row["kind"] == "supplement" and row["medication"] == "1 scoop biotin" and row["with_feed"] == "morning"
+    assert row["dose"] is None and row["outcome"] == "done" and row["notes"] == "Ate it all"
+    assert row["given_by"] == {"name": "Gina Groom", "profile_type": "Groom"}
+
+
+def test_a_feed_with_no_supplements_is_not_listed_and_a_skipped_one_says_so():
+    db = _world()
+    _dose(db, "plain", category="feed", payload={"meal": "evening", "hay_lbs": 10})
+    _dose(db, "blank", category="feed", payload={"meal": "evening", "supplements": "   "})
+    _dose(db, "skipped", category="feed", outcome="skipped", payload=dict(FEED))
+    rows = _items(db, OWNER)
+    assert "plain" not in rows and "blank" not in rows
+    assert rows["skipped"]["outcome"] == "skipped" and rows["skipped"]["kind"] == "supplement"
+
+
+def test_medication_rows_say_they_are_medication():
+    assert _items(_world("c1"), OWNER)["c1"]["kind"] == "medication"
+
+
+def test_a_vet_who_owns_through_an_owner_record_reads_it_as_its_owner():
+    db = _world()
+    db.horses.rows[0]["primary_owner_id"] = "own-rec-1"
+    db.owners.rows.append({"id": "own-rec-1", "barn_id": "barn-1", "user_id": "vet-7"})
+    vet = {"id": "vet-7", "role": "vet", "barn_id": "barn-1", "full_name": "Vic Vet"}
+    db.users.rows.append(dict(vet))
+    _dose(db, "c1")
+    assert "c1" in _items(db, vet)

@@ -2428,7 +2428,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if reader is None and not barn_scope.is_barn_staff(user):
             # Another role the check gate admits (vet, staff): the list is the owner's page and the barn's, so they
             # read it only as the horse's owner.
-            if not fd08.is_owner_of(user, horse):
+            from core.care_item_instructions import speaks_for_horse   # owner records and guardians too (lead, 9 Nov)
+            if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
                 raise HTTPException(403, "The medication list is for the horse's owner and the barn's staff.")
             reader = "owner"
         page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, days=days, limit=limit)

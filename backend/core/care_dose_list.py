@@ -28,6 +28,12 @@ holds barn_owner); a role outside that list shows none. That is
 the role they hold now: a completion does not record the role held when the dose was given. An email address is never
 used as a name.
 
+Supplements given at feed time (lead, 8 Nov 2026: "include them"; founder: "name of medication or supplement"): a feed
+task carries the meal's supplements as text (core/feed_schedule ``supplements``), and its completion records the whole
+feed, not each supplement. So a feed whose task named supplements is listed once, as those supplements "given with the
+<meal> feed", with who and when from that feed's completion; a skipped feed lists them as not given. Only what a person
+recorded: a feed with no supplements on its task is not listed, and nothing is said per supplement.
+
 The CARE_OWNER_DOSE_LIST_ENABLED switch starts off. While it is off, the route answers 404 and the owner's page leaves
 the section out.
 """
@@ -183,8 +189,10 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
     since = (now or datetime.now(timezone.utc)) - timedelta(days=days)
     events = await db.task_events.find(
         {"tenant_id": DEFAULT_TENANT_ID, "barn_id": barn_id, "subject_horse_ids": horse["id"],
-         "category": "medication", "event_type": {"$in": list(EVENT_TYPES)},
-         "occurred_at": {"$gte": since.isoformat()}},
+         "event_type": {"$in": list(EVENT_TYPES)}, "occurred_at": {"$gte": since.isoformat()},
+         # a medication task, or a feed whose task named supplements (as recorded with the event)
+         "$or": [{"category": "medication"},
+                 {"category": "feed", "payload_snapshot.payload.supplements": {"$nin": [None, ""]}}]},
         {"_id": 0}).sort([("occurred_at", -1), ("id", -1)]).to_list(READ_LIMIT + 1)
     more = len(events) > READ_LIMIT  # the window holds more entries than one read takes
     events = events[:READ_LIMIT]
@@ -207,10 +215,20 @@ async def doses_for_horse(db, horse: Dict[str, Any], *, staff: bool, days: int =
         payload = (event.get("payload_snapshot") or {}).get("payload")
         payload = payload if isinstance(payload, dict) else {}
         row: Dict[str, Any] = {"id": completion_id, "task_id": event.get("task_id")}
-        for key, name in DOSE_KEYS:
-            row[name] = _fact(payload.get(key))
-        if row["medication"] is None:
-            row["medication"] = _text((event.get("payload_snapshot") or {}).get("title"))
+        if event.get("category") == "feed":
+            supplements = _text(payload.get("supplements"))
+            if supplements is None:
+                seen.discard(completion_id)
+                continue   # nothing named: no dose to show
+            meal = _text(payload.get("meal"))
+            row.update({"kind": "supplement", "medication": supplements, "dose": None, "unit": None, "route": None,
+                        "with_feed": meal.lower() if meal else None})
+        else:
+            row["kind"] = "medication"
+            for key, name in DOSE_KEYS:
+                row[name] = _fact(payload.get(key))
+            if row["medication"] is None:
+                row["medication"] = _text((event.get("payload_snapshot") or {}).get("title"))
         row["outcome"] = completion.get("outcome")
         row["corrected"] = bool(completion.get("corrected_at"))
         row["given_at"] = event.get("happened_at")

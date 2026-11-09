@@ -147,7 +147,7 @@ test('a list cut short by the server says so, and a full one does not',async()=>
 test('no medication recorded says so, and a list the server leaves out is not shown',async()=>{
   route({checks:{items:[]},open:{items:[]},closed:{items:[]},doses:{items:[]}});
   const {unmount}=render(<OwnerCareRecords horseId='h1'/>);
-  expect(await screen.findByText('No medication is recorded for this horse in the last 30 days.')).toBeInTheDocument();
+  expect(await screen.findByText('No medication or supplements are recorded for this horse in the last 30 days.')).toBeInTheDocument();
   unmount();
   for(const status of [403,404]){
     route({checks:{items:[]},open:{items:[]},closed:{items:[]},doses:err(status)});
@@ -156,4 +156,17 @@ test('no medication recorded says so, and a list the server leaves out is not sh
     expect(screen.queryByTestId('owner-medications-given')).toBeNull();
     view.unmount();
   }
+});
+
+test('a supplement given at feed time says which feed it came with',async()=>{
+  route({checks:{items:[]},open:{items:[]},closed:{items:[]},doses:{items:[
+    {id:'s1',kind:'supplement',medication:'1 scoop biotin',dose:null,unit:null,route:null,outcome:'done',with_feed:'morning',
+     corrected:false,given_at:'2026-11-08T07:05:00Z',time_known:true,given_by:{name:'Gina Groom',profile_type:'Groom'}},
+    {id:'s2',kind:'supplement',medication:'Electrolytes',outcome:'skipped',with_feed:null,corrected:false,
+     given_at:'2026-11-07T17:05:00Z',time_known:true,given_by:{name:'Gina Groom',profile_type:'Groom'}}]}});
+  render(<OwnerCareRecords horseId='h1'/>);
+  const s1=await screen.findByTestId('owner-dose-s1');
+  expect(s1).toHaveTextContent('1 scoop biotin');expect(s1).toHaveTextContent('Given with the morning feed');
+  expect(screen.getByTestId('owner-dose-s2')).toHaveTextContent('Not given with the feed');
+  expect(screen.getByText('Medication and supplements given')).toBeInTheDocument();
 });
