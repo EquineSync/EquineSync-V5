@@ -1,0 +1,186 @@
+"""Founder 14b and the lead's six conditions (9 Nov 2026, 19:52Z): barn management invites an owner record's owner, and
+accepting links the record to their account (core/owner_record_links.py), the first writer of that link.
+
+1. Only by accepting an invitation from that record: single-use, bound to the record and barn, expiring; an account
+   with the same email never links on its own.
+2. The accepting account's verified email equals the record's email at sending (trimmed, lowercased); a changed email
+   kills the invitation; never by name.
+3. Link and unlink are audited.
+4. Barn management sees and undoes the link, and the owner's decision rights go with it.
+5. One account per record; an invitation to a linked record is refused, naming who at the barn can act.
+6. Behind HLC_FEATURES=owner_invitations (off).
+Real app and Mongo. No mail is sent (the key is blanked; the mailer only logs, so the test reads the dev link).
+"""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from urllib.parse import parse_qs, urlparse
+
+import pytest
+
+from core import hlc_features
+from core import owner_record_links as links
+from test_ff06_r002_identity_requests import ADMIN, BARN, URL, _admin, _ask, _headers, _rid, _seed, _trainer
+
+PAT = "r002_pat"
+EMAIL = "pat.owner@example.com"
+
+
+@pytest.fixture(autouse=True)
+def switched_on(monkeypatch):
+    monkeypatch.setenv(hlc_features.ENV_VAR, "owner_invitations,identity_authority")
+    monkeypatch.setenv("RESEND_API_KEY", "")
+
+
+def _world(db, *, pat_email=EMAIL, verified=True):
+    _seed(db, owner="own_rec")
+    db.users.update_one({"id": ADMIN}, {"$set": {"full_name": "Ada Admin"}})
+    db.owners.insert_one({"id": "own_rec", "barn_id": BARN, "full_name": "Pat Owner", "email": "  Pat.Owner@Example.com "})
+    db.users.insert_one({"id": PAT, "email": pat_email, "full_name": "Pat Owner", "role": "horse_owner", "barn_id": "pat_home",
+                         "email_verified": verified, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+
+
+def _invite(client, headers=None):
+    return client.post("/api/owners/own_rec/invitations", headers=headers or _admin())
+
+
+def _token(sent):
+    return parse_qs(urlparse(sent.json()["dev_accept_url"]).query)["token"][0]
+
+
+def _accept(client, token, uid=PAT):
+    return client.post("/api/owner-invitations/accept", json={"token": token}, headers=_headers(uid, "horse_owner"))
+
+
+def _audits(db, action):
+    return list(db.audit_log.find({"action": action, "resource_id": "own_rec"}, {"_id": 0}))
+
+
+def test_with_the_switch_off_nothing_is_offered(client, isolated_app_database, monkeypatch):
+    _world(isolated_app_database)
+    monkeypatch.setenv(hlc_features.ENV_VAR, "")
+    assert _invite(client).status_code == 404
+    assert client.post("/api/owner-invitations/accept", json={"token": "x"}, headers=_headers(PAT, "horse_owner")).status_code == 404
+
+
+def test_the_invited_verified_owner_links_the_record_once_and_it_is_audited(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    sent = _invite(client)
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["email"] == EMAIL   # trimmed and lowercased at sending
+    token = _token(sent)
+    stored = db[links.COLLECTION].find_one({"id": sent.json()["id"]}, {"_id": 0})
+    assert "token" not in stored and stored["token_hash"] == links.hash_token(token) and stored["owner_record_id"] == "own_rec"
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None   # an account with the email: still not linked
+    accepted = _accept(client, token)
+    assert accepted.status_code == 200, accepted.text
+    record = db.owners.find_one({"id": "own_rec"}, {"_id": 0})
+    assert record["linked_user_id"] == PAT and record["linked_via_invitation_id"] == sent.json()["id"]
+    [linked] = _audits(db, "owner_record.linked")
+    assert linked["actor_user_id"] == PAT and linked["metadata"]["invitation_id"] == sent.json()["id"]
+    assert _audits(db, "owner_record.invitation_sent")[0]["actor_user_id"] == ADMIN
+    assert _accept(client, token).status_code == 404   # single use
+    view = client.get("/api/owners/own_rec/link", headers=_admin()).json()
+    assert view["linked_user_id"] == PAT and view["linked_name"] == "Pat Owner"
+
+
+@pytest.mark.parametrize("pat_email,verified", [("someone.else@example.com", True), (EMAIL, False), (EMAIL, None)])
+def test_only_the_invited_verified_inbox_links_it(client, isolated_app_database, pat_email, verified):
+    db = isolated_app_database
+    _world(db, pat_email=pat_email, verified=verified)
+    if verified is None:
+        db.users.update_one({"id": PAT}, {"$unset": {"email_verified": ""}})
+    refused = _accept(client, _token(_invite(client)))
+    assert refused.status_code == 403 and refused.json()["detail"]["code"] == "owner_invitation_wrong_account"
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+
+
+def test_a_record_email_changed_after_sending_kills_the_invitation(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    token = _token(_invite(client))
+    db.owners.update_one({"id": "own_rec"}, {"$set": {"email": "new.address@example.com"}})
+    assert _accept(client, token).status_code == 404
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+
+
+def test_an_expired_invitation_links_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    token = _token(_invite(client))
+    gone = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+    db[links.COLLECTION].update_one({"owner_record_id": "own_rec"}, {"$set": {"expires_at": gone}})
+    assert _accept(client, token).status_code == 404
+
+
+def test_a_new_invitation_replaces_the_one_before(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    first = _token(_invite(client))
+    second = _token(_invite(client))
+    assert _accept(client, first).status_code == 404
+    assert _accept(client, second).status_code == 200
+
+
+def test_a_linked_record_refuses_another_invitation_and_names_who_can_act(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    again = _invite(client)
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "owner_record_linked"
+    assert "Ada Admin at the barn can undo the link" in again.json()["detail"]["message"]
+
+
+def test_only_barn_management_invites_reads_or_undoes_the_link(client, isolated_app_database):
+    _world(isolated_app_database)
+    assert _invite(client, _trainer()).status_code == 403
+    assert client.get("/api/owners/own_rec/link", headers=_trainer()).status_code == 403
+    assert client.post("/api/owners/own_rec/unlink", headers=_trainer()).status_code == 403
+
+
+def test_the_linked_owner_decides_and_undoing_the_link_takes_that_away(client, isolated_app_database):
+    """Founder 14b end to end: a request waiting on an owner nobody could reach is sent to them once they link; they
+    decide as the owner; after the barn undoes the link they can't, and the unlink is audited."""
+    db = isolated_app_database
+    _world(db)
+    # Pat already belongs to the barn (a client with an account, never linked to their owner record). Linking alone
+    # doesn't make an outside account a member of the barn: that is a separate question for the lead.
+    db.users.update_one({"id": PAT}, {"$set": {"barn_id": BARN}})
+    db.users.delete_one({"id": ADMIN})   # nobody at the barn either, so the request waits unnotified
+    db.users.insert_one({"id": "r002_mgr", "email": "mgr@example.com", "full_name": "Mo Manager", "role": "barn_manager",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    manager = _headers("r002_mgr", "barn_manager")
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert _accept(client, _token(_invite(client, manager))).status_code == 200
+    told = db.notifications.find_one({"user_id": PAT, "event_type": "horse_identity.requested"})
+    assert told, "the waiting request reaches the newly linked owner"
+    pat = _headers(PAT, "horse_owner")
+    assert client.post(f"{URL}/requests/{rid}/decline", json={"note": "Papers say Morgan"}, headers=pat).status_code == 200
+    rid2 = _rid(_ask(client, _trainer(), {"color": "Bay"}))
+    assert client.post("/api/owners/own_rec/unlink", headers=manager).status_code == 200
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+    assert client.post(f"{URL}/requests/{rid2}/accept", json={}, headers=pat).status_code in (403, 404)
+    [unlinked] = _audits(db, "owner_record.unlinked")
+    assert unlinked["actor_user_id"] == "r002_mgr" and unlinked["metadata"]["user_id"] == PAT
+
+
+def test_a_record_naming_any_account_counts_as_linked(client, isolated_app_database):
+    """Condition 5 counts every field a reader takes as an account, account_user_id included (care_item_instructions,
+    horse_owner_needed and the owners list read it), so such a record is never linked to a second account."""
+    db = isolated_app_database
+    _world(db)
+    db.owners.update_one({"id": "own_rec"}, {"$set": {"account_user_id": "someone_paying"}})
+    refused = _invite(client)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "owner_record_linked"
+
+
+def test_the_owner_picker_stops_saying_no_account_once_linked(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    label = lambda: next(o["label"] for o in client.get("/api/horses/owner-options", headers=_admin()).json()
+                         if o["id"] == "own_rec")
+    assert label() == "Pat Owner (no account yet)"
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    assert label() == "Pat Owner"

@@ -1,0 +1,41 @@
+// Founder 14b; the lead's six conditions (9 Nov 2026): barn management invites an owner record's owner to EquineSync,
+// sees whom the record is linked to, and can undo it. Behind the server's owner_invitations switch: while it is off the
+// server answers 404 and this shows nothing.
+import React, { useCallback, useEffect, useState } from "react";
+import { api, fmtDate } from "../lib/api";
+
+const message = (err, fallback) => err?.response?.data?.detail?.message
+  || (typeof err?.response?.data?.detail === "string" ? err.response.data.detail : fallback);
+
+export default function OwnerAccountLink({ ownerId }) {
+  const [link, setLink] = useState(undefined);
+  const [busy, setBusy] = useState(false);
+  const [note, setNote] = useState("");
+  const [error, setError] = useState("");
+  const load = useCallback(() => api.get(`/owners/${encodeURIComponent(ownerId)}/link`)
+    .then((r) => setLink(r.data)).catch(() => setLink(null)), [ownerId]);
+  useEffect(() => { load(); }, [load]);
+  if (!link) return null;
+  const act = async (path, done) => {
+    setBusy(true); setError(""); setNote("");
+    try { await api.post(`/owners/${encodeURIComponent(ownerId)}/${path}`); setNote(done); await load(); }
+    catch (err) { setError(message(err, "That didn't work. Try again.")); }
+    finally { setBusy(false); }
+  };
+  return (
+    <div className="mt-3 pt-3 border-t border-equine-hairline text-[12.5px] space-y-1" data-testid={`owner-account-${ownerId}`}>
+      {link.linked_user_id
+        ? <p data-testid={`owner-account-linked-${ownerId}`}>Linked to {link.linked_name || "an EquineSync account"}{link.linked_email ? ` (${link.linked_email})` : ""}{link.linked_at ? ` since ${fmtDate(link.linked_at)}` : ""}. They decide as this horse's owner.</p>
+        : link.invitation
+          ? <p className="text-equine-inkMuted" data-testid={`owner-account-invited-${ownerId}`}>Invitation sent to {link.invitation.email}; it expires {fmtDate(link.invitation.expires_at)}.</p>
+          : <p className="text-equine-inkMuted">Not linked to an EquineSync account.</p>}
+      <div className="flex gap-2 flex-wrap">
+        {link.linked_user_id
+          ? <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("unlink", "Link removed.")} data-testid={`owner-account-unlink-${ownerId}`}>Undo link</button>
+          : <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("invitations", "Invitation sent.")} data-testid={`owner-account-invite-${ownerId}`}>{link.invitation ? "Send a new invitation" : "Invite to EquineSync"}</button>}
+      </div>
+      {note && <p role="status" className="text-equine-inkMuted">{note}</p>}
+      {error && <p role="alert" data-testid={`owner-account-error-${ownerId}`}>{error}</p>}
+    </div>
+  );
+}

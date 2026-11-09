@@ -1,0 +1,174 @@
+"""Link a barn's owner record to the EquineSync account its owner signs in with (founder 14b, 9 Nov 2026; the lead's six
+conditions, 19:52Z the same day).
+
+Founder 14b: "Offer a secure, verified invitation to review the request without requiring a paid subscription." An
+owner on file as an owner record, with no account, can't be told about or decide anything for their horse. Barn
+management invites them from the record; accepting links the record to the accepting account, and the owner then
+decides as any owner does.
+
+This is the first writer of an owner record's account link: until now the people fields of an owner record
+(core/leasee_grants.RECORD_PEOPLE_FIELDS) were read, never written, by any code path. The lead's conditions:
+
+1. The link is made only by accepting an invitation sent from that specific record: a single-use token, bound to the
+   record and the barn, that expires. An account with the same email never links on its own (no matching at sign-up or
+   sign-in).
+2. The accepting account's verified email must equal the email saved on the record when the invitation was sent
+   (trimmed, lowercased). If the record's email changes after sending, the invitation dies. Never by name.
+3. The link and every unlink are audited: who, which record, which invitation.
+4. Barn management (who edits owner records) sees the link and can undo it; undoing removes the owner's decision rights,
+   which come only from the link.
+5. One account per record: an invitation to a record already linked is refused, naming who at the barn can act.
+6. Behind HLC_FEATURES=owner_invitations (off).
+"""
+from __future__ import annotations
+
+import hashlib
+import secrets
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
+
+from fastapi import HTTPException
+
+from core import barn_scope, hlc_features
+
+COLLECTION = "owner_record_invitations"
+FEATURE = hlc_features.OWNER_INVITATIONS
+LINK_FIELD = "linked_user_id"
+EXPIRES_DAYS = 14
+PENDING, ACCEPTED, REVOKED = "pending", "accepted", "revoked"
+
+
+def enabled() -> bool:
+    return hlc_features.enabled(FEATURE)
+
+
+def normalize_email(value: Any) -> str:
+    return value.strip().lower() if isinstance(value, str) else ""
+
+
+def hash_token(raw: str) -> str:
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def people_fields() -> tuple:
+    """Every field a reader takes as an account on the record: RECORD_PEOPLE_FIELDS and the account_user_id that
+    care_item_instructions, care_group_visits, horse_owner_needed, trainer_authority and the owners list also read.
+    Condition 5 counts all of them, so a record naming any account is never linked to a second one."""
+    from core.leasee_grants import RECORD_PEOPLE_FIELDS
+    return (*RECORD_PEOPLE_FIELDS, "account_user_id")
+
+
+def linked_to(record: Dict[str, Any]) -> List[str]:
+    """Every account the record already names, in any of the people fields the readers use."""
+    ids: List[str] = []
+    for field in people_fields():
+        value = record.get(field)
+        for uid in (value if isinstance(value, list) else [value]):
+            if isinstance(uid, str) and uid and uid not in ids:
+                ids.append(uid)
+    return ids
+
+
+async def who_can_act(db, barn_id: str) -> List[str]:
+    """The barn's owner and managers by name, for a refusal that says who to ask."""
+    from core import barn_members
+    ids = await barn_members.member_ids(db, barn_id, barn_scope.BARN_MANAGEMENT_ROLES)
+    if not ids:
+        return []
+    rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "full_name": 1}).to_list(None)
+    return sorted(r.get("full_name") for r in rows if r.get("full_name"))
+
+
+async def refuse_if_linked(db, record: Dict[str, Any]) -> None:
+    if linked_to(record):
+        names = await who_can_act(db, record.get("barn_id"))
+        who = f" {', '.join(names)} at the barn can undo the link." if names else " Barn management can undo the link."
+        raise HTTPException(409, {"code": "owner_record_linked",
+                                  "message": "This owner record is already linked to an EquineSync account." + who})
+
+
+async def create(db, *, record: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """A new single-use invitation for this record, at its email as it stands now. Any earlier pending one is revoked,
+    so only the newest link works. Returns the row and the raw token (sent, never stored)."""
+    await refuse_if_linked(db, record)
+    email = normalize_email(record.get("email"))
+    if not email:
+        raise HTTPException(422, {"code": "owner_record_no_email",
+                                  "message": "Add the owner's email to their record first, then invite them."})
+    now = _now()
+    await db[COLLECTION].update_many({"owner_record_id": record["id"], "status": PENDING},
+                                     {"$set": {"status": REVOKED, "revoked_at": now.isoformat(), "revoked_reason": "replaced"}})
+    raw = secrets.token_urlsafe(32)
+    row = {"id": f"ori_{uuid.uuid4().hex[:24]}", "token_hash": hash_token(raw), "owner_record_id": record["id"],
+           "barn_id": record.get("barn_id"), "email": email, "status": PENDING, "sent_by_user_id": user.get("id"),
+           "created_at": now.isoformat(), "expires_at": (now + timedelta(days=EXPIRES_DAYS)).isoformat()}
+    await db[COLLECTION].insert_one(dict(row))
+    return {**row, "token": raw}
+
+
+async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
+    """Link the record to this account, once, on every condition; else refuse and link nothing."""
+    bad = HTTPException(404, {"code": "owner_invitation_invalid",
+                              "message": "This invitation link isn't valid any more. Ask the barn to send a new one."})
+    if not isinstance(raw_token, str) or not raw_token:
+        raise bad
+    row = await db[COLLECTION].find_one({"token_hash": hash_token(raw_token)}, {"_id": 0})
+    if not row or row.get("status") != PENDING:
+        raise bad
+    if (row.get("expires_at") or "") < _now().isoformat():
+        raise bad
+    record = await db.owners.find_one({"id": row["owner_record_id"], "barn_id": row.get("barn_id")}, {"_id": 0})
+    if not record or normalize_email(record.get("email")) != row["email"]:
+        raise bad   # the record is gone, or its email changed since sending: the invitation died with it
+    # Condition 2: a verified inbox, strictly (an account with no verification flag is not one here).
+    if normalize_email(user.get("email")) != row["email"] or user.get("email_verified") is not True:
+        raise HTTPException(403, {"code": "owner_invitation_wrong_account",
+                                  "message": "Sign in with the verified email address this invitation was sent to."})
+    await refuse_if_linked(db, record)
+    unlinked = {"$and": [{"$or": [{f: {"$exists": False}}, {f: None}, {f: ""}, {f: []}]} for f in people_fields()]}
+    now = _now().isoformat()
+    claimed = await db[COLLECTION].update_one({"id": row["id"], "status": PENDING},
+                                              {"$set": {"status": ACCEPTED, "accepted_by_user_id": user.get("id"),
+                                                        "accepted_at": now}})
+    if not claimed.modified_count:
+        raise bad
+    linked = await db.owners.update_one({"id": record["id"], "barn_id": record.get("barn_id"), **unlinked},
+                                        {"$set": {LINK_FIELD: user.get("id"), "linked_at": now,
+                                                  "linked_via_invitation_id": row["id"]}})
+    if not linked.modified_count:   # linked meanwhile: undo the claim, say so
+        await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"status": REVOKED, "revoked_at": now,
+                                                                     "revoked_reason": "already_linked"}})
+        await refuse_if_linked(db, await db.owners.find_one({"id": record["id"]}, {"_id": 0}) or record)
+        raise bad
+    return {"invitation": row, "record": {**record, LINK_FIELD: user.get("id")}}
+
+
+async def unlink(db, *, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """Remove the account link the invitation made. Returns what was removed, or None if nothing was linked by one."""
+    uid = record.get(LINK_FIELD)
+    if not uid:
+        return None
+    done = await db.owners.update_one({"id": record["id"], "barn_id": record.get("barn_id"), LINK_FIELD: uid},
+                                      {"$unset": {LINK_FIELD: "", "linked_at": "", "linked_via_invitation_id": ""}})
+    return {"user_id": uid, "invitation_id": record.get("linked_via_invitation_id")} if done.modified_count else None
+
+
+async def renotify_waiting_requests(db, record: Dict[str, Any]) -> None:
+    """The owner can now be told: every identity request waiting on a horse this record owns, which nobody who could
+    decide was told about, is tried again. A failure never undoes the link."""
+    from core import horse_identity_requests as requests
+    from core import leasee_grants as owners
+    clauses = [{f: record["id"]} for f in owners.OWNER_FIELDS] + [{f: record["id"]} for f in owners.OWNER_LIST_FIELDS]
+    horses = await db.horses.find({"barn_id": record.get("barn_id"), "$or": clauses}, {"_id": 0}).to_list(200)
+    now = _now().isoformat()
+    for horse in horses:
+        waiting = await db[requests.COLLECTION].find(
+            {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": requests.PENDING,
+             "notification.state": {"$ne": requests.NOTIFIED}}, {"_id": 0}).to_list(100)
+        for row in waiting:
+            await requests.notify_decider(db, row, horse, now=now)

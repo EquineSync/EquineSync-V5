@@ -238,10 +238,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         for person in sorted(people, key=lambda p: str(p.get("full_name") or p.get("email") or "").lower()):
             if person.get("id") and person["id"] != user["id"] and person.get("role") not in ("veterinarian", "farrier"):
                 out.append({"id": person["id"], "label": person.get("full_name") or person.get("email")})
-        records = await db.owners.find(barn_filter(user, {}), {"_id": 0, "id": 1, "full_name": 1, "user_id": 1}).to_list(1000)
+        records = await db.owners.find(barn_filter(user, {}), {"_id": 0, "id": 1, "full_name": 1, "user_id": 1,
+                                                               "linked_user_id": 1}).to_list(1000)
         for record in records:
             if record.get("id") and record.get("user_id") not in linked:
-                out.append({"id": record["id"], "label": f"{record.get('full_name') or 'Owner record'} (no account yet)"})
+                # An invitation can link the record to an account (core/owner_record_links); then it has one.
+                note = "" if record.get("linked_user_id") else " (no account yet)"
+                out.append({"id": record["id"], "label": f"{record.get('full_name') or 'Owner record'}{note}"})
         return out
 
     @router.get("/horses/member-sharing")
