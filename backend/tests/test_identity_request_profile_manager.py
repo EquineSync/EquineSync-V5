@@ -166,3 +166,18 @@ def test_a_minor_owners_standing_guardian_makes_the_owner_reachable(client, isol
     _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
     assert not _told(db, MAKER) and not _told(db, ADMIN)
     assert db.notifications.find_one({"user_id": "r002_parent", "event_type": "horse_identity.requested"})
+
+
+def test_a_guardian_who_asks_never_makes_the_owner_reachable_for_their_own_request(client, isolated_app_database, monkeypatch):
+    """The trainer is the minor owner's only standing guardian and the minor's own account isn't active. Their request
+    can't be decided by them, so the owner is unreachable for it: it goes to the profile's maker, who decides."""
+    from test_ff06_r002_identity_requests import _minor_owned
+    db = isolated_app_database
+    _minor_owned(db, "minor_13_to_17")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    db.users.update_one({"id": "r002_kid"}, {"$set": {"account_status": "suspended"}})
+    db.guardian_links.update_one({"id": "gl-kid"}, {"$set": {"guardian_user_id": TRAINER}})
+    _maker(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert _told(db, MAKER)
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_headers(MAKER, "trainer")).status_code == 200

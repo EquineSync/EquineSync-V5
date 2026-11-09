@@ -232,16 +232,17 @@ tell = _tell
 FOR_UNREACHABLE_OWNER = "profile_manager_for_unreachable_owner"   # who decided, in the request's history
 
 
-async def owner_reachable(db, horse: Dict[str, Any]) -> bool:
+async def owner_reachable(db, horse: Dict[str, Any], *, exclude: Optional[str] = None) -> bool:
     """An active EquineSync account stands behind the owner on file, or, for a minor owner, a standing guardian's does
-    (they decide for the minor, as hlc_notices.routed resolves them)."""
-    people = await owner_people(db, horse)
+    (they decide for the minor, as hlc_notices.routed resolves them). ``exclude`` is the person who asked: never the
+    one who decides it, so they don't make the owner reachable either."""
+    people = [p for p in await owner_people(db, horse) if p != exclude]
     if not people:
         return False
     if await _any_active(db, people):
         return True
     from core import hlc_notices
-    routed = await hlc_notices.routed(db, barn_id=horse.get("barn_id"), user_ids=people)
+    routed = await hlc_notices.routed(db, barn_id=horse.get("barn_id"), user_ids=people, exclude=[exclude] if exclude else ())
     return await _any_active(db, [uid for uid, as_guardian in routed if as_guardian])
 
 
@@ -251,7 +252,7 @@ async def _deciders(db, row: Dict[str, Any], horse: Dict[str, Any]) -> List[str]
     from core import barn_members, horse_profile_creators
     if authority.no_owner_on_file(horse):
         return await barn_members.member_ids(db, row["barn_id"], barn_scope.BARN_MANAGEMENT_ROLES)
-    if await owner_reachable(db, horse):
+    if await owner_reachable(db, horse, exclude=row.get("requester_user_id")):
         return await owner_people(db, horse)
     return await horse_profile_creators.profile_managers(db, horse, exclude=row.get("requester_user_id"))
 
@@ -260,7 +261,7 @@ async def decides_for_unreachable_owner(db, user: Dict[str, Any], horse: Dict[st
                                         row: Optional[Dict[str, Any]] = None) -> bool:
     """Founder answer 18: with the owner on file unreachable, the profile's manager decides. Never their own request."""
     from core import horse_profile_creators
-    if authority.no_owner_on_file(horse) or await owner_reachable(db, horse):
+    if authority.no_owner_on_file(horse) or await owner_reachable(db, horse, exclude=(row or {}).get("requester_user_id")):
         return False
     managers = await horse_profile_creators.profile_managers(db, horse, exclude=(row or {}).get("requester_user_id"))
     return user.get("id") in managers
@@ -281,7 +282,7 @@ async def notify_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now:
         told = await tell_the_decider(db, row, horse, now=now)
         state = {"state": NOTIFIED, "at": now} if await _any_active(db, told) else \
             {"state": NOT_NOTIFIED, "reason": await _why_not(db, row, horse, told), "at": now}
-        if not authority.no_owner_on_file(horse) and not await owner_reachable(db, horse):
+        if not authority.no_owner_on_file(horse) and not await owner_reachable(db, horse, exclude=row.get("requester_user_id")):
             state["via"] = "profile_manager"   # founder answer 18: the owner can't be reached, so the profile's manager decides
     except Exception:  # noqa: BLE001 - the request is saved; the person is told it wasn't sent
         log.exception("horse identity request notice failed")
@@ -305,7 +306,7 @@ async def _why_not(db, row: Dict[str, Any], horse: Dict[str, Any], told: List[st
     """Why nobody who can decide was reached, so the requester is told the right next step. Someone was told but no
     account behind them is active: the owner's own account (owner_inactive), a minor owner's guardian (no_guardian),
     or a link to an account that doesn't exist (no_account)."""
-    if authority.no_owner_on_file(horse) or not await owner_reachable(db, horse):
+    if authority.no_owner_on_file(horse) or not await owner_reachable(db, horse, exclude=row.get("requester_user_id")):
         return NO_DECIDER   # the barn, or the profile's manager, decides, and nobody there who can is reachable
     if told:
         known = {u["id"] for u in await db.users.find({"id": {"$in": list(told)}}, {"_id": 0, "id": 1}).to_list(None)}
@@ -318,7 +319,7 @@ async def _why_not(db, row: Dict[str, Any], horse: Dict[str, Any], told: List[st
 async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> List[str]:
     """Who was told and can decide: nobody means the request waits with nobody told who could act on it. The profile's
     manager, deciding because the owner can't be reached (founder answer 18), is told why."""
-    rerouted = not authority.no_owner_on_file(horse) and not await owner_reachable(db, horse)
+    rerouted = not authority.no_owner_on_file(horse) and not await owner_reachable(db, horse, exclude=row.get("requester_user_id"))
     why = " Its owner can't be reached in EquineSync, so you decide." if rerouted else ""
     return await _tell(db, barn_id=row["barn_id"], user_ids=await _deciders(db, row, horse), exclude=[row.get("requester_user_id")],
                 key=f"identity_request:{row['id']}", event="horse_identity.requested",
