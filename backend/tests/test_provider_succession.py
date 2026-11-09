@@ -1803,3 +1803,17 @@ def test_a_sale_closes_an_unnamed_request_for_the_provider_too(client, isolated_
     states = {r["horse_name"]: r["status"] for i in client.get(START, headers=h(VET)).json()["items"] for r in i["requests"]}
     assert states["Bella"] == "withdrawn"
     assert requests_for(client, STRANGER) == [] and requests_for(client, OWNER) == []
+
+
+def test_a_grant_run_out_before_the_handover_supplies_no_accept_and_the_notice_promises_nothing(
+        client, isolated_app_database, enabled, staff):
+    db = seed(isolated_app_database)
+    handover(client, handover_on=today())                                           # named: to NEXT
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"ends_at": "2026-01-02T00:00:00+00:00"}})
+    db.horse_provider_assignments.update_one({"id": "su-a2"}, {"$set": {"status": "revoked"}})   # the barn ended Duke's
+    assert run(client)["handed_over"] == 1
+    bella = _bella(client)
+    assert decide(client, OWNER, bella["id"]).status_code == 409                    # an expired grant isn't a premise
+    assert db.provider_succession_requests.find_one({"id": bella["id"]})["status"] == "withdrawn"
+    told = db.notifications.find_one({"user_id": VET, "event_type": "provider_succession.handed_over"})
+    assert "None of your own access" in told["summary"] and "can still" not in told["summary"]
