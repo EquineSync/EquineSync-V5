@@ -17,7 +17,7 @@ export const OperationsCard = ({ summary }) => (
       <Row label="Lessons today" value={summary?.lessons_today ?? 0} />
       <Row label="Owner requests" value={summary?.pending_service_requests ?? 0} />
       <Row label="Feed tasks remaining" value={summary?.feed_pending ?? 0} />
-      <Row label="Stall rest horses" value={summary?.stall_rest ?? 0} accent="clay" last />
+      <Row label="Stall rest horses" value={summary?.stall_rest ?? 0} accent={(summary?.stall_rest ?? 0) > 0 ? "clay" : "ivory"} last />
     </div>
   </Card>
 );
