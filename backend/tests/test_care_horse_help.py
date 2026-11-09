@@ -232,3 +232,22 @@ def test_a_catalogue_entry_linked_to_no_account_keeps_its_own_name():
     db.horse_provider_assignments.rows.append({"id": "hpa-ghost", "horse_id": "h-bella", "barn_id": "barn-1",
                                                "category": "farrier", "status": "active", "provider_id": "sp-ghost"})
     assert ("farrier", "Hoof Care Co") in _names(_items(db, MANAGER))
+
+
+def test_with_no_owner_who_may_be_named_the_list_says_to_contact_the_barn(monkeypatch):
+    async def minors(db, *, barn_id, user_ids):
+        return [{"user_id": u} for u in user_ids]
+    async def routed(db, *, barn_id, user_ids, exclude=()):
+        return [(u, False) for u in user_ids]   # the minor alone: no guardian stands
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", minors)
+    monkeypatch.setattr("core.hlc_notices.routed", routed)
+    db = _world()
+    body = _client(db, MANAGER).get(PATH).json()
+    assert body["owner_note"] == help_.OWNER_NOTE and "Olive" not in str(body)
+    assert "owner_note" not in _client(db, OWNER).get(PATH).json()   # the owner side is not told about itself
+
+
+def test_an_owner_identity_redaction_gives_no_note_either():
+    db = _world()
+    db[hlg.COLLECTION].rows[0]["redactions"] = [help_.OWNER_IDENTITY]
+    assert "owner_note" not in _client(db, VET).get(PATH).json()

@@ -22,6 +22,7 @@ export default function HorseHelp({ horseId, className = "" }) {
   }, [horseId]);
   if (!data) return null;
   const items = data.items.filter((i) => text(i?.name));
+  const empty = items.length === 0 && !text(data.owner_note);
   const listId = `horse-help-list-${horseId}`;
   return (
     <div className={className} data-testid="horse-help">
@@ -31,7 +32,8 @@ export default function HorseHelp({ horseId, className = "" }) {
         <section id={listId} className="rounded-xl border border-equine-hairline bg-equine-card p-4 mt-2 space-y-2"
                  aria-label="Who to turn to for this horse" data-testid="horse-help-list">
           <h2 className="font-display text-xl">Who to turn to for {text(data.horse_name) || "this horse"}</h2>
-          {items.length === 0
+          {text(data.owner_note) && <p className="text-sm" data-testid="horse-help-owner-note">{text(data.owner_note)}</p>}
+          {empty
             ? <p className="text-sm text-equine-inkMuted" role="status">No care providers are recorded for this horse yet.</p>
             : <ul className="text-sm divide-y divide-equine-hairline">
                 {items.map((i, n) => (

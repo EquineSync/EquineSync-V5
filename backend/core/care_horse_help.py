@@ -23,7 +23,8 @@ email or address: whether those reach the owner side is undecided (Providers, 8 
 name or company that holds one (an "@" or a run of digits, core.participant_inbox.safe_name's rule) is not shown.
 Only current accounts are listed (core.barn_members.person_is_current): not a deleted, closed, suspended, pending or
 rejected one. A minor is never named here: a minor owner's verified guardians are listed instead, and when none
-stands, the owner is left out. The horse in a disabled barn answers 404 to everyone.
+stands, the owner is left out and the list says to contact the barn (``owner_note``; lead, 9 Nov 2026), so it never
+reads as if the horse had no owner. The horse in a disabled barn answers 404 to everyone.
 
 Behind ``CARE_HORSE_HELP_ENABLED``, off: the route is not mounted and the profile shows no Help.
 """
@@ -45,6 +46,7 @@ LABELS = {"owner": "Owner", "owner_guardian": "Owner's guardian", "trainer": "Tr
           "saddle_fitter": "Saddle fitter", "nutritionist": "Nutritionist", "other": "Care provider"}
 ROLE_KIND = {"veterinarian": "vet", "farrier": "farrier"}
 OWNER_IDENTITY = "owner_identity"
+OWNER_NOTE = "Contact the barn to reach this horse's owner."
 MAX_ROWS = 200
 
 
@@ -195,6 +197,7 @@ async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
 async def help_list(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     horse, reads_as, redactions = await _reader(db, user, horse_id)
     items: List[Dict[str, Any]] = []
+    owner_note = None
     if reads_as != "owner" and OWNER_IDENTITY not in redactions:
         owners = await _owners(db, horse)
         people = await _names(db, [uid for uid, _ in owners])
@@ -203,6 +206,8 @@ async def help_list(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
             if name:
                 kind = "owner_guardian" if as_guardian else "owner"
                 items.append({"kind": kind, "label": LABELS[kind], "name": name, "company": None})
+        if not items:   # nobody may be named (a minor owner with no standing guardian): say who to ask
+            owner_note = OWNER_NOTE
     # trainer_id first, as horse_moves, care_lifecycle and community_help read it (a move writes trainer_id).
     trainer_id = next((horse.get(f) for f in ("trainer_id", "trainer_user_id") if isinstance(horse.get(f), str)), None)
     from core import horse_ledger_grants as hlg
@@ -217,4 +222,5 @@ async def help_list(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
         p.pop("_uid")
     items.extend(sorted(providers, key=lambda p: (KINDS.index(p["kind"]) if p["kind"] in KINDS else len(KINDS),
                                                  p["name"].lower())))
-    return {"horse_id": horse["id"], "horse_name": horse.get("name"), "items": items}
+    return {"horse_id": horse["id"], "horse_name": horse.get("name"), "items": items,
+            **({"owner_note": owner_note} if owner_note else {})}
