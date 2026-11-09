@@ -141,7 +141,6 @@ _STEP_UP_ACCESS_CHANGE = {
     ("POST", "/api/admin/portal/users/{user_id}/reject"),
     ("POST", "/api/admin/portal/users/{user_id}/reactivate"),
     ("POST", "/api/admin/portal/facilities/{barn_id}/reenable"),
-    ("POST", "/api/admin/users/{user_id}/grant-facility-access"),
     ("POST", "/api/admin/review-queue/{user_id}/approve"),
     ("POST", "/api/admin/review-queue/{user_id}/reject"),
     # Founder decision, 25 Oct 2026: a provider credential decision changes the

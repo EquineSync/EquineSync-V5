@@ -257,3 +257,113 @@ def test_cr6_a_missing_horse_with_break_glass_on_is_recorded_before_the_404(glas
     assert r.status_code == 404, r.text
     rows = glass.by_action("admin.assist.read.horse")
     assert len(rows) == 1 and rows[0]["outcome"] == "not_found" and rows[0]["resource_id"] == "nope"
+
+
+# ---------------------------------------------------------------------------
+# CR-7: the reason and the reference travel in headers, not the URL (lead, 9 Nov):
+# a URL lands in uvicorn's access log, and a reason often names a person.
+# ---------------------------------------------------------------------------
+from urllib.parse import quote  # noqa: E402
+
+UNICODE_REASON = "Owner Zoë Ångström asked about her invoice"
+
+
+@pytest.mark.parametrize("path,target,scope", READS)
+def test_cr7_reason_and_case_ref_in_headers_are_decoded_and_recorded(store, views, path, target, scope):
+    r = _client().get(f"/api/admin/portal/assist/{path}/{target}",
+                      headers={"X-Assist-Reason": quote(UNICODE_REASON), "X-Assist-Case-Ref": quote("ST-1042")})
+    assert r.status_code == 200, r.text
+    row = store.by_action(f"admin.assist.read.{scope}")[0]
+    assert row["metadata"]["reason"] == UNICODE_REASON and row["metadata"]["case_ref"] == "ST-1042"
+
+
+def test_cr7_search_takes_its_reference_from_the_header(store, views):
+    r = _client().get("/api/admin/portal/assist/search", params={"q": "u1"},
+                      headers={"X-Assist-Case-Ref": quote("INC-5")})
+    assert r.status_code == 200, r.text
+    assert store.by_action("admin.assist.read.search")[0]["metadata"]["case_ref"] == "INC-5"
+
+
+@pytest.mark.parametrize("path,target,scope", READS)
+def test_cr7_the_header_wins_over_the_query(store, views, path, target, scope):
+    r = _client().get(f"/api/admin/portal/assist/{path}/{target}",
+                      params={"reason": "query reason text", "case_ref": "Q-1"},
+                      headers={"X-Assist-Reason": quote(REASON), "X-Assist-Case-Ref": quote("H-1")})
+    assert r.status_code == 200, r.text
+    meta = store.by_action(f"admin.assist.read.{scope}")[0]["metadata"]
+    assert meta["reason"] == REASON and meta["case_ref"] == "H-1"
+
+
+@pytest.mark.parametrize("headers,code", [
+    ({"X-Assist-Reason": "%FF%FE bad bytes"}, "assist_header_invalid"),
+    ({"X-Assist-Reason": quote(REASON), "X-Assist-Case-Ref": "%C3"}, "assist_header_invalid"),
+    ({"X-Assist-Reason": quote("abc")}, "assist_reason_required"),
+    ({"X-Assist-Reason": quote(REASON), "X-Assist-Case-Ref": quote("ST-‮1")}, "assist_case_ref_invalid"),
+])
+@pytest.mark.parametrize("path,target,scope", READS)
+def test_cr7_a_bad_header_is_refused_before_any_read(store, views, monkeypatch, path, target, scope, headers, code):
+    def must_not_run(*a, **k):
+        raise AssertionError("the record was read before the headers were checked")
+
+    for name in ("account_view", "horse_view", "facility_view"):
+        monkeypatch.setattr(assist_core, name, must_not_run)
+    r = _client().get(f"/api/admin/portal/assist/{path}/{target}", headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == code and store.rows == []
+
+
+def test_cr7_the_assist_screen_sends_headers_not_url_parameters():
+    page = (_HERE.parents[1] / "frontend" / "src" / "pages" / "admin" / "AdminAssist.jsx").read_text(encoding="utf-8")
+    assert '"X-Assist-Reason": encodeURIComponent(' in page and '"X-Assist-Case-Ref"' in page
+    assert "params: { reason" not in page and "case_ref:" not in page
+    assert "not a person's name" in page
+
+
+@pytest.mark.parametrize("path,target,scope", READS)
+def test_cr7_a_raw_non_ascii_header_is_refused_not_stored_mis_decoded(store, views, path, target, scope):
+    r = _client().get(f"/api/admin/portal/assist/{path}/{target}",
+                      headers={"X-Assist-Reason": UNICODE_REASON.encode("utf-8")})
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == "assist_header_invalid" and store.rows == []
+
+
+@pytest.mark.parametrize("bad", ["%FF", "ST-1".encode("utf-8") + "é".encode("utf-8")])
+def test_cr7_search_refuses_a_bad_reference_header(store, views, monkeypatch, bad):
+    def must_not_run(*a, **k):
+        raise AssertionError("the search ran before the header was checked")
+
+    monkeypatch.setattr(assist_core, "search_accounts", must_not_run)
+    r = _client().get("/api/admin/portal/assist/search", params={"q": "u1"}, headers={"X-Assist-Case-Ref": bad})
+    assert r.status_code == 422 and store.rows == []
+
+
+def test_cr8_monitoring_never_sends_the_assist_reason_reference_or_query():
+    from core import monitoring
+
+    def event():
+        return {"request": {"url": "https://api.example/api/admin/portal/assist/accounts/u1",
+                            "query_string": "reason=Owner%20Zoe&case_ref=ST-1",
+                            "headers": {"X-Assist-Reason": "Owner%20Zoe", "X-Assist-Case-Ref": "ST-1",
+                                        "Accept": "application/json"}}}
+
+    for hook in (monitoring._before_send, monitoring._before_send_transaction):
+        out = hook(event(), {})["request"]
+        assert out["headers"]["X-Assist-Reason"] == "[Filtered]" and out["headers"]["X-Assist-Case-Ref"] == "[Filtered]"
+        assert out["headers"]["Accept"] == "application/json"
+        assert out["query_string"] == "[Filtered]"
+        assert "Zoe" not in str(out)
+
+    # An error during an assist read keeps no frame variables (route locals, the raw ASGI scope).
+    frames = [{"module": "starlette.routing", "vars": {"scope": "{'headers': [(b'x-assist-reason', b'Owner%20Zoe')]}"}},
+              {"module": "routes.admin_portal.assist", "vars": {"why": "Owner Zoe", "reason_header": "Owner%20Zoe"}}]
+    err = event()
+    err["exception"] = {"values": [{"stacktrace": {"frames": frames}}]}
+    out = monitoring._before_send(err, {})
+    assert all("vars" not in f for f in out["exception"]["values"][0]["stacktrace"]["frames"])
+    assert "Zoe" not in str(out)
+    plain = {"request": {"url": "https://api.example/api/horses"},
+             "exception": {"values": [{"stacktrace": {"frames": [{"module": "routes.horses", "vars": {"x": 1}}]}}]}}
+    assert monitoring._before_send(plain, {})["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"] == {"x": 1}
+
+    other = {"request": {"url": "https://api.example/api/horses", "query_string": "page=2", "headers": {}}}
+    assert monitoring._before_send_transaction(other, {})["request"]["query_string"] == "page=2"

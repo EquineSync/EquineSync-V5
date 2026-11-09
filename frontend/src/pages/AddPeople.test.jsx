@@ -93,3 +93,60 @@ test("a resend the server proves saved nothing frees the page, says why, and rea
     .toEqual(["/editor-sources/workspace_invite_action", "/editor-sources/workspace_invite", "/invites"]);
   await waitFor(() => expect(screen.getByTestId("add-people-resend-inv1")).toBeEnabled());  // not held
 });
+
+// A completed action reads both editors' versions, then the list, and nothing after it, so the next action of either
+// kind is checked against the invitations shown. Each version read returns a new value, so a read after the list
+// would leave a base newer than the rows.
+const versionsThenList = (pending) => {
+  let n = 0; const reads = [];
+  api.get.mockImplementation(async (url) => {
+    if (url.startsWith("/editor-sources/")) { const v = `v${++n}`; reads.push([url, v]); return { data: { source_version: v } }; }
+    reads.push([url]); return { data: url === "/invites" ? pending : [] };
+  });
+  return reads;
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("a completed resend reads both versions before the list, and the next action is checked against them", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id: "barn" };
+  const reads = versionsThenList([{ id: "inv1", email: "owner@example.com", role: "horse_owner", status: "pending" }]);
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId("add-people-resend-inv1")).toBeEnabled());
+  await waitFor(() => expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  reads.length = 0;
+  await userEvent.click(screen.getByTestId("add-people-resend-inv1"));
+  await waitFor(() => expect(reads.map(([u]) => u)).toContain("/invites"));
+  await settle();
+  expect(reads.map(([u]) => u)).toEqual(["/editor-sources/workspace_invite_action", "/editor-sources/workspace_invite", "/invites"]);
+  const [[, action]] = reads;
+  const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+  await waitFor(() => expect(screen.getByTestId("add-people-revoke-inv1")).toBeEnabled());
+  reads.length = 0;
+  await userEvent.click(screen.getByTestId("add-people-revoke-inv1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].base_version).toBe(action);  // the action version read before the list
+  await waitFor(() => expect(reads.map(([u]) => u)).toContain("/invites"));
+  await settle();
+  const [, [, create]] = reads;  // the revoke's own success: action version, create version, list
+  await userEvent.type(screen.getByTestId("add-people-email"), "new@example.com");
+  await waitFor(() => expect(screen.getByTestId("add-people-send")).toBeEnabled());
+  await userEvent.click(screen.getByTestId("add-people-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[2][0]).toBe("/editor-commands/workspace_invite/create");
+  expect(api.post.mock.calls[2][1].base_version).toBe(create);  // the create version read before the list
+
+  confirm.mockRestore();
+});
+
+test("a completed invitation reads both versions before the list, and nothing after it", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id: "barn" };
+  const reads = versionsThenList([]);
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  await userEvent.type(screen.getByTestId("add-people-email"), "new@example.com");
+  reads.length = 0;
+  await userEvent.click(screen.getByTestId("add-people-send"));
+  await waitFor(() => expect(reads.map(([u]) => u)).toContain("/invites"));
+  await settle();
+  expect(reads.map(([u]) => u)).toEqual(["/editor-sources/workspace_invite", "/editor-sources/workspace_invite_action", "/invites"]);
+});

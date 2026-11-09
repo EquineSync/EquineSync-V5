@@ -1,12 +1,11 @@
 """Phase 15.E — Platform-admin Billing Dashboard tests.
 
-Covers the 6 endpoints in `routes/admin_billing.py`:
+Covers the billing endpoints in `routes/admin_billing.py`:
   - GET  /admin/billing/overview                            (headline metrics)
   - GET  /admin/billing/subscriptions                       (paginated list)
   - GET  /admin/billing/subscriptions/{id}                  (drill-in)
   - GET  /admin/billing/stuck-events                        (webhook stuck list)
   - GET  /admin/billing/stuck-emails                        (email permanent_failure)
-  - POST /admin/users/{user_id}/grant-facility-access       (role-elevation)
 
 Auth: every endpoint must reject non-admins (403) and accept `admin:access`.
 """
@@ -142,8 +141,6 @@ def test_every_endpoint_rejects_barn_manager(db):
         ("GET",  "/admin/billing/subscriptions/whatever", None),
         ("GET",  "/admin/billing/stuck-events", None),
         ("GET",  "/admin/billing/stuck-emails", None),
-        ("POST", "/admin/users/whatever/grant-facility-access",
-                  {"barn_id": "primary"}),
     ]
     for method, path, body in paths:
         if method == "GET":
@@ -431,160 +428,6 @@ def test_stuck_emails_only_returns_permanent_failure(db):
         assert "payment_failed" not in keys
     finally:
         db.subscription_email_log.delete_many({"subscription_id": sid})
-
-
-# ---------------------------------------------------------------------------
-# Role-elevation
-# ---------------------------------------------------------------------------
-
-def test_grant_facility_access_requires_approved_status(db):
-    """Decision #2a — must be approved first; pending_review rejected with 409."""
-    admin_tok, _ = _mint_user(db, "admin")
-    _, target_id = _mint_user(db, "barn_owner",
-                              role_status="pending_review")
-    r = requests.post(
-        f"{API}/admin/users/{target_id}/grant-facility-access",
-        json={"barn_id": "primary"},
-        headers=_h(admin_tok), timeout=15)
-    assert r.status_code == 409, r.text
-    assert "approved" in r.text.lower()
-
-
-def test_grant_facility_access_pick_existing_barn(db):
-    admin_tok, _ = _mint_user(db, "admin")
-    _, target_id = _mint_user(db, "barn_owner",
-                              role_status="approved")
-    # Seed an existing barn
-    bid = f"barn_15e_{uuid.uuid4().hex[:6]}"
-    db.barns.insert_one({"id": bid, "name": "Existing Barn",
-                         "created_at": _iso(_now())})
-
-    r = requests.post(
-        f"{API}/admin/users/{target_id}/grant-facility-access",
-        json={"barn_id": bid},
-        headers=_h(admin_tok), timeout=15)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["from_role"] == "barn_owner"
-    assert body["to_role"] == "barn_manager"
-    assert body["barn_id"] == bid
-    assert body["created_barn"] is False
-
-    # User row reflects the change
-    u = db.users.find_one({"id": target_id})
-    assert u["role"] == "barn_manager"
-    assert u["barn_id"] == bid
-
-    # Audit row written with minimal metadata, no PII
-    audit = db.audit_log.find_one(
-        {"action": "admin.grant_facility_access", "resource_id": target_id},
-        sort=[("ts", -1)])
-    assert audit is not None, "audit row was not written"
-    meta = audit.get("metadata", {})
-    assert meta.get("from_role") == "barn_owner"
-    assert meta.get("to_role") == "barn_manager"
-    assert meta.get("barn_id") == bid
-    assert meta.get("created_barn") is False
-    # Guardrail — must NOT include email/name values.
-    for forbidden_key in ("email", "name", "full_name", "phone"):
-        assert forbidden_key not in meta, \
-            f"metadata leaked {forbidden_key!r}"
-
-
-def test_grant_facility_access_create_new_barn(db):
-    admin_tok, _ = _mint_user(db, "admin")
-    _, target_id = _mint_user(db, "trainer", role_status="approved")
-    r = requests.post(
-        f"{API}/admin/users/{target_id}/grant-facility-access",
-        json={"create_new_barn": True, "new_barn_name": "Wild Acres Stables"},
-        headers=_h(admin_tok), timeout=15)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body["created_barn"] is True
-    new_bid = body["barn_id"]
-    assert new_bid.startswith("barn_")
-    # Confirm the barn row exists
-    barn = db.barns.find_one({"id": new_bid})
-    assert barn is not None
-    assert barn["name"] == "Wild Acres Stables"
-    db.barns.delete_one({"id": new_bid})
-
-
-def test_grant_facility_access_rejects_bad_body(db):
-    admin_tok, _ = _mint_user(db, "admin")
-    _, target_id = _mint_user(db, "barn_owner", role_status="approved")
-
-    # Neither barn_id nor create_new_barn
-    r = requests.post(
-        f"{API}/admin/users/{target_id}/grant-facility-access",
-        json={}, headers=_h(admin_tok), timeout=15)
-    assert r.status_code == 400, r.text
-
-    # Both at once
-    r = requests.post(
-        f"{API}/admin/users/{target_id}/grant-facility-access",
-        json={"barn_id": "primary", "create_new_barn": True},
-        headers=_h(admin_tok), timeout=15)
-    assert r.status_code == 400, r.text
-
-    # create_new_barn without name
-    r = requests.post(
-        f"{API}/admin/users/{target_id}/grant-facility-access",
-        json={"create_new_barn": True, "new_barn_name": "   "},
-        headers=_h(admin_tok), timeout=15)
-    assert r.status_code == 400, r.text
-
-
-def test_grant_facility_access_idempotent_for_already_elevated_user(db):
-    admin_tok, _ = _mint_user(db, "admin")
-    _, target_id = _mint_user(db, "barn_manager",
-                              role_status="approved", barn_id="primary")
-    # Already barn_manager with a barn — should noop.
-    r = requests.post(
-        f"{API}/admin/users/{target_id}/grant-facility-access",
-        json={"barn_id": "primary"},
-        headers=_h(admin_tok), timeout=15)
-    assert r.status_code == 200, r.text
-    body = r.json()
-    assert body.get("noop") is True
-    assert body["from_role"] == "barn_manager"
-    assert body["to_role"] == "barn_manager"
-
-
-def test_grant_facility_access_404_when_barn_missing(db):
-    admin_tok, _ = _mint_user(db, "admin")
-    _, target_id = _mint_user(db, "barn_owner", role_status="approved")
-    r = requests.post(
-        f"{API}/admin/users/{target_id}/grant-facility-access",
-        json={"barn_id": "barn_15e_does_not_exist"},
-        headers=_h(admin_tok), timeout=15)
-    assert r.status_code == 404, r.text
-
-
-# ---------------------------------------------------------------------------
-# Round-2 review fixes — locked here so they cannot regress
-# ---------------------------------------------------------------------------
-
-def test_grant_facility_access_rejects_horse_owner_and_rider(db):
-    """Round-2 blocker #1: an admin curl could previously promote any
-    approved user to `barn_manager`. The backend now allowlists eligible
-    roles (`barn_owner`, `trainer`, `service_provider`, plus `barn_manager`
-    for idempotent no-op only). Locking the allowlist with explicit
-    rejections for non-facility roles."""
-    admin_tok, _ = _mint_user(db, "admin")
-    for ineligible_role in ("horse_owner", "rider"):
-        _, target_id = _mint_user(db, ineligible_role,
-                                  role_status="approved")
-        r = requests.post(
-            f"{API}/admin/users/{target_id}/grant-facility-access",
-            json={"barn_id": "primary"},
-            headers=_h(admin_tok), timeout=15)
-        assert r.status_code == 409, \
-            f"role={ineligible_role}: expected 409, got {r.status_code} {r.text}"
-        assert "not eligible" in r.text.lower(), r.text
-        # Confirm the user was NOT mutated.
-        u = db.users.find_one({"id": target_id})
-        assert u["role"] == ineligible_role, "role must remain unchanged"
 
 
 def test_overview_mrr_falls_back_to_plan_catalog_when_amount_cents_missing(db):

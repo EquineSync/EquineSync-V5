@@ -90,13 +90,13 @@ export default function Horses() {
       />
 
       {horses.length > 0 && (
-        <Card hover={false} className="mb-6 !py-3 flex items-center gap-3">
+        <Card hover={false} className="mb-6 !py-3 flex items-center gap-3 !border-equine-field">
           <Search strokeWidth={1.5} className="w-4 h-4 text-equine-inkMuted" />
           <input
             placeholder="Search by name, breed, discipline…"
             value={q} onChange={(e) => setQ(e.target.value)}
             data-testid="horse-search"
-            className="flex-1 bg-transparent outline-none text-equine-ivory placeholder:text-equine-inkMuted py-1"
+            className="flex-1 border-0 bg-transparent outline-none text-equine-ivory placeholder:text-equine-inkMuted px-0 py-1"
           />
         </Card>
       )}

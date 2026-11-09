@@ -7,6 +7,7 @@ import pytest
 
 from core import horse_ledger_grants as hlg
 from core import privileged_session
+from core import provider_succession as ps
 from core.auth import create_token
 
 BARN, OTHER_BARN = "su-barn", "su-barn-2"
@@ -268,11 +269,19 @@ def test_only_the_owners_own_grant_counts_as_already_given_and_the_successor_is_
     assert told and "Bella" in told["title"]
 
 
-def test_a_successor_who_owns_the_horse_gets_no_request_for_it(client, isolated_app_database, enabled):
+def test_a_successor_who_owns_the_horse_gets_no_request_for_it_and_is_told_as_its_owner(client, isolated_app_database,
+                                                                                         enabled):
+    # Lead ruling (9 Nov 2026): no owner loses a provider's access to their horse without being told. Here the
+    # successor owns Duke alone, so they're the one told, before the date, as an owner.
     db = seed(isolated_app_database)
     db.horses.update_one({"id": "su-h2"}, {"$set": {"owner_id": NEXT}})
     made = handover(client).json()
     assert made["requests"] == 1 and db.provider_succession_requests.count_documents({"horse_id": "su-h2"}) == 0
+    [told] = _named(db, NEXT, ps.OWNED_NOTICE)
+    assert told["subject_horse_ids"] == ["su-h2"] and told["title"].endswith("Su-Vet is leaving")
+    assert "won't hand Duke to you, as you own it" in told["summary"] and "under Ledger access" in told["summary"]
+    assert told["link"] == "/owner/horses/su-h2" and told["link_label"] == "Open horse"
+    assert _named(db, OWNER2, ps.OWNED_NOTICE) == [] and _named(db, OWNER, ps.OWNED_NOTICE) == []
 
 
 def test_a_slow_accept_never_overwrites_a_claim_another_retook(
@@ -854,7 +863,8 @@ def test_the_read_says_who_can_answer_by_the_checks_deciding_applies(client, fam
     assert decide(client, "su-teen", rid).status_code == 403
     family.horses.update_one({"id": "su-h1"}, {"$addToSet": {"secondary_owner_ids": NEXT}})   # the successor bought in
     theirs = _row(client, NEXT, rid)
-    assert theirs["can_decide"] is False and "Another owner decides" in theirs["cannot_decide_reason"]
+    assert theirs["can_decide"] is False and theirs["cannot_decide_reason"] == ps.SUCCESSOR_REFUSAL
+    assert "Another owner" not in ps.SUCCESSOR_REFUSAL and "can't decide this handover yourself" in ps.SUCCESSOR_REFUSAL
     assert decide(client, NEXT, rid).status_code == 409
     assert decide(client, OWNER, rid, "decline").status_code == 200
     decided = _row(client, OWNER, rid)
@@ -982,6 +992,13 @@ def test_a_successor_who_owns_the_horse_on_an_owner_record_gets_no_request_for_i
     assert db.provider_succession_requests.count_documents({"horse_id": "su-h1"}) == 0
     for uid in (NEXT, OWNER):
         assert [n for n in _named(db, uid, "provider_succession.requested") if "su-h1" in n["subject_horse_ids"]] == []
+    # Every owner is told, before the date, that Bella's provider leaves and isn't replaced: the successor too, as an
+    # owner (no owner loses a provider's access without being told).
+    [told] = _named(db, OWNER, ps.OWNED_NOTICE)
+    assert told["subject_horse_ids"] == ["su-h1"] and "won't hand Bella to the co-owner they named" in told["summary"]
+    [theirs] = _named(db, NEXT, ps.OWNED_NOTICE)
+    assert "won't hand Bella to you, as you own it" in theirs["summary"]
+    assert _named(db, OWNER2, ps.OWNED_NOTICE) == []
 
 
 def test_the_successors_notice_keeps_a_hidden_owner_hidden(client, isolated_app_database, enabled):
@@ -1871,3 +1888,140 @@ def test_a_paying_account_link_alone_isnt_owning_so_they_can_be_handed_it(client
     db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
     assert handover(client).json()["requests"] == 2
     assert decide(client, OWNER, _bella(client)["id"]).status_code == 200
+
+
+# --- a successor who owns the horse, with naming on (lead ruling, 9 Nov 2026) ---------------------------------
+
+def _third_provider(db, uid="su-third"):
+    db.users.insert_one({"id": uid, "barn_id": OTHER_BARN, "role": "farrier", "full_name": "Su-Third",
+                         "email": uid + "@example.invalid", "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+    db.account_memberships.insert_one({"id": f"m-{uid}", "user_id": uid, "account_id": OTHER_BARN, "barn_id": OTHER_BARN,
+                                       "account_type": "facility", "role": "farrier", "role_status": "active",
+                                       "membership_status": "active"})
+    return uid
+
+
+def test_with_naming_on_the_other_owners_name_a_provider_for_a_horse_the_successor_co_owns(client, isolated_app_database,
+                                                                                          naming):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "su-rec", "barn_id": BARN, "user_id": NEXT})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
+    made = handover(client).json()
+    assert made["requests"] == 2 and sorted(made["requested_horse_ids"]) == ["su-h1", "su-h2"]
+    row = db.provider_succession_requests.find_one({"horse_id": "su-h1"})
+    assert row["successor_user_id"] is None and row["successor_name"] is None and row["expires_at"] is None
+    assert db.provider_succession_requests.find_one({"horse_id": "su-h2"})["successor_user_id"] == NEXT   # Duke as before
+    [mine] = requests_for(client, OWNER)
+    assert mine["needs_name"] is True and mine["can_name"] is True and mine["can_accept"] is False
+    [told] = [n for n in _named(db, OWNER, "provider_succession.name_requested") if n["subject_horse_ids"] == ["su-h1"]]
+    assert "won't hand Bella to the co-owner they named" in told["summary"] and "now or later" in told["summary"]
+    assert "hasn't named anyone" not in told["summary"]                              # they did name someone
+    assert told["link"] == "/owner/horses/su-h1#provider-handover"
+    [told_them] = _named(db, NEXT, "provider_succession.name_requested")             # told as an owner, too
+    assert "won't hand Bella to you, as you own it" in told_them["summary"]
+    [theirs] = [r for r in requests_for(client, NEXT) if r["horse_id"] == "su-h1"]   # an owner's page shows it, as any owner's
+    assert theirs["needs_name"] is True and theirs["successor_name"] is None
+    # The page says why, per reader, and never carries the successor's id.
+    assert (theirs["not_handed_as"], theirs["named_you"]) == ("owner", True)
+    assert (mine["not_handed_as"], mine["named_you"]) == ("owner", False) and NEXT not in str(mine)
+    assert db.notifications.count_documents({"event_type": ps.OWNED_NOTICE}) == 0    # asked, so not also just told
+    other = _third_provider(db)
+    assert name_one(client, OWNER, mine["id"], NEXT).status_code == 409              # still an owner, still not its provider
+    done = name_one(client, OWNER, mine["id"], other)
+    assert done.status_code == 200, done.text
+    assert db.horse_access_grants.find_one({"grantee_user_id": other, "horse_id": "su-h1"})["status"] == "active"
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 0
+
+
+def test_with_naming_on_a_successor_who_owns_the_horse_alone_is_asked_as_its_owner(client, isolated_app_database, naming):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h2"}, {"$set": {"owner_id": NEXT}})
+    handover(client)
+    row = db.provider_succession_requests.find_one({"horse_id": "su-h2"})
+    assert row["successor_user_id"] is None and row["expires_at"] is None
+    [told] = _named(db, NEXT, "provider_succession.name_requested")
+    assert told["subject_horse_ids"] == ["su-h2"] and "won't hand Duke to you, as you own it" in told["summary"]
+    rows = client.get("/api/notifications", headers=h(NEXT)).json()
+    rows = rows.get("items", rows) if isinstance(rows, dict) else rows
+    assert [n.get("action_needed") for n in rows if n.get("event_type") == "provider_succession.name_requested"] == [True]
+    [duke] = [r for r in requests_for(client, NEXT) if r["horse_id"] == "su-h2"]
+    assert duke["can_name"] is True
+    assert name_one(client, NEXT, duke["id"], NEXT).status_code in (409, 422)         # never themself
+    assert name_one(client, NEXT, duke["id"], _third_provider(db)).status_code == 200
+
+
+def test_when_the_date_comes_the_departing_provider_is_told_what_owners_can_still_do_per_horse(
+        client, isolated_app_database, naming, staff):
+    db = seed(isolated_app_database)
+    db.owners.insert_one({"id": "su-rec", "barn_id": BARN, "user_id": NEXT})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": ["su-rec"]}})
+    handover(client, handover_on=today())
+    assert run(client)["handed_over"] == 1
+    [told] = _named(db, VET, "provider_succession.handed_over")
+    assert "Owners can still accept Su-Next." in told["summary"]                     # Duke names them
+    assert "Where nobody is named, owners can still name a new provider." in told["summary"]   # Bella names nobody
+
+
+def _guardian_vet_alone(db, monkeypatch):
+    """The minor owns Bella alone and her only guardian is a vet: the one person who decides for it."""
+    monkeypatch.setitem(ROLES, "su-mum", ("veterinarian", BARN))
+    db.users.update_one({"id": "su-mum"}, {"$set": {"role": "veterinarian"}})
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": "su-teen", "secondary_owner_ids": []}})
+
+
+@pytest.mark.parametrize("switches", ["succession", "succession,succession_naming"])
+def test_a_successor_who_is_the_only_one_deciding_isnt_handed_it_and_is_told(client, family, monkeypatch, switches):
+    # They couldn't accept their own handover, so a request naming them would only expire while the access ends.
+    monkeypatch.setenv("PROVIDER_FEATURES", switches)
+    db = family
+    _guardian_vet_alone(db, monkeypatch)
+    assert handover(client, successor_user_id="su-mum").status_code == 201
+    row = db.provider_succession_requests.find_one({"horse_id": "su-h1"})
+    if "naming" in switches:
+        assert row["successor_user_id"] is None and row["expires_at"] is None
+        [told] = _named(db, "su-mum", "provider_succession.name_requested")
+    else:
+        assert row is None
+        [told] = _named(db, "su-mum", ps.OWNED_NOTICE)
+    assert "won't hand Bella to you, as you decide for it" in told["summary"]
+    assert db.notifications.count_documents({"user_id": "su-teen"}) == 0          # never the minor
+    if "naming" in switches:   # the minor owner's page: told why, without being told the guardian is a co-owner
+        [hers] = [r for r in requests_for(client, "su-teen") if r["horse_id"] == "su-h1"]
+        assert (hers["not_handed_as"], hers["named_you"]) == ("decider", False)
+        [mums] = [r for r in requests_for(client, "su-mum") if r["horse_id"] == "su-h1"]
+        assert (mums["not_handed_as"], mums["named_you"]) == ("decider", True)
+
+
+def test_the_date_message_doesnt_promise_an_accept_while_an_owner_is_naming(client, isolated_app_database, naming, staff):
+    db = seed(isolated_app_database)
+    unnamed(client, handover_on=today())
+    other = _third_provider(db)
+    # Bella mid-naming, exactly as name() claims it; Duke still names nobody.
+    db.provider_succession_requests.update_one({"horse_id": "su-h1"}, {"$set": {
+        "successor_user_id": other, "successor_name": "Su-Third", "named_by": OWNER, "status": "accepting",
+        "named_at": datetime.now(timezone.utc).isoformat(), "claimed_at": datetime.now(timezone.utc).isoformat()}})
+    run(client)
+    [told] = _named(db, VET, "provider_succession.handed_over")
+    assert "can still accept" not in told["summary"] and "Owners can still name a new provider." in told["summary"]
+
+
+def test_a_successor_selling_their_share_doesnt_end_the_other_owners_request(client, isolated_app_database, naming):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": NEXT, "secondary_owner_ids": [OWNER]}})
+    handover(client)
+    row = db.provider_succession_requests.find_one({"horse_id": "su-h1"})
+    assert row["owner_user_id"] == OWNER and row["successor_user_id"] is None       # asked: an owner who isn't them
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": OWNER, "secondary_owner_ids": []}})   # NEXT sells out
+    [bella] = [r for r in requests_for(client, OWNER) if r["horse_id"] == "su-h1"]
+    assert bella["status"] == "pending" and bella["can_name"] is True
+
+
+def test_the_date_message_promises_naming_only_while_naming_is_on(client, isolated_app_database, naming, staff,
+                                                                   monkeypatch):
+    db = seed(isolated_app_database)
+    unnamed(client, handover_on=today())
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession")                          # naming switched off since
+    run(client)
+    [told] = _named(db, VET, "provider_succession.handed_over")
+    assert "ended on" in told["summary"] and "can still name" not in told["summary"]

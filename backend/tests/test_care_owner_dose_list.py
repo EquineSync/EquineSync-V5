@@ -317,3 +317,70 @@ def test_a_removed_custodian_and_another_barn_get_404():
     assert _client(db, REMOVED_TRAINER).get(PATH).status_code == 404
     outsider = {**MANAGER, "id": "mgr-9", "barn_id": "barn-2"}
     assert _client(db, outsider).get(PATH).status_code == 404
+
+
+
+# ---------------- supplements given at feed time (lead, 8 Nov 2026) ----------------
+
+FEED = {"meal": "morning", "supplements": "1 scoop biotin", "hay_lbs": 10}
+
+
+def test_a_feed_that_named_supplements_lists_them_with_the_feed_and_who_recorded_it():
+    db = _world()
+    _dose(db, "feed-1", category="feed", payload=dict(FEED), notes="Ate it all")
+    row = _items(db, OWNER)["feed-1"]
+    assert row["kind"] == "supplement" and row["medication"] == "1 scoop biotin" and row["with_feed"] == "morning"
+    assert row["dose"] is None and row["outcome"] == "done" and row["notes"] == "Ate it all"
+    assert row["given_by"] == {"name": "Gina Groom", "profile_type": "Groom"}
+
+
+def test_a_feed_with_no_supplements_is_not_listed_and_a_skipped_one_says_so():
+    db = _world()
+    _dose(db, "plain", category="feed", payload={"meal": "evening", "hay_lbs": 10})
+    _dose(db, "blank", category="feed", payload={"meal": "evening", "supplements": "   "})
+    _dose(db, "skipped", category="feed", outcome="skipped", payload=dict(FEED))
+    rows = _items(db, OWNER)
+    assert "plain" not in rows and "blank" not in rows
+    assert rows["skipped"]["outcome"] == "skipped" and rows["skipped"]["kind"] == "supplement"
+
+
+def test_medication_rows_say_they_are_medication():
+    assert _items(_world("c1"), OWNER)["c1"]["kind"] == "medication"
+
+
+def test_a_vet_who_owns_through_an_owner_record_reads_it_as_its_owner():
+    db = _world()
+    db.horses.rows[0]["primary_owner_id"] = "own-rec-1"
+    db.owners.rows.append({"id": "own-rec-1", "barn_id": "barn-1", "user_id": "vet-7"})
+    vet = {"id": "vet-7", "role": "vet", "barn_id": "barn-1", "full_name": "Vic Vet"}
+    db.users.rows.append(dict(vet))
+    _dose(db, "c1", outcome="refused", reason="PRIVATE reason", notes="PRIVATE legacy")
+    row = _items(db, vet)["c1"]
+    assert row["outcome"] == "refused" and "PRIVATE" not in str(row)   # as its owner, not as staff
+
+
+
+def test_the_owner_side_reads_a_supplements_text_only_on_a_given_feed():
+    db = _world()
+    _dose(db, "given", category="feed", payload=dict(FEED))
+    _dose(db, "skipped", category="feed", outcome="skipped", payload={**FEED, "supplements": "PRIVATE barn stock"})
+    _dose(db, "part", category="feed", outcome="partial", event_type="task.partial_recorded",
+          payload={**FEED, "supplements": "PRIVATE barn stock"})
+    rows = _items(db, OWNER)
+    assert rows["given"]["medication"] == "1 scoop biotin"
+    assert rows["skipped"]["medication"] == rows["part"]["medication"] == "Supplements" and "PRIVATE" not in str(rows)
+    assert _items(db, MANAGER)["skipped"]["medication"] == "PRIVATE barn stock"   # staff read it
+
+
+def test_supplements_named_as_a_list_are_joined():
+    db = _world()
+    _dose(db, "listed", category="feed", payload={"meal": "midday", "supplements": ["Biotin", " ", "Electrolytes", 3]})
+    assert _items(db, OWNER)["listed"]["medication"] == "Biotin, Electrolytes"
+
+
+def test_a_blank_feed_at_the_page_edge_does_not_say_more():
+    db = _world()
+    _dose(db, "dose", hours_ago=1)
+    _dose(db, "blank", category="feed", hours_ago=2, payload={"meal": "evening", "supplements": "   "})
+    page = _client(db, OWNER).get(PATH, params={"limit": 1}).json()
+    assert [r["id"] for r in page["items"]] == ["dose"] and "more" not in page

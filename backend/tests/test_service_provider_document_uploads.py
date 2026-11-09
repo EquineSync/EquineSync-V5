@@ -116,6 +116,7 @@ def verified():
 
 PROVIDER = _provider(PREMIUM, subscription_status="active", full_name="Dr. Vale")
 OTHER_PROVIDER = {"id": "prov-2", "role": "veterinarian", "barn_id": "barn-1", "email": "other@example.test",
+                  "email_verified": True,   # a vet whose inbox is proven (core.config.inbox_proven)
                   "membership_tier": PREMIUM, "subscription_status": "active"}
 ADMIN = {"id": "admin-1", "role": "admin", "barn_id": "barn-1", "full_name": "Ada"}
 ADMIN_B2 = {"id": "admin-2", "role": "admin", "barn_id": "barn-2"}

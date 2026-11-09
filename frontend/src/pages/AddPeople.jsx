@@ -37,10 +37,12 @@ export default function AddPeople() {
   const blank = { full_name: "", email: "", role: "horse_owner", message: "" };
   const [form, setForm] = useState(blank);
   const [invites, setInvites] = useState([]);
+  // A completed action reads every editor's version before the list (the hook reads its own first), so neither base is
+  // newer than the invitations shown: a change landing in between is refused, never acted on unseen.
   const editor = useWorkspaceEditor({ adapter: "workspace_invite", form, setForm, emptyForm: blank, label: "Invite a person",
-    onLock: () => setInvites([]), onSuccess: async result => { toast.success(`Invitation prepared · email ${result.mail_status || "status unavailable"}`); await load(); } });
+    onLock: () => setInvites([]), onSuccess: async result => { toast.success(`Invitation prepared · email ${result.mail_status || "status unavailable"}`); await actionEditor.refreshSource(); await load(); } });
   const [actionForm, setActionForm] = useState({target_id:""});
-  const actionEditor = useWorkspaceEditor({ adapter: "workspace_invite_action", form: actionForm, setForm: setActionForm, emptyForm: {target_id:""}, label: "Invitation action", onSuccess: async () => { await load(); await editor.refreshSource(); },
+  const actionEditor = useWorkspaceEditor({ adapter: "workspace_invite_action", form: actionForm, setForm: setActionForm, emptyForm: {target_id:""}, label: "Invitation action", onSuccess: async () => { await editor.refreshSource(); await load(); },
     // Released (nothing was saved), usually because the list changed: read both editors' versions, then the list, so
     // the next action of either kind works from what is shown.
     onRejected: async () => { await actionEditor.refreshSource(); await editor.refreshSource(); await load(); } });
@@ -53,7 +55,6 @@ export default function AddPeople() {
   const send = async e => {
     e.preventDefault();
     await editor.execute("create", {full_name:form.full_name.trim() || null,email:form.email.trim(),role:form.role,message:form.message.trim() || null});
-    await actionEditor.refreshSource();
   };
   const resend = async inv => { await actionEditor.execute("resend", {target_id:inv.id}); };
   const revoke = async inv => {

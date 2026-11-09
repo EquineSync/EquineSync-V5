@@ -73,7 +73,6 @@ CROSS_BARN_ROUTES = [
     ("get", "/api/admin/billing/stuck-events", None),
     ("get", "/api/admin/billing/stuck-emails", None),
     ("get", "/api/admin/barns", None),
-    ("post", "/api/admin/users/u-1/grant-facility-access", {"reason": "test"}),
     ("post", "/api/admin/subscriptions/email-pass", None),
     ("get", "/api/admin/review-queue", None),
     ("get", "/api/admin/review-queue/history", None),
@@ -119,7 +118,6 @@ def test_tenant_reset_is_the_super_admins_and_is_refused_in_production(monkeypat
 
 def test_billing_reads_open_to_platform_billing_roles():
     assert _client(BILLING).get("/api/admin/billing/stuck-emails").status_code == 200
-    assert _client(SUPPORT).post("/api/admin/users/u-1/grant-facility-access", json={"reason": "t"}).status_code == 403
 
 
 # ---- A0: pending and rejected accounts ------------------------------------

@@ -2428,7 +2428,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if reader is None and not barn_scope.is_barn_staff(user):
             # Another role the check gate admits (vet, staff): the list is the owner's page and the barn's, so they
             # read it only as the horse's owner.
-            if not fd08.is_owner_of(user, horse):
+            from core.care_item_instructions import speaks_for_horse   # owner records and guardians too (lead, 9 Nov)
+            if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
                 raise HTTPException(403, "The medication list is for the horse's owner and the barn's staff.")
             reader = "owner"
         page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, days=days, limit=limit)
@@ -2597,10 +2598,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "action": au.get("action"),
                            "field_paths": au.get("field_paths") or [],
                            "actor_user_id": au.get("actor_user_id")})
+        from core import provider_visits as _pv   # 14a: who made the visit and their practice, switch on
+        named = _pv.attribution_enabled()
         for v in visits:
             merged.append({"entry_type": "provider_visit", "ts": _ts(v, "completed_at"), "id": v["id"],
                            "visit_id": v.get("visit_id"), **_visit_facts(v),
                            "provider_name": v.get("provider_name"),
+                           **({"attribution": _pv.attribution(v)} if named else {}),
                            "shared_words": _visit_words(v)})  # only what the owner approved for this version
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]
@@ -2666,6 +2670,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def _rider_guardian(user, horse) -> bool:
         """A rider who is a known minor owner's guardian: leasing or riding the horse is not enough."""
         return (user.get("role") or "").strip().lower() == "rider" and await _is_known_guardian_for(user, horse)
+
+    async def _reads_as_owner(user, horse) -> bool:
+        """Founder 14d: the owner, or a guardian acting for a minor owner. A lessee, staff or a payer is not."""
+        from core import authorship   # one rule with the care lists (core/authorship.reads_as_owner)
+        return await authorship.reads_as_owner(db, user, horse)
 
     async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
@@ -2848,11 +2857,19 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
         here = barns_rows(horse)   # what the horse's current barn holds, as on the staff ledger
         keep = horse.get("barn_id")
-        meds = without_author(await db.medications.find(here, {"_id": 0}).to_list(200), keep_barn=keep)
+        meds = await db.medications.find(here, {"_id": 0}).to_list(200)
         med_logs = await _medication_logs(user, horse)
-        vet_records = without_author(await db.vet_records.find(here, {"_id": 0}).sort("date", -1).to_list(20), keep_barn=keep)
-        injuries = without_author(await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50),
-                                  keep_barn=keep)
+        vet_records = await db.vet_records.find(here, {"_id": 0}).sort("date", -1).to_list(20)
+        injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
+        # 14d: the owner reads who recorded each entry, including at a barn the horse has left. Only the owner side: a
+        # manager's preview of this page is the current barn's staff, and a lessee isn't the owner.
+        from core import authorship
+        if authorship.historical_attribution_on() and await _reads_as_owner(user, horse):
+            meds = await authorship.with_attribution(db, "medications", horse_id, meds, keep_barn=keep)
+            vet_records = await authorship.with_attribution(db, "vet_records", horse_id, vet_records, keep_barn=keep)
+            injuries = await authorship.with_attribution(db, "injuries", horse_id, injuries, keep_barn=keep)
+        else:
+            meds, vet_records, injuries = (without_author(rows, keep_barn=keep) for rows in (meds, vet_records, injuries))
         wellness = await db.wellness.find(here, {"_id": 0}).sort("created_at", -1).to_list(10)
         visible_sections = {
             "identity": _build_identity(horse, False),
