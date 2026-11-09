@@ -37,6 +37,7 @@ same id returns the record already written.
 """
 from __future__ import annotations
 
+import logging
 import re
 import uuid
 from datetime import date, datetime, timedelta, timezone
@@ -69,6 +70,52 @@ _OPERATION = re.compile(r"^[A-Za-z0-9_-]{8,80}$")
 
 def enabled(env=None) -> bool:
     return provider_features.enabled(FEATURE, env)
+
+
+# Founder 14a (9 Nov 2026): every visit row an authorized reader sees names the provider and their practice, as they
+# were when the visit was made. Written always (as core/authorship); shown only with this switch on.
+ATTRIBUTION_FEATURE = "visit_attribution"
+log = logging.getLogger(__name__)
+
+
+def attribution_enabled(env=None) -> bool:
+    return provider_features.enabled(ATTRIBUTION_FEATURE, env)
+
+
+async def practice_name(db, user: Dict[str, Any]) -> Optional[str]:
+    """The practice a provider records a visit for, as they say it: their one active practice membership's name, else
+    their branding's business name. Several memberships name no practice, since a visit doesn't say which one. Never an
+    email address or phone number. A label: a failed read records none and never stops the visit."""
+    from core import provider_branding, provider_practices as practices
+    from core.participant_inbox import safe_name
+    uid = user.get("id")
+    if not uid:
+        return None
+    try:
+        if practices.practice_accounts_enabled():
+            members = await db.provider_practice_memberships.find(
+                {"user_id": uid, "status": practices.STATUS_ACTIVE}, {"_id": 0, "practice_id": 1}).to_list(2)
+            if len(members) == 1:
+                practice = await db.provider_practices.find_one({"id": members[0].get("practice_id")}, {"_id": 0, "name": 1})
+                named = safe_name((practice or {}).get("name"), fallback=None)
+                if named:
+                    return named
+        branding = await provider_branding.get_branding(db, uid) or {}
+        return safe_name(branding.get("business_name"), fallback=None)
+    except Exception:  # noqa: BLE001 - a label, as authorship's barn name
+        log.warning("practice_name: unread for %s; the visit records no practice", uid, exc_info=True)
+        return None
+
+
+def attribution(row: Dict[str, Any]) -> Dict[str, Optional[str]]:
+    """Who made a visit row and for which practice, as recorded then: None where it wasn't recorded (the screen says
+    so). A row from before 14a has no snapshot: its stored name stands if it isn't an email or phone number, and it
+    never gains today's practice."""
+    from core.participant_inbox import safe_name
+    if "created_by_name" in row or "created_by_org" in row:
+        return {"name": safe_name(row.get("created_by_name"), fallback=None),
+                "practice": safe_name(row.get("created_by_org"), fallback=None)}
+    return {"name": safe_name(row.get("provider_name"), fallback=None), "practice": None}
 
 
 def _now() -> datetime:
@@ -221,7 +268,10 @@ async def plan(db, user: Dict[str, Any], *, horse_ids: List[str], category: str,
     if len(barns) != 1:
         raise HTTPException(422, "One visit covers horses in one barn.")
     ts = _iso(_now())
+    from core.authorship import author_snapshot   # at call time: harnesses stub core modules
+    author = await author_snapshot(db, user, org_name=await practice_name(db, user))
     row = {
+        **author,   # who made it and their practice, as they were now (14a)
         "id": f"pvisit_{uuid.uuid4().hex[:24]}", "operation_id": op,
         "provider_user_id": user.get("id"), "provider_name": user.get("full_name") or user.get("email"),
         "barn_id": barns.pop(), "horse_ids": ids, "category": category, "service": label[:200],
@@ -388,6 +438,7 @@ async def for_horse(db, horse: Dict[str, Any], *, owner: bool, provider_words: b
             "category": row.get("category"), "service": row.get("service"), "timing": row.get("timing"),
             "rescheduled": bool(row.get("timing_history")), "created_at": row.get("created_at"),
             "state": state, "result": own, "result_history": mine, "request_id": None,
+            **({"attribution": attribution(row)} if attribution_enabled() else {}),
         })
     await _name_requests(db, rows, out)
     if not provider_words:

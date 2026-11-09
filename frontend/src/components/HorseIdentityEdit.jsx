@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import useCareRead from "../hooks/useCareRead";
 import { api, fmtDate } from "../lib/api";
+import IdentityRequestReceipt from "./IdentityRequestReceipt";
 
 const FIELDS = [["name", "Name"], ["breed", "Breed"], ["color", "Color"], ["age", "Age"], ["height_hands", "Height (hands)"],
   ["sex", "Sex"], ["microchip_number", "Microchip number"], ["tattoo_number", "Tattoo number"], ["registry_numbers", "Registry numbers"]];
@@ -101,6 +102,13 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
             </li>
           ))}
         </ul>
+      </div>}
+      {(data.closed_requests?.length > 0 || canAsk) && <div className="space-y-2" data-testid="identity-change-requests">
+        <h3 className="font-medium">Change requests</h3>
+        {data.closed_requests?.length > 0
+          ? <ul className="space-y-3">{data.closed_requests.map((row) => <IdentityRequestReceipt key={row.id} row={row} />)}</ul>
+          : <p className="text-sm text-equine-inkMuted">No decided requests yet.</p>}
+        {canAsk && <a href="/my-requests" className="text-sm underline" data-testid="identity-my-requests-link">All my requests</a>}
       </div>}
       <form onSubmit={save} onChange={() => { editing.current = true; }} className="space-y-3">
         <div className="grid sm:grid-cols-2 gap-3">

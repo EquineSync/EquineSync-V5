@@ -2598,10 +2598,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "action": au.get("action"),
                            "field_paths": au.get("field_paths") or [],
                            "actor_user_id": au.get("actor_user_id")})
+        from core import provider_visits as _pv   # 14a: who made the visit and their practice, switch on
+        named = _pv.attribution_enabled()
         for v in visits:
             merged.append({"entry_type": "provider_visit", "ts": _ts(v, "completed_at"), "id": v["id"],
                            "visit_id": v.get("visit_id"), **_visit_facts(v),
                            "provider_name": v.get("provider_name"),
+                           **({"attribution": _pv.attribution(v)} if named else {}),
                            "shared_words": _visit_words(v)})  # only what the owner approved for this version
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]
@@ -2670,11 +2673,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     async def _reads_as_owner(user, horse) -> bool:
         """Founder 14d: the owner, or a guardian acting for a minor owner. A lessee, staff or a payer is not."""
-        if await owns_in_own_right(db, user, horse):
-            return True
-        if (user.get("role") or "").strip().lower() == "parent" and await _is_horse_guardian_for(user, horse):
-            return True
-        return await _is_known_guardian_for(user, horse)
+        from core import authorship   # one rule with the care lists (core/authorship.reads_as_owner)
+        return await authorship.reads_as_owner(db, user, horse)
 
     async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()

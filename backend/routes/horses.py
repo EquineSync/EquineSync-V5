@@ -632,7 +632,29 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # The decider and management see every open request; a trainer sees their own.
         sees_all = acting or barn_scope.is_barn_management(user)
         view["requests"] = await requests.pending_for(db, horse, user_id=None if sees_all else user.get("id"))
+        # Founder 14b: Identity/Passport > Change requests keeps the decided ones too, for the same readers.
+        view["closed_requests"] = await requests.history_for(db, horse, user_id=None if sees_all else user.get("id"))
         return view
+
+    @router.get("/me/identity-requests")
+    async def my_identity_requests(user=Depends(get_current_user)):
+        """Founder 14b: My Requests, the durable receipt of each identity change this person asked for. Whole while they
+        can still read the horse's identity (the same test as the horse's page); limited once they can't."""
+        from core import horse_identity_authority as authority, horse_identity_requests as requests
+        if not authority.enabled():
+            raise HTTPException(404, "Not found")
+
+        async def readable_at(horse_id: str) -> Optional[str]:
+            """The barn the horse is at, when this person can read its identity there (as _identity_reader)."""
+            horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
+            if not horse or horse.get("lifecycle_state") == "merged":
+                return None
+            acting = await authority.standing(db, user, horse, horse.get("barn_id"))
+            readable = bool(acting) or "request" in authority.field_authority(None, user).values()
+            return (horse.get("barn_id") or "") if readable else None
+
+        items, more = await requests.mine(db, user, readable_at)
+        return {"items": items, "truncated": more}
 
     @router.post("/horses/{horse_id}/identity/edit")
     async def edit_identity(horse_id: str, body: HorseIdentityEditIn, user=Depends(get_current_user),

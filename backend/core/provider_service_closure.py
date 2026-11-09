@@ -126,11 +126,13 @@ async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, re
                                metadata={"horse_id": horse_id, "result_version": latest.get("version"), "share_id": share_id})
         except Exception:
             logging.getLogger(__name__).exception("Audit of word approval %s failed", share_id)
+    from core.authorship import AUTHOR_FIELDS   # at call time: harnesses stub core modules
     try:
         if latest.get("outcome") == "completed":
             out = await care.record_completed_visit(
                 db, **where,
-                provider={"user_id": visit.get("provider_user_id"), "name": visit.get("provider_name") or "Provider"},
+                provider={"user_id": visit.get("provider_user_id"), "name": visit.get("provider_name") or "Provider",
+                          **{k: visit[k] for k in AUTHOR_FIELDS if k in visit}},   # 14a: as the visit recorded it
                 completed_at=await _completed_at(db, visit, mine, latest),
                 # Structured values only: the visit's category (an enum) and the dates. The service label and
                 # what was performed are typed by the provider, so they stay guarded like the notes.

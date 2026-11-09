@@ -18,9 +18,13 @@ const present = value => value != null && value !== "" && !(Array.isArray(value)
 // 14d: who recorded a clinical entry, as they were then. The server sends it only to the owner side, behind the
 // historical_attribution switch; a role this map doesn't know is left out rather than shown as a raw key.
 const ROLE_LABELS = { admin: "Barn admin", barn_owner: "Barn owner", barn_manager: "Barn manager", trainer: "Trainer", groom: "Groom", working_student: "Working student", horse_owner: "Owner", parent: "Guardian", rider: "Rider", veterinarian: "Veterinarian", farrier: "Farrier", service_provider: "Provider" };
+// Founder 14d: where nothing reliable was recorded, say so in these words rather than guess from today's staff. The
+// server sends attribution null for such a row (and no attribution at all with the switch off: then nothing is said).
 function RecordedBy({ by }) {
-  const parts = [by.name, ROLE_LABELS[by.role], by.org, by.recorded_at && fmtDate(by.recorded_at)].filter(Boolean);
-  return parts.length ? <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="owner-care-recorded-by">Recorded by: {parts.join(" · ")}</p> : null;
+  const cls = "text-[12.5px] text-equine-inkMuted mt-1";
+  if (!by || typeof by !== "object") return <p className={cls} data-testid="owner-care-recorded-by-unknown">Author not recorded</p>;
+  const parts = [by.name || "Individual recorder unknown", ROLE_LABELS[by.role], by.org, by.recorded_at && fmtDate(by.recorded_at)].filter(Boolean);
+  return <p className={cls} data-testid="owner-care-recorded-by">Recorded by: {parts.join(" · ")}</p>;
 }
 function Value({ value }) {
   if (!present(value)) return <span>Not recorded</span>;
@@ -28,7 +32,7 @@ function Value({ value }) {
   if (typeof value === "object") {
     const entries = Object.entries(ITEM_FIELDS).filter(([key]) => present(value[key]));
     const body = entries.length ? <dl className="space-y-1">{entries.map(([key, label]) => <div key={key} className="flex flex-wrap gap-x-2"><dt>{label}:</dt><dd><Value value={value[key]} /></dd></div>)}</dl> : <span>Details are recorded. Ask the barn to review the current instructions.</span>;
-    return value.attribution && typeof value.attribution === "object" ? <div>{body}<RecordedBy by={value.attribution} /></div> : body;
+    return Object.prototype.hasOwnProperty.call(value, "attribution") ? <div>{body}<RecordedBy by={value.attribution} /></div> : body;
   }
   return <span>{typeof value === "boolean" ? value ? "Yes" : "No" : String(value)}</span>;
 }

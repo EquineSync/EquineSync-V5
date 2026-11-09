@@ -493,7 +493,8 @@ def _center_client(user: Dict[str, Any], db: _CenterDB) -> TestClient:
 
 
 def _provider(tier: str, **overrides) -> Dict[str, Any]:
-    row = {"id": "prov-1", "role": "service_provider", "email": "vet@example.test",
+    # email_verified: a fixture standing for a vet whose inbox is proven, as core.config.inbox_proven reads it.
+    row = {"id": "prov-1", "role": "service_provider", "email": "vet@example.test", "email_verified": True,
            "membership_tier": tier, "subscription_status": "active", "barn_id": "barn-1"}
     row.update(overrides)
     return row

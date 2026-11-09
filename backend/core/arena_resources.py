@@ -335,7 +335,10 @@ async def recurrence_preview(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
             if len(rows) > 10000:
                 raise HTTPException(409, "Arena inventory requires a bounded review before a preview")
             conflict = _classify_arena_conflicts(data, with_resource_limit(rows, data))
+            # Whether the arena has a record now, from the same lookup the booking would use, so a screen never
+            # judges it from a list read earlier.
             occurrences.append({"date": data["date"], "local_time": local, "conflict": conflict,
+                                "resource_configured": bool(data.get("resource_configured")),
                                 "would_save": all(v == "ok" for v in local.values()) and not conflict["requires_review"]})
         if day == date.max:
             break

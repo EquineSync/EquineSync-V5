@@ -200,7 +200,7 @@ async def provider_options(db, user: Dict[str, Any], barn_id: str) -> List[Dict[
         return []
     accounts = await db.users.find({"$or": [{"id": {"$in": ids}}, {"email": {"$in": emails}}]},
                                    {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "role": 1, "full_name": 1,
-                                    "email": 1}).to_list(500)
+                                    "email": 1, "email_verified": 1}).to_list(500)   # an email-only link needs it
     out = []
     for account in accounts:
         if not account.get("id") or not is_provider_user(account) or not principal_is_current(account):
@@ -279,8 +279,9 @@ async def _provider_access(db, row: Dict[str, Any], horse_ids: List[str]) -> Dic
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     from core.provider_access import is_provider_user, require_provider_horse_access
     pid = row.get("provider_user_id")
-    provider = await db.users.find_one({"id": pid}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1,
-                                                     "barn_id": 1, "email": 1}) if isinstance(pid, str) else None
+    fields = {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "barn_id": 1, "email": 1,
+              "email_verified": 1}   # provider_grants links a catalogue email only to a proven inbox
+    provider = await db.users.find_one({"id": pid}, fields) if isinstance(pid, str) else None
     usable = bool(provider) and principal_is_current(provider) and is_provider_user(provider)
     out: Dict[str, bool] = {}
     for hid in horse_ids:
