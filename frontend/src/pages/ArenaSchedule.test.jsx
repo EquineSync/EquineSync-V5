@@ -303,7 +303,8 @@ test("a refresh that fails leaves the older board marked not current, with shari
   fireEvent.click(screen.getByTestId("arena-refresh"));
   expect(await screen.findByTestId("arena-not-current")).toHaveTextContent("Not current: the board couldn't be refreshed.");
   expect(screen.getByText("Spring board")).toBeInTheDocument();  // the older title, now marked
-  for (const id of ["arena-publish", "arena-pause", "arena-share-note"]) expect(screen.getByTestId(id)).toBeDisabled();
+  for (const id of ["arena-publish", "arena-pause"]) expect(screen.getByTestId(id)).toBeDisabled();
+  expect(screen.getByTestId("arena-share-note")).toBeEnabled();  // drafting the note goes on; only sharing waits
 
   let answer;
   bookings = () => new Promise((resolve) => { answer = resolve; });

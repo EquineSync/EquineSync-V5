@@ -82,7 +82,7 @@ export default function ArenaSchedule() {
   const [records, setRecords] = useState([]);
   // True only once the newest board read succeeded. A failed refresh keeps the older board on screen (its title in
   // the header), so sharing it is off and the header says it is not current until a read succeeds again.
-  const [boardCurrent, setBoardCurrent] = useState(false);
+  const [boardCurrent, setBoardCurrent] = useState(false);  // gates Publish and Pause; the owner note stays editable, since only Publish shares it
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -264,7 +264,7 @@ export default function ArenaSchedule() {
             <div className="flex-1">
               <div className="label-eyebrow-muted mb-1.5">Owner note</div>
               <textarea
-                disabled={editor.disabled || !baseVersion || !board || !boardCurrent}
+                disabled={editor.disabled || !baseVersion || !board}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
