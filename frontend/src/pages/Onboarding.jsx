@@ -204,7 +204,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
         action={
           <div className="text-right">
             <div className="label-eyebrow">Setup progress</div>
-            <div className="font-display text-3xl text-equine-lilac mt-1">{percent}%</div>
+            <div className="font-display text-3xl text-equine-ink mt-1">{percent}%</div>
           </div>
         }
       />
@@ -227,13 +227,13 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                     ? "Required Setup Evidence Needed"
                     : "Read-Only Setup Review"}
               </h2>
-              <p className="mt-2 text-[13px] leading-relaxed text-equine-platinum/65">
+              <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted">
                 {canFinalizeSetup
                   ? "Facility setup completion is now checked by the server before launch."
                   : "Barn managers can inspect setup readiness, but only a facility admin or barn owner can launch the barn."}
               </p>
               {readiness.generated_at && (
-                <p className="mt-1 text-[11.5px] text-equine-platinum/50" data-testid="setup-readiness-as-of">
+                <p className="mt-1 text-[11.5px] text-equine-inkMuted" data-testid="setup-readiness-as-of">
                   Checked {fmtDateTime(readiness.generated_at)} from saved records.
                 </p>
               )}
@@ -264,16 +264,16 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
             </div>
           )}
           {readinessWarnings.length > 0 && (
-            <div className="mt-3 text-[12px] text-equine-platinum/60" data-testid="setup-readiness-warnings">
+            <div className="mt-3 text-[12px] text-equine-inkMuted" data-testid="setup-readiness-warnings">
               {readinessWarnings.length} non-blocking setup note{readinessWarnings.length === 1 ? "" : "s"} recorded.
             </div>
           )}
           {pendingApprovals.length > 0 && (
             <div className="mt-3" data-testid="setup-readiness-pending">
-              <p className="text-[12px] text-equine-platinum/70">
+              <p className="text-[12px] text-equine-inkMuted">
                 Waiting on {pendingApprovals.length} {pendingApprovals.length === 1 ? "person" : "people"}. These do not count as done until they accept.
               </p>
-              <ul className="mt-1 space-y-0.5 text-[12px] text-equine-platinum/60">
+              <ul className="mt-1 space-y-0.5 text-[12px] text-equine-inkMuted">
                 {pendingApprovals.slice(0, 6).map((item) => (
                   <li key={item.id || item.email} data-testid={`setup-pending-${item.id || item.email}`}>
                     {item.email || "An invitation"}{item.role ? ` (${item.role.replace(/_/g, " ")})` : ""}: {item.reason}
@@ -284,10 +284,10 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
           )}
           {ownerNeeded.length > 0 && (
             <div className="mt-3" data-testid="setup-readiness-owner-needed">
-              <p className="text-[12px] text-equine-platinum/70">
+              <p className="text-[12px] text-equine-inkMuted">
                 Owner needed for {ownerNeeded.length} {ownerNeeded.length === 1 ? "horse" : "horses"}. Choose each owner on the horse's page.
               </p>
-              <ul className="mt-1 space-y-0.5 text-[12px] text-equine-platinum/60">
+              <ul className="mt-1 space-y-0.5 text-[12px] text-equine-inkMuted">
                 {ownerNeeded.slice(0, 6).map((item) => (
                   <li key={item.horse_id} data-testid={`setup-owner-needed-${item.horse_id}`}>
                     <Link className="underline" to={`/horses/${item.horse_id}`}>{item.name || "A horse"}</Link>
@@ -323,32 +323,32 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                     className={`w-full flex items-center gap-3 px-3 py-2.5 rounded-lg transition-all ${
                       isCurrent
                         ? "bg-equine-steel/30 border border-equine-steel/40 text-equine-ivory"
-                        : "hover:bg-equine-soft text-equine-silver/80"
+                        : "hover:bg-equine-soft text-equine-inkMuted"
                     }`}
                   >
                     <div className={`w-7 h-7 rounded-full flex items-center justify-center text-[11px] border ${
-                      isDone     ? "bg-equine-sage/20 border-equine-sage text-equine-sage"
-                      : isSkipped ? "bg-equine-soft border-equine-graphite text-equine-platinum/60"
-                      : isCurrent ? "bg-equine-lilac text-equine-black border-equine-lilac"
-                                  : "bg-equine-soft border-equine-graphite/60 text-equine-platinum/60"
+                      isDone     ? "bg-equine-sage/20 border-equine-sage text-equine-ink"
+                      : isSkipped ? "bg-equine-soft border-equine-graphite text-equine-inkMuted"
+                      : isCurrent ? "bg-equine-lilac text-equine-ink border-equine-lilac"
+                                  : "bg-equine-soft border-equine-graphite/60 text-equine-inkMuted"
                     }`}>
                       {isDone ? <Check className="w-3.5 h-3.5" /> : <Ic className="w-3.5 h-3.5" />}
                     </div>
                     <span className="text-[13px] flex-1 text-left">{s.label}{holderOf(s.id) ? ` · ${holderOf(s.id)}` : ""}</span>
                     {!s.required && (
-                      <span className="text-[9px] tracking-[0.18em] uppercase text-equine-platinum/50">opt</span>
+                      <span className={`text-[9px] tracking-[0.18em] uppercase ${isCurrent ? "text-equine-ink" : "text-equine-inkMuted"}`}>opt</span>
                     )}
                   </button>
                 </li>
               );
             })}
           </ul>
-          <div className="hairline mt-2 pt-3 px-3 pb-1 text-[11px] text-equine-platinum/60">
+          <div className="hairline mt-2 pt-3 px-3 pb-1 text-[11px] text-equine-inkMuted">
             Check each editor’s private recovery status before leaving.
           </div>
           <div
             data-testid="onboarding-reassurance"
-            className="px-3 pb-3 pt-1 text-[11px] text-equine-platinum/55 leading-relaxed"
+            className="px-3 pb-3 pt-1 text-[11px] text-equine-inkMuted leading-relaxed"
           >
             Most barns revisit Inventory and Operations &amp; Sharing after their first operational week. Nothing here is required to begin running daily care.
           </div>
