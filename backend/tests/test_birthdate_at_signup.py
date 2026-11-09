@@ -235,7 +235,8 @@ def test_switch_on_any_account_with_no_age_must_give_it_once(client, isolated_ap
     assert "birthdate_required" not in client.get("/api/auth/me", headers=headers).json()
     again = client.post("/api/me/birthdate", headers=headers, json={"birthdate": "1990-01-01"})
     assert again.status_code == 409                                    # a recorded age is never replaced here
-    assert again.json()["detail"] == "Your date of birth is already on record and can't be changed here."
+    assert again.json()["detail"].startswith("Your date of birth is already on record and can't be changed here.")
+    assert "support@equine-sync.com" in again.json()["detail"]                 # names who can fix a wrong date
     assert db.users.find_one({"id": "t_noage"})["birthdate"] == ADULT
 
 

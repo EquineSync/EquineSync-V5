@@ -50,7 +50,8 @@ export default function BirthdateRequiredStep() {
       </h1>
       <p className="text-equine-inkMuted text-[14px] mt-3">
         EquineSync asks every account for a date of birth. It decides how your barn can reach you: anyone under 18 is
-        reached through a parent or guardian. It is saved once and can't be changed here, so check it before you save.
+        reached through a parent or guardian. It is saved once and can't be changed here, so check it before you save;
+        if it is ever wrong, EquineSync support (support@equine-sync.com) can correct it.
       </p>
       {!confirming ? (
         <form onSubmit={ask} className="mt-6 space-y-4" noValidate>

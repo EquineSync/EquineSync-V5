@@ -216,6 +216,12 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("POST", "/api/admin/identity/duplicate-cases/{case_id}/decision"),
     ("POST", "/api/admin/identity/duplicate-cases/{case_id}/challenge"),
     ("POST", "/api/admin/identity/duplicate-cases/{case_id}/withdraw"),
+    # routes/birthdate_corrections.py (lead, 9 Nov 2026), behind IDENTITY_FEATURES=birthdate_required.
+    # Platform admins; steps up in its handler before any read and writes a required audit row
+    # (audit.record_required, the change put back if it fails) with the old and new date, the
+    # reason and any evidence note. The D-02 class and a D-03 inventory entry await a Founder
+    # classification, as for break-glass below.
+    ("POST", "/api/admin/identity/birthdate-corrections/{user_id}"),
     # routes/break_glass.py (FF-42-R006), behind IDENTITY_FEATURES=break_glass. Super_admin
     # only; opening a grant steps up in its handler and writes a required audit row
     # (audit.record_required) before it returns. The D-02 class and a D-03 inventory

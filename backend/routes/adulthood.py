@@ -46,7 +46,8 @@ def rider_age_missing(user: Dict[str, Any]) -> bool:
 
 # With IDENTITY_FEATURES=birthdate_required any account records its own date here, and no route rewrites a recorded
 # one, so the words promise no correction a barn cannot make.
-ALREADY_ON_RECORD = "Your date of birth is already on record and can't be changed here."
+ALREADY_ON_RECORD = ("Your date of birth is already on record and can't be changed here. If it is wrong, contact "
+                     "EquineSync support (support@equine-sync.com).")
 
 
 def _require_enabled() -> None:
