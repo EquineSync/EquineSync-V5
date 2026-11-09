@@ -55,7 +55,9 @@ test("confirming removes it once and the notice says it no longer appears", asyn
 test("a refused removal keeps the question open and never reports success", async () => {
   api.delete.mockRejectedValue({ response: { data: { detail: "Only the horse's owner can remove a horse document." } } });
   await openConfirm();
-  fireEvent.click(screen.getByTestId("horse-documents-remove-confirm-confirm"));
+  const confirm = screen.getByTestId("horse-documents-remove-confirm-confirm");
+  confirm.focus();                 // a real click focuses the button; fireEvent.click does not
+  fireEvent.click(confirm);
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Only the horse's owner can remove a horse document."));
   expect(toast.success).not.toHaveBeenCalled();
   expect(screen.getByTestId("horse-documents-remove-confirm")).toBeInTheDocument();
