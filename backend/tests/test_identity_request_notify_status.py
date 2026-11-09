@@ -172,3 +172,11 @@ def test_a_retry_on_a_request_decided_meanwhile_tells_nobody_and_writes_nothing(
     assert asyncio.run(run()) == row["notification"]
     assert db.notifications.count_documents({"event_type": "horse_identity.requested"}) == 0
     assert "notify_attempts" not in _row(db, "hir_raced")
+
+
+def test_no_owner_on_file_and_the_barns_only_manager_is_not_active(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, owner=None)
+    db.users.update_one({"id": ADMIN}, {"$set": {"account_status": "suspended"}})
+    body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
+    assert body["notification"]["reason"] == "no_decider"

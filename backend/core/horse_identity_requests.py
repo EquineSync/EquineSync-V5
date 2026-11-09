@@ -234,13 +234,13 @@ async def _why_not(db, row: Dict[str, Any], horse: Dict[str, Any], told: List[st
     """Why nobody who can decide was reached, so the requester is told the right next step. Someone was told but no
     account behind them is active: the owner's own account (owner_inactive), a minor owner's guardian (no_guardian),
     or a link to an account that doesn't exist (no_account)."""
+    if authority.no_owner_on_file(horse):   # the barn decides, and nobody there who can is reachable
+        return NO_DECIDER
     if told:
         known = {u["id"] for u in await db.users.find({"id": {"$in": list(told)}}, {"_id": 0, "id": 1}).to_list(None)}
         if not known:
             return NO_ACCOUNT
         return OWNER_INACTIVE if known & set(await owner_people(db, horse)) else NO_GUARDIAN
-    if authority.no_owner_on_file(horse):
-        return NO_DECIDER
     return NO_GUARDIAN if await owner_people(db, horse) else NO_ACCOUNT
 
 
