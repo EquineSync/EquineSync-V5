@@ -112,7 +112,7 @@ def _iso(dt: datetime) -> str:
 
 # FF-01-R010 item 3 (lead, 9 Nov 2026): a retry never repeats a write. A buyer's
 # double click, a network retry or a second tab reuses the one open pending
-# purchase for the same package, rider and rail, and its one Checkout Session.
+# purchase for the same package and rider, and its one Checkout Session.
 # The Session is created with an idempotency key built from that purchase's id,
 # and its parameters come only from the stored purchase, so the same key always
 # carries the same request. An open purchase is reused for CHECKOUT_REUSE_WINDOW;
@@ -123,10 +123,12 @@ CHECKOUT_SESSION_LIFETIME = timedelta(hours=23)
 CHECKOUT_REPLAY_ATTEMPTS = 3
 
 
-def purchase_attempt_key(user_id: str, package_id: str, rider_id: str, rail: str) -> str:
-    """One open purchase per buyer, package, rider and rail. Hashed, so the key
-    carries no ids in clear; the buyer's id is part of it, so two buyers never share one."""
-    raw = "|".join(str(part or "") for part in (user_id, package_id, rider_id, rail))
+def purchase_attempt_key(user_id: str, package_id: str, rider_id: str) -> str:
+    """One open purchase per buyer, package and rider. The rail is one of its terms,
+    so choosing another rail supersedes (and expires) the earlier Checkout rather
+    than leaving two ways to pay open. Hashed, so the key carries no ids in clear;
+    the buyer's id is part of it, so two buyers never share one."""
+    raw = "|".join(str(part or "") for part in (user_id, package_id, rider_id))
     return "tpa_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:40]
 
 
@@ -1062,7 +1064,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         fee_cents = charge["application_fee_cents"]
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
         now = _now()
-        attempt_key = purchase_attempt_key(user.get("id"), package_id, body.rider_id, body.payment_rail)
+        attempt_key = purchase_attempt_key(user.get("id"), package_id, body.rider_id)
 
         purchase_doc = {
             "id": purchase_id,
@@ -1103,7 +1105,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         purchase_doc["checkout_terms"] = checkout_terms_key(purchase_doc)
         stamp_barn(user, purchase_doc)
 
-        # FF-01-R010: reuse the open purchase for this buyer, package, rider and rail,
+        # FF-01-R010: reuse the open purchase for this buyer, package and rider,
         # unless it is no longer open or its terms changed since (then it is closed,
         # and its Session expired so the earlier tab can no longer pay for it).
         existing = await db.trainer_package_purchases.find_one({"open_attempt_key": attempt_key}, {"_id": 0})
@@ -1174,6 +1176,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         try:
             found = client.v1.checkout.sessions.retrieve(session_id)
         except stripe.StripeError as exc:
+            if getattr(exc, "code", None) == "resource_missing" or getattr(exc, "http_status", None) == 404:
+                # Not in this Stripe account or mode (e.g. after a test-to-live key change): nothing payable.
+                return "missing"
             logger.warning("trainer package checkout session %s could not be read: %s", session_id, exc)
             return None
         return (found if isinstance(found, dict) else found.to_dict()).get("status")
@@ -1193,7 +1198,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                     status = "expired"
                 except stripe.StripeError:
                     status = _stripe_session_status(client, session_id)
-            if status != "expired":
+            if status not in ("expired", "missing"):
                 logger.warning("trainer package checkout %s not closed: Session %s is %s", row.get("id"), session_id, status)
                 raise HTTPException(409, "Your earlier checkout for this package may have just gone through. "
                                          "Refresh your purchases before buying again.")
@@ -1232,7 +1237,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 raise
             session_obj = session if isinstance(session, dict) else session.to_dict()
             stored = await db.trainer_package_purchases.update_one(
-                {"id": purchase_id, "stripe_checkout_session_id": {"$exists": False}},
+                {"id": purchase_id, "stripe_checkout_session_id": {"$exists": False},
+                 "open_attempt_key": purchase.get("open_attempt_key")},
                 {"$set": {"stripe_checkout_session_id": session_obj.get("id"),
                           "stripe_checkout_url": session_obj.get("url")}},
             )
@@ -1248,6 +1254,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             current = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
             if current and current.get("stripe_checkout_session_id") == session_obj.get("id"):
                 return session_obj
+            # The attempt was closed (terms changed, or removed) while this Session was being made:
+            # it must not stay payable beside the newer one.
+            try:
+                client.v1.checkout.sessions.expire(session_obj.get("id"))
+            except stripe.StripeError as exc:
+                logger.warning("superseded trainer package checkout %s could not be expired: %s", session_obj.get("id"), exc)
             raise HTTPException(409, "This purchase could not be started. Try again.")
         raise HTTPException(409, "This purchase is already being started. Try again in a moment.") from last_error
 
@@ -1470,13 +1482,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         obj = (event.get("data") or {}).get("object") or {}
         outcome, summary, resource_id = ledger.STATUS_IGNORED, f"ignored {event_type}", None
         try:
-            if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded",
-                              "checkout.session.async_payment_failed", "checkout.session.expired"):
-                # FF-01-R010: a paid, authorised, failed or expired checkout is never reused.
-                closing_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
-                if closing_id:
-                    await db.trainer_package_purchases.update_one(
-                        {"id": closing_id}, {"$set": {"open_attempt_key": None}})
             if event_type == "checkout.session.completed":
                 purchase_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
                 if not purchase_id:
@@ -1526,6 +1531,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # trainer's panel and the admin KYC tab can show where the money went.
                 await payouts.record_payout_event(db, event, request=request)
                 outcome, summary, resource_id = ledger.STATUS_OK, f"payout_recorded {obj.get('id')}", obj.get("id")
+
+            if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded",
+                              "checkout.session.async_payment_failed", "checkout.session.expired"):
+                # FF-01-R010: a paid, authorised, failed or expired checkout is never reused. Only
+                # after the event above was applied: if that raised, the attempt stays open and
+                # the next click still refuses, rather than starting fresh beside a payment.
+                closing_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
+                if closing_id:
+                    await db.trainer_package_purchases.update_one(
+                        {"id": closing_id}, {"$set": {"open_attempt_key": None}})
         except Exception as ex:
             logger.exception("stripe-trainer-packages webhook handler failed event=%s type=%s", event.get("id"), event_type)
             await ledger.finalize(db, "trainer_package_billing_events", event, ledger.STATUS_FAILED,

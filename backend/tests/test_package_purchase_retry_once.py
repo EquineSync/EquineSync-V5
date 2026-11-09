@@ -2,12 +2,13 @@
 trainer package purchase.
 
 A double click, a network retry or a second tab reuses the one open pending
-purchase for the same buyer, package, rider and rail, and its one Checkout
-Session. Stripe gets an idempotency key built from the stored purchase id, with
+purchase for the same buyer, package and rider, and its one Checkout Session.
+Stripe gets an idempotency key built from the stored purchase id, with
 parameters built only from the stored purchase. A completed, authorised, failed
-or expired attempt, or changed terms, starts a fresh purchase, and the earlier
-Session is expired so an old tab can no longer pay for it. Two buyers never
-share a key.
+or expired attempt, or changed terms (the payment rail is one), starts a fresh
+purchase, and the earlier Session is expired so an old tab can no longer pay
+for it. Only Stripe's own Session status decides that a Session is expired.
+Two buyers never share a key.
 
 The fake Stripe follows Stripe's idempotency rules: the same key with the same
 parameters returns the same Session; the same key with other parameters is a
@@ -363,7 +364,7 @@ def test_a_raced_click_started_on_other_terms_is_not_reused(world, monkeypatch):
     assert _buy(db).status_code == 200
     db.trainer_packages.rows[0]["price"] += 100  # this click sees the new price
     coll = db.trainer_package_purchases
-    real_find_one, real_update_one = coll.find_one, coll.update_one
+    real_find_one = coll.find_one
     hidden = {"once": True}
 
     async def find_one(query, projection=None, **kw):
@@ -390,21 +391,24 @@ def test_a_url_is_never_returned_for_a_purchase_another_request_removed(world):
     assert r.status_code == 409 and "url" not in r.json()
 
 
-def test_another_rail_or_rider_is_its_own_attempt(world, monkeypatch):
+def test_switching_rail_supersedes_the_card_checkout_and_another_rider_is_its_own(world, monkeypatch):
     db, fake = world
     monkeypatch.setattr(route, "_bank_transfer_available", lambda: True)
     db.riders.rows.append({**RIDER, "id": "rider-2", "full_name": "Kim Rider"})
     assert _buy(db).status_code == 200
+    card = _rows(db)[0]
     bank = _buy(db, rail="bank_transfer")
     assert bank.status_code == 200, bank.text
+    # One way to pay at a time: the card Checkout is expired and its attempt closed.
+    assert fake.expired == [card["stripe_checkout_session_id"]] and card["open_attempt_key"] is None
     assert _buy(db, rider_id="rider-2").status_code == 200
-    assert len({r["open_attempt_key"] for r in _rows(db)}) == 3 and fake.sessions_made == 3
-    assert {r["payment_rail"] for r in _rows(db)} == {"card", "bank_transfer"}
+    open_keys = {r["open_attempt_key"] for r in _rows(db) if r["open_attempt_key"]}
+    assert len(open_keys) == 2 and fake.sessions_made == 3
 
 
 def test_two_buyers_never_share_a_key():
-    a = route.purchase_attempt_key("owner-1", "tpkg-1", "rider-1", "card")
-    b = route.purchase_attempt_key("owner-2", "tpkg-1", "rider-1", "card")
+    a = route.purchase_attempt_key("owner-1", "tpkg-1", "rider-1")
+    b = route.purchase_attempt_key("owner-2", "tpkg-1", "rider-1")
     assert a != b and a.startswith("tpa_") and "owner" not in a
     assert route.checkout_idempotency_key("tpp_1") != route.checkout_idempotency_key("tpp_2")
 
@@ -445,3 +449,57 @@ def test_the_unique_open_attempt_index_is_created_at_startup():
     lifespan = (_HERE.parent / "core" / "lifespan.py").read_text(encoding="utf-8")
     assert "trainer_package_purchases.create_index" in lifespan and '"open_attempt_key"' in lifespan
     assert "partialFilterExpression" in lifespan
+
+
+def test_a_session_stripe_cannot_find_does_not_block_for_ever(world):
+    """After a key or mode change Stripe answers resource_missing: nothing is payable there."""
+    db, fake = world
+    assert _buy(db).status_code == 200
+    old = _rows(db)[0]
+    old["checkout_open_until"] = (datetime.now(timezone.utc) - timedelta(minutes=1)).isoformat()
+
+    def missing(session_id, params=None, options=None):
+        raise stripe.InvalidRequestError("No such checkout.session", "session", code="resource_missing",
+                                         http_status=404)
+
+    fake.checkout.sessions.retrieve = missing
+    r = _buy(db)
+    assert r.status_code == 200, r.text
+    assert len(_rows(db)) == 2 and old["open_attempt_key"] is None
+
+
+def test_a_session_made_for_an_attempt_closed_meanwhile_is_expired_not_returned(world):
+    """Terms changed while this request was creating its Session: another click closed the
+    attempt. The late Session is neither stored nor handed back, and is expired on Stripe."""
+    db, fake = world
+
+    def another_click_closes_the_attempt():
+        _rows(db)[0]["open_attempt_key"] = None
+
+    fake.on_create = another_click_closes_the_attempt
+    r = _buy(db)
+    assert r.status_code == 409 and "url" not in r.json()
+    assert not _rows(db)[0].get("stripe_checkout_session_id")
+    assert fake.expired == ["cs_test_1"]
+
+
+def test_the_webhook_keeps_the_attempt_open_when_applying_the_event_fails(world, monkeypatch):
+    db, fake = world
+    monkeypatch.delenv("STRIPE_TRAINER_PACKAGE_WEBHOOK_SECRET", raising=False)
+    assert _buy(db).status_code == 200
+    row = _rows(db)[0]
+    original_update = db.trainer_package_purchases.update_one
+
+    async def failing_update(query, update, **kw):
+        if (update or {}).get("$set", {}).get("status") == "active":
+            raise RuntimeError("database hiccup")
+        return await original_update(query, update, **kw)
+
+    monkeypatch.setattr(db.trainer_package_purchases, "update_one", failing_update)
+    r = _webhook_client(db).post("/api/webhook/stripe-trainer-packages", json={
+        "id": "evt_fail", "type": "checkout.session.completed",
+        "data": {"object": {"metadata": {"trainer_package_purchase_id": row["id"]}, "payment_intent": "pi_1",
+                            "payment_status": "paid"}},
+    })
+    assert r.status_code == 500
+    assert row["open_attempt_key"]  # still open: the next click refuses rather than starting fresh
