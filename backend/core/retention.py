@@ -154,11 +154,23 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
 # rider-health consent ledger row is about; adding a field only ever holds more rows, never fewer.
 _USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id")
 
+# Audit rows name their person differently: ``actor_user_id`` is who acted,
+# and a ``resource_type`` of "user" with ``resource_id`` is who was acted on.
+# Without these a user hold never covered that person's audit trail. Rows
+# written with no barn (and, since #1299, every rider-health audit row)
+# sit under the platform barn, so a barn hold does not cover them
+# either. Rows that name a person only by
+# ``actor_email`` (failed and locked logins) are not matched: see
+# docs/DATA_RETENTION_JOB.md section 3.
+_AUDIT_USER_FIELDS = ("actor_user_id",)
+
 # The only fields the job reads from a candidate row. Content never leaves
 # the collection through this module.
 _CANDIDATE_PROJECTION = {
     "_id": 1, "id": 1, "barn_id": 1, "storage_key": 1,
     **{field: 1 for field in _USER_FIELDS},
+    **{field: 1 for field in _AUDIT_USER_FIELDS},
+    "resource_type": 1, "resource_id": 1,
 }
 
 
@@ -303,6 +315,10 @@ def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any
     user_ids = {row.get(field) for field in _USER_FIELDS if row.get(field)}
     if collection == "users" and row_id:
         user_ids.add(row_id)
+    if collection == "audit_log":
+        user_ids.update(row.get(field) for field in _AUDIT_USER_FIELDS if row.get(field))
+        if row.get("resource_type") == "user" and row.get("resource_id"):
+            user_ids.add(row["resource_id"])
     barn_id = row.get("barn_id")
     for hold in holds:
         if hold.get("status") != HOLD_ACTIVE:
