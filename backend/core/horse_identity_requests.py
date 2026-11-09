@@ -205,6 +205,9 @@ def _reference(row: Dict[str, Any]) -> str:
 async def notify_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
     """Tell whoever decides, and keep on the request whether they were told. A failure leaves the request standing and
     says why; trying again tells only who wasn't told (each notice is written once per person)."""
+    current = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "status": 1, "notification": 1})
+    if current and current.get("status") != PENDING:   # decided meanwhile: nothing left to tell anyone about
+        return current.get("notification") or {}
     try:
         told = await tell_the_decider(db, row, horse, now=now)
         state = {"state": NOTIFIED, "at": now} if await _any_active(db, told) else \
@@ -213,7 +216,8 @@ async def notify_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now:
         log.exception("horse identity request notice failed")
         state = {"state": NOT_NOTIFIED, "reason": DELIVERY_FAILED, "at": now}
     try:
-        await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"notification": state}, "$inc": {"notify_attempts": 1}})
+        await db[COLLECTION].update_one({"id": row["id"], "status": PENDING},
+                                        {"$set": {"notification": state}, "$inc": {"notify_attempts": 1}})
     except Exception:  # noqa: BLE001 - the answer still says what happened; the next read shows the last state kept
         log.exception("horse identity request notice state not kept")
     return state
@@ -227,9 +231,14 @@ async def _any_active(db, user_ids: List[str]) -> bool:
 
 
 async def _why_not(db, row: Dict[str, Any], horse: Dict[str, Any], told: List[str]) -> str:
-    """Why nobody who can decide was reached, so the requester is told the right next step."""
+    """Why nobody who can decide was reached, so the requester is told the right next step. Someone was told but no
+    account behind them is active: the owner's own account (owner_inactive), a minor owner's guardian (no_guardian),
+    or a link to an account that doesn't exist (no_account)."""
     if told:
-        return OWNER_INACTIVE
+        known = {u["id"] for u in await db.users.find({"id": {"$in": list(told)}}, {"_id": 0, "id": 1}).to_list(None)}
+        if not known:
+            return NO_ACCOUNT
+        return OWNER_INACTIVE if known & set(await owner_people(db, horse)) else NO_GUARDIAN
     if authority.no_owner_on_file(horse):
         return NO_DECIDER
     return NO_GUARDIAN if await owner_people(db, horse) else NO_ACCOUNT

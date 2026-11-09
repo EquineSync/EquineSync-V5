@@ -132,3 +132,43 @@ def test_no_owner_on_file_and_nobody_at_the_barn_to_decide(client, isolated_app_
     db.users.delete_one({"id": ADMIN})   # the barn's only management account
     body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
     assert body["notification"]["reason"] == "no_decider"
+
+
+def test_a_minor_owners_only_guardian_whose_account_is_not_active_reads_as_no_guardian(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _minor_owned(db, "minor_13_to_17")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    db.users.update_one({"id": "r002_parent"}, {"$set": {"account_status": "suspended"}})
+    body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
+    assert body["notification"]["state"] == "not_notified" and body["notification"]["reason"] == "no_guardian"
+
+
+def test_an_owner_record_linked_to_an_account_that_does_not_exist_reads_as_no_account(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, owner="own_rec")
+    db.owners.insert_one({"id": "own_rec", "barn_id": BARN, "full_name": "Pat Owner", "user_id": "gone_user"})
+    body = _ask(client, _trainer(), {"breed": "Arabian"}).json()
+    assert body["notification"]["reason"] == "no_account"
+
+
+def test_a_retry_on_a_request_decided_meanwhile_tells_nobody_and_writes_nothing(isolated_app_database):
+    """The race the route can't see: decided between its read and the notice."""
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    db = isolated_app_database
+    _seed(db)
+    row = {"id": "hir_raced", "barn_id": BARN, "horse_id": "h_comet", "status": "declined", "fields": ["breed"],
+           "requester_user_id": "r002_trainer", "notification": {"state": "not_notified", "reason": "no_account"}}
+    db[requests.COLLECTION].insert_one(dict(row))
+    horse = db.horses.find_one({"id": "h_comet"}, {"_id": 0})
+
+    async def run():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await requests.notify_decider(mongo[db.name], {**row, "status": "pending"}, horse, now="2026-11-09T00:00:00Z")
+        finally:
+            mongo.close()
+    assert asyncio.run(run()) == row["notification"]
+    assert db.notifications.count_documents({"event_type": "horse_identity.requested"}) == 0
+    assert "notify_attempts" not in _row(db, "hir_raced")
