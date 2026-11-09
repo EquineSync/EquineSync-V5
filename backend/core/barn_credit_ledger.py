@@ -830,6 +830,10 @@ async def give_back_abandoned(db, operator: Dict[str, Any], entry_id: str, body:
                                 details={"application_entry_id": applied["id"], "amount_cents": applied["amount_cents"],
                                          "request_id": f"operator-give-back-{applied['id']}"})
     try:
+        done = await db[ENTRIES].find_one({"source_ref": returned_ref}, {"_id": 0})
+        if done:  # another operator gave it back while this one was deciding: theirs stands, recorded once
+            await commands.finish(db, invoice, held, state="rejected")
+            return {"state": "given_back", "credit": view(done), "invoice_id": applied.get("invoice_id"), "changed": False}
         entry = await _write(db, barn_id=applied["barn_id"], payer_user_id=applied["payer_user_id"], kind="returned",
                              delta=int(applied["amount_cents"]), source_ref=returned_ref, at=_now(),
                              actor_id=operator["id"], invoice_id=applied.get("invoice_id"),
@@ -868,7 +872,8 @@ async def _unapply(db, user, applied: Dict[str, Any], body: Dict[str, Any], *, r
     credit_entry = next((e for e in _journal_entries(other) if e.get("barn_credit") == "applied"
                          and e.get("evidence_reference") == f"barn-credit:{applied['id']}"), None)
     if credit_entry is None:
-        raise HTTPException(409, "An application of this credit is still being recorded; repeat the same request")
+        raise HTTPException(409, f"An application of this credit (entry {applied['id']}, invoice "
+                                 f"{applied.get('invoice_id')}) is still being recorded; repeat the same request")
     already = any(e.get("kind") == "reversal" and e.get("related_entry_id") == credit_entry["id"]
                   for e in _journal_entries(other))
     if not already:

@@ -1228,3 +1228,76 @@ def test_an_application_a_return_already_undid_is_not_given_back(monkeypatch):
         assert await _balance(db, "payer") == 0
         await _invariant(db)
     asyncio.run(scenario(run, monkeypatch))
+
+
+async def _cannot_repeat(applied, invoice):
+    return None
+
+
+def test_a_return_names_the_stuck_application_and_the_maker_cannot_reuse_a_given_back_request(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        paid, applied = await _abandoned(c, db, actors, holder)
+        stuck = await c.post("/api/invoices/invoice/barn-credit-surplus-returned", json=_surplus_returned(paid["entry_id"]))
+        assert stuck.status_code == 409 and f"entry {applied['id']}, invoice second" in stuck.json()["detail"]
+        done = await credit.give_back_abandoned(db, OPERATOR, applied["id"], GIVE_BACK, maker_can_repeat=_cannot_repeat)
+        assert done["changed"] is True
+        holder["actor"] = MANAGER  # the maker comes back and repeats their old request
+        again = await c.post("/api/invoices/second/apply-barn-credit", json=_apply(request_id="apply-00009"))
+        assert (again.status_code, again.json()["detail"]) == (409, credit.GIVEN_BACK)
+        second = await db.invoices.find_one({"id": "second"}, {"_id": 0})
+        assert not (second.get("financial_ledger") or {}).get("entries")
+        await _invariant(db)
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_an_invoice_that_moved_after_it_was_read_refuses_the_give_back(monkeypatch):
+    """#1319 review: the command claim compares the invoice as read, so a write since then refuses it."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        _, applied = await _abandoned(c, db, actors, holder)
+
+        async def moved_meanwhile(applied_, invoice):
+            await db.invoices.update_one({"id": "second"}, {"$inc": {"financial_revision": 1}})
+            return None
+        with pytest.raises(HTTPException) as refused:
+            await credit.give_back_abandoned(db, OPERATOR, applied["id"], GIVE_BACK, maker_can_repeat=moved_meanwhile)
+        assert refused.value.status_code == 409
+        assert await _balance(db, "payer") == 2000
+        assert not await db[credit.ENTRIES].find_one({"kind": "returned"})
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_two_operators_giving_back_at_once_give_it_back_once(monkeypatch):
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        _, applied = await _abandoned(c, db, actors, holder)
+        outcomes = await asyncio.gather(*(credit.give_back_abandoned(db, {**OPERATOR, "id": who}, applied["id"], GIVE_BACK,
+                                                                    maker_can_repeat=_cannot_repeat)
+                                          for who in ("op-a", "op-b")), return_exceptions=True)
+        made = [o for o in outcomes if isinstance(o, dict) and o["changed"]]
+        assert len(made) == 1 and all(isinstance(o, (dict, HTTPException)) for o in outcomes)
+        assert await _balance(db, "payer") == 5000
+        assert await db[credit.ENTRIES].count_documents({"kind": "returned"}) == 1
+        assert not (await db.invoices.find_one({"id": "second"})).get("financial_command")
+        await _invariant(db)
+    asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_maker_who_bills_this_barn_through_a_membership_can_still_finish_it(monkeypatch):
+    """#1319 review: the check runs as the maker's request would, with the role their membership here gives."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        _, applied = await _abandoned(c, db, actors, holder)
+        await db.barns.insert_one({"id": "home", "name": "Home barn"})
+        await db.users.update_one({"id": "manager-2"}, {"$set": {"barn_id": "home", "role": "rider"}})
+        await db.account_memberships.insert_one({"id": "m-mgr", "user_id": "manager-2", "barn_id": "barn", "account_id": "barn",
+                                                 "account_type": "facility", "membership_status": "active",
+                                                 "role": "barn_manager", "role_status": "active"})
+        async with _admin_client(db, OPERATOR) as admin:
+            still = await admin.post(_give_back_url(applied["id"]), json=GIVE_BACK)
+            assert still.status_code == 409 and "manager-2" in still.json()["detail"], still.text
+            await db.account_memberships.update_one({"id": "m-mgr"}, {"$set": {"membership_status": "ended"}})
+            assert (await admin.post(_give_back_url(applied["id"]), json=GIVE_BACK)).status_code == 200
+        assert await _balance(db, "payer") == 5000
+    asyncio.run(scenario(run, monkeypatch))
