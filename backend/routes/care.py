@@ -30,7 +30,8 @@ from core.schedule_conflict import classify_schedule_conflict
 from core.authorship import AUTHOR_FIELDS, SNAPSHOT_FIELDS, author_snapshot, strip_snapshot, without_snapshot  # FF-06-R008, 14d
 from core.authorship import authors_for_the_owner_side
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
-from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
+from core import medication_orders
+from core.medication_orders import MedicationIn  # moved to the one order path; kept importable here
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core import audit, barn_scope, billing_access, care_task_outcomes, health_module_fence, rider_access
 from core.care_task_outcomes import MED_OCCURRENCE_FIELD
@@ -85,19 +86,6 @@ class RiderAccountIn(BaseModel):
     barn), or null to clear it. A minor is reached only through a verified
     guardian link, never through this."""
     account_user_id: Optional[str] = None
-
-
-class MedicationIn(BaseModel):
-    horse_id: str
-    name: str
-    dosage: str
-    route: Optional[str] = "oral"
-    frequency: str
-    start_date: Optional[str] = None
-    end_date: Optional[str] = None
-    prescribing_vet: Optional[str] = None
-    notes: Optional[str] = None
-    times: Optional[List[str]] = []
 
 
 class MedLogIn(BaseModel):
@@ -185,7 +173,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
     from core.quick_add_commands import QuickAddRoute  # receipts for its Quick Add create route(s)
     router = APIRouter(tags=["care"], route_class=QuickAddRoute)
 
-    _DOSAGE_RE = MEDICATION_DOSAGE_RE  # shared with the CSV import (core/onboarding_import_kinds.py)
     _MED_LOG_STATUSES = {"scheduled", "given", "completed", "missed", "skipped", "voided"}
     _MED_LOG_TERMINAL_STATUSES = {"given", "completed", "missed", "skipped", "voided"}
 
@@ -220,12 +207,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         # Audit finding 13 (2 Oct 2026): care entries are the barn staff's to
         # write. Before this any rider or owner could log a dose on any horse.
         barn_scope.require_barn_staff(user, "Only barn staff record care entries")
-
-    def _validate_medication_dosage(dosage: str) -> str:
-        value = (dosage or "").strip()
-        if not _DOSAGE_RE.match(value):
-            raise HTTPException(422, "Medication dosage must be numeric with a supported unit")
-        return value
 
     def _validate_med_log_status(status: str) -> str:
         value = (status or "").strip().lower()
@@ -527,15 +508,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
 
     @router.post("/medications")
     async def create_med(body: MedicationIn, user=Depends(get_current_user)):
-        _reject_provider_care_write(user)
-        horse = await _require_horse(user, body.horse_id)
-        doc = body.model_dump()
-        doc["dosage"] = _validate_medication_dosage(doc.get("dosage"))
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
-        doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
-        doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
-        await db.medications.insert_one(doc)
-        return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned
+        # The one order path (core/medication_orders.py); an accepted provider recommendation uses it too (20b).
+        return await medication_orders.create_medication_order(
+            db, user, horse={"id": body.horse_id}, fields=body.model_dump(exclude={"horse_id"}))
 
     @router.get("/medication-logs")
     async def list_med_logs(medication_id: Optional[str] = None, user=Depends(get_current_user)):
