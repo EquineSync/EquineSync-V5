@@ -60,10 +60,11 @@ def test_a_rider_reads_their_own_ride_back_as_plain_numbers_in_time_order():
                 r = await h.http.get(f"/api/rider-health/sessions/{sid}/readings")
                 assert r.status_code == 200, r.text
                 body = r.json()
-                assert body["complete"] is True
+                assert body["truncated"] is False
                 assert body["collecting"] == {"workout": True, "heart_rate": True, "active_energy": True}
                 session = body["session"]
-                assert session["sample_counts"] == {"active_energy": 2, "heart_rate": 4}
+                assert session["sample_counts"] == {"active_energy": 2, "heart_rate": 4} == session["returned_counts"]
+                assert not any(seg["partial"] for seg in session["segments"])
                 assert session["proves_ride_occurred"] is False and session["basis"] == "observation"
                 assert session["missing_segments"] == [{"from": S1[1], "to": S2[0]}]
                 first, second = session["segments"]
@@ -94,9 +95,12 @@ def test_nobody_else_reads_a_session_and_the_switch_hides_the_route():
                            "minor_status": "adult", "birthdate": "1985-01-01"}
                 other = await h.http.get(f"/api/rider-health/sessions/{sid}/readings")
                 assert other.status_code == 404 and "131" not in other.text
-        with patch.dict("os.environ", {"AI_FEATURES": ""}):
-            async with Harness() as h:
-                assert (await h.http.get("/api/rider-health/sessions/rhs_x/readings")).status_code == 404
+                # The switch off hides the route itself, for the owner too: the gate's 404, not "session not found".
+                h.actor = {"id": "rider-adult", "role": "rider", "barn_id": "barn-r", "minor_status": "adult",
+                           "birthdate": "1990-04-02"}
+                with patch.dict("os.environ", {"AI_FEATURES": ""}):
+                    hidden = await h.http.get(f"/api/rider-health/sessions/{sid}/readings")
+                assert hidden.status_code == 404 and hidden.json() == {"detail": "Not found"}, hidden.text
     run(go())
 
 
@@ -128,6 +132,10 @@ def test_a_very_long_ride_comes_back_in_part_and_says_so():
                 sid = await _ride(h)
                 with patch.object(rh, "READINGS_LIMIT", 4):
                     body = (await h.http.get(f"/api/rider-health/sessions/{sid}/readings")).json()
-                assert body["complete"] is False
-                assert sum(body["session"]["sample_counts"].values()) == 4
+                assert body["truncated"] is True
+                session = body["session"]
+                assert session["sample_counts"] == {"active_energy": 2, "heart_rate": 4}, "what is stored, as on the list"
+                assert sum(session["returned_counts"].values()) == 4, "the earliest four, in time order"
+                first, second = session["segments"]
+                assert first["partial"] is True and second["partial"] is True and second["readings"] == {}
     run(go())
