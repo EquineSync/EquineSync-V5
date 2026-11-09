@@ -49,6 +49,7 @@ export function LeaseTermsV2Summary({ terms, className = "" }) {
   const rights = [
     riding.mode === "per_week" ? `${riding.rides_per_week} rides in any 7 days${riding.independent === false ? "" : ", independently"}` : RIDING_LABELS[riding.mode],
     r.lessons && "use in lessons", r.compete_and_haul && "compete and haul", r.visit_at_will && "visit at will",
+    r.care_requests === true && "send care requests to the barn (the owner is told of each)",
     others.length ? `also ridden by: ${others.join(", ")}` : "no one else rides",
     r.no_sublease !== false && "no sub-leasing",
   ].filter(Boolean);
@@ -79,7 +80,7 @@ export function LeaseTermsV2Summary({ terms, className = "" }) {
 }
 
 export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclosureWording, standingNotices = [],
-  busy, onSave, onCancel, inputClass = "", buttonClass = "" }) {
+  busy, onSave, onCancel, inputClass = "", buttonClass = "", careRequestsOffered = false }) {
   const base = initial ? termsV2Body(initial) : EMPTY_TERMS_V2;
   const [t, setT] = useState(JSON.parse(JSON.stringify({ ...EMPTY_TERMS_V2, ...base,
     rights: { ...EMPTY_TERMS_V2.rights, ...(base.rights || {}) },
@@ -101,6 +102,7 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
     const fee = cents(feeText);
     body.requirements.lease_fee = fee ? { amount_cents: fee, interval: "month" } : null;
     if (body.rights.riding.mode !== "per_week") body.rights.riding.rides_per_week = null;
+    if (!careRequestsOffered) delete body.rights.care_requests;   // C70: sent only while the server offers it
     // The owner's show-organizer agreement is sent only when competing is granted (the box is shown).
     onSave({ terms: body, ...(isOwner && body.rights.compete_and_haul ? { agree_show_disclosure: agree } : {}) });
   };
@@ -139,6 +141,8 @@ export function LeaseTermsV2Editor({ initial, isOwner, disclosureAgreed, disclos
           {check("Use in lessons", r.lessons, (v) => setRights({ lessons: v }), "terms-lessons")}
           {check("Compete and haul", r.compete_and_haul, (v) => setRights({ compete_and_haul: v }), "terms-compete")}
           {check("Visit at will", r.visit_at_will, (v) => setRights({ visit_at_will: v }), "terms-visit")}
+          {careRequestsOffered && check("Send care requests to the barn (the owner is told of each)", r.care_requests,
+            (v) => setRights({ care_requests: v }), "terms-care-requests")}
           {check("No sub-leasing", r.no_sublease, (v) => setRights({ no_sublease: v }), "terms-no-sublease")}
         </div>
         <div>

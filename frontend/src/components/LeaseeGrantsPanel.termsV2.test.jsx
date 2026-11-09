@@ -153,3 +153,35 @@ test("the lessee's card marks an unapproved draft", async () => {
   render(<MyLeaseeAccessCard />);
   expect(await screen.findByTestId("my-leasee-terms-draft-hag_1")).toHaveTextContent("waiting for the owner's approval");
 });
+
+// Founder C70 (8 Nov 2026): a lease may grant its lessee care requests, offered only while the server says so.
+test("with care requests offered, the owner can grant them", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner" };
+  api.get.mockImplementation((url) => Promise.resolve({ data: { items: [awaiting], viewer_role: "owner",
+    viewer_acts_as_owner: true, ...context, lease_terms_v2_options: { care_requests: true } } }));
+  render(<LeaseeGrantsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("leasee-grant-terms-v2-open-hag_1"));
+  await userEvent.click(screen.getByTestId("terms-care-requests"));
+  await userEvent.click(screen.getByTestId("terms-v2-save"));
+  await waitFor(() => expect(api.put).toHaveBeenCalled());
+  expect(api.put.mock.calls[0][1].terms.rights.care_requests).toBe(true);
+});
+
+test("without the offer there is no care requests box and nothing about it is sent, even from saved terms", async () => {
+  mockUser = { id: "owner-1", role: "horse_owner" };
+  listing([{ ...awaiting, lease_terms_v2: { ...TERMS, rights: { ...TERMS.rights, care_requests: true } },
+             lease_terms_v2_version: 1 }], "owner");
+  render(<LeaseeGrantsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("leasee-grant-terms-v2-open-hag_1"));
+  expect(screen.queryByTestId("terms-care-requests")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("terms-v2-save"));
+  await waitFor(() => expect(api.put).toHaveBeenCalled());
+  expect(api.put.mock.calls[0][1].terms.rights).not.toHaveProperty("care_requests");
+});
+
+test("a lease that grants care requests says so in its summary", async () => {
+  listing([{ ...awaiting, lease_terms_v2: { ...TERMS, rights: { ...TERMS.rights, care_requests: true } }, horse: { name: "Bella" } }]);
+  render(<MyLeaseeAccessCard />);
+  expect(await screen.findByTestId("lease-terms-v2-summary")).toHaveTextContent(
+    "send care requests to the barn (the owner is told of each)");
+});

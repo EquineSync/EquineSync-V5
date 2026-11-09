@@ -341,7 +341,8 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
             <div className="mt-3">
               <LeaseTermsV2Editor initial={grant.lease_terms_v2} isOwner={actsAsOwner}
                 disclosureAgreed={Boolean(grant.show_disclosure?.agreed_at)} disclosureWording={data.disclosure_wording}
-                standingNotices={data.standing_notices || []} busy={saving} inputClass={input} buttonClass={`${button} ${text}`}
+                standingNotices={data.standing_notices || []} busy={saving}
+                careRequestsOffered={data.lease_terms_v2_options?.care_requests === true} inputClass={input} buttonClass={`${button} ${text}`}
                 onSave={(payload) => saveTermsV2(grant, payload)} onCancel={() => setTermsV2For(null)} />
             </div>
           )}
