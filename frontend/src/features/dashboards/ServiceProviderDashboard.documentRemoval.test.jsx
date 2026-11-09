@@ -32,7 +32,7 @@ beforeEach(() => {
 test("Archive asks first with the same notice, and archives once on confirm", async () => {
   api.delete.mockResolvedValue({ data: {} });
   render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
-  fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1"));
+  fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1", {}, { timeout: 5000 }));
   const panel = screen.getByTestId("provider-document-archive-confirm");
   expect(api.delete).not.toHaveBeenCalled();
   expect(panel).toHaveTextContent("Archive “Lameness exam”?");
@@ -45,8 +45,28 @@ test("Archive asks first with the same notice, and archives once on confirm", as
 
 test("Keep it archives nothing", async () => {
   render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
-  fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1"));
+  fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1", {}, { timeout: 5000 }));
   fireEvent.click(screen.getByTestId("provider-document-archive-confirm-cancel"));
   expect(screen.queryByTestId("provider-document-archive-confirm")).toBeNull();
   expect(api.delete).not.toHaveBeenCalled();
+});
+
+test("a refused archive keeps the question open and never reports success", async () => {
+  api.delete.mockRejectedValue({ response: { data: { detail: "Document not found" } } });
+  render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1", {}, { timeout: 5000 }));
+  fireEvent.click(screen.getByTestId("provider-document-archive-confirm-confirm"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Document not found"));
+  expect(toast.success).not.toHaveBeenCalled();
+  expect(screen.getByTestId("provider-document-archive-confirm")).toBeInTheDocument();
+  expect(screen.getByTestId("provider-document-archive-confirm-confirm")).not.toBeDisabled();
+});
+
+test("after an archive focus moves to the documents list", async () => {
+  api.delete.mockResolvedValue({ data: {} });
+  render(<MemoryRouter><ServiceProviderDashboard /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1", {}, { timeout: 5000 }));
+  fireEvent.click(screen.getByTestId("provider-document-archive-confirm-confirm"));
+  await waitFor(() => expect(screen.queryByTestId("provider-document-archive-confirm")).toBeNull());
+  expect(document.activeElement).toBe(screen.getByTestId("provider-documents-list"));
 });

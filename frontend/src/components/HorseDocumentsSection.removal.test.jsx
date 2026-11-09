@@ -61,3 +61,33 @@ test("a refused removal keeps the question open and never reports success", asyn
   expect(screen.getByTestId("horse-documents-remove-confirm")).toBeInTheDocument();
   expect(screen.getByTestId("horse-documents-remove-confirm-confirm")).not.toBeDisabled();
 });
+
+test("Keep it gives focus back to the Remove button that opened the question", async () => {
+  render(<HorseDocumentsSection horseId="h1" />);
+  const remove = await screen.findByTestId("horse-documents-archive-hdoc_1");
+  remove.focus();
+  fireEvent.click(remove);
+  expect(document.activeElement).toBe(screen.getByText("Remove “Coggins 2026”?"));
+  fireEvent.click(screen.getByTestId("horse-documents-remove-confirm-cancel"));
+  expect(document.activeElement).toBe(remove);
+});
+
+test("after a removal focus moves to the documents section, and the buttons are off while it runs", async () => {
+  let finish;
+  api.delete.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+  await openConfirm();
+  fireEvent.click(screen.getByTestId("horse-documents-remove-confirm-confirm"));
+  expect(screen.getByTestId("horse-documents-remove-confirm-confirm")).toBeDisabled();
+  expect(screen.getByTestId("horse-documents-remove-confirm-cancel")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("horse-documents-remove-confirm-confirm"));
+  expect(api.delete).toHaveBeenCalledTimes(1);
+  finish({ data: {} });
+  await waitFor(() => expect(screen.queryByTestId("horse-documents-remove-confirm")).toBeNull());
+  expect(document.activeElement).toBe(screen.getByTestId("horse-documents"));
+});
+
+test("an untitled document is named as its row names it", async () => {
+  api.get.mockResolvedValue({ data: { ...listing.data, items: [{ ...doc, title: "", filename: "scan_0001.pdf" }] } });
+  const panel = await openConfirm();
+  expect(panel).toHaveTextContent("Remove “Coggins / EIA result”?");
+});

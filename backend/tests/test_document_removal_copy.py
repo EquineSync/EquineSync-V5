@@ -10,7 +10,12 @@ import pathlib
 from core import horse_documents, provider_documents, retention
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-COPY = (ROOT / "frontend" / "src" / "lib" / "documentRemoval.js").read_text(encoding="utf-8")
+SOURCE = (ROOT / "frontend" / "src" / "lib" / "documentRemoval.js").read_text(encoding="utf-8")
+# Only the words people read: the DOCUMENT_REMOVAL_NOTICE array and the removedToast text, not the file's comments
+# (which repeat the facts and would satisfy a check on their own).
+_START = SOURCE.index("export const DOCUMENT_REMOVAL_NOTICE = [")
+COPY = SOURCE[_START:SOURCE.index("];", _START)] + SOURCE[SOURCE.index("export const removedToast"):]
+assert "//" not in COPY, "a comment inside the notice would count as copy"
 
 
 def test_the_retention_period_in_the_copy_is_the_code_s():

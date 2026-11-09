@@ -645,6 +645,9 @@ const ProviderDocumentsCard = ({ state, horses }) => {
   const [file, setFile] = useState(null);
   const [archiving, setArchiving] = useState(null);   // the document whose archiving is being confirmed
   const [archivingBusy, setArchivingBusy] = useState(false);
+  const documentsRef = useRef(null);                  // where focus goes once an archived row is gone
+  // A question about a document that is no longer listed (the context changed, or it went elsewhere) closes.
+  useEffect(() => { if (archiving && !items.some((row) => row.id === archiving.id)) setArchiving(null); }, [items, archiving]);
   const files=usePrivateAttachments({adapter:"provider_document_editor",subjectId:"provider-dashboard",sourceVersion:"everyday-editor:v1",enabled:granted});
   const editor=useWorkspaceEditor({adapter:"provider_document_editor",subjectId:"provider-dashboard",enabled:granted,form:{horse_id:horseId,kind,title},setForm:value=>{setHorseId(value.horse_id||"");setKind(value.kind||"vet_report");setTitle(value.title||"");},emptyForm:{horse_id:"",kind:"vet_report",title:""},label:"Provider document",onSuccess:()=>{setFile(null);files.clearDisplay();toast.success("Document attached.");load();}});
   const busy=editor.busy;
@@ -658,6 +661,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
       await api.delete(`/service-provider/documents/${doc.id}`,scope.requestConfig);
       if(!current())return;
       setArchiving(null);
+      documentsRef.current?.focus();
       toast.success(removedToast("Archive"));
       load();
     } catch (err) {
@@ -704,6 +708,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
               </button>
             </div>
           </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
+          <div ref={documentsRef} tabIndex={-1} aria-label="Your documents" data-testid="provider-documents-list">
           {items.length === 0 ? (
             <div className="text-[13px] text-equine-inkMuted">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
           ) : (
@@ -721,11 +726,12 @@ const ProviderDocumentsCard = ({ state, horses }) => {
                 </div>
               ))}
               {archiving && (
-                <DocumentRemovalConfirm testid="provider-document-archive-confirm" name={archiving.title || archiving.filename} verb="Archive"
+                <DocumentRemovalConfirm key={archiving.id} testid="provider-document-archive-confirm" name={archiving.title || archiving.filename} verb="Archive"
                   busy={archivingBusy} onConfirm={() => archive(archiving)} onCancel={() => setArchiving(null)} />
               )}
             </div>
           )}
+          </div>
         </>
       )}
     </Card>

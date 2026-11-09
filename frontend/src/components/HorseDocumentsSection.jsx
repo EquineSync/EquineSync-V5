@@ -3,7 +3,7 @@
 // the owner or a granted provider, read by the owner, the facility's staff and
 // the granted provider, removed by the owner only, never Premium-gated. The
 // API says what the viewer may do; this component only renders it.
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { toast } from "sonner";
 import { FileText, Download, Link as LinkIcon, Trash2 } from "lucide-react";
 import { api, fmtDate, activeBarn } from "../lib/api";
@@ -50,12 +50,13 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const [reasonFor, setReasonFor] = useState(null);   // { id, action: "decline" | "revoke" }
   const [removing, setRemoving] = useState(null);     // the document whose removal is being confirmed
   const [removingBusy, setRemovingBusy] = useState(false);
+  const sectionRef = useRef(null);                    // where focus goes once a removed row is gone
   const [reason, setReason] = useState("");
   const [askKind, setAskKind] = useState("coggins_eia");
   const [askNote, setAskNote] = useState("");
   const [askDue, setAskDue] = useState("");
 
-  const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");});
+  const scope=useOperationalContext(()=>{setData(null);setFile(null);setBusy(false);setAccepting(null);setReasonFor(null);setReason("");setCorrecting(null);setCorrectionReason("");setAskNote("");setAskDue("");setRemoving(null);setRemovingBusy(false);});
   const files=usePrivateAttachments({adapter:"document_editor_upload",subjectId:horseId,sourceVersion:"everyday-editor:v1",enabled:Boolean(data?.can_upload)});
   const {expiry,certificate_job_id,...plainForm}=form;   // "expiry" goes only where review is on and it is stated: elsewhere it is refused, and a blank one would mark the form edited
   // A correction keeps the document's kind, whatever the form last held (the server refuses any other).
@@ -138,7 +139,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
 
   const archive = async (doc) => {
     setRemovingBusy(true);
-    try { await api.delete(`/horses/${horseId}/documents/${doc.id}`,scope.requestConfig); setRemoving(null); toast.success(removedToast("Remove")); load(); }
+    try { await api.delete(`/horses/${horseId}/documents/${doc.id}`,scope.requestConfig); setRemoving(null); sectionRef.current?.focus(); toast.success(removedToast("Remove")); load(); }
     catch (err) { toast.error(err?.response?.data?.detail || "Could not remove the document."); }
     finally { setRemovingBusy(false); }
   };
@@ -178,7 +179,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
   const history = data?.history || [];
 
   return (
-    <section id={testid} data-testid={testid} data-viewer={data?.viewer || ""} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
+    <section ref={sectionRef} tabIndex={-1} id={testid} data-testid={testid} data-viewer={data?.viewer || ""} className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4">
       <div className="flex items-center justify-between mb-3">
         <div className="flex items-center gap-2">
           <FileText className="w-4 h-4 text-equine-lilac" />
@@ -307,7 +308,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
       )}
 
       {removing && (
-        <DocumentRemovalConfirm testid={`${testid}-remove-confirm`} name={removing.title || removing.filename} verb="Remove"
+        <DocumentRemovalConfirm key={removing.id} testid={`${testid}-remove-confirm`} name={removing.title || removing.kind_label || removing.filename} verb="Remove"
           busy={removingBusy} onConfirm={() => archive(removing)} onCancel={() => setRemoving(null)} />
       )}
 
