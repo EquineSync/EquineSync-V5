@@ -14,10 +14,16 @@ identity change requests while they can still read it (``history_for``). Their o
 no longer read the horse, they keep a limited receipt of their own request: what they asked, why, and what came of it,
 without the horse's values or the owner's explanation.
 
+Saving, notifying and deciding are separate (founder 14b, 9 Nov 2026). ``status`` is the decision. ``notification``
+says whether the people who decide were told: ``notified``, or ``not_notified`` with why, ``no_account`` (nobody
+behind the owner can be reached in EquineSync) or ``delivery_failed`` (the notice wasn't written). A request that
+wasn't notified still stands, and its requester may try again, which reuses the saved request (``notify_decider``).
+
 Behind ``HLC_FEATURES=identity_authority``.
 """
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import date
 from typing import Any, Dict, Iterable, List, Optional, Tuple
@@ -27,6 +33,9 @@ from fastapi import HTTPException
 from core import barn_scope, horse_identity_authority as authority
 
 COLLECTION = "horse_identity_requests"
+NOTIFIED, NOT_NOTIFIED = "notified", "not_notified"
+NO_ACCOUNT, DELIVERY_FAILED = "no_account", "delivery_failed"
+log = logging.getLogger(__name__)
 PENDING, ACCEPTED, DECLINED, WITHDRAWN, STALE = "pending", "accepted", "declined", "withdrawn", "stale"
 LIST_LIMIT = 100
 RECEIPT_LIMIT = 200
@@ -83,7 +92,8 @@ async def open_fields(db, horse: Dict[str, Any]) -> List[str]:
 
 def public(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in ("id", "status", "fields", "updates", "previous", "reason", "requester_user_id",
-                                    "requester_name", "requester_role", "created_at", "decided_at", "decision_note")}
+                                    "requester_name", "requester_role", "created_at", "decided_at", "decision_note",
+                                    "notification")}
 
 
 async def history_for(db, horse: Dict[str, Any], *, user_id: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -96,7 +106,7 @@ async def history_for(db, horse: Dict[str, Any], *, user_id: Optional[str] = Non
     return [public(row) for row in rows]
 
 
-LIMITED = ("id", "status", "fields", "updates", "reason", "created_at", "decided_at", "horse_name")
+LIMITED = ("id", "status", "fields", "updates", "reason", "created_at", "decided_at", "horse_name", "notification")
 
 
 async def mine(db, user: Dict[str, Any], readable_at) -> Tuple[List[Dict[str, Any]], bool]:
@@ -148,7 +158,7 @@ def link_for(role: Optional[str], horse_id: str) -> str:
 
 async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[Any], key: str, event: str, title: str,
                 summary: str, horse_id: str, now: str, minor_text: Optional[Tuple[str, str]] = None,
-                link: Optional[str] = None) -> None:
+                link: Optional[str] = None) -> int:
     """``minor_text`` is what a minor owner reads instead: they are told, and don't decide alone. ``link`` replaces the
     decision page, for a notice whose reader has nothing to decide (the requester's own receipt)."""
     from core import barn_members, hlc_notices, in_app_notices
@@ -168,6 +178,7 @@ async def _tell(db, *, barn_id: str, user_ids: Iterable[str], exclude: Iterable[
             "summary": hlc_notices.GUARDIAN_SUMMARY if as_guardian else summary_here[:300],
             "link": link or link_for(roles.get(uid), horse_id), "link_label": "Open", "subject_horse_ids": [horse_id], "occurred_at": now,
             "read_at": None, "created_at": now}}, upsert=True, already_routed=True)
+    return len(routed)
 
 
 tell = _tell
@@ -186,9 +197,25 @@ def _reference(row: Dict[str, Any]) -> str:
     return f" Request {row['id']}."
 
 
-async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> None:
-    """A failed notice leaves the request standing."""
-    await _tell(db, barn_id=row["barn_id"], user_ids=await _deciders(db, row, horse), exclude=[row.get("requester_user_id")],
+async def notify_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> Dict[str, Any]:
+    """Tell whoever decides, and keep on the request whether they were told. A failure leaves the request standing and
+    says why; trying again tells only who wasn't told (each notice is written once per person)."""
+    try:
+        told = await tell_the_decider(db, row, horse, now=now)
+        state = {"state": NOTIFIED, "at": now} if told else {"state": NOT_NOTIFIED, "reason": NO_ACCOUNT, "at": now}
+    except Exception:  # noqa: BLE001 - the request is saved; the person is told it wasn't sent
+        log.exception("horse identity request notice failed")
+        state = {"state": NOT_NOTIFIED, "reason": DELIVERY_FAILED, "at": now}
+    try:
+        await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"notification": state}, "$inc": {"notify_attempts": 1}})
+    except Exception:  # noqa: BLE001 - the answer still says what happened; the next read shows the last state kept
+        log.exception("horse identity request notice state not kept")
+    return state
+
+
+async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, now: str) -> int:
+    """How many people were told: none means nobody behind the owner can be reached."""
+    return await _tell(db, barn_id=row["barn_id"], user_ids=await _deciders(db, row, horse), exclude=[row.get("requester_user_id")],
                 key=f"identity_request:{row['id']}", event="horse_identity.requested",
                 title=f"A change to {horse.get('name') or 'your horse'} is waiting for you",
                 summary=f"{row.get('requester_name') or 'The barn'} asked to change {_named(row)}.{_reference(row)}", horse_id=horse["id"],

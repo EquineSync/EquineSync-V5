@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import useCareRead from "../hooks/useCareRead";
 import { api, fmtDate } from "../lib/api";
-import IdentityRequestReceipt from "./IdentityRequestReceipt";
+import IdentityRequestReceipt, { NOT_NOTIFIED, NotNotified } from "./IdentityRequestReceipt";
 
 const FIELDS = [["name", "Name"], ["breed", "Breed"], ["color", "Color"], ["age", "Age"], ["height_hands", "Height (hands)"],
   ["sex", "Sex"], ["microchip_number", "Microchip number"], ["tattoo_number", "Tattoo number"], ["registry_numbers", "Registry numbers"]];
@@ -63,10 +63,20 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
   const save = async (e) => {
     e.preventDefault(); setBusy(true); setError("");
     try {
+      let told = true;
       if (canEdit) await api.post(`/horses/${encodeURIComponent(horseId)}/identity/edit`, { version: data.version, updates, note });
-      else await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests`, { updates, reason: note });
-      editing.current = false; toast.success(canEdit ? "Saved" : "Sent to the owner"); await load(); onChanged?.();
+      else told = (await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests`, { updates, reason: note }))?.data?.notification?.state !== "not_notified";
+      editing.current = false; toast.success(canEdit ? "Saved" : told ? "Sent to the owner" : NOT_NOTIFIED); await load(); onChanged?.();
     } catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  };
+  const retry = async (row) => {
+    setBusy(true); setError("");
+    try {
+      const r = await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests/${encodeURIComponent(row.id)}/notify`);
+      if (r?.data?.notification?.state === "notified") toast.success("Sent to the owner");
+      await load();
+    } catch (err) { setError(message(err)); await load(); }
     finally { setBusy(false); }
   };
   const act = async (row, action) => {
@@ -98,6 +108,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
                 <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "accept")} data-testid={`identity-accept-${row.id}`}>Accept</button>
                 <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "decline")} data-testid={`identity-decline-${row.id}`}>Decline</button>
               </div>}
+              {row.requester_user_id === user?.id && <NotNotified row={row} onRetry={retry} busy={busy} />}
               {!canEdit && row.requester_user_id === user?.id && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => act(row, "withdraw")} data-testid={`identity-withdraw-${row.id}`}>Withdraw</button>}
             </li>
           ))}

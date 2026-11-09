@@ -1,0 +1,90 @@
+"""Founder 14b (9 Nov 2026): saving, notifying and deciding are separate. A horse identity change request is saved even
+when the owner can't be told, says "Request saved. The owner has not been notified." and why (no account to reach, or
+the notice failed), and its requester can try again, which reuses the saved request. Behind
+HLC_FEATURES=identity_authority. Real app and Mongo.
+"""
+from __future__ import annotations
+
+from core import horse_identity_requests as requests
+from test_ff06_r002_identity_requests import (BARN, OWNER, URL, _admin, _ask, _owner, _rid, _seed, _trainer,
+                                              switched_on)  # noqa: F401 (switched_on is a fixture)
+
+
+def _row(db, rid):
+    return db[requests.COLLECTION].find_one({"id": rid}, {"_id": 0})
+
+
+def _no_account_owner(db):
+    """An owner is on file (an owner record), but nobody behind it has an EquineSync account."""
+    _seed(db, owner="own_rec")
+    db.owners.insert_one({"id": "own_rec", "barn_id": BARN, "full_name": "Pat Owner"})
+
+
+def test_an_owner_who_is_reached_is_notified(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    made = _ask(client, _trainer(), {"breed": "Arabian"})
+    assert made.status_code == 200, made.text
+    body = made.json()
+    assert body["status"] == "pending" and body["notification"]["state"] == "notified"
+    assert _row(db, body["id"])["notification"]["state"] == "notified"
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+
+
+def test_an_owner_with_no_account_leaves_the_request_saved_and_says_why(client, isolated_app_database):
+    db = isolated_app_database
+    _no_account_owner(db)
+    made = _ask(client, _trainer(), {"breed": "Arabian"})
+    assert made.status_code == 200, made.text
+    body = made.json()
+    assert body["status"] == "pending"
+    assert body["notification"]["state"] == "not_notified" and body["notification"]["reason"] == "no_account"
+    assert db.notifications.count_documents({"event_type": "horse_identity.requested"}) == 0
+    listed = client.get(f"{URL}/authority", headers=_trainer()).json()["requests"]
+    assert listed[0]["notification"]["reason"] == "no_account"
+
+
+def test_trying_again_reuses_the_saved_request_and_tells_the_owner_once(client, isolated_app_database):
+    db = isolated_app_database
+    _no_account_owner(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    db.owners.update_one({"id": "own_rec"}, {"$set": {"user_id": OWNER}})   # the owner now has an account
+    again = client.post(f"{URL}/requests/{rid}/notify", headers=_trainer())
+    assert again.status_code == 200, again.text
+    assert again.json()["notification"]["state"] == "notified"
+    assert db[requests.COLLECTION].count_documents({}) == 1   # the same request, not a new one
+    row = _row(db, rid)
+    assert row["notify_attempts"] == 2 and row["status"] == "pending"
+    once_more = client.post(f"{URL}/requests/{rid}/notify", headers=_trainer())
+    assert once_more.status_code == 200 and _row(db, rid)["notify_attempts"] == 2   # already told: nothing sent
+    assert db.notifications.count_documents({"user_id": OWNER, "event_type": "horse_identity.requested"}) == 1
+
+
+def test_a_notice_that_fails_leaves_the_request_saved_and_says_so(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("notice store unavailable")
+    monkeypatch.setattr(requests, "_tell", broken)
+    made = _ask(client, _trainer(), {"breed": "Arabian"})
+    assert made.status_code == 200, made.text
+    assert made.json()["notification"] == {"state": "not_notified", "reason": "delivery_failed", "at": made.json()["notification"]["at"]}
+    assert _row(db, made.json()["id"])["status"] == "pending"
+
+
+def test_only_the_requester_tries_again_and_only_while_it_waits(client, isolated_app_database):
+    db = isolated_app_database
+    _no_account_owner(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert client.post(f"{URL}/requests/{rid}/notify", headers=_admin()).status_code == 403
+    assert client.post(f"{URL}/requests/{rid}/withdraw", headers=_trainer()).status_code == 200
+    assert client.post(f"{URL}/requests/{rid}/notify", headers=_trainer()).status_code == 409
+
+
+def test_my_requests_shows_whether_the_owner_was_told(client, isolated_app_database):
+    db = isolated_app_database
+    _no_account_owner(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    mine = {r["id"]: r for r in client.get("/api/me/identity-requests", headers=_trainer()).json()["items"]}
+    assert mine[rid]["notification"]["reason"] == "no_account"
