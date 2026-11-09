@@ -2598,10 +2598,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "action": au.get("action"),
                            "field_paths": au.get("field_paths") or [],
                            "actor_user_id": au.get("actor_user_id")})
+        from core import provider_visits as _pv   # 14a: who made the visit and their practice, switch on
+        named = _pv.attribution_enabled()
         for v in visits:
             merged.append({"entry_type": "provider_visit", "ts": _ts(v, "completed_at"), "id": v["id"],
                            "visit_id": v.get("visit_id"), **_visit_facts(v),
                            "provider_name": v.get("provider_name"),
+                           **({"attribution": _pv.attribution(v)} if named else {}),
                            "shared_words": _visit_words(v)})  # only what the owner approved for this version
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]

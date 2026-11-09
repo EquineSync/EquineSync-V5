@@ -62,3 +62,13 @@ test("a guardian's share says so", async () => {
   show();
   expect(await screen.findByTestId(`history-shared-words-${shared.id}`)).toHaveTextContent("Shared by the owner's guardian");
 });
+
+// Founder 14a: with visit_attribution on, the barn's history names who made each visit and their practice.
+test("with attribution on, a visit names who made it and their practice, or says it wasn't recorded", async () => {
+  const visit = routes.ledger_history_attributed.items.find((row) => row.entry_type === "provider_visit" && row.attribution);
+  expect(visit).toBeTruthy();
+  api.get.mockResolvedValue({ data: { items: [{ ...visit, attribution: { name: visit.attribution.name, practice: null } }] } });
+  show();
+  const row = await screen.findByTestId(`history-entry-provider_visit-${visit.id}`);
+  expect(row).toHaveTextContent(`${visit.attribution.name} · Practice not recorded`);
+});
