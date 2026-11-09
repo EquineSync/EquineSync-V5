@@ -17,7 +17,8 @@ stored, so it lifts by itself when the link ends or the child's date of birth re
   (verified) guardian link.
 
 One database read per check: a single aggregation over the linked profiles and rider rows with their guardian
-links. Nothing is cached, so a link that ends lifts the lock on the next request.
+links. Every branch of its two $or matches has an index (core.minor_safety.ensure_minor_safety_indexes), so a rider's
+request never scans the collections. Nothing is cached, so a link that ends lifts the lock on the next request.
 """
 from __future__ import annotations
 
@@ -100,13 +101,6 @@ async def login_state(db, profile: Dict[str, Any], *, as_of: Optional[date] = No
         if await guardian_managed(db, account, as_of=as_of):
             return "guardian_managed"
     return "active"
-
-
-def switch_may_be_on() -> bool:
-    """A cheap pre-check for the hot path (no import of the age modules while the switch is plainly off);
-    guardian_managed still reads the switch exactly."""
-    import os
-    return "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower()
 
 
 async def refuse_if_guardian_managed(db, user: Optional[Dict[str, Any]], *, status_code: int = 401) -> None:

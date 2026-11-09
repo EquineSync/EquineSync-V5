@@ -84,15 +84,20 @@ async def _target(db, user_row: Dict[str, Any]) -> Tuple[str, str]:
     return KIND_ACCOUNT, uid
 
 
-async def _also_fill_unknown_accounts(db, profile: Dict[str, Any], birthdate: Optional[str], status: str) -> int:
+async def _also_fill_unknown_accounts(db, profile: Dict[str, Any], birthdate: Optional[str], status: str, *,
+                                      replacing_band: Optional[str] = None) -> int:
     """An account that says "unknown" itself is stricter than any profile (_stricter), so an account linked to this
     profile that holds that and no date gets the same age, or the profile's new age would never be read. Only the age
     is copied (founder answer 13, lead 9 Nov 2026), with the basis that lets an under 13 from a date age at 13.
+
+    ``replacing_band``: a date is making this profile's band exact. An account that took that band from it earlier
+    (the same band, no date) takes the date too, or it would keep the band and stay under 13 for good.
     Returns how many accounts took it, for the audit row."""
     from core.minor_communication import _STUDENT_USER_FIELDS
     linked = {str(profile.get(field)) for field in _STUDENT_USER_FIELDS if profile.get(field)}
+    held = [MINOR_STATUS_UNKNOWN, *([replacing_band] if replacing_band and birthdate else [])]
     query = {"$or": [{"student_profile_id": profile["id"]}, *([{"id": {"$in": sorted(linked)}}] if linked else [])],
-             "minor_status": MINOR_STATUS_UNKNOWN, "birthdate": {"$in": [None, ""]}}
+             "minor_status": {"$in": held}, "birthdate": {"$in": [None, ""]}}
     update: Dict[str, Any] = {"birthdate": birthdate, "minor_status": status}
     if status == MINOR_STATUS_UNDER_13 and birthdate:
         update[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE
@@ -275,7 +280,8 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
                 raise HTTPException(422, refusal)
         if result.matched_count == 1:
             # Founder answer 13: an under 13 may now sit on a profile with a login, so its accounts take it too.
-            accounts_filled = await _also_fill_unknown_accounts(db, profile, birthdate, status)
+            replacing = profile.get("minor_status") if band_only and under_13_guardian_profiles_enabled() else None
+            accounts_filled = await _also_fill_unknown_accounts(db, profile, birthdate, status, replacing_band=replacing)
         source = "guardian_entry" if guardian else "barn_staff_entry"
     elif kind == KIND_ACCOUNT:
         if not barn_id or not await _manages_riders(db, barn_id, user) or not await _is_barn_rider(db, barn_id, target_id):
@@ -297,4 +303,6 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
     await hlc_notices.an_age_was_recorded(db, user_ids=[target_id] if kind == KIND_ACCOUNT else [],
                                           student_profile=profile if kind == KIND_STUDENT_PROFILE else None)
     return {"kind": kind, "target_id": target_id, "minor_status": status, "source": source,
-            **({"accounts_filled": accounts_filled} if kind == KIND_STUDENT_PROFILE and accounts_filled else {})}
+            # Switch off: the same result (and audit row) as main.
+            **({"accounts_filled": accounts_filled}
+               if kind == KIND_STUDENT_PROFILE and accounts_filled and under_13_guardian_profiles_enabled() else {})}

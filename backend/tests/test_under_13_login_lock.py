@@ -9,7 +9,7 @@ student profile's or its rider row's) is under 13 and whose profile has an activ
 - a guardian, staff, a teen and an adult are never locked;
 - the guardian and the barn see "managed by their guardian" on the child's profile.
 
-Each case has a switch-off twin showing main's behaviour. In-process, real app."""
+The "switch off" tests show main's behaviour (signing in, the profile view, the audit row). In-process, real app."""
 from __future__ import annotations
 
 import pathlib
@@ -18,7 +18,7 @@ from datetime import date
 import pytest
 
 from core import guardian_managed_login as gml
-from core.auth import hash_pwd
+from core.auth import create_token, hash_pwd
 from test_c47_minor_sender_policy import BARN, _h, _seed
 
 MESSAGE = gml.GUARDIAN_MANAGED_MESSAGE
@@ -113,11 +113,13 @@ def test_switch_on_the_lock_lifts_when_the_link_ends(client, isolated_app_databa
 
 
 def test_switch_on_the_lock_lifts_on_the_13th_birthday_by_the_recorded_date(client, isolated_app_database, monkeypatch):
-    """stu_kid was born 2018-05-01 and says "under_13"; the date decides, read on a pinned day (not now())."""
+    """stu_kid was born 2018-05-01 and says "under_13" from that date (the basis record_age writes); the date
+    decides, read on a pinned day (not now())."""
     _on(monkeypatch)
     db = isolated_app_database
     _seed(db, client)
     _kid(db)
+    db.student_profiles.update_one({"id": "stu_kid"}, {"$set": {"minor_status_basis": "birthdate"}})
     from core import minor_safety
     monkeypatch.setattr(minor_safety, "_today_utc", lambda: date(2031, 4, 30))
     assert client.get("/api/auth/me", headers=_h("c47_kid")).status_code == 401
@@ -200,6 +202,99 @@ def test_the_check_is_one_aggregation_for_a_rider_and_none_for_anyone_else(monke
     assert len(calls) == 1
     assert asyncio.run(gml.guardian_managed(db, {"id": "u2", "role": "parent"})) is False
     assert len(calls) == 1
+
+
+def test_every_branch_of_the_check_reads_an_index(isolated_app_database):
+    """The lock is read on each request by a rider account, so neither collection may be scanned: every $or branch
+    (the profile and rider-row link fields) is served by an index ensure_minor_safety_indexes creates."""
+    from core.minor_safety import LOGIN_LINK_INDEXES
+    db = isolated_app_database
+    wanted = [("student_profiles", "id", "sp_id_unique", {"unique": True}),    # the own-profile branch
+              *((collection, field, name, {"sparse": True}) for collection, field, name in LOGIN_LINK_INDEXES)]
+    for collection, field, name, options in wanted:     # app startup may already have made them on this database
+        if name not in db[collection].index_information():
+            db[collection].create_index(field, name=name, **options)
+    db.student_profiles.insert_one({"id": "stu_x", "barn_id": BARN, "linked_user_id": "someone_else"})
+    db.riders.insert_one({"id": "rider_x", "barn_id": BARN, "user_id": "someone_else"})
+    plan = db.command("explain", {"aggregate": "student_profiles", "cursor": {},
+                                  "pipeline": gml._pipeline({"id": "u1", "role": "rider", "student_profile_id": "stu_x"})},
+                      verbosity="queryPlanner")
+    text = str(plan)
+    assert "COLLSCAN" not in text
+    assert "sp_login_linked_user_id" in text and "riders_login_user_id" in text
+
+
+# ------------------------------------------------------------------ a band, then a date
+
+_LOGINKID = {"Authorization": f"Bearer {create_token('c47_loginkid', 'rider', BARN)}"}
+
+
+def _band_then_date(client, db, monkeypatch, birthdate):
+    """The trainer records "under 13" on stu_login (no date); its rider login c47_loginkid said unknown and takes
+    the band. The guardian then makes the band exact with a date."""
+    from test_under_13_guardian_profiles import _profiles, _put_band, _put_date
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
+    _seed(db, client)
+    _profiles(db)
+    db.users.update_one({"id": "c47_loginkid"}, {"$set": {"minor_status": "unknown"}})
+    assert _put_band(client, "c47_trainer", "stu_login").status_code == 200
+    assert db.users.find_one({"id": "c47_loginkid"})["minor_status"] == "under_13"
+    assert _put_date(client, "c47_parent", "stu_login", birthdate).status_code == 200
+
+
+def test_switch_on_a_band_made_exact_by_a_date_lifts_the_lock_at_13(client, isolated_app_database, monkeypatch):
+    """The account that took the band takes the date too, so the lock lifts on the 13th birthday by that date."""
+    _on(monkeypatch)
+    db = isolated_app_database
+    _band_then_date(client, db, monkeypatch, "2019-06-01")
+    account = db.users.find_one({"id": "c47_loginkid"}, {"_id": 0})
+    assert (account["birthdate"], account["minor_status"], account.get("minor_status_basis")) == (
+        "2019-06-01", "under_13", "birthdate")
+    from core import minor_safety
+    monkeypatch.setattr(minor_safety, "_today_utc", lambda: date(2032, 5, 31))
+    assert client.get("/api/auth/me", headers=_LOGINKID).status_code == 401
+    monkeypatch.setattr(minor_safety, "_today_utc", lambda: date(2032, 6, 1))
+    assert client.get("/api/auth/me", headers=_LOGINKID).status_code == 200
+
+
+def test_switch_on_a_band_made_exact_by_a_teen_s_date_lifts_the_lock_at_once(client, isolated_app_database, monkeypatch):
+    _on(monkeypatch)
+    db = isolated_app_database
+    _band_then_date(client, db, monkeypatch, "2011-01-01")
+    account = db.users.find_one({"id": "c47_loginkid"}, {"_id": 0})
+    assert (account["birthdate"], account["minor_status"]) == ("2011-01-01", "minor_13_to_17")
+    assert client.get("/api/auth/me", headers=_LOGINKID).status_code == 200
+
+
+def test_switch_on_an_account_holding_its_own_age_is_not_touched_by_the_date(client, isolated_app_database, monkeypatch):
+    """Only an account holding exactly the band it took (and no date) follows the profile's new date."""
+    _on(monkeypatch)
+    db = isolated_app_database
+    from test_under_13_guardian_profiles import _profiles, _put_band, _put_date
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
+    _seed(db, client)
+    _profiles(db)
+    db.users.update_one({"id": "c47_loginkid"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    assert _put_band(client, "c47_trainer", "stu_login").status_code == 200
+    assert _put_date(client, "c47_parent", "stu_login", "2019-06-01").status_code == 200
+    account = db.users.find_one({"id": "c47_loginkid"}, {"_id": 0})
+    assert (account.get("birthdate"), account["minor_status"]) == (None, "minor_13_to_17")
+
+
+def test_switch_off_the_audit_row_is_main_s(client, isolated_app_database, monkeypatch):
+    """Switch off, a date on a profile whose login says unknown fills the login as on main, and the audit row
+    carries main's keys only (no accounts_filled)."""
+    from test_under_13_guardian_profiles import _profiles, _put_date
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
+    db = isolated_app_database
+    _seed(db, client)
+    _profiles(db)
+    db.users.update_one({"id": "c47_loginkid"}, {"$set": {"minor_status": "unknown"}})
+    response = _put_date(client, "c47_trainer", "stu_login", "2011-01-01")
+    assert response.status_code == 200 and "accounts_filled" not in response.json()
+    assert db.users.find_one({"id": "c47_loginkid"})["minor_status"] == "minor_13_to_17"
+    row = db.audit_log.find_one({"action": "account.birthdate_recorded", "resource_id": "stu_login"}, {"_id": 0})
+    assert row["metadata"] == {"minor_status": "minor_13_to_17", "source": "barn_staff_entry"}
 
 
 # ------------------------------------------------------------------ what the guardian and the barn see
