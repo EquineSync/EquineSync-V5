@@ -7,16 +7,22 @@ import { StatusPill } from "./Primitives";
 // Nothing is saved, and saving a series is not available. Other bookings are counted here, never named: the board
 // is where a date is opened, and only for the people who may see it.
 const DAYS = [["Mon", 0], ["Tue", 1], ["Wed", 2], ["Thu", 3], ["Fri", 4], ["Sat", 5], ["Sun", 6]];
-const BLANK = { arena_name: "", start_time: "", end_time: "", weekdays: [], start_date: "", until_date: "", fold: "" };
+const BLANK = { arena_name: "", start_time: "", end_time: "", riders: "", weekdays: [], start_date: "", until_date: "", fold: "" };
 const WEEKDAY = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 
 const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
+// Messages the server writes for people (an object with a message) are shown; its bare strings name its own
+// fields, so they become plain words here.
 const detailText = (err) => {
   const detail = err?.response?.data?.detail;
-  if (typeof detail === "string") return detail;
-  return detail?.message || "The dates could not be checked. Try again.";
+  if (detail && typeof detail === "object" && typeof detail.message === "string") return detail.message;
+  if (err?.response?.status === 404) return "This check isn't available right now. Refresh the page.";
+  if (err?.response?.status === 422) return "Check the times, the dates and the days, then try again.";
+  return "The dates could not be checked. Try again.";
 };
+const DATE = /^\d{4}-\d{2}-\d{2}$/;
+const nameKey = (name) => String(name || "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
 
 // "2026-11-02" read as a calendar date, never as midnight UTC, so the weekday is the barn's own.
 const dayLabel = (iso) => {
@@ -27,12 +33,13 @@ const dayLabel = (iso) => {
 };
 
 // Why a date would not save, in words. The server's would_save decides; this only explains it.
-const reviewText = (conflict) => {
+const reviewText = (conflict, riders) => {
   const overlaps = Array.isArray(conflict?.overlaps) ? conflict.overlaps.length : 0;
   const capacity = conflict?.capacity;
   if (conflict?.reason === "times_unknown") return "A booking in this arena that day has times that can't be read, so it may overlap.";
   if (conflict?.reason === "capacity_not_configured") return `Shares the arena with ${plural(overlaps, "booking")}, but this arena has no limit set.`;
   if (capacity?.requires_review && capacity.limit) {
+    if (capacity.unknown_count && !riders) return `This arena allows ${capacity.limit} at once. Enter how many riders to check against it.`;
     return capacity.unknown_count
       ? `Some bookings here don't say how many riders, so the limit of ${capacity.limit} can't be checked.`
       : `${capacity.peak_count} at once would be over this arena's limit of ${capacity.limit}.`;
@@ -41,7 +48,7 @@ const reviewText = (conflict) => {
   return "This date needs review before it is booked.";
 };
 
-export function occurrenceStatus(row) {
+export function occurrenceStatus(row, riders = null) {
   const local = row?.local_time || {};
   const edges = [local.start, local.end];
   if (edges.includes("nonexistent")) return { tone: "critical", label: "Time doesn't exist", text: "The clocks skip this time on this date. Choose another time." };
@@ -55,7 +62,7 @@ export function occurrenceStatus(row) {
       ? `Shares the arena with ${plural(overlaps, "booking")}, which this arena allows.`
       : "No other booking in this arena at this time." };
   }
-  return { tone: "warning", label: "Needs review", text: reviewText(conflict) };
+  return { tone: "warning", label: "Needs review", text: reviewText(conflict, riders) };
 }
 
 export default function ArenaRecurrencePreview({ arenas = [] }) {
@@ -73,7 +80,10 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
     event.preventDefault();
     if (!form.weekdays.length) { setError("Choose at least one day of the week."); return; }
     // ISO dates compare as text; the server checks again, but its wording names its own fields.
+    if (!DATE.test(form.start_date) || !DATE.test(form.until_date)) { setError("Enter the From and Until dates in full."); return; }
     if (form.until_date < form.start_date) { setError("The last date is before the first. Check the From and Until dates."); return; }
+    // Times as HH:MM compare as text. A booking runs within one day, so it must end after it starts.
+    if (form.end_time <= form.start_time) { setError("The booking ends before it starts. Check Starts and Ends."); return; }
     const mine = ++seq.current;
     setChecking(true);
     setError("");
@@ -82,11 +92,14 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
     try {
       const { data } = await api.post("/arena-resources/recurrence-preview", {
         arena_name: form.arena_name.trim(), start_time: form.start_time, end_time: form.end_time,
+        capacity_count: form.riders === "" ? null : Number(form.riders),
         weekdays: form.weekdays, start_date: form.start_date, until_date: form.until_date,
         start_fold: fold, end_fold: fold,
       });
       if (mine !== seq.current) return;
-      setResult(data && Array.isArray(data.occurrences) ? data : null);
+      setResult(data && Array.isArray(data.occurrences)
+        ? { ...data, riders: form.riders === "" ? null : Number(form.riders), configured: arenas.some((name) => nameKey(name) === nameKey(form.arena_name)) }
+        : null);
       if (!data || !Array.isArray(data.occurrences)) setError("The dates could not be checked. Try again.");
     } catch (err) {
       if (mine === seq.current) setError(detailText(err));
@@ -97,6 +110,10 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
 
   const rows = result?.occurrences || [];
   const saving = rows.filter((row) => row.would_save === true).length;
+  const attention = rows.length - saving;
+  const summary = rows.length === 0
+    ? "No dates in that range fall on the days chosen."
+    : `${plural(rows.length, "date")}: ${saving} would save, ${attention} ${attention === 1 ? "needs" : "need"} attention.`;
 
   return (
     <section className="mt-5 pt-4 border-t border-equine-hairline" data-testid="arena-recurrence-preview" aria-labelledby="arena-recurrence-title">
@@ -116,6 +133,10 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
         <label className="text-[12px] text-equine-inkMuted">Ends
           <input className="input block" type="time" value={form.end_time} required onChange={(e) => edit({ end_time: e.target.value })} />
         </label>
+        <label className="text-[12px] text-equine-inkMuted">Riders
+          <input className="input block w-24" type="number" min={1} max={200} value={form.riders} placeholder="Not set"
+            onChange={(e) => edit({ riders: e.target.value })} />
+        </label>
         <label className="text-[12px] text-equine-inkMuted">From
           <input className="input block" type="date" value={form.start_date} required onChange={(e) => edit({ start_date: e.target.value })} />
         </label>
@@ -127,7 +148,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
           <div className="flex flex-wrap gap-2 mt-1">
             {DAYS.map(([label, day]) => (
               <label key={day} className="inline-flex items-center gap-1 text-equine-ink">
-                <input type="checkbox" checked={form.weekdays.includes(day)} onChange={() => toggleDay(day)} />{label}
+                <input type="checkbox" aria-label={WEEKDAY[day]} checked={form.weekdays.includes(day)} onChange={() => toggleDay(day)} />{label}
               </label>
             ))}
           </div>
@@ -142,14 +163,17 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
         <button type="submit" className="btn-secondary" disabled={checking}>{checking ? "Checking..." : "Check these dates"}</button>
         {error && <div className="w-full text-[13px] text-equine-clay" role="alert">{error}</div>}
       </form>
+      <p className="sr-only" role="status" aria-live="polite">{result ? summary : ""}</p>
       {result && (
         <div className="mt-4" data-testid="arena-recurrence-result">
           <p className="text-[13px] text-equine-ink" data-testid="arena-recurrence-summary">
-            {rows.length === 0
-              ? "No dates in that range fall on the days chosen."
-              : `${plural(rows.length, "date")}: ${saving} would save, ${rows.length - saving} ${rows.length - saving === 1 ? "needs" : "need"} attention.`}
-            {" "}Times are {result.timezone}{result.timezone_configured ? "" : " (barn timezone not set; using the default)"}.
+            {summary}{" "}Times are {result.timezone}{result.timezone_configured ? "" : " (barn timezone not set; using the default)"}.
           </p>
+          {!result.configured && (
+            <p className="text-[13px] text-equine-clay mt-1" data-testid="arena-recurrence-unconfigured">
+              {form.arena_name.trim()} isn't set up as an arena here, so it has no booking mode or limit from the barn. Check the name, or set it up above.
+            </p>
+          )}
           {result.truncated && (
             <p className="text-[13px] text-equine-clay mt-1" data-testid="arena-recurrence-truncated">
               Only the first {result.preview_limit} dates are shown. Shorten the range to check the rest.
@@ -157,7 +181,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
           )}
           <ul className="mt-3 space-y-2">
             {rows.map((row) => {
-              const status = occurrenceStatus(row);
+              const status = occurrenceStatus(row, result.riders);
               return (
                 <li key={row.date} className="flex flex-wrap items-center gap-2 text-[13px]" data-testid={`arena-recurrence-${row.date}`}>
                   <span className="text-equine-ink font-medium min-w-[10rem]">{dayLabel(row.date)}</span>

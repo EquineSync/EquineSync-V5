@@ -19,7 +19,7 @@ const fill = () => {
   fireEvent.change(field("Ends"), { target: { value: "10:00" } });
   fireEvent.change(field("From"), { target: { value: "2026-11-02" } });
   fireEvent.change(field("Until"), { target: { value: "2026-11-16" } });
-  fireEvent.click(screen.getByLabelText("Mon"));
+  fireEvent.click(screen.getByLabelText("Monday"));
 };
 const submit = () => fireEvent.click(screen.getByRole("button", { name: "Check these dates" }));
 
@@ -35,7 +35,7 @@ test.each([
 });
 
 test("the reason for a review is said without naming any other booking", () => {
-  const review = (conflict) => occurrenceStatus({ local_time: ok, would_save: false, conflict: { state: "review_required", ...conflict } }).text;
+  const review = (conflict, riders = 3) => occurrenceStatus({ local_time: ok, would_save: false, conflict: { state: "review_required", ...conflict } }, riders).text;
   expect(review({ reason: "exclusive_or_capacity_conflict", overlaps: [PRIVATE, { ...PRIVATE, id: "b8" }] })).toBe("Overlaps 2 bookings in this arena.");
   expect(review({ reason: "times_unknown", overlaps: [PRIVATE] })).toMatch(/times that can't be read/);
   expect(review({ reason: "capacity_not_configured", overlaps: [PRIVATE] })).toBe("Shares the arena with 1 booking, but this arena has no limit set.");
@@ -64,7 +64,7 @@ test("checking sends the pattern as entered, shows every date with its result, a
   await screen.findByTestId("arena-recurrence-result");
   expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith("/arena-resources/recurrence-preview", {
-    arena_name: "Indoor", start_time: "09:00", end_time: "10:00", weekdays: [0],
+    arena_name: "Indoor", start_time: "09:00", end_time: "10:00", capacity_count: null, weekdays: [0],
     start_date: "2026-11-02", until_date: "2026-11-16", start_fold: "later", end_fold: "later",
   });
   expect(screen.getByTestId("arena-recurrence-summary")).toHaveTextContent("3 dates: 1 would save, 2 need attention. Times are America/New_York.");
@@ -88,7 +88,7 @@ test("no fold chosen sends none, so a repeated time is flagged rather than guess
 test("with no day of the week chosen, nothing is sent", () => {
   render(<ArenaRecurrencePreview arenas={[]} />);
   fill();
-  fireEvent.click(screen.getByLabelText("Mon"));  // unchecked again
+  fireEvent.click(screen.getByLabelText("Monday"));  // unchecked again
   submit();
   expect(screen.getByRole("alert")).toHaveTextContent("Choose at least one day of the week.");
   expect(api.post).not.toHaveBeenCalled();
@@ -105,7 +105,9 @@ test("more dates than the preview shows says so; a refusal shows the server's re
   fireEvent.change(screen.getByLabelText("Until"), { target: { value: "2026-11-30" } });
   expect(screen.queryByTestId("arena-recurrence-result")).toBeNull();  // the old result answered other fields
   submit();
-  expect(await screen.findByRole("alert")).toHaveTextContent("Arena inventory requires a bounded review before a preview");
+  // The server's bare strings name its own fields: plain words reach the person instead.
+  expect(await screen.findByRole("alert")).toHaveTextContent("The dates could not be checked. Try again.");
+  expect(screen.queryByText(/inventory|bounded/)).toBeNull();
 });
 
 test("dates in the wrong order are caught before sending, in plain words; one date needing attention reads as one", async () => {
@@ -144,4 +146,74 @@ test("the arena card offers the check to managers only", () => {
   rerender(<ArenaResourcesCard board={board} canManage />);
   expect(screen.getByTestId("arena-recurrence-preview")).toBeInTheDocument();
   expect(document.querySelector("#arena-recurrence-arenas option").value).toBe("Indoor");
+});
+
+const answer = (occurrences) => ({ data: { occurrences, count: occurrences.length, truncated: false, preview_limit: 60, timezone: "UTC", timezone_configured: true } });
+const unknownCount = { state: "review_required", reason: "exclusive_or_capacity_conflict", overlaps: [], requires_review: true,
+  capacity: { limit: 4, peak_count: 0, unknown_count: true, requires_review: true } };
+
+test("an arena with a limit asks for the riders, sends them, and then says what the limit means", async () => {
+  api.post.mockResolvedValueOnce(answer([{ date: "2026-11-02", local_time: ok, conflict: unknownCount, would_save: false }]));
+  render(<ArenaRecurrencePreview arenas={["Indoor"]} />);
+  fill();
+  submit();
+  expect(await screen.findByTestId("arena-recurrence-2026-11-02")).toHaveTextContent("This arena allows 4 at once. Enter how many riders to check against it.");
+  api.post.mockResolvedValueOnce(answer([{ date: "2026-11-02", local_time: ok, would_save: false,
+    conflict: { ...unknownCount, overlaps: [PRIVATE], capacity: { limit: 4, peak_count: 6, unknown_count: false, requires_review: true } } }]));
+  fireEvent.change(screen.getByLabelText("Riders"), { target: { value: "3" } });
+  submit();
+  expect(await screen.findByTestId("arena-recurrence-2026-11-02")).toHaveTextContent("6 at once would be over this arena's limit of 4.");
+  expect(api.post.mock.calls[1][1].capacity_count).toBe(3);
+});
+
+test("a booking that ends before it starts, or a date not entered in full, is caught before sending", () => {
+  render(<ArenaRecurrencePreview arenas={["Indoor"]} />);
+  fill();
+  fireEvent.change(screen.getByLabelText("Ends"), { target: { value: "08:00" } });
+  submit();
+  expect(screen.getByRole("alert")).toHaveTextContent("The booking ends before it starts.");
+  fireEvent.change(screen.getByLabelText("Ends"), { target: { value: "09:00" } });
+  submit();
+  expect(screen.getByRole("alert")).toHaveTextContent("The booking ends before it starts.");  // the same minute is no booking
+  fireEvent.change(screen.getByLabelText("Ends"), { target: { value: "10:00" } });
+  fireEvent.change(screen.getByLabelText("Until"), { target: { value: "20261-01-01" } });
+  submit();
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter the From and Until dates in full.");
+  expect(api.post).not.toHaveBeenCalled();
+});
+
+test("an arena that isn't set up says so; one that is, under any spacing or case, doesn't", async () => {
+  api.post.mockResolvedValue(answer([{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true }]));
+  render(<ArenaRecurrencePreview arenas={["Indoor Arena"]} />);
+  fill();
+  fireEvent.change(screen.getByLabelText("Arena to check"), { target: { value: "Indor" } });
+  submit();
+  expect(await screen.findByTestId("arena-recurrence-unconfigured")).toHaveTextContent("Indor isn't set up as an arena here");
+  fireEvent.change(screen.getByLabelText("Arena to check"), { target: { value: "  indoor   ARENA " } });
+  submit();
+  await screen.findByTestId("arena-recurrence-result");
+  expect(screen.queryByTestId("arena-recurrence-unconfigured")).toBeNull();
+});
+
+test.each([
+  [{ response: { status: 404, data: { detail: "Not found" } } }, "This check isn't available right now."],
+  [{ response: { status: 422, data: { detail: "start_date and until_date are required (YYYY-MM-DD)" } } }, "Check the times, the dates and the days"],
+  [{ response: { status: 409, data: { detail: { code: "x", message: "Arena held for review." } } } }, "Arena held for review."],
+  [new Error("Network Error"), "The dates could not be checked. Try again."],
+])("a refusal shows words written for people (%#)", async (failure, words) => {
+  api.post.mockRejectedValueOnce(failure);
+  render(<ArenaRecurrencePreview arenas={[]} />);
+  fill();
+  submit();
+  expect(await screen.findByRole("alert")).toHaveTextContent(words);
+  expect(screen.queryByText(/start_date|until_date|Not found/)).toBeNull();
+});
+
+test("the result is announced to a screen reader", async () => {
+  api.post.mockResolvedValue(answer([{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true }]));
+  render(<ArenaRecurrencePreview arenas={["Indoor"]} />);
+  expect(screen.getByRole("status")).toHaveTextContent("");
+  fill();
+  submit();
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("1 date: 1 would save, 0 need attention."));
 });
