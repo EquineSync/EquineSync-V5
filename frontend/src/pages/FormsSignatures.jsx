@@ -233,7 +233,7 @@ export default function FormsSignatures() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading forms…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading forms…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -246,7 +246,7 @@ export default function FormsSignatures() {
         <Empty>
           <PenLine strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No forms tracked</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add a waiver, release, boarding document, or signature request.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add a waiver, release, boarding document, or signature request.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="forms-empty-add">
             <Plus className="w-4 h-4" /> Add first form
           </button>
@@ -258,14 +258,14 @@ export default function FormsSignatures() {
               const data = record.data || {};
               const status = data.status || "draft";
               return (
-                <div key={record.id} className={`rounded-xl border border-equine-hairline bg-equine-soft/55 p-4 ${savingId === record.id ? "opacity-60" : ""}`} data-testid={`form-row-${record.id}`}>
+                <div key={record.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4" aria-busy={savingId === record.id} data-testid={`form-row-${record.id}`}>
                   <div className="flex flex-col lg:flex-row lg:items-center gap-4">
                     <div className="flex-1 min-w-0">
                       <div className="font-display text-2xl text-equine-ink truncate">{data.form_name}</div>
                       <div className="text-[12.5px] text-equine-inkMuted">
                         {data.recipient_name || "Recipient TBD"} · {(data.signature_provider || "internal").replace(/_/g, " ")}
                       </div>
-                      {data.signed_at && <div className="text-[12px] text-equine-sage mt-1">Signed {fmtDate(data.signed_at)}</div>}
+                      {data.signed_at && <div className="text-[12px] text-equine-ink mt-1">Signed {fmtDate(data.signed_at)}</div>}
                     </div>
                     <StatusPill tone={STATUS_TONE[status]}>{DISPLAY_LABELS[status] || status}</StatusPill>
                     <div className="flex flex-wrap items-center gap-2">

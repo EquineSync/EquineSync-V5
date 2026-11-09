@@ -47,7 +47,7 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
         {Icon && <Icon strokeWidth={1.4} className="text-equine-icy/60 w-4 h-4" />}
       </div>
       <div className={`font-display text-[44px] leading-none ${colors[accent]}`}>{value}</div>
-      {caption && <div className="mt-2.5 text-[11.5px] text-equine-platinum/55 tracking-wide">{caption}</div>}
+      {caption && <div className="mt-2.5 text-[11.5px] text-equine-inkMuted tracking-wide">{caption}</div>}
     </Card>
   );
 };
@@ -75,5 +75,5 @@ export const StatusPill = ({ tone = "info", children, dot, surface, ...rest }) =
 };
 
 export const Empty = ({ children }) => (
-  <Card hover={false} className="text-center py-14 text-equine-platinum/60">{children}</Card>
+  <Card hover={false} className="text-center py-14 text-equine-inkMuted">{children}</Card>
 );
