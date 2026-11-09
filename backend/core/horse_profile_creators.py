@@ -18,13 +18,10 @@ COLLECTION = "horse_profile_creators"
 async def record(db, *, horse_id: str, barn_id: Optional[str], user: Dict[str, Any], now: str) -> None:
     """Once per horse id: written before the horse, so a horse never lacks it; a handler run that fails before its
     insert leaves an unused row behind, never a wrong one."""
-    if not horse_id:
+    if not horse_id or await db[COLLECTION].find_one({"horse_id": horse_id}, {"_id": 0, "horse_id": 1}):
         return
-    await db[COLLECTION].update_one(
-        {"horse_id": horse_id},
-        {"$setOnInsert": {"horse_id": horse_id, "barn_id": barn_id, "created_by_user_id": user.get("id"),
-                          "created_by_role": barn_scope.role_of(user), "created_at": now}},
-        upsert=True)
+    await db[COLLECTION].insert_one({"horse_id": horse_id, "barn_id": barn_id, "created_by_user_id": user.get("id"),
+                                     "created_by_role": barn_scope.role_of(user), "created_at": now})
 
 
 async def profile_managers(db, horse: Dict[str, Any], *, exclude: Optional[str] = None) -> List[str]:
