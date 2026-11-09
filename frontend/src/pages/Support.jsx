@@ -33,7 +33,7 @@ const INITIAL_FORM = {
 };
 
 const fieldClass =
-  "mt-2 w-full rounded-xl border border-equine-cloud bg-white px-3 py-3 text-equine-ink placeholder:text-equine-inkSoft outline-none focus:border-equine-lilac focus:ring-2 focus:ring-equine-lavender/35";
+  "mt-2 w-full rounded-xl border border-equine-hairline bg-white px-3 py-3 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac focus:ring-2 focus:ring-equine-lavender/35";
 
 const severityCopy = {
   low: "Cosmetic, confusing, or nice-to-have.",

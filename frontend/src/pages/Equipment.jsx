@@ -209,7 +209,7 @@ export default function Equipment() {
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-equine-inkSoft absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-equine-inkMuted absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
@@ -239,7 +239,7 @@ export default function Equipment() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading equipment…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading equipment…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -252,13 +252,13 @@ export default function Equipment() {
         <Empty>
           <Wrench strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No tack or equipment tracked</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
           <button disabled={!canManage || actionEditor.locked} onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-empty-add">
             <Plus className="w-4 h-4" /> Add first item
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">No items match this search.</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">No items match this search.</div></Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((record) => {

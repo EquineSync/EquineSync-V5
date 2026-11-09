@@ -46,13 +46,13 @@ export default function PendingWrites({ kinds = [], horseId = null, testid = "pe
         <div key={x.id} data-testid={`${testid}-${x.state}`}
              className={`flex items-center justify-between gap-3 text-[12px] px-3 py-2 rounded border ${
                x.state === "failed" ? "border-equine-clay/40 bg-equine-clay/5 text-equine-clay"
-               : x.state === "held" ? "border-equine-amber/40 bg-equine-amber/5 text-equine-amber"
-               : x.state === "synced" ? "border-equine-sage/40 bg-equine-sage/5 text-equine-platinum/80"
-               : "border-equine-lilac/30 bg-equine-lilac/5 text-equine-platinum/80"}`}>
+               : x.state === "held" ? "border-equine-amber/40 bg-equine-amber/5 text-equine-clay"
+               : x.state === "synced" ? "border-equine-sage/40 bg-equine-sage/5 text-equine-inkMuted"
+               : "border-equine-lilac/30 bg-equine-lilac/5 text-equine-inkMuted"}`}>
           <span>
             <span className="uppercase tracking-[0.14em] text-[10.5px] mr-2">{stateLabel(x.state)}</span>
             {x.meta?.label || x.kind.replace(/_/g, " ")}
-            {recordedAt(x) && <span className="opacity-70">{` · recorded ${recordedAt(x)}`}</span>}
+            {recordedAt(x) && <span>{` · recorded ${recordedAt(x)}`}</span>}
             {x.state === "failed" && failedText(x) ? ` — ${failedText(x)}` : ""}
             {x.state === "held" ? (x.body?.turnout_source_version || x.meta?.turnout) ? " — original outcome needs confirmation" : " — a matching record exists; staff will review" : ""}
           </span>
