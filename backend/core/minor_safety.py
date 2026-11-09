@@ -1170,6 +1170,31 @@ async def ensure_minor_safety_indexes(db) -> None:
         [("barn_id", 1), ("student_profile_id", 1), ("status", 1)],
         name="gl_barn_student_status",
     )
+    await _ensure_login_link_indexes(db)
+
+
+# The fields a login is linked by (core.minor_communication _STUDENT_USER_FIELDS and _RIDER_USER_FIELDS). While the
+# under-13 login lock is on, every request by a rider account reads them (core.guardian_managed_login), so each branch
+# of its $or needs an index or the read scans both collections. Sparse: only rows that carry the field are indexed
+# (an equality match on a user id can use a sparse index; it cannot use a partial one filtered on $type).
+LOGIN_LINK_INDEXES = (
+    *((STUDENT_PROFILE_COLLECTION, field, f"sp_login_{field}")
+      for field in ("linked_user_id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")),
+    *(("riders", field, f"riders_login_{field}")
+      for field in ("id", "user_id", "rider_user_id", "minor_user_id", "student_user_id")),
+)
+
+
+async def _ensure_login_link_indexes(db) -> None:
+    """Each on its own: an index a deployment already holds under another name or options is logged and left as it
+    is, and never stops the others (or the indexes above, which are created first)."""
+    for collection, field, name in LOGIN_LINK_INDEXES:
+        try:
+            await db[collection].create_index(field, name=name, sparse=True)
+        except Exception:
+            import logging
+            logging.getLogger(__name__).warning("login-link index %s on %s was not created", name, collection,
+                                                exc_info=True)
 
 
 async def ensure_guardian_minor_safeguarding_indexes(db) -> None:

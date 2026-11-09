@@ -34,3 +34,26 @@ test("restricts the LESSON_PARTICIPATION scope with a reason and reference", asy
   fireEvent.click(screen.getByTestId("guardian-link-restrict-confirm-l1"));
   await waitFor(() => expect(mockAccessExecute).toHaveBeenCalledWith("restrict", { link_id: "l1", restricted_scopes: ["LESSON_PARTICIPATION"], disputed: false, reason: "Court order limits lesson decisions", evidence_reference: "FC-2026-0912" }));
 });
+
+test("the barn sees when a guardian manages the child's login (founder answer 13)", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/student-profiles") return Promise.resolve({ data: [{ id: "s1", full_name: "Kit Kid" }] });
+    if (url === "/student-profiles/s1/guardian-links") return Promise.resolve({ data: { authority_scopes: [], links: [], login_state: "guardian_managed" } });
+    return Promise.resolve({ data: [] });
+  });
+  render(<GuardianAuthorityPanel />);
+  fireEvent.change(await screen.findByTestId("guardian-authority-student"), { target: { value: "s1" } });
+  expect(await screen.findByTestId("guardian-authority-login-state")).toHaveTextContent("Login: managed by their guardian (signing in is turned off)");
+});
+
+test("no line when the child's login is their own or there is none", async () => {
+  api.get.mockImplementation((url) => {
+    if (url === "/student-profiles") return Promise.resolve({ data: [{ id: "s1", full_name: "Tina Teen" }] });
+    if (url === "/student-profiles/s1/guardian-links") return Promise.resolve({ data: { authority_scopes: [], links: [], login_state: "active" } });
+    return Promise.resolve({ data: [] });
+  });
+  render(<GuardianAuthorityPanel />);
+  fireEvent.change(await screen.findByTestId("guardian-authority-student"), { target: { value: "s1" } });
+  await screen.findByText("No guardian relationships on file.");
+  expect(screen.queryByTestId("guardian-authority-login-state")).not.toBeInTheDocument();
+});
