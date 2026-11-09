@@ -23,7 +23,6 @@ from pymongo.errors import DuplicateKeyError
 
 from core import barn_scope
 from core.account_route_context import resolve_read_facility_barn_id
-from core.authorship import author_snapshot
 from core.barn_clock import barn_zone, local_day_bounds
 from core.schedule_conflict import classify_schedule_conflict
 from core.tenancy import PRIMARY_BARN_ID, resolve_barn_id
@@ -823,6 +822,7 @@ class TaskEngine:
             if cat == "vet" and body.outcome in ("done", "partial"):
                 rec = self._build_vet_record(task, body, completion["id"], barn_id)
                 # FF-06-R008 and 14d: the person who completed the visit recorded it, as they were then.
+                from core.authorship import author_snapshot  # read when used: harnesses load task_engine with admitted sources only
                 rec.update(await author_snapshot(self.db, user, barn_id=barn_id))
                 await self.db.vet_records.insert_one(rec)
                 side_effects["vet_record_id"] = rec["id"]

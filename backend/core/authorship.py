@@ -10,6 +10,7 @@ record the copy began as, and only the owner's read looks there (``historical_at
 """
 from __future__ import annotations
 
+import logging
 from typing import Any, Dict, Iterable, List, Optional
 
 from core import hlc_features
@@ -18,6 +19,7 @@ AUTHOR_FIELDS = ("created_by_user_id", "created_by_name", "created_by_role", "cr
 SNAPSHOT_FIELDS = ("created_by_role", "created_by_org")   # new with 14d: an owner read without the switch never has them
 AUTHORS = "clinical_record_authors"
 FEATURE = hlc_features.HISTORICAL_ATTRIBUTION
+log = logging.getLogger(__name__)
 
 
 def historical_attribution_on() -> bool:
@@ -30,8 +32,11 @@ async def author_snapshot(db, user: Dict[str, Any], *, barn_id: Optional[str] = 
     name now. ``org_name`` names it directly (a provider's practice). New rows only: older rows keep what they have."""
     org = org_name
     if org is None and barn_id:
-        barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1})
-        org = (barn or {}).get("name") or None
+        try:
+            barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1})
+            org = (barn or {}).get("name") or None
+        except Exception:  # noqa: BLE001 - the barn's name is a label: it never stops a clinical record being written
+            log.warning("author_snapshot: barn name unread for %s; the row records no organisation", barn_id, exc_info=True)
     return {"created_by_user_id": user.get("id"), "created_by_name": user.get("full_name") or None,
             "created_by_role": user.get("role") or None, "created_by_org": org}
 
