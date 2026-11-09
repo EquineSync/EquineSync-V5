@@ -301,6 +301,32 @@ def test_the_owners_agreement_lapses_if_they_no_longer_own_it_when_the_trainer_a
         _finished(db, old, new["id"])
 
 
+@pytest.mark.parametrize("membership", ["active", "suspended"])
+def test_an_owner_here_by_membership_must_still_be_a_member_when_the_trainer_accepts(client, db, running, membership):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    # Since agreeing, their home barn is elsewhere and they reach this barn only by a facility membership.
+    db.users.update_one({"id": "owner_tp"}, {"$set": {"barn_id": "barn_tp_other"}})
+    db.account_memberships.insert_one({"id": "m_ho", "user_id": "owner_tp", "barn_id": BARN, "account_id": BARN,
+                                       "account_type": "facility", "membership_status": "active", "source": "invite",
+                                       "role": "horse_owner", "role_status": membership})
+    done = ok(_trainer(client, new))
+    if membership == "active":
+        assert done["state"] == "accepted"
+        _finished(db, old, new["id"])
+    else:
+        assert done["state"] == "proposed" and not done["owner_accepted_at"] and _running_untouched(db, old)
+
+
+def test_a_side_that_already_agreed_also_closes_a_hand_over_that_can_no_longer_finish(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]   # the owner side agreed by sending
+    db.training_enrollments.update_one({"id": old["id"]}, {"$set": {"state": "ended", "effective_to": "2026-11-20"}})
+    stale = decide(client, new, rid="tp-dec-closing")
+    assert stale.status_code == 409 and code(stale) == "handover_source_ended"
+    assert _row(db, new["id"])["state"] == "ended" and _row(db, new["id"])["live_key"] == "closed"
+
+
 def test_the_receiving_trainers_side_checks_the_body(client, db, running):
     old, target = running
     new = ok(_hand(client, old, target, "owner_tp"))["to"]

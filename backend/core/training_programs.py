@@ -655,14 +655,15 @@ async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], 
     the program it moves to). The second acceptance finishes it: the new enrollment is accepted and the old one ends
     the day before, in one transaction. Callers have checked who, the decision, the terms and the dates."""
     te = _te()
-    if row.get(f"{side}_accepted_at"):
-        raise te._changed("already_accepted", "This side has already accepted the hand-over. It waits for the other side.")
     source = await db[ENROLLMENTS].find_one({"barn_id": row["barn_id"], "id": row["handover_from_enrollment_id"]}, {"_id": 0})
     if not source or source["state"] != ACCEPTED:
-        # It can never finish now; close it so it stops holding the horse's live place in its program.
+        # It can never finish now; close it so it stops holding the horse's live place in its program. Asked before
+        # "already accepted", so a side that agreed earlier closes it too.
         await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"], "state": PROPOSED},
                                          _stale_update())
         raise te._changed("handover_source_ended", "The training this hands over from has already ended.")
+    if row.get(f"{side}_accepted_at"):
+        raise te._changed("already_accepted", "This side has already accepted the hand-over. It waits for the other side.")
     ends = _handover_end(source, row["effective_from"])
     now = te._now()
     sets = {f"{side}_accepted_at": now, f"{side}_accepted_by_user_id": user.get("id")}
@@ -670,10 +671,15 @@ async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], 
     if finishes and side == "trainer":
         # The owner's agreement stands only while whoever gave it still may: the horse may have been sold, their
         # account closed or a guardian link lapsed. If not, the trainer's agreement is kept and it waits for the owner.
-        # (The other way round, the owner's acceptance asks that the receiving trainer is still current.)
-        agreed_by = await db.users.find_one({"id": row.get("owner_accepted_by_user_id")}, {"_id": 0})
+        # (The other way round, the owner's acceptance asks that the receiving trainer is still current.) The users row
+        # shows their home barn only, so membership here is asked too: someone who reached this barn by a facility
+        # membership that has since been suspended or ended can't make a request here, so their agreement lapses.
+        from core.barn_members import ANY_ROLE, members  # call time: harnesses stub core modules
+        agreed_id = row.get("owner_accepted_by_user_id")
+        agreed_by = await db.users.find_one({"id": agreed_id}, {"_id": 0}) if agreed_id else None
         horse = await db.horses.find_one({"id": row["horse_id"], "barn_id": row["barn_id"]}, {"_id": 0})
-        if not (agreed_by and horse and await _owner_agrees(db, agreed_by, horse)):
+        here = bool(agreed_by) and agreed_id in await members(db, row["barn_id"], ANY_ROLE, only=[agreed_id])
+        if not (here and horse and await _owner_agrees(db, agreed_by, horse)):
             sets.update({"owner_accepted_at": None, "owner_accepted_by_user_id": None})
             finishes = False
     if not finishes:
