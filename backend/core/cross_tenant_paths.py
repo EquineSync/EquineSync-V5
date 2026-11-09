@@ -94,6 +94,14 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "fields": "the provider's own visit and result rows, whole (horse ids and barn id; no horse fields)",
      "purpose_recorded": "visit category and service",
      "standing": APPROVED_MANAGED_SHARING},
+    {"id": "provider_recommendations", "modules": ("core/provider_recommendations.py",),
+     "recipient": "a provider user in any barn",
+     "authority": "as provider_horse_reads, checked per horse when made (Providers Phase 4a; founder 14b, 20a-20c; "
+                  "PROVIDER_FEATURES=provider_recommendations)",
+     "fields": "the provider's own recommendations: kind, their text, medication fields, status and the horse's name "
+               "(never who on the owner or barn side decided)",
+     "purpose_recorded": "recommendation kind",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_visit_prep", "modules": ("core/provider_visit_prep.py",),
      "recipient": "a provider user in any barn",
      "authority": "as provider_horse_reads, while the grant is active (FF-26-R004; PROVIDER_FEATURES=visit_prep)",

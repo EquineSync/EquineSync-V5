@@ -102,6 +102,11 @@ function ProviderWorkspace() {
                 Horse records
               </Link>
             )}
+            {data?.recommendations_enabled && (
+              <Link to="/service-provider/recommendations" className="btn-secondary inline-flex items-center gap-2" data-testid="provider-recommendations-link">
+                Recommendations
+              </Link>
+            )}
             <Link to="/service-provider/invoices" className="btn-primary inline-flex items-center gap-2" data-testid="provider-invoices-link">
               Invoices
             </Link>
