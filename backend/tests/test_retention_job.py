@@ -330,6 +330,66 @@ def test_legal_hold_blocks_every_pass_by_record_user_or_barn_and_lifts_only_once
     assert actions.count("retention.legal_hold.placed") == 3 and actions.count("retention.legal_hold.lifted") == 1
 
 
+def _projecting(db: _DB, name: str) -> None:
+    """Make ``db[name].find`` honour an inclusion projection, as Motor does, so
+    a field the job forgets to project cannot match a hold in this harness."""
+    coll = db[name]
+    plain_find = coll.find
+
+    def find(query=None, projection=None):
+        cursor = plain_find(query, projection)
+        if projection:
+            keep = {field for field, on in projection.items() if on}
+            cursor.rows = [{k: v for k, v in row.items() if k in keep} for row in cursor.rows]
+        return cursor
+
+    coll.find = find
+
+
+def test_a_user_hold_keeps_that_persons_own_audit_rows_whatever_barn_they_sit_under(monkeypatch, storage):
+    from core.audit import PLATFORM_AUDIT_BARN_ID
+
+    db = _DB()
+    ancient = (NOW - timedelta(days=8 * 365)).isoformat()
+    db.seed("audit_log", [
+        # The held person acted (filed under the platform barn since #1299).
+        {"id": "al-actor", "ts": ancient, "barn_id": PLATFORM_AUDIT_BARN_ID, "actor_user_id": "u-held",
+         "action": "rider_health.updated", "resource_type": "rider_health", "resource_id": "rh-1"},
+        # Someone acted on the held person's account.
+        {"id": "al-subject", "ts": ancient, "barn_id": "barn-1", "actor_user_id": "u-admin",
+         "action": "user.role_changed", "resource_type": "user", "resource_id": "u-held"},
+        # Not the held person's rows: purged as before.
+        {"id": "al-other", "ts": ancient, "barn_id": PLATFORM_AUDIT_BARN_ID, "actor_user_id": "u-other",
+         "action": "login", "resource_type": "session", "resource_id": "s-1"},
+        {"id": "al-same-id-other-type", "ts": ancient, "barn_id": "barn-1", "actor_user_id": "u-other",
+         "action": "note.updated", "resource_type": "note", "resource_id": "u-held"},
+        {"id": "al-system", "ts": ancient, "barn_id": PLATFORM_AUDIT_BARN_ID, "actor_user_id": None,
+         "action": "job.retention", "resource_type": "job", "resource_id": "retention"},
+    ])
+    _projecting(db, "audit_log")
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-31", reason="Regulator request for a member",
+                                           scope={"user_id": "u-held"}, placed_by=PLATFORM))
+    # A barn hold on barn-2 covers none of these rows.
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-32", reason="Unrelated barn dispute",
+                                           scope={"barn_id": "barn-2"}, placed_by=PLATFORM))
+
+    dry = _run(db, apply=False)
+    audit_pass = dry["phases"]["legal_records_expired"]["collections"]["audit_log"]
+    assert audit_pass["candidates"] == 5
+    assert audit_pass["held"] == 2 and audit_pass["held_record_ids"] == ["al-actor", "al-subject"]
+    assert audit_pass["purged"] == 3
+    assert len(db.audit_log.rows) == 5  # dry run removes nothing
+
+    applied = _run(db, apply=True, actor=SUPER)
+    assert applied["phases"]["legal_records_expired"]["collections"]["audit_log"]["purged"] == 3
+    assert _ids(db, "audit_log") == ["al-actor", "al-subject"]
+
+
+def test_the_candidate_projection_reads_the_fields_an_audit_hold_matches():
+    for field in ("actor_user_id", "resource_type", "resource_id", *retention._USER_FIELDS):
+        assert retention._CANDIDATE_PROJECTION.get(field) == 1, field
+
+
 def test_a_hold_must_name_something_and_carry_the_notice_reference():
     db = _DB()
     with pytest.raises(retention.LegalHoldError):

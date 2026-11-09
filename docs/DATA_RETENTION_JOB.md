@@ -38,7 +38,7 @@ A legal hold suspends every pass for the records it names. It is placed on writt
 | `POST /admin/retention/legal-holds` `{reference, reason, scope}` | `super_admin`, `platform_admin`, `support_admin` |
 | `POST /admin/retention/legal-holds/{id}/lift` `{note}` | `super_admin` |
 
-`scope` names at least one of `record_id`, `user_id`, or `barn_id`, optionally narrowed with `collection`. A user-id hold matches a row's `user_id`, `owner_user_id`, `uploaded_by_user_id`, `created_by`, or `author_user_id`, and the user row itself. Held rows are counted under `held` in every run report, with their ids, and are never touched. Placing and lifting are audited (`retention.legal_hold.placed`, `retention.legal_hold.lifted`).
+`scope` names at least one of `record_id`, `user_id`, or `barn_id`, optionally narrowed with `collection`. A user-id hold matches a row's `user_id`, `owner_user_id`, `uploaded_by_user_id`, `created_by`, or `author_user_id`, and the user row itself. In `audit_log` it also matches `actor_user_id` (what the person did) and a row whose `resource_type` is `user` with that `resource_id` (what was done to their account), whatever barn the row is filed under: rows written with no barn sit under the platform barn, which a barn hold does not cover. Held rows are counted under `held` in every run report, with their ids, and are never touched. Placing and lifting are audited (`retention.legal_hold.placed`, `retention.legal_hold.lifted`).
 
 ## 4. Staged automation at cutover
 
