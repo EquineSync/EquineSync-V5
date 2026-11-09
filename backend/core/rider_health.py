@@ -477,6 +477,7 @@ async def purge_for_account(db, user_id: str, *, at: str) -> Dict[str, int]:
     deletion events stay as the ledger (ids and versions only, no values)."""
     if not await _has_collections(db):
         return {}
+    await ensure_indexes(db)  # the revoke events below rely on the unique request index when two purges overlap
     deleted = await _delete(db, user_id, ["workout"])
     # A revoke event per type keeps the ledger and the state in agreement.
     from pymongo.errors import DuplicateKeyError

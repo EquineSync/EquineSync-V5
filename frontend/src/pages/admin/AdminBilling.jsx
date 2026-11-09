@@ -19,6 +19,7 @@ import React, { useEffect, useState } from "react";
 import { Receipt, Activity, AlertTriangle, Landmark } from "lucide-react";
 import { api, parseDate } from "../../lib/api";
 import UserStatusBadge from "./UserStatusBadge";
+import { privilegedSessionCode } from "../../lib/privilegedSession";
 
 const formatTs = (iso) => {
   if (!iso) return "—";
@@ -519,24 +520,81 @@ function money(cents, currency) {
   return `${(cents / 100).toFixed(2)} ${(currency || "").toUpperCase()}`.trim();
 }
 
+// FF-33-R004: an operator re-reads one Connected Account from Stripe when its
+// webhook was lost or rejected. Shown only while FINANCE_FEATURES=connect_resync
+// is on (the detail says so); reads Stripe, never writes to it.
+function KycResync({ account, onDone }) {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null);
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy || reason.trim().length < 3) return;
+    setBusy(true); setNotice(null);
+    try {
+      const r = await api.post(`/admin/billing/kyc/accounts/${account.kind}/${account.id}/resync`, { reason: reason.trim() });
+      setReason("");
+      setNotice(r.data.changed
+        ? `Read from Stripe: ${r.data.previous_status} is now ${r.data.status}.`
+        : `Read from Stripe: still ${r.data.status}. Nothing had changed.`);
+      onDone();
+    } catch (error) {
+      if (privilegedSessionCode(error) === "step_up_required") {
+        setNotice("Enter your authenticator code in the box that opened, then press Read again. Nothing was read yet.");
+      } else {
+        setNotice(error?.response?.data?.detail || "Stripe could not be read. Nothing was changed.");
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <form onSubmit={submit} className="mb-3 border-t border-equinesync-graphite/10 pt-3" data-testid="admin-billing-kyc-resync">
+      <label className="block text-[12.5px] text-equinesync-graphite/85 mb-1" htmlFor="kyc-resync-reason">
+        Read this account again from Stripe
+      </label>
+      <div className="text-[12px] text-equine-inkMuted mb-2">
+        For an account whose Stripe update never arrived. It rewrites payout eligibility from what Stripe says now.
+      </div>
+      <div className="flex gap-2">
+        <input id="kyc-resync-reason" value={reason} onChange={(e) => setReason(e.target.value)} maxLength={2000}
+               placeholder="Why (kept in the billing log)" data-testid="admin-billing-kyc-resync-reason"
+               className="flex-1 border border-equinesync-graphite/20 rounded-md px-2 py-1 text-[13px]" />
+        <button type="submit" disabled={busy || reason.trim().length < 3} data-testid="admin-billing-kyc-resync-submit"
+                className="px-3 py-1 rounded-md border border-equinesync-graphite/30 text-[13px] disabled:opacity-50">
+          {busy ? "Reading…" : "Read again"}
+        </button>
+      </div>
+      {notice && <div className="mt-2 text-[12.5px] text-equinesync-graphite/85" role="status" data-testid="admin-billing-kyc-resync-notice">{notice}</div>}
+    </form>
+  );
+}
+
 function KycPayoutsTab() {
   const [roster, setRoster] = useState(null);
   const [err, setErr] = useState(null);
   const [selected, setSelected] = useState(null);
   const [detail, setDetail] = useState(null);
+  const [reloads, setReloads] = useState(0);
 
   useEffect(() => {
     api.get("/admin/billing/kyc/accounts")
       .then((r) => setRoster(r.data))
       .catch((e) => setErr(e?.response?.data?.detail || "Could not load the KYC roster."));
-  }, []);
+  }, [reloads]);
+
+  useEffect(() => { setDetail(null); }, [selected]);  // never show one account while the next one loads
 
   useEffect(() => {
-    if (!selected) { setDetail(null); return; }
+    if (!selected) return undefined;
+    let current = true;  // an answer for an account no longer open is dropped
     api.get(`/admin/billing/kyc/accounts/${selected.kind}/${selected.id}`)
-      .then((r) => setDetail(r.data))
-      .catch((e) => setErr(e?.response?.data?.detail || "Could not load the account."));
-  }, [selected]);
+      .then((r) => { if (current) setDetail(r.data); })
+      .catch((e) => { if (current) setErr(e?.response?.data?.detail || "Could not load the account."); });
+    return () => { current = false; };
+  }, [selected, reloads]);
 
   if (err) return <div className="text-[13px] text-red-700" data-testid="admin-billing-kyc-error">{String(err)}</div>;
   if (!roster) return <div className="text-[13px] text-equinesync-graphite/60">Loading…</div>;
@@ -591,6 +649,8 @@ function KycPayoutsTab() {
             </div>
             <button type="button" className="text-[12px] underline" onClick={() => setSelected(null)}>Close</button>
           </div>
+          {detail.resync_enabled && <KycResync key={`${selected.kind}-${selected.id}`} account={selected}
+                                               onDone={() => setReloads((n) => n + 1)} />}
           <table className="w-full">
             <thead><tr><th className={th}>Payout</th><th className={th}>Status</th><th className={th}>Amount</th><th className={th}>Arrives</th><th className={th}>Destination</th><th className={th}>Failure</th></tr></thead>
             <tbody>

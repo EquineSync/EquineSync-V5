@@ -78,6 +78,32 @@ ATTRIBUTION_FEATURE = "visit_attribution"
 log = logging.getLogger(__name__)
 
 
+# Lead ruling (9 Nov 2026, for founder 20f): a visit is in person or virtual. Named visit_mode because ``timing`` already
+# has a ``mode`` (exact, window or day). Every visit stores one (in person unless the provider says virtual); the screens
+# read and set it only with PROVIDER_FEATURES=visit_modes on.
+VISIT_MODES = ("in_person", "virtual")
+MODES_FEATURE = "visit_modes"
+
+
+def modes_enabled(env=None) -> bool:
+    return provider_features.enabled(MODES_FEATURE, env)
+
+
+def _visit_mode(value: Optional[str]) -> str:
+    if value is None or value == "in_person":
+        return "in_person"
+    if not modes_enabled():
+        raise HTTPException(422, "A visit can't be marked virtual right now.")
+    if value not in VISIT_MODES:
+        raise HTTPException(422, f"visit_mode must be one of: {', '.join(VISIT_MODES)}")
+    return value
+
+
+def shown_mode(row: Dict[str, Any]) -> Dict[str, str]:
+    """The visit's mode for a reader, switch on only; a visit from before it is in person."""
+    return {"visit_mode": row.get("visit_mode") or "in_person"} if modes_enabled() else {}
+
+
 def attribution_enabled(env=None) -> bool:
     return provider_features.enabled(ATTRIBUTION_FEATURE, env)
 
@@ -217,7 +243,7 @@ async def view(db, row: Dict[str, Any], *, now: Optional[datetime] = None, zones
         **{k: row.get(k) for k in ("id", "provider_user_id", "provider_name", "barn_id", "horse_ids", "category",
                                    "service", "timing", "timing_history", "status", "cancel_reason", "created_at",
                                    "updated_at", "revision")},
-        "state": state,
+        "state": state, **shown_mode(row),
         "summary": {"horses": len(horses), "completed": completed, "unresolved": unresolved,
                     "not_recorded": [h for h in horses if h not in latest]},
         "results": [latest[h] for h in horses if h in latest],
@@ -247,7 +273,7 @@ async def ensure_indexes(db) -> None:
 
 
 async def plan(db, user: Dict[str, Any], *, horse_ids: List[str], category: str, service: str,
-               timing: Dict[str, Any], operation_id: Optional[str]):
+               timing: Dict[str, Any], operation_id: Optional[str], visit_mode: Optional[str] = None):
     """Returns (row, created); a replayed operation returns the first row."""
     op = _operation(operation_id)
     await ensure_indexes(db)
@@ -275,6 +301,7 @@ async def plan(db, user: Dict[str, Any], *, horse_ids: List[str], category: str,
         "id": f"pvisit_{uuid.uuid4().hex[:24]}", "operation_id": op,
         "provider_user_id": user.get("id"), "provider_name": user.get("full_name") or user.get("email"),
         "barn_id": barns.pop(), "horse_ids": ids, "category": category, "service": label[:200],
+        "visit_mode": _visit_mode(visit_mode),
         "timing": normalize_timing(timing), "timing_history": [], "status": "planned", "results": [],
         "created_at": ts, "updated_at": ts, "revision": 0,
     }
@@ -435,7 +462,7 @@ async def for_horse(db, horse: Dict[str, Any], *, owner: bool, provider_words: b
         out.append({
             "id": row.get("id"), "horse_id": hid, "barn_id": row.get("barn_id"),
             "provider_user_id": row.get("provider_user_id"), "provider_name": row.get("provider_name"),
-            "category": row.get("category"), "service": row.get("service"), "timing": row.get("timing"),
+            "category": row.get("category"), "service": row.get("service"), "timing": row.get("timing"), **shown_mode(row),
             "rescheduled": bool(row.get("timing_history")), "created_at": row.get("created_at"),
             "state": state, "result": own, "result_history": mine, "request_id": None,
             **({"attribution": attribution(row)} if attribution_enabled() else {}),

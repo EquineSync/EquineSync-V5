@@ -29,7 +29,8 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
         <div className="min-w-0">
           <div className="text-equine-ivory break-words">{visit.service}</div>
           <div className="text-[12px] text-equine-inkMuted break-words">
-            {[visitBy(visit), CATEGORY_LABEL[visit.category] || visit.category, timingLabel(visit.timing)].filter(Boolean).join(" · ")}
+            {[visitBy(visit), CATEGORY_LABEL[visit.category] || visit.category, visit.visit_mode === "virtual" ? "Virtual" : null,
+              timingLabel(visit.timing)].filter(Boolean).join(" · ")}
           </div>
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>

@@ -36,8 +36,8 @@ if str(BACKEND / "tests") not in sys.path:
     sys.path.insert(0, str(BACKEND / "tests"))
 
 from test_provider_kyc_eligibility import (  # noqa: E402
-    BILLING_ADMIN, NOW, OWNER, SUPPORT_ADMIN, VET, _DB, _FakeStripe, _account, _capture_audit, _client,
-    _webhook_client,
+    BILLING_ADMIN, NOW, OWNER, SUPPORT_ADMIN, VET, _DB, _FakeStripe, _RetrieveStripe, _account, _capture_audit,
+    _client, _webhook_client,
 )
 
 from core import provider_kyc as kyc  # noqa: E402
@@ -660,3 +660,28 @@ def test_practice_flag_is_documented_where_operators_look():
 
 def _actions(captured):
     return [c["action"] for c in captured]
+
+
+def test_a_practice_account_is_read_again_from_stripe(monkeypatch):
+    """FF-33-R004: the resync covers the practice kind, ledgered against the practice."""
+    captured = _capture_audit(monkeypatch)
+    _on(monkeypatch)
+    db = _DB()
+    _seed_users(db, VET, VET2)
+    pid = _create(db)
+    assert _invite(db, pid, VET2).status_code == 200 and _accept(db, pid, VET2).status_code == 200
+    _attest(db, pid, user=VET2, full_name="Dr. Locum", title="Partner")
+    _onboard(db, pid, monkeypatch, user=VET2)
+    _apply(db, _practice_account(pid, id="acct_new", requirements={"currently_due": ["company.tax_id"]}))
+    assert practices.practice_status(_practice_row(db)) == kyc.PENDING_VERIFICATION
+    monkeypatch.setenv("FINANCE_FEATURES", "connect_resync")
+    fake = _RetrieveStripe(_practice_account(pid, id="acct_new"))
+    monkeypatch.setattr("routes.admin_billing_actions.stripe_client", lambda *a, **k: fake)
+    admin = _client(build_admin_router, BILLING_ADMIN, db)
+    r = admin.post(f"/api/admin/billing/kyc/accounts/practice/{pid}/resync", json={"reason": "Webhook lost"})
+    assert r.status_code == 200, r.text
+    assert (r.json()["previous_status"], r.json()["status"]) == (kyc.PENDING_VERIFICATION, kyc.ELIGIBLE)
+    assert fake.calls == ["acct_new"] and practices.practice_status(_practice_row(db)) == kyc.ELIGIBLE
+    entry = db.billing_actions.rows[-1]
+    assert (entry["action"], entry["practice_id"], entry["provider_user_id"]) == ("kyc.resync", pid, None)
+    assert captured[-1]["action"] == "admin.billing.kyc.resync" and captured[-1]["metadata"]["practice_id"] == pid

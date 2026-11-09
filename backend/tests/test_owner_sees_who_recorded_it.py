@@ -178,7 +178,10 @@ def test_every_clinical_writer_takes_the_snapshot():
     """The three care routes, the medication import and a completed vet task write the same four fields."""
     backend = Path(__file__).resolve().parents[1]
     care = (backend / "routes" / "care.py").read_text()
-    assert care.count('doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))') == 3
+    assert care.count('doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))') == 2
+    # The medication order moved to its one path, which an accepted provider recommendation shares (20b).
+    assert 'doc.update(await author_snapshot(db, actor, barn_id=doc["barn_id"]))' in (
+        backend / "core" / "medication_orders.py").read_text()
     assert "authored_by(" not in care
     assert 'ctx.lookups["author"] = await author_snapshot(db, user, barn_id=ctx.barn_id)' in (
         backend / "core" / "onboarding_import_kinds.py").read_text()
