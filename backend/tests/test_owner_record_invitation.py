@@ -69,6 +69,10 @@ def test_with_the_switch_off_nothing_is_offered(client, isolated_app_database, m
     monkeypatch.setenv(hlc_features.ENV_VAR, "")
     assert _invite(client).status_code == 404
     assert client.post("/api/owner-invitations/accept", json={"token": "x"}, headers=_headers(PAT, "horse_owner")).status_code == 404
+    # Every route, before anything else is checked: no body, or no sign-in, is still a plain 404.
+    assert client.post("/api/owner-invitations/accept", headers=_headers(PAT, "horse_owner")).status_code == 404
+    assert client.post("/api/owner-invitations/accept", json={"token": "x"}).status_code == 404
+    assert client.get("/api/owners/own_rec/link").status_code == 404
 
 
 def test_the_invited_verified_owner_links_the_record_once_and_it_is_audited(client, isolated_app_database):
@@ -243,12 +247,12 @@ def test_an_account_in_another_barn_keeps_it_and_gains_this_one(client, isolated
 def test_a_member_of_the_barn_keeps_their_role_and_nothing_is_added(client, isolated_app_database):
     db = isolated_app_database
     _world(db)
-    db.users.update_one({"id": PAT}, {"$set": {"barn_id": BARN, "role": "trainer"}})
+    db.users.update_one({"id": PAT}, {"$set": {"barn_id": BARN, "role": "rider"}})   # a client of the barn, not staff
     assert _accept(client, _token(_invite(client))).status_code == 200
-    assert db.users.find_one({"id": PAT})["role"] == "trainer"
+    assert db.users.find_one({"id": PAT})["role"] == "rider"
     assert _memberships(db) == []
     [linked] = _audits(db, "owner_record.linked")
-    assert linked["metadata"]["membership"] == {"attached": False, "barn_id": BARN, "role": "trainer"}
+    assert linked["metadata"]["membership"] == {"attached": False, "barn_id": BARN, "role": "rider"}
 
 
 def test_undoing_the_link_leaves_the_membership_and_says_who_can_remove_it(client, isolated_app_database):
@@ -277,3 +281,42 @@ def test_a_failed_membership_undoes_the_link(client, isolated_app_database, monk
         _accept(client, token)
     assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
     assert db[links.COLLECTION].find_one({"owner_record_id": "own_rec"})["status"] == links.REVOKED
+
+
+@pytest.mark.parametrize("who", ["sender", "barn_trainer", "manager_by_membership"])
+def test_no_one_at_the_barn_can_stand_in_for_the_owner(client, isolated_app_database, who):
+    """Founder 14b is the owner reviewing the barn's requests. Even with the record's email set to their own, the
+    sender, staff of the barn, or management by an added membership can't accept and then decide as the owner."""
+    db = isolated_app_database
+    _world(db)
+    if who == "sender":
+        db.users.update_one({"id": ADMIN}, {"$set": {"email": EMAIL, "email_verified": True}})
+        uid, role = ADMIN, "admin"
+    else:
+        uid, role = PAT, "horse_owner"
+        if who == "barn_trainer":
+            db.users.update_one({"id": PAT}, {"$set": {"barn_id": BARN, "role": "trainer"}})
+        else:
+            db.account_memberships.insert_one({"id": "m_pat", "user_id": PAT, "barn_id": BARN, "role": "barn_manager",
+                                               "membership_status": "active", "account_type": "facility"})
+    token = _token(_invite(client))
+    refused = client.post("/api/owner-invitations/accept", json={"token": token}, headers=_headers(uid, role))
+    assert refused.status_code == 403 and refused.json()["detail"]["code"] == "owner_invitation_barn_staff"
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+
+
+def test_a_record_email_edited_during_accepting_links_nothing(client, isolated_app_database, monkeypatch):
+    """Condition 2 under a race: the email is edited after this request checked it; the link write (filtered on the
+    email it read) links nothing."""
+    db = isolated_app_database
+    _world(db)
+    token = _token(_invite(client))
+    real = links.refuse_if_linked
+
+    async def edited_meanwhile(app_db, record):
+        await app_db.owners.update_one({"id": "own_rec"}, {"$set": {"email": "someone.new@example.com"}})
+        return await real(app_db, record)
+
+    monkeypatch.setattr(links, "refuse_if_linked", edited_meanwhile)
+    assert _accept(client, token).status_code == 404
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None

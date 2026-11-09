@@ -54,3 +54,16 @@ test('the owner accepts the invitation, and a refusal says why',async()=>{
   fireEvent.click(screen.getByTestId('owner-invitation-accept'));
   expect(await screen.findByTestId('owner-invitation-error')).toHaveTextContent('Sign in with the verified email address');
 });
+
+test('an invitation whose email failed says so, and a link made another way offers nothing',async()=>{
+  api.get.mockResolvedValue(link());
+  api.post.mockResolvedValueOnce({data:{sent:'error'}});
+  const {unmount}=render(<OwnerAccountLink ownerId='o1'/>);
+  fireEvent.click(await screen.findByTestId('owner-account-invite-o1'));
+  expect(await screen.findByText(/the email didn't send/)).toBeInTheDocument();
+  unmount();
+  api.get.mockResolvedValue(link({other_links:['u9']}));
+  render(<OwnerAccountLink ownerId='o1'/>);
+  expect(await screen.findByTestId('owner-account-elsewhere-o1')).toBeInTheDocument();
+  expect(screen.queryByTestId('owner-account-invite-o1')).toBeNull();
+});

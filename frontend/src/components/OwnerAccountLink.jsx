@@ -18,21 +18,27 @@ export default function OwnerAccountLink({ ownerId }) {
   if (!link) return null;
   const act = async (path, done) => {
     setBusy(true); setError(""); setNote("");
-    try { const r = await api.post(`/owners/${encodeURIComponent(ownerId)}/${path}`); setNote(r?.data?.message || done); await load(); }
+    try { const r = await api.post(`/owners/${encodeURIComponent(ownerId)}/${path}`); setNote(done(r?.data || {})); await load(); }
     catch (err) { setError(message(err, "That didn't work. Try again.")); }
     finally { setBusy(false); }
   };
+  const elsewhere = !link.linked_user_id && (link.other_links || []).length > 0;
+  const sentNote = (d) => (["sent", "dev_logged"].includes(d.sent)
+    ? "Invitation sent."
+    : "The invitation was made, but the email didn't send. Send a new invitation to try again.");
   return (
     <div className="mt-3 pt-3 border-t border-equine-hairline text-[12.5px] space-y-1" data-testid={`owner-account-${ownerId}`}>
       {link.linked_user_id
         ? <p data-testid={`owner-account-linked-${ownerId}`}>Linked to {link.linked_name || "an EquineSync account"}{link.linked_email ? ` (${link.linked_email})` : ""}{link.linked_at ? ` since ${fmtDate(link.linked_at)}` : ""}. They decide as this horse's owner.</p>
+        : elsewhere
+          ? <p className="text-equine-inkMuted" data-testid={`owner-account-elsewhere-${ownerId}`}>Linked to an EquineSync account another way, not by invitation. That link can't be changed here.</p>
         : link.invitation
           ? <p className="text-equine-inkMuted" data-testid={`owner-account-invited-${ownerId}`}>Invitation sent to {link.invitation.email}; it expires {fmtDate(link.invitation.expires_at)}.</p>
           : <p className="text-equine-inkMuted">Not linked to an EquineSync account.</p>}
       <div className="flex gap-2 flex-wrap">
-        {link.linked_user_id
-          ? <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("unlink", "Link removed.")} data-testid={`owner-account-unlink-${ownerId}`}>Undo link</button>
-          : <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("invitations", "Invitation sent.")} data-testid={`owner-account-invite-${ownerId}`}>{link.invitation ? "Send a new invitation" : "Invite to EquineSync"}</button>}
+        {elsewhere ? null : link.linked_user_id
+          ? <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("unlink", (d) => d.message || "Link removed.")} data-testid={`owner-account-unlink-${ownerId}`}>Undo link</button>
+          : <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act("invitations", sentNote)} data-testid={`owner-account-invite-${ownerId}`}>{link.invitation ? "Send a new invitation" : "Invite to EquineSync"}</button>}
       </div>
       {note && <p role="status" className="text-equine-inkMuted">{note}</p>}
       {error && <p role="alert" data-testid={`owner-account-error-${ownerId}`}>{error}</p>}

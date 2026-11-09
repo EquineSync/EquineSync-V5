@@ -7,6 +7,7 @@ needs only a signed-in account with the invited, verified email: no plan or subs
 """
 from __future__ import annotations
 
+import html
 from typing import Any, Dict
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,12 +24,14 @@ class InvitationAccept(BaseModel):
 
 
 def build_router(*, db, get_current_user, require_active_facility=None) -> APIRouter:
-    router = APIRouter(tags=["owner-record-links"])
-    facility = require_active_facility or get_current_user
-
     def _switched_on() -> None:
         if not links.enabled():
             raise HTTPException(404, "Not found")
+
+    # Condition 6: the router's own dependency runs before the body, the sign-in and the facility gate, so every route
+    # is a plain 404 while the switch is off.
+    router = APIRouter(tags=["owner-record-links"], dependencies=[Depends(_switched_on)])
+    facility = require_active_facility or get_current_user
 
     async def _record(user: Dict[str, Any], owner_id: str) -> Dict[str, Any]:
         _switched_on()
@@ -61,9 +64,10 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         accept_url = f"{_base_url(request)}/owner-invitation?token={row['token']}"
         barn = await db.barns.find_one({"id": record.get("barn_id")}, {"_id": 0, "name": 1}) or {}
         barn_name = barn.get("name") or "your barn"
+        shown = html.escape(barn_name)   # the subject is plain text; the body is HTML
         mail = await mailer.send(
             to=row["email"], subject=f"{barn_name} invites you to EquineSync",
-            html=(f"<p>{barn_name} has your horse on EquineSync and would like you to review its details.</p>"
+            html=(f"<p>{shown} has your horse on EquineSync and would like you to review its details.</p>"
                   f"<p><a href=\"{accept_url}\">Accept the invitation</a>. Sign in, or create a free account, with this "
                   f"email address. The link works once and expires in {links.EXPIRES_DAYS} days.</p>"))
         await db[links.COLLECTION].update_one({"id": row["id"]}, {"$push": {"sends": {"at": row["created_at"],

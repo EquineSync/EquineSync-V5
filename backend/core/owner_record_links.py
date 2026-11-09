@@ -113,6 +113,23 @@ async def create(db, *, record: Dict[str, Any], user: Dict[str, Any]) -> Dict[st
     return {**row, "token": raw}
 
 
+async def refuse_if_works_at_the_barn(db, *, user: Dict[str, Any], invitation: Dict[str, Any]) -> None:
+    """Founder 14b is the owner reviewing the barn's requests, so no one at the barn can stand in for them: the sender,
+    and any account with a staff or management role in the record's barn (its home barn or an active membership), is
+    refused, even if the record's email was set to theirs. Such a person is named on a horse directly, in the open."""
+    from core.account_memberships import MEMBERSHIP_COLLECTION
+    uid, barn_id = user.get("id"), invitation.get("barn_id")
+    stored = await db.users.find_one({"id": uid}, {"_id": 0, "barn_id": 1, "role": 1}) or {}
+    staff = sorted(barn_scope.BARN_STAFF_ROLES)
+    works_here = uid == invitation.get("sent_by_user_id") \
+        or (stored.get("barn_id") == barn_id and stored.get("role") in barn_scope.BARN_STAFF_ROLES) \
+        or await db[MEMBERSHIP_COLLECTION].find_one({"user_id": uid, "barn_id": barn_id, "membership_status": "active",
+                                                     "role": {"$in": staff}}, {"_id": 0, "id": 1})
+    if works_here:
+        raise HTTPException(403, {"code": "owner_invitation_barn_staff",
+                                  "message": "An account that works at this barn can't accept its owner invitations."})
+
+
 async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
     """Link the record to this account, once, on every condition; else refuse and link nothing."""
     bad = HTTPException(404, {"code": "owner_invitation_invalid",
@@ -131,6 +148,7 @@ async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
     if normalize_email(user.get("email")) != row["email"] or user.get("email_verified") is not True:
         raise HTTPException(403, {"code": "owner_invitation_wrong_account",
                                   "message": "Sign in with the verified email address this invitation was sent to."})
+    await refuse_if_works_at_the_barn(db, user=user, invitation=row)
     await refuse_if_linked(db, record)
     unlinked = {"$and": [{"$or": [{f: {"$exists": False}}, {f: None}, {f: ""}, {f: []}]} for f in people_fields()]}
     now = _now().isoformat()
@@ -139,7 +157,8 @@ async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
                                                         "accepted_at": now}})
     if not claimed.modified_count:
         raise bad
-    linked = await db.owners.update_one({"id": record["id"], "barn_id": record.get("barn_id"), **unlinked},
+    linked = await db.owners.update_one({"id": record["id"], "barn_id": record.get("barn_id"), "email": record.get("email"),
+                                         **unlinked},   # an email edited meanwhile links nothing
                                         {"$set": {LINK_FIELD: user.get("id"), "linked_at": now,
                                                   "linked_via_invitation_id": row["id"]}})
     if not linked.modified_count:   # linked meanwhile: undo the claim, say so
