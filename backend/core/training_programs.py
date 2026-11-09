@@ -498,6 +498,9 @@ async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) 
     state = ACCEPTED if decision == "accept" else DECLINED
     changes = {"$set": {"state": state, "decided_at": te._now(), "decided_by_user_id": user.get("id"),
                         **({"live_key": "closed"} if state == DECLINED else {})}}
+    if state == DECLINED and handover:   # owed with the decline (core.handover_notices)
+        from core import handover_notices
+        changes["$push"] = handover_notices.owe(handover_notices.DECLINED, row["id"], user.get("id"))
     if state == ACCEPTED and handover:
         # The owner's half of a hand-over (``_handover_accept``). Read from the row, not the switch, so a hand-over
         # sent while the switch was on can still finish, and never leaves two trainers.
@@ -668,6 +671,7 @@ async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], 
     now = te._now()
     sets = {f"{side}_accepted_at": now, f"{side}_accepted_by_user_id": user.get("id")}
     finishes = bool(row.get(("trainer" if side == "owner" else "owner") + "_accepted_at"))
+    lapsed = False
     if finishes and side == "trainer":
         # The owner's agreement stands only while whoever gave it still may: the horse may have been sold, their
         # account closed or a guardian link lapsed. If not, the trainer's agreement is kept and it waits for the owner.
@@ -682,13 +686,18 @@ async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], 
         if not (here and horse and await _owner_agrees(db, agreed_by, horse)):
             sets.update({"owner_accepted_at": None, "owner_accepted_by_user_id": None})
             finishes = False
+            lapsed = True
+    from core import handover_notices
     if not finishes:
-        await _versioned(db, ENROLLMENTS, row, body, op, user, {"$set": sets})
+        # Whoever owns the horse now is asked, since the agreement it held no longer stands (core.handover_notices).
+        await _versioned(db, ENROLLMENTS, row, body, op, user, {"$set": sets, **({"$push": handover_notices.owe(
+            handover_notices.OWNER_NEEDED, f"v{row['version']}", user.get("id"), ("owner",))} if lapsed else {})})
         return
     sets.update({"state": ACCEPTED, "decided_at": now, "decided_by_user_id": user.get("id")})
+    finished = handover_notices.owe(handover_notices.HANDED_OVER, row["id"], user.get("id"))
 
     async def apply(session):
-        await _versioned(db, ENROLLMENTS, row, body, op, user, {"$set": sets}, session=session)
+        await _versioned(db, ENROLLMENTS, row, body, op, user, {"$set": sets, "$push": dict(finished)}, session=session)
         await _end_handed_over(db, source, row["id"], ends, row.get("handover_reason"), user,
                                te.request_id_of(body.get("request_id")), te._digest([op, "handover", body]), session)
     await _transaction(db, apply)
@@ -713,8 +722,10 @@ async def trainer_decide_handover(db, user, enrollment_id: str, body: Dict[str, 
     if row["state"] != PROPOSED:
         raise te._changed("not_proposed", "This hand-over was already decided.")
     if decision == "decline":
+        from core import handover_notices
         await _versioned(db, ENROLLMENTS, row, body, "handover_decide", user, {"$set": {
-            "state": DECLINED, "live_key": "closed", "decided_at": te._now(), "decided_by_user_id": user.get("id")}})
+            "state": DECLINED, "live_key": "closed", "decided_at": te._now(), "decided_by_user_id": user.get("id")},
+            "$push": handover_notices.owe(handover_notices.DECLINED, row["id"], user.get("id"))})
         return await _respond(db, user, enrollment_id)
     if _terms_version(body) != row["terms_version"]:
         raise te._changed("terms_changed", "These are not the terms you were shown. Review them again.")
@@ -794,12 +805,18 @@ async def handover_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]
                 for side, agrees in (("owner", sender == "owner"), ("trainer", user.get("id") == program["trainer_user_id"]))
                 if agrees}
     both = len(accepted) == 2
-    new = {"id": te._new("ten"), "barn_id": row["barn_id"], "version": 1, "horse_id": horse["id"], "program_id": program["id"],
+    from core import handover_notices
+    new_id = te._new("ten")
+    # Owed with the insert (core.handover_notices): finished at once, or sent, asking the sides yet to agree.
+    owed = (handover_notices.entry(handover_notices.HANDED_OVER, new_id, user.get("id")) if both else
+            handover_notices.entry(handover_notices.SENT, new_id, user.get("id"),
+                                   tuple(side for side in ("owner", "trainer") if side not in accepted)))
+    new = {"id": new_id, "barn_id": row["barn_id"], "version": 1, "horse_id": horse["id"], "program_id": program["id"],
            "terms_version": program["terms_version"], "terms": program["terms"], "trainer_user_id": program["trainer_user_id"],
            "state": ACCEPTED if both else PROPOSED, "live_key": "live",
            "effective_from": effective_from, "effective_to": effective_to, "proposed_at": now, "proposed_by_user_id": user.get("id"),
            "handover_from_enrollment_id": row["id"], "handover_reason": reason,
-           "create_request_id": request_id, "create_body_hash": body_hash, "request_log": [],
+           "create_request_id": request_id, "create_body_hash": body_hash, "request_log": [], "notice_outbox": [owed],
            **accepted.get("owner", {}), **accepted.get("trainer", {}),
            **({"decided_at": now, "decided_by_user_id": user.get("id")} if both else {})}
     from pymongo.errors import DuplicateKeyError

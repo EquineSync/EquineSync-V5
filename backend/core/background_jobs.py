@@ -107,6 +107,11 @@ JOBS: Tuple[JobSpec, ...] = (
             "Delivers in-app lesson notices still owed (a write that failed, or a safeguarding read that could not be "
             "made), oldest first in a bounded batch, with their fixed ids; no-op unless TRAINING_FEATURES names "
             "lesson_notices.", "Training owner", (DATA_WRITE,), "every 15 minutes after a 7 min warm-up"),
+    JobSpec("handover_notice_retry", "_handover_notice_retry_loop", "DISABLE_HANDOVER_NOTICE_RETRY", True,
+            "Delivers in-app training hand-over notices still owed (a write that failed, or a request that ended before "
+            "delivery), oldest first in a bounded batch, with their fixed ids; finds nothing while no hand-over owes one "
+            "(TRAINING_FEATURES=enrollment_handover off).", "Training owner", (DATA_WRITE,),
+            "every 15 minutes after an 8 min warm-up"),
     JobSpec("horse_merge_sweep", "_horse_merge_sweep_loop", "DISABLE_HORSE_MERGE_SWEEP", True,
             "Finishes moving a merged horse's records once its claim has run out, so a move completes with nobody "
             "watching (founder C81); no-op unless HLC_FEATURES names merge_moves_records.",

@@ -8,7 +8,7 @@ from typing import Any, Dict
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
-from core import audit, training_features
+from core import audit, handover_notices, training_features
 from core import training_program_work as work
 from core import training_program_updates as updates
 from core import training_program_week as program_week
@@ -89,6 +89,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                      {"state": view["state"], "terms_version": view["terms_version"],
                       "handover_from_enrollment_id": view.get("handover_from_enrollment_id")})
         await _audit_handed_over(user, request, view)
+        if view.get("handover_from_enrollment_id"):
+            await handover_notices.deliver_safely(db, view["id"])
         return view
 
     @router.post("/training-enrollments/{enrollment_id}/end")
@@ -108,6 +110,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                      {"to_enrollment_id": view["to"]["id"], "program_id": view["to"]["program_id"],
                       "state": view["to"]["state"], "effective_from": view["to"]["effective_from"]})
         await _audit_handed_over(user, request, view["to"])
+        await handover_notices.deliver_safely(db, view["to"]["id"])
         return view
 
     @router.post("/training-enrollments/{enrollment_id}/handover-decision")
@@ -120,6 +123,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _audit("training_enrollment.handover_decided", user, request, "training_enrollment", enrollment_id,
                      {"state": view["state"], "decision": body.get("decision"), "terms_version": view["terms_version"]})
         await _audit_handed_over(user, request, view)
+        await handover_notices.deliver_safely(db, view["id"])
         return view
 
     async def _audit_handed_over(user, request: Request, new: Dict[str, Any]) -> None:
