@@ -204,9 +204,10 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
     ("POST", "/api/staff-portal/time-clock/clock-in"),
     ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
-    # Horse continuity (FF-07-R007; lead 7 Nov, the founder confirms before the switch goes on anywhere): a horse is
-    # still sold and its departure still recorded. Each route keeps its own check of who may act; this only stops the
-    # barn's nonpayment refusing it. The editor routes are the same create and cancel, as the owner's page sends them.
+    # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns,
+    # transfers for a minor owner and departures go ahead while the barn is read-only for nonpayment. Each route keeps
+    # its own check of who may act; this only stops the barn's nonpayment refusing it. The editor routes are the same
+    # create and cancel, as the owner's page sends them.
     ("POST", "/api/horse-transfers"),
     ("POST", "/api/horse-stays"),
     ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create"),
@@ -223,7 +224,7 @@ ALLOWED_WHILE_READ_ONLY = frozenset({
     ("DELETE", "/api/recovery-drafts/{draft_id}"),
 })
 
-# The continuity group above, which the founder is still to confirm (FF-07-R007).
+# The continuity group above (FF-07-R007), confirmed by the founder 8 Nov 22:29Z.
 HORSE_CONTINUITY_WHILE_READ_ONLY = frozenset(path for path in ALLOWED_WHILE_READ_ONLY
                                              if path[1].startswith(("/api/horse-transfers", "/api/horse-stays"))
                                              or path in {("POST", "/api/recovery-drafts/open"),
