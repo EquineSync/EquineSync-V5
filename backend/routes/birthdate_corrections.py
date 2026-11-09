@@ -1,14 +1,13 @@
 """routes/birthdate_corrections.py — correcting a recorded date of birth (lead, 9 Nov 2026). See
 core/birthdate_corrections.py.
 
-404 unless IDENTITY_FEATURES names birthdate_required. Platform admins only (the default platform role set), on a
-privileged session with a fresh step-up, which is checked before any read.
+404 unless IDENTITY_FEATURES names birthdate_required. EquineSync's platform admins (super_admin, platform_admin,
+support_admin), on a privileged session with a fresh step-up, which is checked before any read.
 
-  POST /admin/identity/birthdate-corrections/{user_id}   {birthdate, reason, evidence_note?}
+  POST /admin/identity/birthdate-corrections/{user_id}   {birthdate (YYYY-MM-DD), reason, evidence_note?}
 """
 from __future__ import annotations
 
-import asyncio
 from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -24,9 +23,9 @@ BASE = "/admin/identity/birthdate-corrections"
 
 
 class CorrectionIn(BaseModel):
-    birthdate: str = Field(..., min_length=8, max_length=10)
-    reason: str = Field(..., min_length=1, max_length=1000)
-    evidence_note: Optional[str] = Field(None, max_length=2000)
+    birthdate: str = Field(..., min_length=10, max_length=10)
+    reason: str = Field(..., min_length=1, max_length=corrections.MAX_TEXT)
+    evidence_note: Optional[str] = Field(None, max_length=corrections.MAX_TEXT)
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -36,27 +35,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def correct_birthdate(user_id: str, body: CorrectionIn, request: Request, user=Depends(get_current_user)):
         if not signup_birthdate.enabled():
             raise HTTPException(404, "Not found")
-        require_platform_role(user)
+        require_platform_role(user, *corrections.CORRECTION_ROLES)
         privileged_session.enforce_step_up(user)
         target = await db.users.find_one({"id": user_id}, {"_id": 0, "password_hash": 0})
-        if not target:
-            raise HTTPException(404, "Account not found")
+        corrections.refuse_target(user, target)
+        if await corrections.barn_record_holds_age(db, target):
+            raise HTTPException(409, "A barn record holds this person's age. The barn corrects it from the rider's record.")
         change = corrections.plan(target, birthdate=body.birthdate, reason=body.reason, evidence_note=body.evidence_note)
-        if not await corrections.apply(db, target, change):
-            raise HTTPException(409, "The date on this account changed meanwhile. Read it again and retry.")
-        try:
-            await audit.record_required(
-                action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="user",
-                resource_id=user_id, outcome="success", status_code=200,
+        guardians_before = await corrections.guardians_who_may_be_told(db, target)
+        # The intent row (old and new date, who, why, any evidence) is required before anything changes; the
+        # outcome row follows (refused if the account changed meanwhile).
+        async with audit.required_action(
+                action=corrections.AUDIT_ACTION, user=user, request=request, resource_type="user", resource_id=user_id,
                 metadata={"old_birthdate": change["old_birthdate"], "old_minor_status": change["old_status"],
+                          "old_effective_minor_status": change["old_effective_status"],
                           "new_birthdate": change["birthdate"], "new_minor_status": change["minor_status"],
                           "reason": change["reason"], "evidence_note": change["evidence_note"],
-                          "to_adult": change["to_adult"]})
-        except (Exception, asyncio.CancelledError):
-            # The reason must be on record: a correction that cannot be audited does not stand.
-            await corrections.put_back(db, target, change)
-            raise
-        told = await corrections.tell(db, target, change)
+                          "to_adult": change["to_adult"]}):
+            if not await corrections.apply(db, target, change):
+                raise HTTPException(409, "The date on this account changed meanwhile. Read it again and retry.")
+        told = await corrections.tell(db, target, change, guardians_before=guardians_before)
         return {"ok": True, "user_id": user_id, "birthdate": change["birthdate"], "minor_status": change["minor_status"],
                 "notified": told}
 

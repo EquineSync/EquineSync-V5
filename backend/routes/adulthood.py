@@ -163,8 +163,10 @@ def build_me_router(*, db, get_current_user) -> APIRouter:
         # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every account with no age records it here once,
         # not only a rider's.
         missing = (not signup_birthdate.has_age(user)) if signup_birthdate.enabled() else rider_age_missing(user)
-        if not missing or await barn_records_age_for(db, user):
-            raise HTTPException(409, ALREADY_ON_RECORD if signup_birthdate.enabled()
+        barn_held = missing and await barn_records_age_for(db, user)
+        if not missing or barn_held:
+            # Support corrects an account's own date (core/birthdate_corrections.py); a barn record's age is the barn's.
+            raise HTTPException(409, ALREADY_ON_RECORD if signup_birthdate.enabled() and not barn_held
                                 else "Your age is already on record. Ask your barn to correct it if it is wrong.")
         status = minor_status_from_birthdate(body.birthdate)
         if status == MINOR_STATUS_UNKNOWN:

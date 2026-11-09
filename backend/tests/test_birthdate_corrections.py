@@ -1,8 +1,11 @@
 """Correcting a recorded date of birth (lead, 9 Nov 2026 19:58Z), behind IDENTITY_FEATURES=birthdate_required.
 
-Platform admins only, after a fresh step-up; a reason is required and audited with the old and new date and who
-changed it; moving someone from under 18 to 18 or over also needs a written evidence note; the account holder and
-every guardian whose link stands are told. Real MongoDB, in process; the clock is pinned (minor_safety._today_utc).
+EquineSync's platform admins (super_admin, platform_admin, support_admin) only, after a fresh step-up; a reason is
+required, and a required intent row with the old and new date and who is written before anything changes; moving
+someone from under 18 to 18 or over (as the app reads them) also needs a written evidence note; the account holder
+and every guardian who may be told about them are told. Refused: your own account, an ended account, another platform
+account unless super_admin, and an account whose age a barn record holds. Real MongoDB, in process; the clock is
+pinned (minor_safety._today_utc).
 """
 from __future__ import annotations
 
@@ -16,11 +19,14 @@ from fastapi import FastAPI
 from privileged_session_support import proven_verdict
 from test_care_editor_recovery import run_db
 from routes import birthdate_corrections as routes
+from routes.student_guardians import _default_authority_scopes
 
 PA = {"id": "pa-1", "role": "admin", "platform_role": "platform_admin", "barn_id": "platform",
       "_privileged_session": proven_verdict()}
+SA = {**PA, "id": "sa-1", "platform_role": "super_admin"}
 OWNER = {"id": "own-1", "role": "barn_owner", "barn_id": "barn-1", "platform_role": None}
 REASON = "Typed 2019 for 1979 at sign-in; support ticket S-12"
+NOTE = "Passport seen on a video call, born 15 Aug 1979"
 PATH = "/api/admin/identity/birthdate-corrections/{}"
 
 
@@ -30,17 +36,23 @@ def audit_rows(monkeypatch):
 
     async def capture(**kwargs):
         rows.append((kwargs.get("action"), kwargs.get("metadata") or {}))
+        return "row"
     monkeypatch.setattr("core.audit.record", capture)
     monkeypatch.setattr("core.audit.record_required", capture)
     monkeypatch.setattr("core.audit.record_denial", lambda *a, **k: None)
-    from core import minor_safety
+    from core import minor_safety, minor_sender_policy
     monkeypatch.setattr(minor_safety, "_today_utc", lambda: date(2026, 11, 9))
+    monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: False)
     return rows
 
 
 @pytest.fixture
 def on(monkeypatch):
     monkeypatch.setenv("IDENTITY_FEATURES", "birthdate_required")
+
+
+def _intent(rows):
+    return next(meta for action, meta in rows if action == "account.birthdate_corrected.intent")
 
 
 async def _call(db, user, user_id, body):
@@ -53,74 +65,135 @@ async def _call(db, user, user_id, body):
         return await client.post(PATH.format(user_id), json=body)
 
 
-async def _seed(db, *, birthdate="2019-08-15", status="under_13", guardian=True):
+def _link(link_id, guardian, **extra):
+    """A guardian link in the shape POST /student-profiles/{id}/guardian-links writes."""
+    return {"id": link_id, "barn_id": "barn-1", "student_profile_id": "stu-1", "guardian_user_id": guardian,
+            "relationship": "parent", "is_primary": False, "status": "active", "consent_status": "granted",
+            "authority_scopes": _default_authority_scopes(), "restricted_scopes": [], "restricted_workflows": [],
+            "disputed": False, "version": 1, **extra}
+
+
+async def _seed(db, *, birthdate="2019-08-15", status="under_13"):
+    await db.barns.insert_one({"id": "barn-1", "name": "Synthetic Barn", "status": "active"})
     await db.users.insert_many([
         {"id": "kid-1", "role": "rider", "barn_id": "barn-1", "full_name": "Sam Rider", "birthdate": birthdate,
-         "minor_status": status},
-        {"id": "par-1", "role": "parent", "barn_id": "barn-1", "full_name": "Pat Parent"},
-        {"id": "par-2", "role": "parent", "barn_id": "barn-1", "full_name": "Old Parent"},
+         "minor_status": status, "account_status": "active"},
+        {"id": "par-1", "role": "parent", "barn_id": "barn-1", "full_name": "Pat Parent", "account_status": "active"},
+        {"id": "par-2", "role": "parent", "barn_id": "barn-1", "full_name": "Old Parent", "account_status": "active"},
+        {"id": "pa-2", "role": "admin", "platform_role": "platform_admin", "barn_id": "platform", "full_name": "Other PA",
+         "birthdate": "1990-01-01", "minor_status": "adult", "account_status": "active"},
     ])
-    await db.student_profiles.insert_one({"id": "stu-1", "barn_id": "barn-1", "linked_user_id": "kid-1"})
-    if guardian:
-        await db.guardian_links.insert_many([
-            {"id": "gl-1", "student_profile_id": "stu-1", "guardian_user_id": "par-1", "status": "active"},
-            {"id": "gl-2", "student_profile_id": "stu-1", "guardian_user_id": "par-2", "status": "revoked"},
-        ])
+    # The barn's profile names the rider and holds no age of its own (so it does not speak for the age).
+    await db.student_profiles.insert_one({"id": "stu-1", "barn_id": "barn-1", "linked_user_id": "kid-1",
+                                          "status": "lesson_ready", "display_name": "Sam Rider"})
+    await db.guardian_links.insert_many([_link("gl-1", "par-1"), _link("gl-2", "par-2", status="revoked")])
 
 
 def test_switch_off_the_route_is_not_there():
     async def check(db):
         await _seed(db)
-        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": "x" * 20})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 404
         assert (await db.users.find_one({"id": "kid-1"}))["birthdate"] == "2019-08-15"
     run_db(check)
 
 
-def test_only_a_platform_admin_with_a_fresh_step_up_corrects(on):
+@pytest.mark.parametrize("role", ["read_only_auditor", "billing_admin"])
+def test_only_support_level_platform_roles_with_a_fresh_step_up_correct(on, role):
     async def check(db):
         await _seed(db)
         body = {"birthdate": "2018-08-15", "reason": REASON}
         assert (await _call(db, OWNER, "kid-1", body)).status_code == 403
+        assert (await _call(db, {**PA, "platform_role": role}, "kid-1", body)).status_code == 403
         stale = {**PA, "_privileged_session": proven_verdict(step_up=False)}
         assert (await _call(db, stale, "kid-1", body)).status_code == 403
         assert (await db.users.find_one({"id": "kid-1"}))["birthdate"] == "2019-08-15"
+        support = {**PA, "platform_role": "support_admin"}
+        assert (await _call(db, support, "kid-1", body)).status_code == 200
     run_db(check)
 
 
-def test_a_reason_is_required_and_audited_with_the_old_and_new_date_and_who(on, audit_rows):
+def test_own_ended_and_other_platform_accounts_are_refused(on):
+    async def check(db):
+        await _seed(db)
+        await db.users.insert_one({"id": "pa-1", "role": "admin", "platform_role": "platform_admin", "barn_id": "platform",
+                                   "birthdate": "1990-01-01", "minor_status": "adult", "account_status": "active"})
+        await db.users.insert_one({"id": "gone-1", "role": "rider", "full_name": "Deleted User", "birthdate": "2019-01-01",
+                                   "minor_status": "under_13", "account_status": "deleted"})
+        body = {"birthdate": "1985-01-01", "reason": REASON, "evidence_note": NOTE}
+        assert (await _call(db, PA, "pa-1", body)).status_code == 403          # your own
+        assert (await _call(db, PA, "gone-1", body)).status_code == 404        # ended
+        assert (await _call(db, PA, "pa-2", body)).status_code == 403          # another platform account
+        assert (await _call(db, SA, "pa-2", body)).status_code == 200          # a super admin may
+        assert (await db.users.find_one({"id": "gone-1"}))["birthdate"] == "2019-01-01"
+    run_db(check)
+
+
+def test_an_age_a_barn_record_holds_is_the_barns_to_correct(on):
+    async def check(db):
+        await _seed(db)
+        await db.student_profiles.update_one({"id": "stu-1"}, {"$set": {"birthdate": "2019-08-15", "minor_status": "under_13"}})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
+        assert resp.status_code == 409 and "barn" in resp.json()["detail"]
+        assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "under_13"
+        assert await db.notifications.count_documents({}) == 0
+    run_db(check)
+
+
+def test_a_reason_is_required_and_the_intent_is_audited_before_anything_changes(on, audit_rows):
     async def check(db):
         await _seed(db)
         short = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": "typo"})
         assert short.status_code == 422 and "why" in short.json()["detail"]
+        for odd in ("20180815", "2018-W33-3"):
+            assert (await _call(db, PA, "kid-1", {"birthdate": odd.ljust(10)[:10], "reason": REASON})).status_code == 422
         resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
         assert resp.status_code == 200, resp.text
         row = await db.users.find_one({"id": "kid-1"})
         assert (row["birthdate"], row["minor_status"], row["minor_status_basis"]) == ("2018-08-15", "under_13", "birthdate")
-        action, meta = audit_rows[-1]
-        assert action == "account.birthdate_corrected"
-        assert meta == {"old_birthdate": "2019-08-15", "old_minor_status": "under_13", "new_birthdate": "2018-08-15",
-                        "new_minor_status": "under_13", "reason": REASON, "evidence_note": None, "to_adult": False}
+        intent = _intent(audit_rows)
+        assert {k: intent[k] for k in ("old_birthdate", "old_minor_status", "new_birthdate", "new_minor_status",
+                                       "reason", "evidence_note", "to_adult")} == {
+            "old_birthdate": "2019-08-15", "old_minor_status": "under_13", "new_birthdate": "2018-08-15",
+            "new_minor_status": "under_13", "reason": REASON, "evidence_note": None, "to_adult": False}
     run_db(check)
 
 
-def test_moving_someone_under_18_to_18_or_over_needs_a_written_evidence_note(on, audit_rows):
+def test_an_audit_outage_changes_nothing_and_tells_no_one(on, monkeypatch):
+    from core.audit import AuditUnavailable
+
+    async def down(**kwargs):
+        raise AuditUnavailable(action=kwargs.get("action") or "account.birthdate_corrected.intent")
+    monkeypatch.setattr("core.audit.record_required", down)
+
     async def check(db):
         await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 503
+        row = await db.users.find_one({"id": "kid-1"})
+        assert (row["birthdate"], row["minor_status"]) == ("2019-08-15", "under_13")
+        assert await db.notifications.count_documents({}) == 0
+    run_db(check)
+
+
+@pytest.mark.parametrize("birthdate,status", [("2019-08-15", "under_13"), ("2012-01-01", "adult")],
+                         ids=["under-13", "stale-adult-band-with-a-minor-date"])
+def test_moving_someone_under_18_to_18_or_over_needs_a_written_evidence_note(on, audit_rows, birthdate, status):
+    async def check(db):
+        await _seed(db, birthdate=birthdate, status=status)
         without = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON})
         assert without.status_code == 422 and "evidence" in without.json()["detail"]
-        assert (await db.users.find_one({"id": "kid-1"}))["minor_status"] == "under_13"
-        note = "Passport seen on video call, born 15 Aug 1979"
-        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": note})
+        assert (await db.users.find_one({"id": "kid-1"}))["birthdate"] == birthdate
+        resp = await _call(db, PA, "kid-1", {"birthdate": "1979-08-15", "reason": REASON, "evidence_note": NOTE})
         assert resp.status_code == 200, resp.text
         row = await db.users.find_one({"id": "kid-1"})
         assert (row["birthdate"], row["minor_status"]) == ("1979-08-15", "adult")
         assert "minor_status_basis" not in row
-        assert audit_rows[-1][1]["evidence_note"] == note and audit_rows[-1][1]["to_adult"] is True
+        assert _intent(audit_rows)["evidence_note"] == NOTE and _intent(audit_rows)["to_adult"] is True
     run_db(check)
 
 
-def test_the_account_holder_and_each_standing_guardian_are_told(on):
+def test_the_account_holder_and_each_guardian_who_stands_are_told(on):
     async def check(db):
         await _seed(db)
         resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
@@ -133,34 +206,81 @@ def test_the_account_holder_and_each_standing_guardian_are_told(on):
     run_db(check)
 
 
-def test_a_correction_that_cannot_be_audited_does_not_stand(on, monkeypatch):
-    async def fail(**kwargs):
-        raise RuntimeError("audit store down")
-    monkeypatch.setattr("core.audit.record_required", fail)
-
+@pytest.mark.parametrize("case", ["withheld-by-a-protected-report", "suspended-account", "disputed-link"])
+def test_a_guardian_who_may_not_be_told_is_not(on, case):
     async def check(db):
         await _seed(db)
-        with pytest.raises(RuntimeError):
-            await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
-        row = await db.users.find_one({"id": "kid-1"})
-        assert (row["birthdate"], row["minor_status"]) == ("2019-08-15", "under_13")
-        assert "minor_status_basis" not in row
-        assert await db.notifications.count_documents({}) == 0
+        if case == "withheld-by-a-protected-report":
+            await db.safeguarding_reports.insert_one({"id": "rep-1", "student_profile_id": "stu-1", "about_user_id": "par-1",
+                                                      "guardian_notice_exception": True, "status": "open"})
+        elif case == "suspended-account":
+            await db.users.update_one({"id": "par-1"}, {"$set": {"account_status": "suspended"}})
+        else:
+            await db.guardian_links.update_one({"id": "gl-1"}, {"$set": {"disputed": True}})
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200, resp.text
+        told = {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)}
+        assert "par-1" not in told and "kid-1" in told
     run_db(check)
 
 
-def test_the_same_date_or_a_date_that_changed_meanwhile_is_refused(on, monkeypatch):
+def test_with_the_minor_sender_policy_on_the_holders_notice_goes_through_its_routing(on, monkeypatch):
+    from core import in_app_notices, minor_sender_policy
+    monkeypatch.setattr(minor_sender_policy, "in_effect", lambda: True)
+    calls = []
+
+    async def capture(db, doc, *, already_routed=False, **kwargs):
+        calls.append((doc["user_id"], already_routed))
+    monkeypatch.setattr(in_app_notices, "insert_one", capture)
+
+    async def check(db):
+        await _seed(db)
+        assert (await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})).status_code == 200
+        assert calls == [("kid-1", False)]          # C47 decides: guardian-only for under 13, copies for 13 to 17
+    run_db(check)
+
+
+def test_one_notice_that_cannot_be_written_never_stops_the_others(on, monkeypatch):
+    from core import in_app_notices
+    real = in_app_notices.insert_one
+
+    async def flaky(db, doc, **kwargs):
+        if doc["user_id"] == "kid-1":
+            raise RuntimeError("notice store hiccup")
+        return await real(db, doc, **kwargs)
+    monkeypatch.setattr(in_app_notices, "insert_one", flaky)
+
+    async def check(db):
+        await _seed(db)
+        resp = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
+        assert resp.status_code == 200 and resp.json()["notified"] == 1
+        assert {n["user_id"] for n in await db.notifications.find({}, {"_id": 0}).to_list(10)} == {"par-1"}
+    run_db(check)
+
+
+def test_the_same_date_or_a_date_that_changed_meanwhile_is_refused(on, monkeypatch, audit_rows):
     async def check(db):
         await _seed(db)
         same = await _call(db, PA, "kid-1", {"birthdate": "2019-08-15", "reason": REASON})
         assert same.status_code == 409
         from core import birthdate_corrections
+        real_plan = birthdate_corrections.plan
+        moved = []
 
-        async def lost(db_, target, change):
-            return False
-        monkeypatch.setattr(birthdate_corrections, "apply", lost)
+        def plan_then_someone_else_writes(target, **kwargs):
+            change = real_plan(target, **kwargs)
+            moved.append(target["id"])        # the real write below races this read
+            return change
+        monkeypatch.setattr(birthdate_corrections, "plan", plan_then_someone_else_writes)
+        real_apply = birthdate_corrections.apply
+
+        async def apply_after_a_concurrent_write(db_, target, change):
+            await db_.users.update_one({"id": target["id"]}, {"$set": {"birthdate": "2017-01-01"}})
+            return await real_apply(db_, target, change)   # the real compare-and-set, on the date that was read
+        monkeypatch.setattr(birthdate_corrections, "apply", apply_after_a_concurrent_write)
         raced = await _call(db, PA, "kid-1", {"birthdate": "2018-08-15", "reason": REASON})
-        assert raced.status_code == 409 and "meanwhile" in raced.json()["detail"]
+        assert raced.status_code == 409 and "meanwhile" in raced.json()["detail"] and moved == ["kid-1"]
+        assert (await db.users.find_one({"id": "kid-1"}))["birthdate"] == "2017-01-01"
     run_db(check)
 
 
