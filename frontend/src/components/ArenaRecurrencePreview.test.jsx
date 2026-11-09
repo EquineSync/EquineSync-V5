@@ -101,11 +101,26 @@ test("more dates than the preview shows says so; a refusal shows the server's re
   fill();
   submit();
   expect(await screen.findByTestId("arena-recurrence-truncated")).toHaveTextContent("Only the first 60 dates are shown.");
-  api.post.mockRejectedValueOnce({ response: { status: 422, data: { detail: "until_date is before start_date." } } });
-  fireEvent.change(screen.getByLabelText("Until"), { target: { value: "2026-11-01" } });
+  api.post.mockRejectedValueOnce({ response: { status: 409, data: { detail: "Arena inventory requires a bounded review before a preview" } } });
+  fireEvent.change(screen.getByLabelText("Until"), { target: { value: "2026-11-30" } });
   expect(screen.queryByTestId("arena-recurrence-result")).toBeNull();  // the old result answered other fields
   submit();
-  expect(await screen.findByRole("alert")).toHaveTextContent("until_date is before start_date.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Arena inventory requires a bounded review before a preview");
+});
+
+test("dates in the wrong order are caught before sending, in plain words; one date needing attention reads as one", async () => {
+  render(<ArenaRecurrencePreview arenas={[]} />);
+  fill();
+  fireEvent.change(screen.getByLabelText("Until"), { target: { value: "2026-10-01" } });
+  submit();
+  expect(screen.getByRole("alert")).toHaveTextContent("The last date is before the first.");
+  expect(api.post).not.toHaveBeenCalled();
+  api.post.mockResolvedValue({ data: { occurrences: [{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true },
+    { date: "2026-11-09", local_time: { start: "nonexistent", end: "ok" }, conflict: clear, would_save: false }],
+    count: 2, truncated: false, preview_limit: 60, timezone: "UTC", timezone_configured: true } });
+  fireEvent.change(screen.getByLabelText("Until"), { target: { value: "2026-11-09" } });
+  submit();
+  expect(await screen.findByTestId("arena-recurrence-summary")).toHaveTextContent("2 dates: 1 would save, 1 needs attention.");
 });
 
 test("an answer for fields changed since is dropped", async () => {

@@ -72,6 +72,8 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
   const check = async (event) => {
     event.preventDefault();
     if (!form.weekdays.length) { setError("Choose at least one day of the week."); return; }
+    // ISO dates compare as text; the server checks again, but its wording names its own fields.
+    if (form.until_date < form.start_date) { setError("The last date is before the first. Check the From and Until dates."); return; }
     const mine = ++seq.current;
     setChecking(true);
     setError("");
@@ -145,7 +147,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
           <p className="text-[13px] text-equine-ink" data-testid="arena-recurrence-summary">
             {rows.length === 0
               ? "No dates in that range fall on the days chosen."
-              : `${plural(rows.length, "date")}: ${saving} would save, ${rows.length - saving} need attention.`}
+              : `${plural(rows.length, "date")}: ${saving} would save, ${rows.length - saving} ${rows.length - saving === 1 ? "needs" : "need"} attention.`}
             {" "}Times are {result.timezone}{result.timezone_configured ? "" : " (barn timezone not set; using the default)"}.
           </p>
           {result.truncated && (
