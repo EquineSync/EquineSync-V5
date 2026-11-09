@@ -240,6 +240,8 @@ def test_cr6_a_break_glass_refusal_is_recorded_before_the_403(glass, views, path
     assert r.json()["detail"]["code"] == "break_glass_required"
     rows = glass.by_action(f"admin.assist.read.{scope}")
     assert len(rows) == 1 and rows[0]["outcome"] == "denied" and rows[0]["status_code"] == 403
+    assert rows[0]["resource_id"] == target and rows[0]["metadata"]["case_ref"] == "INC-9"
+    assert rows[0]["metadata"]["reason"] == REASON
     assert set(rows[0]["metadata"]) == {"reason", "decision", "includes_minor_data", "operator_platform_role",
                                         "case_ref"}
     assert MARKER not in r.text

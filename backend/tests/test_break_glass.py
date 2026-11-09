@@ -160,14 +160,21 @@ def test_a_grant_is_usable_only_after_its_opening_is_audited(on, audit_rows, mon
         seen = {}
 
         async def unavailable_while_pending(**kwargs):
+            action = kwargs.get("action") or ""
+            if action.startswith("admin.assist.read."):
+                # The read below records its refusal first (founder 14i); audit is down here too.
+                raise AuditUnavailable(action)
             # While the audit write is in flight the grant exists but unlocks nothing.
             seen["status"] = (await db.break_glass_grants.find_one({"barn_id": "barn-2"}))["status"]
-            seen["read"] = (await _call(db, SA, "GET", _q("/api/admin/portal/assist/facilities/barn-2"))).status_code
-            raise AuditUnavailable(kwargs.get("action") or "")
+            read = await _call(db, SA, "GET", _q("/api/admin/portal/assist/facilities/barn-2"))
+            seen["read"] = read.status_code
+            seen["disclosed"] = "members" in read.text or "horse_count" in read.text
+            raise AuditUnavailable(action)
         monkeypatch.setattr("core.audit.record_required", unavailable_while_pending)
         r = await _open(db, barn="barn-2")
         assert r.status_code == 503, r.text
-        assert seen == {"status": "pending_audit", "read": 403}
+        # Not unlocked: refused, and its refusal row cannot be written while audit is down, so 503.
+        assert seen == {"status": "pending_audit", "read": 503, "disclosed": False}
         stored = await db.break_glass_grants.find_one({"barn_id": "barn-2"})
         assert stored["status"] == "closed" and stored["closed_reason"] == "open_not_audited"
         assert "open_key" not in stored and stored["notice_skipped"] == "never_active"
