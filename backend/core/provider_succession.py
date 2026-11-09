@@ -320,7 +320,7 @@ async def start(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any
                        f"gives them nothing on {horse_name} unless it's accepted.")
         else:
             event, title = "provider_succession.name_requested", f"{leaving} is leaving"
-            summary = (f"{leaving} is leaving on {succession['handover_on']} and hasn't named anyone to take over. "
+            summary = (f"{leaving} is leaving on {handover:%b} {handover.day}, {handover.year} and hasn't named anyone to take over. "
                        f"You can name a provider for {horse_name}, now or later.")
         for owner_id in answerers:   # any one of them decides (founder C98, C104)
             await in_app_notices.insert_one(db, {
@@ -435,16 +435,18 @@ async def _raw_held(db, row: Dict[str, Any], horse: Dict[str, Any]) -> bool:
 
 
 async def settle_unnamed(db, row: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """A request naming nobody whose departing provider has lost the horse (the owner or the barn ended their access)
-    has nothing left to hand over: it's withdrawn when read, as naming it would, so nobody is left waiting on it."""
-    if row.get("successor_user_id") or request_status(row) != PENDING or not horse \
-            or await _no_premise(db, row, horse) != NO_PREDECESSOR:
+    """A request naming nobody is withdrawn when read, so nobody is left waiting on it, once the horse was sold (a sale
+    ends a request, as a named one's) or its departing provider has lost the horse (the owner or the barn ended
+    their access), as naming it would."""
+    if row.get("successor_user_id") or request_status(row) != PENDING or not horse:
         return row
-    if await _raw_held(db, row, horse):
-        return row
-    # Asked again: a handover pass that claimed or ended things since the first answer makes it nameable, not gone.
-    if await _no_premise(db, row, horse) != NO_PREDECESSOR:
-        return row
+    sold = not await hlg.owns_in_own_right(db, {"id": row.get("owner_user_id")}, horse)
+    if not sold:
+        if await _no_premise(db, row, horse) != NO_PREDECESSOR or await _raw_held(db, row, horse):
+            return row
+        # Asked again: a handover pass that claimed or ended things since the first answer makes it nameable, not gone.
+        if await _no_premise(db, row, horse) != NO_PREDECESSOR:
+            return row
     await db[REQUESTS].update_one({"id": row["id"], "version": row.get("version"), "status": PENDING,
                                    "successor_user_id": None},
                                   {"$set": {"status": WITHDRAWN, "decided_at": _now().isoformat()}, "$inc": {"version": 1}})
@@ -539,7 +541,11 @@ async def _choice(db, user: Dict[str, Any], row: Dict[str, Any], horse: Dict[str
             return {**out, "cannot_decide_reason": NAMING_OFF}
         refused = await _no_premise(db, row, horse)
         if refused == NO_PREDECESSOR:   # for now, while their own access still stands unseen; or for good
-            refused = NOT_RIGHT_NOW if await _raw_held(db, row, horse) else NOTHING_TO_HAND_OVER
+            if await _raw_held(db, row, horse):
+                refused = NOT_RIGHT_NOW
+            else:   # asked again, as settle_unnamed does: a pass landing meanwhile makes it nameable
+                refused = await _no_premise(db, row, horse)
+                refused = NOTHING_TO_HAND_OVER if refused == NO_PREDECESSOR else refused
         return {**out, "can_decide": True, "can_name": not refused, "cannot_name_reason": refused,
                 "access_ends_on": None if refused else await _access_ends_on(db, row)}
     refused = await _cannot_accept(db, row, horse)
@@ -866,13 +872,26 @@ def _assignments_of(pid: str, before: str) -> Dict[str, Any]:
             "$or": [{"created_at": {"$lt": before}}, {"created_at": {"$exists": False}}, {"created_at": None}]}
 
 
+def _ran_out_first(grant: Dict[str, Any]) -> bool:
+    def when(value: Any) -> Optional[datetime]:
+        try:
+            parsed = datetime.fromisoformat(value) if isinstance(value, str) else None
+        except ValueError:
+            return None
+        return parsed.replace(tzinfo=timezone.utc) if parsed and parsed.tzinfo is None else parsed
+    ends, revoked = when(grant.get("ends_at")), when(grant.get("revoked_at"))
+    return bool(ends and revoked and ends <= revoked)
+
+
 async def ended_by(db, succession_id: str, predecessor_id: str, horse_ids: Optional[List[str]] = None) -> List[str]:
     """The horses whose predecessor grant this handover itself ended, read from the grant records (so a
     retried or interrupted pass, or a request made while it ran, sees the same answer)."""
     only = {"horse_id": {"$in": horse_ids}} if horse_ids is not None else {}
-    ledger = await db[hlg.COLLECTION].distinct("horse_id", {
+    # A grant that had already run out when the pass revoked it ended on its own, not by this handover.
+    ledger = [g["horse_id"] for g in await db[hlg.COLLECTION].find({
         "grantee_user_id": predecessor_id, "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_REVOKED,
-        "revoke_reason": _reason(succession_id), **only})
+        "revoke_reason": _reason(succession_id), **only}, {"_id": 0, "horse_id": 1, "ends_at": 1, "revoked_at": 1}).to_list(5000)
+        if not _ran_out_first(g)]
     rows = await db.horse_provider_assignments.distinct("horse_id", {
         "provider_user_id": predecessor_id, "status": "revoked", "revoked_reason": HANDOVER_REASON,
         "succession_id": succession_id, **only})

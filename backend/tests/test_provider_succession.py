@@ -1785,3 +1785,21 @@ def test_a_pass_landing_mid_read_leaves_the_request_nameable(client, isolated_ap
     assert bella["status"] == "pending"                                            # not closed for good
     monkeypatch.setattr(ps, "_no_premise", real)
     assert next(r for r in requests_for(client, OWNER) if r["horse_name"] == "Bella")["can_name"] is True
+
+
+def test_an_expired_grant_the_pass_revoked_isnt_ended_by_the_handover(client, isolated_app_database, naming, staff):
+    db = seed(isolated_app_database)
+    unnamed(client, handover_on=today())
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"ends_at": "2026-01-02T00:00:00+00:00"}})
+    assert run(client)["handed_over"] == 1                                         # nobody read it before the pass
+    bella = next(r for r in requests_for(client, OWNER) if r["horse_name"] == "Bella")
+    assert bella["status"] == "withdrawn"                                          # it ran out on its own
+
+
+def test_a_sale_closes_an_unnamed_request_for_the_provider_too(client, isolated_app_database, naming):
+    db = seed(isolated_app_database)
+    unnamed(client)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": STRANGER}})
+    states = {r["horse_name"]: r["status"] for i in client.get(START, headers=h(VET)).json()["items"] for r in i["requests"]}
+    assert states["Bella"] == "withdrawn"
+    assert requests_for(client, STRANGER) == [] and requests_for(client, OWNER) == []
