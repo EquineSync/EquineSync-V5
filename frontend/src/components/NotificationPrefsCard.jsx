@@ -133,7 +133,7 @@ function NotificationPrefsWorkspace() {
       <div className="overflow-x-auto scrollbar-luxe">
         <table className="w-full text-[12.5px] min-w-[640px]">
           <thead>
-            <tr className="text-left text-equine-inkSoft">
+            <tr className="text-left text-equine-inkMuted">
               <th className="py-2 pr-4 font-medium uppercase tracking-[0.18em] text-[10.5px]">Event × category</th>
               {CATEGORIES.map((c) => (
                 <th key={c} className="py-2 px-1 font-medium uppercase tracking-[0.18em] text-[10px] text-center">
@@ -149,10 +149,10 @@ function NotificationPrefsWorkspace() {
                   <div>{et.label}</div>
                   <div className="mt-1 flex items-center gap-3 text-[10.5px] uppercase tracking-[0.14em] text-equine-inkMuted">
                     <span className="inline-flex items-center gap-1">
-                      <Inbox className="w-3 h-3 text-equine-inkSoft" /> Inbox
+                      <Inbox className="w-3 h-3 text-equine-inkMuted" /> Inbox
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <Mail className="w-3 h-3 text-equine-inkSoft" /> Email
+                      <Mail className="w-3 h-3 text-equine-inkMuted" /> Email
                     </span>
                   </div>
                 </td>

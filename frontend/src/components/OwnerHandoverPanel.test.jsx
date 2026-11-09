@@ -329,3 +329,130 @@ test("a reply for someone who has since changed is dropped", async () => {
   await act(async () => { reply({ data: routes.owner_handovers }); await settle(); });
   expect(container).toBeEmptyDOMElement();
 });
+
+// Founder, 8 Nov 2026: a provider may leave without naming anyone; the owner side names one, now or later.
+const unnamedRow = routes.owner_handovers_unnamed.items[0];
+const found = routes.owner_provider_lookup;
+const unnamed = (over = {}) => ({ items: [{ ...unnamedRow, ...over }] });
+
+test("a provider leaving without naming anyone asks the owner to name one, now or later", async () => {
+  serve(unnamed());
+  show();
+  const item = await screen.findByTestId(`owner-handover-${unnamedRow.id}`);
+  expect(item).toHaveTextContent(`${unnamedRow.predecessor_name} is leaving`);
+  expect(item).toHaveTextContent(`They haven't named anyone to take over ${unnamedRow.horse_name}. You can name a provider, now or later.`);
+  expect(item).toHaveTextContent("No provider named yet");
+  expect(screen.getByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeInTheDocument();
+  expect(screen.getByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeInTheDocument();
+  expect(screen.queryByTestId(`owner-handover-accept-${unnamedRow.id}`)).toBeNull();
+  expect(screen.queryByTestId(`owner-handover-decline-${unnamedRow.id}`)).toBeNull();
+  expect(item).not.toHaveTextContent("expires");                                  // nothing named expires
+});
+
+// Lead, 9 Nov 2026: a provider who names a co-owner (or the only person deciding) still leaves, and the horse isn't
+// handed to them; the page says so, as the notice does, instead of "they haven't named anyone".
+const notHandedRow = routes.owner_handovers_not_handed.items[0];
+const notHanded = (over = {}) => ({ items: [{ ...notHandedRow, ...over }] });
+
+test.each([
+  [{}, `They named a co-owner of ${notHandedRow.horse_name}, so it isn't handed to them. You can name a provider, now or later.`],
+  [{ named_you: true }, `They named you, and you own ${notHandedRow.horse_name}, so it isn't handed to you.`],
+  [{ named_you: true, not_handed_as: "decider" }, `They named you, and you decide for ${notHandedRow.horse_name}, so it isn't handed to you.`],
+  [{ not_handed_as: "decider" }, `They named someone who decides for ${notHandedRow.horse_name}, so it isn't handed to them.`],   // the minor owner
+])("a handover that names someone it isn't handed to says so (%o)", async (over, said) => {
+  serve(notHanded(over));
+  show();
+  const item = await screen.findByTestId(`owner-handover-${notHandedRow.id}`);
+  expect(screen.getByTestId(`owner-handover-unnamed-${notHandedRow.id}`)).toHaveTextContent(said);
+  expect(item).not.toHaveTextContent("haven't named anyone");
+  expect(screen.getByTestId(`owner-handover-name-${notHandedRow.id}`)).toBeInTheDocument();
+});
+
+test("naming finds the provider by email, shows their name and what they get, and names them only on yes", async () => {
+  const onDecided = jest.fn();
+  serve(unnamed());
+  render(<MemoryRouter initialEntries={[`/owner/horses/${HORSE}`]}><OwnerHandoverPanel horseId={HORSE} onDecided={onDecided} /></MemoryRouter>);
+  fireEvent.click(await screen.findByTestId(`owner-handover-name-${unnamedRow.id}`));
+  fireEvent.change(screen.getByLabelText("The provider's email"), { target: { value: " vet@example.invalid " } });
+  api.post.mockResolvedValueOnce({ data: found });
+  fireEvent.click(screen.getByTestId(`owner-handover-find-go-${unnamedRow.id}`));
+  const ask = await screen.findByTestId(`owner-handover-confirm-${unnamedRow.id}`);
+  expect(api.post).toHaveBeenLastCalledWith(`/me/succession-requests/${unnamedRow.id}/provider`, { email: "vet@example.invalid" }, mockConfig);
+  expect(ask).toHaveTextContent(`Name ${found.name} for ${unnamedRow.horse_name}?`);
+  for (const line of [...unnamedRow.successor_gets, ...unnamedRow.successor_does_not_get]) expect(ask).toHaveTextContent(line);
+  expect(ask).toHaveTextContent("This access hides nothing extra.");
+  expect(api.post).toHaveBeenCalledTimes(1);                                     // nothing named yet
+  api.post.mockResolvedValueOnce({ data: {} });
+  serve({ items: [] });
+  fireEvent.click(screen.getByTestId(`owner-handover-name-yes-${unnamedRow.id}`));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith(`${found.name} now has access to ${unnamedRow.horse_name}.`));
+  expect(api.post).toHaveBeenLastCalledWith(`/me/succession-requests/${unnamedRow.id}/name`, { provider_user_id: found.user_id }, mockConfig);
+  expect(onDecided).toHaveBeenCalledTimes(1);
+});
+
+test("a lookup the server refuses says why beside the field, and nothing is named", async () => {
+  serve(unnamed());
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-handover-name-${unnamedRow.id}`));
+  fireEvent.change(screen.getByLabelText("The provider's email"), { target: { value: "nobody@example.invalid" } });
+  api.post.mockRejectedValueOnce(refused(404, "No provider with a current account uses that email."));
+  fireEvent.click(screen.getByTestId(`owner-handover-find-go-${unnamedRow.id}`));
+  expect(await screen.findByTestId(`owner-handover-find-why-${unnamedRow.id}`)).toHaveTextContent("No provider with a current account uses that email.");
+  expect(screen.queryByTestId(`owner-handover-confirm-${unnamedRow.id}`)).toBeNull();
+  expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("an earlier lookup that answers after the email changed is dropped", async () => {
+  serve(unnamed());
+  show();
+  fireEvent.click(await screen.findByTestId(`owner-handover-name-${unnamedRow.id}`));
+  fireEvent.change(screen.getByLabelText("The provider's email"), { target: { value: "first@example.invalid" } });
+  let answer;
+  api.post.mockReturnValueOnce(new Promise((resolve) => { answer = resolve; }));
+  fireEvent.click(screen.getByTestId(`owner-handover-find-go-${unnamedRow.id}`));
+  fireEvent.change(screen.getByLabelText("The provider's email"), { target: { value: "second@example.invalid" } });
+  await act(async () => { answer({ data: found }); await settle(); });
+  expect(screen.queryByTestId(`owner-handover-confirm-${unnamedRow.id}`)).toBeNull();
+});
+
+test("later stops asking this reader, and they can still name one", async () => {
+  serve(unnamed());
+  show();
+  api.post.mockResolvedValueOnce({ data: {} });
+  serve(unnamed());
+  fireEvent.click(await screen.findByTestId(`owner-handover-later-${unnamedRow.id}`));
+  serve(unnamed({ chose_later: true }));
+  await waitFor(() => expect(toast.success).toHaveBeenCalledWith("We won't ask you about this again."));
+  expect(api.post).toHaveBeenCalledWith(`/me/succession-requests/${unnamedRow.id}/later`, {}, mockConfig);
+  expect(await screen.findByTestId(`owner-handover-later-note-${unnamedRow.id}`)).toHaveTextContent("You chose to name one later.");
+  expect(screen.queryByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeNull();
+  expect(screen.getByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeInTheDocument();
+});
+
+test("when naming isn't open to this reader, the row says why and offers nothing", async () => {
+  serve(unnamed({ can_name: false, can_decide: false, cannot_decide_reason: "A minor owner doesn't name a provider. Ask your guardian." }));
+  show();
+  expect(await screen.findByTestId(`owner-handover-why-${unnamedRow.id}`)).toHaveTextContent("Ask your guardian.");
+  expect(screen.getByTestId(`owner-handover-unnamed-${unnamedRow.id}`)).not.toHaveTextContent("You can name");   // no promise beside the refusal
+  expect(screen.queryByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeNull();
+  expect(screen.queryByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeNull();
+});
+
+
+test("when naming is held for now, the owner can still choose later, and no end date is claimed", async () => {
+  serve(unnamed({ can_name: false, cannot_name_reason: "Naming a provider for this horse isn't available right now.", access_ends_on: null }));
+  show();
+  expect(await screen.findByTestId(`owner-handover-why-${unnamedRow.id}`)).toHaveTextContent("isn't available right now");
+  expect(screen.queryByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeNull();
+  expect(screen.getByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeInTheDocument();
+  expect(screen.getByTestId(`owner-handover-unnamed-${unnamedRow.id}`)).not.toHaveTextContent("set to end");
+});
+
+
+test("a reader who chose later while naming is held sees that, and nothing to press", async () => {
+  serve(unnamed({ can_name: false, chose_later: true, cannot_name_reason: "Naming a provider for this horse isn't available right now.", access_ends_on: null }));
+  show();
+  expect(await screen.findByTestId(`owner-handover-later-note-${unnamedRow.id}`)).toHaveTextContent("You chose to name one later.");
+  expect(screen.queryByTestId(`owner-handover-name-${unnamedRow.id}`)).toBeNull();
+  expect(screen.queryByTestId(`owner-handover-later-${unnamedRow.id}`)).toBeNull();
+});

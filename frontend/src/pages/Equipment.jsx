@@ -209,12 +209,13 @@ export default function Equipment() {
       <Card hover={false} className="mb-6 p-4">
         <div className="flex flex-col lg:flex-row gap-3 lg:items-center">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 text-equine-inkSoft absolute left-3 top-1/2 -translate-y-1/2" />
+            <Search className="w-4 h-4 text-equine-inkMuted absolute left-3 top-1/2 -translate-y-1/2" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search item, assignment, location, tag…"
-              className="w-full bg-equine-soft border border-equine-hairline rounded-xl pl-9 pr-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
+              aria-label="Search equipment"
+              className="w-full bg-equine-soft border border-equine-hairline rounded-xl pl-9 pr-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
               data-testid="equipment-search"
             />
           </div>
@@ -239,7 +240,7 @@ export default function Equipment() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading equipment…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading equipment…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -252,13 +253,13 @@ export default function Equipment() {
         <Empty>
           <Wrench strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No tack or equipment tracked</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add saddles, blankets, vehicles, tools, or repair items.</div>
           <button disabled={!canManage || actionEditor.locked} onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="equipment-empty-add">
             <Plus className="w-4 h-4" /> Add first item
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">No items match this search.</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">No items match this search.</div></Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((record) => {
@@ -292,13 +293,20 @@ export default function Equipment() {
                   </Link>
                 )}
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
-                  {CONDITIONS.map((next) => (
+                  {/* Condition buttons only for people who can change it; the current one reads as selected (as the
+                      category chips do) instead of a faded disabled button, which measured 1.57:1. */}
+                  {canManage && CONDITIONS.map((next) => (
                     <button
                       key={next}
                       type="button"
-                      disabled={!canManage || actionEditor.disabled || next === condition}
+                      aria-pressed={next === condition}
+                      disabled={actionEditor.disabled || next === condition}
                       onClick={() => setCondition(record, next)}
-                      className="text-[11.5px] px-2.5 py-1.5 rounded-full border border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35 disabled:pointer-events-none"
+                      className={`text-[11.5px] px-2.5 py-1.5 rounded-full border disabled:pointer-events-none ${
+                        next === condition
+                          ? "bg-equine-navy text-white border-equine-navy"
+                          : "border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35"
+                      }`}
                     >
                       {next}
                     </button>

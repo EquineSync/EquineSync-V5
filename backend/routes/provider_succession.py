@@ -5,7 +5,10 @@ core/provider_succession.py.
 All routes 404 unless ``PROVIDER_FEATURES`` names ``succession``.
 
 The departing provider:
-  POST /service-provider/succession                       name a successor and a handover date
+  POST /service-provider/succession                       a handover date, and a successor (optional with
+                                                          succession_naming: owners then name one)
+  POST /service-provider/succession/provider              succession_naming: a current provider by email (in the
+                                                          body, not the address), by name, to confirm
   GET  /service-provider/succession                       their handovers and each request's state
   POST /service-provider/succession/{succession_id}/cancel
 
@@ -16,6 +19,10 @@ The successor, on a horse whose owner accepted:
 The horse's current owner:
   GET  /me/succession-requests
   POST /me/succession-requests/{request_id}/decision      accept (their own grant) or decline
+With succession_naming, on a request naming nobody (founder, 8 Nov 2026):
+  POST /me/succession-requests/{request_id}/provider          a current provider by email, by name, to confirm
+  POST /me/succession-requests/{request_id}/name              name them: accepting a handover to them
+  POST /me/succession-requests/{request_id}/later             stop asking this person; any of them can name later
 
 Platform staff (super_admin, platform_admin):
   POST /admin/provider-successions/run                    end the predecessor's grants on due handovers
@@ -33,13 +40,21 @@ from core.permissions import require_platform_role
 
 
 class StartIn(BaseModel):
-    successor_user_id: str = Field(..., min_length=1, max_length=120)
+    successor_user_id: Optional[str] = Field(None, max_length=120)   # optional with succession_naming
     handover_on: str = Field(..., max_length=10)
     note: Optional[str] = Field(None, max_length=4000)   # trimmed and limited to 2000 in core
 
 
 class DecisionIn(BaseModel):
     decision: str = Field(..., max_length=20)
+
+
+class LookupIn(BaseModel):
+    email: str = Field(..., max_length=320)
+
+
+class NameIn(BaseModel):
+    provider_user_id: str = Field(..., min_length=1, max_length=120)
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -59,6 +74,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            metadata={"successor_user_id": row["successor_user_id"], "requests": row["requests"],
                                      "horse_ids": row["requested_horse_ids"], "handover_on": row["handover_on"]})
         return row
+
+    @router.post("/service-provider/succession/provider", dependencies=gated)
+    async def find_successor(body: LookupIn, user=Depends(get_current_user)):
+        return await ps.find_successor(db, user, body.email)
 
     @router.get("/service-provider/succession", dependencies=gated)
     async def mine(user=Depends(get_current_user)):
@@ -88,6 +107,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def decide(request_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):
         out = await ps.decide(db, user, request_id, decision=body.decision, request=request)
         await audit.record(action=f"provider_succession.request_{out['status']}", user=user, request=request,
+                           resource_type="provider_succession_request", resource_id=request_id,
+                           metadata={"horse_id": out["horse_id"]})
+        return out
+
+    @router.post("/me/succession-requests/{request_id}/provider", dependencies=gated)
+    async def find_for_request(request_id: str, body: LookupIn, user=Depends(get_current_user)):
+        return await ps.find_for_request(db, user, request_id, body.email)
+
+    @router.post("/me/succession-requests/{request_id}/name", dependencies=gated)
+    async def name(request_id: str, body: NameIn, request: Request, user=Depends(get_current_user)):
+        out = await ps.name(db, user, request_id, body.provider_user_id, request=request)
+        await audit.record(action="provider_succession.request_named", user=user, request=request,
+                           resource_type="provider_succession_request", resource_id=request_id,
+                           metadata={"horse_id": out["horse_id"], "provider_user_id": body.provider_user_id})
+        return out
+
+    @router.post("/me/succession-requests/{request_id}/later", dependencies=gated)
+    async def later(request_id: str, request: Request, user=Depends(get_current_user)):
+        out = await ps.later(db, user, request_id)
+        await audit.record(action="provider_succession.request_later", user=user, request=request,
                            resource_type="provider_succession_request", resource_id=request_id,
                            metadata={"horse_id": out["horse_id"]})
         return out

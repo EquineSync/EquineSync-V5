@@ -165,7 +165,10 @@ def test_management_and_guardians_are_asked_to_record_a_missing_age(client, isol
     assert saved.status_code == 200 and saved.json()["minor_status"] == "adult", saved.text
     assert db.users.find_one({"id": "c47_new"})["birthdate"] == "1999-02-03"
     audit = db.audit_log.find_one({"action": "account.birthdate_recorded", "resource_id": "c47_new"}, {"_id": 0})
-    assert audit["metadata"] == {"minor_status": "adult", "source": "barn_staff_entry"} and "1999" not in str(audit)
+    # The year must not reach the audit row. Its random id and microsecond timestamp can contain "1999" by chance
+    # (a UUID ending ...1611999bf1 failed a gate on 9 Nov 2026), so they are left out of the check.
+    logged = {key: value for key, value in audit.items() if key not in ("id", "ts", "_id")}
+    assert audit["metadata"] == {"minor_status": "adult", "source": "barn_staff_entry"} and "1999" not in str(logged)
     assert client.put("/api/me/ages-to-record/account/c47_new", headers=_h("c47_mgr"),
                       json={"birthdate": "2015-02-03"}).status_code == 409          # never replaced here
 

@@ -34,12 +34,20 @@ facts, none standing in for another:
   needed, by whom, when, with its outcome). An unanswered notice is not proof
   that anyone took responsibility, so until someone does, an urgent request
   answers with ``call_now``: the people to call or find in person.
+
+The barn's emergency number (founder, 8 Nov 2026, item 9: "Barn's own emergency number"): barn management saves
+it with the settings, and an urgent request that nobody has taken answers ``call_now_number`` beside ``call_now``,
+the number "Call now" dials. It is the barn's number, never a person's. Behind
+``CARE_HELP_EMERGENCY_NUMBER_ENABLED``, off: while it is off the setting is refused and never shown, and no answer
+carries a number.
 """
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Mapping, Optional
 
@@ -58,6 +66,48 @@ FUTURE_TOLERANCE = timedelta(minutes=5)
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     value = (env if env is not None else os.environ).get("CARE_NEED_HELP_ENABLED") or ""
     return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+EMERGENCY_ENV = "CARE_HELP_EMERGENCY_NUMBER_ENABLED"
+# A phone number as people write it: digits with spaces, dots, dashes or brackets, an optional leading +.
+_PHONE = re.compile(r"^\+?[0-9(][0-9 ().-]*$")
+# Pasted text: a no-break space for a space, typographic dashes for a hyphen.
+_PASTED = str.maketrans({"\u00a0": " ", "\u202f": " ", "\u2009": " ", "\u3000": " ", "\u2010": "-",
+                         "\u2011": "-", "\u2012": "-", "\u2013": "-", "\u2014": "-", "\u2015": "-", "\u2212": "-"})
+# An international number's country code, then the national trunk zero in brackets: +44 (0)20 7946 0958.
+_TRUNK_IN_BRACKETS = re.compile(r"^(\+[0-9]{1,3})[ .-]*\(0\)")
+# The trunk zero written as the first digit after the country code's group: +44 020 7946 0958.
+_TRUNK_BARE = re.compile(r"^\+[0-9]{1,3}[ .()-]+0")
+_REFUSED = "The emergency number must be a phone number of 7 to 15 digits"
+logger = logging.getLogger(__name__)
+
+
+def emergency_number_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (env if env is not None else os.environ).get(EMERGENCY_ENV) or ""
+    return value.strip().lower() in ("1", "true", "yes", "on")
+
+
+def emergency_number(value: Optional[str]) -> Optional[Dict[str, str]]:
+    """The number as written and as dialled (tel:), or None to clear it. 7 to 15 digits (E.164 allows 15). Anything
+    that could dial a different number than the one shown is refused rather than guessed: unpaired brackets, an
+    empty pair, a trunk zero after a country code (except the usual "+44 (0)20 ...", dialled without it), or "(0)"
+    anywhere else."""
+    value = (value or "").translate(_PASTED).strip()
+    if not value:
+        return None
+    international = value.startswith("+")
+    dialled = _TRUNK_IN_BRACKETS.sub(r"\1", value) if international else value
+    digits = re.sub(r"[^0-9]", "", dialled)
+    if (not _PHONE.match(value) or not 7 <= len(digits) <= 15 or value.count("(") != value.count(")")
+            or "()" in value.replace(" ", "") or "(0)" in dialled.replace(" ", "")):
+        raise HTTPException(422, _REFUSED)
+    if international and (digits.startswith("0") or _TRUNK_BARE.match(dialled)):
+        # Usually a trunk zero (+44 020 ...), which dials a wrong number from abroad. A few countries keep their 0
+        # (+39 06 ... for Rome): those can be saved written without spaces after the code. Known limit: +4402...
+        # written with no separator is not caught, since +20... (Egypt) looks the same without a country table.
+        raise HTTPException(422, "Check the emergency number is written as it is dialled from abroad: most countries "
+                                 "drop the 0 after the country code, for example +44 20 7946 0958")
+    return {"display": value, "tel": ("+" if international else "") + digits}
 
 
 def _instant(value: str) -> str:
@@ -86,6 +136,8 @@ class _In(BaseModel):
 class SettingsIn(_In):
     need_help_enabled: bool
     recipient_user_ids: List[str] = Field(default_factory=list, max_length=MAX_RECIPIENTS)
+    # Left out, the saved number stands; null or blank clears it (CARE_HELP_EMERGENCY_NUMBER_ENABLED only).
+    emergency_phone: Optional[str] = Field(default=None, max_length=32)
 
 
 class _Subject(_In):
@@ -185,6 +237,13 @@ async def current_recipients(db, barn_id: str, user_ids: List[str]) -> List[Dict
 async def status(db, barn_id: str) -> Dict[str, Any]:
     """Settings plus what is missing, for coordinators and the notice table."""
     row = await settings(db, barn_id)
+    if emergency_number_enabled():
+        row.setdefault("emergency_phone", None)  # present means the setting is offered; null means none saved
+    else:
+        row.pop("emergency_phone", None)  # dormant: shaped as before, the number in no field or history entry
+        if isinstance(row.get("history"), list):
+            row["history"] = [{k: v for k, v in h.items() if k != "emergency_phone"} if isinstance(h, dict) else h
+                              for h in row["history"]]
     recipients = await current_recipients(db, barn_id, row.get("recipient_user_ids") or [])
     missing = []
     if row.get("need_help_enabled") and not recipients:
@@ -192,11 +251,17 @@ async def status(db, barn_id: str) -> Dict[str, Any]:
                        "or trainer; requests reach nobody")
     elif row.get("need_help_enabled") and len(recipients) < len(row.get("recipient_user_ids") or []):
         missing.append("Some named recipients are no longer current and will not receive requests")
+    if emergency_number_enabled() and row.get("need_help_enabled") and not row.get("emergency_phone"):
+        missing.append("No barn emergency number is saved, so Call now has no number to dial")
     return {**row, "recipients": recipients, "missing_configuration": missing}
 
 
 async def save_settings(db, *, user, barn_id: str, body: SettingsIn, now: Optional[datetime] = None):
     now = now or datetime.now(timezone.utc)
+    number_given = "emergency_phone" in body.model_fields_set
+    if number_given and not emergency_number_enabled():
+        raise HTTPException(422, "A barn emergency number cannot be saved here yet")
+    number = emergency_number(body.emergency_phone) if number_given else None
     ids = list(dict.fromkeys(body.recipient_user_ids))
     recipients = await current_recipients(db, barn_id, ids)
     current = [r["user_id"] for r in recipients]
@@ -212,13 +277,26 @@ async def save_settings(db, *, user, barn_id: str, body: SettingsIn, now: Option
     stamp = now.isoformat()
     change = {"need_help_enabled": body.need_help_enabled, "recipient_user_ids": ids,
               "changed_at": stamp, "changed_by": _actor(user)}
-    await db[SETTINGS].update_one(
-        {"barn_id": barn_id},
-        {"$set": {"barn_id": barn_id, "need_help_enabled": body.need_help_enabled, "recipient_user_ids": ids,
-                  "updated_at": stamp, "updated_by": user["id"]},
-         "$push": {"history": change}},
-        upsert=True)
+    fields = {"barn_id": barn_id, "need_help_enabled": body.need_help_enabled, "recipient_user_ids": ids,
+              "updated_at": stamp, "updated_by": user["id"]}
+    if number_given:
+        fields["emergency_phone"] = change["emergency_phone"] = number
+    await db[SETTINGS].update_one({"barn_id": barn_id}, {"$set": fields, "$push": {"history": change}}, upsert=True)
     return await status(db, barn_id)
+
+
+async def with_emergency_number(db, barn_id: str, out: Dict[str, Any]) -> Dict[str, Any]:
+    """An answer that says call now also says which number: the barn's emergency number, where one is saved."""
+    if "call_now" in out and emergency_number_enabled():
+        try:
+            number = (await settings(db, barn_id)).get("emergency_phone")
+        except Exception:  # the request is saved and its people named: a failed read never turns that into an error
+            logger.warning("Need help: the barn emergency number could not be read for barn %s", barn_id,
+                           exc_info=True)
+            number = None
+        if number:
+            out["call_now_number"] = number
+    return out
 
 
 async def _check_subject(db, barn_id: str, body: _Subject) -> None:

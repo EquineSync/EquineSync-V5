@@ -117,7 +117,7 @@ export default function CommunityHelp() {
       )}
 
       {!settings && !error && (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading community help...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading community help...</div></Card>
       )}
 
       {settings && (
@@ -248,7 +248,7 @@ const ProgramPanel = ({ settings, onChange, isMember }) => {
             </div>
           ) : (
             <div className="space-y-2">
-              {(settings.trainer_programs || []).length === 0 && <div className="text-[13px] text-equine-inkSoft">No trainer has turned it on yet.</div>}
+              {(settings.trainer_programs || []).length === 0 && <div className="text-[13px] text-equine-inkMuted">No trainer has turned it on yet.</div>}
               {(settings.trainer_programs || []).map((p) => (
                 <div key={p.trainer_user_id} className="flex items-center justify-between text-[13px]">
                   <span className="text-equine-ink">{p.trainer_name}</span>
@@ -522,7 +522,7 @@ const AlertComposer = ({ board, active, onChange }) => {
       </div>
       <CareEditorStatus editor={editor} />
       {!active ? (
-        <div className="text-[13px] text-equine-inkSoft" data-testid="community-help-alert-closed">
+        <div className="text-[13px] text-equine-inkMuted" data-testid="community-help-alert-closed">
           {board.scope?.opted_in && board.scope?.mode !== "off" ? "Your guardian or the barn sends alerts for your horse." : "Opt in to send alerts."}
         </div>
       ) : (
@@ -563,7 +563,7 @@ const MyActivity = ({ board, horseName, onChange }) => {
           <div key={r.id} className="flex items-center justify-between gap-3 text-[12.5px]">
             <span className="text-equine-ink truncate">{r.task_title}{r.appeal ? " · appealed" : ""}</span>
             <span className="flex items-center gap-2">
-              {r.status === "rejected" && !r.appeal && <button type="button" onClick={() => appeal(r)} data-testid={`community-help-appeal-${r.id}`} className="text-[11.5px] underline text-equine-lilac">Appeal</button>}
+              {r.status === "rejected" && !r.appeal && <button type="button" onClick={() => appeal(r)} data-testid={`community-help-appeal-${r.id}`} className="text-[11.5px] underline text-equine-ink">Appeal</button>}
               <ReportPill status={r.status} acceptedAs={r.accepted_as} />
             </span>
           </div>
@@ -683,7 +683,7 @@ const ReviewQueue = ({ queue, onChange }) => {
               <h2 className="font-display text-2xl text-equine-ink">Alerts</h2>
             </div>
             <div className="flex items-center gap-2">
-              {counts.escalated_alerts > 0 && <StatusPill tone="critical">{counts.escalated_alerts} escalated</StatusPill>}
+              {counts.escalated_alerts > 0 && <StatusPill tone="urgent">{counts.escalated_alerts} escalated</StatusPill>}
               <StatusPill tone={counts.open_alerts ? "warning" : "neutral"}>{counts.open_alerts || 0} open</StatusPill>
             </div>
           </div>
@@ -741,12 +741,12 @@ const ReportPill = ({ status, acceptedAs }) => {
 
 const AlertPill = ({ alert }) => {
   if (alert.status === "acknowledged") return <StatusPill tone="success">Acknowledged</StatusPill>;
-  if (alert.escalated_at) return <StatusPill tone="critical">Escalated, unacknowledged</StatusPill>;
+  if (alert.escalated_at) return <StatusPill tone="urgent">Escalated, unacknowledged</StatusPill>;
   return <StatusPill tone="warning">Awaiting acknowledgement</StatusPill>;
 };
 
 const EmptyState = ({ children }) => (
-  <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 py-8 px-5 text-center">
+  <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 py-8 px-5 text-center">
     <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-equine-ice" />
     <div className="text-[13px] leading-relaxed text-equine-inkMuted">{children}</div>
   </div>

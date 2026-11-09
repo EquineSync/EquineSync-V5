@@ -22,6 +22,7 @@ from core.account_memberships import upsert_invite_membership
 from core import barn_joining
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
+from core.config import is_production
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 
 
@@ -184,7 +185,7 @@ def build_router(
                         user["id"])
             out = await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), {"_id": 0, "token_hash": 0})
             out["existing_user"] = bool(existing_user)
-            if mail.get("dev"):
+            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
                 action="invite.created", user=user, request=request,
@@ -237,7 +238,7 @@ def build_router(
                                            source={"kind": "invite", "id": invite_id})
             await track("invite.resent", {"invite_id": invite_id}, user["id"])
             out = await db.invites.find_one(scope, {"_id": 0, "token_hash": 0})
-            if mail.get("dev"):
+            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
                 action="invite.resent", user=user, request=request,
@@ -402,9 +403,10 @@ def build_router(
             )
             # FD-08: leasee grants issued to this email on horses in the
             # invite's barn become active once the account is in that barn.
-            await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})
-            await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})
-            await provider_client_requests.attach_pending_requests(db, accepted_user)  # FD-2026-09-28-38 item 3, Phase B
+            # The invite reached this email, so accepting it proves the inbox, verified flag or not.
+            await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+            await horse_ledger_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)
+            await provider_client_requests.attach_pending_requests(db, accepted_user, via_invite=True)  # FD-2026-09-28-38 item 3, Phase B
             await db.invites.update_one(
                 {"id": inv["id"]},
                 {"$set": {"status": "accepted",

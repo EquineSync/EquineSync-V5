@@ -489,6 +489,9 @@ def _has_recorded_summary_value(value: Any) -> bool:
     return True
 
 
+from core.tenancy import current_barn_rows as barns_rows   # noqa: E402 (kept beside its readers)
+
+
 async def build_owner_full_care_summary(db, horse: Dict[str, Any]) -> Dict[str, Any]:
     """FD-2026-09-09-28: the owner's care summary is the full care profile,
     not the owner-safe projection (which ``build_owner_safe_transfer_care_summary``
@@ -631,15 +634,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # alerts, and audit are queryable but empty by definition (no
         # 1-A writer exists). We still issue the reads so the response
         # shape is identical from day-one.
+        # The horse's current barn only: a move copies what travels (horse_moves.CARRIED_FIELDS) and leaves the rest,
+        # and the old barn's own rows, behind.
+        here = barns_rows(horse)
         equipment_rows = [
             r async for r in db.horse_equipment.find(
-                {"horse_id": horse_id, "status": {"$ne": "retired"}},
+                {**here, "status": {"$ne": "retired"}},
                 {"_id": 0},
             )
         ]
         provider_rows = [
             r async for r in db.horse_provider_assignments.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             ).sort("next_due_date", 1)
         ]
 
@@ -647,24 +653,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
         meds = without_author([
             m async for m in db.medications.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             )
         ], keep_barn=horse.get("barn_id"))
         med_logs = await _medication_logs(user, horse)
         vet_records = without_author([
             v async for v in db.vet_records.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             ).sort("date", -1).limit(20)
         ], keep_barn=horse.get("barn_id"))
         injuries = without_author([
             i async for i in db.injuries.find(
-                {"horse_id": horse_id, "status": {"$ne": "resolved"}},
+                {**here, "status": {"$ne": "resolved"}},
                 {"_id": 0},
             )
         ], keep_barn=horse.get("barn_id"))
         wellness = [
             w async for w in db.wellness.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             ).sort("created_at", -1).limit(10)
         ]
 
@@ -2404,6 +2410,31 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                     _alert_written_at)
         return _scrub_strings({"items": rows, **_notes_offer(reader)})
 
+    @router.get("/horse-ledger/{horse_id}/medications-given")
+    async def list_medications_given(horse_id: str, days: int = 30, limit: int = 50, user=Depends(get_current_user)):
+        """Founder, 8 Nov 2026 (item 10): who gave each dose (name and profile type), the medication, the dose, when,
+        and any notes, on the owner's care page. Read from the task path (core.care_dose_list); 404 while
+        CARE_OWNER_DOSE_LIST_ENABLED is off. An active lessee is not offered the list: whether they see it was not
+        answered."""
+        from core import care_dose_list
+        if not care_dose_list.enabled():
+            raise HTTPException(404, "Not found")
+        horse = await _load_horse_or_404(horse_id, user)
+        reader = await _owner_side_reader(user, horse)
+        if reader == "owner_side":
+            from core.care_item_instructions import speaks_for_horse
+            if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
+                raise HTTPException(403, "The medication list is not offered to a lessee.")  # not answered
+        if reader is None and not barn_scope.is_barn_staff(user):
+            # Another role the check gate admits (vet, staff): the list is the owner's page and the barn's, so they
+            # read it only as the horse's owner.
+            from core.care_item_instructions import speaks_for_horse   # owner records and guardians too (lead, 9 Nov)
+            if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
+                raise HTTPException(403, "The medication list is for the horse's owner and the barn's staff.")
+            reader = "owner"
+        page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, days=days, limit=limit)
+        return _scrub_strings(page)
+
     @router.patch("/horse-ledger/{horse_id}/alerts/{alert_id}")
     async def patch_alert(horse_id: str, alert_id: str,
                           body: Dict[str, Any],
@@ -2637,6 +2668,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         """A rider who is a known minor owner's guardian: leasing or riding the horse is not enough."""
         return (user.get("role") or "").strip().lower() == "rider" and await _is_known_guardian_for(user, horse)
 
+    async def _reads_as_owner(user, horse) -> bool:
+        """Founder 14d: the owner, or a guardian acting for a minor owner. A lessee, staff or a payer is not."""
+        if await owns_in_own_right(db, user, horse):
+            return True
+        if (user.get("role") or "").strip().lower() == "parent" and await _is_horse_guardian_for(user, horse):
+            return True
+        return await _is_known_guardian_for(user, horse)
+
     async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
         # FD-08: an active lessee may use the owner request contract. FF-07-R004:
@@ -2816,13 +2855,22 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # sections, not the owner-safe projection.
         care_sections = await build_owner_full_care_summary(db, horse)
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
-        here = horse.get("barn_id")
-        meds = without_author(await db.medications.find({"horse_id": horse_id}, {"_id": 0}).to_list(200), keep_barn=here)
+        here = barns_rows(horse)   # what the horse's current barn holds, as on the staff ledger
+        keep = horse.get("barn_id")
+        meds = await db.medications.find(here, {"_id": 0}).to_list(200)
         med_logs = await _medication_logs(user, horse)
-        vet_records = without_author(await db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(20), keep_barn=here)
-        injuries = without_author(await db.injuries.find({"horse_id": horse_id, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50),
-                                  keep_barn=here)
-        wellness = await db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(10)
+        vet_records = await db.vet_records.find(here, {"_id": 0}).sort("date", -1).to_list(20)
+        injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
+        # 14d: the owner reads who recorded each entry, including at a barn the horse has left. Only the owner side: a
+        # manager's preview of this page is the current barn's staff, and a lessee isn't the owner.
+        from core import authorship
+        if authorship.historical_attribution_on() and await _reads_as_owner(user, horse):
+            meds = await authorship.with_attribution(db, "medications", horse_id, meds, keep_barn=keep)
+            vet_records = await authorship.with_attribution(db, "vet_records", horse_id, vet_records, keep_barn=keep)
+            injuries = await authorship.with_attribution(db, "injuries", horse_id, injuries, keep_barn=keep)
+        else:
+            meds, vet_records, injuries = (without_author(rows, keep_barn=keep) for rows in (meds, vet_records, injuries))
+        wellness = await db.wellness.find(here, {"_id": 0}).sort("created_at", -1).to_list(10)
         visible_sections = {
             "identity": _build_identity(horse, False),
             **care_sections,

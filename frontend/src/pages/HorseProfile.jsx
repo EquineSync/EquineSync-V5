@@ -28,6 +28,7 @@ import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
 import { ROLE_GROUPS, can } from "../lib/permissions";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 import LifeEventsPanel from "../components/LifeEventsPanel";
+import HorseHelp from "../components/HorseHelp";
 import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 
 const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
@@ -128,6 +129,7 @@ function HorseProfileBody({id,user}) {
           <div className="p-6">
             <div className="label-eyebrow">{horse.discipline}</div>
             <h1 className="font-display text-4xl text-equine-ivory mt-2"><FeatureHomeTitle>{horse.name}</FeatureHomeTitle></h1>
+            <HorseHelp horseId={id} className="mt-2" />
             <div className="text-equine-silver/70 mt-1">{horse.breed} · {horse.age} yrs · {horse.color} · {horse.height_hands}hh</div>
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>

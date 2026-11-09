@@ -45,7 +45,7 @@ export default function MyAssessments() {
 }
 
 function LevelsAchieved({ data }) {
-  return <section className="bg-white border border-equine-cloud rounded-2xl p-6" aria-label="Levels achieved">
+  return <section className="bg-white border border-equine-hairline rounded-2xl p-6" aria-label="Levels achieved">
     <h2 className="font-display text-2xl text-equine-ink">Levels achieved</h2>
     {data.levels_achieved.length === 0 ? <p className="mt-3">No levels achieved yet.</p>
       : <ul className="mt-3 space-y-2">{data.levels_achieved.map((row) =>
@@ -58,7 +58,7 @@ function LevelsAchieved({ data }) {
 function FullRecord({ data }) {
   const current = (data?.assessments || []).filter((row) => row.current);
   return <>
-    <section className="bg-white border border-equine-cloud rounded-2xl p-6 mb-6" aria-label="Standing">
+    <section className="bg-white border border-equine-hairline rounded-2xl p-6 mb-6" aria-label="Standing">
       <h2 className="font-display text-2xl text-equine-ink">Standing</h2>
       {(data?.standing || []).length === 0 ? <p className="mt-3">Nothing has been assessed yet.</p>
         : <ul className="mt-3 space-y-2">{data.standing.map((row) =>
@@ -70,10 +70,10 @@ function FullRecord({ data }) {
             </ul>}
           </li>)}</ul>}
     </section>
-    <section className="bg-white border border-equine-cloud rounded-2xl p-6" aria-label="Assessments">
+    <section className="bg-white border border-equine-hairline rounded-2xl p-6" aria-label="Assessments">
       <h2 className="font-display text-2xl text-equine-ink">Assessments</h2>
       {current.length === 0 ? <p className="mt-3">No assessments yet.</p> : <ul className="mt-3 space-y-4">
-        {current.map((row) => <li key={row.id} className="border border-equine-cloud rounded-xl p-4">
+        {current.map((row) => <li key={row.id} className="border border-equine-hairline rounded-xl p-4">
           <p className="font-medium">{disciplineLabel(row.discipline)} level {row.level}, {dayLabel(row.date)}</p>
           <p className="text-[13px] text-equine-inkMuted">{row.assessor_name ? `Assessed by ${row.assessor_name}` : "Assessed"}
             {row.version > 1 ? ` · corrected (version ${row.version}): ${row.correction_reason}` : ""}</p>

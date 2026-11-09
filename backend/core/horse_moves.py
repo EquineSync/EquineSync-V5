@@ -28,14 +28,16 @@ agrees. Nothing is copied: the old trainer keeps their own session notes.
 from __future__ import annotations
 
 import logging
+import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 from core import transition_editor_commands as te
 
 from core import barn_joining, barn_scope
+from core import authorship
 from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, SOURCE_USERS_MIRROR,
                                       backfill_account_memberships_from_users, upsert_invite_membership)
 from core.leasee_grants import may_write_as_owner, owner_guardians, refuse_a_minor
@@ -49,9 +51,8 @@ KIND_TRAINER = "trainer"
 OPEN_STATUSES = ("awaiting_owner", "awaiting_destination", "awaiting_new_trainer", "awaiting_release")
 
 # Barn-specific details that do not describe the horse and are cleared when it
-# arrives somewhere new.
-_CLEARED_ON_ARRIVAL = ("stall", "turnout_group", "turnout_schedule", "trainer_id", "trainer_user_id", "trainer_name", "rider_id", "rider_name",
-                       "removed_custodian_user_ids")
+# arrives somewhere new. An owner's removal of someone (FD-27) isn't one: it's about a person and goes with the horse.
+_CLEARED_ON_ARRIVAL = ("stall", "turnout_group", "turnout_schedule", "trainer_id", "trainer_user_id", "trainer_name", "rider_id", "rider_name")
 # What travels in each health record. Anything not named here stays behind.
 CARRIED_FIELDS: Dict[str, tuple] = {
     "medications": ("name", "dosage", "route", "frequency", "start_date", "end_date", "prescribing_vet", "notes", "times"),
@@ -408,6 +409,173 @@ async def _release_schedule(db, horse_id: str, barn_id: str, now: str) -> Dict[s
     return summary
 
 
+async def carry_health_history(db, horse_id: str, source: str, destination: str, *, now: str,
+                               stamp: Dict[str, Any]) -> Dict[str, int]:
+    """A cleaned copy of the horse's health records for the barn it arrives at, with only what travels
+    (``CARRIED_FIELDS``); the originals stay with the old barn. Shared by a facility move and a sale to another barn.
+    ``stamp`` names what carried them (the move or the transfer)."""
+    carried: Dict[str, int] = {}
+    for name, fields in CARRIED_FIELDS.items():
+        rows = await db[name].find({"horse_id": horse_id, "barn_id": source}, {"_id": 0}).to_list(5000)
+        copied = 0
+        for old in rows:
+            # Each copy remembers the record it began as, so a barn never
+            # receives a record it already holds: a horse that goes away and
+            # comes back does not arrive with its history twice.
+            origin = old.get("carried_origin_id") or old.get("id")
+            if origin and await db[name].find_one(
+                    {"horse_id": horse_id, "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
+                    {"_id": 0, "id": 1}):
+                continue
+            new = {k: old[k] for k in fields if k in old}
+            new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
+                        "created_at": old.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
+            # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py). Kept
+            # first, so a copy is never left without it: a repeat keeps the first.
+            await authorship.keep_for_the_owner(db, name, horse_id, origin, old, now=now)
+            await db[name].insert_one(new)
+            copied += 1
+        carried[name] = copied
+    return carried
+
+
+SALE_REQUESTS = "horse_transfer_requests"  # routes.horse_transfers.TRANSFER_REQUEST_COLLECTION
+ARRIVAL_CLAIM_MINUTES = 10
+
+
+async def arrive_after_sale(db, transfer_id: str, horse_id: str, source: str, destination: str, now: str) -> bool:
+    """A sale to another barn carries what a move carries: the health history's cleaned copies (the originals stay)
+    and the equipment. One pass at a time claims it, so overlapping passes don't copy twice; a failed pass hands its
+    claim back; a claim left by a pass that died is taken over after ten minutes. False when another pass holds it."""
+    claimed_at_dt = datetime.now(timezone.utc)   # the claim's own time, never a caller's: a long sweep's claims stay fresh
+    claimed_at = claimed_at_dt.isoformat()
+    stale = (claimed_at_dt - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
+    claimed = await db[SALE_REQUESTS].update_one(
+        {"id": transfer_id, "$or": [{"arrival": "due"}, {"arrival": "carrying", "arrival_claimed_at": {"$lt": stale}}]},
+        {"$set": {"arrival": "carrying", "arrival_claimed_at": claimed_at}})
+    if not claimed.modified_count:
+        return False
+    try:
+        await carry_health_history(db, horse_id, source, destination, now=now, stamp={"carried_from_transfer_id": transfer_id})
+        await db.horse_equipment.update_many({"horse_id": horse_id, "barn_id": source, "status": {"$ne": "retired"}},
+                                             {"$set": {"barn_id": destination, "updated_at": now}})
+    except Exception:
+        await db[SALE_REQUESTS].update_one(
+            {"id": transfer_id, "arrival": "carrying", "arrival_claimed_at": claimed_at}, {"$set": {"arrival": "due"}})
+        raise
+    await db[SALE_REQUESTS].update_one({"id": transfer_id}, {"$set": {"arrival": "done", "arrival_done_at": now}})
+    return True
+
+
+async def sweep_sale_arrivals(db, *, limit: int = 50, settle_minutes: int = 2) -> Dict[str, int]:
+    """Finishes the arrivals a failure cut short, with nobody watching (the buyer can't retry: an accepted transfer
+    has no Accept button). The history and equipment go from the barn the horse was sold from to the barn it is in
+    now, so a horse moved or sold on meanwhile still gets them (a copy is never made twice: carry_health_history
+    skips what that barn already holds); a horse back at that barn needs nothing. An acceptance that never rewrote
+    its horse (no later owner change of any kind) is held as stalled and reported, never closed quietly. A just-accepted transfer
+    is left a moment, so the sweep never reads a horse the acceptance hasn't rewritten yet."""
+    now_dt = datetime.now(timezone.utc)
+    stale = (now_dt - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
+    settled = (now_dt - timedelta(minutes=settle_minutes)).isoformat()
+    counts = {"arrived": 0, "closed": 0, "stalled": 0, "failed": 0}
+    rows = await db[SALE_REQUESTS].find(
+        {"status": "accepted", "accepted_at": {"$lt": settled},
+         "$or": [{"arrival": "due"}, {"arrival": "carrying", "arrival_claimed_at": {"$lt": stale}}]},
+        {"_id": 0, "id": 1, "horse_id": 1, "arrived_from_barn_id": 1, "destination_barn_id": 1, "accepted_at": 1}
+    ).sort("accepted_at", 1).to_list(limit)
+    for row in rows:
+        now = datetime.now(timezone.utc).isoformat()
+        source = row.get("arrived_from_barn_id")
+        horse = await db.horses.find_one({"id": row.get("horse_id")},
+                                         {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1, "ownership_transfer_last_at": 1})
+        if not horse or not source:
+            logger.warning("Sale %s: no horse or source barn to carry from; arrival closed", row["id"])
+            await _close_arrival(db, row["id"], "closed", now)
+            counts["closed"] += 1
+            continue
+        # The acceptance stamps the horse with this sale's id and time; a later ownership change of any kind (another
+        # sale, a management transfer) stamps a later time. Neither means the acceptance never rewrote the horse.
+        if horse.get("ownership_transfer_last_id") != row["id"] and (horse.get("ownership_transfer_last_at") or "") < (row.get("accepted_at") or ""):
+            logger.warning("Sale %s: accepted but its horse was never rewritten; arrival held for review", row["id"])
+            await _close_arrival(db, row["id"], "stalled", now)
+            counts["stalled"] += 1
+            continue
+        here = horse.get("barn_id")
+        if not here or here == source:
+            await _close_arrival(db, row["id"], "closed", now)   # back where its history is: nothing to carry
+            counts["closed"] += 1
+            continue
+        try:
+            if await arrive_after_sale(db, row["id"], row["horse_id"], source, here, now):
+                counts["arrived"] += 1
+                logger.info("Sale %s: carried the horse's history from %s to %s", row["id"], source, here)
+        except Exception:
+            logger.exception("Sale %s: carrying the horse's history to its new barn failed; the next sweep retries", row["id"])
+            counts["failed"] += 1
+    return counts
+
+
+async def _close_arrival(db, transfer_id: str, state: str, now: str) -> None:
+    await db[SALE_REQUESTS].update_one({"id": transfer_id, "arrival": {"$in": ["due", "carrying"]}},
+                                       {"$set": {"arrival": state, "arrival_done_at": now}})
+
+
+LEGACY_SALE_CARRY_ENV = "HLC_LEGACY_SALE_CARRY"
+
+
+def legacy_sale_carry_on(env: Optional[Dict[str, str]] = None) -> bool:
+    return (os.environ if env is None else env).get(LEGACY_SALE_CARRY_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+async def mark_legacy_sale_arrivals(db, *, mark: bool, limit: int = 5000) -> Dict[str, Any]:
+    """Sales to another barn accepted before #1219 moved only the equipment: the history stayed with the old barn,
+    which the new barn no longer reads. With ``mark`` (HLC_LEGACY_SALE_CARRY on) each such sale is marked due once,
+    and the sale-arrival sweep carries its history over; without it, a read-only count. A sale qualifies while it's
+    accepted, wasn't staged (a staged sale's move carries), has a different source and destination, and its horse is
+    still at the destination with this as its latest transfer. A sale already marked or arrived is never touched."""
+    rows = await db[SALE_REQUESTS].find(
+        {"status": "accepted", "arrival": {"$exists": False}, "continuity": {"$exists": False},
+         "source_barn_id": {"$nin": [None, ""]}, "destination_barn_id": {"$nin": [None, ""]},
+         "$expr": {"$ne": ["$source_barn_id", "$destination_barn_id"]}},
+        {"_id": 0, "id": 1, "horse_id": 1, "source_barn_id": 1, "destination_barn_id": 1, "created_at": 1, "accepted_at": 1}
+    ).sort("accepted_at", 1).to_list(limit)
+    eligible, moved_during_sale = [], []
+    for row in rows:
+        horse = await db.horses.find_one({"id": row.get("horse_id")},
+                                         {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1, "ownership_transfer_last_at": 1})
+        # Still at the barn it was sold to. A later owner change there (a resale, a management transfer) stamps a
+        # later time and leaves the history this sale should have carried, as in the sweep.
+        rewrote = horse and (horse.get("ownership_transfer_last_id") == row.get("id")
+                             or (horse.get("ownership_transfer_last_at") or "") >= (row.get("accepted_at") or "~"))
+        if not (rewrote and horse.get("barn_id") == row["destination_barn_id"]):
+            continue
+        # A facility move while the sale was open changed the barn the horse left from, which this old row can't tell:
+        # reported for a person, never carried from the wrong barn.
+        if row.get("created_at") and row.get("accepted_at") and await db[COLLECTION].find_one(
+                {"horse_id": row["horse_id"], "kind": KIND_FACILITY, "status": "completed",
+                 "completed_at": {"$gte": row["created_at"], "$lte": row["accepted_at"]}}, {"_id": 0, "id": 1}):
+            moved_during_sale.append(row["id"])
+            continue
+        eligible.append(row)
+    marked: List[str] = []
+    if mark:
+        now = datetime.now(timezone.utc).isoformat()
+        for row in eligible:
+            done = await db[SALE_REQUESTS].update_one(
+                {"id": row["id"], "arrival": {"$exists": False}},
+                {"$set": {"arrival": "due", "arrived_from_barn_id": row["source_barn_id"], "legacy_carry_marked_at": now}})
+            if done.modified_count:
+                marked.append(row["id"])
+        logger.info("Legacy sale carry: %d sale(s) marked for the arrival sweep: %s", len(marked), ", ".join(marked) or "none")
+    else:
+        logger.info("Legacy sale carry is off (%s): %d sale(s) would be marked; nothing changed",
+                    LEGACY_SALE_CARRY_ENV, len(eligible))
+    if moved_during_sale:
+        logger.warning("Legacy sale carry: %d sale(s) left for a person (the horse moved barns while the sale was open): %s",
+                       len(moved_during_sale), ", ".join(moved_during_sale))
+    return {"eligible": len(eligible), "marked": marked, "moved_during_sale": moved_during_sale}
+
+
 async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     horse = await _horse(db, row["horse_id"])
     source, destination = row["source_barn_id"], row["destination_barn_id"]
@@ -420,26 +588,7 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse['id']}, {'$set': {'move_in_progress_id':row['id']}})
 
     # 1. Health history: a cleaned copy for the new barn; the originals stay.
-    carried: Dict[str, int] = {}
-    for name, fields in CARRIED_FIELDS.items():
-        rows = await db[name].find({"horse_id": horse["id"], "barn_id": source}, {"_id": 0}).to_list(5000)
-        copied = 0
-        for old in rows:
-            # Each copy remembers the record it began as, so a barn never
-            # receives a record it already holds: a horse that goes away and
-            # comes back does not arrive with its history twice.
-            origin = old.get("carried_origin_id") or old.get("id")
-            if origin and await db[name].find_one(
-                    {"horse_id": horse["id"], "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
-                    {"_id": 0, "id": 1}):
-                continue
-            new = {k: old[k] for k in fields if k in old}
-            new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": destination,
-                        "created_at": old.get("created_at") or now, "carried_from_move_id": row["id"], "carried_at": now,
-                        "carried_origin_id": origin})
-            await db[name].insert_one(new)
-            copied += 1
-        carried[name] = copied
+    carried = await carry_health_history(db, horse["id"], source, destination, now=now, stamp={"carried_from_move_id": row["id"]})
 
     # 2. The horse, its passport and its equipment go; barn details are cleared.
     horse_update: Dict[str, Any] = {"barn_id": destination, "moved_from_barn_id": source, "moved_at": now, "move_id": row["id"]}

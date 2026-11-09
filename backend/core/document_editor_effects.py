@@ -95,6 +95,7 @@ async def reason_source(db,user,horse,viewer,body,action):
     collection=docs.REQUESTS_COLLECTION if action=='cancel' else docs.COLLECTION
     row=await db[collection].find_one({'id':body.document_id,'horse_id':horse['id'],'archived_at':{'$exists':False}})
     if not row:raise HTTPException(404,'Document or request unavailable.')
+    if action=='decline':docs.refuse_filer_review(user,row)   # the filer never declines what they filed
     ensure_idle(row)
     allowed={'decline':{docs.STATUS_UPLOADED},'revoke':{docs.STATUS_UPLOADED,docs.STATUS_DECLINED},'cancel':{'open'}}[action]
     if row.get('status') not in allowed:raise HTTPException(409,'This document or request changed; review its current status.')
@@ -140,6 +141,10 @@ async def prepare_attachment(db,user,horse,row,sha256):
         final['request_id']=request['id']
         recipients=await docs.managers_told(db,horse,row['barn_id'])
         notifications=inbox(recipients,key=key,horse=horse,event_type='document.request_fulfilled',title=f"{docs.KIND_LABELS.get(row['kind'],'Document')} received for {horse.get('name')}",summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.",resource_id=row['id'])
+    if row.get('uploaded_by_role')==docs.VIEWER_FACILITY:
+        # D-V11 staff filing: the owner is told who filed it, where, and who issued it. Its own key, so an owner who is
+        # also told of the request's fulfilment gets both notices.
+        notifications=notifications+[{**n,'barn_id':horse['barn_id']} for n in inbox(docs.owners_told_of_filing(horse,row),key=key+':owner',horse=horse,event_type=docs.FILED_FOR_OWNER_EVENT,resource_id=row['id'],**docs.filed_for_owner_notice(row,horse))]   # names the barn for an owner whose home is another (#1080)
     plan={'actor_id':user['id'],'state':'pending','result':{'id':row['id'],'status':docs.STATUS_UPLOADED},'steps':steps,'notifications':notifications,'final':final}
     row.setdefault('document_editor_effects',{})[key]=plan
     return row

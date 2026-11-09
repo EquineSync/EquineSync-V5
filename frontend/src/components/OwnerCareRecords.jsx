@@ -40,7 +40,8 @@ function useList(read, horseId, path, params) {
       const { data } = await read(`/horse-ledger/${encodeURIComponent(horseId)}/${path}`, { params: JSON.parse(key) });
       if (attempt !== epoch.current) return;
       if (!Array.isArray(data?.items)) throw new Error("not a list");
-      setState({ rows: data.items, hidden: false, failed: false, retrying: false, offer: data.notes_available === true });
+      setState({ rows: data.items, hidden: false, failed: false, retrying: false, offer: data.notes_available === true,
+                 more: data.more === true });
     } catch (err) {
       if (attempt !== epoch.current) return;
       const status = err?.response?.status;
@@ -53,7 +54,7 @@ function useList(read, horseId, path, params) {
   return [state, load, clear];
 }
 
-function Section({ title, testid, state, reload, empty, children }) {
+function Section({ title, testid, state, reload, empty, more, children }) {
   if (state.hidden || (!state.rows && !state.failed)) return null;  // left out, or still loading
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-2" data-testid={testid}>
@@ -65,6 +66,7 @@ function Section({ title, testid, state, reload, empty, children }) {
       </div>}
       {state.rows && state.rows.length === 0 && <p className="text-sm text-equine-inkMuted" role="status">{empty}</p>}
       {state.rows && state.rows.length > 0 && <ul className="text-sm divide-y divide-equine-hairline">{children}</ul>}
+      {state.rows && state.more && more && <p className="text-sm text-equine-inkMuted" role="status">{more}</p>}
     </section>
   );
 }
@@ -80,6 +82,39 @@ function Notes({ row, texts }) {
     {shown.map(([name, value]) => <p key={name} className="whitespace-pre-wrap"><span className="text-equine-inkMuted">{name}: </span>{value}</p>)}
   </div>;
 }
+// Founder, 8 Nov 2026 (item 10): the medication given, with who gave it (name and profile type), the medicine or
+// supplement, the dose, when, and any notes. Read from the task path (core.care_dose_list); the server leaves the
+// list out (404) while its switch is off and does not offer it to a lessee (403). Notes are shown with the dose, as
+// the founder asked; the server sends only the text this reader may read, or that it is under review.
+const DOSE_OUTCOME = { done: "Given", refused: "Refused", skipped: "Not given", partial: "Partly given",
+  issue: "Problem recorded" };
+// A supplement row: the feed's outcome, as the completion records the whole feed and never each supplement.
+const FEED_OUTCOME = { done: (f) => `Given with the ${f}`, skipped: (f) => `The ${f} was not given`,
+  refused: (f) => `The ${f} was refused`, partial: (f) => `The ${f} was partly given`,
+  issue: (f) => `A problem was recorded with the ${f}` };
+const feedOutcome = (d) => {
+  const feed = `${typeof d.with_feed === "string" && d.with_feed ? `${d.with_feed} ` : ""}feed`;
+  return (FEED_OUTCOME[d.outcome] || ((f) => `Recorded with the ${f}`))(feed);
+};
+function DoseRow({ d }) {
+  const amount = [d.dose, d.unit].filter((v) => typeof v === "string" && v).join(" ");
+  const who = d.given_by || {};
+  return (
+    <li className="py-2 flex flex-wrap gap-x-3" data-testid={`owner-dose-${d.id}`}>
+      <span className="font-medium">{typeof d.medication === "string" && d.medication ? d.medication : "Medication"}</span>
+      {amount && <Field name="Dose">{amount}</Field>}
+      {typeof d.route === "string" && d.route && <Field name="Route">{d.route}</Field>}
+      <Field name="Outcome">{d.kind === "supplement" ? feedOutcome(d) : label(DOSE_OUTCOME, d.outcome)}{d.corrected ? " (corrected)" : ""}</Field>
+      <span className="text-equine-inkMuted">
+        By {typeof who.name === "string" && who.name ? who.name : "a person whose name is not recorded"}
+        {typeof who.profile_type === "string" && who.profile_type ? `, ${who.profile_type}` : ""}
+      </span>
+      <span className="text-equine-inkMuted">{d.time_known === false ? <span>Time not recorded</span> : <When value={d.given_at} />}</span>
+      <Notes row={d} texts={[["Note", d.notes], ["Reason", d.reason]]} />
+    </li>
+  );
+}
+
 const checkTexts = (c) => [["Notes", c.notes], ...CHECK_TEXT.map(([group, key, name]) => [name, c.payload?.[group]?.[key]])];
 
 function AlertRow({ a, showNotes }) {
@@ -103,7 +138,8 @@ export default function OwnerCareRecords({ horseId }) {
   const [checks, reloadChecks, clearChecks] = useList(read, horseId, "daily-checks", { limit: 20, ...withNotes });
   const [open, reloadOpen, clearOpen] = useList(read, horseId, "alerts", { limit: 20, status: "active", ...withNotes });
   const [closed, reloadClosed, clearClosed] = useList(read, horseId, "alerts", { limit: 10, status: "closed", ...withNotes });
-  clears.current = [clearChecks, clearOpen, clearClosed];
+  const [doses, reloadDoses, clearDoses] = useList(read, horseId, "medications-given", { days: 30, limit: 50 });
+  clears.current = [clearChecks, clearOpen, clearClosed, clearDoses];
   if (!horseId) return null;
   const offered = checks.offer || open.offer || closed.offer;
   return (
@@ -114,6 +150,11 @@ export default function OwnerCareRecords({ horseId }) {
                   data-testid="owner-show-notes">{showNotes ? "Hide notes" : "Show notes"}</button>
         </div>
       )}
+      <Section title="Medication and supplements given" testid="owner-medications-given" state={doses} reload={reloadDoses}
+        empty="No medication or supplements are recorded for this horse in the last 30 days."
+        more="Not every dose from the last 30 days is shown here: these are the latest.">
+        {(doses.rows || []).map((d) => <DoseRow key={d.id} d={d} />)}
+      </Section>
       <Section title="Daily checks" testid="owner-daily-checks" state={checks} reload={reloadChecks}
         empty="No daily checks are recorded for this horse yet.">
         {(checks.rows || []).map((c) => (

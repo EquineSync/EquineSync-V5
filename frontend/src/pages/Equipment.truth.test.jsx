@@ -7,7 +7,8 @@ import { api } from "../lib/api";
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 jest.mock("../components/QuickAddSheet", () => (props) => <div data-testid="quick-add" data-initial={JSON.stringify(props.initialValues)} />);
 jest.mock("../components/CareEditorStatus", () => () => null);
-jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1", role: "barn_manager", barn_id: "b" } }) }));
+let mockRole = "barn_manager";
+jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { id: "m1", role: mockRole, barn_id: "b" } }) }));
 let mockEqOptions = null;
 const mockEqCapture = () => () => true;  // stable: a new capture each render would rerun load forever
 jest.mock("../hooks/useWorkspaceEditor", () => (options) => { mockEqOptions = options; return { capture: mockEqCapture, requestConfig: undefined, busy: false, locked: false, disabled: false, execute: jest.fn() }; });
@@ -114,3 +115,31 @@ test("an older equipment load answering last never replaces the newer list", asy
   expect(screen.queryByText("Older bridle")).not.toBeInTheDocument();
 });
 
+
+
+// Colour rule (9 Nov 2026): the current condition reads as selected, not as a faded disabled button (1.57:1),
+// and people who cannot change it see no condition buttons.
+test("a manager sees the current condition selected and the others as choices", async () => {
+  api.get.mockResolvedValue({ data: { records: [{ id: "e2", data: { name: "Bridle", category: "tack", condition: "good" } }] } });
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  await screen.findByTestId("equipment-condition-e2");
+  const current = screen.getByRole("button", { name: "good" });
+  expect(current).toHaveAttribute("aria-pressed", "true");
+  expect(current.className).toContain("bg-equine-navy");
+  expect(current.className).not.toContain("opacity-35");
+  expect(screen.getByRole("button", { name: "repair" })).toHaveAttribute("aria-pressed", "false");
+  expect(screen.getByRole("button", { name: "repair" })).not.toBeDisabled();
+  expect(screen.getByTestId("equipment-search")).toHaveAccessibleName("Search equipment");
+});
+
+test("someone who cannot change the condition sees no condition buttons", async () => {
+  mockRole = "horse_owner";
+  try {
+    api.get.mockResolvedValue({ data: { records: [{ id: "e2", data: { name: "Bridle", category: "tack", condition: "good" } }] } });
+    render(<MemoryRouter><Equipment /></MemoryRouter>);
+    await screen.findByTestId("equipment-condition-e2");
+    for (const name of ["excellent", "good", "repair", "retired"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  } finally {
+    mockRole = "barn_manager";
+  }
+});

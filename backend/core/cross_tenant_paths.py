@@ -47,6 +47,14 @@ DEFINING_MODULES: FrozenSet[str] = frozenset({
 APPROVED_MANAGED_SHARING = "approved_managed_sharing"
 
 PATHS: Tuple[Dict[str, object], ...] = (
+    {"id": "horse_help_list", "modules": ("core/care_horse_help.py",),
+     "recipient": "a provider with a current grant on the horse (as provider_horse_reads), besides the horse's "
+                  "barn staff, owner side and active lessee",
+     "authority": "as provider_horse_reads; read only, behind CARE_HORSE_HELP_ENABLED (founder, 8 Nov 2026, item 9)",
+     "fields": "who to turn to for the horse: each person's name, company or practice, and what they are to the "
+               "horse; no phone, email or address; the owner left out under an owner_identity redaction",
+     "purpose_recorded": "none",
+     "standing": APPROVED_MANAGED_SHARING},
     {"id": "ledger_grant_view", "modules": ("routes/horse_ledger_grants.py",),
      "recipient": "a provider, prospective trainer, facility, buyer or lessee named on an FD-27 grant",
      "authority": ("FD-27 horse-ledger access grant (owner, trainer or barn management grants it; an owner "

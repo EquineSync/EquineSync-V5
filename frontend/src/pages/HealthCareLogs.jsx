@@ -39,12 +39,12 @@ const STATUS_TONE = {
   scheduled: "info",
   complete: "success",
   administered: "success",
-  missed: "critical",
+  missed: "urgent",
   held: "warning",
   follow_up: "warning",
   open: "info",
   monitoring: "warning",
-  vet_called: "critical",
+  vet_called: "urgent",
   resolved: "success",
   watch: "info",
   mild: "warning",
@@ -191,6 +191,7 @@ export default function HealthCareLogs() {
                   subtitle={`${data.farrier_name || "Farrier TBD"} - ${labelFor(data.service_type || "trim")}`}
                   meta={`Scheduled ${fmt(data.scheduled_at)}`}
                   status={status}
+                  tone={status === "missed" ? "critical" : undefined}
                   notes={data.notes}
                   onPrimary={() => updateStatus("farrier-history", record, "complete")}
                   primaryLabel="Complete"
@@ -239,6 +240,7 @@ export default function HealthCareLogs() {
                   subtitle={`${data.horse_name} - ${labelFor(data.severity || "watch")}`}
                   meta={`Observed ${fmt(data.observed_at)}`}
                   status={status}
+                  urgent={data.severity === "urgent" && status !== "resolved"}
                   notes={data.care_plan || data.notes}
                   onPrimary={() => updateStatus("injury-tracking", record, "resolved")}
                   primaryLabel="Resolve"
@@ -270,7 +272,7 @@ export default function HealthCareLogs() {
 }
 
 const Metric = ({ label, value }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
   </div>
@@ -289,7 +291,7 @@ const LogColumn = ({ title, icon: Icon, records, emptyText, onAdd, render }) => 
     </div>
     <div className="space-y-3">
       {records.length === 0 ? (
-        <div className="rounded-xl border border-dashed border-equine-cloud bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+        <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
           {emptyText}
         </div>
       ) : records.map(render)}
@@ -297,14 +299,18 @@ const LogColumn = ({ title, icon: Icon, records, emptyText, onAdd, render }) => 
   </Card>
 );
 
-const LogCard = ({ title, subtitle, meta, status, notes, onPrimary, primaryLabel, onArchive }) => (
+// `tone` overrides the shared status map for one column; `urgent` adds a solid label for an urgent, unresolved case.
+const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary, primaryLabel, onArchive }) => (
   <div className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
     <div className="flex items-start justify-between gap-3 mb-2">
       <div className="min-w-0">
         <div className="font-display text-xl text-equine-ink truncate">{title}</div>
         <div className="text-[12.5px] text-equine-inkMuted">{subtitle}</div>
       </div>
-      <StatusPill tone={STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
+      <div className="flex flex-wrap justify-end gap-1.5">
+        {urgent && <StatusPill tone="urgent">urgent</StatusPill>}
+        <StatusPill tone={tone || STATUS_TONE[status] || "info"}>{labelFor(status)}</StatusPill>
+      </div>
     </div>
     <div className="text-[12px] text-equine-inkMuted">{meta}</div>
     {notes && <div className="text-[13px] text-equine-inkMuted mt-2">{notes}</div>}

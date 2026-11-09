@@ -78,7 +78,7 @@ async def deliver(db,plan):
 def register(router,db,get_current_user,name,action):
     adapter='care_editor_'+name
     if name not in {'access_lease','access_ledger','access_report'}:return
-    if action not in {'create','revoke','terms','request_removal','approve_removal','cancel_removal'}:return
+    if action not in {'create','revoke','terms','request_removal','approve_removal','cancel_removal','undo_removal'}:return
     async def load(user,request_id):
         from core.recovery_access_editors import authorize
         claim=await db.registered_editor_command_receipts.find_one(identity(user,adapter,action,request_id))

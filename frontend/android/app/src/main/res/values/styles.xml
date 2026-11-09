@@ -9,14 +9,38 @@
         <item name="colorAccent">@color/colorAccent</item>
     </style>
 
+    <!--
+    Midnight Graphite window (9 Nov 2026). On Android 15 and later the bars
+    show this window wherever Capacitor's SystemBars pads the WebView by the
+    bar insets: a WebView older than 140, or before the page is ready. It was
+    the light platform window, so the bars were light around the graphite boot
+    screen. The bar icons are light from launch (capacitor.config.json
+    SystemBars "style": "DARK"). After the boot screen clears,
+    src/native/systemBars.js switches them to dark icons only where the page
+    draws under the bars; where the WebView stays padded they stay light on
+    this graphite.
+    -->
     <style name="AppTheme.NoActionBar" parent="Theme.AppCompat.DayNight.NoActionBar">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
         <item name="android:background">@null</item>
+        <item name="android:windowBackground">@color/launch_background</item>
     </style>
 
 
+    <!--
+    Launch screen B (founder, 8 Nov 2026): the medallion.
+    Android 11 and earlier draw android:background, @drawable/launch_splash:
+    the Midnight Graphite to Slate Navy gradient with the medallion layered on
+    top at a fixed size. Android 12 and later draw the system splash instead,
+    which takes one colour and one icon from the two items below; without them
+    it showed the platform window background (white in light mode) and the
+    launcher icon. BridgeActivity switches to AppTheme.NoActionBar itself and
+    nothing calls installSplashScreen(), so postSplashScreenTheme is not set.
+    -->
     <style name="AppTheme.NoActionBarLaunch" parent="Theme.SplashScreen">
-        <item name="android:background">@drawable/splash</item>
+        <item name="android:background">@drawable/launch_splash</item>
+        <item name="windowSplashScreenBackground">@color/launch_background</item>
+        <item name="windowSplashScreenAnimatedIcon">@drawable/splash_icon</item>
     </style>
 </resources>

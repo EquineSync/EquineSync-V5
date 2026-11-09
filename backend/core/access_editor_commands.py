@@ -24,7 +24,8 @@ GROUPS = {
   ('access_ledger','listing','put_listing',{'horse_id':('context','subject_id')}),
   ('access_ledger','request_removal','request_custodian_removal',{'horse_id':('context','subject_id')}),
   ('access_ledger','approve_removal','approve_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')}),
-  ('access_ledger','cancel_removal','cancel_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')})],
+  ('access_ledger','cancel_removal','cancel_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')}),
+  ('access_ledger','undo_removal','undo_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')})],
 }
 
 
@@ -78,6 +79,18 @@ def register(router, db, get_current_user, group, namespace):
                 if horse and row and row.get('initiated_by_user_id') != user.get('id') and await hlg.decides_as_owner(db, user, horse) \
                         and await hlg.recused_from_removal(db, user, horse, row, row.get('successor_user_id')):
                     raise HTTPException(403, hlg.REMOVAL_RECUSAL)
+            if name=='access_ledger' and action=='undo_removal':
+                # Founder, 8 Nov (item 2): refused before the receipt is claimed, as approving is.
+                from core import horse_ledger_grants as hlg
+                if not hlg.removal_undo_on(): raise HTTPException(404, 'Not found')
+                horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
+                row = await db[hlg.REMOVAL_COLLECTION].find_one({'id': body.get('removal_id'), 'horse_id': context['subject_id']}, {'_id': 0})
+                if horse and row and not await hlg.decides_as_owner(db, user, horse):
+                    raise HTTPException(403, "Only the horse's owner may undo a removal.")
+                if horse and row and await hlg.recused_from_removal(db, user, horse, row, row.get('successor_user_id')):
+                    raise HTTPException(403, hlg.REMOVAL_RECUSAL)
+                if row and not (row.get('status') == hlg.REMOVAL_APPROVED or (horse and await hlg.undo_unfinished(db, row, horse))):
+                    raise HTTPException(409, hlg.UNDO_NOT_APPROVED)
             if name=='access_ledger' and action=='approve_removal':
                 # FF-07-R006: a stale request or a wrong grant choice is refused
                 # before the receipt is claimed, never held as an unknown attempt.

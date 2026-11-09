@@ -45,11 +45,11 @@ export default function AddOnCatalogCard({ className = "" }) {
         <StatusPill tone="neutral">{addons.length} available</StatusPill>
       </div>
       {addons.length === 0 ? (
-        <div className="text-[13px] text-equine-inkSoft py-3" data-testid="subscription-addon-catalog-empty">No add-ons are offered on this plan.</div>
+        <div className="text-[13px] text-equine-inkMuted py-3" data-testid="subscription-addon-catalog-empty">No add-ons are offered on this plan.</div>
       ) : (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
           {addons.map((a) => (
-            <div key={a.addon_code} className="rounded-lg border border-equine-cloud bg-equine-cloud/25 px-3 py-2" data-testid={`subscription-addon-${a.addon_code}`}>
+            <div key={a.addon_code} className="rounded-lg border border-equine-hairline bg-equine-hairline/25 px-3 py-2" data-testid={`subscription-addon-${a.addon_code}`}>
               <div className="text-[13.5px] text-equine-ink">{addonLabel(a.addon_code)}</div>
               <div className="text-[12px] text-equine-inkMuted">
                 {[a.limit_field ? `raises the ${LIMIT_LABELS[a.limit_field] || humanize(a.limit_field)}` : null, a.recurring ? "recurring" : "one-time", a.billing_channel ? `billed via ${humanize(a.billing_channel)}` : null].filter(Boolean).join(" · ")}

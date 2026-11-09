@@ -78,12 +78,12 @@ def plan(client, service, timing, horses=("pvs-h1",)):
 
 @pytest.fixture
 def world(client, isolated_app_database, monkeypatch):
-    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,service_closure,word_sharing,succession")
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,service_closure,word_sharing,succession,dormancy")
     seed(isolated_app_database)
     return client, isolated_app_database
 
 
-def test_the_screens_fixture_is_what_the_routes_return(world):
+def test_the_screens_fixture_is_what_the_routes_return(world, monkeypatch):
     client, db = world
     captured = {}
     ask(client, "Spring vaccinations")   # stays open
@@ -207,12 +207,55 @@ def test_the_screens_fixture_is_what_the_routes_return(world):
     assert handed.status_code == 200, handed.text
     captured["received"] = handed.json()
     assert handed.json()["horses"] == [{"id": "pvs-h2", "name": "Comet"}]
+    db.users.insert_one({"id": "pvs-quiet", "barn_id": BARN, "role": "farrier", "full_name": "Quinn Farrier", "email": "pvs-quiet@example.invalid",
+                         "email_verified": True, "account_status": "active", "role_status": "active", "created_at": later(days=-800)})
+    db.horse_provider_assignments.insert_one({"id": "pvs-hpa-quiet", "horse_id": "pvs-h1", "barn_id": BARN, "provider_user_id": "pvs-quiet",
+                                              "status": "active", "category": "farrier"})
+    db.provider_dormancy.insert_one({"id": "pvs-dormant", "provider_user_id": "pvs-quiet", "provider_name": "Quinn Farrier", "status": "dormant",
+                                     "dormant_key": "pvs-quiet", "entered_at": later(days=-2), "horse_ids": ["pvs-h1"]})
+    dormant = client.get("/api/me/dormant-providers", headers=h(OWNER), params={"horse_id": "pvs-h1"})   # what the owner's panel reads
+    assert dormant.status_code == 200, dormant.text
+    captured["dormant_providers"] = dormant.json()
+    assert [row["provider_user_id"] for row in dormant.json()["items"]] == ["pvs-quiet"]
     free_center = client.get("/api/service-provider/operating-center", headers=h(FREE))
     assert free_center.status_code == 200, free_center.text
     captured["free_capabilities"] = {"client_notes": free_center.json()["entitlements"]["capabilities"]["client_notes"]}
     captured["successor_center"] = {"handovers_enabled": free_center.json()["handovers_enabled"],
                                     "shared_horses": [{"id": row["id"], "name": row["name"]} for row in free_center.json()["shared_horses"]]}
     assert captured["successor_center"]["handovers_enabled"] is True
+    # Founder, 8 Nov 2026: a provider may leave without naming anyone, and owners name one (succession_naming).
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,service_closure,word_sharing,succession,succession_naming")
+    free_mine = client.get("/api/service-provider/succession", headers=h(FREE))   # the START form is offered
+    assert free_mine.status_code == 200 and free_mine.json()["can_start"] is True, free_mine.text
+    captured["provider_succession_can_start"] = free_mine.json()
+    found = client.post("/api/service-provider/succession/provider", headers=h(FREE), json={"email": VET + "@example.invalid"})
+    assert found.status_code == 200, found.text
+    captured["succession_provider_lookup"] = found.json()                          # what START confirms by name
+    gone = client.post("/api/service-provider/succession", headers=h(FREE), json={
+        "successor_user_id": None, "handover_on": later(days=21)[:10], "note": None})
+    assert gone.status_code == 201, gone.text
+    captured["provider_succession_unnamed"] = client.get("/api/service-provider/succession", headers=h(FREE)).json()
+    unnamed = client.get("/api/me/succession-requests", headers=h(OWNER), params={"horse_id": "pvs-h1"})
+    assert unnamed.status_code == 200, unnamed.text
+    captured["owner_handovers_unnamed"] = {"items": [row for row in unnamed.json()["items"] if row["needs_name"]]}
+    [waiting] = captured["owner_handovers_unnamed"]["items"]
+    assert waiting["can_name"] is True and waiting["horse_id"] == "pvs-h1"
+    lookup = client.post(f"/api/me/succession-requests/{waiting['id']}/provider", headers=h(OWNER),
+                         json={"email": VET + "@example.invalid"})
+    assert lookup.status_code == 200, lookup.text
+    captured["owner_provider_lookup"] = lookup.json()                              # what the owner confirms by name
+    # Lead, 9 Nov 2026: naming a co-owner of the horse doesn't hand it to them; the other owners name one instead.
+    assert client.post(f"/api/service-provider/succession/{gone.json()['id']}/cancel", headers=h(FREE)).status_code == 200
+    db.horses.update_one({"id": "pvs-h1"}, {"$addToSet": {"secondary_owner_ids": VET}})
+    named = client.post("/api/service-provider/succession", headers=h(FREE), json={
+        "successor_user_id": VET, "handover_on": later(days=21)[:10], "note": None})
+    assert named.status_code == 201, named.text
+    owned = client.get("/api/me/succession-requests", headers=h(OWNER), params={"horse_id": "pvs-h1"})
+    assert owned.status_code == 200, owned.text
+    captured["owner_handovers_not_handed"] = {"items": [row for row in owned.json()["items"]
+                                                        if row["needs_name"] and row["succession_id"] == named.json()["id"]]}
+    [not_handed] = captured["owner_handovers_not_handed"]["items"]
+    assert not_handed["not_handed_as"] == "owner" and not_handed["named_you"] is False and not_handed["can_name"] is True
     assert captured["free_capabilities"] == {"client_notes": "locked"}
 
     if os.environ.get("UPDATE_PROVIDER_VISITS_FIXTURE"):
@@ -365,5 +408,8 @@ def test_the_notice_paths_are_mounted_on_the_page():
         assert f'<Route path="{path}" element={{permit(<ProviderVisits />, ROLE_DASHBOARD_ROLES.serviceProvider)}} />' in app
     # Handover notices sent before they linked to the horse's page.
     assert '<Route path="/providers/succession-requests" element={<Navigate to="/my-horses" replace />} />' in app
+    assert '<Route path="/providers/dormant" element={<Navigate to="/my-horses" replace />} />' in app
+    # Where a dormant provider's welcome-back notice lands them.
+    assert '<Route path="/dashboard/service-provider" element={permit(<ServiceProviderDashboard />, ROLE_DASHBOARD_ROLES.serviceProvider)} />' in app
     # Where a handover's acceptance notice lands the successor (core/provider_succession.py _notify default link).
     assert '<Route path="/service-provider/horses" element={permit(<ProviderHorses />, ROLE_DASHBOARD_ROLES.serviceProvider)} />' in app

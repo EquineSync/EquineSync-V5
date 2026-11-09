@@ -68,7 +68,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         email = body.email.strip().lower()
         if email == (user.get("email") or "").strip().lower():
             raise HTTPException(422, "That is your own address.")
-        owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1})
+        owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1,
+                                                           "email_verified": 1})
+        from core.config import inbox_proven
+        if owner and not inbox_proven(owner):
+            owner = None   # an account that hasn't verified this email: the request waits for whoever verifies it
+        if owner:
+            owner.pop("email_verified", None)
         dup_query = {"provider_user_id": user["id"], "status": pcr.STATUS_PENDING}
         dup_query.update({"owner_user_id": owner["id"]} if owner else {"owner_email": email, "owner_user_id": None})
         dup = await db[pcr.COLLECTION].find_one(dup_query, {"_id": 0, "id": 1, "expires_at": 1})

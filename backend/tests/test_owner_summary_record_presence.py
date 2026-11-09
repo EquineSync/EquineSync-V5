@@ -78,7 +78,7 @@ def test_real_equipment_and_health_rows_remain_recorded_without_changing_care_st
     db = isolated_app_database
     seed(db)
     db.horse_equipment.insert_one({"id": "synthetic-gear", "horse_id": "Juniper", "barn_id": "owner_care_read_fixture", "status": "active", "label": "Assigned blanket", "quantity": 0})
-    db.wellness.insert_one({"id": "synthetic-check", "horse_id": "Juniper", "score": 0, "completed": False, "created_at": "2026-10-19T01:00:00Z"})
+    db.wellness.insert_one({"id": "synthetic-check", "horse_id": "Juniper", "barn_id": "owner_care_read_fixture", "score": 0, "completed": False, "created_at": "2026-10-19T01:00:00Z"})
     body, cards = summary(client, actor)
     assert cards["equipment"]["status"] == cards["health"]["status"] == "up_to_date"
     assert body["visible_sections"]["equipment"][0]["quantity"] == 0

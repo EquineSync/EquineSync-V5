@@ -277,7 +277,7 @@ export default function ArenaSchedule() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading arena schedule...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading arena schedule...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -309,7 +309,7 @@ export default function ArenaSchedule() {
             <Empty>
               <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
               <div className="font-display text-2xl text-equine-ivory mb-1">No arena blocks shared</div>
-              <div className="text-[13px] text-equine-platinum/60 mb-4">
+              <div className="text-[13px] text-equine-inkMuted mb-4">
                 {canManage ? "Add an availability, lesson, rental, or maintenance block." : "The barn has not published arena availability yet."}
               </div>
               {canManage && (

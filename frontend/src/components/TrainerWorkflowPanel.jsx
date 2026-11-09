@@ -38,7 +38,7 @@ export default function TrainerWorkflowPanel({ testid = "trainer-workflow-panel"
                 <StatusPill tone={TONE[status]}>{RELATIONSHIP_STATUS[status]}</StatusPill>
               </div>
               <p className="text-[12.5px] leading-relaxed text-equine-inkMuted">{item.proof}</p>
-              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkSoft">{item.nextStep}</p>
+              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkMuted">{item.nextStep}</p>
             </div>
           );
         })}

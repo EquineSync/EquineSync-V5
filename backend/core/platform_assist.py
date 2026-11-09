@@ -41,6 +41,7 @@ identifiers.
 from __future__ import annotations
 
 import re
+import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -102,23 +103,54 @@ def require_reason(reason: Optional[str]) -> str:
     return clean
 
 
+CASE_REF_MAX = 120
+# Control, format (bidi overrides, zero-width) and line/paragraph separators: a
+# reference is one visible line, so none of these may appear in it.
+_UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+def clean_case_ref(case_ref: Optional[str]) -> Optional[str]:
+    """The optional ticket or incident reference for an assist read (founder 14i,
+    9 Nov 2026): recorded when one exists, never required. Blank means none."""
+    clean = (case_ref or "").strip()
+    if not clean:
+        return None
+    if len(clean) > CASE_REF_MAX or any(unicodedata.category(ch) in _UNSAFE_CATEGORIES for ch in clean):
+        raise HTTPException(422, {"code": "assist_case_ref_invalid",
+                                  "message": f"A ticket or incident reference is optional; when given it must be "
+                                             f"one line of at most {CASE_REF_MAX} characters."})
+    return clean
+
+
 def _is_minor_data(user: Optional[Dict[str, Any]]) -> bool:
     status = ((user or {}).get("minor_status") or "").strip().lower()
     return bool(user) and status not in ("", "adult")
 
 
+_RESULT_STATUS = {"success": 200, "not_found": 404, "denied": 403}
+
+
 async def record_access(db, operator: Dict[str, Any], *, scope: str, target_kind: str, target_id: Optional[str],
                         reason: str, request=None, includes_minor_data: bool = False,
-                        extra: Optional[Dict[str, Any]] = None, required: bool = False) -> None:
+                        extra: Optional[Dict[str, Any]] = None, required: bool = False,
+                        case_ref: Optional[str] = None, result: str = "success") -> None:
     """Write the ``admin.assist.read.<scope>`` row. With ``required`` (P01-E, D-08: the
     customer-data reads) the store must acknowledge the row first, or
-    ``audit.AuditUnavailable`` (503) is raised and the caller returns nothing."""
+    ``audit.AuditUnavailable`` (503) is raised and the caller returns nothing.
+    ``result`` is ``success`` (the view is returned), ``not_found`` (written before the
+    404) or ``denied`` (written before a break-glass 403), so whether an id exists is
+    never answered without a row."""
+    status_code = _RESULT_STATUS[result]
     write = audit.record_required if required else audit.record
+    metadata = {"reason": reason, "decision": DECISION, "includes_minor_data": includes_minor_data,
+                "operator_platform_role": (operator.get("platform_role") or ""), **(extra or {})}
+    if case_ref:
+        metadata["case_ref"] = case_ref
     await write(
         action=f"admin.assist.read.{scope}", user=operator, request=request,
-        resource_type=target_kind, resource_id=target_id, outcome="success", status_code=200,
-        metadata={"reason": reason, "decision": DECISION, "includes_minor_data": includes_minor_data,
-                  "operator_platform_role": (operator.get("platform_role") or ""), **(extra or {})},
+        resource_type=target_kind, resource_id=target_id,
+        outcome=result, status_code=status_code,
+        metadata=metadata,
     )
 
 
@@ -282,8 +314,10 @@ async def horse_view(db, horse_id: str) -> Optional[Dict[str, Any]]:
     if not horse:
         return None
     # The whole ledger, no redaction: the granted-view composer with an
-    # empty redaction list is exactly that.
-    ledger = await hlg.compose_granted_view(db, horse, {"id": None, "category": "equinesync_admin", "redactions": []})
+    # empty redaction list and every barn's rows (support sees what each barn
+    # holds, including an old barn's originals after a move or a sale).
+    ledger = await hlg.compose_granted_view(db, horse, {"id": None, "category": "equinesync_admin", "redactions": []},
+                                            every_barn=True)
     owner = await hlg.horse_owner_user(db, horse)
     trainer = (await db.users.find_one({"id": horse.get("trainer_id")}, SUMMARY_PROJECTION)
                if horse.get("trainer_id") else None)

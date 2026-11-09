@@ -30,6 +30,7 @@ const REQUEST_STATUS = {
   declined: ["neutral", "Declined"],
   withdrawn: ["neutral", "Withdrawn by the client"],
   expired: ["neutral", "Expired"],
+  closed: ["neutral", "Closed: the person who asked can no longer make this request"],
 };
 const PLAN_ONLY = "Planning visits is part of the Provider plan.";
 const NOT_YET = "Planning visits isn't available yet.";

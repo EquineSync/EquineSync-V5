@@ -45,9 +45,9 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
     <section data-testid="sync-conflicts-card" className="mb-5 rounded-lg border border-equine-amber/40 bg-equine-amber/5 p-4">
       <div className="flex items-center justify-between mb-2">
         <div className="label-eyebrow">{title}</div>
-        <span className="text-[11px] text-equine-platinum/60" data-testid="sync-conflicts-count">{items.length}</span>
+        <span className="text-[11px] text-equine-inkMuted" data-testid="sync-conflicts-count">{items.length}</span>
       </div>
-      <p className="text-[12.5px] text-equine-platinum/70 mb-3">
+      <p className="text-[12.5px] text-equine-inkMuted mb-3">
         These field notes arrived while a matching record already existed. They were not saved twice; choose what to keep.
       </p>
       {error && <div role="alert" className="text-[12px] text-equine-clay mb-2">{error}</div>}
@@ -57,7 +57,7 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
             <div className="text-[13px] text-equine-ivory">
               {KIND_LABEL[c.kind] || c.kind}{c.item_label ? ` · ${c.item_label}` : ""}
             </div>
-            <div className="text-[11.5px] text-equine-platinum/60 mt-0.5">
+            <div className="text-[11.5px] text-equine-inkMuted mt-0.5">
               {c.incoming_written_id ? "Written and flagged as a possible duplicate. " : "Held, not written. "}
               {c.differences?.length ? `Differs in: ${c.differences.join(", ")}.` : "No field differences."}
               {c.queued_at ? ` Queued ${fmtDateTime(c.queued_at)}.` : ""}
@@ -72,13 +72,13 @@ export default function SyncConflictsCard({ horseId = null, title = "Held for re
                 {!c.incoming_written_id && (
                   <button type="button" disabled={busy === c.id} onClick={() => resolve(c.id, "both_distinct")}
                           data-testid={`sync-conflict-both-${c.id}`}
-                          className="min-h-9 text-[11px] tracking-[0.16em] uppercase border border-equine-lilac/40 text-equine-lilac px-3 py-1.5 rounded">
+                          className="min-h-9 text-[11px] tracking-[0.16em] uppercase border border-equine-lilac/40 text-equine-ink px-3 py-1.5 rounded">
                     Both were real, save it
                   </button>
                 )}
               </div>
             ) : (
-              <div className="text-[11px] text-equine-platinum/50 mt-1" data-testid={`sync-conflict-readonly-${c.id}`}>An admin or barn manager will review this.</div>
+              <div className="text-[11px] text-equine-inkMuted mt-1" data-testid={`sync-conflict-readonly-${c.id}`}>An admin or barn manager will review this.</div>
             )}
           </li>
         ))}

@@ -4,7 +4,7 @@ Every route answers 404 unless ``TRAINING_FEATURES`` names ``lessons``.
 """
 from __future__ import annotations
 
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from fastapi import APIRouter, Body, Depends, HTTPException, Request
 
@@ -118,10 +118,11 @@ def build_router(*, db, get_current_user, operations_router=None) -> APIRouter:
         return view
 
     @router.get("/my-lessons/horse-choices")
-    async def my_horse_choices(rider_id: str, trainer_user_id: str, user=Depends(get_current_user)):
+    async def my_horse_choices(rider_id: str, trainer_user_id: Optional[str] = None, opening_id: Optional[str] = None,
+                               user=Depends(get_current_user)):
         from core import lesson_horse_choice
         _choice_on()
-        return await lesson_horse_choice.family_read(db, user, rider_id, trainer_user_id)
+        return await lesson_horse_choice.family_read(db, user, rider_id, trainer_user_id, opening_id)
 
     @router.get("/my-lessons/find-a-time")
     async def find(days: int = 14, user=Depends(get_current_user)):

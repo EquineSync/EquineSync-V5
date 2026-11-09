@@ -185,7 +185,7 @@ function ScopedTimeline({horseId,limit,ownerView}) {
   if(failed)body = <div className="py-6 space-y-3"><p role="alert">Recent care activity is unavailable in this account or facility.</p><button type="button" className="btn-secondary" onClick={refresh}>Refresh recent care</button>
     {showNotes && <button type="button" className="btn-secondary ml-2" onClick={()=>setShowNotes(false)} data-testid="timeline-hide-notes-after-failure">Hide notes</button>}</div>;
   else if (items === null) body = (
-    <div className="py-10 text-center text-equine-inkSoft text-[13px]">
+    <div className="py-10 text-center text-equine-inkMuted text-[13px]">
       Gathering recent care…
     </div>
   );
@@ -216,8 +216,8 @@ function TimelineDays({items,offered,showNotes,toggleNotes,more,zone}) {
       {days.map(({ day, items: dayItems }) => (
         <section key={day || "time-not-recorded"} data-testid={day ? undefined : "timeline-time-not-recorded"}>
           <div className="flex items-center gap-3 mb-3">
-            <Calendar className="w-3.5 h-3.5 text-equine-inkSoft" />
-            <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft font-semibold">
+            <Calendar className="w-3.5 h-3.5 text-equine-inkMuted" />
+            <div className="text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted font-semibold">
               {day ? dayHeading(day) : "Time not recorded"}
             </div>
             <div className="flex-1 h-px bg-equine-hairline" />
@@ -240,7 +240,7 @@ function TimelineDays({items,offered,showNotes,toggleNotes,more,zone}) {
                           {happened(ev) && !ev.asserted_date && <span>{barnTime(ev.happened_at || ev.occurred_at, zone)}</span>}
                           {detailsFor(ev).map((line, i) => (
                             <React.Fragment key={i}>
-                              <span className="text-equine-inkSoft">·</span>
+                              <span className="text-equine-inkMuted">·</span>
                               <span className="truncate max-w-[260px]">{line}</span>
                             </React.Fragment>
                           ))}

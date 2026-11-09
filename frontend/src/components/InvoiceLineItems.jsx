@@ -17,7 +17,7 @@ export const InvoiceLineItems = ({ invoiceId, lines, showSources = false }) => {
     <div className="rounded-xl border border-equine-hairline overflow-hidden">
       <table className="w-full text-[12.5px]" data-testid={`invoice-lines-${invoiceId}`}>
         <thead>
-          <tr className="bg-equine-soft/50 text-equine-inkSoft uppercase tracking-[0.14em] text-[10px]">
+          <tr className="bg-equine-soft/50 text-equine-inkMuted uppercase tracking-[0.14em] text-[10px]">
             <th className="text-left font-semibold px-3 py-2">Description</th>
             <th className="text-right font-semibold px-3 py-2 w-12">Qty</th>
             <th className="text-right font-semibold px-3 py-2 w-24">Unit</th>

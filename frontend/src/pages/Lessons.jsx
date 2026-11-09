@@ -6,6 +6,8 @@ import { activeBarn, api, fmtDate, fmtTime } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import ScheduleChangeProposalPanel from "../components/ScheduleChangeProposalPanel";
 import LessonRequestQueue from "../components/LessonRequestQueue";
+import LessonOpeningsEditor from "../components/LessonOpeningsEditor";
+import LessonHorseChoices from "../components/LessonHorseChoices";
 import TrainerPackagesPanel from "../components/TrainerPackagesPanel";
 import { Card, PageHeader, StatusPill, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
@@ -190,6 +192,9 @@ function LessonsWorkspace() {
       <ScheduleChangeProposalPanel lessons={lessons} onLessonsChanged={load} />
 
       <LessonRequestQueue riders={riders} horses={horses} onBooked={load} />
+      {isTrainer && <LessonHorseChoices riders={riders} horses={horses} />}
+
+      <LessonOpeningsEditor riders={riders} staff={staff} user={user} />
 
       {isTrainer && <TrainerPackagesPanel className="mb-6" purchaseRefreshVersion={purchaseRefreshVersion} />}
 
@@ -200,7 +205,7 @@ function LessonsWorkspace() {
             <Empty>
               <GraduationCap strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
               <div className="font-display text-2xl text-equine-ivory mb-1">No lessons scheduled</div>
-              <div className="text-[13px] text-equine-platinum/60 mb-4">
+              <div className="text-[13px] text-equine-inkMuted mb-4">
                 {ridersEmpty
                   ? "Add a rider first, then come back to schedule their first lesson."
                   : "Schedule a lesson to get the trainer's day moving."}
@@ -217,12 +222,12 @@ function LessonsWorkspace() {
               const underStop = l.safety_stop || stoppedSubjects.has(l.horse_id) || stoppedSubjects.has(l.rider_id);
               return (
               <div key={l.id} data-testid={`lesson-${l.id}`} className="py-3 hairline flex flex-wrap items-start gap-x-4 gap-y-2">
-                <div className="font-display text-xl text-equine-lilac w-28 shrink-0">{fmtDate(l.start_time)} · {fmtTime(l.start_time)}</div>
+                <div className="font-display text-xl text-equine-navy w-28 shrink-0">{fmtDate(l.start_time)} · {fmtTime(l.start_time)}</div>
                 <div className="flex-1 min-w-[12rem]">
                   <div className="text-equine-ivory truncate">
                     {l.rider_name || "—"}{l.horse_name ? ` on ${l.horse_name}` : ""}
                   </div>
-                  <div className="text-[12.5px] text-equine-platinum/60 truncate">
+                  <div className="text-[12.5px] text-equine-inkMuted truncate">
                     {[l.focus, l.duration_min ? `${l.duration_min} min` : null, l.trainer_name, l.substitution_state === "substituted" ? "substituted" : null, l.rescheduled_at ? "rescheduled" : null]
                       .filter(Boolean).join(" · ")}
                   </div>
@@ -303,11 +308,11 @@ function LessonsWorkspace() {
         <Card>
           <h2 className="font-display text-2xl mb-4">Riders</h2>
           {riders.length === 0 ? (
-            <div className="text-[13px] text-equine-platinum/60 py-2">No riders yet.</div>
+            <div className="text-[13px] text-equine-inkMuted py-2">No riders yet.</div>
           ) : riders.map((r) => (
             <div key={r.id} className="py-3 hairline">
               <div className="text-equine-ivory">{r.full_name}</div>
-              <div className="text-[12.5px] text-equine-platinum/60 mt-0.5">{r.skill_level}{r.goals ? ` · ${r.goals}` : ""}</div>
+              <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{r.skill_level}{r.goals ? ` · ${r.goals}` : ""}</div>
             </div>
           ))}
         </Card>
@@ -432,12 +437,12 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
             <div className="label-eyebrow mb-1">Lesson workflow</div>
             <h2 className="font-display text-2xl text-equine-ivory">{isReschedule ? "Reschedule lesson" : isStop ? "Raise a safety stop" : isCancel ? "Cancel lesson" : "Record substitution"}</h2>
           </div>
-          <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
+          <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-inkMuted hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>
 
         {isStop && (
           <div className="space-y-3">
-            <p className="text-[13px] text-equine-platinum/70">
+            <p className="text-[13px] text-equine-inkMuted">
               This lesson ends now. The horse or rider you choose is blocked from every later lesson and training entry until an admin or barn manager lifts the stop.
             </p>
             <label className="block">
@@ -452,7 +457,7 @@ const LessonActionSheet = ({ action, riders, horses, staff, onClose, onSubmit })
 
         {isReschedule && (
           <div className="space-y-3">
-            <p className="text-[13px] text-equine-platinum/70">A lesson can move at any time until it is marked complete. The rider keeps the credit.</p>
+            <p className="text-[13px] text-equine-inkMuted">A lesson can move at any time until it is marked complete. The rider keeps the credit.</p>
             <label className="block">
               <div className="label-eyebrow mb-1.5">New start</div>
               <input type="datetime-local" value={newStart} onChange={(e) => setNewStart(e.target.value)} data-testid="lesson-reschedule-start" className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]" />
@@ -536,14 +541,14 @@ const SafetyStopsCard = ({ stops, canLift, onLifted }) => {
     <Card data-testid="safety-stops-card">
       {canLift && <FinanceRecovery editor={editor} />}
       <h2 className="font-display text-2xl mb-1 flex items-center gap-2"><ShieldAlert className="w-5 h-5 text-equine-clay" /> Safety stops</h2>
-      <div className="text-[12.5px] text-equine-platinum/60 mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
+      <div className="text-[12.5px] text-equine-inkMuted mb-3">A stopped horse or rider cannot be scheduled until a manager lifts the stop.</div>
       {stops.length === 0 ? (
-        <div className="text-[13px] text-equine-platinum/60 py-2" data-testid="safety-stops-empty">No active safety stops.</div>
+        <div className="text-[13px] text-equine-inkMuted py-2" data-testid="safety-stops-empty">No active safety stops.</div>
       ) : stops.map((st) => (
         <div key={st.id} className="py-3 hairline" data-testid={`safety-stop-${st.id}`}>
-          <div className="text-equine-ivory">{st.subject_name || st.subject_id} <span className="text-equine-platinum/50 text-[12px]">({st.subject_type})</span></div>
-          <div className="text-[12.5px] text-equine-platinum/70 mt-0.5">{st.reason}</div>
-          <div className="text-[12px] text-equine-platinum/50 mt-0.5">Raised {st.raised_at ? fmtDate(st.raised_at) : ""}{st.raised_by_name ? ` by ${st.raised_by_name}` : ""}</div>
+          <div className="text-equine-ivory">{st.subject_name || st.subject_id} <span className="text-equine-inkMuted text-[12px]">({st.subject_type})</span></div>
+          <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{st.reason}</div>
+          <div className="text-[12px] text-equine-inkMuted mt-0.5">Raised {st.raised_at ? fmtDate(st.raised_at) : ""}{st.raised_by_name ? ` by ${st.raised_by_name}` : ""}</div>
           {canLift && lifting !== st.id && (
             <button type="button" onClick={() => { setLifting(st.id); setReason(""); }} data-testid={`safety-stop-lift-${st.id}`} className="btn-secondary text-[12px] !py-1.5 !px-3 mt-2">Lift stop</button>
           )}

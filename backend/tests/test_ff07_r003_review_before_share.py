@@ -43,7 +43,7 @@ def _issue(db, version, by=fd27.OWNER, **body):
 
 def test_the_review_shows_everything_the_grant_would_issue_and_writes_nothing(_quiet_audit):
     db = fd27._db()
-    db.medications.rows.append({"id": "med-1", "horse_id": "h-bella", "name": "Bute"})
+    db.medications.rows.append({"id": "med-1", "barn_id": "barn-1", "horse_id": "h-bella", "name": "Bute"})
     r = _review(db, redactions=["owner_identity"])
     assert r.status_code == 200, r.text
     review = r.json()
@@ -119,7 +119,7 @@ def test_a_change_after_the_review_is_refused_until_reviewed_again(_quiet_audit)
     db = fd27._db()
     version = _review(db).json()["projection_version"]
     # The records changed: a vet record lands after the review.
-    db.vet_records.rows.append({"id": "vr-1", "horse_id": "h-bella", "date": "2026-10-30", "summary": "Lame RF"})
+    db.vet_records.rows.append({"id": "vr-1", "barn_id": "barn-1", "horse_id": "h-bella", "date": "2026-10-30", "summary": "Lame RF"})
     stale = _issue(db, version)
     assert stale.status_code == 409 and stale.json()["detail"]["code"] == "ledger_share_review_changed"
     assert db.horse_access_grants.rows == [] and db.notifications.rows == []

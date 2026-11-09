@@ -184,6 +184,7 @@ def test_a_group_of_only_the_managers_own_horses_is_refused(on, db):
         await as_(MGR_OWNER, "put", f"/api/care/group-visits/{gid}/roster/gv-h3", json={})
         r = await as_(MGR_OWNER, "post", f"/api/care/group-visits/{gid}/send", json={"respond_by": later(days=3)})
         assert r.status_code == 422 and r.json()["detail"]["code"] == "group_visit_own_horses"
+        assert "as owner or guardian" in r.json()["detail"]["message"] and "your own" not in r.json()["detail"]["message"]
         assert await mdb.provider_visit_requests.count_documents({}) == 0
     run(db, steps)
 

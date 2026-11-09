@@ -115,6 +115,10 @@ def _entry(row: Dict[str, Any], horse_id: str, provider) -> Dict[str, Any]:
              "title": safe.get("title"), "kind": safe.get("kind"), "kind_label": safe.get("kind_label"),
              "status": row.get("status"), "mime_type": row.get("mime_type"), "byte_size": row.get("byte_size"),
              "uploaded_at": row.get("uploaded_at") or row.get("created_at"),
+             # Founder, 7 Nov 2026 (D-V11): who issued it and who filed it are never hidden from the owner.
+             "issuer": safe.get("issuer"), "issuer_entry": safe.get("issuer_entry"),
+             "uploaded_by_name": safe.get("uploaded_by_name"), "uploaded_by_role": safe.get("uploaded_by_role"),
+             "uploaded_by_barn_name": safe.get("uploaded_by_barn_name"),
              "supersedes_document_id": row.get("supersedes_document_id"),
              "superseded_by_document_id": row.get("superseded_by_document_id"),
              "checksum": _checksum(row)}

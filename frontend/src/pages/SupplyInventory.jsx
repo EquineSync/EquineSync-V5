@@ -7,7 +7,7 @@ import QuickAddSheet from "../components/QuickAddSheet";
 
 const CATEGORIES = ["all", "feed", "hay", "bedding", "supplement", "medical", "other"];
 const STATUSES = ["in_stock", "low", "ordered", "out"];
-const STATUS_TONE = { in_stock: "success", low: "warning", ordered: "info", out: "critical" };
+const STATUS_TONE = { in_stock: "success", low: "warning", ordered: "info", out: "urgent" };
 
 const ADD_FIELDS = [
   { key: "name", label: "Item", required: true, placeholder: "Supply name", full: true },
@@ -116,12 +116,12 @@ export default function SupplyInventory() {
       <Card hover={false} className="mb-6">
         <div className="flex flex-col lg:flex-row lg:items-center gap-3">
           <div className="relative flex-1">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-equine-inkSoft" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-equine-inkMuted" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search item, vendor, location..."
-              className="w-full bg-white border border-equine-cloud rounded-lg pl-9 pr-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
+              className="w-full bg-white border border-equine-hairline rounded-lg pl-9 pr-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
               data-testid="supply-inventory-search"
             />
           </div>
@@ -131,7 +131,7 @@ export default function SupplyInventory() {
                 key={item}
                 type="button"
                 onClick={() => setCategory(item)}
-                className={`px-3 py-2 rounded-lg text-[12px] border capitalize ${category === item ? "bg-equine-navy text-white border-equine-navy" : "bg-white text-equine-inkMuted border-equine-cloud"}`}
+                className={`px-3 py-2 rounded-lg text-[12px] border capitalize ${category === item ? "bg-equine-navy text-white border-equine-navy" : "bg-white text-equine-inkMuted border-equine-hairline"}`}
                 data-testid={`supply-category-${item}`}
               >
                 {labelFor(item)}
@@ -142,7 +142,7 @@ export default function SupplyInventory() {
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading supplies...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading supplies...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -155,7 +155,7 @@ export default function SupplyInventory() {
         <Empty>
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No supply records</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add hay, feed, bedding, or supplement stock.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add hay, feed, bedding, or supplement stock.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="supply-inventory-empty-add">
             <Plus className="w-4 h-4" /> Add first supply
           </button>
@@ -164,7 +164,7 @@ export default function SupplyInventory() {
         <Empty>
           <Package strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No matching supplies</div>
-          <div className="text-[13px] text-equine-platinum/60">Try another category or search term.</div>
+          <div className="text-[13px] text-equine-inkMuted">Try another category or search term.</div>
         </Empty>
       ) : (
         <div className="grid grid-cols-1 xl:grid-cols-2 gap-5">
@@ -224,7 +224,7 @@ export default function SupplyInventory() {
 }
 
 const Metric = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="flex items-end justify-between gap-3">
       <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
