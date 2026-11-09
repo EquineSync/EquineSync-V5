@@ -22,6 +22,7 @@ from core.account_memberships import upsert_invite_membership
 from core import barn_joining
 from core.tenancy import find_barn_doc, PRIMARY_BARN_ID, barn_filter, resolve_barn_id
 from core import audit
+from core.config import is_production
 from core.minor_safety import account_creation_decision, minor_status_from_birthdate
 
 
@@ -184,7 +185,7 @@ def build_router(
                         user["id"])
             out = await db.invites.find_one(barn_filter(user, {"id": invite["id"]}), {"_id": 0, "token_hash": 0})
             out["existing_user"] = bool(existing_user)
-            if mail.get("dev"):
+            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
                 action="invite.created", user=user, request=request,
@@ -237,7 +238,7 @@ def build_router(
                                            source={"kind": "invite", "id": invite_id})
             await track("invite.resent", {"invite_id": invite_id}, user["id"])
             out = await db.invites.find_one(scope, {"_id": 0, "token_hash": 0})
-            if mail.get("dev"):
+            if mail.get("dev") and not is_production():   # never in production, sandbox fallback included (lead, 9 Nov)
                 out["dev_accept_url"] = accept_url
             await audit.record(
                 action="invite.resent", user=user, request=request,
