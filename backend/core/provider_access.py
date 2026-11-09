@@ -40,6 +40,15 @@ def _category_allowed(user: Dict[str, Any], category: Optional[str]) -> bool:
     return not allowed or category in allowed
 
 
+def catalog_email_clause(user: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A barn's provider catalogue row can name its provider by email alone. That links it to the account using that
+    email only once the account has shown it holds the inbox (``config.inbox_proven``; lead, 9 Nov 2026): otherwise
+    whoever signed up with a vet's address first would read that vet's horses. Every resolver that reads the catalogue
+    for a user uses this, so they stay the same query."""
+    from core.config import inbox_proven
+    return [{"email": user["email"]}] if user.get("email") and inbox_proven(user) else []
+
+
 async def provider_service_provider_ids(db, user: Dict[str, Any]) -> List[str]:
     """Return service-provider catalog rows explicitly linked to this user."""
     uid = user.get("id")
@@ -50,8 +59,7 @@ async def provider_service_provider_ids(db, user: Dict[str, Any]) -> List[str]:
             {"user_id": uid},
             {"linked_user_id": uid},
         ])
-    if user.get("email"):
-        clauses.append({"email": user["email"]})
+    clauses += catalog_email_clause(user)
     if not clauses:
         return []
     rows = await db.service_providers.find(

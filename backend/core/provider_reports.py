@@ -26,7 +26,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core import report_exports as rx
 from core import report_selection as selection
-from core.provider_access import grant_care_filter, grant_horse_filter, provider_grants, redact_for_grants
+from core.provider_access import (catalog_email_clause, grant_care_filter, grant_horse_filter, provider_grants,
+                                  redact_for_grants)
 
 CAPABILITY = "advanced_reporting"
 
@@ -145,7 +146,7 @@ async def covered_provider_grants(db, user, *, until):
     uid = user.get("id")
     clauses = []
     if uid:clauses += [{"provider_user_id": uid}, {"user_id": uid}, {"linked_user_id": uid}]
-    if user.get("email"):clauses.append({"email": user["email"]})
+    clauses += catalog_email_clause(user)
     async def probe(collection, query, limit):
         rows = await selection.bounded(collection.find(query, {"_id": 0}).max_time_ms(selection.SERVER_MS).to_list(limit + 1), until)
         if len(rows) > limit:raise selection.unavailable()

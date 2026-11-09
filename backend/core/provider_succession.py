@@ -155,8 +155,9 @@ async def ensure_indexes(db) -> None:
 
 
 async def _current_provider(db, user_id: Any) -> Dict[str, Any]:
-    row = await db.users.find_one({"id": user_id}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1,
-                                                    "barn_id": 1, "email": 1}) if isinstance(user_id, str) else None
+    fields = {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "barn_id": 1, "email": 1,
+              "email_verified": 1}   # provider_grants links a catalogue email only to a proven inbox
+    row = await db.users.find_one({"id": user_id}, fields) if isinstance(user_id, str) else None
     if not row or not principal_is_current(row) or not is_provider_user(row):
         raise HTTPException(404, "Successor not found: they need a current provider account.")
     return row
@@ -192,6 +193,9 @@ async def find_provider(db, email: Any, user: Dict[str, Any]) -> Dict[str, Any]:
         found = await _current_provider(db, (row or {}).get("id"))
     except HTTPException:
         raise HTTPException(404, NO_PROVIDER) from None
+    from core.config import inbox_proven
+    if not inbox_proven(found):   # an address they haven't shown they read: the same answer as none (lead, 9 Nov)
+        raise HTTPException(404, NO_PROVIDER)
     return {"user_id": found["id"], "name": found.get("full_name")}
 
 

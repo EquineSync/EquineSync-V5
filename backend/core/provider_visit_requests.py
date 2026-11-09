@@ -342,9 +342,10 @@ async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, An
     if not respond_by or respond_by.tzinfo is None or respond_by <= now \
             or respond_by > now + timedelta(days=MAX_RESPOND_DAYS):
         raise HTTPException(422, f"respond_by is a time with an offset, from now to {MAX_RESPOND_DAYS} days away.")
-    provider = await db.users.find_one({"id": body.get("provider_user_id")},
-                                       {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "barn_id": 1,
-                                        "email": 1}) if isinstance(body.get("provider_user_id"), str) else None
+    fields = {**PRINCIPAL_STATUS_PROJECTION, "role": 1, "full_name": 1, "barn_id": 1, "email": 1,
+              "email_verified": 1}   # provider_grants links a catalogue email only to a proven inbox
+    provider = await db.users.find_one({"id": body.get("provider_user_id")}, fields) \
+        if isinstance(body.get("provider_user_id"), str) else None
     if not provider or not principal_is_current(provider) or not is_provider_user(provider):
         raise HTTPException(404, "Provider not found")
     try:   # a visit request rides on an existing grant; it is never an access request
