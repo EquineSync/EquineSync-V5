@@ -205,8 +205,10 @@ async def _audience(db, row: Dict[str, Any], horse: Dict[str, Any], owed: Dict[s
         if uid and await _member(db, barn_id, uid, ANY_ROLE):   # current: asked of every reader below
             asking = asked and await _member(db, barn_id, uid, TRAINER_ROLES)   # only a trainer here can accept
             await add_routed([uid], lambda _p, asking=asking: ("act_trainer" if asking else plain, staff_page))
-    # Every reader, guardian copies included, must be current (asked below), so a closed or suspended owner isn't told;
-    # a minor owner's standing guardians are judged on their own account.
+    # Every reader, guardian copies included, must be current (asked below), so a closed or suspended owner isn't told.
+    # A minor owner's standing guardians are judged on their own account, even when the minor's account is closed: a
+    # guardian acts as owner for them whatever the minor's own account (leasee_grants.acts_as_owner), so the one who
+    # can act on the hand-over is told, and asked where they may.
     owners = await _owners(db, horse)
 
     async def guardian(person: str) -> Tuple[str, Optional[str]]:

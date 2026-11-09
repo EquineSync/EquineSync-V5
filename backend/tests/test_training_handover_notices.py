@@ -168,6 +168,18 @@ def _kid_horse(client, db, person):
     return old, ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
 
 
+def test_a_closed_minor_owners_guardian_is_still_asked_since_they_still_act_for_them(client, db, switch, person):
+    old, target = _kid_horse(client, db, person)
+    db.users.update_one({"id": "kid_tp"}, {"$set": {"account_status": "closed"}})
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    told = _told(db, "sent")
+    assert set(told) == {"parent_tp", "trainer_2"}   # never the closed account itself
+    assert (told["parent_tp"]["title"], told["parent_tp"]["summary"]) == hn.GUARDIAN_ACTS
+    assert told["parent_tp"]["link"] == "/owner/horses/h4"
+    # ...and the guardian can indeed act for them: their acceptance stands.
+    assert ok(decide(client, new, rid="tp-dec-parent", user="parent_tp"))["owner_accepted_at"]
+
+
 def test_a_guardian_who_is_not_current_is_not_told(client, db, switch, person):
     old, target = _kid_horse(client, db, person)
     db.users.update_one({"id": "parent_tp"}, {"$set": {"account_status": "closed"}})
