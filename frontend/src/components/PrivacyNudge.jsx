@@ -25,7 +25,7 @@ export default function PrivacyNudge({ context = "invite", tone = "dark", classN
   const frame = dark
     ? "border-equine-amber/40 bg-equine-amber/10 text-equine-inkMuted"
     : "border-equinesync-graphite/15 bg-equinesync-frost text-equinesync-graphite/80";
-  const link = dark ? "text-equine-ink underline" : "text-equinesync-graphite underline";  // lilac measured ~1.9:1 here
+  const link = dark ? "text-equine-ink underline" : "text-equinesync-graphite underline";  // lilac measured under 2:1 here
   return (
     <div
       role="note"

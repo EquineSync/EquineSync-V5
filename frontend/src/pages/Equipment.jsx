@@ -214,7 +214,8 @@ export default function Equipment() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search item, assignment, location, tag…"
-              className="w-full bg-equine-soft border border-equine-hairline rounded-xl pl-9 pr-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
+              aria-label="Search equipment"
+              className="w-full bg-equine-soft border border-equine-hairline rounded-xl pl-9 pr-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
               data-testid="equipment-search"
             />
           </div>
@@ -292,13 +293,20 @@ export default function Equipment() {
                   </Link>
                 )}
                 <div className="hairline mt-4 pt-3 flex flex-wrap items-center gap-2">
-                  {CONDITIONS.map((next) => (
+                  {/* Condition buttons only for people who can change it; the current one reads as selected (as the
+                      category chips do) instead of a faded disabled button, which measured 1.57:1. */}
+                  {canManage && CONDITIONS.map((next) => (
                     <button
                       key={next}
                       type="button"
-                      disabled={!canManage || actionEditor.disabled || next === condition}
+                      aria-pressed={next === condition}
+                      disabled={actionEditor.disabled || next === condition}
                       onClick={() => setCondition(record, next)}
-                      className="text-[11.5px] px-2.5 py-1.5 rounded-full border border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35 disabled:pointer-events-none"
+                      className={`text-[11.5px] px-2.5 py-1.5 rounded-full border disabled:pointer-events-none ${
+                        next === condition
+                          ? "bg-equine-navy text-white border-equine-navy"
+                          : "border-equine-hairline bg-equine-soft text-equine-inkMuted hover:text-equine-ink disabled:opacity-35"
+                      }`}
                     >
                       {next}
                     </button>
