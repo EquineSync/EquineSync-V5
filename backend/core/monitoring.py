@@ -58,11 +58,14 @@ _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_lead
 
 
 def _drop_sensitive_frame_vars(event: dict[str, Any]) -> None:
+    # An assist read's frames hold its reason (route locals, the ASGI scope's raw headers and
+    # query string), so an error during one keeps no frame variables at all.
+    assist = _ASSIST_PATH in str((event.get("request") or {}).get("url") or "")
     for section in ("exception", "threads"):
         for value in (event.get(section) or {}).get("values") or []:
             for frame in ((value or {}).get("stacktrace") or {}).get("frames") or []:
                 module = str(frame.get("module") or "")
-                if any(module == name or module.startswith(name + ".") for name in _NO_LOCALS_MODULES):
+                if assist or any(module == name or module.startswith(name + ".") for name in _NO_LOCALS_MODULES):
                     frame.pop("vars", None)
 
 

@@ -353,5 +353,17 @@ def test_cr8_monitoring_never_sends_the_assist_reason_reference_or_query():
         assert out["query_string"] == "[Filtered]"
         assert "Zoe" not in str(out)
 
+    # An error during an assist read keeps no frame variables (route locals, the raw ASGI scope).
+    frames = [{"module": "starlette.routing", "vars": {"scope": "{'headers': [(b'x-assist-reason', b'Owner%20Zoe')]}"}},
+              {"module": "routes.admin_portal.assist", "vars": {"why": "Owner Zoe", "reason_header": "Owner%20Zoe"}}]
+    err = event()
+    err["exception"] = {"values": [{"stacktrace": {"frames": frames}}]}
+    out = monitoring._before_send(err, {})
+    assert all("vars" not in f for f in out["exception"]["values"][0]["stacktrace"]["frames"])
+    assert "Zoe" not in str(out)
+    plain = {"request": {"url": "https://api.example/api/horses"},
+             "exception": {"values": [{"stacktrace": {"frames": [{"module": "routes.horses", "vars": {"x": 1}}]}}]}}
+    assert monitoring._before_send(plain, {})["exception"]["values"][0]["stacktrace"]["frames"][0]["vars"] == {"x": 1}
+
     other = {"request": {"url": "https://api.example/api/horses", "query_string": "page=2", "headers": {}}}
     assert monitoring._before_send_transaction(other, {})["request"]["query_string"] == "page=2"
