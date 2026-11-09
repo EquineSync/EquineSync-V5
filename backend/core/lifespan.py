@@ -756,7 +756,7 @@ def register_lifecycle(app, *, send_nudges):
                 try:
                     from core.account_lifecycle import retry_rider_health_purges
                     purge_counts = await retry_rider_health_purges(db)
-                    if purge_counts.get("purged") or purge_counts.get("stopped"):
+                    if purge_counts.get("purged") or purge_counts.get("stopped") or purge_counts.get("resolved"):
                         logger.info("Rider health purge retry sweep: %s", purge_counts)
                     if purge_counts.get("failed"):  # a deleted account's readings are still stored
                         runtime_state.mark_job_failure("rider_health_purge_retry")

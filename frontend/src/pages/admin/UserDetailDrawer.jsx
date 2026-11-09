@@ -164,7 +164,7 @@ function UserDetailBody({
                     role="status"
                     className="rounded-lg border border-equine-clay/40 bg-equine-clay/10 px-3 py-2 text-[12.5px] text-equine-clay"
                   >
-                    Ride health purge failed. This deleted account's ride health data could not be removed
+                    Rider health purge failed. This deleted account's rider health data could not be removed
                     after {u.rider_health_purge_attempts || "several"} tries, and automatic retries stopped
                     on {formatTs(u.rider_health_purge_failed_at)}. Ask engineering to finish the deletion.
                   </div>

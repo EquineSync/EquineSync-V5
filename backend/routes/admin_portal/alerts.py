@@ -214,7 +214,8 @@ def register(router, ctx) -> None:
                 })
 
         # 6) rider_health_purge_failed (NOT in billing_admin scope): a deleted account whose rider-health readings
-        # could not be removed and whose automatic retries stopped (FF-48-R005; consent draft 7.3).
+        # could not be removed and whose automatic retries stopped (FF-48-R005; consent draft 7.3). The sweep clears
+        # the stamp once the rows are gone, so the alert ends when the deletion is finished by hand.
         if not scoped:
             rows = await db.users.find(
                 {"account_status": "deleted", "rider_health_purge_failed_at": {"$exists": True}},
