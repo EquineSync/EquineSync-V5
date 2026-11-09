@@ -80,6 +80,9 @@ export default function ArenaSchedule() {
   const canPublish = ADMIN_ROLES.includes(user?.role);
   const [board, setBoard] = useState(null);
   const [records, setRecords] = useState([]);
+  // True only once the newest board read succeeded. A failed refresh keeps the older board on screen (its title in
+  // the header), so sharing it is off and the header says it is not current until a read succeeds again.
+  const [boardCurrent, setBoardCurrent] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [addOpen, setAddOpen] = useState(false);
@@ -121,6 +124,7 @@ export default function ArenaSchedule() {
     const seq = ++loadSeq.current;
     const page = capture();
     const current = () => page() && seq === loadSeq.current;
+    setBoardCurrent(false);
     try {
       // Row actions are checked against the version of the list shown: a block added elsewhere on this page must
       // not leave them refused as "the module changed" (found on staging, 31 Oct). The version is read before the
@@ -134,6 +138,7 @@ export default function ArenaSchedule() {
       ]);
       if (!current()) return;
       setBoard(shareRes.data);
+      setBoardCurrent(true);
       setRecords(canManage ? (moduleRes.data.records || []) : (shareRes.data.blocks || []).map((row) => ({ id: row.id, data: row })));
     } catch (err) {
       if (current()) setError(loadErrorText(err) || "Arena schedule is not available.");
@@ -182,7 +187,7 @@ export default function ArenaSchedule() {
   };
 
   const publish = async enabled => {
-    if (!baseVersion || editor.disabled) return;
+    if (!baseVersion || editor.disabled || !boardCurrent) return;
     await editor.submit({enabled,title:board?.share?.title || "Arena Schedule",note},baseVersion);
   };
 
@@ -233,7 +238,8 @@ export default function ArenaSchedule() {
       <PageHeader
         eyebrow="Operations"
         title={board?.share?.title || "Arena Schedule"}
-        subtitle="Share arena availability and reservations with staff, trainers, and horse owners."
+        subtitle={<>Share arena availability and reservations with staff, trainers, and horse owners.
+          {board && error && <span className="block mt-2 text-[13.5px] text-equine-clay" data-testid="arena-not-current">Not current: the board couldn't be refreshed.</span>}</>}
         action={
           <div className="flex items-center gap-3">
             <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="arena-copy">
@@ -258,7 +264,7 @@ export default function ArenaSchedule() {
             <div className="flex-1">
               <div className="label-eyebrow-muted mb-1.5">Owner note</div>
               <textarea
-                disabled={editor.disabled || !baseVersion || !board}
+                disabled={editor.disabled || !baseVersion || !board || !boardCurrent}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
@@ -268,10 +274,10 @@ export default function ArenaSchedule() {
               />
             </div>
             <div className="flex items-center gap-2">
-              <button type="button" onClick={() => publish(true)} disabled={sharing || editor.disabled || !baseVersion || !board} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="arena-publish">
+              <button type="button" onClick={() => publish(true)} disabled={sharing || editor.disabled || !baseVersion || !board || !boardCurrent} className="btn-primary inline-flex items-center gap-2 disabled:opacity-60" data-testid="arena-publish">
                 <Share2 className="w-4 h-4" /> Publish
               </button>
-              <button type="button" onClick={() => publish(false)} disabled={sharing || editor.disabled || !baseVersion || !board} className="btn-secondary disabled:opacity-60" data-testid="arena-pause">
+              <button type="button" onClick={() => publish(false)} disabled={sharing || editor.disabled || !baseVersion || !board || !boardCurrent} className="btn-secondary disabled:opacity-60" data-testid="arena-pause">
                 Pause sharing
               </button>
             </div>

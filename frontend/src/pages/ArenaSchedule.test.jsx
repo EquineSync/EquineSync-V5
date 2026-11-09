@@ -285,3 +285,33 @@ test("an owner reading a board the barn hasn't published gets the server's reaso
   expect(await screen.findByText("Arena schedule sharing is not enabled")).toBeInTheDocument();
   expect(screen.queryByTestId("arena-load-error")).toBeNull();
 });
+
+test("a refresh that fails leaves the older board marked not current, with sharing off until a read succeeds", async () => {
+  let bookings = () => Promise.resolve({ data: { records: [BLOCK] } });
+  api.get.mockImplementation((url) => {
+    if (url === "/onboarding/sources/arena-share") return Promise.resolve({ data: { data: { note: "" }, source_version: "s1" } });
+    if (url === "/arena-schedule-share") return Promise.resolve({ data: { share: { title: "Spring board", enabled: true }, blocks: [] } });
+    if (url === "/feature-modules/arena-schedule") return bookings();
+    return Promise.resolve({ data: [] });
+  });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId("arena-publish")).toBeEnabled());
+  expect(screen.getByTestId("arena-pause")).toBeEnabled();
+  expect(screen.queryByTestId("arena-not-current")).toBeNull();
+
+  bookings = () => Promise.reject({ response: { status: 503, data: { detail: "Bookings are briefly unavailable." } } });
+  fireEvent.click(screen.getByTestId("arena-refresh"));
+  expect(await screen.findByTestId("arena-not-current")).toHaveTextContent("Not current: the board couldn't be refreshed.");
+  expect(screen.getByText("Spring board")).toBeInTheDocument();  // the older title, now marked
+  for (const id of ["arena-publish", "arena-pause", "arena-share-note"]) expect(screen.getByTestId(id)).toBeDisabled();
+
+  let answer;
+  bookings = () => new Promise((resolve) => { answer = resolve; });
+  fireEvent.click(screen.getByTestId("arena-refresh"));
+  await waitFor(() => expect(answer).toBeDefined());
+  expect(screen.getByTestId("arena-publish")).toBeDisabled();  // not back until the read has succeeded
+  await act(async () => { answer({ data: { records: [BLOCK] } }); });
+  await waitFor(() => expect(screen.getByTestId("arena-publish")).toBeEnabled());
+  expect(screen.getByTestId("arena-pause")).toBeEnabled();
+  expect(screen.queryByTestId("arena-not-current")).toBeNull();
+});
