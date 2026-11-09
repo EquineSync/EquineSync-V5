@@ -688,7 +688,8 @@ def build_router(db) -> APIRouter:
                 if limited_trial.is_limited_trial_path(enrollment_path, role) else None),
             "signup_consent": signup_rules.consent_record(
                 body.model_dump(), now_iso=now_iso(), ip=(await client_meta(request))[1]),
-            "birthdate": body.birthdate if (role == "rider" or birthdate_required) else None,
+            "birthdate": ((signup_birthdate.age_for_new_account(body.birthdate)["birthdate"] if birthdate_required
+                           else body.birthdate) if (role == "rider" or birthdate_required) else None),
             "minor_status": minor_status if (role == "rider" or birthdate_required) else None,
             "membership_tier": chosen_tier,
             "subscription_plan_code": chosen_tier,

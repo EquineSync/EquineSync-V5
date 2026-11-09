@@ -338,8 +338,8 @@ export default function Signup() {
   // hides the catalog UI and lets the user proceed on Free.
   const [plans, setPlans] = useState([]);
   const [err, setErr] = useState("");
-  const [errNext, setErrNext] = useState(null);   // where someone else can act on a refusal
-  useEffect(() => { if (!err) setErrNext(null); }, [err]);
+  // Where someone else can act on a refusal, kept with the words it belongs to, so it never shows under another error.
+  const [errNext, setErrNext] = useState(null);
   const [submitting, setSubmitting] = useState(false);
 
   const role = ROLE_OPTIONS.find((r) => r.id === form.role);
@@ -441,8 +441,12 @@ export default function Signup() {
       return data;
     } catch (e) {
       setErr(describeSignupError(e?.response?.data?.detail));
-      const next = e?.response?.data?.detail?.next;
-      setErrNext(next && typeof next.path === "string" && next.path.startsWith("/signup?") ? next : null);
+      const detail = e?.response?.data?.detail;
+      const next = detail?.next;
+      setErrNext(next && typeof next.path === "string" && next.path.startsWith("/signup?")
+        ? { ...next, forErr: describeSignupError(detail) } : null);
+      // The catalog read can fail; the server still asks for the date, so show the field when it says so.
+      if (Array.isArray(detail?.missing) && detail.missing.includes("birthdate")) setBirthdateRequired(true);
       throw e;
     } finally {
       setSubmitting(false);
@@ -811,7 +815,7 @@ export default function Signup() {
                 </div>
               </div>
 
-              <SignupError err={err} next={errNext} />
+              <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between">
                 <Link to="/login" className="text-[13px] text-white/60 hover:text-white" data-testid="signup-have-account">
@@ -965,7 +969,7 @@ export default function Signup() {
                 </label>
               </div>
 
-              <SignupError err={err} next={errNext} />
+              <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between">
                 <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
@@ -1005,7 +1009,7 @@ export default function Signup() {
                 </div>
               </div>
 
-              <SignupError err={err} next={errNext} />
+              <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
                 <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">
@@ -1121,7 +1125,7 @@ export default function Signup() {
                 })}
               </div>
 
-              <SignupError err={err} next={errNext} />
+              <SignupError err={err} next={errNext?.forErr === err ? errNext : null} />
 
               <div className="mt-8 flex items-center justify-between flex-wrap gap-4">
                 <button onClick={back} className="text-[13px] text-white/60 hover:text-white inline-flex items-center gap-2" data-testid="signup-step-back">

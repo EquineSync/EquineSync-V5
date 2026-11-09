@@ -1,8 +1,8 @@
 // IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): the words and the next step a refused self sign-up
 // shows. The server sends the same (core/signup_birthdate.py; a backend test pins them equal) and enforces the rule;
 // the sign-up page also says it as soon as the date is entered, so nobody fills in a profile to be refused at the end.
-export const TEEN_REFUSAL = "You need to be 18 or over to sign up yourself. Ask a parent or guardian to set up your account.";
-export const CHILD_REFUSAL = "You need to be 18 or over to sign up yourself. Ask a parent or guardian to add you to their account.";
+export const TEEN_REFUSAL = "You need to be 18 or over to sign up yourself. A parent or guardian signs up first and adds you; your barn then sets up your own login.";
+export const CHILD_REFUSAL = "You need to be 18 or over to sign up yourself. A parent or guardian signs up and adds you to their account.";
 export const GUARDIAN_SIGNUP = { label: "A parent or guardian can sign up here", path: "/signup?profile_type=parent_guardian_of_rider&role=parent" };
 
 // Whole years on `today` for a YYYY-MM-DD date, or null when it is not a real past date.

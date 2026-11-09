@@ -1,10 +1,14 @@
 // IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): an account with no age gives its date of birth before
-// any page; the step replaces every page and cannot be skipped. With the switch off main's rider banner stays.
+// any page. Every signed-in route guard renders through BirthdateGate; the step has one way out, sign out, and asks
+// before saving, since the date is saved once. With the switch off main's rider banner stays (AppShell).
 import React from "react";
+import fs from "fs";
+import path from "path";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api } from "../lib/api";
+import { BirthdateGate } from "./BirthdateRequiredStep";
 import AppShell from "./AppShell";
 
 jest.mock("../context/AuthContext", () => ({ useAuth: jest.fn() }));
@@ -27,69 +31,86 @@ jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 
 const refreshMe = jest.fn();
 const logout = jest.fn();
-function open(extra) {
-  useAuth.mockReturnValue({ loading: false, refreshMe, logout, user: {
-    id: "actor", role: "rider", full_name: "Synthetic rider", barn_id: "barn-a",
-    onboarding_completed: true, facility_setup_complete: true, ...extra,
-  } });
-  return render(<MemoryRouter initialEntries={["/dashboard"]}>
-    <Routes><Route element={<AppShell />}><Route path="/dashboard" element={<div data-testid="the-page">Page</div>} /></Route></Routes>
-  </MemoryRouter>);
-}
+const signedIn = (extra) => useAuth.mockReturnValue({ loading: false, refreshMe, logout, user: {
+  id: "actor", role: "trainer", full_name: "Synthetic", barn_id: "barn-a", onboarding_completed: true, facility_setup_complete: true, ...extra,
+} });
+const gate = (extra) => { signedIn(extra); return render(<BirthdateGate><div data-testid="the-page">Page</div></BirthdateGate>); };
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest.useFakeTimers("modern");
+  jest.setSystemTime(new Date(2026, 10, 9));     // 9 Nov 2026: 1985-03-04 is 41
   api.get.mockRejectedValue(new Error("not needed here"));
 });
+afterEach(() => jest.useRealTimers());
 
-test("switch on: the step takes the place of the page, and the rider banner does not show", () => {
-  open({ needs_birthdate: true, birthdate_required: true });
+test("switch on: the step takes the place of the page, with sign out its only way out", () => {
+  gate({ needs_birthdate: true, birthdate_required: true });
   expect(screen.getByTestId("birthdate-required-step")).toBeInTheDocument();
   expect(screen.queryByTestId("the-page")).toBeNull();
-  expect(screen.queryByTestId("rider-birthdate-prompt")).toBeNull();
-  expect(screen.queryByRole("button", { name: /skip|later|close|dismiss|not now/i })).toBeNull();
+  const buttons = Array.from(screen.getByTestId("birthdate-required-step").querySelectorAll("button")).map((b) => b.textContent.trim());
+  expect(buttons).toEqual(["Continue", "Sign out"]);
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Add your date of birth" }));
-});
-
-test("switch off: main's rider banner shows above the page as before", () => {
-  open({ needs_birthdate: true });
-  expect(screen.getByTestId("rider-birthdate-prompt")).toBeInTheDocument();
-  expect(screen.getByTestId("the-page")).toBeInTheDocument();
-  expect(screen.queryByTestId("birthdate-required-step")).toBeNull();
+  fireEvent.click(screen.getByTestId("birthdate-required-sign-out"));
+  expect(logout).toHaveBeenCalledTimes(1);
 });
 
 test("an account with an age sees the page", () => {
-  open({});
+  gate({});
   expect(screen.getByTestId("the-page")).toBeInTheDocument();
   expect(screen.queryByTestId("birthdate-required-step")).toBeNull();
 });
 
-test("saving records the date once and reloads the account", async () => {
+test("the age the date gives is shown and confirmed before anything is saved", async () => {
   api.post.mockResolvedValue({ data: { ok: true, minor_status: "adult" } });
-  open({ needs_birthdate: true, birthdate_required: true });
-  const save = screen.getByTestId("birthdate-required-save");
-  expect(save).toBeDisabled();
+  gate({ needs_birthdate: true, birthdate_required: true });
   fireEvent.change(screen.getByTestId("birthdate-required-input"), { target: { value: "1985-03-04" } });
-  fireEvent.click(save);
+  fireEvent.click(screen.getByTestId("birthdate-required-save"));
+  expect(screen.getByTestId("birthdate-required-age")).toHaveTextContent("That makes you 41 years old. Is that right?");
+  expect(api.post).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByTestId("birthdate-required-change"));
+  expect(screen.getByTestId("birthdate-required-input")).toHaveValue("1985-03-04");
+  fireEvent.click(screen.getByTestId("birthdate-required-save"));
+  fireEvent.click(screen.getByTestId("birthdate-required-confirm-save"));
   await waitFor(() => expect(refreshMe).toHaveBeenCalledTimes(1));
+  expect(api.post).toHaveBeenCalledTimes(1);
   expect(api.post).toHaveBeenCalledWith("/me/birthdate", { birthdate: "1985-03-04" });
 });
 
-test("a refused date says why and keeps the step", async () => {
-  api.post.mockRejectedValue({ response: { data: { detail: "Enter a valid date of birth" } } });
-  open({ needs_birthdate: true, birthdate_required: true });
-  fireEvent.change(screen.getByTestId("birthdate-required-input"), { target: { value: "2999-01-01" } });
+test("a date that is not a real past date is not offered for saving", () => {
+  gate({ needs_birthdate: true, birthdate_required: true });
+  fireEvent.change(screen.getByTestId("birthdate-required-input"), { target: { value: "2030-01-01" } });
   fireEvent.click(screen.getByTestId("birthdate-required-save"));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Enter a valid date of birth");
+  expect(screen.getByRole("alert")).toHaveTextContent("Enter a real date of birth.");
+  expect(screen.queryByTestId("birthdate-required-confirm")).toBeNull();
+});
+
+test("a refused date says why and keeps the step", async () => {
+  api.post.mockRejectedValue({ response: { data: { detail: "Your date of birth is already on record and can't be changed here." } } });
+  gate({ needs_birthdate: true, birthdate_required: true });
+  fireEvent.change(screen.getByTestId("birthdate-required-input"), { target: { value: "1985-03-04" } });
+  fireEvent.click(screen.getByTestId("birthdate-required-save"));
+  fireEvent.click(screen.getByTestId("birthdate-required-confirm-save"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("already on record");
   expect(refreshMe).not.toHaveBeenCalled();
   expect(screen.getByTestId("birthdate-required-step")).toBeInTheDocument();
 });
 
-test("signing out is the one way out of the step", () => {
-  open({ needs_birthdate: true, birthdate_required: true });
-  const step = screen.getByTestId("birthdate-required-step");
-  const buttons = Array.from(step.querySelectorAll("button")).map((b) => b.textContent.trim());
-  expect(buttons).toEqual(["Continue", "Sign out"]);
-  fireEvent.click(screen.getByTestId("birthdate-required-sign-out"));
-  expect(logout).toHaveBeenCalledTimes(1);
+test("every signed-in route guard renders through the gate: the app shell's guard, setup and the admin portal", () => {
+  const app = fs.readFileSync(path.join(__dirname, "..", "App.js"), "utf8");
+  const protectedGuard = app.slice(app.indexOf("const Protected ="), app.indexOf("const RoleProtected"));
+  expect(protectedGuard).toContain("return <BirthdateGate>{children}</BirthdateGate>;");
+  const setupGuard = app.slice(app.indexOf("const SetupProtected"), app.indexOf("const permit ="));
+  expect(setupGuard).toContain("if (user.birthdate_required) return <BirthdateGate>{null}</BirthdateGate>;");
+  expect(app).toContain('<Route path="/admin/portal" element={<BirthdateGate><AdminLayout /></BirthdateGate>}>');
+});
+
+test("switch off: main's rider banner shows above the page as before", () => {
+  jest.useRealTimers();
+  signedIn({ role: "rider", needs_birthdate: true });
+  render(<MemoryRouter initialEntries={["/dashboard"]}>
+    <Routes><Route element={<AppShell />}><Route path="/dashboard" element={<div data-testid="the-page">Page</div>} /></Route></Routes>
+  </MemoryRouter>);
+  expect(screen.getByTestId("rider-birthdate-prompt")).toBeInTheDocument();
+  expect(screen.getByTestId("the-page")).toBeInTheDocument();
 });

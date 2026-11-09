@@ -93,7 +93,8 @@ def test_switch_on_an_owner_under_18_cannot_self_register(client, isolated_app_d
     detail = resp.json()["detail"]
     assert detail["code"].upper() == code
     # Lead, 9 Nov 2026: the refusal names who can act, and where; never a dead end.
-    assert "Ask a parent or guardian to" in detail["message"]
+    assert detail["message"] in (signup_birthdate.TEEN_REFUSAL, signup_birthdate.CHILD_REFUSAL)
+    assert "parent or guardian signs up" in detail["message"]
     assert detail["next"] == signup_birthdate.GUARDIAN_SIGNUP
     assert isolated_app_database.users.find_one({"email": "owner@example.com"}) is None
 
@@ -177,8 +178,9 @@ def test_switch_on_an_existing_account_with_no_age_may_accept_and_is_asked_at_si
                          "barn_id": BARN, "password_hash": hash_pwd(PASSWORD), "email_verified": True,
                          "account_status": "active", "role_status": "active"})
     token = _invite(db, "old@example.com")
-    resp = client.post("/api/invites/accept", json={"token": token, "password": PASSWORD})
-    assert resp.status_code == 200, resp.text
+    assert client.get(f"/api/invites/verify?token={token}").json()["birthdate_required"] is False   # no new account
+    resp = client.post("/api/invites/accept", json={"token": token, "password": PASSWORD, "birthdate": TEEN})
+    assert resp.status_code == 200, resp.text                                 # a date sent anyway is not a sign-up
     assert db.users.find_one({"id": "old_owner"}).get("birthdate") is None   # asked at sign-in instead
 
 
@@ -233,6 +235,7 @@ def test_switch_on_any_account_with_no_age_must_give_it_once(client, isolated_ap
     assert "birthdate_required" not in client.get("/api/auth/me", headers=headers).json()
     again = client.post("/api/me/birthdate", headers=headers, json={"birthdate": "1990-01-01"})
     assert again.status_code == 409                                    # a recorded age is never replaced here
+    assert again.json()["detail"] == "Your date of birth is already on record and can't be changed here."
     assert db.users.find_one({"id": "t_noage"})["birthdate"] == ADULT
 
 
@@ -260,3 +263,36 @@ def test_the_sign_up_page_shows_the_same_words_and_next_step_the_server_sends():
     from core import signup_profile_types
     guardian = signup_profile_types.get("parent_guardian_of_rider")
     assert guardian is not None and guardian.role == "parent"
+
+
+def test_switch_on_a_band_only_profile_takes_its_date_and_then_may_be_given_a_login(client, isolated_app_database, monkeypatch):
+    """issue-login asks for the profile's date first; the barn can now record it on a band-only profile (the band
+    made exact by the date), and issue-login then goes on to its own guardian-consent check."""
+    _on(monkeypatch)
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
+    db = isolated_app_database
+    _seed(db, client)
+    db.student_profiles.insert_one({"id": "stu_band", "barn_id": BARN, "display_name": "Band", "status": "draft",
+                                    "minor_status": "minor_13_to_17", "created_at": "2026-09-01T00:00:00+00:00"})
+    body = {"email": "band@example.com", "password": PASSWORD, "scope_reference": "ref-1"}
+    first = client.post("/api/student-profiles/stu_band/issue-login", headers=_h("c47_trainer"), json=body)
+    assert first.status_code == 422
+    recorded = client.put("/api/me/ages-to-record/student_profile/stu_band", headers=_h("c47_trainer"),
+                          json={"birthdate": TEEN})
+    assert recorded.status_code == 200, recorded.text
+    row = db.student_profiles.find_one({"id": "stu_band"})
+    assert (row["birthdate"], row["minor_status"]) == (TEEN, "minor_13_to_17")
+    again = client.post("/api/student-profiles/stu_band/issue-login", headers=_h("c47_trainer"), json=body)
+    assert again.status_code == 403 and again.json()["detail"]["code"] == "STUDENT_WORKFLOW_BLOCKED", again.text
+
+
+def test_switch_off_a_band_only_profile_cannot_take_a_date_as_on_main(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy_setup")
+    db = isolated_app_database
+    _seed(db, client)
+    db.student_profiles.insert_one({"id": "stu_band", "barn_id": BARN, "display_name": "Band", "status": "draft",
+                                    "minor_status": "minor_13_to_17", "created_at": "2026-09-01T00:00:00+00:00"})
+    recorded = client.put("/api/me/ages-to-record/student_profile/stu_band", headers=_h("c47_trainer"),
+                          json={"birthdate": TEEN})
+    assert recorded.status_code == 409
+    assert db.student_profiles.find_one({"id": "stu_band"}).get("birthdate") is None

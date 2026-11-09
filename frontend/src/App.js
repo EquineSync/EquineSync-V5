@@ -125,6 +125,7 @@ import ProviderRecommendations from "./pages/ProviderRecommendations";
 
 // Admin Portal (Admin-1)
 import AdminLayout from "./pages/admin/AdminLayout";
+import { BirthdateGate } from "./components/BirthdateRequiredStep";
 import AdminDashboard from "./pages/admin/AdminDashboard";
 import AdminPlaceholder from "./pages/admin/AdminPlaceholder";
 import AdminUsers from "./pages/admin/AdminUsers";
@@ -165,7 +166,7 @@ const Protected = ({ children }) => {
   const { user, loading } = useAuth();
   if (loading) return <div className="min-h-screen flex items-center justify-center text-equine-inkMuted">Loading…</div>;
   if (!user) return <LoginRedirect />;
-  return children;
+  return <BirthdateGate>{children}</BirthdateGate>;
 };
 
 const RoleProtected = ({ roles, children }) => {
@@ -196,6 +197,7 @@ const SetupProtected = ({ children }) => {
   }, [user]);
 
   if (!user) return <LoginRedirect />;
+  if (user.birthdate_required) return <BirthdateGate>{null}</BirthdateGate>;   // founder, 9 Nov 2026
   if (state.loading) {
     return (
       <div className="min-h-[40vh] flex items-center justify-center text-equine-inkMuted">
@@ -360,7 +362,7 @@ function App() {
                 regression test
                 backend/tests/test_admin_portal_admin1.py::test_no_app_js_admin_path_collision
                 enforces this invariant. */}
-            <Route path="/admin/portal" element={<AdminLayout />}>
+            <Route path="/admin/portal" element={<BirthdateGate><AdminLayout /></BirthdateGate>}>
               <Route index element={<Navigate to="/admin/portal/dashboard" replace />} />
               <Route path="dashboard" element={<AdminDashboard />} />
               <Route path="users" element={<AdminUsers />} />

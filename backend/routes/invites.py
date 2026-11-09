@@ -292,8 +292,10 @@ def build_router(
             ) or {}
             inv["barn"] = barn
             # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): the accept page asks every new account.
+            # True when accepting would create a new account (an existing one is asked at its next sign-in).
             from core import signup_birthdate
-            inv["birthdate_required"] = signup_birthdate.enabled()
+            inv["birthdate_required"] = signup_birthdate.enabled() and not await db.users.find_one(
+                {"email": inv.get("email")}, {"_id": 0, "id": 1})
             return inv
 
         @router.post("/accept")
@@ -338,7 +340,8 @@ def build_router(
             async def rider_age_gate(account):
                 becomes_rider = inv.get("role") == "rider" and (
                     not account or barn_joining.in_private_workspace(account) or account.get("role") == "rider")
-                asked = becomes_rider or (birthdate_required and (not account or bool(body.birthdate)))
+                # A new account gives its date here; an existing one with no age is asked at its next sign-in.
+                asked = becomes_rider or (birthdate_required and not account)
                 if not asked or (account and (signup_birthdate.has_age(account) if birthdate_required
                                               else (account.get("minor_status") or account.get("birthdate")))):
                     return None

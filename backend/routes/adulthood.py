@@ -44,6 +44,11 @@ def rider_age_missing(user: Dict[str, Any]) -> bool:
             and not user.get("minor_status") and not user.get("birthdate"))
 
 
+# With IDENTITY_FEATURES=birthdate_required any account records its own date here, and no route rewrites a recorded
+# one, so the words promise no correction a barn cannot make.
+ALREADY_ON_RECORD = "Your date of birth is already on record and can't be changed here."
+
+
 def _require_enabled() -> None:
     if not adulthood.enabled():
         raise HTTPException(404, "Not found")
@@ -158,7 +163,8 @@ def build_me_router(*, db, get_current_user) -> APIRouter:
         # not only a rider's.
         missing = (not signup_birthdate.has_age(user)) if signup_birthdate.enabled() else rider_age_missing(user)
         if not missing or await barn_records_age_for(db, user):
-            raise HTTPException(409, "Your age is already on record. Ask your barn to correct it if it is wrong.")
+            raise HTTPException(409, ALREADY_ON_RECORD if signup_birthdate.enabled()
+                                else "Your age is already on record. Ask your barn to correct it if it is wrong.")
         status = minor_status_from_birthdate(body.birthdate)
         if status == MINOR_STATUS_UNKNOWN:
             raise HTTPException(422, "Enter a valid date of birth")
@@ -169,7 +175,8 @@ def build_me_router(*, db, get_current_user) -> APIRouter:
             {"id": user["id"], "minor_status": {"$in": [None, "", MINOR_STATUS_UNKNOWN]}, "birthdate": {"$in": [None, ""]}},
             {"$set": {"birthdate": body.birthdate, "minor_status": status}})
         if result.matched_count != 1:
-            raise HTTPException(409, "Your age is already on record. Ask your barn to correct it if it is wrong.")
+            raise HTTPException(409, ALREADY_ON_RECORD if signup_birthdate.enabled()
+                                else "Your age is already on record. Ask your barn to correct it if it is wrong.")
         await audit.record(action="account.birthdate_recorded", user=user, request=request,
                            resource_type="user", resource_id=user["id"],
                            metadata={"minor_status": status, "source": "rider_self_entry"})

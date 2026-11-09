@@ -61,8 +61,12 @@ def age_for_new_account(birthdate: Optional[str]) -> Dict[str, Any]:
 # public "Parent / Guardian of Rider" path (core.signup_profile_types), and adds the child from there.
 GUARDIAN_SIGNUP = {"label": "A parent or guardian can sign up here",
                    "path": "/signup?profile_type=parent_guardian_of_rider&role=parent"}
-TEEN_REFUSAL = "You need to be 18 or over to sign up yourself. Ask a parent or guardian to set up your account."
-CHILD_REFUSAL = "You need to be 18 or over to sign up yourself. Ask a parent or guardian to add you to their account."
+# True of today's code: a parent or guardian signs up on the public path and records their rider in their own account
+# (routes/guardian_intake.py, the guardian intake screen); a 13 to 17 rider's own login is then given by their barn
+# (issue-login), never created by the parent. Under 13 has no login of their own.
+TEEN_REFUSAL = ("You need to be 18 or over to sign up yourself. A parent or guardian signs up first and adds you; "
+                "your barn then sets up your own login.")
+CHILD_REFUSAL = "You need to be 18 or over to sign up yourself. A parent or guardian signs up and adds you to their account."
 
 
 def creation_gate(minor_status: Any) -> Dict[str, str]:
