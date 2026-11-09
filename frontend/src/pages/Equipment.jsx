@@ -12,6 +12,9 @@ import TackLoansCard from "../components/TackLoansCard";
 import { ClientTackKeptHere } from "../components/OwnerTackCard";
 import { Link } from "react-router-dom";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
+// The server's reason when it is words; a structured detail is read for its message, never rendered whole.
+const loadErrorText = (err) => { const detail = err?.response?.data?.detail;
+  return typeof detail === "string" ? detail : typeof detail?.message === "string" ? detail.message : ""; };
 
 const CATEGORIES = ["all", "tack", "equipment", "blanket", "vehicle", "tool"];
 const CONDITIONS = ["excellent", "good", "repair", "retired"];
@@ -119,7 +122,7 @@ export default function Equipment() {
       const r = await api.get("/feature-modules/equipment", requestConfig);
       if(current()) setRecords(r.data.records || []);
     } catch (err) {
-      if(current()) setError(err?.response?.data?.detail || "Could not load equipment.");
+      if(current()) setError(loadErrorText(err) || "Could not load equipment.");
     } finally {
       if(current()) setLoading(false);
     }
@@ -247,6 +250,8 @@ export default function Equipment() {
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Equipment unavailable</div>
             <div className="text-[13px] text-equine-inkMuted">{error}</div>
+            {/* The rows and their actions are not shown: none is offered against a list that was not read. */}
+            <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="equipment-load-error">Nothing here can be changed until the list loads. Use Refresh to try again.</div>
           </div>
         </Card>
       ) : records.length === 0 ? (

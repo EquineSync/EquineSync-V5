@@ -251,3 +251,24 @@ test("an older load answering last never replaces the newer rows", async () => {
   expect(screen.queryByText("Older title")).not.toBeInTheDocument();
 });
 
+
+test("a board whose bookings couldn't be read hides every row and its actions, says why in words, and returns once a read succeeds", async () => {
+  // The version may already be read; with the rows missing, nothing is offered against them.
+  api.get.mockImplementation((url) => {
+    if (url === "/feature-modules/arena-schedule") {
+      return Promise.reject({ response: { status: 503, data: { detail: { code: "unavailable", message: "Bookings are briefly unavailable." } } } });
+    }
+    if (url === "/arena-schedule-share") return Promise.resolve({ data: { share: {}, blocks: [] } });
+    return Promise.resolve({ data: [] });
+  });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  expect(await screen.findByText("Arena schedule unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Bookings are briefly unavailable.")).toBeInTheDocument();
+  expect(screen.getByTestId("arena-load-error")).toHaveTextContent("Nothing here can be changed until the bookings load. Use Refresh to try again.");
+  for (const name of ["Archive", "Reserve", "Maintenance"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  expect(mockExecute).not.toHaveBeenCalled();
+  serve({ blocks: [BLOCK] });
+  fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+  expect(await screen.findByRole("button", { name: "Archive" })).toBeEnabled();
+  expect(screen.queryByTestId("arena-load-error")).toBeNull();
+});

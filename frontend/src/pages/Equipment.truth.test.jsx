@@ -143,3 +143,23 @@ test("someone who cannot change the condition sees no condition buttons", async 
     mockRole = "barn_manager";
   }
 });
+
+test("a list that couldn't be read hides every item and its actions, says why in words, and returns once a read succeeds", async () => {
+  // A structured reason is read for its message: rendering the object itself would crash the page.
+  const failing = (url) => url === "/feature-modules/equipment"
+    ? Promise.reject({ response: { status: 503, data: { detail: { code: "unavailable", message: "Equipment is briefly unavailable." } } } })
+    : Promise.resolve({ data: {} });
+  api.get.mockImplementation(failing);
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  expect(await screen.findByText("Equipment unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Equipment is briefly unavailable.")).toBeInTheDocument();
+  expect(screen.getByTestId("equipment-load-error")).toHaveTextContent("Nothing here can be changed until the list loads. Use Refresh to try again.");
+  expect(screen.queryByTestId("equipment-card-e1")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/feature-modules/equipment"
+    ? { records: [{ id: "e1", data: { name: "Saddle", category: "tack", condition: "good" } }] } : {} }));
+  await act(async () => { screen.getByTestId("equipment-refresh").click(); });
+  expect(await screen.findByTestId("equipment-card-e1")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
+  expect(screen.queryByTestId("equipment-load-error")).toBeNull();
+});
