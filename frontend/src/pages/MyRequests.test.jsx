@@ -58,3 +58,12 @@ test('when older receipts were left off, the page says so',async()=>{
   open();
   expect(await screen.findByTestId('my-requests-truncated')).toHaveTextContent('Only your most recent requests are shown');
 });
+
+test('a waiting receipt the owner was not told about says so',async()=>{
+  api.get.mockResolvedValue({data:{items:[{...whole,id:'hir_7',status:'pending',decided_at:null,decision_note:null,
+    notification:{state:'not_notified',reason:'delivery_failed'}}]}});
+  open();
+  const told=await screen.findByTestId('identity-not-notified-hir_7');
+  expect(told).toHaveTextContent('Request saved. The owner has not been notified.');
+  expect(told).toHaveTextContent("The notice couldn't be sent. Try again.");
+});

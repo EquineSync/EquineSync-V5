@@ -456,7 +456,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                         reason="From the passport document", source="passport")
         except HTTPException:   # the same value, or already asked: the document stands either way
             return
-        await _tell_quietly(requests.tell_the_decider(db, row, horse, now=now))
+        await requests.notify_decider(db, row, horse, now=now)   # founder 14b: whether they were told stays on the request
 
     async def _tell_quietly(notice) -> None:
         """A failed notice leaves the decision standing."""
@@ -719,7 +719,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         now = _iso(_now_utc())
         row = await requests.create(db, user=user, horse=horse, updates=body.updates, reason=body.reason, now=now,
                                     today=_now_utc().date())
-        await _tell_quietly(requests.tell_the_decider(db, row, horse, now=now))
+        # Founder 14b: saving, notifying and deciding are separate. The request is saved; this says whether the owner was told.
+        row["notification"] = await requests.notify_decider(db, row, horse, now=now)
         return requests.public(row)
 
     async def _pending_request(horse: Dict[str, Any], request_id: str) -> Dict[str, Any]:
@@ -812,6 +813,20 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, {"code": "identity_decline_retry", "message": "The decline was not saved. Try again."}) from None
         await _tell_quietly(requests.tell_the_requester(db, row, horse, outcome="declined", now=_iso(_now_utc())))
         return {"id": request_id, "status": requests.DECLINED}
+
+    @router.post("/horses/{horse_id}/identity/requests/{request_id}/notify")
+    async def notify_identity_request(horse_id: str, request_id: str, user=Depends(get_current_user),
+                                      _active=Depends(enforce_active_facility)):
+        """Founder 14b: try telling the owner again, reusing the saved request. Only its requester, only while it waits."""
+        from core import horse_identity_requests as requests
+        limited_trial.require_write_allowed(user)
+        horse, _ = await _identity_reader(user, horse_id)
+        row = await _pending_request(horse, request_id)
+        if row.get("requester_user_id") != user.get("id"):
+            raise HTTPException(403, "Only the person who asked can try this again.")
+        if (row.get("notification") or {}).get("state") == requests.NOTIFIED:
+            return {"id": request_id, "notification": row["notification"]}
+        return {"id": request_id, "notification": await requests.notify_decider(db, row, horse, now=_iso(_now_utc()))}
 
     @router.post("/horses/{horse_id}/identity/requests/{request_id}/withdraw")
     async def withdraw_identity_request(horse_id: str, request_id: str, user=Depends(get_current_user),

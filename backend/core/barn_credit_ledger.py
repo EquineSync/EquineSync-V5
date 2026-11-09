@@ -34,7 +34,7 @@ Slice B2 (lead, 2 Nov):
   then the return is recorded. Credit already transferred or refunded is never taken back from anyone:
   the request is refused and changes nothing.
 * ``release_hold``: a clawback holds its payment's credit before it unwinds anything, so one that stops
-  for good leaves that credit frozen. Another billing person may release the hold, with a reason and a
+  for good leaves that credit frozen. A billing person (never the payer) may release the hold, with a reason and a
   record, once no attempt has run for CLAWBACK_LEASE_MINUTES. Applications it already unwound stay
   unwound; repeating the clawback holds the credit again.
 * Nobody records or approves credit moving to themselves (a payer who also holds the barn's billing
@@ -740,8 +740,9 @@ async def release_hold(db, user: Dict[str, Any], invoice: Dict[str, Any], body: 
     return that turned out not to happen, or one that can never be finished here. Only while the credit has
     not been taken and the return is not recorded, and only once no attempt has run for
     CLAWBACK_LEASE_MINUTES, so a clawback still running is never undercut. Whatever it already unwound
-    stays unwound (those invoices are open again and the credit is back in the lot). The payer never
-    releases their own credit. The release is kept on the lot; the same request again changes nothing."""
+    stays unwound (those invoices are open again and the credit is back in the lot). A billing person (never the
+    payer) releases it, whoever ran the clawback: a small barn may have one billing person (lead, 9 Nov). The
+    release is kept on the lot; the same request again changes nothing."""
     payment, lot, returned = await _surplus_payment(db, invoice, body["payment_entry_id"])
     if user["id"] in _beneficiaries(lot):
         raise HTTPException(403, PAYS_THEMSELVES)
