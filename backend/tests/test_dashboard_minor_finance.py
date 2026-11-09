@@ -30,6 +30,10 @@ class Collection:
 
     def find(self, query, projection=None):
         self.calls.append((self.name, query, projection))
+        if self.name == "horses" and set(query) == {"removed_custodian_user_ids"}:
+            # FD-27 (#1187): a removal is found in any barn the horse has been in, so this one read isn't barn-scoped.
+            # Nobody is removed in this fixture.
+            return Cursor([])
         assert query["barn_id"] == "barn-a"
         if self.name == "invoices":
             if "credit_for_invoice_id" in query:
