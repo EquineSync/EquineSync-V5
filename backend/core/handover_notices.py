@@ -133,13 +133,13 @@ async def _owners(db, horse: Dict[str, Any]) -> List[str]:
     return await people_behind(db, [i for i in ids if isinstance(i, str) and i])
 
 
-async def _may_agree_as_owner(db, user_id: str, horse: Dict[str, Any]) -> bool:
-    """May act as the horse's owner here now: acting as its owner (``_owner_agrees``) and a member of this barn,
-    home or facility (barn_members.members), since someone whose membership here ended can't make a request here."""
+async def _may_agree_as_owner(db, barn_id: str, user_id: str, horse: Dict[str, Any]) -> bool:
+    """May act as the horse's owner here now: acting as its owner (``_owner_agrees``) and a member of the hand-over's
+    barn, home or facility (barn_members.members), since someone whose membership here ended can't make a request here."""
     from core import training_programs
     from core.barn_members import ANY_ROLE
     person = await db.users.find_one({"id": user_id}, {"_id": 0})
-    return (bool(person) and await _member(db, horse.get("barn_id"), user_id, ANY_ROLE)
+    return (bool(person) and bool(horse) and await _member(db, barn_id, user_id, ANY_ROLE)
             and await training_programs._owner_agrees(db, person, horse))
 
 
@@ -160,7 +160,7 @@ async def _may_send_again(db, row: Dict[str, Any], source: Optional[Dict[str, An
     person = None if taken else await _current(db, user_id)
     if not person:
         return False
-    if await _may_agree_as_owner(db, user_id, horse):
+    if await _may_agree_as_owner(db, row["barn_id"], user_id, horse):
         return True
     return user_id == source.get("trainer_user_id") and await _member(db, row["barn_id"], user_id,
                                                                     training_programs.TRAINER_ROLES)
@@ -208,7 +208,7 @@ async def _audience(db, row: Dict[str, Any], horse: Dict[str, Any], owed: Dict[s
     owners = [uid for uid in await _owners(db, horse) if await _current(db, uid)]
 
     async def guardian(person: str) -> Tuple[str, Optional[str]]:
-        acting = owners_asked and await _may_agree_as_owner(db, person, horse)
+        acting = owners_asked and await _may_agree_as_owner(db, barn_id, person, horse)
         return ("guardian_acts", owner_page) if acting else ("guardian", None)
 
     for person, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=owners, exclude=[by]):
@@ -217,7 +217,7 @@ async def _audience(db, row: Dict[str, Any], horse: Dict[str, Any], owed: Dict[s
         if as_guardian:
             readers[person] = await guardian(person)
         else:
-            acting = owners_asked and await _may_agree_as_owner(db, person, horse)
+            acting = owners_asked and await _may_agree_as_owner(db, barn_id, person, horse)
             readers[person] = ("act_owner" if acting else plain, owner_page)
     return [(uid, key, link) for uid, (key, link) in readers.items()]
 

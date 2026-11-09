@@ -220,6 +220,7 @@ def test_an_owner_whose_membership_here_ended_is_told_not_asked(client, db, runn
                                        "account_type": "facility", "membership_status": "active", "source": "invite",
                                        "role": "horse_owner", "role_status": "suspended"})
     ok(_trainer(client, new))
+    assert set(_told(db, "owner_needed")) == {"owner_tp"}
     row = _told(db, "owner_needed")["owner_tp"]
     title, summary = _words("proposed", new)
     # Their home barn is elsewhere now, so the one notice writer names this barn (in_app_notices._named).
@@ -295,16 +296,19 @@ def test_ending_a_waiting_hand_over_tells_the_others_it_was_withdrawn(client, db
     _owes_nothing(db, new["id"])
 
 
-@pytest.mark.parametrize("why", ["sold", "switched_off"])
+@pytest.mark.parametrize("why", ["sold", "handover_off", "programs_off"])
 def test_a_sender_who_can_no_longer_send_is_not_told_to(client, db, running, monkeypatch, why):
     old, target = running
     new = ok(_hand(client, old, target, "owner_tp"))["to"]
     if why == "sold":
         db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_other"}})
-    else:
-        monkeypatch.setenv("TRAINING_FEATURES", "programs")   # hand-overs off: "send it again" would answer 404
     _passed(monkeypatch)
     _trainer(client, new, rid="tp-hd-late")
+    # Switched off after the close, before the retry job delivers it: either way "send it again" would answer 404.
+    if why == "handover_off":
+        monkeypatch.setenv("TRAINING_FEATURES", "programs")
+    elif why == "programs_off":
+        monkeypatch.setenv("TRAINING_FEATURES", "enrollment_handover")
     _sweep(db)
     told = _told(db, "closed")
     assert all(row["title"] and "Send it again" not in row["summary"] for row in told.values())
