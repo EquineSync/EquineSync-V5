@@ -85,8 +85,8 @@ export default function ArenaSchedule() {
   const [actionForm,setActionForm] = useState({target_id:"",data:{}});
   // A released action, accepted reviewed values and a restored draft with nothing held each read the version, then
   // the rows, again. Only the newest load sets the rows, and only the newest version read sets the base
-  // (useWorkspaceEditor), so an older answer arriving last can't undo a newer one. Not covered: after a completed
-  // action the hook reads the version once more, after this load, so the base can be newer than the rows shown.
+  // (useWorkspaceEditor), so an older answer arriving last can't undo a newer one. A completed action reads
+  // the version before this load too (useWorkspaceEditor), so the base is never newer than the rows shown.
   const loadRef = useRef(null);
   const loadSeq = useRef(0);
   const actionEditor = useWorkspaceEditor({adapter:"workspace_module",subjectId:"arena-schedule",onRejected:()=>loadRef.current?.(),onReviewAccepted:()=>loadRef.current?.(),onRestore:(saved)=>saved?.pendingCreate?undefined:loadRef.current?.(),form:actionForm,setForm:setActionForm,emptyForm:{target_id:"",data:{}},label:"Record action",enabled:canManage,onSuccess:async()=>{await load();}});
