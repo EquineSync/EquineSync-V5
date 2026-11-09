@@ -2414,17 +2414,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_medications_given(horse_id: str, days: int = 30, limit: int = 50, user=Depends(get_current_user)):
         """Founder, 8 Nov 2026 (item 10): who gave each dose (name and profile type), the medication, the dose, when,
         and any notes, on the owner's care page. Read from the task path (core.care_dose_list); 404 while
-        CARE_OWNER_DOSE_LIST_ENABLED is off. An active lessee is not offered the list: whether they see it was not
-        answered."""
+        CARE_OWNER_DOSE_LIST_ENABLED is off. Founder answer 11 (9 Nov 2026 07:56Z): "an active leasee may see
+        medication list and the medication given list", so the owner side reads it as the owner does, an active
+        lessee included, whatever the lease's terms. A lease that is pending, ended, revoked or past its end reads
+        nothing (provider_lessee_reads.is_active_lessee, through _owner_side_reader)."""
         from core import care_dose_list
         if not care_dose_list.enabled():
             raise HTTPException(404, "Not found")
         horse = await _load_horse_or_404(horse_id, user)
         reader = await _owner_side_reader(user, horse)
-        if reader == "owner_side":
-            from core.care_item_instructions import speaks_for_horse
-            if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
-                raise HTTPException(403, "The medication list is not offered to a lessee.")  # not answered
         if reader is None and not barn_scope.is_barn_staff(user):
             # Another role the check gate admits (vet, staff): the list is the owner's page and the barn's, so they
             # read it only as the horse's owner.

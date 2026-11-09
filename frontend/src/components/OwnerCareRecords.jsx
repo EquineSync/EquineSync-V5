@@ -84,8 +84,9 @@ function Notes({ row, texts }) {
 }
 // Founder, 8 Nov 2026 (item 10): the medication given, with who gave it (name and profile type), the medicine or
 // supplement, the dose, when, and any notes. Read from the task path (core.care_dose_list); the server leaves the
-// list out (404) while its switch is off and does not offer it to a lessee (403). Notes are shown with the dose, as
-// the founder asked; the server sends only the text this reader may read, or that it is under review.
+// list out (404) while its switch is off. An active lessee reads it as the owner does (founder answer 11, 9 Nov).
+// Notes are shown with the dose, as the founder asked; the server sends only the text this reader may read, or that
+// it is under review.
 const DOSE_OUTCOME = { done: "Given", refused: "Refused", skipped: "Not given", partial: "Partly given",
   issue: "Problem recorded" };
 // A supplement row: the feed's outcome, as the completion records the whole feed and never each supplement.
