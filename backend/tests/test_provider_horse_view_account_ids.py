@@ -12,6 +12,11 @@ STRIPPED = {
     "trainer_id": "pvs-trainer", "owner_id": OWNER, "primary_owner_id": OWNER, "secondary_owner_ids": [MINOR],
     "owner_user_ids": [OWNER, MINOR], "guardian_user_id": "pvs-guardian", "guardian_user_ids": ["pvs-guardian"],
     "pending_owner_id": "pvs-incoming", "rider_id": "pvs-rider",
+    # the barn's command records, as recurring_charges board_move and finance_editor_commands.proven_update write them
+    "editor_proofs": [{"request_id": "pvs-r1", "actor_id": "pvs-manager", "adapter": "recurring_charges",
+                       "action": "board_move", "base_version": None, "source_version": None}],
+    "board_move_command": {"id": "pvs-m1", "actor_id": "pvs-manager", "state": "pending",
+                           "intent": {"id": "pvs-m1", "owner_id": OWNER, "recorded_by": "pvs-manager"}},
 }
 
 
@@ -44,7 +49,8 @@ def test_a_provider_share_hands_the_vet_no_account_id_whatever_the_redaction(cli
         assert not set(STRIPPED) & set(horse)
         assert horse["listing"] == {"state": "for_sale", "set_by_role": "owner"} and horse["care_note"] == {"by": {}, "text": "Kept"}
         assert horse["history"] == [{"what": "Shod"}]
-        for person in (OWNER, MINOR, "pvs-trainer", "pvs-guardian", "pvs-staff", "pvs-farrier", "pvs-incoming", "pvs-rider"):
+        for person in (OWNER, MINOR, "pvs-trainer", "pvs-guardian", "pvs-staff", "pvs-farrier", "pvs-incoming", "pvs-rider",
+                       "pvs-manager"):
             assert person not in str(horse), person
         assert horse["name"] == "Willow"
         # the owner's name follows the owner_identity redaction exactly as before
@@ -70,10 +76,12 @@ def test_each_account_id_field_is_left_out(client, isolated_app_database, field)
 def test_a_provider_the_barn_assigned_receives_no_account_id_either(client, isolated_app_database):
     db = isolated_app_database
     seed(db)
-    db.horses.update_one({"id": "pvs-h1"}, {"$set": {**STRIPPED, "listing": {"state": "for_sale", "set_by_user_id": OWNER},
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {**STRIPPED, "owner_name": "Olive Owner",
+                                                     "listing": {"state": "for_sale", "set_by_user_id": OWNER},
                                                      "history": [{"by_user_id": "pvs-farrier", "what": "Shod"}]}})
     for horse in _read(client, "pvs-h1"):
-        assert not set(STRIPPED) & set(horse) and horse["name"] == "Bella"
+        assert not set(STRIPPED) & set(horse) and horse["name"] == "Bella" and horse["owner_name"] == "Olive Owner"
         assert horse["listing"] == {"state": "for_sale"} and horse["history"] == [{"what": "Shod"}]
-        for person in (OWNER, MINOR, "pvs-trainer", "pvs-guardian", "pvs-farrier", "pvs-incoming", "pvs-rider"):
+        for person in (OWNER, MINOR, "pvs-trainer", "pvs-guardian", "pvs-farrier", "pvs-incoming", "pvs-rider",
+                       "pvs-manager"):
             assert person not in str(horse), person

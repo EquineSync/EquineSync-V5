@@ -192,9 +192,10 @@ def redact_for_grants(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Di
 # the barn never needs these (FF-04-R011: no default all-record exchange).
 # Internal checks still read them from the stored row; only the response a
 # provider receives drops them. FF-06-R010: who last edited the horse's details
-# (a staff user id) and that edit's request id are the barn's too.
+# (a staff user id) and that edit's request id are the barn's too, as are its command records: editor_proofs (each
+# with the acting manager's id, kept after a board move) and an in-flight board_move_command (actor, owner, recorder).
 BARN_ACCESS_FIELDS = ("lessee_user_ids", "ledger_viewer_user_ids", "removed_custodian_user_ids", "member_sharing",
-                      "profile_updated_by", "profile_last_request_id")
+                      "profile_updated_by", "profile_last_request_id", "editor_proofs", "board_move_command")
 
 
 # Account ids on a horse whose names don't end in _user_id(s). A provider never receives them (lead, 9 Nov 2026: "a

@@ -66,7 +66,8 @@ PATHS: Tuple[Dict[str, object], ...] = (
     {"id": "provider_horse_reads", "modules": ("routes/horses.py",),
      "recipient": "a provider user in any barn",
      "authority": "horse_provider_assignments or FD-27 provider grants",
-     "fields": "whole horse minus FD-27 redactions and the barn's access bookkeeping (BARN_ACCESS_FIELDS)",
+     "fields": "whole horse minus FD-27 redactions, the barn's access and command bookkeeping (BARN_ACCESS_FIELDS), "
+               "and every account id (HORSE_ACCOUNT_FIELDS, and user_id(s) / *_user_id(s) keys at any depth)",
      "purpose_recorded": "assignment category (filters which grants count)",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_care_lists", "modules": ("routes/care.py", "routes/service_provider_center.py"),
