@@ -1301,3 +1301,48 @@ def test_a_maker_who_bills_this_barn_through_a_membership_can_still_finish_it(mo
             assert (await admin.post(_give_back_url(applied["id"]), json=GIVE_BACK)).status_code == 200
         assert await _balance(db, "payer") == 5000
     asyncio.run(scenario(run, monkeypatch))
+
+
+def test_an_operator_who_reads_the_invoice_after_another_gave_it_back_records_nothing(monkeypatch):
+    """#1319 review 2: B passes the first check before A writes, then reads the invoice after A finished, so B's
+    claim succeeds; the re-check after the claim returns A's give-back unchanged (one entry, one audit)."""
+    async def run(c, db, actors, holder):
+        monkeypatch.setenv("FINANCE_FEATURES", "barn_credit")
+        _, applied = await _abandoned(c, db, actors, holder)
+        b_waiting, a_done = asyncio.Event(), asyncio.Event()
+
+        class _Invoices:
+            def __init__(self, real):
+                self._real = real
+
+            async def find_one(self, *args, **kwargs):
+                b_waiting.set()
+                await a_done.wait()  # B reads the invoice only after A has finished
+                return await self._real.find_one(*args, **kwargs)
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        class _Db:
+            def __init__(self, real):
+                self._real, self.invoices = real, _Invoices(real.invoices)
+
+            def __getitem__(self, name):
+                return self._real[name]
+
+            def __getattr__(self, name):
+                return getattr(self._real, name)
+
+        b = asyncio.create_task(credit.give_back_abandoned(_Db(db), {**OPERATOR, "id": "op-b"}, applied["id"], GIVE_BACK,
+                                                           maker_can_repeat=_cannot_repeat))
+        await b_waiting.wait()
+        a = await credit.give_back_abandoned(db, {**OPERATOR, "id": "op-a"}, applied["id"], GIVE_BACK,
+                                             maker_can_repeat=_cannot_repeat)
+        a_done.set()
+        late = await b
+        assert a["changed"] is True and late["changed"] is False and late["credit"]["id"] == a["credit"]["id"]
+        assert await db[credit.ENTRIES].count_documents({"kind": "returned"}) == 1
+        assert await _balance(db, "payer") == 5000
+        assert not (await db.invoices.find_one({"id": "second"})).get("financial_command")
+        await _invariant(db)
+    asyncio.run(scenario(run, monkeypatch))
