@@ -19,8 +19,8 @@ export default function SetupCompletePanel({ progress, loadError = false, blocke
         <div>
           <div className="label-eyebrow">Setup</div>
           <div className="font-display text-2xl text-equine-ivory">Setup complete</div>
-          <div className="text-[13px] text-equine-platinum/65 mt-1">Your barn is live. You can still revisit any step below.</div>
-          <div className="text-[12px] text-equine-platinum/50 mt-1" data-testid="onboarding-complete-scope">
+          <div className="text-[13px] text-equine-inkMuted mt-1">Your barn is live. You can still revisit any step below.</div>
+          <div className="text-[12px] text-equine-inkMuted mt-1" data-testid="onboarding-complete-scope">
             Setup covers your barn&apos;s records. Provider connections, care routines and AI features are set up separately.
           </div>
         </div>
