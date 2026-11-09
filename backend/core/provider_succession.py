@@ -420,13 +420,18 @@ async def owner_requests(db, user: Dict[str, Any], horse_id: Optional[str] = Non
 
 
 async def _raw_held(db, row: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    """The departing provider's own grant, assignment or practice row on this horse still stands where provider_grants
-    can't see it now (a barn disabled for a while, their role changed for a while): nothing is final yet."""
+    """While the handover is still open, the departing provider's own access it would end (an unexpired ledger grant,
+    or an assignment naming them) still stands where provider_grants can't see it now (a barn disabled for a while,
+    their role changed for a while): nothing is final yet. Once it has taken effect, nothing is "for now"."""
+    succession = await db[SUCCESSIONS].find_one({"id": row.get("succession_id")}, {"_id": 0, "status": 1}) or {}
+    if succession.get("status") != OPEN:
+        return False
     pid, mine = row.get("predecessor_user_id"), {"horse_id": horse["id"], "status": hlg.STATUS_ACTIVE}
-    return bool(await db[hlg.COLLECTION].find_one({**mine, "grantee_user_id": pid, "grant_type": hlg.GRANT_TYPE,
-                                                   "category": hlg.CATEGORY_PROVIDER}, {"_id": 1})
-                or await db.horse_provider_assignments.find_one(
-                    {**mine, "$or": [{"provider_user_id": pid}, {"provider_user_ids": pid}]}, {"_id": 1}))
+    async for grant in db[hlg.COLLECTION].find({**mine, "grantee_user_id": pid, "grant_type": hlg.GRANT_TYPE,
+                                                "category": hlg.CATEGORY_PROVIDER}, {"_id": 0}):
+        if hlg.effective_status(grant) == hlg.STATUS_ACTIVE:
+            return True
+    return bool(await db.horse_provider_assignments.find_one({**mine, "provider_user_id": pid}, {"_id": 1}))
 
 
 async def settle_unnamed(db, row: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -508,8 +513,9 @@ async def _access_ends_on(db, row: Dict[str, Any]) -> Optional[str]:
     if succession.get("status") != OPEN or (row.get("handover_on") or "") < today:
         return None
     mine = {"horse_id": row["horse_id"], "status": hlg.STATUS_ACTIVE}
-    held = await db[hlg.COLLECTION].find_one({**mine, "grantee_user_id": row["predecessor_user_id"], "grant_type": hlg.GRANT_TYPE,
-                                              "category": hlg.CATEGORY_PROVIDER}, {"_id": 1}) \
+    grants = await db[hlg.COLLECTION].find({**mine, "grantee_user_id": row["predecessor_user_id"], "grant_type": hlg.GRANT_TYPE,
+                                            "category": hlg.CATEGORY_PROVIDER}, {"_id": 0}).to_list(20)
+    held = any(hlg.effective_status(g) == hlg.STATUS_ACTIVE for g in grants) \
         or await db.horse_provider_assignments.find_one({**mine, "provider_user_id": row["predecessor_user_id"]}, {"_id": 1})
     return row.get("handover_on") if held else None
 

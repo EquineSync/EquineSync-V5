@@ -85,7 +85,7 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
       )}
       {(item.cannot_decide_reason || item.cannot_name_reason) && <p className="mt-2 text-[13px] text-equine-ivory" data-testid={`owner-handover-why-${item.id}`}>{item.cannot_decide_reason || item.cannot_name_reason}</p>}
       {notice && <p className="mt-2 text-[13px] text-equine-clay break-words" role="status" data-testid="owner-handover-notice">{notice}</p>}
-      {item.can_decide && pending && !open && (item.can_name || !item.chose_later) && (
+      {item.can_decide && pending && !open && (
         <div className="mt-2 flex gap-2 flex-wrap items-center">
           {item.chose_later && <span className="text-[12px] text-equine-inkMuted" data-testid={`owner-handover-later-note-${item.id}`}>You chose to name one later.</span>}
           {item.can_name && <button type="button" className="btn-secondary" disabled={busy} onClick={() => setOpen(true)} data-testid={`owner-handover-name-${item.id}`}>Name a provider</button>}
@@ -257,7 +257,7 @@ export default function OwnerHandoverPanel({ horseId, onDecided }) {
     toast.success(`${found.name || "The provider"} now has access to ${item.horse_name || "this horse"}.`);
     onDecided?.();
   });
-  const later = (item) => act(item, "later", {}, () => toast.success("You can still name one here while this handover is open."));
+  const later = (item) => act(item, "later", {}, () => toast.success("We won't ask you about this again."));
 
   // A notice's link lands here, so a failed read says so; anyone else just doesn't get the panel yet.
   if (failed && !ready && landing !== null) {

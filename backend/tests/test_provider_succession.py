@@ -1752,3 +1752,15 @@ def test_a_departing_provider_hidden_for_now_holds_the_request_open_and_says_so(
     assert refused.status_code == 409 and "right now" in refused.json()["detail"]
     assert db.provider_succession_requests.find_one({"id": mine["id"]})["status"] == "pending"   # not closed for good
     assert client.post(f"{MINE}/{mine['id']}/later", headers=h(OWNER)).status_code == 200      # they can quiet it
+
+
+def test_an_expired_grant_or_a_handover_already_taken_effect_holds_nothing_open(client, isolated_app_database, naming, staff):
+    db = seed(isolated_app_database)
+    unnamed(client)
+    db.users.update_one({"id": VET}, {"$set": {"role": "horse_owner"}})               # hidden from provider_grants
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"ends_at": "2026-01-02T00:00:00+00:00"}})
+    bella = next(r for r in requests_for(client, OWNER) if r["horse_name"] == "Bella")
+    assert bella["status"] == "withdrawn"                                          # ended on its own: nothing to hold
+    db.provider_successions.update_many({}, {"$set": {"status": "handed_over", "open_key": None}})
+    duke = next(r for r in requests_for(client, OWNER2) if r["horse_name"] == "Duke")
+    assert duke["status"] == "withdrawn"                                           # taken effect: nothing "for now"
