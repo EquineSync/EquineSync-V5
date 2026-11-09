@@ -489,6 +489,9 @@ def _has_recorded_summary_value(value: Any) -> bool:
     return True
 
 
+from core.tenancy import current_barn_rows as barns_rows   # noqa: E402 (kept beside its readers)
+
+
 async def build_owner_full_care_summary(db, horse: Dict[str, Any]) -> Dict[str, Any]:
     """FD-2026-09-09-28: the owner's care summary is the full care profile,
     not the owner-safe projection (which ``build_owner_safe_transfer_care_summary``
@@ -631,15 +634,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # alerts, and audit are queryable but empty by definition (no
         # 1-A writer exists). We still issue the reads so the response
         # shape is identical from day-one.
+        # The horse's current barn only: a move copies what travels (horse_moves.CARRIED_FIELDS) and leaves the rest,
+        # and the old barn's own rows, behind.
+        here = barns_rows(horse)
         equipment_rows = [
             r async for r in db.horse_equipment.find(
-                {"horse_id": horse_id, "status": {"$ne": "retired"}},
+                {**here, "status": {"$ne": "retired"}},
                 {"_id": 0},
             )
         ]
         provider_rows = [
             r async for r in db.horse_provider_assignments.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             ).sort("next_due_date", 1)
         ]
 
@@ -647,24 +653,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
         meds = without_author([
             m async for m in db.medications.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             )
         ], keep_barn=horse.get("barn_id"))
         med_logs = await _medication_logs(user, horse)
         vet_records = without_author([
             v async for v in db.vet_records.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             ).sort("date", -1).limit(20)
         ], keep_barn=horse.get("barn_id"))
         injuries = without_author([
             i async for i in db.injuries.find(
-                {"horse_id": horse_id, "status": {"$ne": "resolved"}},
+                {**here, "status": {"$ne": "resolved"}},
                 {"_id": 0},
             )
         ], keep_barn=horse.get("barn_id"))
         wellness = [
             w async for w in db.wellness.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             ).sort("created_at", -1).limit(10)
         ]
 
@@ -2816,13 +2822,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # sections, not the owner-safe projection.
         care_sections = await build_owner_full_care_summary(db, horse)
         from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
-        here = horse.get("barn_id")
-        meds = without_author(await db.medications.find({"horse_id": horse_id}, {"_id": 0}).to_list(200), keep_barn=here)
+        here = barns_rows(horse)   # what the horse's current barn holds, as on the staff ledger
+        keep = horse.get("barn_id")
+        meds = without_author(await db.medications.find(here, {"_id": 0}).to_list(200), keep_barn=keep)
         med_logs = await _medication_logs(user, horse)
-        vet_records = without_author(await db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(20), keep_barn=here)
-        injuries = without_author(await db.injuries.find({"horse_id": horse_id, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50),
-                                  keep_barn=here)
-        wellness = await db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(10)
+        vet_records = without_author(await db.vet_records.find(here, {"_id": 0}).sort("date", -1).to_list(20), keep_barn=keep)
+        injuries = without_author(await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50),
+                                  keep_barn=keep)
+        wellness = await db.wellness.find(here, {"_id": 0}).sort("created_at", -1).to_list(10)
         visible_sections = {
             "identity": _build_identity(horse, False),
             **care_sections,

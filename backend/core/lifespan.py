@@ -661,6 +661,33 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_HORSE_MERGE_SWEEP", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_horse_merge_sweep_loop())
 
+        # A sale to another barn whose history copy failed is finished with nobody watching (an accepted transfer
+        # has no Accept to press again).
+        async def _sale_arrival_sweep_loop():
+            legacy_checked = False
+            while True:
+                await asyncio.sleep(120)
+                try:
+                    from core import horse_moves
+                    if not legacy_checked:   # once per boot: sales from before #1219 (a count unless the setting is on)
+                        legacy_checked = True     # tried once either way; a failure here never stops the sweep below
+                        try:
+                            legacy = await horse_moves.mark_legacy_sale_arrivals(db, mark=horse_moves.legacy_sale_carry_on())
+                            if legacy["moved_during_sale"]:   # left for a person: shown on /api/health/ready, not only logged
+                                runtime_state.mark_job_failure("sale_arrival_sweep")
+                        except Exception:
+                            logger.exception("Legacy sale carry marker failed")
+                            runtime_state.mark_job_failure("sale_arrival_sweep")
+                    arrival_counts = await horse_moves.sweep_sale_arrivals(db)
+                    if arrival_counts["failed"] or arrival_counts["stalled"]:   # stalled: an acceptance to look at
+                        runtime_state.mark_job_failure("sale_arrival_sweep")
+                except Exception:
+                    logger.exception("Sale arrival sweep failed")
+                    runtime_state.mark_job_failure("sale_arrival_sweep")
+
+        if os.environ.get("DISABLE_SALE_ARRIVAL_SWEEP", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_sale_arrival_sweep_loop())
+
         # FF-15-R010 slice 5b (lead D6): lesson notices still owed are retried, oldest first in a bounded batch,
         # with their fixed ids; a no-op unless TRAINING_FEATURES names lesson_notices.
         async def _lesson_notice_retry_loop():

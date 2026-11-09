@@ -22,6 +22,13 @@ from typing import Any, Dict, Optional
 PRIMARY_BARN_ID = "primary"
 
 
+def current_barn_rows(horse: Dict[str, Any]) -> Dict[str, Any]:
+    """A horse's health rows in the barn it's at. After a move or a sale to another barn the old barn keeps its originals
+    under the same horse id and the new barn holds copies of what travels (horse_moves.carry_health_history), so a read
+    by horse id alone mixes both barns and shows each record twice."""
+    return {"horse_id": horse.get("id"), "barn_id": horse.get("barn_id")}
+
+
 def resolve_barn_id(user: Optional[Dict[str, Any]]) -> str:
     """Authoritative barn id for a user document.
 
