@@ -7,9 +7,13 @@
         shells the launch screen is Midnight Graphite; without this the page
         showed white with the fallback text below until React mounted. When
         the Capacitor bridge is present, the page stays #232734 with #root
-        hidden until React replaces the fallback, or 10 seconds pass. On the
-        web and with no JavaScript nothing here applies, and the page is
-        unchanged. nativeBootScript.test.js pins both cases.
+        hidden until the first screen has drawn: React has replaced the
+        fallback and a screen-sized element is in the app wrapper (9 Nov:
+        "/" first renders only a redirect, which drew the bare page before
+        sign-in). It is shown anyway 1.5 seconds after React mounts, or 10
+        seconds after load. On the web and with no JavaScript nothing here
+        applies, and the page is unchanged. nativeBootScript.test.js pins both
+        cases.
         -->
         <script id="es-native-boot">
             (function () {
@@ -20,10 +24,20 @@
                 var fallback = null;
                 var observer = null;
                 var timer = null;
+                var grace = null;
                 function done() {
                     if (observer) observer.disconnect();
                     clearTimeout(timer);
+                    clearTimeout(grace);
                     html.classList.remove("es-native-boot");
+                }
+                function screenDrawn(root) {
+                    var wrapper = root.firstElementChild;
+                    var kids = wrapper ? wrapper.children : [];
+                    for (var i = 0; i < kids.length; i++) {
+                        if (kids[i].offsetHeight >= w.innerHeight / 2) return true;
+                    }
+                    return false;
                 }
                 html.classList.add("es-native-boot");
                 observer = new MutationObserver(function () {
@@ -33,7 +47,9 @@
                         fallback = root.querySelector("main");
                         return;
                     }
-                    if (!root.contains(fallback)) done();
+                    if (root.contains(fallback)) return;
+                    if (!grace) grace = setTimeout(done, 1500);
+                    if (screenDrawn(root)) done();
                 });
                 observer.observe(html, { childList: true, subtree: true });
                 timer = setTimeout(done, 10000);
