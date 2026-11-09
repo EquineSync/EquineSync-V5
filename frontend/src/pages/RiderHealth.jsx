@@ -88,8 +88,9 @@ function HeartRateLine({ parts, words }) {
     const y = (v) => pad + (1 - (v - lo) / (hi - lo || 1)) * (height - 2 * pad);
     const lines = parts.filter((p) => p.length).map((p) => p.map((r) => ({ ...r, cx: x(new Date(r.at).getTime()), cy: y(r.value) })));
     return { lines, points: lines.flat(), loY: y(lo), hiY: y(hi),
-             path: lines.map((l) => l.map((p, i) => `${i ? "L" : "M"}${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(" ")
-               + (l.length === 1 ? " l0,0" : "")).join(" ") };  // one reading: a dot, from the round cap
+             singles: lines.filter((l) => l.length === 1).map((l) => l[0]),  // a part with one reading: a dot
+             path: lines.filter((l) => l.length > 1)
+               .map((l) => l.map((p, i) => `${i ? "L" : "M"}${p.cx.toFixed(1)},${p.cy.toFixed(1)}`).join(" ")).join(" ") };
   }, [parts]);
   if (!geometry) return null;
   const nearest = (clientX, rect) => {
@@ -104,8 +105,13 @@ function HeartRateLine({ parts, words }) {
         {[...new Set([geometry.loY, geometry.hiY])].map((yy, i) => (
           <line key={i} x1={pad} x2={width - pad} y1={yy} y2={yy} stroke="#E0DCEC" strokeWidth="1" vectorEffect="non-scaling-stroke" />
         ))}
-        <path d={geometry.path} fill="none" stroke="#2E3448" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"
-          vectorEffect="non-scaling-stroke" />
+        {geometry.path && (
+          <path d={geometry.path} fill="none" stroke="#2E3448" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"
+            vectorEffect="non-scaling-stroke" />
+        )}
+        {geometry.singles.map((p) => (
+          <circle key={`${p.at}-${p.value}`} data-testid="rider-health-hr-dot" cx={p.cx} cy={p.cy} r="3" fill="#2E3448" />
+        ))}
         {hover && (
           <g>
             <line x1={hover.cx} x2={hover.cx} y1={pad} y2={height - pad} stroke="#828292" strokeWidth="1" vectorEffect="non-scaling-stroke" />
@@ -115,7 +121,8 @@ function HeartRateLine({ parts, words }) {
       </svg>
       {/* Hover detail for pointer users; the same numbers are in the summary and the table, so it is not announced. */}
       <figcaption className="text-[12.5px] text-equine-inkMuted mt-1 min-h-[1.25rem]" aria-hidden="true">
-        {hover ? `${fmtTime(hover.at)}: ${hover.value} beats per minute` : "Lowest and highest heart rate are the two guide lines."}
+        {hover ? `${fmtTime(hover.at)}: ${hover.value} beats per minute`
+          : geometry.loY === geometry.hiY ? "Every reading was the same." : "Lowest and highest heart rate are the two guide lines."}
       </figcaption>
     </figure>
   );
@@ -228,6 +235,7 @@ function DeleteControl({ onDone }) {
       onDone?.();
     } catch {
       setError("Nothing was deleted. Try again.");
+      setTimeout(() => confirmButton.current?.focus(), 0);  // back to the safe choice once the buttons are enabled
     } finally {
       setBusy(false);
     }

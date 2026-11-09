@@ -108,8 +108,8 @@ test('a ride shows plain numbers, its gap in words, one heart-rate line per part
   expect(within(ride).getByRole('img')).toHaveAttribute('aria-label',words);
   const path=ride.querySelector('path');
   expect(path).toHaveAttribute('stroke','#2E3448');
-  expect(path.getAttribute('d').match(/M/g)).toHaveLength(2);   // a new line for each part: the pause is not drawn through
-  expect(path.getAttribute('d')).toMatch(/l0,0$/);              // part 2 has one reading: drawn as a dot, not left invisible
+  expect(path.getAttribute('d').match(/M/g)).toHaveLength(1);   // part 1 is a line; the pause is not drawn through
+  expect(within(ride).getAllByTestId('rider-health-hr-dot')).toHaveLength(1);   // part 2 has one reading: a dot
   expect(ride.querySelector('figcaption')).toHaveAttribute('aria-hidden','true');
   expect(within(ride).getByTestId('rider-health-stopped-note')).toHaveTextContent('Heart rate is not being saved now');
   fireEvent.click(within(ride).getByRole('button',{name:/show the numbers by part/i}));
@@ -144,6 +144,7 @@ test('a failed delete deletes nothing and says so',async()=>{
   fireEvent.click(within(del).getByRole('button',{name:'Delete heart rate'}));
   await act(async()=>{fireEvent.click(within(del).getByRole('button',{name:'Delete'}));});
   expect(await within(del).findByRole('alert')).toHaveTextContent('Nothing was deleted. Try again.');
+  await waitFor(()=>expect(within(del).getByRole('button',{name:'Keep them'})).toHaveFocus());
 });
 
 test('a very long ride says only its first readings are shown',async()=>{
