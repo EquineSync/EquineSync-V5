@@ -19,10 +19,10 @@ const detailText = (err) => {
   if (detail && typeof detail === "object" && typeof detail.message === "string") return detail.message;
   if (err?.response?.status === 404) return "This check isn't available right now. Refresh the page.";
   if (err?.response?.status === 422) return "Check the times, the dates and the days, then try again.";
+  if (err?.response?.status === 409) return "Too many bookings fall on these dates to check here. Open the dates on the board instead.";
   return "The dates could not be checked. Try again.";
 };
 const DATE = /^\d{4}-\d{2}-\d{2}$/;
-const nameKey = (name) => String(name || "").split(/\s+/).filter(Boolean).join(" ").toLowerCase();
 
 // "2026-11-02" read as a calendar date, never as midnight UTC, so the weekday is the barn's own.
 const dayLabel = (iso) => {
@@ -39,7 +39,12 @@ const reviewText = (conflict, riders) => {
   if (conflict?.reason === "times_unknown") return "A booking in this arena that day has times that can't be read, so it may overlap.";
   if (conflict?.reason === "capacity_not_configured") return `Shares the arena with ${plural(overlaps, "booking")}, but this arena has no limit set.`;
   if (capacity?.requires_review && capacity.limit) {
-    if (capacity.unknown_count && !riders) return `This arena allows ${capacity.limit} at once. Enter how many riders to check against it.`;
+    // Without a count the limit can't be checked; with another booking there, that overlap is the first reason.
+    if (capacity.unknown_count && !riders) {
+      return overlaps
+        ? `Overlaps ${plural(overlaps, "booking")} in this arena. Enter how many riders to check its limit of ${capacity.limit} too.`
+        : `This arena allows ${capacity.limit} at once. Enter how many riders to check against it.`;
+    }
     return capacity.unknown_count
       ? `Some bookings here don't say how many riders, so the limit of ${capacity.limit} can't be checked.`
       : `${capacity.peak_count} at once would be over this arena's limit of ${capacity.limit}.`;
@@ -98,7 +103,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
       });
       if (mine !== seq.current) return;
       setResult(data && Array.isArray(data.occurrences)
-        ? { ...data, riders: form.riders === "" ? null : Number(form.riders), configured: arenas.some((name) => nameKey(name) === nameKey(form.arena_name)) }
+        ? { ...data, riders: form.riders === "" ? null : Number(form.riders) }
         : null);
       if (!data || !Array.isArray(data.occurrences)) setError("The dates could not be checked. Try again.");
     } catch (err) {
@@ -169,7 +174,7 @@ export default function ArenaRecurrencePreview({ arenas = [] }) {
           <p className="text-[13px] text-equine-ink" data-testid="arena-recurrence-summary">
             {summary}{" "}Times are {result.timezone}{result.timezone_configured ? "" : " (barn timezone not set; using the default)"}.
           </p>
-          {!result.configured && (
+          {rows.some((row) => row.resource_configured === false) && (
             <p className="text-[13px] text-equine-clay mt-1" data-testid="arena-recurrence-unconfigured">
               {form.arena_name.trim()} isn't set up as an arena here, so it has no booking mode or limit from the barn. Check the name, or set it up above.
             </p>

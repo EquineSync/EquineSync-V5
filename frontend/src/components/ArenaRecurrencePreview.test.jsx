@@ -106,7 +106,7 @@ test("more dates than the preview shows says so; a refusal shows the server's re
   expect(screen.queryByTestId("arena-recurrence-result")).toBeNull();  // the old result answered other fields
   submit();
   // The server's bare strings name its own fields: plain words reach the person instead.
-  expect(await screen.findByRole("alert")).toHaveTextContent("The dates could not be checked. Try again.");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Too many bookings fall on these dates to check here.");
   expect(screen.queryByText(/inventory|bounded/)).toBeNull();
 });
 
@@ -182,23 +182,31 @@ test("a booking that ends before it starts, or a date not entered in full, is ca
   expect(api.post).not.toHaveBeenCalled();
 });
 
-test("an arena that isn't set up says so; one that is, under any spacing or case, doesn't", async () => {
-  api.post.mockResolvedValue(answer([{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true }]));
-  render(<ArenaRecurrencePreview arenas={["Indoor Arena"]} />);
+test("an arena the server says isn't set up is named as such; one it says is set up isn't, whatever the page loaded", async () => {
+  // The server answers from the arena records now; the list the page loaded earlier is not the judge.
+  api.post.mockResolvedValueOnce(answer([{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true, resource_configured: false }]));
+  render(<ArenaRecurrencePreview arenas={["Indor"]} />);
   fill();
   fireEvent.change(screen.getByLabelText("Arena to check"), { target: { value: "Indor" } });
   submit();
   expect(await screen.findByTestId("arena-recurrence-unconfigured")).toHaveTextContent("Indor isn't set up as an arena here");
-  fireEvent.change(screen.getByLabelText("Arena to check"), { target: { value: "  indoor   ARENA " } });
+  api.post.mockResolvedValueOnce(answer([{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true, resource_configured: true }]));
+  fireEvent.change(screen.getByLabelText("Arena to check"), { target: { value: "Outdoor" } });  // not in the loaded list
   submit();
   await screen.findByTestId("arena-recurrence-result");
   expect(screen.queryByTestId("arena-recurrence-unconfigured")).toBeNull();
+});
+
+test("with another booking there and no riders entered, the overlap comes first", () => {
+  expect(occurrenceStatus({ local_time: ok, would_save: false, conflict: { ...unknownCount, overlaps: [PRIVATE] } }).text)
+    .toBe("Overlaps 1 booking in this arena. Enter how many riders to check its limit of 4 too.");
 });
 
 test.each([
   [{ response: { status: 404, data: { detail: "Not found" } } }, "This check isn't available right now."],
   [{ response: { status: 422, data: { detail: "start_date and until_date are required (YYYY-MM-DD)" } } }, "Check the times, the dates and the days"],
   [{ response: { status: 409, data: { detail: { code: "x", message: "Arena held for review." } } } }, "Arena held for review."],
+  [{ response: { status: 409, data: { detail: "Arena inventory requires a bounded review before a preview" } } }, "Too many bookings fall on these dates"],
   [new Error("Network Error"), "The dates could not be checked. Try again."],
 ])("a refusal shows words written for people (%#)", async (failure, words) => {
   api.post.mockRejectedValueOnce(failure);
@@ -206,14 +214,15 @@ test.each([
   fill();
   submit();
   expect(await screen.findByRole("alert")).toHaveTextContent(words);
-  expect(screen.queryByText(/start_date|until_date|Not found/)).toBeNull();
+  expect(screen.queryByText(/start_date|until_date|Not found|inventory/)).toBeNull();
 });
 
 test("the result is announced to a screen reader", async () => {
   api.post.mockResolvedValue(answer([{ date: "2026-11-02", local_time: ok, conflict: clear, would_save: true }]));
   render(<ArenaRecurrencePreview arenas={["Indoor"]} />);
-  expect(screen.getByRole("status")).toHaveTextContent("");
   fill();
   submit();
   await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("1 date: 1 would save, 0 need attention."));
+  fireEvent.change(screen.getByLabelText("Ends"), { target: { value: "10:30" } });  // the answer no longer fits the form
+  expect(screen.getByRole("status").textContent).toBe("");
 });
