@@ -1,11 +1,11 @@
-"""Founder items 11a and 11c: handing a running enrollment over to another program.
+"""Founder items 11a and 11c, and the lead's ruling of 9 Nov 2026: handing a running enrollment over to another program.
 
-Behind ``TRAINING_FEATURES=enrollment_handover`` (with ``programs``). Sent by the horse's owner side, the new
-enrollment is accepted at once and the old one ends the day before, in one transaction. Sent by the enrollment's
-trainer, the new one is a proposal; the old one runs on until the owner accepts (then it ends the day before, in the
-same step) or declines (nothing changes).
+Behind ``TRAINING_FEATURES=enrollment_handover`` (with ``programs``). Two sides must agree: the horse's owner (11c)
+and the trainer of the program it moves to. The sender's own side counts as agreed. The new enrollment is a proposal
+naming the old one until both have agreed, in either order; then it is accepted and the old one ends the day before,
+in one transaction. A decline by either side changes nothing.
 
-Real app and MongoDB.
+Real app and MongoDB. Dates are fixed and never compared with today, except one far-future period.
 """
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from tests.test_training_programs import BARN, ROLES, code, db, decide, h, ok, o
 REFUSED = "Only the horse's owner or its current trainer can hand over this training."
 MINOR = ("A minor can't hand over this training as an owner. Ask your guardian, or ask the barn to correct the age on "
          "file if it's wrong.")
+TRAINER_ONLY = "Only the trainer of the program it moves to accepts or declines this hand-over."
 
 
 @pytest.fixture
@@ -40,79 +41,157 @@ def _hand(client, enr, prog, user, rid="tp-ho-main", effective_from="2026-12-01"
         "effective_from": effective_from, "reason": "Moving to jumping", **extra})
 
 
+def _trainer(client, enr, user="trainer_2", decision="accept", rid="tp-hd-main", **extra):
+    return client.post(f"/api/training-enrollments/{enr['id']}/handover-decision", headers=h(user), json={
+        "request_id": rid, "version": enr["version"], "decision": decision, "terms_version": enr["terms_version"], **extra})
+
+
 def _row(db, enrollment_id):
     return db.training_enrollments.find_one({"id": enrollment_id}, {"_id": 0})
 
+
+def _running_untouched(db, old):
+    row = _row(db, old["id"])
+    return row["state"] == "accepted" and row["version"] == old["version"] and row.get("effective_to") is None
+
+
+def _finished(db, old, new_id, ends="2026-11-30"):
+    row = _row(db, old["id"])
+    assert row["state"] == "ended" and row["effective_to"] == ends and row["handed_over_to_enrollment_id"] == new_id
+    assert row["end_reason"] == "Moving to jumping" and _row(db, new_id)["state"] == "accepted"
+
+
+# ---------------------------------------------------------------- the switch
 
 def test_switch_off_hides_the_hand_over(client, db, running, monkeypatch):
     old, target = running
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
     assert _hand(client, old, target, "owner_tp").status_code == 404
-    assert _row(db, old["id"])["state"] == "accepted"
+    assert _running_untouched(db, old)
 
 
-def test_the_owner_hands_over_and_it_is_accepted_at_once(client, db, running):
+def test_a_hand_over_sent_while_the_switch_was_on_can_still_finish(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    monkeypatch.setenv("TRAINING_FEATURES", "programs")
+    ok(_trainer(client, new))
+    _finished(db, old, new["id"])
+
+
+# ---------------------------------------------------------------- both sides agree
+
+def test_the_owners_hand_over_waits_for_the_receiving_trainer(client, db, running):
     old, target = running
     made = ok(_hand(client, old, target, "owner_tp"))
-    new, ended = made["to"], made["from"]
-    assert new["state"] == "accepted" and new["program_id"] == target["id"] and new["effective_from"] == "2026-12-01"
+    new = made["to"]
+    assert new["state"] == "proposed" and new["owner_accepted_at"] and not new["trainer_accepted_at"]
     assert new["handover_from_enrollment_id"] == old["id"] and new["handover_reason"] == "Moving to jumping"
     assert new["trainer_name"] == "trainer_2" and "trainer_user_id" not in new and new["terms"] == target["terms"]
-    assert ended["state"] == "ended" and ended["effective_to"] == "2026-11-30" and ended["end_reason"] == "Moving to jumping"
-    assert ended["handed_over_to_enrollment_id"] == new["id"]
+    assert _running_untouched(db, old) and made["from"]["state"] == "accepted"
+    assert ok(_hand(client, old, target, "owner_tp"))["to"]["id"] == new["id"]   # an exact replay
+    assert db.training_enrollments.count_documents({}) == 2
+    done = ok(_trainer(client, new))
+    assert done["state"] == "accepted" and done["trainer_accepted_at"]
+    _finished(db, old, new["id"])
     stored = _row(db, new["id"])
-    assert stored["trainer_user_id"] == "trainer_2" and stored["decided_by_user_id"] == "owner_tp" and stored["decided_at"]
-    assert _row(db, old["id"])["ended_by_user_id"] == "owner_tp"
-    again = ok(_hand(client, old, target, "owner_tp"))   # an exact replay, after the old one has ended
-    assert again == made and db.training_enrollments.count_documents({}) == 2
-    actions = {r["action"] for r in db.audit_log.find({"resource_id": old["id"]})}
-    assert "training_enrollment.handed_over" in actions
+    assert stored["owner_accepted_by_user_id"] == "owner_tp" and stored["trainer_accepted_by_user_id"] == "trainer_2"
+    assert stored["decided_by_user_id"] == "trainer_2" and _row(db, old["id"])["ended_by_user_id"] == "trainer_2"
+    assert ok(_trainer(client, new))["version"] == done["version"]   # an exact replay
+    actions = [r["action"] for r in db.audit_log.find({"resource_id": old["id"]})]
+    assert "training_enrollment.handover_sent" in actions and actions.count("training_enrollment.handed_over") == 1
 
 
-def test_the_trainer_proposes_a_hand_over_and_the_old_training_runs_on_until_the_owner_decides(client, db, running):
+@pytest.mark.parametrize("first", ["owner", "trainer"])
+def test_the_old_trainers_hand_over_needs_the_owner_and_the_receiving_trainer_in_either_order(client, db, running, first):
     old, target = running
-    proposal = ok(_hand(client, old, target, "trainer_tp"))["to"]
-    assert proposal["state"] == "proposed" and proposal["handover_from_enrollment_id"] == old["id"]
-    assert _row(db, old["id"])["state"] == "accepted" and _row(db, old["id"])["version"] == old["version"]
-    accepted = ok(decide(client, proposal, rid="tp-dec-ho"))
-    assert accepted["state"] == "accepted"
-    ended = _row(db, old["id"])
-    assert ended["state"] == "ended" and ended["effective_to"] == "2026-11-30" and ended["handed_over_to_enrollment_id"] == proposal["id"]
-    assert ended["end_reason"] == "Moving to jumping" and ended["ended_by_user_id"] == "owner_tp"
-    assert ok(decide(client, proposal, rid="tp-dec-ho"))["version"] == accepted["version"]   # an exact replay
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    assert new["state"] == "proposed" and not new["owner_accepted_at"] and not new["trainer_accepted_at"]
+    owner = lambda enr: decide(client, enr, rid="tp-dec-ho")  # noqa: E731
+    halfway = ok(owner(new) if first == "owner" else _trainer(client, new))
+    assert halfway["state"] == "proposed" and _running_untouched(db, old)
+    done = ok(_trainer(client, halfway) if first == "owner" else owner(halfway))
+    assert done["state"] == "accepted" and done["owner_accepted_at"] and done["trainer_accepted_at"]
+    _finished(db, old, new["id"])
+    actions = [r["action"] for r in db.audit_log.find({"resource_id": old["id"]})]
+    assert actions.count("training_enrollment.handed_over") == 1
 
 
-def test_declining_a_trainers_hand_over_changes_nothing(client, db, running):
+def test_one_side_cannot_accept_twice(client, db, running):
     old, target = running
-    proposal = ok(_hand(client, old, target, "trainer_tp"))["to"]
-    assert ok(decide(client, proposal, decision="decline", rid="tp-dec-no"))["state"] == "declined"
-    assert _row(db, old["id"]) == {**_row(db, old["id"]), "state": "accepted", "version": old["version"]}
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    halfway = ok(_trainer(client, new))
+    assert code(_trainer(client, halfway, rid="tp-hd-again")) == "already_accepted"
+    owner_side = ok(_hand(client, old, ok(program(client, rid="tp-prog-c", user="trainer_2", name="Hacking")), "owner_tp",
+                          rid="tp-ho-c"))["to"]
+    assert code(decide(client, owner_side, rid="tp-dec-again")) == "already_accepted"
+    assert _running_untouched(db, old)
 
 
-def test_accepting_a_hand_over_sent_while_the_switch_was_on_still_ends_the_old_training(client, db, running, monkeypatch):
+def test_the_receiving_trainer_sending_it_counts_as_their_agreement(client, db, running):
+    old, _ = running
+    mine = ok(program(client, rid="tp-prog-mine", name="Second program"))
+    new = ok(_hand(client, old, mine, "trainer_tp"))["to"]
+    assert new["state"] == "proposed" and new["trainer_accepted_at"] and not new["owner_accepted_at"]
+    assert ok(decide(client, new, rid="tp-dec-mine"))["state"] == "accepted"
+    _finished(db, old, new["id"])
+
+
+def test_a_trainer_who_owns_the_horse_moving_it_to_their_own_program_is_done_at_once(client, db, running):
+    old, _ = running
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_tp"]}})
+    mine = ok(program(client, rid="tp-prog-mine", name="Second program"))
+    made = ok(_hand(client, old, mine, "trainer_tp"))
+    assert made["to"]["state"] == "accepted" and made["from"]["state"] == "ended"
+    _finished(db, old, made["to"]["id"])
+    assert ok(_hand(client, old, mine, "trainer_tp")) == made   # an exact replay, after the old one has ended
+    actions = [r["action"] for r in db.audit_log.find({"resource_id": old["id"]})]
+    assert actions.count("training_enrollment.handed_over") == 1
+
+
+def test_a_trainer_who_owns_the_horse_sends_it_as_its_owner_and_the_receiving_trainer_must_agree(client, db, running):
     old, target = running
-    proposal = ok(_hand(client, old, target, "trainer_tp"))["to"]
-    monkeypatch.setenv("TRAINING_FEATURES", "programs")
-    ok(decide(client, proposal, rid="tp-dec-off"))
-    assert _row(db, old["id"])["state"] == "ended" and _row(db, old["id"])["effective_to"] == "2026-11-30"
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_tp"]}})
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    assert new["state"] == "proposed" and new["owner_accepted_at"] and not new["trainer_accepted_at"]
 
 
-def test_a_hand_over_whose_training_already_ended_cannot_be_accepted(client, db, running):
+def test_a_trainer_recorded_as_a_minor_who_co_owns_sends_it_only_as_its_trainer(client, db, running):
     old, target = running
-    proposal = ok(_hand(client, old, target, "trainer_tp"))["to"]
-    third = ok(program(client, rid="tp-prog-c", user="trainer_2", name="Hacking program"))
-    ok(_hand(client, old, third, "owner_tp", rid="tp-ho-owner"))   # the owner hands it elsewhere first
-    stale = decide(client, proposal, rid="tp-dec-stale")
-    assert stale.status_code == 409 and code(stale) == "handover_source_ended"
-    assert _row(db, proposal["id"])["state"] == "proposed"
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"minor_status": "minor_13_to_17"}})
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_tp"]}})
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    assert new["state"] == "proposed" and not new["owner_accepted_at"]
 
+
+@pytest.mark.parametrize("who", ["owner", "trainer"])
+def test_a_decline_by_either_side_changes_nothing(client, db, running, who):
+    old, target = running
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    declined = ok(decide(client, new, decision="decline", rid="tp-dec-no") if who == "owner"
+                  else _trainer(client, new, decision="decline"))
+    assert declined["state"] == "declined" and _running_untouched(db, old)
+    assert _row(db, new["id"])["live_key"] == "closed"
+
+
+# ---------------------------------------------------------------- who
 
 @pytest.mark.parametrize("user", ["manager_tp", "barn_owner_tp", "admin_tp", "trainer_2", "groom_tp", "owner_other"])
 def test_only_the_owner_or_the_current_trainer_hands_it_over(client, db, running, user):
     old, target = running
     refused = _hand(client, old, target, user)
     assert refused.status_code == 403 and refused.json()["detail"] == REFUSED
-    assert db.training_enrollments.count_documents({}) == 1 and _row(db, old["id"])["state"] == "accepted"
+    assert db.training_enrollments.count_documents({}) == 1 and _running_untouched(db, old)
+
+
+def test_another_barn_and_the_trainers_delegate_cannot_hand_it_over(client, db, running):
+    old, target = running
+    assert _hand(client, old, target, "other_bm").status_code == 404
+    db.delegations.insert_one({"id": "del_ho", "barn_id": BARN, "from_user_id": "trainer_tp", "to_user_id": "groom_tp",
+                               "status": "active", "capabilities": ["training:write"],
+                               "starts_at": "2026-01-01T00:00:00+00:00", "ends_at": "2099-01-01T00:00:00+00:00"})
+    refused = _hand(client, old, target, "groom_tp", rid="tp-ho-del")
+    assert refused.status_code == 403 and refused.json()["detail"] == REFUSED
+    assert db.training_enrollments.count_documents({}) == 1
 
 
 def test_a_suspended_trainer_or_owner_is_refused_and_the_owner_isnt_called_a_minor(client, db, running):
@@ -124,7 +203,7 @@ def test_a_suspended_trainer_or_owner_is_refused_and_the_owner_isnt_called_a_min
     assert db.training_enrollments.count_documents({}) == 1
 
 
-def test_a_minor_owners_guardian_hands_over_at_once_and_the_minor_cannot(client, db, switch, person):
+def test_a_minor_owners_guardian_hands_over_and_the_minor_cannot(client, db, switch, person):
     person("kid_tp", "horse_owner", minor_status="minor_13_to_17")
     person("parent_tp", "parent")
     db.student_profiles.insert_one({"id": "stu_kid", "barn_id": BARN, "full_name": "Kid", "birthdate": "2011-05-01",
@@ -139,45 +218,111 @@ def test_a_minor_owners_guardian_hands_over_at_once_and_the_minor_cannot(client,
     target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
     minor = _hand(client, old, target, "kid_tp", rid="tp-ho-kid")
     assert minor.status_code == 403 and minor.json()["detail"] == MINOR
-    assert ok(_hand(client, old, target, "parent_tp"))["to"]["state"] == "accepted"
+    assert ok(_hand(client, old, target, "parent_tp"))["to"]["owner_accepted_at"]
 
 
-def test_a_trainer_who_owns_the_horse_hands_over_as_its_owner(client, db, running):
+@pytest.mark.parametrize("user", ["trainer_tp", "manager_tp", "owner_tp", "groom_tp", "admin_tp"])
+def test_only_the_receiving_trainer_decides_their_side(client, db, running, user):
     old, target = running
-    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_tp"]}})
-    assert ok(_hand(client, old, target, "trainer_tp"))["to"]["state"] == "accepted"
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    refused = _trainer(client, new, user=user)
+    assert refused.status_code == 403 and refused.json()["detail"] == TRAINER_ONLY
+    assert _row(db, new["id"])["state"] == "proposed" and not _row(db, new["id"]).get("trainer_accepted_at")
 
 
-def test_a_trainer_recorded_as_a_minor_who_co_owns_only_proposes(client, db, running):
+def test_the_trainers_decision_is_only_for_hand_overs_and_only_while_they_are_current(client, db, running):
     old, target = running
-    db.users.update_one({"id": "trainer_tp"}, {"$set": {"minor_status": "minor_13_to_17"}})
-    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_tp"]}})
-    assert ok(_hand(client, old, target, "trainer_tp"))["to"]["state"] == "proposed"
+    plain = ok(propose(client, target, rid="tp-enr-plain", user="trainer_2", horse="h2"))
+    refused = _trainer(client, plain, rid="tp-hd-plain")
+    assert refused.status_code == 403 and refused.json()["detail"] == TRAINER_ONLY
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    db.users.update_one({"id": "trainer_2"}, {"$set": {"role_status": "suspended"}})
+    assert _trainer(client, new).status_code == 403 and _running_untouched(db, old)
 
 
-def test_the_trainer_may_hand_over_to_another_of_their_own_programs(client, db, running):
-    old, _ = running
-    mine = ok(program(client, rid="tp-prog-mine", name="Second program"))
-    assert ok(_hand(client, old, mine, "trainer_tp"))["to"]["trainer_user_id"] == "trainer_tp"
+def test_a_closed_owner_account_cannot_accept_a_hand_over(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    db.users.update_one({"id": "owner_tp"}, {"$set": {"account_status": "closed"}})
+    refused = decide(client, new, rid="tp-dec-closed")
+    assert refused.status_code in (401, 403) and not _row(db, new["id"]).get("owner_accepted_at")
 
+
+def test_the_receiving_trainers_side_checks_the_body(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    assert _trainer(client, new, decision="maybe").status_code == 422
+    assert code(_trainer(client, new, rid="tp-hd-t", terms_version=new["terms_version"] + 1)) == "terms_changed"
+    assert code(_trainer(client, new, rid="tp-hd-v", version=new["version"] + 1)) == "changed"
+    ok(client.post(f"/api/training-programs/{target['id']}/archive", headers=h("trainer_2"),
+                   json={"request_id": "tp-arch", "version": target["version"]}))
+    assert code(_trainer(client, new, rid="tp-hd-arch")) == "program_archived"
+    assert _running_untouched(db, old)
+
+
+# ---------------------------------------------------------------- stale hand-overs
+
+def test_finishing_one_hand_over_closes_the_others_and_frees_their_programs(client, db, running):
+    old, target = running
+    waiting = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    third = ok(program(client, rid="tp-prog-c", user="trainer_2", name="Hacking program"))
+    other = ok(_hand(client, old, third, "owner_tp", rid="tp-ho-owner"))["to"]
+    ok(_trainer(client, other, rid="tp-hd-other"))
+    closed = _row(db, waiting["id"])
+    assert closed["state"] == "ended" and closed["live_key"] == "closed" and closed["end_reason"] == tp.HANDOVER_STALE
+    assert code(decide(client, waiting, rid="tp-dec-stale")) == "not_proposed"
+    assert ok(propose(client, target, rid="tp-enr-again", user="trainer_2", effective_from="2027-02-01"))["state"] == "proposed"
+
+
+def test_ending_the_old_training_closes_its_waiting_hand_overs(client, db, running):
+    old, target = running
+    waiting = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    ok(client.post(f"/api/training-enrollments/{old['id']}/end", headers=h("owner_tp"), json={
+        "request_id": "tp-end-old", "version": old["version"], "effective_to": "2026-11-20", "reason": "Season over"}))
+    assert _row(db, waiting["id"])["state"] == "ended" and _row(db, waiting["id"])["live_key"] == "closed"
+    assert code(_trainer(client, waiting)) == "not_proposed"
+
+
+def test_a_hand_over_whose_old_training_already_ended_cannot_be_accepted(client, db, running):
+    old, target = running
+    waiting = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    # Ended before this change, so nothing closed the hand-over: each side's acceptance refuses it.
+    db.training_enrollments.update_one({"id": old["id"]}, {"$set": {"state": "ended", "effective_to": "2026-11-20"}})
+    for stale in (decide(client, waiting, rid="tp-dec-half"), _trainer(client, waiting)):
+        assert stale.status_code == 409 and code(stale) == "handover_source_ended"
+    row = _row(db, waiting["id"])
+    assert row["state"] == "proposed" and not row.get("owner_accepted_at") and not row.get("trainer_accepted_at")
+
+
+# ---------------------------------------------------------------- dates, terms and the program
 
 @pytest.mark.parametrize("effective_from, ok_", [("2026-11-02", False), ("2026-11-03", True)])
 def test_a_hand_over_starts_at_least_a_day_after_the_old_training_began(client, db, running, effective_from, ok_):
     old, target = running
-    made = _hand(client, old, target, "owner_tp", effective_from=effective_from)
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_2"]}})   # both sides at once
+    made = _hand(client, old, target, "trainer_2", effective_from=effective_from)
     assert made.status_code == (200 if ok_ else 422), made.text
     if ok_:
         assert made.json()["from"]["effective_to"] == "2026-11-02"
 
 
-@pytest.mark.parametrize("effective_from, ok_", [("2027-01-02", False), ("2027-01-01", True)])
+@pytest.mark.parametrize("effective_from, ok_", [("2100-01-02", False), ("2100-01-01", True)])
 def test_a_hand_over_starts_no_later_than_the_day_after_the_old_training_ends(client, db, switch, effective_from, ok_):
-    old = ok(decide(client, ok(propose(client, ok(program(client)), effective_to="2026-12-31"))))
+    old = ok(decide(client, ok(propose(client, ok(program(client)), effective_to="2099-12-31"))))
     target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
-    made = _hand(client, old, target, "owner_tp", effective_from=effective_from)
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_2"]}})
+    made = _hand(client, old, target, "trainer_2", effective_from=effective_from)
     assert made.status_code == (200 if ok_ else 422), made.text
     if ok_:
-        assert made.json()["from"]["effective_to"] == "2026-12-31"
+        assert made.json()["from"]["effective_to"] == "2099-12-31"
+
+
+def test_a_hand_over_for_a_period_already_over_is_refused(client, db, switch):
+    old = ok(decide(client, ok(propose(client, ok(program(client)), effective_from="2020-01-01"))))
+    target = ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
+    over = _hand(client, old, target, "owner_tp", effective_from="2020-02-01", effective_to="2020-02-10")
+    assert over.status_code == 409 and code(over) == "period_over"
+    assert _running_untouched(db, old)
 
 
 def test_only_running_training_is_handed_over(client, db, switch):
@@ -225,55 +370,98 @@ def test_the_horse_cannot_join_a_program_it_is_already_in_for_those_dates(client
     ok(client.post(f"/api/training-enrollments/{there['id']}/end", headers=h("trainer_2"), json={
         "request_id": "tp-end-b", "version": there["version"], "effective_to": "2026-12-20", "reason": "Paused"}))
     assert code(_hand(client, old, target, "owner_tp")) == "already_enrolled"
-    assert ok(_hand(client, old, target, "owner_tp", rid="tp-ho-later", effective_from="2026-12-21"))["to"]["state"] == "accepted"
+    assert ok(_hand(client, old, target, "owner_tp", rid="tp-ho-later", effective_from="2026-12-21"))["to"]["state"] == "proposed"
 
+
+# ---------------------------------------------------------------- request ids and races
 
 def test_a_request_id_used_for_something_else_is_refused(client, db, running):
     old, target = running
     reused = _hand(client, old, target, "owner_tp", rid="tp-enr")   # the id that proposed the old enrollment
     assert reused.status_code == 409 and code(reused) == "request_id_reused"
     ok(_hand(client, old, target, "trainer_tp", rid="tp-ho-x"))
-    changed = _hand(client, old, target, "trainer_tp", rid="tp-ho-x", effective_from="2026-12-02")
-    assert code(changed) == "request_id_reused"
+    assert code(_hand(client, old, target, "trainer_tp", rid="tp-ho-x", effective_from="2026-12-02")) == "request_id_reused"
 
 
-def test_the_owners_hand_over_is_one_step(client, db, running, monkeypatch):
+@pytest.mark.parametrize("same_body", [True, False])
+def test_a_concurrent_insert_with_the_same_request_id(client, db, running, monkeypatch, same_body):
     old, target = running
+    real = tp._enrollment_indexes
+    first = {}
 
-    async def fails(*args, **kwargs):
-        raise tp._te()._changed("changed", "The training being handed over changed. Review it again.")
-    monkeypatch.setattr(tp, "_end_handed_over", fails)
-    assert code(_hand(client, old, target, "owner_tp")) == "changed"
+    async def racing(db_):   # another call with this request id lands between the check and the insert
+        await real(db_)
+        hashed = tp._te()._digest(["handover", old["id"], first["body"]]) if same_body else "other"
+        db.training_enrollments.insert_one({"id": "ten_race", "barn_id": BARN, "horse_id": "h1", "program_id": "elsewhere",
+                                            "state": "proposed", "live_key": "closed", "version": 1,
+                                            "create_request_id": "tp-ho-race", "create_body_hash": hashed})
+    monkeypatch.setattr(tp, "_enrollment_indexes", racing)
+    first["body"] = {"request_id": "tp-ho-race", "version": old["version"], "program_id": target["id"],
+                     "terms_version": target["terms_version"], "effective_from": "2026-12-01", "reason": "Moving to jumping"}
+    made = client.post(f"/api/training-enrollments/{old['id']}/handover", headers=h("owner_tp"), json=first["body"])
+    if same_body:
+        assert ok(made)["to"]["id"] == "ten_race"
+    else:
+        assert code(made) == "request_id_reused"
+    assert db.training_enrollments.count_documents({}) == 2 and _running_untouched(db, old)
+
+
+def test_a_concurrent_live_enrollment_in_the_target_program_is_refused(client, db, running, monkeypatch):
+    old, target = running
+    real = tp._enrollment_indexes
+
+    async def racing(db_):
+        await real(db_)
+        db.training_enrollments.insert_one({"id": "ten_live", "barn_id": BARN, "horse_id": "h1", "program_id": target["id"],
+                                            "state": "proposed", "live_key": "live", "version": 1,
+                                            "effective_from": "2027-06-01", "create_request_id": "tp-other-live"})
+    monkeypatch.setattr(tp, "_enrollment_indexes", racing)
+    assert code(_hand(client, old, target, "owner_tp")) == "already_enrolled"
+
+
+async def _fails(*args, **kwargs):
+    raise tp._te()._changed("changed", "The training being handed over changed. Review it again.")
+
+
+def test_a_hand_over_finished_at_once_is_one_step(client, db, running, monkeypatch):
+    old, _ = running
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["trainer_tp"]}})
+    mine = ok(program(client, rid="tp-prog-mine", name="Second program"))
+    monkeypatch.setattr(tp, "_end_handed_over", _fails)
+    assert code(_hand(client, old, mine, "trainer_tp")) == "changed"
     assert db.training_enrollments.count_documents({}) == 1   # the new enrollment went with it
 
 
-def test_accepting_a_trainers_hand_over_is_one_step(client, db, running, monkeypatch):
+@pytest.mark.parametrize("last", ["owner", "trainer"])
+def test_the_second_acceptance_is_one_step(client, db, running, monkeypatch, last):
     old, target = running
-    proposal = ok(_hand(client, old, target, "trainer_tp"))["to"]
-
-    async def fails(*args, **kwargs):
-        raise tp._te()._changed("changed", "The training being handed over changed. Review it again.")
-    monkeypatch.setattr(tp, "_end_handed_over", fails)
-    assert code(decide(client, proposal, rid="tp-dec-fail")) == "changed"
-    assert _row(db, proposal["id"])["state"] == "proposed" and _row(db, proposal["id"])["version"] == proposal["version"]
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    halfway = ok(_trainer(client, new) if last == "owner" else decide(client, new, rid="tp-dec-first"))
+    monkeypatch.setattr(tp, "_end_handed_over", _fails)
+    final = decide(client, halfway, rid="tp-dec-fail") if last == "owner" else _trainer(client, halfway, rid="tp-hd-fail")
+    assert code(final) == "changed"
+    row = _row(db, new["id"])
+    assert row["state"] == "proposed" and row["version"] == halfway["version"] and not row.get(f"{last}_accepted_at")
 
 
 def test_the_old_training_changing_after_it_was_read_refuses_the_acceptance(client, db, running, monkeypatch):
     old, target = running
-    proposal = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
     real = tp._end_handed_over
 
     async def raced(db_, source, *args, **kwargs):   # someone else writes the old row between the read and the end
         db.training_enrollments.update_one({"id": source["id"]}, {"$inc": {"version": 1}})
         return await real(db_, source, *args, **kwargs)
     monkeypatch.setattr(tp, "_end_handed_over", raced)
-    assert code(decide(client, proposal, rid="tp-dec-race")) == "changed"
-    assert _row(db, proposal["id"])["state"] == "proposed" and _row(db, old["id"])["state"] == "accepted"
+    assert code(_trainer(client, new, rid="tp-hd-race")) == "changed"
+    assert _row(db, new["id"])["state"] == "proposed" and _row(db, old["id"])["state"] == "accepted"
 
 
 def test_the_owner_sees_both_sides_of_the_hand_over(client, db, running):
     old, target = running
-    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    new = ok(_trainer(client, ok(_hand(client, old, target, "owner_tp"))["to"]))
     items = {i["id"]: i for i in ok(client.get("/api/horses/h1/training-enrollments", headers=h("owner_tp")))["items"]}
     assert items[old["id"]]["handed_over_to_enrollment_id"] == new["id"]
     assert items[new["id"]]["handover_from_enrollment_id"] == old["id"]
+    assert items[new["id"]]["owner_accepted_at"] and items[new["id"]]["trainer_accepted_at"]
+    assert "trainer_accepted_by_user_id" not in items[new["id"]]
