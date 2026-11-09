@@ -5,6 +5,7 @@ dependency (including the Security Patch 2E email-verification defense-in-depth
 gate), and the barn-setup role guard. Relocated verbatim from ``server.py``
 during the app-assembly refactor — behavior is identical.
 """
+import os
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 
@@ -152,6 +153,12 @@ async def get_current_user(creds: Optional[HTTPAuthorizationCredentials] = Depen
     # G1 A12 (V5F-014): sign-out-everywhere ends older tokens now (auth_security).
     if session_revoked(user, payload):
         raise HTTPException(status_code=401, detail="Session ended")
+    # Founder answer 13 (9 Nov 2026), IDENTITY_FEATURES=under_13_guardian_profiles: a child's own login under 13 is
+    # locked once a guardian is linked. Computed per request (one read, rider accounts only), so it ends a live token
+    # at once and lifts by itself when the link ends or the child turns 13.
+    if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+        from core.guardian_managed_login import refuse_if_guardian_managed
+        await refuse_if_guardian_managed(db, user, status_code=401)
     # Defense-in-depth (Security Patch 2E hardening): when email verification is
     # enforced, block unverified users even if they hold an old/pre-issued token.
     # Missing email_verified is treated as verified (legacy/backfilled users).

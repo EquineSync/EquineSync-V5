@@ -200,6 +200,10 @@ def make_current_user_dependency(db):
         # G1 A12 (V5F-014): sign-out-everywhere ends older tokens now (auth_security).
         if session_revoked(user, payload):
             raise HTTPException(status_code=401, detail="Session ended")
+        # Founder answer 13 (9 Nov 2026): a child's own login under 13 is locked once a guardian is linked.
+        if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+            from core.guardian_managed_login import refuse_if_guardian_managed
+            await refuse_if_guardian_managed(db, user, status_code=401)
         # Defense-in-depth: block unverified users when enforcement is on, even
         # if they hold a pre-issued token. Missing field => treated as verified.
         if not user_verification_ok(user):
@@ -866,6 +870,11 @@ def build_router(db) -> APIRouter:
         return pyjwt.encode({"sub": user["id"], "purpose": "mfa_device", SESSION_VERSION_CLAIM: user_epoch(user), "jti": jti, "iat": now, "exp": exp}, JWT_SECRET, algorithm=JWT_ALG)
 
     async def _issue_session(user, request: Request, ua, ip, *, amr):
+        # Founder answer 13 (9 Nov 2026): only now, with the password and any second factor proved, may the reply say
+        # this login is a child's that a guardian manages; before this point it stays "Invalid credentials".
+        if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+            from core.guardian_managed_login import refuse_if_guardian_managed
+            await refuse_if_guardian_managed(db, user, status_code=403)
         # P01-D (D-03): the sign-in session is opened once, with the factors it
         # used; the access token and the refresh token both carry its claims
         # and the account's session epoch (#462).
@@ -1125,6 +1134,12 @@ def build_router(db) -> APIRouter:
                 metadata={"reason": "account_suspended"},
             )
             raise HTTPException(401, "Session unavailable")
+        if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+            from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
+            if await guardian_managed(db, user):
+                # The app shows this text on its sign-in page (lib/api.js), so the child is not dropped there blank.
+                await revoke_refresh_token(db, body.refresh_token)
+                raise HTTPException(401, GUARDIAN_MANAGED_MESSAGE)
         await revoke_refresh_token(db, body.refresh_token)
         # P01-D (D-03 (3)): a refresh re-issues the same session: the claims
         # (sid, amr, auth_time) are carried forward, the absolute clock is not
