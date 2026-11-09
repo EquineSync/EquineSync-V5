@@ -130,8 +130,9 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
   };
 
   const summary = preview?.review_summary;
-  // The status is carried by its word; on this soft card sage, lilac and clay text measured 1.6-4.4:1, so all are ink.
-  const tone = { ready: "text-equine-ink", warning: "text-equine-ink font-semibold", hold: "text-equine-ink", error: "text-equine-ink font-semibold" };
+  // The status is carried by its word. On this card (equine-card's near-white gradient paints over the soft colour)
+  // sage and lilac text measured 2.7 and 2.0:1, so ready and held are ink; warnings and errors keep clay (5.0:1).
+  const tone = { ready: "text-equine-ink", warning: "text-equine-clay font-semibold", hold: "text-equine-ink", error: "text-equine-clay font-semibold" };
   const wording = { ready: "ready", warning: "duplicate?", hold: "held", error: "error" };
 
   return (
@@ -223,7 +224,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                     })}
                   </div>
                   {(summary?.errors > 0 || summary?.warnings > 0 || summary?.holds > 0) && (
-                    <div className="mt-2 text-[11.5px] text-equine-ink inline-flex items-center gap-1" data-testid={`${kind}-csv-blocked`}>
+                    <div className="mt-2 text-[11.5px] text-equine-clay inline-flex items-center gap-1" data-testid={`${kind}-csv-blocked`}>
                       <AlertTriangle className="w-3 h-3 text-equine-clay" />
                       Only ready rows can be selected. Other rows remain unresolved or skipped in the itemized results; correct them and preview again when appropriate.
                     </div>
@@ -268,7 +269,7 @@ const DryRunStatement = ({ kind, dryRun }) => {
       <div data-testid={`${kind}-csv-mapping`}>
         <span className="label-eyebrow mr-1">Columns</span>
         {used.length ? used.map((m) => (m.column === m.field ? m.column : `${m.column} → ${m.field}`)).join(", ") : "none recognized"}
-        {ignored.length > 0 && <span className="text-equine-ink"> · ignored: {ignored.join(", ")}</span>}
+        {ignored.length > 0 && <span className="text-equine-clay"> · ignored: {ignored.join(", ")}</span>}
         {absent.length > 0 && <span className="text-equine-inkMuted"> · not in file: {absent.join(", ")}</span>}
       </div>
       <div data-testid={`${kind}-csv-permission`}>

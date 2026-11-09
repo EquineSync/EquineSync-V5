@@ -336,7 +336,7 @@ function OnboardingWorkspace({ user, barn, setupReadiness }) {
                     </div>
                     <span className="text-[13px] flex-1 text-left">{s.label}{holderOf(s.id) ? ` · ${holderOf(s.id)}` : ""}</span>
                     {!s.required && (
-                      <span className="text-[9px] tracking-[0.18em] uppercase text-equine-inkMuted">opt</span>
+                      <span className={`text-[9px] tracking-[0.18em] uppercase ${isCurrent ? "text-equine-ink" : "text-equine-inkMuted"}`}>opt</span>
                     )}
                   </button>
                 </li>

@@ -142,7 +142,7 @@ const STEPS = [
 
 const Stat = ({ label, value, accent }) => {
   const tone = {
-    sage:    "text-equine-ink",   // sage and lavender measured 2.6 and 1.3:1 on the soft stat box
+    sage:    "text-equine-ink",   // sage and lavender measured 2.38 and 1.21:1 on the soft stat box
     lilac:   "text-equine-ink",
     amber:   "text-equine-clay",
     clay:    "text-equine-clay",
