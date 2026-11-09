@@ -6,6 +6,8 @@ the provider's words. Off, the granted view is as it was. Real application and t
 import asyncio
 import os
 
+import pytest
+
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import horse_ledger_grants as hlg
@@ -42,13 +44,13 @@ def _completed_visit(client):
     return planned.json()["id"]
 
 
-def _view(db):
+def _view(db, **kw):
     horse = db.horses.find_one({"id": "pvs-h1"}, {"_id": 0})
 
     async def compose():
         motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
-            return await hlg.compose_granted_view(motor[os.environ["DB_NAME"]], horse, GRANT)
+            return await hlg.compose_granted_view(motor[os.environ["DB_NAME"]], horse, GRANT, **kw)
         finally:
             motor.close()
     return asyncio.run(compose())
@@ -78,7 +80,10 @@ def test_with_the_switch_off_the_granted_view_is_as_it_was(client, isolated_app_
     [note] = view["provider_visit_notes"]
     assert "attribution" not in note and not set(AUTHOR_FIELDS) & set(note)         # the snapshot never whole
     stored = db.provider_visit_notes.find_one({}, {"_id": 0})
-    assert note == {k: v for k, v in stored.items() if k not in AUTHOR_FIELDS}       # everything else exactly as before
+    # Everything else as before, except what a share never hands its recipient: the account id, and a stored name that
+    # is an email or phone number (lead, 9 Nov 2026). This one is a real name, so it stays.
+    assert note == {k: v for k, v in stored.items() if k not in {*AUTHOR_FIELDS, "provider_user_id"}}
+    assert note["provider_name"] == "Pvs-Vet"
 
 
 def test_with_the_switch_on_a_grantee_reads_who_made_each_visit_and_note_and_not_their_words(
@@ -125,3 +130,45 @@ def test_a_visit_shows_only_a_known_category_and_a_well_formed_follow_up_date(cl
         "category": "Hoof abscess drained, owner Jane", "follow_up": {"due_date": "ring Jane next week"}}})
     [visit] = _view(db)["provider_visits"]
     assert visit["category"] == "other" and visit["follow_up_due"] is None
+
+
+@pytest.mark.parametrize("switches", [OFF, ON])
+def test_a_share_never_hands_its_recipient_a_providers_email_or_account_id(client, isolated_app_database, monkeypatch,
+                                                                          switches):
+    # Lead ruling, 9 Nov 2026 (no switch): the stored name passes through safe_name and the account id is left out.
+    # Changing what a share shows asks a share reviewed before to be reviewed again (projection_version).
+    monkeypatch.setenv("PROVIDER_FEATURES", switches)
+    db = isolated_app_database
+    seed(db)
+    _note(client)
+    db.provider_visit_notes.update_one({}, {"$set": {"provider_name": "pvs-vet@example.invalid"},   # as written by an
+                                            "$unset": {k: "" for k in AUTHOR_FIELDS}})        # account with no full name
+    [note] = _view(db)["provider_visit_notes"]
+    assert "provider_user_id" not in note and "example.invalid" not in str(note)
+
+
+@pytest.mark.parametrize("switches", [OFF, ON])
+def test_support_keeps_the_providers_account_id_for_case_work(client, isolated_app_database, monkeypatch, switches):
+    # Lead, 9 Nov 2026: EquineSync support's horse view (every_barn, platform_assist alone) needs the id, switch on or off.
+    monkeypatch.setenv("PROVIDER_FEATURES", switches)
+    db = isolated_app_database
+    seed(db)
+    _note(client)
+    [note] = _view(db, every_barn=True)["provider_visit_notes"]
+    assert note["provider_user_id"] == VET
+
+
+@pytest.mark.parametrize("support", [False, True])
+def test_the_barns_provider_assignments_never_carry_the_providers_account_id_to_a_recipient(
+        client, isolated_app_database, monkeypatch, support):
+    # The same rule for the "service providers" section: the barn's assignment rows, read whole, held the account id.
+    monkeypatch.setenv("PROVIDER_FEATURES", OFF)
+    db = isolated_app_database
+    seed(db)
+    view = _view(db, every_barn=True) if support else _view(db)
+    rows = [r for r in view["service_providers"] if r.get("horse_id") == "pvs-h1"]
+    assert rows and all(r.get("category") for r in rows)                           # the rows themselves still show
+    if support:
+        assert {r.get("provider_user_id") for r in rows} >= {VET}                   # support keeps it for case work
+    else:
+        assert all("provider_user_id" not in r and "provider_user_ids" not in r for r in rows)

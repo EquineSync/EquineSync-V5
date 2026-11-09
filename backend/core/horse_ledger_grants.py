@@ -597,19 +597,26 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     injuries = await capped("injuries", db.injuries.find(here, {"_id": 0, **_NOT_SHARED}), 200)
     wellness = await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20)
     farrier = await capped("farrier_history", db.farrier_history.find(here, {"_id": 0}).sort("date", -1), 100)
-    # Notes follow the horse (by horse_id), as before. Their author snapshot (14a) never reaches a grantee whole: with
-    # PROVIDER_FEATURES=visit_attribution on, each note says who made it and their practice instead of the stored
-    # provider name (which may be an email) and account id. Off, notes read exactly as they did.
+    # Notes follow the horse (by horse_id), as before. Their author snapshot (14a) never reaches a grantee whole. A share
+    # never hands its recipient a provider's email or account id (lead, 9 Nov 2026): the stored provider name (full name
+    # or email) passes through safe_name, and the account id is left out, except for EquineSync support's horse view
+    # (every_barn, platform_assist alone), which needs it for case work. With PROVIDER_FEATURES=visit_attribution on,
+    # each note says who made it and their practice instead of the stored name.
     from core import care_provider_visits as cpv
     from core import provider_visits as pv
     from core.authorship import AUTHOR_FIELDS
+    from core.participant_inbox import safe_name
     named = pv.attribution_enabled()
-    unshown = {*AUTHOR_FIELDS, *(("provider_name", "provider_user_id") if named else ())}
-    notes = [{**{k: v for k, v in n.items() if k not in unshown},
-              **({"attribution": pv.attribution(n)} if named else {})}
-             for n in await capped("provider_visit_notes",
-                                   db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1),
-                                   100)]
+    unshown = {*AUTHOR_FIELDS, *(() if every_barn else ("provider_user_id",)), *(("provider_name",) if named else ())}
+
+    def shared_note(n: Dict[str, Any]) -> Dict[str, Any]:
+        row = {k: v for k, v in n.items() if k not in unshown}
+        if "provider_name" in row:
+            row["provider_name"] = safe_name(row["provider_name"], fallback=None)
+        return {**row, **({"attribution": pv.attribution(n)} if named else {})}
+
+    notes = [shared_note(n) for n in await capped(
+        "provider_visit_notes", db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)]
     # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
     # structured facts and who made each, never the provider's words. Only with the switch on.
     visits = [{"id": v.get("id"), "completed_at": v.get("completed_at"),
@@ -628,7 +635,10 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
     equipment = await capped("equipment", db.horse_equipment.find(
         {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
-    providers = await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0}), 100)
+    # The barn's provider assignments, without the provider's account id (lead, 9 Nov 2026: a share never hands its
+    # recipient a provider's account id), except on EquineSync support's horse view, as for notes.
+    account_ids = {} if every_barn else {"provider_user_id": 0, "provider_user_ids": 0}
+    providers = await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0, **account_ids}), 100)
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),
