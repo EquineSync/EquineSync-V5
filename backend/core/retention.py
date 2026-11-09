@@ -120,6 +120,13 @@ LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     "payment_profiles": "created_at",
     "recurring_billing_rules": "created_at",
     "time_clock_entries": "created_at",
+    # Rider-health consent ledger (FF-48-R005): grants, revokes and deletion records, ids and text versions only,
+    # no readings. A consent record in the register's legal class (lead, 9 Nov 2026; consent draft 7.4), kept seven
+    # years from when it stopped being relied on: core/rider_health stamps retention_from on a revoke or a deletion
+    # record when it is made, and on a grant only once a later event has replaced it and none of that type's
+    # readings remain. A grant still in force, or whose data is still stored, has no retention_from, so the $lte
+    # window never selects it. The ledger outlives the account.
+    "rider_health_consent_events": "retention_from",
 }
 
 # Safeguarding evidence: never purged by this job and never deleted by any
@@ -143,8 +150,9 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
     "inbox_imports",
 )
 
-# Row fields a legal hold's ``user_id`` scope is matched against.
-_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id")
+# Row fields a legal hold's ``user_id`` scope is matched against. ``subject_user_id`` names the person a
+# rider-health consent ledger row is about; adding a field only ever holds more rows, never fewer.
+_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id")
 
 # Audit rows name their person differently: ``actor_user_id`` is who acted,
 # and a ``resource_type`` of "user" with ``resource_id`` is who was acted on.
