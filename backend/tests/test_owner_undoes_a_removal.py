@@ -129,6 +129,8 @@ def test_an_undo_cut_short_after_its_claim_is_finished_by_undoing_again(_quiet_a
     assert "trainer-1" in fd27._horse(db)["removed_custodian_user_ids"]
     assert _undo(db, rid).status_code == 200
     assert "trainer-1" not in (fd27._horse(db).get("removed_custodian_user_ids") or [])
+    # Finishing tells nobody again: everyone was told when it was first undone.
+    assert not [n for n in db.notifications.rows if n.get("event_type") == "custodian_removal.undone"]
 
 
 def test_another_approved_removal_of_the_same_person_keeps_them_off(_quiet_audit, switch_on):
@@ -140,6 +142,9 @@ def test_another_approved_removal_of_the_same_person_keeps_them_off(_quiet_audit
     assert "trainer-1" in fd27._horse(db)["removed_custodian_user_ids"]
     audit = next(a for a in _quiet_audit if a["action"] == "custodian_removal.undone")
     assert audit["metadata"]["still_removed_by"] == "hcr_other"
+    # They still can't see, so they aren't told they can.
+    assert not [n for n in db.notifications.rows if n.get("event_type") == "custodian_removal.undone"
+                and n["user_id"] == "trainer-1"]
     # Nothing is left to finish while the other removal stands, so a second undo is refused and tells nobody again.
     told = len([n for n in db.notifications.rows if n.get("event_type") == "custodian_removal.undone"])
     assert _undo(db, rid).status_code == 409
@@ -158,6 +163,16 @@ def test_care_passed_to_a_manager_doesnt_make_them_the_trainer_again(_quiet_audi
     assert horse.get("trainer_id") is None and hlg.custodian_role_of(fd27.TRAINER, horse) is None
 
 
+def test_a_trainer_the_barn_assigned_again_stays_assigned(_quiet_audit, switch_on):
+    """Care passed to trainer-2, then the barn moved the trainer back to trainer-1. The undo lifts the fence and leaves
+    that choice alone: only approval's left-behind field (care passed to a non-trainer) is cleared."""
+    db = fd27._db()
+    rid, _ = _removed(db)
+    fd27._horse(db)["trainer_id"] = "trainer-1"
+    assert _undo(db, rid).status_code == 200
+    assert fd27._horse(db)["trainer_id"] == "trainer-1"
+
+
 @pytest.mark.requires_mongo
 def test_a_list_that_changes_under_the_write_is_read_again(_require_mongo):
     """The write is guarded on the list as read. When it has changed since, the horse is read again and the person still
@@ -167,7 +182,7 @@ def test_a_list_that_changes_under_the_write_is_read_again(_require_mongo):
     async def check(db):
         await db.horses.insert_one({"id": "h1", "barn_id": "barn", hlg.REMOVED_FIELD: ["trainer", "groom"], "trainer_id": "trainer"})
         stale = {"id": "h1", "barn_id": "barn", hlg.REMOVED_FIELD: ["trainer"], "trainer_id": "trainer"}
-        await hlg._lift_the_fence(db, stale, "trainer")
+        await hlg._lift_the_fence(db, stale, "trainer", clear_trainer=True)
         horse = await db.horses.find_one({"id": "h1"})
         assert horse[hlg.REMOVED_FIELD] == ["groom"] and horse["trainer_id"] is None
     run_db(check)

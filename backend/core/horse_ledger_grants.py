@@ -1215,15 +1215,17 @@ async def undo_unfinished(db, row: Dict[str, Any], horse: Dict[str, Any]) -> boo
 UNDO_RETRY = "The horse's record changed while this was being undone. Undo it again to finish."
 
 
-async def _lift_the_fence(db, horse: Dict[str, Any], target: str) -> None:
+async def _lift_the_fence(db, horse: Dict[str, Any], target: str, *, clear_trainer: bool = False) -> None:
     """Take the person off the list, as approve_removal writes it: the list as read, less this person, only while it is
-    still that list. A trainer field still naming them is cleared in the same write: approval leaves it when care passed
-    to a manager, and with the fence lifted it would make them the assigned trainer again, which the undo never does."""
+    still that list. ``clear_trainer``: a removed trainer whose care passed to someone who isn't a trainer is still named
+    in the trainer field, as approval moves it only to a trainer successor. With the fence lifted that would make them the
+    assigned trainer again, which the undo never does, so the field is cleared in the same write. In every other case the
+    trainer field is the barn's current choice and is left as it is."""
     for _attempt in range(3):
         listed = list(horse.get(REMOVED_FIELD) or [])
         if target not in listed:
             return
-        named = [f for f in fd08.TRAINER_FIELDS if horse.get(f) == target]
+        named = [f for f in fd08.TRAINER_FIELDS if horse.get(f) == target] if clear_trainer else []
         query = {"id": horse["id"], REMOVED_FIELD: listed, **{f: target for f in named}}
         result = await access_update(db, "horses", query, {"$set": {REMOVED_FIELD: [u for u in listed if u != target],
                                                                     **{f: None for f in named}}})
@@ -1252,7 +1254,9 @@ async def undo_removal(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse:
         raise RemovalConflict(UNDO_NOT_APPROVED)
     still = await _still_removed(db, horse, row)
     if target and not still:
-        await _lift_the_fence(db, horse, target)
+        # The one state approval leaves a trainer field behind: a trainer removed, care passed to a non-trainer.
+        left_behind = row.get("target_role") == "trainer" and row.get("successor_role") != "trainer"
+        await _lift_the_fence(db, horse, target, clear_trainer=left_behind)
     await audit.record(
         action="custodian_removal.undone", user=owner, request=request, barn_id=horse.get("barn_id"),
         resource_type="custodian_removal_request", resource_id=row["id"],

@@ -615,20 +615,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # A guardian who was the custodian removed, or took over, leaves it to someone else, as with approving.
         if await hlg.recused_from_removal(db, user, horse, row, row.get("successor_user_id")):
             raise HTTPException(403, hlg.REMOVAL_RECUSAL)
+        finishing = row.get("status") == hlg.REMOVAL_UNDONE   # an undo cut short: everyone was told the first time
         try:
             updated = await hlg.undo_removal(db, row=row, owner=user, horse=horse, request=request)
         except hlg.RemovalConflict as exc:
             raise HTTPException(409, str(exc)) from None
         name = horse.get("name") or "a horse"
         target = row.get("target_user_id")
+        after = await db.horses.find_one({"id": horse_id}, {"_id": 0, **hlg.FENCE_FIELDS}) or {}
+        # Another removal of theirs keeps them off: they aren't told they see again, and the owners are told why.
+        still_off = hlg.is_removed_custodian({"id": target}, after) if target else False
         notices = []
         stamp = _now().isoformat()
-        for uid, title, summary in (
-            (target, f"Your removal from {name} was undone",
+        for uid, title, summary in () if finishing else (
+            *(() if still_off else ((target, f"Your removal from {name} was undone",
              "The horse's owner undid your removal. You see what your role at the barn gives you again. "
-             "Access that ended with the transfer of care stays ended."),
+             "Access that ended with the transfer of care stays ended."),)),
             *((uid, f"A removal was undone for {horse.get('name') or 'your horse'}",
-               f"{user.get('full_name') or 'A co-owner'} undid a removal. The transfer of care stays as it was.")
+               f"{user.get('full_name') or 'A co-owner'} undid a removal. The transfer of care stays as it was."
+               + (" Another removal of the same person still keeps them off." if still_off else ""))
               for uid in await hlg.other_owner_ids(db, horse, user.get("id")) if uid != target),
         ):
             if uid:

@@ -279,7 +279,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
 
   const cancelRemoval = (row) => run(() => editor.execute("cancel_removal", { removal_id: row.id }), "Request cancelled.");
   const undoRemoval = (row) => run(() => editor.execute("undo_removal", { removal_id: row.id }),
-    "Removal undone. They see what their role gives them again; the transfer of care stays.");
+    "Removal undone. The transfer of care stays as it was.");
 
   const toggleRedaction = (key) => setForm((f) => ({
     ...f, redactions: f.redactions.includes(key) ? f.redactions.filter((k) => k !== key) : [...f.redactions, key],
