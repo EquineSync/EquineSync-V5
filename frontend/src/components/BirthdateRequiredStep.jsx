@@ -6,7 +6,7 @@ import { useAuth } from "../context/AuthContext";
 // birth before anything else. /auth/me sets birthdate_required; this step takes the place of every page until the
 // date is saved (it cannot be skipped). POST /me/birthdate records it once and never replaces a recorded age.
 export default function BirthdateRequiredStep() {
-  const { refreshMe } = useAuth();
+  const { refreshMe, logout } = useAuth();
   const [birthdate, setBirthdate] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -53,9 +53,17 @@ export default function BirthdateRequiredStep() {
           />
         </div>
         {error && <p id="birthdate-required-error" role="alert" className="text-[13px] text-equine-clay" data-testid="birthdate-required-error">{error}</p>}
-        <button type="submit" disabled={!birthdate || saving} className="btn-primary disabled:opacity-60" data-testid="birthdate-required-save">
-          {saving ? "Saving…" : "Continue"}
-        </button>
+        <div className="flex flex-wrap items-center gap-3">
+          <button type="submit" disabled={!birthdate || saving} className="btn-primary disabled:opacity-60" data-testid="birthdate-required-save">
+            {saving ? "Saving…" : "Continue"}
+          </button>
+          {/* The one way out (lead, 9 Nov 2026): nothing else here can be skipped. */}
+          {logout && (
+            <button type="button" onClick={() => logout()} disabled={saving} className="btn-secondary" data-testid="birthdate-required-sign-out">
+              Sign out
+            </button>
+          )}
+        </div>
       </form>
     </section>
   );

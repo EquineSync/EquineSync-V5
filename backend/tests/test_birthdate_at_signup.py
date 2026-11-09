@@ -19,6 +19,7 @@ from uuid import uuid4
 import pytest
 
 from _signup_fixtures import signup_fields
+from core import signup_birthdate
 from core.auth import create_token, hash_pwd
 from routes.invites import hash_token
 from test_c47_minor_sender_policy import BARN, _h, _seed
@@ -89,7 +90,11 @@ def test_switch_on_an_owner_under_18_cannot_self_register(client, isolated_app_d
     _on(monkeypatch)
     resp = _signup(client, birthdate=birthdate)
     assert resp.status_code == 403, resp.text
-    assert resp.json()["detail"]["code"].upper() == code
+    detail = resp.json()["detail"]
+    assert detail["code"].upper() == code
+    # Lead, 9 Nov 2026: the refusal names who can act, and where; never a dead end.
+    assert "Ask a parent or guardian to" in detail["message"]
+    assert detail["next"] == signup_birthdate.GUARDIAN_SIGNUP
     assert isolated_app_database.users.find_one({"email": "owner@example.com"}) is None
 
 
@@ -239,3 +244,19 @@ def test_switch_on_an_account_holding_an_age_or_a_barn_record_is_not_asked(clien
     assert "birthdate_required" not in client.get("/api/auth/me", headers=_h("c47_mgr")).json()
     db.users.update_one({"id": "c47_teen"}, {"$unset": {"birthdate": "", "minor_status": ""}})
     assert "birthdate_required" not in client.get("/api/auth/me", headers=_h("c47_teen")).json()
+
+
+def test_the_sign_up_page_shows_the_same_words_and_next_step_the_server_sends():
+    import pathlib
+    import re
+    src = (pathlib.Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "signupBirthdate.js").read_text()
+    def const(name):
+        return re.search(rf'export const {name} = "([^"]*)";', src).group(1)
+    assert const("TEEN_REFUSAL") == signup_birthdate.TEEN_REFUSAL
+    assert const("CHILD_REFUSAL") == signup_birthdate.CHILD_REFUSAL
+    assert f'label: "{signup_birthdate.GUARDIAN_SIGNUP["label"]}"' in src
+    assert f'path: "{signup_birthdate.GUARDIAN_SIGNUP["path"]}"' in src
+    # The guardian path it points to is a real public profile type for a parent.
+    from core import signup_profile_types
+    guardian = signup_profile_types.get("parent_guardian_of_rider")
+    assert guardian is not None and guardian.role == "parent"

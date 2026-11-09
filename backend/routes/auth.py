@@ -511,7 +511,7 @@ def build_router(db) -> APIRouter:
                 await audit.record(action="auth.signup_blocked", actor_email=body.email.lower(), request=request,
                                    resource_type="user", outcome="denied",
                                    metadata={"reason_code": gate["reason_code"], "role": PUBLIC_REGISTRATION_ROLE})
-                raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
+                raise HTTPException(403, signup_birthdate.refusal_detail(gate))
         user = {
             "id": new_id(),
             "email": body.email.lower(),
@@ -646,7 +646,8 @@ def build_router(db) -> APIRouter:
                     outcome="denied",
                     metadata={"reason_code": gate["reason_code"], "role": role},
                 )
-                raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
+                raise HTTPException(403, signup_birthdate.refusal_detail(gate) if birthdate_required
+                                    else {"code": gate["reason_code"], "message": gate["message"]})
         role_status = "pending_review" if role in MARKETPLACE_PENDING_REVIEW_ROLES else "active"
         chosen_tier = body.tier or "free"
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS

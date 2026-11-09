@@ -359,7 +359,8 @@ def build_router(
                         resource_type="invite", resource_id=inv["id"], outcome="denied",
                         metadata={"reason_code": gate["reason_code"], "role": inv.get("role")},
                     )
-                    raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
+                    raise HTTPException(403, signup_birthdate.refusal_detail(gate) if birthdate_required
+                                        else {"code": gate["reason_code"], "message": gate["message"]})
                 return {"birthdate": body.birthdate, "minor_status": rider_minor_status}
 
             rider_age = None if existing_user else await rider_age_gate(None)

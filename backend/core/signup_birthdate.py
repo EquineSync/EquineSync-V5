@@ -57,6 +57,21 @@ def age_for_new_account(birthdate: Optional[str]) -> Dict[str, Any]:
     return {"birthdate": str(birthdate).strip()[:10], "minor_status": status}
 
 
+# Lead, 9 Nov 2026: a refusal names who can act and is never a dead end. A parent or guardian signs up on the
+# public "Parent / Guardian of Rider" path (core.signup_profile_types), and adds the child from there.
+GUARDIAN_SIGNUP = {"label": "A parent or guardian can sign up here",
+                   "path": "/signup?profile_type=parent_guardian_of_rider&role=parent"}
+TEEN_REFUSAL = "You need to be 18 or over to sign up yourself. Ask a parent or guardian to set up your account."
+CHILD_REFUSAL = "You need to be 18 or over to sign up yourself. Ask a parent or guardian to add you to their account."
+
+
 def creation_gate(minor_status: Any) -> Dict[str, str]:
     """The founder's 6 Sep 2026 age gate for a new account (only "allow" may create it)."""
     return account_creation_decision(minor_status)
+
+
+def refusal_detail(gate: Dict[str, str]) -> Dict[str, Any]:
+    """The 403 detail for a refused self sign-up: the gate's code, words that name who can act, and where they act."""
+    from core.minor_safety import ACCOUNT_CREATION_BLOCKED_UNDER_13
+    message = CHILD_REFUSAL if gate["reason_code"] == ACCOUNT_CREATION_BLOCKED_UNDER_13 else TEEN_REFUSAL
+    return {"code": gate["reason_code"], "message": message, "next": dict(GUARDIAN_SIGNUP)}

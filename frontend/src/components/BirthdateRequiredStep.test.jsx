@@ -26,8 +26,9 @@ jest.mock("../lib/edgeSwipe", () => ({ attachEdgeSwipe: () => () => {} }));
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));
 
 const refreshMe = jest.fn();
+const logout = jest.fn();
 function open(extra) {
-  useAuth.mockReturnValue({ loading: false, refreshMe, user: {
+  useAuth.mockReturnValue({ loading: false, refreshMe, logout, user: {
     id: "actor", role: "rider", full_name: "Synthetic rider", barn_id: "barn-a",
     onboarding_completed: true, facility_setup_complete: true, ...extra,
   } });
@@ -46,7 +47,7 @@ test("switch on: the step takes the place of the page, and the rider banner does
   expect(screen.getByTestId("birthdate-required-step")).toBeInTheDocument();
   expect(screen.queryByTestId("the-page")).toBeNull();
   expect(screen.queryByTestId("rider-birthdate-prompt")).toBeNull();
-  expect(screen.queryByRole("button", { name: /skip|later|close/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /skip|later|close|dismiss|not now/i })).toBeNull();
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Add your date of birth" }));
 });
 
@@ -82,4 +83,13 @@ test("a refused date says why and keeps the step", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("Enter a valid date of birth");
   expect(refreshMe).not.toHaveBeenCalled();
   expect(screen.getByTestId("birthdate-required-step")).toBeInTheDocument();
+});
+
+test("signing out is the one way out of the step", () => {
+  open({ needs_birthdate: true, birthdate_required: true });
+  const step = screen.getByTestId("birthdate-required-step");
+  const buttons = Array.from(step.querySelectorAll("button")).map((b) => b.textContent.trim());
+  expect(buttons).toEqual(["Continue", "Sign out"]);
+  fireEvent.click(screen.getByTestId("birthdate-required-sign-out"));
+  expect(logout).toHaveBeenCalledTimes(1);
 });
