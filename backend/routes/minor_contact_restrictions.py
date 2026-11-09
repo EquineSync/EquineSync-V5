@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 from core import minor_contact_restrictions as mcr
 from core import privileged_session
+from core.minor_safety import under_13_guardian_profiles_enabled
 from core.permissions import has_platform_role
 
 STUDENT_PROFILE_COLLECTION = "student_profiles"
@@ -42,8 +43,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 {"id": str(link.get("student_profile_id"))},
                 {"_id": 0, "id": 1, "full_name": 1, "display_name": 1, "barn_id": 1, "minor_status": 1})
             if student:
-                out.append({"id": student["id"], "full_name": student.get("full_name") or student.get("display_name") or student["id"],
-                            "barn_id": student.get("barn_id"), "minor_status": student.get("minor_status")})
+                row = {"id": student["id"], "full_name": student.get("full_name") or student.get("display_name") or student["id"],
+                       "barn_id": student.get("barn_id"), "minor_status": student.get("minor_status")}
+                if under_13_guardian_profiles_enabled():
+                    # Founder answer 13 (9 Nov 2026): the guardian sees whether the child's login is locked.
+                    from core.guardian_managed_login import login_state
+                    full = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": student["id"]}, {"_id": 0}) or student
+                    row["login_state"] = await login_state(db, full)
+                out.append(row)
         return out
 
     async def _barn_adults(barn_ids: List[str]) -> List[Dict[str, Any]]:

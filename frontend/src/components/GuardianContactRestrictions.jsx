@@ -74,6 +74,12 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
       <div className="text-[13px] text-equine-inkMuted mb-4">
         As a guardian you can ask that a named adult, or the whole barn, not contact your minor electronically. EquineSync refuses their messages until you withdraw the request. System notices and your own messages are unaffected. In an emergency, an adult reaches you or the Barn Admin off-platform.
       </div>
+      {/* Founder answer 13 (9 Nov 2026): a child under 13 with a guardian linked cannot sign in themselves. */}
+      {students.filter((s) => s.login_state === "guardian_managed").map((s) => (
+        <div key={s.id} className="text-[13px] text-equine-ink mb-3" data-testid={`guardian-login-state-${s.id}`}>
+          {s.full_name}: login managed by you (signing in is turned off)
+        </div>
+      ))}
       <form onSubmit={submit} className="grid grid-cols-1 md:grid-cols-2 gap-3 mb-5">
         <select disabled={editor.busy || editor.pending || editor.locked} className={input} value={form.student_profile_id} data-testid="restriction-student"
                 onChange={(e) => onSelect(e.target.value)}>
