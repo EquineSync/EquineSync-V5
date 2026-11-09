@@ -173,7 +173,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse,viewer=await hdocs.resolve_horse_for_reader(db,user,horse_id)
         hdocs.refuse_minor_owner(viewer)
         row=await hdocs.document_for_read(db,horse,document_id)
-        if row.get('storage_provider')!='protected_recovery':return hdocs.read_url(row)
+        if row.get('storage_provider')!='protected_recovery':
+            # FF-31-R006: a storage-backed share hands out a signed link anyone holding it can use until it expires,
+            # so it is audited like the protected share below.
+            result=hdocs.read_url(row)
+            await audit.record(action='horse.document.share',user=user,request=request,barn_id=row.get('barn_id'),resource_type='horse_document',resource_id=document_id,metadata={'horse_id':horse_id,'viewer':viewer,'link':'signed_storage_url','ttl_minutes':result.get('ttl_minutes')})
+            return result
         if row.get('status') not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:raise hdocs.HTTPException(409,'Document is not available for sharing')
         token=secrets.token_urlsafe(32)
         await db.private_document_share_links.insert_one({'_id':hashlib.sha256(token.encode()).hexdigest(),'horse_id':horse_id,'document_id':document_id,'shared_by':user['id'],'expires_at':(datetime.now(timezone.utc)+timedelta(minutes=15)).isoformat()})
@@ -181,7 +186,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return {'url':str(request.base_url).rstrip('/')+'/api/shared-horse-document/'+token,'ttl_minutes':15}
 
     @router.get('/shared-horse-document/{token}')
-    async def shared_document(token:str):
+    async def shared_document(token:str, request: Request):
         import hashlib
         from datetime import datetime,timezone
         from core.recovery_disposition import _date
@@ -189,7 +194,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from fastapi.responses import Response
         from urllib.parse import quote
         if not 40<=len(token)<=100:raise hdocs.HTTPException(404,'Shared document unavailable')
-        grant=await db.private_document_share_links.find_one({'_id':hashlib.sha256(token.encode()).hexdigest()})
+        link_id=hashlib.sha256(token.encode()).hexdigest()
+        grant=await db.private_document_share_links.find_one({'_id':link_id})
         if not grant or _date(grant['expires_at'])<=datetime.now(timezone.utc):raise hdocs.HTTPException(404,'Shared document unavailable')
         sharer=await db.users.find_one({'id':grant['shared_by']})
         if not sharer or sharer.get('disabled') or sharer.get('deleted_at') or sharer.get('account_status') in {'suspended','disabled','deleted'}:raise hdocs.HTTPException(404,'Shared document unavailable')
@@ -200,6 +206,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row=await hdocs.document_for_read(db,horse,grant['document_id'])
         if row.get('status') not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:raise hdocs.HTTPException(404,'Shared document unavailable')
         metadata,content=await raw_file(db,row['private_draft_id'],row['private_attachment_id'])
+        # FF-31-R006: every use of a share link is audited. The reader has no account, so the row names the link (a
+        # prefix of its stored hash, never the token), who shared it, and the request's address and user agent.
+        await audit.record(action='horse.document.shared_read',user=None,request=request,barn_id=row.get('barn_id'),resource_type='horse_document',resource_id=row.get('id'),metadata={'horse_id':grant['horse_id'],'shared_by':grant['shared_by'],'link_id':link_id[:16]})
         return Response(content,media_type=metadata['type'],headers={'Cache-Control':'no-store, private','Referrer-Policy':'no-referrer','Content-Disposition':"attachment; filename*=UTF-8''"+quote(metadata['name'])})
 
     # ---- G1 WS-E documents (ES-FEAT-DOCUMENTS-006, -009, -010, -011) ----

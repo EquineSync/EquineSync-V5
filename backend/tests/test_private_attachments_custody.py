@@ -199,6 +199,11 @@ def test_document_attach_is_byte_bound_reconciles_lost_receipt_and_sharing_revok
         assert await db.horse_documents.count_documents({'recovery_request_id':'attach-request'})==1   # the reconcile made no second
         share=await c.post(f'/api/horses/horse/documents/{docid}/share');assert share.status_code==200,share.text
         url=share.json()['url'];assert (await c.get(url)).content==b'%PDF private original file'
+        # FF-31-R006: the link's use is audited, naming the link by a hash prefix and never by its token.
+        used=[call.kwargs for call in routes.audit.record.await_args_list if call.kwargs.get('action')=='horse.document.shared_read']
+        assert len(used)==1 and used[0]['user'] is None and used[0]['resource_id']==docid and used[0]['barn_id']=='barn'
+        assert used[0]['metadata']['shared_by']==actor['id'] and len(used[0]['metadata']['link_id'])==16
+        assert url.rsplit('/',1)[1] not in str(used[0]['metadata'])
         assert url.rsplit('/',1)[1] not in str(await db.private_document_share_links.find().to_list(10))
         await db.horse_documents.update_one({'id':docid},{'$set':{'status':'revoked'}})
         assert (await c.get(url)).status_code in {404,409}
