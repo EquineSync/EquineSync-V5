@@ -40,6 +40,9 @@ GUARDIAN_NEVER_MINOR = "guardian_never_minor"
 # Founder, 8 Nov 22:29Z (item 2, #1187): an owner may undo a removal they made on a horse (core/horse_ledger_grants.py
 # undo_removal; the owner's access panel shows "undo removal" on an approved one).
 REMOVAL_UNDO = "removal_undo"
+# Founder, 9 Nov 01:54Z (14d): the owner sees who recorded each clinical entry, with their role and organisation at
+# the time, including entries recorded at a barn the horse has left (core/authorship.py).
+HISTORICAL_ATTRIBUTION = "historical_attribution"
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

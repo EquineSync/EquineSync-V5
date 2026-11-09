@@ -1,0 +1,184 @@
+"""Founder 14d (9 Nov 2026): the owner sees who recorded each clinical entry, with their role and organisation at the
+time, including entries recorded at a barn the horse has left. New-barn staff, a manager's owner preview, providers and
+ledger shares keep today's hiding. Behind ``historical_attribution`` (off): with it off the owner's page is as before.
+
+Real app and Mongo. The move is the shared copy step (core/horse_moves.carry_health_history) a facility move and a sale
+both run.
+"""
+from __future__ import annotations
+
+import asyncio
+import os
+from pathlib import Path
+
+import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
+
+from core import authorship
+from core import horse_ledger_grants as hlg
+from core import horse_moves
+from core.auth import create_token
+from test_c103_minor_owner_writes import BARN, _headers, _seed
+
+NEW_BARN = "barn_c103_b"
+OLD_ROWS = {
+    "medications": {"id": "med_old", "name": "Bute", "dosage": "1 g", "frequency": "daily"},
+    "vet_records": {"id": "vet_old", "type": "exam", "title": "Lameness exam", "date": "2026-10-01"},
+    "injuries": {"id": "inj_old", "title": "Heel cut", "status": "active"},
+}
+AUTHOR = {"created_by_user_id": "manager", "created_by_name": "Mia Manager", "created_by_role": "barn_manager",
+          "created_by_org": "C103"}
+
+
+def _at(uid, role, barn):
+    return {"Authorization": f"Bearer {create_token(uid, role, barn)}"}
+
+
+def _motor(db, work):
+    async def run():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await work(mongo[db.name])
+        finally:
+            mongo.close()
+    return asyncio.run(run())
+
+
+def _move(db):
+    """The old barn recorded three entries; the horse and its owner go to the new barn, which gets the cleaned copies."""
+    for name, row in OLD_ROWS.items():
+        db[name].insert_one({**row, "horse_id": "h_adult", "barn_id": BARN, "created_at": "2026-10-01T10:00:00+00:00",
+                             **AUTHOR})
+    carried = _motor(db, lambda m: horse_moves.carry_health_history(m, "h_adult", BARN, NEW_BARN,
+                                                                    now="2026-11-01T00:00:00+00:00", stamp={}))
+    assert carried == {"medications": 1, "vet_records": 1, "farrier_history": 0, "injuries": 1, "wellness": 0}
+    db.horses.update_one({"id": "h_adult"}, {"$set": {"barn_id": NEW_BARN}})
+    db.users.update_one({"id": "adult"}, {"$set": {"barn_id": NEW_BARN}})
+    db.users.insert_one({"id": "new_manager", "email": "new-manager@example.com", "full_name": "Nell New",
+                         "role": "barn_manager", "barn_id": NEW_BARN, "email_verified": True,
+                         "account_status": "active", "role_status": "active"})
+
+
+def _owner_health(client):
+    page = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_at("adult", "horse_owner", NEW_BARN))
+    assert page.status_code == 200, page.text
+    health = page.json()["visible_sections"]["health"]
+    return page, [*health["medications"], *health["vet_records_recent"], *health["injuries_active"]]
+
+
+@pytest.mark.parametrize("url,collection,body", [
+    ("/api/medications", "medications", {"name": "Bute", "dosage": "1 g", "frequency": "daily"}),
+    ("/api/vet-records", "vet_records", {"type": "vaccination", "title": "Spring vaccines", "date": "2026-11-01"}),
+    ("/api/injuries", "injuries", {"title": "Heel cut"}),
+])
+def test_a_new_clinical_row_records_the_authors_role_and_barn_then(client, isolated_app_database, url, collection, body):
+    db = isolated_app_database
+    _seed(db, client)
+    db.users.update_one({"id": "manager"}, {"$set": {"full_name": "Mia Manager"}})
+    made = client.post(url, headers=_headers("manager", "barn_manager"), json={"horse_id": "h_adult", **body})
+    assert made.status_code == 200, made.text
+    row = db[collection].find_one({"id": made.json()["id"]}, {"_id": 0})
+    assert {k: row.get(k) for k in authorship.AUTHOR_FIELDS} == AUTHOR
+
+
+def test_a_move_copies_no_author_and_keeps_it_for_the_owner(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    _move(db)
+    for name in OLD_ROWS:
+        copy = db[name].find_one({"horse_id": "h_adult", "barn_id": NEW_BARN}, {"_id": 0})
+        assert copy["carried_origin_id"] == OLD_ROWS[name]["id"]
+        assert not set(authorship.AUTHOR_FIELDS) & set(copy), copy
+    kept = {k["collection"]: k for k in db[authorship.AUTHORS].find({"horse_id": "h_adult"}, {"_id": 0})}
+    assert set(kept) == set(OLD_ROWS)
+    assert all({f: k[f] for f in authorship.AUTHOR_FIELDS} == AUTHOR for k in kept.values())
+
+
+def test_with_the_switch_off_the_owner_page_shows_no_attribution(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    _move(db)
+    monkeypatch.delenv("HLC_FEATURES", raising=False)
+    page, rows = _owner_health(client)
+    assert len(rows) == 3 and not any("attribution" in r for r in rows)
+    assert "Mia Manager" not in page.text
+
+
+def test_with_the_switch_on_the_owner_reads_who_recorded_it_at_the_barn_it_left(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    _move(db)
+    monkeypatch.setenv("HLC_FEATURES", authorship.FEATURE)
+    _page, rows = _owner_health(client)
+    assert len(rows) == 3
+    for row in rows:
+        assert row["attribution"] == {"name": "Mia Manager", "role": "barn_manager", "org": "C103",
+                                      "recorded_at": "2026-10-01T10:00:00+00:00"}, row
+
+
+def test_a_row_the_current_barn_recorded_reads_its_own_author(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    monkeypatch.setenv("HLC_FEATURES", authorship.FEATURE)
+    db.users.update_one({"id": "manager"}, {"$set": {"full_name": "Mia Manager"}})
+    assert client.post("/api/vet-records", headers=_headers("manager", "barn_manager"),
+                       json={"horse_id": "h_adult", "title": "Teeth", "type": "dental", "date": "2026-11-02"}).status_code == 200
+    db.vet_records.insert_one({"id": "vet_unsigned", "horse_id": "h_adult", "barn_id": BARN, "title": "Older",
+                               "date": "2026-01-01"})
+    page = client.get("/api/horse-ledger/h_adult/owner-summary", headers=_headers("adult"))
+    assert page.status_code == 200, page.text
+    rows = {r["title"]: r for r in page.json()["visible_sections"]["health"]["vet_records_recent"]}
+    assert rows["Teeth"]["attribution"]["name"] == "Mia Manager" and rows["Teeth"]["attribution"]["org"] == "C103"
+    assert rows["Older"]["attribution"] is None   # nothing recorded: no guess from today's staff
+
+
+def test_new_barn_staff_never_read_the_old_barns_authors(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db, client)
+    _move(db)
+    monkeypatch.setenv("HLC_FEATURES", authorship.FEATURE)
+    staff = _at("new_manager", "barn_manager", NEW_BARN)
+    ledger = client.get("/api/horse-ledger/h_adult", headers=staff)
+    assert ledger.status_code == 200, ledger.text
+    preview = client.get("/api/horse-ledger/h_adult/owner-summary", headers=staff)   # a manager's owner preview
+    assert preview.status_code == 200, preview.text
+    lists = [client.get(f"/api/{path}?horse_id=h_adult", headers=staff) for path in ("medications", "vet-records", "injuries")]
+    for response in (ledger, preview, *lists):
+        assert response.status_code == 200, response.text
+        assert "Mia Manager" not in response.text and "attribution" not in response.text
+
+
+def test_a_share_never_carries_the_role_or_organisation(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    assert client.post("/api/injuries", headers=_headers("manager", "barn_manager"),
+                       json={"horse_id": "h_adult", "title": "Heel cut"}).status_code == 200
+    horse = db.horses.find_one({"id": "h_adult"}, {"_id": 0})
+    shared = _motor(db, lambda m: hlg.compose_granted_view(m, horse, {"id": "g1", "category": "provider", "redactions": []}))
+    rows = shared["health"]["injuries"]
+    assert len(rows) == 1 and not set(authorship.AUTHOR_FIELDS) & set(rows[0])
+
+
+def test_a_horse_that_comes_back_keeps_the_first_author(client, isolated_app_database):
+    db = isolated_app_database
+    row = {"created_at": "2026-10-01T10:00:00+00:00", **AUTHOR}
+
+    async def twice(m):
+        await authorship.keep_for_the_owner(m, "injuries", "h_adult", "inj_old", row, now="2026-11-01")
+        await authorship.keep_for_the_owner(m, "injuries", "h_adult", "inj_old", {**row, "created_by_name": "Later"},
+                                            now="2026-12-01")
+        await authorship.keep_for_the_owner(m, "injuries", "h_adult", "inj_none", {"created_at": "x"}, now="2026-12-01")
+    _motor(db, twice)
+    kept = list(db[authorship.AUTHORS].find({}, {"_id": 0}))
+    assert len(kept) == 1 and kept[0]["created_by_name"] == "Mia Manager" and kept[0]["kept_at"] == "2026-11-01"
+
+
+def test_every_clinical_writer_takes_the_snapshot():
+    """The three care routes, the medication import and a completed vet task write the same four fields."""
+    backend = Path(__file__).resolve().parents[1]
+    care = (backend / "routes" / "care.py").read_text()
+    assert care.count('doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))') == 3
+    assert "authored_by(" not in care
+    assert 'ctx.lookups["author"] = await author_snapshot(db, user, barn_id=ctx.barn_id)' in (
+        backend / "core" / "onboarding_import_kinds.py").read_text()
+    assert "rec.update(await author_snapshot(self.db, user, barn_id=barn_id))" in (backend / "task_engine.py").read_text()

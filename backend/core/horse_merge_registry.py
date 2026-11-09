@@ -22,7 +22,8 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     **{c: ("care", ("horse_id",)) for c in (
         "medications", "injuries", "wellness", "feed_tasks", "horse_daily_check_logs",
         "horse_ledger_alerts", "care_item_instructions", "care_preparations", "care_owner_requests", "care_help_requests",
-        "horse_staff_notes", "temporary_requests", "turnout_change_requests", "stall_rest_orders")},
+        "horse_staff_notes", "temporary_requests", "turnout_change_requests", "stall_rest_orders",
+        "clinical_record_authors")},   # 14d: who recorded a carried record, kept for the owner (core/authorship.py)
     **{c: ("care", ("horse_id", "horse_ids")) for c in ("vet_records", "farrier_history")},   # a visit can name several horses
     "care_misses": ("care", ("horse_ids",)),
     "care_rehab_flags": ("care", ("horse_ids",)),

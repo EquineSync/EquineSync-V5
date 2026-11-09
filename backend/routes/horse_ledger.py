@@ -2853,6 +2853,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         vet_records = without_author(await db.vet_records.find(here, {"_id": 0}).sort("date", -1).to_list(20), keep_barn=keep)
         injuries = without_author(await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50),
                                   keep_barn=keep)
+        # 14d: the owner reads who recorded each entry, including at a barn the horse has left. A manager's preview of
+        # this page is staff at the current barn, who never read the old barn's authors.
+        from core import authorship
+        staff_preview = (user.get("role") or "").strip().lower() in {"admin", "barn_manager"}
+        if authorship.historical_attribution_on() and not staff_preview:
+            meds = await authorship.with_attribution(db, "medications", horse_id, meds)
+            vet_records = await authorship.with_attribution(db, "vet_records", horse_id, vet_records)
+            injuries = await authorship.with_attribution(db, "injuries", horse_id, injuries)
         wellness = await db.wellness.find(here, {"_id": 0}).sort("created_at", -1).to_list(10)
         visible_sections = {
             "identity": _build_identity(horse, False),

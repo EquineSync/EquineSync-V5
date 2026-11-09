@@ -27,6 +27,7 @@ from core.provider_access import (
     require_provider_horse_access,
 )
 from core.schedule_conflict import classify_schedule_conflict
+from core.authorship import AUTHOR_FIELDS, author_snapshot  # FF-06-R008 and 14d: who recorded it, as they were then
 from core.horse_scope import care_read_filter, fenced_horse_ids, horse_read_filter
 from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
 from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
@@ -168,15 +169,6 @@ class FeedTaskIn(BaseModel):
     instructions: Optional[str] = None
     completed: bool = False
     completed_by: Optional[str] = None
-
-
-AUTHOR_FIELDS = ("created_by_user_id", "created_by_name")
-
-
-def authored_by(user: Dict[str, Any]) -> Dict[str, Any]:
-    """FF-06-R008: who recorded a clinical entry, from the signed-in account, so authorship can be shown and protected.
-    New rows only: rows written before this carry none, and backfilling them is the founder's decision."""
-    return {"created_by_user_id": user.get("id"), "created_by_name": user.get("full_name") or None}
 
 
 def without_author(rows: List[Dict[str, Any]], *, keep_barn: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -529,8 +521,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         horse = await _require_horse(user, body.horse_id)
         doc = body.model_dump()
         doc["dosage"] = _validate_medication_dosage(doc.get("dosage"))
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), **authored_by(user)})
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
+        doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
         await db.medications.insert_one(doc)
         return clean(doc)
 
@@ -821,8 +814,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         _reject_provider_care_write(user)
         horse = await _require_horse(user, body.horse_id)
         doc = body.model_dump()
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), **authored_by(user)})
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
+        doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
         await db.vet_records.insert_one(doc)
         return clean(doc)
 
@@ -859,8 +853,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         _reject_provider_care_write(user)
         horse = await _require_horse(user, body.horse_id)
         doc = body.model_dump()
-        doc.update({"id": new_id(), "created_at": _iso(_now_utc()), **authored_by(user)})
+        doc.update({"id": new_id(), "created_at": _iso(_now_utc())})
         doc["barn_id"] = horse.get("barn_id") if is_provider_user(user) else stamp_barn(user, doc)["barn_id"]
+        doc.update(await author_snapshot(db, user, barn_id=doc["barn_id"]))
         await db.injuries.insert_one(doc)
         return clean(doc)
 

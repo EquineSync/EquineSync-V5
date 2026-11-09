@@ -37,6 +37,7 @@ from fastapi import HTTPException
 from core import transition_editor_commands as te
 
 from core import barn_joining, barn_scope
+from core import authorship
 from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, SOURCE_USERS_MIRROR,
                                       backfill_account_memberships_from_users, upsert_invite_membership)
 from core.leasee_grants import may_write_as_owner, owner_guardians, refuse_a_minor
@@ -430,6 +431,8 @@ async def carry_health_history(db, horse_id: str, source: str, destination: str,
             new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
                         "created_at": old.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
             await db[name].insert_one(new)
+            # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py).
+            await authorship.keep_for_the_owner(db, name, horse_id, origin, old, now=now)
             copied += 1
         carried[name] = copied
     return carried

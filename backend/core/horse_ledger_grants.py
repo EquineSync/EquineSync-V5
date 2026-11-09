@@ -559,7 +559,7 @@ def _identity(horse: Dict[str, Any]) -> Dict[str, Any]:
 
 # FF-06-R008: who at the barn recorded a clinical entry is the barn's own record, not part of a share, which keeps a
 # reviewed projection's shape as it was.
-_NOT_SHARED = {"created_by_user_id": 0, "created_by_name": 0}
+_NOT_SHARED = {"created_by_user_id": 0, "created_by_name": 0, "created_by_role": 0, "created_by_org": 0}
 
 
 async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, Any], *,
