@@ -77,7 +77,7 @@ def test_a_recommendation_makes_one_order_however_often_it_is_retried(client, is
     db = isolated_app_database
     _seed(db, client)
     first, again = _run(db, (MANAGER, _order()), (MANAGER, _order(dosage="2 g")))
-    assert first["source"] == SOURCE and first["created_by_user_id"] == "manager"
+    assert first["source"] == SOURCE and first["created_by_user_id"] == "manager" and first["barn_id"] == BARN
     assert again == first   # the stored order, not the retry's fields
     assert db.medications.count_documents({}) == 1
     assert len(_audits(db)) == 1 and _audits(db)[0]["metadata"]["source_id"] == "rec-1"
@@ -99,6 +99,7 @@ def test_retries_at_the_same_moment_still_make_one_order(client, isolated_app_da
     made = asyncio.run(together())
     assert len({row["id"] for row in made}) == 1
     assert db.medications.count_documents({}) == 1
+    assert len(_audits(db)) == 1 and db.medication_logs.count_documents({}) == 0   # the losers wrote nothing
 
 
 def test_one_recommendation_never_orders_for_a_second_horse(client, isolated_app_database):
@@ -106,6 +107,15 @@ def test_one_recommendation_never_orders_for_a_second_horse(client, isolated_app
     _seed(db, client)
     _first, other = _run(db, (MANAGER, _order()), (MANAGER, _order(horse="h_minor")))
     assert (other.status_code, other.detail) == (409, "This recommendation already made a medication order for another horse")
+    assert db.medications.count_documents({}) == 1
+
+
+def test_a_retry_after_the_horse_moved_never_hands_over_the_old_barns_order(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    db.medications.insert_one({"id": "old", "horse_id": "h_adult", "barn_id": "barn_c103_b", **ORDER, "source": SOURCE})
+    (refused,) = _run(db, (MANAGER, _order()))
+    assert (refused.status_code, refused.detail) == (409, "This recommendation already made a medication order in another barn")
     assert db.medications.count_documents({}) == 1
 
 

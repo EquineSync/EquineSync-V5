@@ -17,7 +17,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ValidationError
 from pymongo.errors import DuplicateKeyError
 
-from core import audit, barn_scope
+from core import audit, barn_scope, refusal_detail
 from core.authorship import author_snapshot, strip_snapshot
 from core.helpers import clean, new_id
 from core.horse_scope import horse_read_filter
@@ -69,7 +69,7 @@ def _order_body(horse_id: str, fields: Dict[str, Any]) -> MedicationIn:
     try:
         return MedicationIn(horse_id=horse_id, **fields)
     except ValidationError as error:
-        first = error.errors()[0]
+        first = refusal_detail.detail(error.errors())[0]   # never the refused value itself
         field = first["loc"][0] if first.get("loc") else "order"
         if first.get("type") == "missing":
             raise HTTPException(422, f"Medication {field} is required")
@@ -101,12 +101,14 @@ async def ensure_source_index(db) -> None:
     _source_index_ready.add(key)
 
 
-async def _existing_for(db, source: Dict[str, str], horse_id: str) -> Optional[Dict[str, Any]]:
+async def _existing_for(db, source: Dict[str, str], horse_id: str, barn_id: str) -> Optional[Dict[str, Any]]:
     row = await db.medications.find_one({"source.kind": source["kind"], "source.id": source["id"]}, {"_id": 0})
     if row is None:
         return None
     if row.get("horse_id") != horse_id:
         raise HTTPException(409, "This recommendation already made a medication order for another horse")
+    if row.get("barn_id") != barn_id:   # the horse moved since: the old barn's order stays the old barn's
+        raise HTTPException(409, "This recommendation already made a medication order in another barn")
     return strip_snapshot(clean(row))
 
 
@@ -129,7 +131,7 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
     doc["dosage"] = validate_dosage(doc.get("dosage"))
     if checked_source:
         await ensure_source_index(db)
-        existing = await _existing_for(db, checked_source, horse_id)
+        existing = await _existing_for(db, checked_source, horse_id, resolve_barn_id(actor))
         if existing is not None:
             return existing
         doc["source"] = checked_source
@@ -141,7 +143,7 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
     except DuplicateKeyError:
         if not checked_source:
             raise
-        existing = await _existing_for(db, checked_source, horse_id)   # a concurrent retry made it first
+        existing = await _existing_for(db, checked_source, horse_id, doc["barn_id"])   # a concurrent retry made it first
         if existing is None:
             raise
         return existing
