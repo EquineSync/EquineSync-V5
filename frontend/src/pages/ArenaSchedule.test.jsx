@@ -252,8 +252,11 @@ test("an older load answering last never replaces the newer rows", async () => {
 });
 
 
-test("a board whose bookings couldn't be read hides every row and its actions, says why in words, and returns once a read succeeds", async () => {
-  // The version may already be read; with the rows missing, nothing is offered against them.
+test("bookings read, then a refresh that fails: the rows and their actions are gone, the reason is in words, and they return on the next read", async () => {
+  serve({ blocks: [BLOCK] });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  expect(await screen.findByRole("button", { name: "Archive" })).toBeEnabled();
+  // The editor's version may already be read again; the rows are not, so nothing is offered against them.
   api.get.mockImplementation((url) => {
     if (url === "/feature-modules/arena-schedule") {
       return Promise.reject({ response: { status: 503, data: { detail: { code: "unavailable", message: "Bookings are briefly unavailable." } } } });
@@ -261,14 +264,24 @@ test("a board whose bookings couldn't be read hides every row and its actions, s
     if (url === "/arena-schedule-share") return Promise.resolve({ data: { share: {}, blocks: [] } });
     return Promise.resolve({ data: [] });
   });
-  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
   expect(await screen.findByText("Arena schedule unavailable")).toBeInTheDocument();
-  expect(screen.getByText("Bookings are briefly unavailable.")).toBeInTheDocument();
-  expect(screen.getByTestId("arena-load-error")).toHaveTextContent("Nothing here can be changed until the bookings load. Use Refresh to try again.");
+  expect(screen.getByText("Bookings are briefly unavailable.")).toBeInTheDocument();  // a structured reason, read for its words
+  expect(screen.getByTestId("arena-load-error")).toHaveTextContent("The bookings, and the actions on them, are hidden until the board loads. Use Refresh to try again.");
+  expect(screen.queryByText("Lesson block")).toBeNull();
   for (const name of ["Archive", "Reserve", "Maintenance"]) expect(screen.queryByRole("button", { name })).toBeNull();
-  expect(mockExecute).not.toHaveBeenCalled();
   serve({ blocks: [BLOCK] });
   fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
   expect(await screen.findByRole("button", { name: "Archive" })).toBeEnabled();
+  expect(screen.queryByTestId("arena-load-error")).toBeNull();
+});
+
+test("an owner reading a board the barn hasn't published gets the server's reason, not a retry they can't use", async () => {
+  mockUser.role = "horse_owner";
+  api.get.mockImplementation((url) => url === "/arena-schedule-share"
+    ? Promise.reject({ response: { status: 403, data: { detail: "Arena schedule sharing is not enabled" } } })
+    : Promise.resolve({ data: [] }));
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  expect(await screen.findByText("Arena schedule sharing is not enabled")).toBeInTheDocument();
   expect(screen.queryByTestId("arena-load-error")).toBeNull();
 });

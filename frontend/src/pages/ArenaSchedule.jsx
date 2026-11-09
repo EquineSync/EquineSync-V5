@@ -287,8 +287,10 @@ export default function ArenaSchedule() {
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Arena schedule unavailable</div>
             <div className="text-[13px] text-equine-inkMuted">{error}</div>
-            {/* The rows and their actions are not shown: none is offered against a list that was not read. */}
-            <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="arena-load-error">Nothing here can be changed until the bookings load. Use Refresh to try again.</div>
+            {/* The rows and their actions are not shown, so none is offered against a list that was not read. Other
+                header actions (Add block, sharing) write on their own and are not affected. Said only to managers:
+                an owner reading an unpublished board gets the server's reason, and Refresh would not help. */}
+            {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="arena-load-error">The bookings, and the actions on them, are hidden until the board loads. Use Refresh to try again.</div>}
           </div>
         </Card>
       ) : (

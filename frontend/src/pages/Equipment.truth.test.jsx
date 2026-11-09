@@ -144,20 +144,24 @@ test("someone who cannot change the condition sees no condition buttons", async 
   }
 });
 
-test("a list that couldn't be read hides every item and its actions, says why in words, and returns once a read succeeds", async () => {
-  // A structured reason is read for its message: rendering the object itself would crash the page.
-  const failing = (url) => url === "/feature-modules/equipment"
-    ? Promise.reject({ response: { status: 503, data: { detail: { code: "unavailable", message: "Equipment is briefly unavailable." } } } })
-    : Promise.resolve({ data: {} });
-  api.get.mockImplementation(failing);
+test("items read, then a refresh that fails: the items, their actions and the counts are gone, the reason is in words, and they return", async () => {
+  const items = (url) => Promise.resolve({ data: url === "/feature-modules/equipment"
+    ? { records: [{ id: "e1", data: { name: "Saddle", category: "tack", condition: "good" } }] } : {} });
+  api.get.mockImplementation(items);
   render(<MemoryRouter><Equipment /></MemoryRouter>);
+  expect(await screen.findByTestId("equipment-card-e1")).toBeInTheDocument();
+  expect(screen.getByTestId("equipment-condition-summary")).toBeInTheDocument();
+  api.get.mockImplementation((url) => url === "/feature-modules/equipment"
+    ? Promise.reject({ response: { status: 503, data: { detail: { code: "unavailable", message: "Equipment is briefly unavailable." } } } })
+    : Promise.resolve({ data: {} }));
+  await act(async () => { screen.getByTestId("equipment-refresh").click(); });
   expect(await screen.findByText("Equipment unavailable")).toBeInTheDocument();
-  expect(screen.getByText("Equipment is briefly unavailable.")).toBeInTheDocument();
-  expect(screen.getByTestId("equipment-load-error")).toHaveTextContent("Nothing here can be changed until the list loads. Use Refresh to try again.");
+  expect(screen.getByText("Equipment is briefly unavailable.")).toBeInTheDocument();  // a structured reason, read for its words
+  expect(screen.getByTestId("equipment-load-error")).toHaveTextContent("The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.");
   expect(screen.queryByTestId("equipment-card-e1")).toBeNull();
   expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
-  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/feature-modules/equipment"
-    ? { records: [{ id: "e1", data: { name: "Saddle", category: "tack", condition: "good" } }] } : {} }));
+  expect(screen.queryByTestId("equipment-condition-summary")).toBeNull();  // counts from the old list would be stale
+  api.get.mockImplementation(items);
   await act(async () => { screen.getByTestId("equipment-refresh").click(); });
   expect(await screen.findByTestId("equipment-card-e1")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();

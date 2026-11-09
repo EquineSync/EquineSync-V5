@@ -190,7 +190,9 @@ export default function Equipment() {
         }
       />
 
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
+      {/* The counts come from the list, so with the list unavailable they would read 0, or stay from an older read. */}
+      {!error && (<>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6" data-testid="equipment-condition-summary">
         {CONDITIONS.map((condition) => (
           <Card key={condition} hover={false} className="p-4">
             <div className="label-eyebrow-muted mb-2 capitalize">{condition}</div>
@@ -206,6 +208,7 @@ export default function Equipment() {
           {unrecorded} {unrecorded === 1 ? "item has" : "items have"} no condition recorded.
         </p>
       )}
+      </>)}
 
       <TackLoansCard />
       <ClientTackKeptHere />
@@ -250,8 +253,9 @@ export default function Equipment() {
             <AlertTriangle className="w-6 h-6 mx-auto text-equine-clay mb-3" />
             <div className="text-equine-ink mb-2">Equipment unavailable</div>
             <div className="text-[13px] text-equine-inkMuted">{error}</div>
-            {/* The rows and their actions are not shown: none is offered against a list that was not read. */}
-            <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="equipment-load-error">Nothing here can be changed until the list loads. Use Refresh to try again.</div>
+            {/* The items and their actions are not shown, so none is offered against a list that was not read. Add item
+                and the lending card write on their own and are not affected. Said only to managers. */}
+            {canManage && <div className="text-[13px] text-equine-inkMuted mt-1" data-testid="equipment-load-error">The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.</div>}
           </div>
         </Card>
       ) : records.length === 0 ? (
