@@ -80,3 +80,26 @@ test("a read that fails for another reason says so and can be tried again", asyn
   fireEvent.click(screen.getByText("Try again"));
   expect(await screen.findByRole("heading", { name: "Bella" })).toBeInTheDocument();
 });
+
+// Founder 14a (Providers Phase 1b): with visit_attribution on the server sends "provider_visits", and each visit and
+// note names who made it and their practice; without it there is no such section, and the page shows none.
+test("a share shows provider visits only when sent, each naming who made it and their practice", async () => {
+  api.get.mockResolvedValue({ data: { ...VIEW,
+    provider_visits: [{ id: "e1", completed_at: "2026-11-01", category: "vet", follow_up_due: "2026-12-01",
+                        attribution: { name: "Dr Rowe", practice: null } }],
+    provider_visit_notes: [{ id: "n1", title: "Lameness check", created_at: "2026-11-02",
+                             attribution: { name: null, practice: "Hill Vets" } }] } });
+  mount();
+  const visits = await screen.findByTestId("ledger-view-provider-visits");
+  expect(visits).toHaveTextContent("Vet");
+  expect(visits).toHaveTextContent("follow up by 2026-12-01");
+  expect(visits).toHaveTextContent("Dr Rowe · Practice not recorded");
+  expect(screen.getByTestId("ledger-view-provider-visit-notes")).toHaveTextContent("Provider not recorded · Hill Vets");
+});
+
+test("without the switch there is no provider visits section", async () => {
+  api.get.mockResolvedValue({ data: VIEW });
+  mount();
+  await screen.findByTestId("ledger-view-provider-visit-notes");
+  expect(screen.queryByTestId("ledger-view-provider-visits")).toBeNull();
+});

@@ -3,9 +3,11 @@
 A new medication, vet record or injury stores the author's id and name (FF-06-R008), their role, and the organisation
 they recorded it for (the barn's name at the time). A provider's row uses the same shape with its practice as the
 organisation (``org_name``). They are written whether or not the switch is on, so an entry made while it is off keeps
-its history. The role and organisation are read by the owner side only, with the switch on: every other read that
-returns these rows whole strips them (``without_snapshot``; routes/care.py ``without_author`` and the list and create
-routes).
+its history. On clinical rows the role and organisation are read by the owner side only, with the switch on: every
+other read that returns these rows whole strips them (``without_snapshot``; routes/care.py ``without_author`` and the
+list and create routes). Provider visit rows and visit notes are different (founder 14a; lead, 9 Nov 2026): every
+authorized reader of the visit sees its provider's name and practice, behind PROVIDER_FEATURES=visit_attribution
+(``provider_visits.attribution``), and never the role or account id.
 
 When a horse moves or is sold, the copy its new barn receives carries no author (``horse_moves.CARRIED_FIELDS``):
 that barn's staff never read who at the old barn recorded it. The author goes instead to ``AUTHORS``, keyed by the
