@@ -66,7 +66,7 @@ function ContactRestrictionEditor({ className, studentId, onSelect }) {
     catch { toast.error("Could not withdraw"); }
   };
 
-  const input = "w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[13px] text-equine-silver placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none";
+  const input = "w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[13px] text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none";
 
   return (
     <Card hover={false} className={`mb-10 ${className}`} data-testid="guardian-contact-restrictions">
