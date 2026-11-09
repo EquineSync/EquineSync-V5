@@ -465,7 +465,7 @@
   .input-field::placeholder { color: var(--ink-soft); }
   /* `input-luxe` (86 fields) and `input` (120) were used before any stylesheet defined them, so they drew with no
      border or padding. They match the Tailwind-styled fields: hairline border, rounded-lg, ink value, inkMuted
-     placeholder. Width and margins stay with each caller. */
+     placeholder. Width and margins stay with each caller; a utility a caller adds (border, padding) wins over this. */
   .input-luxe, .input {
     @apply rounded-lg px-3 py-2.5 border border-equine-hairline bg-white text-equine-ink placeholder:text-equine-inkMuted outline-none transition-colors duration-200;
   }
