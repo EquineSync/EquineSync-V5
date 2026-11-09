@@ -170,6 +170,15 @@ def test_the_screens_fixture_is_what_the_routes_return(world, monkeypatch):
     assert ledger.status_code == 200, ledger.text
     captured["ledger_history"] = ledger.json()
     assert any((row.get("shared_words") or {}).get("notes") == "Sound at the trot." for row in ledger.json()["items"])
+    # Founder 14a: with visit_attribution on, the same two screens read who made each visit and their practice.
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,service_closure,word_sharing,succession,dormancy,"
+                                            "visit_attribution")
+    captured["owner_visits_attributed"] = client.get("/api/horses/pvs-h1/provider-visits", headers=h(OWNER)).json()
+    assert all("attribution" in row for row in captured["owner_visits_attributed"]["items"])
+    captured["ledger_history_attributed"] = client.get("/api/horse-ledger/pvs-h1/history", headers=h(MANAGER),
+                                                       params={"limit": 50}).json()
+    assert any("attribution" in row for row in captured["ledger_history_attributed"]["items"])
+    monkeypatch.setenv("PROVIDER_FEATURES", "visit_requests,provider_visits,service_closure,word_sharing,succession,dormancy")
     earlier = plan(client, "Comet's check", {"mode": "day", "day": later(days=-4)[:10]}, ("pvs-h2",))   # what the successor will read
     assert client.post(f"/api/service-provider/visits/{earlier['id']}/results", headers=h(VET), json={
         "horse_id": "pvs-h2", "outcome": "completed", "service_performed": "Teeth checked", "notes": "All fine.",

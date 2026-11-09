@@ -40,6 +40,7 @@ import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import { useAuth } from "../context/AuthContext";
 import useProtectedDraft from "../hooks/useProtectedDraft";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
+import { visitBy } from "../lib/visitAttribution";
 
 const SECTION_LABELS = {
   feeding:           "Feeding",
@@ -2092,7 +2093,7 @@ export function HistorySection({ horseId }) {
                   : it.entry_type === "alert"
                   ? `${ALERT_TYPE_LABELS[it.alert_type] || it.alert_type} · ${SEVERITY_LABELS[it.severity] || it.severity} · ${it.status}`
                   : it.entry_type === "provider_visit"
-                  ? [it.provider_name, it.category, (it.services || []).join(", "),
+                  ? [visitBy(it), it.category, (it.services || []).join(", "),
                      it.follow_up?.due_date ? `Follow up by ${it.follow_up.due_date}` : ""].filter(Boolean).join(" · ")
                   : `${it.section}.${it.action}`}
               </span>
