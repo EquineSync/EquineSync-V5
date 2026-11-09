@@ -58,11 +58,11 @@ export default function MessageOutcomes({ messageId, requestContext, testId }) {
                     {": "}{IN_APP[row.in_app] || row.in_app}
                     {row.notice && ` · ${NOTICE[row.notice] || row.notice}`}
                     {row.acknowledged_at ? ` · Acknowledged ${fmtDate(row.acknowledged_at)}` : row.in_app === "available" ? " · Not yet acknowledged" : ""}
-                    {(row.actions || []).map((action) => <div key={action} className="text-equine-platinum/70">{action}</div>)}
+                    {(row.actions || []).map((action) => <div key={action} className="text-equine-inkMuted">{action}</div>)}
                   </li>
                 ))}
               </ul>
-              <p className="text-equine-platinum/60">{view.channels_note}</p>
+              <p className="text-equine-inkMuted">{view.channels_note}</p>
             </>
           )}
         </div>

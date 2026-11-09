@@ -76,19 +76,19 @@ export default function EmergencyContacts() {
 
       <Card hover={false} className="mb-6 p-4">
         <div className="relative">
-          <Search className="w-4 h-4 text-equine-inkSoft absolute left-3 top-1/2 -translate-y-1/2" />
+          <Search className="w-4 h-4 text-equine-inkMuted absolute left-3 top-1/2 -translate-y-1/2" />
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="Search name, horse, relationship, phone, notes…"
-            className="w-full bg-equine-soft border border-equine-hairline rounded-xl pl-9 pr-3 py-2.5 text-equine-ink outline-none focus:border-equine-lilac"
+            className="w-full bg-equine-soft border border-equine-hairline rounded-xl pl-9 pr-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
             data-testid="emergency-search"
           />
         </div>
       </Card>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading emergency contacts…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading emergency contacts…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -101,13 +101,13 @@ export default function EmergencyContacts() {
         <Empty>
           <ShieldAlert strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No emergency contacts</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add a contact, phone number, and horse association.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add a contact, phone number, and horse association.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="emergency-empty-add">
             <Plus className="w-4 h-4" /> Add first contact
           </button>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">No contacts match this search.</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">No contacts match this search.</div></Card>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-5">
           {filtered.map((record) => {
@@ -121,12 +121,12 @@ export default function EmergencyContacts() {
                   </div>
                   <StatusPill tone={Number(data.priority) === 1 ? "critical" : "warning"}>priority {data.priority || "—"}</StatusPill>
                 </div>
-                <a href={`tel:${data.phone || ""}`} className="inline-flex items-center gap-2 text-equine-navy hover:text-equine-lilac text-[14px] mb-3">
+                <a href={`tel:${data.phone || ""}`} className="inline-flex items-center gap-2 text-equine-navy hover:underline text-[14px] mb-3">
                   <PhoneCall className="w-4 h-4" /> {data.phone}
                 </a>
                 {data.notes && <div className="text-[13px] text-equine-inkMuted leading-relaxed">{data.notes}</div>}
                 <div className="hairline mt-4 pt-3 flex items-center justify-between gap-3">
-                  <span className="text-[11px] text-equine-inkSoft truncate">{record.id}</span>
+                  <span className="text-[11px] text-equine-inkMuted truncate">{record.id}</span>
                   <button type="button" onClick={() => archiveRecord(record)} className="text-[12px] text-equine-clay hover:text-equine-ink">
                     Archive
                   </button>

@@ -215,7 +215,7 @@ function NotificationsWorkspace() {
         >
           <div className="flex items-center justify-between px-4 py-3 border-b border-equine-hairline">
             <div className="flex items-center gap-2">
-              <Inbox className="w-3.5 h-3.5 text-equine-inkSoft" />
+              <Inbox className="w-3.5 h-3.5 text-equine-inkMuted" />
               <span className="text-[12px] uppercase tracking-[0.22em] text-equine-inkMuted font-semibold">
                 Inbox
               </span>
@@ -254,10 +254,10 @@ function NotificationsWorkspace() {
               >
                 <div className="px-4 pt-3 pb-2 flex items-center gap-2">
                   <MessageSquare className="w-3.5 h-3.5 text-equine-lavender" />
-                  <span className="text-[10.5px] uppercase tracking-[0.22em] text-equine-lavender font-semibold">
+                  <span className="text-[10.5px] uppercase tracking-[0.22em] text-equine-ink font-semibold">
                     Pending requests
                   </span>
-                  <span className="text-[11px] text-equine-inkSoft">{pending.length}</span>
+                  <span className="text-[11px] text-equine-inkMuted">{pending.length}</span>
                 </div>
                 {pending.map((sr) => {
                   const isExpanded = declineVisible && declineFor === sr.id;
@@ -271,7 +271,7 @@ function NotificationsWorkspace() {
                       className="px-4 py-3 hairline"
                     >
                       <div className="text-[13px] text-equine-ink leading-snug">
-                        <span className="text-equine-lavender">
+                        <span className="font-semibold">
                           {REQUEST_TYPE_LABEL[sr.type] || sr.type.replace("_", " ")}
                         </span>
                         {sr.horse_name && ` · ${sr.horse_name}`}
@@ -282,18 +282,18 @@ function NotificationsWorkspace() {
                         </div>
                       )}
                       {sr.type === "arena_use" && (
-                        <div className="text-[12px] text-equine-inkSoft mt-1 leading-relaxed">
+                        <div className="text-[12px] text-equine-inkMuted mt-1 leading-relaxed">
                           {sr.arena_name || "Arena"} · {sr.requested_date || "Date TBD"} {sr.requested_time || ""} · {(sr.rental_duration || "duration").replace(/_/g, " ")}
                         </div>
                       )}
-                      <div className="text-[10.5px] text-equine-inkSoft mt-1">
+                      <div className="text-[10.5px] text-equine-inkMuted mt-1">
                         {sr.requester_name} · {fmtDate(sr.created_at)}
                       </div>
                       <div
                         className="mt-2 rounded-md border border-equine-hairline bg-equine-soft/60 px-2.5 py-2"
                         data-testid={`pending-decision-state-${sr.id}`}
                       >
-                        <div className="text-[10px] uppercase tracking-[0.18em] text-equine-inkSoft font-semibold">
+                        <div className="text-[10px] uppercase tracking-[0.18em] text-equine-inkMuted font-semibold">
                           Decision State · {decision.label}
                         </div>
                         <div className="text-[11.5px] text-equine-inkMuted mt-1 leading-relaxed">
@@ -329,7 +329,7 @@ function NotificationsWorkspace() {
                             placeholder="Optional note for the owner (e.g. 'farrier already booked Thursday')"
                             data-testid={`pending-decline-reason-${sr.id}`}
                             rows={2}
-                            className="w-full bg-equine-soft border border-equine-graphite/50 rounded-md px-2.5 py-2 text-[12.5px] text-equine-ink focus:border-equine-lilac outline-none resize-y"
+                            className="w-full bg-equine-soft border border-equine-graphite/50 rounded-md px-2.5 py-2 text-[12.5px] text-equine-ink placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none resize-y"
                           />
                           <div className="flex items-center justify-end gap-2">
                             <button
@@ -359,9 +359,9 @@ function NotificationsWorkspace() {
 
             {/* Inbox — task-event notifications */}
             {listLoading ? (
-              <div className="py-10 text-center text-[12.5px] text-equine-inkSoft" data-testid="notifications-loading">Loading…</div>
+              <div className="py-10 text-center text-[12.5px] text-equine-inkMuted" data-testid="notifications-loading">Loading…</div>
             ) : listed.length === 0 && (!canDecide || view === "unread" || pending.length === 0) ? (
-              <div className="py-10 text-center text-[12.5px] text-equine-inkSoft" data-testid="notifications-empty">
+              <div className="py-10 text-center text-[12.5px] text-equine-inkMuted" data-testid="notifications-empty">
                 {VIEWS.find((v) => v.id === view).empty}
               </div>
             ) : (
@@ -382,10 +382,10 @@ function NotificationsWorkspace() {
                     <div className="flex-1 min-w-0">
                       <div className="text-[13px] text-equine-ink leading-snug">{n.summary}</div>
                       {n.action_needed && (
-                        <span className="inline-block mt-1 text-[10.5px] uppercase tracking-[0.14em] text-equine-lavenderDeep font-semibold"
+                        <span className="inline-block mt-1 text-[10.5px] uppercase tracking-[0.14em] text-equine-ink font-semibold"
                           data-testid={`notification-action-${n.id}`}>Needs action</span>
                       )}
-                      <div className="text-[11px] text-equine-inkSoft mt-1">
+                      <div className="text-[11px] text-equine-inkMuted mt-1">
                         {fmtDate(n.occurred_at)} · {fmtTime(n.occurred_at)}
                       </div>
                       {n.link && (
@@ -401,7 +401,7 @@ function NotificationsWorkspace() {
                             }
                             markOne(n.id); setOpen(false);
                           }}
-                          className="inline-block mt-1.5 text-[12px] text-equine-lavenderDeep underline"
+                          className="inline-block mt-1.5 text-[12px] text-equine-ink underline"
                           data-testid={`notification-link-${n.id}`}
                         >
                           {n.link_label || "Open"}
