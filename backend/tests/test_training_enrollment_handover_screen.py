@@ -84,6 +84,9 @@ def test_the_receiving_trainer_is_offered_their_answer_until_they_give_it(client
     new = ok(_hand(client, old, target, "trainer_tp"))["to"]
     assert _flags(client, "trainer_2", new["id"]) == {"handover": False, "trainer_accept": True, "trainer_decline": True}
     assert _flags(client, "owner_tp", new["id"])["trainer_accept"] is False   # the owner side answers its own way
+    for other in ("trainer_tp", "manager_tp"):   # current trainers here, but not of the program it moves to
+        assert _flags(client, other, new["id"]) == {"handover": False, "trainer_accept": False, "trainer_decline": False}
+        assert _trainer(client, new, user=other, rid=f"tp-hd-{other}").status_code == 403
     ok(_trainer(client, new))   # agreed; it waits for the owner
     assert _flags(client, "trainer_2", new["id"]) == {"handover": False, "trainer_accept": False, "trainer_decline": True}
 
@@ -196,6 +199,17 @@ def test_a_sender_who_is_no_longer_a_current_trainer_cannot_withdraw(client, db,
     new = ok(_hand(client, old, target, "trainer_tp"))["to"]
     db.users.update_one({"id": "trainer_tp"}, {"$set": {"role_status": "suspended"}})
     assert _end(client, new, "trainer_tp").status_code == 403
+
+
+def test_the_old_trainer_cannot_withdraw_a_hand_over_the_owner_sent(client, db, running):
+    # L4 gives withdrawal to the trainer who sent it; the owner side's hand-over is the owner side's to withdraw.
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    item = next(i for i in ok(client.get("/api/horses/h1/training-enrollments", headers=h("trainer_tp")))["items"]
+                if i["id"] == new["id"])
+    assert item["can"]["end"] is False
+    assert _end(client, new, "trainer_tp").status_code == 403
+    assert _row(db, new["id"])["state"] == "proposed"
 
 
 def test_the_sender_cannot_end_the_hand_over_once_it_runs(client, db, running):

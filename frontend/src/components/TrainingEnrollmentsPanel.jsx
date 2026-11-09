@@ -249,7 +249,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
               {item.state === "proposed" ? "Withdraw" : "End"}</button>
           )}
         </div>
-        {handing === item.id && can.handover && (
+        {handing === item.id && (
           <form onSubmit={(event) => handOver(event, item)} className="mt-2 flex flex-col gap-2 text-[13px]"
             data-testid={`training-enrollment-handover-form-${item.id}`}>
             {options === null && <p className="text-[12px] text-equine-inkMuted">Loading the programs it could move to…</p>}
