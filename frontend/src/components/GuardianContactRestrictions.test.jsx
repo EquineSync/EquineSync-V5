@@ -59,3 +59,13 @@ test("anyone who is not a guardian sees nothing", async () => {
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container).toBeEmptyDOMElement();
 });
+
+test("a guardian sees which child's login they manage (founder answer 13)", async () => {
+  api.get.mockResolvedValue({ data: { ...guardianData, students: [
+    { id: "sp-kid", full_name: "Kit", barn_id: "barn-1", login_state: "guardian_managed" },
+    { id: "sp-teen", full_name: "Tia", barn_id: "barn-1", login_state: "active" },
+  ] } });
+  render(<GuardianContactRestrictions />);
+  expect(await screen.findByTestId("guardian-login-state-sp-kid")).toHaveTextContent("Kit: login managed by you (signing in is turned off)");
+  expect(screen.queryByTestId("guardian-login-state-sp-teen")).not.toBeInTheDocument();
+});

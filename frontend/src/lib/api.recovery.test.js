@@ -256,3 +256,22 @@ test("a refresh refused with 403 ends the session", async () => {
   expect(tokens.getAccess()).toBeNull(); expect(sessionIdentity.get()).toBeNull(); expect(redirect).toHaveBeenCalled();
 });
 
+
+test("a refresh refused because a guardian now manages this login sends that reason to sign-in (founder answer 13)", async () => {
+  const { GUARDIAN_MANAGED_MESSAGE } = require("./guardianManaged");
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const failure = Object.assign(new Error("guardian managed"), { response: { status: 401, data: { detail: GUARDIAN_MANAGED_MESSAGE } } });
+  jest.spyOn(axios, "post").mockRejectedValue(failure);
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  expect(await api.get("/invoices", { adapter }).catch((error) => error)).toBe(failure);
+  expect(redirect).toHaveBeenCalledWith(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
+});
+
+test("any other refused refresh goes to sign-in with no reason shown", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  const failure = Object.assign(new Error("ended"), { response: { status: 401, data: { detail: "Session ended" } } });
+  jest.spyOn(axios, "post").mockRejectedValue(failure);
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(redirect).toHaveBeenCalledWith();
+});

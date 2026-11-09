@@ -28,11 +28,13 @@ export const safeLoginReturnPath = (requestedPath) => {
 // A failed refresh requires a full reload to clear the expired auth tree. Store
 // only the validated destination in React Router's existing history state, so
 // no return URL or credentials are added to the login URL or local storage.
-export const redirectToLoginAfterExpiry = (browser = typeof window === "undefined" ? null : window) => {
+export const redirectToLoginAfterExpiry = (browser = typeof window === "undefined" ? null : window, { notice } = {}) => {
   if (!browser || /^\/login(?:\/|$)/i.test(browser.location.pathname)) return;
   const returnTo = safeLoginReturnPath(`${browser.location.pathname}${browser.location.search}${browser.location.hash}`);
+  // `notice` is a reason the sign-in page shows (lib/guardianManaged.js); only the server's guardian text is passed.
+  const usr = returnTo || notice ? { ...(returnTo ? { returnTo } : {}), ...(notice ? { notice } : {}) } : null;
   try {
-    browser.history.replaceState({ ...browser.history.state, usr: returnTo ? { returnTo } : null }, "", "/login");
+    browser.history.replaceState({ ...browser.history.state, usr }, "", "/login");
     browser.location.reload();
   } catch {
     // Browsers that cannot retain history state still go to a safe login URL.

@@ -21,6 +21,7 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
   const [students, setStudents] = useState(null);
   const [links, setLinks] = useState([]);
   const [scopes, setScopes] = useState([]);
+  const [loginState, setLoginState] = useState(null);
   const [editing, setEditing] = useState(null);
   const [picked, setPicked] = useState([]);
   const [disputed, setDisputed] = useState(false);
@@ -34,7 +35,7 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
   const read = editor.read;
 
   useEffect(() => { read("/student-profiles").then((r) => setStudents(Array.isArray(r.data) ? r.data : [])).catch(() => setStudents(null)); }, [read]);
-  const loadLinks = useCallback(() => { if (!studentId) { setLinks([]); return; } read(`/student-profiles/${studentId}/guardian-links`).then((r) => { setLinks(r.data?.links || []); setScopes(r.data?.authority_scopes || []); }).catch(() => setLinks([])); }, [studentId, read]);
+  const loadLinks = useCallback(() => { if (!studentId) { setLinks([]); return; } read(`/student-profiles/${studentId}/guardian-links`).then((r) => { setLinks(r.data?.links || []); setScopes(r.data?.authority_scopes || []); setLoginState(r.data?.login_state || null); }).catch(() => { setLinks([]); setLoginState(null); }); }, [studentId, read]);
   useEffect(() => { loadLinks(); }, [loadLinks]);
   if (!students) return null;
 
@@ -59,6 +60,8 @@ function GuardianAuthorityEditor({ className, studentId, onSelect }) {
       <h3 className="font-display text-2xl text-equine-ivory flex items-center gap-2"><Scale className="w-5 h-5 text-equine-lilac" /> Guardian authority</h3>
       <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">When a court order, agreement or dispute limits what a guardian may decide, record it here with the reason. Lessons, messages, waivers and payments that need that authority are refused until it is lifted.</p>
       <select disabled={editor.busy || editor.pending || editor.locked} value={studentId} onChange={(e) => onSelect(e.target.value)} data-testid="guardian-authority-student" className={`${input} mt-3`}><option value="">Choose a student…</option>{students.map((s) => <option key={s.id} value={s.id}>{s.full_name}</option>)}</select>
+      {/* Founder answer 13 (9 Nov 2026): a child under 13 whose guardian is linked cannot sign in themselves. */}
+      {studentId && loginState === "guardian_managed" && <div className="text-[13px] text-equine-ink mt-3" data-testid="guardian-authority-login-state">Login: managed by their guardian (signing in is turned off)</div>}
       {studentId && links.length === 0 && <div className="text-[13px] text-equine-inkMuted mt-3">No guardian relationships on file.</div>}
       {links.map((l) => (
         <div key={l.id} className="py-3 hairline" data-testid={`guardian-link-${l.id}`}>
