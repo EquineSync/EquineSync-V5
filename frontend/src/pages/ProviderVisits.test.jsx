@@ -71,7 +71,7 @@ test("a guardian's request closed because they can no longer ask says so, and ca
   serve({ "/service-provider/visit-requests": { items: [closed] } });
   show();
   const row = await screen.findByTestId("visit-request-pvr_closed");
-  expect(row).toHaveTextContent("Closed: the person who asked can no longer ask for this horse");
+  expect(row).toHaveTextContent("Closed: the person who asked can no longer make this request");
   expect(screen.queryByTestId("visit-request-accept-pvr_closed")).toBeNull();
   expect(screen.queryByTestId("visit-request-decline-pvr_closed")).toBeNull();
 });

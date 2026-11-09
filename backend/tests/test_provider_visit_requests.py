@@ -674,8 +674,10 @@ def test_a_guardians_request_is_theirs_only_while_their_link_still_stands(client
         assert listed[listed_only] == "closed"                                   # reading the list closes it too
         assert listed[crashed] == "closed"
         assert db.provider_visits.find_one({"operation_id": f"visit-request-{crashed}"})["status"] == "cancelled"
-        closed = {e["resource_id"] for e in db.audit_log.find({"action": "provider_visit_request.closed"})}
-        assert closed == {rid, listed_only, crashed}                             # each close audited, once
+        closes = list(db.audit_log.find({"action": "provider_visit_request.closed"}, {"_id": 0}))
+        assert {e["resource_id"] for e in closes} == {rid, listed_only, crashed}  # each close audited, once
+        assert {e["barn_id"] for e in closes} == {BARN} and {e["actor_role"] for e in closes} == {"system"}
+        assert [e["resource_id"] for e in closes if e["metadata"]["visit_cancelled"]] == [crashed]
         client.get("/api/service-provider/visit-requests", headers=h(VET))
         assert db.audit_log.count_documents({"action": "provider_visit_request.closed"}) == 3
         assert db.notifications.count_documents(told) == told_before             # nothing more to the guardian

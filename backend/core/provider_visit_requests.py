@@ -214,7 +214,7 @@ async def _close_if_lapsed(db, row: Dict[str, Any]) -> Dict[str, Any]:
     if done.modified_count == 1:   # this call closed it: say so once, and end what an unfinished accept planned
         cancelled = await _cancel_unfinished(db, row)
         from core import audit   # at call time: test harnesses stub core modules
-        await audit.record(action="provider_visit_request.closed", user=SYSTEM_ACTOR,
+        await audit.record(action="provider_visit_request.closed", user=SYSTEM_ACTOR, barn_id=row.get("barn_id"),
                            resource_type="provider_visit_request", resource_id=row["id"],
                            metadata={"reason": "asker_no_longer_speaks", "requested_by": row.get("requested_by"),
                                      "horse_ids": row.get("horse_ids"), "visit_cancelled": cancelled})
@@ -481,7 +481,14 @@ async def for_provider(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         raise HTTPException(403, "Service provider account required")
     rows = await db[COLLECTION].find({"provider_user_id": user.get("id")}, {"_id": 0}) \
         .sort("created_at", -1).to_list(500)
-    return [_view(await _close_if_lapsed(db, r)) for r in rows]
+    out = []
+    for row in rows:
+        try:
+            row = await _close_if_lapsed(db, row)
+        except Exception:   # shown as it is; answering it checks again and fails closed
+            logging.getLogger(__name__).exception("Could not check a guardian's request %s", row.get("id"))
+        out.append(_view(row))
+    return out
 
 
 async def mine(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
