@@ -42,6 +42,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from urllib.parse import unquote
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Iterable, List, Optional
 
@@ -107,6 +108,23 @@ CASE_REF_MAX = 120
 # Control, format (bidi overrides, zero-width) and line/paragraph separators: a
 # reference is one visible line, so none of these may appear in it.
 _UNSAFE_CATEGORIES = frozenset({"Cc", "Cf", "Zl", "Zp"})
+
+
+# The Assist screen sends the reason and the reference in these headers, percent-encoded,
+# so they stay out of the URL and so out of access logs (a reason often names a person).
+REASON_HEADER = "X-Assist-Reason"
+CASE_REF_HEADER = "X-Assist-Case-Ref"
+
+
+def from_header_or_query(header_value: Optional[str], query_value: Optional[str]) -> Optional[str]:
+    """The header (percent-decoded, UTF-8) when sent, else the query parameter."""
+    if header_value is None:
+        return query_value
+    try:
+        return unquote(header_value, encoding="utf-8", errors="strict")
+    except UnicodeDecodeError:
+        raise HTTPException(422, {"code": "assist_header_invalid",
+                                  "message": "The reason or reference header must be percent-encoded UTF-8."})
 
 
 def clean_case_ref(case_ref: Optional[str]) -> Optional[str]:

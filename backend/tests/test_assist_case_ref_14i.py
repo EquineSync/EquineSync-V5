@@ -257,3 +257,63 @@ def test_cr6_a_missing_horse_with_break_glass_on_is_recorded_before_the_404(glas
     assert r.status_code == 404, r.text
     rows = glass.by_action("admin.assist.read.horse")
     assert len(rows) == 1 and rows[0]["outcome"] == "not_found" and rows[0]["resource_id"] == "nope"
+
+
+# ---------------------------------------------------------------------------
+# CR-7: the reason and the reference travel in headers, not the URL (lead, 9 Nov):
+# a URL lands in uvicorn's access log, and a reason often names a person.
+# ---------------------------------------------------------------------------
+from urllib.parse import quote  # noqa: E402
+
+UNICODE_REASON = "Owner Zoë Ångström asked about her invoice"
+
+
+@pytest.mark.parametrize("path,target,scope", READS)
+def test_cr7_reason_and_case_ref_in_headers_are_decoded_and_recorded(store, views, path, target, scope):
+    r = _client().get(f"/api/admin/portal/assist/{path}/{target}",
+                      headers={"X-Assist-Reason": quote(UNICODE_REASON), "X-Assist-Case-Ref": quote("ST-1042")})
+    assert r.status_code == 200, r.text
+    row = store.by_action(f"admin.assist.read.{scope}")[0]
+    assert row["metadata"]["reason"] == UNICODE_REASON and row["metadata"]["case_ref"] == "ST-1042"
+
+
+def test_cr7_search_takes_its_reference_from_the_header(store, views):
+    r = _client().get("/api/admin/portal/assist/search", params={"q": "u1"},
+                      headers={"X-Assist-Case-Ref": quote("INC-5")})
+    assert r.status_code == 200, r.text
+    assert store.by_action("admin.assist.read.search")[0]["metadata"]["case_ref"] == "INC-5"
+
+
+@pytest.mark.parametrize("path,target,scope", READS)
+def test_cr7_the_header_wins_over_the_query(store, views, path, target, scope):
+    r = _client().get(f"/api/admin/portal/assist/{path}/{target}",
+                      params={"reason": "query reason text", "case_ref": "Q-1"},
+                      headers={"X-Assist-Reason": quote(REASON), "X-Assist-Case-Ref": quote("H-1")})
+    assert r.status_code == 200, r.text
+    meta = store.by_action(f"admin.assist.read.{scope}")[0]["metadata"]
+    assert meta["reason"] == REASON and meta["case_ref"] == "H-1"
+
+
+@pytest.mark.parametrize("headers,code", [
+    ({"X-Assist-Reason": "%FF%FE bad bytes"}, "assist_header_invalid"),
+    ({"X-Assist-Reason": quote(REASON), "X-Assist-Case-Ref": "%C3"}, "assist_header_invalid"),
+    ({"X-Assist-Reason": quote("abc")}, "assist_reason_required"),
+    ({"X-Assist-Reason": quote(REASON), "X-Assist-Case-Ref": quote("ST-‮1")}, "assist_case_ref_invalid"),
+])
+@pytest.mark.parametrize("path,target,scope", READS)
+def test_cr7_a_bad_header_is_refused_before_any_read(store, views, monkeypatch, path, target, scope, headers, code):
+    def must_not_run(*a, **k):
+        raise AssertionError("the record was read before the headers were checked")
+
+    for name in ("account_view", "horse_view", "facility_view"):
+        monkeypatch.setattr(assist_core, name, must_not_run)
+    r = _client().get(f"/api/admin/portal/assist/{path}/{target}", headers=headers)
+    assert r.status_code == 422, r.text
+    assert r.json()["detail"]["code"] == code and store.rows == []
+
+
+def test_cr7_the_assist_screen_sends_headers_not_url_parameters():
+    page = (_HERE.parents[1] / "frontend" / "src" / "pages" / "admin" / "AdminAssist.jsx").read_text(encoding="utf-8")
+    assert '"X-Assist-Reason": encodeURIComponent(' in page and '"X-Assist-Case-Ref"' in page
+    assert "params: { reason" not in page and "case_ref:" not in page
+    assert "not a person's name" in page

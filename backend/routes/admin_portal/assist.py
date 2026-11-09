@@ -25,12 +25,17 @@ before the 403, so whether an id exists is never answered unaudited.
 Founder 14i (9 Nov 2026): each read may carry an optional ``case_ref``, the
 ticket or incident reference when one exists. It is never required; when
 given it is stored as ``metadata.case_ref`` on the read's audit row.
+
+The Assist screen sends the reason and the reference as percent-encoded
+``X-Assist-Reason`` / ``X-Assist-Case-Ref`` headers, not in the URL, so they stay
+out of access logs; the ``reason`` / ``case_ref`` query parameters still work, and
+the header wins when both are sent.
 """
 from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import Depends, HTTPException, Request
+from fastapi import Depends, Header, HTTPException, Request
 
 from core import break_glass
 from core import platform_assist as assist
@@ -57,9 +62,10 @@ def register(router, ctx) -> None:
 
     @router.get("/admin/portal/assist/search")
     async def assist_search(request: Request, q: str = "", case_ref: Optional[str] = None,
+                            case_ref_header: Optional[str] = Header(None, alias=assist.CASE_REF_HEADER),
                             user=Depends(get_current_user)):
         _require_assist(user)
-        ref = assist.clean_case_ref(case_ref)
+        ref = assist.clean_case_ref(assist.from_header_or_query(case_ref_header, case_ref))
         rows = await assist.search_accounts(db, q)
         await assist.record_access(db, user, scope="search", target_kind="user", target_id=None,
                                    reason="account search", request=request, required=True, case_ref=ref,
@@ -68,10 +74,13 @@ def register(router, ctx) -> None:
 
     @router.get("/admin/portal/assist/accounts/{user_id}")
     async def assist_account(user_id: str, request: Request, reason: Optional[str] = None,
-                             case_ref: Optional[str] = None, user=Depends(get_current_user)):
+                             case_ref: Optional[str] = None,
+                             reason_header: Optional[str] = Header(None, alias=assist.REASON_HEADER),
+                             case_ref_header: Optional[str] = Header(None, alias=assist.CASE_REF_HEADER),
+                             user=Depends(get_current_user)):
         _require_assist(user)
-        why = assist.require_reason(reason)
-        ref = assist.clean_case_ref(case_ref)
+        why = assist.require_reason(assist.from_header_or_query(reason_header, reason))
+        ref = assist.clean_case_ref(assist.from_header_or_query(case_ref_header, case_ref))
         view = await assist.account_view(db, user_id)
         if view is None:
             await _not_found(user, request, scope="account", target_kind="user", target_id=user_id, why=why,
@@ -86,10 +95,13 @@ def register(router, ctx) -> None:
 
     @router.get("/admin/portal/assist/horses/{horse_id}")
     async def assist_horse(horse_id: str, request: Request, reason: Optional[str] = None,
-                           case_ref: Optional[str] = None, user=Depends(get_current_user)):
+                           case_ref: Optional[str] = None,
+                           reason_header: Optional[str] = Header(None, alias=assist.REASON_HEADER),
+                           case_ref_header: Optional[str] = Header(None, alias=assist.CASE_REF_HEADER),
+                           user=Depends(get_current_user)):
         _require_assist(user)
-        why = assist.require_reason(reason)
-        ref = assist.clean_case_ref(case_ref)
+        why = assist.require_reason(assist.from_header_or_query(reason_header, reason))
+        ref = assist.clean_case_ref(assist.from_header_or_query(case_ref_header, case_ref))
         grant = None
         if break_glass.enabled():
             # FF-42-R006 (founder, 27 Oct 2026): a horse's record and ledger need
@@ -118,10 +130,13 @@ def register(router, ctx) -> None:
 
     @router.get("/admin/portal/assist/facilities/{barn_id}")
     async def assist_facility(barn_id: str, request: Request, reason: Optional[str] = None,
-                              case_ref: Optional[str] = None, user=Depends(get_current_user)):
+                              case_ref: Optional[str] = None,
+                              reason_header: Optional[str] = Header(None, alias=assist.REASON_HEADER),
+                              case_ref_header: Optional[str] = Header(None, alias=assist.CASE_REF_HEADER),
+                              user=Depends(get_current_user)):
         _require_assist(user)
-        why = assist.require_reason(reason)
-        ref = assist.clean_case_ref(case_ref)
+        why = assist.require_reason(assist.from_header_or_query(reason_header, reason))
+        ref = assist.clean_case_ref(assist.from_header_or_query(case_ref_header, case_ref))
         grant = None
         if break_glass.enabled():
             try:
