@@ -34,6 +34,7 @@ import CarePlanChangesPanel from "../components/CarePlanChangesPanel";
 import ProviderDocumentsList from "../components/ProviderDocumentsList";
 import OwnerDormantProvidersPanel from "../components/OwnerDormantProvidersPanel";
 import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
+import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import CuratedTimeline from "../components/CuratedTimeline";
@@ -258,6 +259,11 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
           Above the panels that load later, and a notice's link must land on it, not where it was a moment before. Only
           a handover or dormant-provider row above it, rare and read at the same moment, can move that landing. */}
       <OwnerProviderVisitsPanel horseId={horseId} />
+      {/* FF-13-R001 (D1): the horse's training programs; the owner side accepts or declines a proposal and may end one.
+          Below the provider visits so it never moves their landing; hidden while programs are off. */}
+      <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mt-4 empty:hidden">
+        <TrainingEnrollmentsPanel horseId={horseId} />
+      </section>
       <LifeEventsPanel horseId={horseId} />
       {/* care_status banner */}
       <section
