@@ -33,6 +33,10 @@ Slice B2 (lead, 2 Nov):
   unwinding any application of it to other invoices (each reversed in the journal, which reopens it),
   then the return is recorded. Credit already transferred or refunded is never taken back from anyone:
   the request is refused and changes nothing.
+* ``release_hold``: a clawback holds its payment's credit before it unwinds anything, so one that stops
+  for good leaves that credit frozen. Another billing person may release the hold, with a reason and a
+  record, once no attempt has run for CLAWBACK_LEASE_MINUTES. Applications it already unwound stay
+  unwound; repeating the clawback holds the credit again.
 * Nobody records or approves credit moving to themselves (a payer who also holds the barn's billing
   authority, a billing person proposing a transfer to themselves).
 
@@ -47,7 +51,7 @@ Behind ``FINANCE_FEATURES=barn_credit`` (off unless named).
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Tuple
 
 from fastapi import HTTPException
@@ -647,17 +651,11 @@ def _journal_entries(invoice: Dict[str, Any]) -> List[Dict[str, Any]]:
     return (invoice.get("financial_ledger") or {}).get("entries", [])
 
 
-async def claw_back(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dict[str, Any], *,
-                    record_on: Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]],
-                    current_of: Callable[[str], Awaitable[Dict[str, Any]]]) -> Dict[str, Any]:
-    """A payment whose excess became credit came back unpaid. The credit it created is taken back first,
-    unwinding any application of it to the payer's other invoices (newest first; each is reversed in the
-    journal, which reopens that invoice, and its lots get their credit back). Then the return is recorded
-    on this invoice for what it settled. Credit that has already left the wallet (transferred to another
-    person, or refunded) is not taken back from anyone: the request is refused and changes nothing.
-    Each step has its own key, so a stop between steps is finished by repeating the same request."""
+async def _surplus_payment(db, invoice: Dict[str, Any], payment_entry_id: str):
+    """A payment on this barn invoice whose excess became credit: the payment, its lot, and its return
+    if one is recorded."""
     _barn_invoice(invoice)
-    payment = next((e for e in _journal_entries(invoice) if e.get("id") == body["payment_entry_id"]
+    payment = next((e for e in _journal_entries(invoice) if e.get("id") == payment_entry_id
                     and e.get("barn_credit") == "surplus_payment"), None)
     if payment is None:
         raise HTTPException(404, "That payment did not create barn credit on this invoice")
@@ -667,6 +665,19 @@ async def claw_back(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dic
         raise HTTPException(409, "This payment's credit was never recorded; finish recording the overpayment first")
     returned = next((e for e in _journal_entries(invoice) if e.get("kind") == "payment_returned"
                      and e.get("related_entry_id") == payment["id"]), None)
+    return payment, lot, returned
+
+
+async def claw_back(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dict[str, Any], *,
+                    record_on: Callable[[str, Dict[str, Any]], Awaitable[Dict[str, Any]]],
+                    current_of: Callable[[str], Awaitable[Dict[str, Any]]]) -> Dict[str, Any]:
+    """A payment whose excess became credit came back unpaid. The credit it created is taken back first,
+    unwinding any application of it to the payer's other invoices (newest first; each is reversed in the
+    journal, which reopens that invoice, and its lots get their credit back). Then the return is recorded
+    on this invoice for what it settled. Credit that has already left the wallet (transferred to another
+    person, or refunded) is not taken back from anyone: the request is refused and changes nothing.
+    Each step has its own key, so a stop between steps is finished by repeating the same request."""
+    payment, lot, returned = await _surplus_payment(db, invoice, body["payment_entry_id"])
     if returned is None:
         _return_would_record(invoice, payment)  # checked before any credit is taken (#957 review)
     clawed = await db[ENTRIES].find_one({"source_ref": f"clawback:{lot['id']}"}, {"_id": 0})
@@ -674,9 +685,15 @@ async def claw_back(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dic
     if clawed is None:
         # Hold the lot first: from here nothing but this clawback spends it, so credit an unwound application
         # gives back cannot be spent, refunded or transferred before it is taken (#957 review).
-        await db[ENTRIES].update_one({"id": lot["id"], "claw_back": {"$exists": False}},
-                                     {"$set": {"claw_back": {"payment_entry_id": payment["id"], "at": _now()}}})
-        users = await db[ENTRIES].find({"lots.lot_id": lot["id"]}, {"_id": 0}).sort("at", -1).to_list(1000)
+        # Every attempt stamps the hold, so a release can tell a stopped clawback from a running one.
+        now = _now()
+        held = await db[ENTRIES].update_one({"id": lot["id"], "claw_back": {"$exists": False}},
+                                            {"$set": {"claw_back": {"payment_entry_id": payment["id"], "at": now,
+                                                                    "attempt_at": now}}})
+        if held.matched_count != 1:
+            await db[ENTRIES].update_one({"id": lot["id"], "claw_back.payment_entry_id": payment["id"]},
+                                         {"$set": {"claw_back.attempt_at": now}})
+        users =await db[ENTRIES].find({"lots.lot_id": lot["id"]}, {"_id": 0}).sort("at", -1).to_list(1000)
         gone = [e for e in users if e["kind"] in ("transferred_out", "refunded")]
         if gone:
             # Nothing has been unwound (this is checked before every unwind, and nothing leaves a held lot):
@@ -698,6 +715,59 @@ async def claw_back(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dic
                                         "confirmed": True, "barn_credit": "surplus_returned"})
         changed = True
     return {"state": "completed", "invoice_id": invoice["id"], "credit": view(clawed), "changed": changed}
+
+
+CLAWBACK_LEASE_MINUTES = 15
+NOT_HELD = "This payment's credit is not held for a return"
+ALREADY_TAKEN = ("This payment's credit has already been taken back; repeat the same return to finish it. "
+                 "Nothing was changed.")
+
+
+async def release_hold(db, user: Dict[str, Any], invoice: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
+    """Release the hold a stopped clawback left on a payment's credit, so the payer may use it again: for a
+    return that turned out not to happen, or one that can never be finished here. Only while the credit has
+    not been taken and the return is not recorded, and only once no attempt has run for
+    CLAWBACK_LEASE_MINUTES, so a clawback still running is never undercut. Whatever it already unwound
+    stays unwound (those invoices are open again and the credit is back in the lot). The payer never
+    releases their own credit. The release is kept on the lot; the same request again changes nothing."""
+    payment, lot, returned = await _surplus_payment(db, invoice, body["payment_entry_id"])
+    if user["id"] in _beneficiaries(lot):
+        raise HTTPException(403, PAYS_THEMSELVES)
+    reopened = await _reopened_by(db, lot["id"])
+    done = next((r for r in lot.get("hold_releases") or []
+                 if r.get("request_id") == body["request_id"] and r.get("actor_id") == user["id"]), None)
+    if done:
+        return {"state": "released", "credit": view(lot), "reopened_invoice_ids": reopened, "changed": False}
+    if returned is not None or await db[ENTRIES].find_one({"source_ref": f"clawback:{lot['id']}"}, {"_id": 1}):
+        raise HTTPException(409, ALREADY_TAKEN)
+    hold = lot.get("claw_back")
+    if not hold or hold.get("payment_entry_id") != payment["id"]:
+        raise HTTPException(409, NOT_HELD)
+    last = hold.get("attempt_at") or hold.get("at")
+    free_at = datetime.fromisoformat(last) + timedelta(minutes=CLAWBACK_LEASE_MINUTES)
+    if datetime.now(timezone.utc) < free_at:
+        raise HTTPException(409, "A return of this payment was last tried at "
+                                 f"{datetime.fromisoformat(last):%H:%M} UTC and may still be running; "
+                                 f"release it after {free_at:%H:%M} UTC")
+    stamp = {"claw_back.attempt_at": hold["attempt_at"]} if hold.get("attempt_at") else {
+        "claw_back.at": hold.get("at"), "claw_back.attempt_at": {"$exists": False}}
+    release = {"request_id": body["request_id"], "actor_id": user["id"], "at": _now(), "reason": body["reason"],
+               "evidence_reference": body["evidence_reference"], "payment_entry_id": payment["id"],
+               "held_since": hold.get("at"), "reopened_invoice_ids": reopened}
+    changed = await db[ENTRIES].update_one({"id": lot["id"], "claw_back.payment_entry_id": payment["id"], **stamp},
+                                           {"$unset": {"claw_back": ""}, "$push": {"hold_releases": release}})
+    if changed.matched_count != 1:
+        raise HTTPException(409, "A return of this payment was tried again meanwhile; nothing was released")
+    return {"state": "released", "credit": view(lot), "reopened_invoice_ids": reopened, "changed": True}
+
+
+async def _reopened_by(db, lot_id: str) -> List[str]:
+    """The invoices a clawback of this lot reopened: applications of it already undone by an unwind."""
+    applied = await db[ENTRIES].find({"kind": "applied", "lots.lot_id": lot_id}, {"_id": 0, "id": 1,
+                                                                                   "invoice_id": 1}).to_list(1000)
+    undone = {e["source_ref"] for e in await db[ENTRIES].find(
+        {"source_ref": {"$in": [f"unapply:{a['id']}" for a in applied]}}, {"_id": 0, "source_ref": 1}).to_list(1000)}
+    return sorted({a["invoice_id"] for a in applied if f"unapply:{a['id']}" in undone})
 
 
 def _return_would_record(invoice: Dict[str, Any], payment: Dict[str, Any]) -> None:

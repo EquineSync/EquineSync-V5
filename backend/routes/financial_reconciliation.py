@@ -408,6 +408,26 @@ def build_router(*, db, get_current_user, payment_guard):
                                                             'credit_entry_id': result['credit']['id']}, _db=db)
         return result
 
+    @router.post('/invoices/{invoice_id}/barn-credit-surplus-returned/release')
+    async def release_barn_credit_hold(invoice_id: str, body: SurplusReturnedIn, request: Request,
+                                       user=Depends(get_current_user)):
+        """A return that stopped for good left this payment's credit held: release it, with a reason and a
+        record, so the payer may use it again (FF-34-R004 B2 switch-on item, lead 2 Nov)."""
+        from core import audit, barn_credit_ledger as credit
+        credit.require_enabled()
+        if not body.confirmed:
+            raise HTTPException(422, 'Confirm that the payment was not returned, or that its return cannot be finished')
+        row = await invoice_for_issuer(user, invoice_id)
+        await _credit_refund_authority(user, request)(row)
+        result = await credit.release_hold(db, user, row, body.model_dump(mode='json'))
+        if not result.pop('changed'):
+            return result  # a replay: audited when it was done
+        await audit.record(action='barn_credit.hold_released', user=user, request=request, resource_type='invoice',
+                           resource_id=row['id'], metadata={'payment_entry_id': body.payment_entry_id,
+                                                            'credit_entry_id': result['credit']['id'],
+                                                            'reopened_invoice_ids': result['reopened_invoice_ids']}, _db=db)
+        return result
+
     @router.post('/invoices/{invoice_id}/barn-credit-transfers')
     async def propose_barn_credit_transfer(invoice_id: str, body: BarnCreditTransferIn, request: Request,
                                            user=Depends(get_current_user)):
