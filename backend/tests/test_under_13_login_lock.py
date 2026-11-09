@@ -366,7 +366,7 @@ def test_switch_on_a_locked_child_accepting_an_invitation_is_refused_before_anyt
     assert "token" not in refused.json()
     assert _side_effects(db) == before and before[0] == "pending"
     row = db.audit_log.find_one({"action": "invite.accept_blocked", "resource_id": "inv_kid"}, {"_id": 0})
-    assert row["metadata"] == {"reason_code": "guardian_managed", "role": "rider"}
+    assert row["metadata"] == {"reason_code": "guardian_managed"}
 
 
 def test_switch_off_the_same_child_accepts_the_invitation_as_on_main(client, isolated_app_database):

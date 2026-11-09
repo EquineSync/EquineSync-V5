@@ -360,7 +360,7 @@ def build_router(
                         await audit.record(
                             action="invite.accept_blocked", user=existing_user, request=request,
                             resource_type="invite", resource_id=inv["id"], outcome="denied", status_code=403,
-                            metadata={"reason_code": "guardian_managed", "role": inv.get("role")},
+                            metadata={"reason_code": "guardian_managed"},
                         )
                         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
                 accepted_user = existing_user
