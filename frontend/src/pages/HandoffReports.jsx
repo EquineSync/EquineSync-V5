@@ -227,7 +227,7 @@ export default function HandoffReports() {
                 </div>
                 <div className="text-[13.5px] text-equine-inkMuted leading-relaxed">{data.summary}</div>
                 {data.open_items && (
-                  <div className="mt-3 rounded-lg border border-equine-cloud bg-white/60 p-3">
+                  <div className="mt-3 rounded-lg border border-equine-hairline bg-white/60 p-3">
                     <div className="label-eyebrow-muted mb-1">Open items</div>
                     <div className="text-[13px] text-equine-inkMuted">{data.open_items}</div>
                   </div>
@@ -282,7 +282,7 @@ export default function HandoffReports() {
 }
 
 const Metric = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2 capitalize">{label}</div>
     <div className="flex items-end justify-between gap-3">
       <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
@@ -292,7 +292,7 @@ const Metric = ({ label, value, tone }) => (
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-cloud bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
     {text}
   </div>
 );

@@ -101,7 +101,7 @@ export default function Competitions() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading shows…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading shows…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -114,7 +114,7 @@ export default function Competitions() {
         <Empty>
           <CalendarDays strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No shows tracked</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add a competition or show entry to start the calendar.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add a competition or show entry to start the calendar.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="competitions-empty-add">
             <Plus className="w-4 h-4" /> Add first show
           </button>
