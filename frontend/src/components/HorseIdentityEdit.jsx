@@ -56,7 +56,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
   const authorities = Object.values(data?.authority || {});
   const canEdit = authorities.includes("edit"), canAsk = authorities.includes("request");
   // Founder answer 18: with the owner on file unreachable, the profile's manager decides others' requests.
-  const decidesFor = (row) => canEdit || (data?.decides_for_owner && row.requester_user_id !== user?.id);
+  const decidesFor = (row) => (row.can_decide === undefined ? canEdit : row.can_decide);
   if (!data || !(canEdit || canAsk)) return null;
   const changedBirth = "date_of_birth" in updates || "age_range" in updates;
   const dirtyAny = Object.keys(updates).length > 0;
@@ -102,7 +102,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
         {data.decides_for_owner && <p className="text-sm text-equine-inkMuted" data-testid="identity-decides-for-owner">The owner on file can't be reached in EquineSync, so you decide others' requests about this horse until they can.</p>}
       </div>
       {data.requests?.length > 0 && <div className="space-y-2" data-testid="identity-requests">
-        <h3 className="font-medium">{canEdit || data.decides_for_owner ? "Waiting for you" : "Waiting for the owner"}</h3>
+        <h3 className="font-medium">{canEdit || data.decides_for_owner ? "Waiting for you" : "Waiting for a decision"}</h3>
         <ul className="space-y-3 text-sm">
           {data.requests.map((row) => (
             <li key={row.id} className="border border-equine-hairline rounded-lg p-3" data-testid={`identity-request-${row.id}`}>

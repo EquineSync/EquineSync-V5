@@ -233,8 +233,16 @@ FOR_UNREACHABLE_OWNER = "profile_manager_for_unreachable_owner"   # who decided,
 
 
 async def owner_reachable(db, horse: Dict[str, Any]) -> bool:
-    """An active EquineSync account stands behind the owner on file (a minor owner's included: their guardian decides)."""
-    return await _any_active(db, await owner_people(db, horse))
+    """An active EquineSync account stands behind the owner on file, or, for a minor owner, a standing guardian's does
+    (they decide for the minor, as hlc_notices.routed resolves them)."""
+    people = await owner_people(db, horse)
+    if not people:
+        return False
+    if await _any_active(db, people):
+        return True
+    from core import hlc_notices
+    routed = await hlc_notices.routed(db, barn_id=horse.get("barn_id"), user_ids=people)
+    return await _any_active(db, [uid for uid, as_guardian in routed if as_guardian])
 
 
 async def _deciders(db, row: Dict[str, Any], horse: Dict[str, Any]) -> List[str]:

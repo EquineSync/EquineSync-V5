@@ -16,7 +16,10 @@ COLLECTION = "horse_profile_creators"
 
 
 async def record(db, *, horse_id: str, barn_id: Optional[str], user: Dict[str, Any], now: str) -> None:
-    """Once per horse: a Quick Add retry or an import retry keeps the first."""
+    """Once per horse id: written before the horse, so a horse never lacks it; a handler run that fails before its
+    insert leaves an unused row behind, never a wrong one."""
+    if not horse_id:
+        return
     await db[COLLECTION].update_one(
         {"horse_id": horse_id},
         {"$setOnInsert": {"horse_id": horse_id, "barn_id": barn_id, "created_by_user_id": user.get("id"),

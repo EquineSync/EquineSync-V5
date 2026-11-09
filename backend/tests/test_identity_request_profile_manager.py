@@ -110,3 +110,59 @@ def test_a_horse_made_before_this_falls_back_to_the_barns_owner_and_managers(cli
     rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
     assert _told(db, ADMIN)
     assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_admin()).status_code == 200
+
+
+def test_the_barn_sees_the_buttons_when_the_maker_asked(client, isolated_app_database):
+    """Who may decide depends on who asked: the maker's own request goes to the barn, and the barn's identity view says
+    it may decide that one, so the screen shows the barn its buttons."""
+    db = isolated_app_database
+    _owner_not_enrolled(db)
+    _maker(db)
+    rid = _rid(_ask(client, _headers(MAKER, "trainer"), {"breed": "Arabian"}))
+    barn = client.get(f"{URL}/authority", headers=_admin()).json()
+    assert [(r["id"], r["can_decide"]) for r in barn["requests"]] == [(rid, True)] and barn["decides_for_owner"] is True
+    maker = client.get(f"{URL}/authority", headers=_headers(MAKER, "trainer")).json()
+    assert [(r["id"], r["can_decide"]) for r in maker["requests"]] == [(rid, False)]
+
+
+def test_another_trainer_who_did_not_make_the_profile_never_decides(client, isolated_app_database):
+    db = isolated_app_database
+    _owner_not_enrolled(db)
+    _maker(db)
+    db.users.insert_one({"id": "r002_other", "email": "other@example.com", "full_name": "Otto", "role": "trainer", "barn_id": BARN,
+                         "email_verified": True, "account_status": "active", "role_status": "active", "minor_status": "adult"})
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert client.post(f"{URL}/requests/{rid}/accept", json={}, headers=_headers("r002_other", "trainer")).status_code == 403
+    assert client.get(f"{URL}/authority", headers=_headers("r002_other", "trainer")).json()["decides_for_owner"] is False
+
+
+def test_a_maker_who_moved_to_another_barn_leaves_it_to_this_barn(client, isolated_app_database):
+    db = isolated_app_database
+    _owner_not_enrolled(db)
+    _maker(db)
+    db.users.update_one({"id": MAKER}, {"$set": {"barn_id": "barn_elsewhere"}})
+    _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert _told(db, ADMIN) and not _told(db, MAKER)
+
+
+def test_an_inactive_owner_is_not_told_and_the_maker_is(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _maker(db)
+    db.users.update_one({"id": OWNER}, {"$set": {"account_status": "suspended"}})
+    _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert _told(db, MAKER) and not _told(db, OWNER) and not _told(db, ADMIN)
+
+
+def test_a_minor_owners_standing_guardian_makes_the_owner_reachable(client, isolated_app_database, monkeypatch):
+    """A minor owner whose own account isn't active, with a standing guardian: the guardian decides, as before; the
+    request never goes to the profile's maker."""
+    from test_ff06_r002_identity_requests import _minor_owned
+    db = isolated_app_database
+    _minor_owned(db, "minor_13_to_17")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+    db.users.update_one({"id": "r002_kid"}, {"$set": {"account_status": "suspended"}})
+    _maker(db)
+    _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert not _told(db, MAKER) and not _told(db, ADMIN)
+    assert db.notifications.find_one({"user_id": "r002_parent", "event_type": "horse_identity.requested"})

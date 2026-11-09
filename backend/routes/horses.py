@@ -646,10 +646,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # The decider and management see every open request; a trainer sees their own.
         sees_all = acting or barn_scope.is_barn_management(user)
         # Founder answer 18: while the owner on file can't be reached, the profile's manager decides others' requests.
-        view["decides_for_owner"] = not acting and await requests.decides_for_unreachable_owner(db, user, horse)
-        view["requests"] = await requests.pending_for(db, horse, user_id=None if sees_all or view["decides_for_owner"] else user.get("id"))
+        # Who may decide depends on who asked (nobody decides their own), so each request says so for this reader.
+        decides = not acting and await requests.decides_for_unreachable_owner(db, user, horse)
+        pending = await requests.pending_for(db, horse, user_id=None if sees_all or decides else user.get("id"))
+        for row in pending:
+            row["can_decide"] = bool(acting) or (not acting and row.get("requester_user_id") != user.get("id")
+                                                 and await requests.decides_for_unreachable_owner(db, user, horse, row))
+        view["requests"] = pending
+        view["decides_for_owner"] = not acting and (decides or any(r["can_decide"] for r in pending))
         # Founder 14b: Identity/Passport > Change requests keeps the decided ones too, for the same readers.
-        view["closed_requests"] = await requests.history_for(db, horse, user_id=None if sees_all or view["decides_for_owner"] else user.get("id"))
+        view["closed_requests"] = await requests.history_for(db, horse, user_id=None if sees_all or decides else user.get("id"))
         return view
 
     @router.get("/me/identity-requests")

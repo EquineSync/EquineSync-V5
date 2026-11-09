@@ -179,7 +179,7 @@ test('founder 14b: each reason has its own next step, and a retry that still rea
   render(<HorseIdentityEdit horseId='h'/>);
   expect(await screen.findByTestId('identity-not-notified-a')).toHaveTextContent('no guardian who can decide for them is linked');
   expect(screen.getByTestId('identity-not-notified-b')).toHaveTextContent("The owner's EquineSync account isn't active.");
-  expect(screen.getByTestId('identity-not-notified-c')).toHaveTextContent("There's no owner on file and nobody at the barn who can decide this yet.");
+  expect(screen.getByTestId('identity-not-notified-c')).toHaveTextContent("Nobody who can decide this can be reached yet");
   fireEvent.click(screen.getByTestId('identity-notify-a'));
   await waitFor(()=>expect(toast.error).toHaveBeenCalledWith('Request saved. The owner has not been notified.'));
   mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
@@ -190,7 +190,7 @@ test("founder answer 18: with the owner unreachable, the profile's manager decid
   const row=(id,requester)=>({id,status:'pending',fields:['breed'],updates:{breed:'Arabian'},previous:{breed:'Morgan'},reason:'Paper',
     requester_user_id:requester,requester_name:'Someone',notification:{state:'notified',via:'profile_manager'}});
   api.get.mockResolvedValue(reading({acting:null,authority:Object.fromEntries(fields.map(f=>[f,'request'])),decides_for_owner:true,
-    requests:[row('theirs','trainer2'),row('mine','maker')],closed_requests:[]}));
+    requests:[{...row('theirs','trainer2'),can_decide:true},{...row('mine','maker'),can_decide:false}],closed_requests:[]}));
   render(<HorseIdentityEdit horseId='h'/>);
   expect(await screen.findByTestId('identity-decides-for-owner')).toHaveTextContent("can't be reached in EquineSync, so you decide others' requests");
   expect(screen.getByTestId('identity-accept-theirs')).toBeInTheDocument();
