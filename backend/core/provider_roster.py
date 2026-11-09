@@ -63,7 +63,7 @@ async def complete_grants(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     links: List[Dict[str, Any]] = []
     if uid:
         links += [{"provider_user_id": uid}, {"user_id": uid}, {"linked_user_id": uid}]
-    links += catalog_email_clause(user)
+    links += await catalog_email_clause(db, user)
     provider_ids: List[str] = []
     if links:
         catalog = await _all(db.service_providers.find(

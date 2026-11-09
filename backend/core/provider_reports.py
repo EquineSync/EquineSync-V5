@@ -146,7 +146,7 @@ async def covered_provider_grants(db, user, *, until):
     uid = user.get("id")
     clauses = []
     if uid:clauses += [{"provider_user_id": uid}, {"user_id": uid}, {"linked_user_id": uid}]
-    clauses += catalog_email_clause(user)
+    clauses += await selection.bounded(catalog_email_clause(db, user), until)   # its flag read, bounded as the rest
     async def probe(collection, query, limit):
         rows = await selection.bounded(collection.find(query, {"_id": 0}).max_time_ms(selection.SERVER_MS).to_list(limit + 1), until)
         if len(rows) > limit:raise selection.unavailable()

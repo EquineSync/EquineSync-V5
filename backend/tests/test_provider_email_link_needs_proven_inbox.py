@@ -21,6 +21,7 @@ from core.auth import create_token
 BARN = "pe-barn"
 VET, OWNER, MANAGER = "pe-vet", "pe-owner", "pe-manager"
 ADDRESS = "pe-vet@example.com"
+REFUSED = 404   # a provider without access to a horse is told it isn't there (provider_access)
 STATES = [pytest.param(False, False, id="unverified"), pytest.param(True, True, id="verified"),
           pytest.param(None, True, id="no-flag")]
 
@@ -90,7 +91,7 @@ def test_an_unproven_vet_doesnt_read_the_horse_through_the_api(client, isolated_
     seed(isolated_app_database, verified)
     headers = {"Authorization": "Bearer " + create_token(VET, "veterinarian", BARN), "X-Active-Barn": BARN}
     r = client.get("/api/horses/pe-h1", headers=headers)
-    assert (r.status_code == 200) is linked, r.text
+    assert r.status_code == (200 if linked else REFUSED), r.text
 
 
 @pytest.mark.parametrize("verified,linked", STATES)
@@ -161,3 +162,22 @@ def test_the_reports_coverage_probe_doesnt_count_catalogue_rows_an_unproven_inbo
     async def read(adb):
         return await provider_reports.covered_provider_grants(adb, vet, until=selection.deadline())
     assert _async(read) == []
+
+
+@pytest.mark.parametrize("verified,linked", STATES)
+def test_a_user_read_without_the_flag_is_still_checked(isolated_app_database, verified, linked):
+    # A missing flag counts as proven, so a projection that keeps the email but drops email_verified must not pass
+    # unchecked: the gate reads the flag itself when the key isn't there.
+    seed(isolated_app_database, verified)
+    projected = {"id": VET, "role": "veterinarian", "barn_id": BARN, "email": ADDRESS}
+
+    async def read(adb):
+        return [g["horse_id"] for g in await provider_access.provider_grants(adb, projected)]
+    assert _async(read) == (["pe-h1"] if linked else [])
+
+
+@pytest.mark.parametrize("verified,linked", STATES)
+def test_a_group_visit_shows_access_only_through_a_proven_inbox(isolated_app_database, verified, linked):
+    seed(isolated_app_database, verified)
+    shown = _async(lambda adb: care_group_visits._provider_access(adb, {"provider_user_id": VET}, ["pe-h1"]))
+    assert shown == {"pe-h1": linked}
