@@ -161,10 +161,18 @@ def _kid_horse(client, db, person):
     linked = client.post("/api/student-profiles/stu_kid/guardian-links", headers=h("manager_tp"),
                          json={"guardian_user_id": "parent_tp", "relationship": "parent", "is_primary": True})
     assert linked.status_code in (200, 201), linked.text
-    db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dapple", "owner_id": "kid_tp"})
-    old = ok(propose(client, ok(program(client)), horse="h4"))
-    db.training_enrollments.update_one({"id": old["id"]}, {"$set": {"state": "accepted"}})   # as a guardian's acceptance would
+    # Accepted while an adult owned it, then made the minor's: the order a sale or gift to a young rider takes.
+    db.horses.insert_one({"id": "h4", "barn_id": BARN, "name": "Dapple", "owner_id": "owner_tp"})
+    old = ok(decide(client, ok(propose(client, ok(program(client)), horse="h4"))))
+    db.horses.update_one({"id": "h4"}, {"$set": {"owner_id": "kid_tp"}})
     return old, ok(program(client, rid="tp-prog-b", user="trainer_2", name="Jumping program"))
+
+
+def test_a_guardian_who_is_not_current_is_not_told(client, db, switch, person):
+    old, target = _kid_horse(client, db, person)
+    db.users.update_one({"id": "parent_tp"}, {"$set": {"account_status": "closed"}})
+    ok(_hand(client, old, target, "trainer_tp"))
+    assert "parent_tp" not in _told(db, "sent")
 
 
 def test_a_minor_owner_is_told_and_only_their_guardian_is_asked(client, db, switch, person):
@@ -205,28 +213,133 @@ def test_the_owner_now_is_asked_when_the_agreement_it_held_has_lapsed(client, db
 # ---------------------------------------------------------------- closed once the start passed (L3)
 
 @pytest.mark.parametrize("sender", ["owner_tp", "trainer_tp"])
-def test_whoever_sent_a_hand_over_closed_for_a_passed_start_is_told_by_the_retry_job(client, db, running, monkeypatch,
-                                                                                      sender):
+def test_a_hand_over_closed_for_a_passed_start_tells_the_others_and_asks_its_sender_to_send_again(
+        client, db, running, monkeypatch, sender):
     old, target = running
     new = ok(_hand(client, old, target, sender))["to"]
     _passed(monkeypatch)
-    refused = _trainer(client, new, rid="tp-hd-late")   # the refusal answers the trainer; the sender isn't there
+    refused = _trainer(client, new, rid="tp-hd-late")   # refused, so the retry job delivers the close
     assert code(refused) == "start_passed" and not _told(db, "closed")
-    assert _sweep(db)["sent"] == 1
+    assert _sweep(db)["sent"] == 2
     told = _told(db, "closed")
-    assert set(told) == {sender}
-    _reads(told[sender], "closed", new, "/owner/horses/h1" if sender == "owner_tp" else "/horses/h1")
+    other = "trainer_tp" if sender == "owner_tp" else "owner_tp"
+    assert set(told) == {sender, other}   # not the receiving trainer, whose request closed it
+    _reads(told[sender], "closed_resend", new, "/owner/horses/h1" if sender == "owner_tp" else "/horses/h1")
+    _reads(told[other], "closed_start", new, "/owner/horses/h1" if other == "owner_tp" else "/horses/h1")
+    assert told[sender]["id"] == f"handover-{new['id']}-closed-start-{sender}"
     _owes_nothing(db, new["id"])
 
 
-def test_a_proposal_that_frees_the_place_also_tells_the_sender(client, db, running, monkeypatch):
+def test_a_sender_who_closes_their_own_stale_hand_over_by_sending_again_is_not_told(client, db, running, monkeypatch):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    _passed(monkeypatch, today="2099-01-05")
+    ok(_hand(client, old, target, "owner_tp", rid="tp-ho-again", effective_from="2099-02-01"))
+    _sweep(db)
+    told = _told(db, "closed")
+    assert set(told) == {"trainer_2", "trainer_tp"}
+    _reads(told["trainer_2"], "closed_start", new, "/horses/h1")
+
+
+def test_a_proposal_that_frees_the_place_tells_the_sender_and_not_the_proposer(client, db, running, monkeypatch):
     old, target = running
     new = ok(_hand(client, old, target, "owner_tp"))["to"]
     _passed(monkeypatch, today="2099-01-05")
     ok(propose(client, target, rid="tp-enr-plain", user="trainer_2", effective_from="2099-02-01"))
     _sweep(db)
-    assert set(_told(db, "closed")) == {"owner_tp"}
+    told = _told(db, "closed")
+    assert set(told) == {"owner_tp", "trainer_tp"}
+    _reads(told["owner_tp"], "closed_resend", new, "/owner/horses/h1")
     _owes_nothing(db, new["id"])
+
+
+@pytest.mark.parametrize("why", ["sold", "switched_off"])
+def test_a_sender_who_can_no_longer_send_is_not_told_to(client, db, running, monkeypatch, why):
+    old, target = running
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    if why == "sold":
+        db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_other"}})
+    else:
+        monkeypatch.setenv("TRAINING_FEATURES", "programs")   # hand-overs off: "send it again" would answer 404
+    _passed(monkeypatch)
+    _trainer(client, new, rid="tp-hd-late")
+    _sweep(db)
+    told = _told(db, "closed")
+    assert all(row["title"] and "Send it again" not in row["summary"] for row in told.values())
+    if why == "sold":
+        assert set(told) == {"owner_other", "trainer_tp"}   # the owner now, told; the seller isn't
+    else:
+        _reads(told["owner_tp"], "closed_start", new, "/owner/horses/h1")
+
+
+# ---------------------------------------------------------------- closed because the old training stopped
+
+def test_finishing_one_hand_over_tells_those_waiting_on_another_that_it_closed(client, db, running):
+    old, target = running
+    waiting = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    third = ok(program(client, rid="tp-prog-c", user="trainer_2", name="Hacking program"))
+    other = ok(_hand(client, old, third, "owner_tp", rid="tp-ho-owner"))["to"]
+    ok(_trainer(client, other, rid="tp-hd-other"))   # finishes the other; the waiting one closes with it
+    _sweep(db)
+    told = {u: r for u, r in _told(db, "closed").items()}
+    assert set(told) == {"owner_tp", "trainer_tp"}   # trainer_2 finished it
+    _reads(told["owner_tp"], "closed_source", waiting, "/owner/horses/h1")
+    assert told["owner_tp"]["event_id"] == waiting["id"]
+
+
+def test_ending_the_old_training_tells_those_waiting_on_its_hand_over(client, db, running):
+    old, target = running
+    waiting = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    ok(client.post(f"/api/training-enrollments/{old['id']}/end", headers=h("owner_tp"), json={
+        "request_id": "tp-end-old", "version": old["version"], "effective_to": "2098-12-31", "reason": "Season over"}))
+    _sweep(db)
+    told = _told(db, "closed")
+    assert set(told) == {"trainer_2", "trainer_tp"}   # not the owner who ended it
+    _reads(told["trainer_2"], "closed_source", waiting, "/horses/h1")
+
+
+# ---------------------------------------------------------------- asked only while they can act
+
+def _failing_writes(monkeypatch):
+    from core import in_app_notices
+    real = in_app_notices.update_one
+
+    async def failing(*args, **kwargs):
+        raise RuntimeError("notifications unavailable")
+    monkeypatch.setattr(in_app_notices, "update_one", failing)
+    return lambda: monkeypatch.setattr(in_app_notices, "update_one", real)
+
+
+def test_a_side_that_agreed_before_a_late_delivery_is_not_asked(client, db, running, monkeypatch):
+    old, target = running
+    restore = _failing_writes(monkeypatch)
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]   # its "sent" notices fail, so stay owed
+    restore()
+    ok(_trainer(client, new))   # the receiving trainer agrees; their route delivers what is owed
+    told = _told(db, "sent")
+    _reads(told["trainer_2"], "proposed", new, "/horses/h1")   # told, not asked: they have agreed
+    _reads(told["owner_tp"], "act_owner", new, "/owner/horses/h1")
+
+
+def test_a_receiving_trainer_without_a_trainer_role_here_is_told_not_asked(client, db, running, monkeypatch):
+    old, target = running
+    restore = _failing_writes(monkeypatch)
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]
+    restore()
+    db.users.update_one({"id": "trainer_2"}, {"$set": {"role": "groom"}})   # still works here, can't accept
+    _sweep(db)
+    _reads(_told(db, "sent")["trainer_2"], "proposed", new, "/horses/h1")
+
+
+def test_a_route_that_drains_the_outbox_clears_the_retry_stamp(client, db, running, monkeypatch):
+    old, target = running
+    restore = _failing_writes(monkeypatch)
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    assert _sweep(db)["failed"] == 1 and _row(db, new["id"]).get(hn.TRIED)
+    restore()
+    ok(decide(client, new, decision="decline", rid="tp-dec-no"))   # the route delivers (and drops the stale "sent")
+    _owes_nothing(db, new["id"])
+    assert not _row(db, new["id"]).get(hn.TRIED)
 
 
 # ---------------------------------------------------------------- owed, retried, dropped

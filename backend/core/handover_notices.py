@@ -8,14 +8,18 @@ Who is told, in fixed words that carry no reason (the screen shows the reason to
 * **Declined** (either side): the same three.
 * **Owner needed**: when the receiving trainer's acceptance finds that the owner agreement it held no longer stands
   (the horse was sold, an account closed, a guardian link lapsed), the horse's owner side now, asked to accept.
-* **Closed**: when it is closed because its start date passed before both sides agreed (lead, 9 Nov 2026, L3), whoever
-  sent it, who may send it again with a new date. Owed with the close, and delivered by the retry job, since the
-  request that closed it was refused.
+* **Closed**: when it closes without either side declining, the same three, told why: its start date passed before
+  both sides agreed (lead, 9 Nov 2026, L3), or the training it would move from stopped running (ended, or handed over
+  elsewhere). For a passed start, whoever sent it reads that they may send it again, while they still may (as
+  ``training_programs._handover_sender`` decides) and hand-overs are switched on. A close owed by a refused request
+  (an acceptance after the start) is delivered by the retry job.
 
-Never the person who did it. Only someone who can act is asked to: an owner side that may agree as owner now (current
-here, and acting as the horse's owner: ``training_programs._owner_agrees``) reads "review it and accept or decline";
-anyone else on the owner side (a 13 to 17 owner the minor rules keep told) reads that it was proposed. Owners are an
-owner record's own people (``leasee_grants.people_behind``). Trainers are told while current and working here.
+Never the person whose request did it. Only someone who can act is asked to: an owner side that may agree as owner now
+(current here, and acting as the horse's owner: ``training_programs._owner_agrees``) reads "review it and accept or
+decline", anyone else on the owner side (a 13 to 17 owner the minor rules keep told) that it was proposed; the
+receiving trainer is asked while they hold a trainer role here, and otherwise told. Owners are an owner record's own
+people (``leasee_grants.people_behind``). Everyone told is current (``barn_members.person_is_current``); trainers also
+while they work here.
 
 **Minors.** Every reader goes through ``hlc_notices.routed`` (the HLC rule: a 13 to 17 reader keeps the notice and
 each guardian whose link stands gets a copy; under 13 or unknown age, the guardians only). A guardian copy is the
@@ -23,11 +27,12 @@ generic guardian text with no link, unless that guardian may accept for the mino
 they can. Rows are written ``already_routed``.
 
 **Owed with the effect.** Each operation pushes what it owes onto the new enrollment's ``notice_outbox`` in the same
-write as its effect (an insert, a versioned update, or the finishing transaction), so a notice is owed exactly when
-the change committed. Delivery runs after the request; each recipient's notice has a fixed id
+write as its effect (an insert, a versioned update, the finishing transaction, or a close), so a notice is owed exactly
+when the change committed. Delivery runs after the request; each recipient's notice has a fixed id
 (``handover-<enrollment>-<op>-<ref>-<user>``), so a retry never writes one twice. An entry leaves the outbox once
 every recipient's notice is written. What is still owed is retried by the ``handover_notice_retry`` job. A "sent" or
-"owner needed" entry still owed once the hand-over is no longer waiting is dropped: a later notice says what happened.
+"owner needed" entry still owed once the hand-over is no longer waiting is dropped (a later notice says what
+happened), and a side that has agreed since is no longer asked.
 """
 from __future__ import annotations
 
@@ -44,6 +49,7 @@ SWEEP_LIMIT = 50
 SENT, HANDED_OVER, DECLINED, OWNER_NEEDED, CLOSED = "sent", "handed_over", "declined", "owner_needed", "closed"
 OPS = (SENT, HANDED_OVER, DECLINED, OWNER_NEEDED, CLOSED)
 WAITING_OPS = (SENT, OWNER_NEEDED)   # only worth sending while the hand-over still waits
+START, SOURCE = "start", "source"    # why a hand-over closed: its start passed, or its old training stopped
 
 # (title, summary) for each kind of reader.
 ACT_OWNER = ("Training hand-over to review for {horse}",
@@ -57,12 +63,22 @@ HANDED_OVER_TEXT = ("Training handed over for {horse}",
                     "{horse}'s training moves to {program} from {date}. The training before it ends the day before.")
 DECLINED_TEXT = ("Training hand-over declined for {horse}",
                  "The move of {horse}'s training to {program} was declined. The current training carries on.")
-CLOSED_TEXT = ("Training hand-over closed for {horse}",
-               "The move of {horse}'s training to {program} from {date} wasn't agreed by both sides before that date, so "
-               "it was closed. The current training carries on. Send it again with a new date if it's still wanted.")
+CLOSED_START_TEXT = ("Training hand-over closed for {horse}",
+                     "The move of {horse}'s training to {program} from {date} was closed: that date passed before both "
+                     "sides agreed. The current training carries on.")
+CLOSED_RESEND_TEXT = ("Training hand-over closed for {horse}",
+                      "The move of {horse}'s training to {program} from {date} was closed: that date passed before both "
+                      "sides agreed. The current training carries on. Send it again with a new date if it's still "
+                      "wanted.")
+CLOSED_SOURCE_TEXT = ("Training hand-over closed for {horse}",
+                      "The move of {horse}'s training to {program} was closed: the training it would move from has "
+                      "ended.")
 GUARDIAN_ACTS = ("A training change for a young rider you look after",
                  "Their horse's training would move to another program. You can review it and accept or decline it "
                  "for them.")
+TEXTS = {"act_owner": ACT_OWNER, "act_trainer": ACT_TRAINER, "proposed": PROPOSED_TEXT, "handed_over": HANDED_OVER_TEXT,
+         "declined": DECLINED_TEXT, "closed_start": CLOSED_START_TEXT, "closed_resend": CLOSED_RESEND_TEXT,
+         "closed_source": CLOSED_SOURCE_TEXT, "guardian_acts": GUARDIAN_ACTS}
 
 
 def _now() -> str:
@@ -70,7 +86,8 @@ def _now() -> str:
 
 
 def entry(op: str, ref: str, by: Optional[str], acts: Tuple[str, ...] = ()) -> Dict[str, Any]:
-    """What an operation owes, written with its effect. ``acts``: the sides asked to act (``owner``, ``trainer``)."""
+    """What an operation owes, written with its effect. ``by``: whoever's request did it (never told). ``acts``: the
+    sides asked to act (``owner``, ``trainer``)."""
     return {"op": op, "ref": str(ref), "by": by, "acts": list(acts), "at": _now()}
 
 
@@ -94,9 +111,9 @@ async def _current(db, user_id: str) -> Optional[Dict[str, Any]]:
     return person if person and person_is_current(person) else None
 
 
-async def _works_here(db, barn_id: str, user_id: str) -> bool:
-    from core.barn_members import ANY_ROLE, members
-    return user_id in await members(db, barn_id, ANY_ROLE, only=[user_id])
+async def _member(db, barn_id: str, user_id: str, roles: Any) -> bool:
+    from core.barn_members import members
+    return user_id in await members(db, barn_id, roles, only=[user_id])
 
 
 async def _owners(db, horse: Dict[str, Any]) -> List[str]:
@@ -113,58 +130,78 @@ async def _may_agree_as_owner(db, user_id: str, horse: Dict[str, Any]) -> bool:
     return bool(person) and await training_programs._owner_agrees(db, person, horse)
 
 
+async def _may_send_again(db, user_id: Optional[str], source: Optional[Dict[str, Any]], horse: Dict[str, Any]) -> bool:
+    """Whoever sent it may send it again: hand-overs are on, the old training still runs, and they still pass
+    ``_handover_sender`` (the owner side, or that training's current trainer)."""
+    from fastapi import HTTPException
+    from core import training_features, training_programs
+    if not (user_id and source and source.get("state") == "accepted"
+            and training_features.enabled(training_features.ENROLLMENT_HANDOVER)):
+        return False
+    person = await db.users.find_one({"id": user_id}, {"_id": 0})
+    if not person:
+        return False
+    try:
+        await training_programs._handover_sender(db, person, source, horse)
+    except HTTPException:
+        return False
+    return True
+
+
 async def _audience(db, row: Dict[str, Any], horse: Dict[str, Any], owed: Dict[str, Any]) -> List[Tuple[str, str, Optional[str]]]:
-    """(person, text key, link) for each reader of this entry, after the minor rules, never the person who acted.
-    One notice per person, the trainers' first: a trainer who also owns the horse reads it as its trainer."""
+    """(person, text key, link) for each reader of this entry, after the minor rules, never the person whose request
+    did it. One notice per person, in the order added: a sender asked to send again, then the trainers, then owners
+    (a trainer who also owns the horse reads it as its trainer)."""
     from core import hlc_notices
-    op, by, acts = owed.get("op"), owed.get("by"), set(owed.get("acts") or [])
+    from core.barn_members import ANY_ROLE
+    from core.training_programs import TRAINER_ROLES
+    op, ref, by = owed.get("op"), owed.get("ref"), owed.get("by")
+    # A side that has agreed since the entry was written isn't asked again.
+    acts = {side for side in owed.get("acts") or [] if not row.get(f"{side}_accepted_at")}
     barn_id, horse_id = row["barn_id"], row.get("horse_id")
     owner_page, staff_page = f"/owner/horses/{horse_id}", f"/horses/{horse_id}"
     readers: Dict[str, Tuple[str, Optional[str]]] = {}
 
-    def add(uid: str, key: str, link: Optional[str]) -> None:
-        if uid and uid != by and uid not in readers:
-            readers[uid] = (key, link)
+    async def add_routed(user_ids: List[str], key_for, guardian_key_for=None) -> None:
+        for person, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=user_ids, exclude=[by]):
+            if not person or person in readers or not await _current(db, person):
+                continue
+            if as_guardian:
+                readers[person] = guardian_key_for(person) if guardian_key_for else ("guardian", None)
+            else:
+                readers[person] = key_for(person)
 
-    if op == CLOSED:
-        # Only whoever sent it, who may send it again: the old trainer (staff page) or the owner side (owner page).
-        sender = row.get("proposed_by_user_id")
-        source = await db[ENROLLMENTS].find_one({"barn_id": barn_id, "id": row.get("handover_from_enrollment_id")},
-                                                {"_id": 0, "trainer_user_id": 1})
-        page = staff_page if sender and sender == (source or {}).get("trainer_user_id") else owner_page
-        if sender and await _current(db, sender):
-            for person, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=[sender], exclude=[by]):
-                add(person, "guardian" if as_guardian else "closed", None if as_guardian else page)
-        return [(uid, key, link) for uid, (key, link) in readers.items()]
+    source = await db[ENROLLMENTS].find_one({"barn_id": barn_id, "id": row.get("handover_from_enrollment_id")}, {"_id": 0})
+    old_trainer = (source or {}).get("trainer_user_id")
+    plain = {SENT: "proposed", OWNER_NEEDED: "proposed", HANDED_OVER: "handed_over", DECLINED: "declined",
+             CLOSED: "closed_source" if ref == SOURCE else "closed_start"}[op]
+    if op == CLOSED and ref == START and await _may_send_again(db, row.get("proposed_by_user_id"), source, horse):
+        sender = row["proposed_by_user_id"]
+        page = staff_page if sender == old_trainer else owner_page
+        await add_routed([sender], lambda _p: ("closed_resend", page))
     owners_asked = op == OWNER_NEEDED or (op == SENT and "owner" in acts)
-    trainer_asked = op == SENT and "trainer" in acts
-    plain = {SENT: "proposed", OWNER_NEEDED: "proposed", HANDED_OVER: "handed_over", DECLINED: "declined"}[op]
-    # The receiving trainer, and (but for an owner-needed notice) the trainer it moves from.
-    trainers = [(row.get("trainer_user_id"), trainer_asked)]
+    trainers = [(row.get("trainer_user_id"), op == SENT and "trainer" in acts)]
     if op != OWNER_NEEDED:
-        source = await db[ENROLLMENTS].find_one({"barn_id": barn_id, "id": row.get("handover_from_enrollment_id")},
-                                                {"_id": 0, "trainer_user_id": 1})
-        trainers.append(((source or {}).get("trainer_user_id"), False))
+        trainers.append((old_trainer, False))
     for uid, asked in trainers:
-        if uid and await _current(db, uid) and await _works_here(db, barn_id, uid):
-            for person, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=[uid], exclude=[by]):
-                if as_guardian:
-                    add(person, "guardian", None)
-                else:
-                    add(person, "act_trainer" if asked else plain, staff_page)
+        if uid and await _current(db, uid) and await _member(db, barn_id, uid, ANY_ROLE):
+            asking = asked and await _member(db, barn_id, uid, TRAINER_ROLES)   # only a trainer here can accept
+            await add_routed([uid], lambda _p, asking=asking: ("act_trainer" if asking else plain, staff_page))
     owners = [uid for uid in await _owners(db, horse) if await _current(db, uid)]
-    for person, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=owners, exclude=[by]):
+
+    async def guardian(person: str) -> Tuple[str, Optional[str]]:
         acting = owners_asked and await _may_agree_as_owner(db, person, horse)
+        return ("guardian_acts", owner_page) if acting else ("guardian", None)
+
+    for person, as_guardian in await hlc_notices.routed(db, barn_id=barn_id, user_ids=owners, exclude=[by]):
+        if not person or person in readers or not await _current(db, person):
+            continue
         if as_guardian:
-            add(person, "guardian_acts" if acting else "guardian", owner_page if acting else None)
+            readers[person] = await guardian(person)
         else:
-            add(person, "act_owner" if acting else plain, owner_page)
+            acting = owners_asked and await _may_agree_as_owner(db, person, horse)
+            readers[person] = ("act_owner" if acting else plain, owner_page)
     return [(uid, key, link) for uid, (key, link) in readers.items()]
-
-
-TEXTS = {"act_owner": ACT_OWNER, "act_trainer": ACT_TRAINER, "proposed": PROPOSED_TEXT,
-         "handed_over": HANDED_OVER_TEXT, "declined": DECLINED_TEXT, "guardian_acts": GUARDIAN_ACTS,
-         "closed": CLOSED_TEXT}
 
 
 def _text(key: str, words: Dict[str, str]) -> Tuple[str, str]:
@@ -213,6 +250,9 @@ async def deliver(db, enrollment_id: str) -> Dict[str, int]:
             counts["owed"] += 1
             continue
         await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$pull": {OUTBOX: owed}})
+    # Nothing left owed: a row the sweep had tried starts untried, so a later one-off failure isn't "stuck".
+    await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "notice_outbox.0": {"$exists": False},
+                                      TRIED: {"$exists": True}}, {"$unset": {TRIED: ""}})
     return counts
 
 
@@ -248,8 +288,6 @@ async def sweep(db, limit: int = SWEEP_LIMIT) -> Dict[str, int]:
             if got.get("owed") or got.get("failed"):
                 counts["stuck"] += 1 if row.get(TRIED) else 0
                 await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row.get("barn_id")}, {"$set": {TRIED: _now()}})
-            elif row.get(TRIED):
-                await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row.get("barn_id")}, {"$unset": {TRIED: ""}})
         except Exception:
             logger.exception("hand-over notice sweep: a retry stamp was not written")
             counts["failed"] += 1
