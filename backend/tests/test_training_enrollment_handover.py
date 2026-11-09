@@ -219,8 +219,13 @@ def test_the_body_is_checked(client, db, running):
 
 def test_the_horse_cannot_join_a_program_it_is_already_in_for_those_dates(client, db, running):
     old, target = running
-    ok(propose(client, target, rid="tp-enr-b", user="trainer_2", effective_from="2026-12-10"))
+    # Ran in the target program from 10 Nov and ended 20 Dec: no longer live, but its dates still cover 1 Dec.
+    there = ok(decide(client, ok(propose(client, target, rid="tp-enr-b", user="trainer_2", effective_from="2026-11-10")),
+                      rid="tp-dec-b"))
+    ok(client.post(f"/api/training-enrollments/{there['id']}/end", headers=h("trainer_2"), json={
+        "request_id": "tp-end-b", "version": there["version"], "effective_to": "2026-12-20", "reason": "Paused"}))
     assert code(_hand(client, old, target, "owner_tp")) == "already_enrolled"
+    assert ok(_hand(client, old, target, "owner_tp", rid="tp-ho-later", effective_from="2026-12-21"))["to"]["state"] == "accepted"
 
 
 def test_a_request_id_used_for_something_else_is_refused(client, db, running):
