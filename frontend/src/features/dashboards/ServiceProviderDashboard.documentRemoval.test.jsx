@@ -68,5 +68,5 @@ test("after an archive focus moves to the documents list", async () => {
   fireEvent.click(await screen.findByTestId("provider-document-archive-pdoc_1", {}, { timeout: 5000 }));
   fireEvent.click(screen.getByTestId("provider-document-archive-confirm-confirm"));
   await waitFor(() => expect(screen.queryByTestId("provider-document-archive-confirm")).toBeNull());
-  expect(document.activeElement).toBe(screen.getByTestId("provider-documents-list"));
+  expect(document.activeElement).toBe(screen.getByTestId("provider-document-card-list"));
 });

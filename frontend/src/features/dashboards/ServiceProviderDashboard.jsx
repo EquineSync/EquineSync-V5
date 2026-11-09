@@ -708,7 +708,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
               </button>
             </div>
           </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
-          <div ref={documentsRef} tabIndex={-1} aria-label="Your documents" data-testid="provider-documents-list">
+          <div ref={documentsRef} tabIndex={-1} role="group" aria-label="Your documents" data-testid="provider-document-card-list">
           {items.length === 0 ? (
             <div className="text-[13px] text-equine-inkMuted">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
           ) : (

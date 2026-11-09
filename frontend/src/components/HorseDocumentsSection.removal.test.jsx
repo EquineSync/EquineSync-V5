@@ -60,6 +60,7 @@ test("a refused removal keeps the question open and never reports success", asyn
   expect(toast.success).not.toHaveBeenCalled();
   expect(screen.getByTestId("horse-documents-remove-confirm")).toBeInTheDocument();
   expect(screen.getByTestId("horse-documents-remove-confirm-confirm")).not.toBeDisabled();
+  expect(document.activeElement).toBe(screen.getByText("Remove “Coggins 2026”?"));
 });
 
 test("Keep it gives focus back to the Remove button that opened the question", async () => {

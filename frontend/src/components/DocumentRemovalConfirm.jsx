@@ -9,10 +9,17 @@ import { DOCUMENT_REMOVAL_NOTICE } from "../lib/documentRemoval";
 export default function DocumentRemovalConfirm({ name, verb = "Remove", busy = false, onConfirm, onCancel, testid }) {
   const heading = useRef(null);
   const opener = useRef(null);
+  const wasBusy = useRef(false);
   useEffect(() => {
     opener.current = document.activeElement;
     heading.current?.focus();
   }, []);
+  // A refused removal leaves the question open, but disabling the focused button dropped focus to the page:
+  // when the request ends with the question still here, focus returns to it.
+  useEffect(() => {
+    if (wasBusy.current && !busy) heading.current?.focus();
+    wasBusy.current = busy;
+  }, [busy]);
   const cancel = () => {
     const back = opener.current;
     onCancel();
