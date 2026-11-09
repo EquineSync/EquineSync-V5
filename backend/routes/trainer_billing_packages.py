@@ -1202,8 +1202,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 logger.warning("trainer package checkout %s not closed: Session %s is %s", row.get("id"), session_id, status)
                 raise HTTPException(409, "Your earlier checkout for this package may have just gone through. "
                                          "Refresh your purchases before buying again.")
+        # Close only the row as read: if another request stored a Session on it since, this
+        # matches nothing, the insert that follows hits the open-attempt index, and the click is
+        # refused rather than leaving that Session payable beside a new one.
         await db.trainer_package_purchases.update_one(
-            {"id": row["id"], "open_attempt_key": row.get("open_attempt_key")},
+            {"id": row["id"], "open_attempt_key": row.get("open_attempt_key"),
+             "stripe_checkout_session_id": session_id if session_id else {"$exists": False}},
             {"$set": {"open_attempt_key": None, "open_attempt_closed_at": _iso(now)}},
         )
 

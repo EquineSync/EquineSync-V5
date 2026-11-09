@@ -503,3 +503,28 @@ def test_the_webhook_keeps_the_attempt_open_when_applying_the_event_fails(world,
     })
     assert r.status_code == 500
     assert row["open_attempt_key"]  # still open: the next click refuses rather than starting fresh
+
+
+def test_a_click_on_other_terms_acting_on_a_stale_read_never_leaves_two_payable_sessions(world, monkeypatch):
+    """Click A's row is read by click B before A stored its Session. B must not close A's
+    attempt on that stale copy (skipping the expire) and start a second payable Checkout."""
+    db, fake = world
+    assert _buy(db).status_code == 200  # A: row X with Session S_X
+    x = _rows(db)[0]
+    stale = {k: v for k, v in x.items() if k not in ("stripe_checkout_session_id", "stripe_checkout_url")}
+    db.trainer_packages.rows[0]["price"] += 100  # B buys on other terms
+    coll = db.trainer_package_purchases
+    real_find_one = coll.find_one
+    served = {"once": True}
+
+    async def find_one(query, projection=None, **kw):
+        if "open_attempt_key" in (query or {}) and served["once"]:
+            served["once"] = False
+            return dict(stale)  # B's read, taken before A's store landed
+        return await real_find_one(query, projection, **kw)
+
+    monkeypatch.setattr(coll, "find_one", find_one)
+    r = _buy(db)
+    assert r.status_code == 409, r.text
+    assert fake.sessions_made == 1 and len(_rows(db)) == 1 and x["open_attempt_key"]
+    assert fake.expired == []  # S_X stays the one payable Session; nothing new was opened beside it
