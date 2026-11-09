@@ -3,6 +3,7 @@ import BillingResponsibilities from "./pages/BillingResponsibilities";
 import TrainerBillingAgreements from "./pages/TrainerBillingAgreements";
 import { InputRecoveryProvider } from "./context/InputRecoveryContext";
 import { isNativeShell } from "./lib/nativeShell";
+import LaunchMoment from "./components/LaunchMoment";
 import React, { useEffect, useRef, useState } from "react";
 import "./App.css";
 import "./index.css";
@@ -301,6 +302,7 @@ const BN17D_DIRECT_ROUTE_ROLES = {
 function App() {
   return (
     <div className="App">
+      <LaunchMoment />
       <BrowserRouter>
         <AuthProvider>
           <InputRecoveryProvider>
@@ -506,6 +508,7 @@ function App() {
               <Route path="/owner-updates" element={<Navigate to="/review-queue" replace />} />
               {/* Handover notices sent before they linked to the horse's page (FF-46-R009). */}
               <Route path="/providers/succession-requests" element={<Navigate to="/my-horses" replace />} />
+              <Route path="/providers/dormant" element={<Navigate to="/my-horses" replace />} />
               <Route path="/forms-signatures" element={permit(<FormsSignatures />, ROLE_GROUPS.documents)} />
               <Route path="/emergency-contacts" element={permit(<EmergencyContacts />, ROLE_GROUPS.communication)} />
               <Route path="/emergency-workflows" element={permit(<EmergencyWorkflows />, ROLE_GROUPS.communication)} />
