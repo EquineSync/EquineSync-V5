@@ -50,3 +50,12 @@ test("with no owner who may be named, the fixed line says to contact the barn", 
   expect(screen.getByTestId("horse-help-owner-note")).toHaveTextContent("Contact the barn to reach this horse's owner.");
   expect(screen.queryByRole("status")).toBeNull();
 });
+
+test("a note with nobody else listed still says no providers are recorded", async () => {
+  api.get.mockResolvedValue({ data: { horse_id: "h1", horse_name: "Bella", owner_note: "Contact the barn to reach this horse's owner.", items: [] } });
+  render(<HorseHelp horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("horse-help-button"));
+  expect(screen.getByTestId("horse-help-owner-note")).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("No care providers are recorded for this horse yet.");
+  expect(screen.queryByRole("list")).toBeNull();
+});

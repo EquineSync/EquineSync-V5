@@ -22,7 +22,7 @@ export default function HorseHelp({ horseId, className = "" }) {
   }, [horseId]);
   if (!data) return null;
   const items = data.items.filter((i) => text(i?.name));
-  const empty = items.length === 0 && !text(data.owner_note);
+  const empty = items.length === 0;
   const listId = `horse-help-list-${horseId}`;
   return (
     <div className={className} data-testid="horse-help">

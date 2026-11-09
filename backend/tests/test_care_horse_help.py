@@ -242,9 +242,32 @@ def test_with_no_owner_who_may_be_named_the_list_says_to_contact_the_barn(monkey
     monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", minors)
     monkeypatch.setattr("core.hlc_notices.routed", routed)
     db = _world()
-    body = _client(db, MANAGER).get(PATH).json()
+    body = _client(db, LESSEE).get(PATH).json()
     assert body["owner_note"] == help_.OWNER_NOTE and "Olive" not in str(body)
+    staff = _client(db, MANAGER).get(PATH).json()
+    assert "owner_note" not in staff and "Olive" not in str(staff)   # the barn is not told to contact the barn
     assert "owner_note" not in _client(db, OWNER).get(PATH).json()   # the owner side is not told about itself
+
+
+def test_no_note_when_nobody_was_held_back():
+    db = _world()
+    for field in ("owner_id", "primary_owner_id"):
+        db.horses.rows[0].pop(field, None)        # a horse with no owner recorded
+    assert "owner_note" not in _client(db, LESSEE).get(PATH).json()
+    db = _world()
+    next(u for u in db.users.rows if u["id"] == "owner-1")["role_status"] = "suspended"   # an adult, not shown
+    assert "owner_note" not in _client(db, LESSEE).get(PATH).json()
+
+
+def test_a_catalogue_entry_linked_to_an_account_that_is_not_current_is_not_listed():
+    db = _world()
+    db.users.rows.append({"id": "gone-1", "role": "farrier", "barn_id": "barn-1", "full_name": "Gone",
+                          "account_status": "deleted"})
+    db.service_providers.rows.append({"id": "sp-gone", "barn_id": "barn-1", "name": "Gone Hoof Co",
+                                      "linked_user_id": "gone-1"})
+    db.horse_provider_assignments.rows.append({"id": "hpa-gone", "horse_id": "h-bella", "barn_id": "barn-1",
+                                               "category": "farrier", "status": "active", "provider_id": "sp-gone"})
+    assert "Gone Hoof Co" not in [n for _, n in _names(_items(db, MANAGER))]
 
 
 def test_an_owner_identity_redaction_gives_no_note_either():

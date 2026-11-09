@@ -116,8 +116,9 @@ def _person_name(person: Dict[str, Any]) -> Optional[str]:
     return _text(person.get("display_name")) or _text(person.get("full_name")) or _text(person.get("name"))
 
 
-async def _owners(db, horse: Dict[str, Any]) -> List[tuple]:
-    """(user id, as_guardian) for the people who stand for the owner, as HLC's notices reach them."""
+async def _owners(db, horse: Dict[str, Any]) -> tuple:
+    """([(user id, as_guardian)], held): the people who stand for the owner as HLC's notices reach them, less any minor,
+    and whether a minor owner was held back."""
     from core import hlc_notices
     from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, people_behind
     ids = [horse.get(f) for f in OWNER_FIELDS]
@@ -128,9 +129,8 @@ async def _owners(db, horse: Dict[str, Any]) -> List[tuple]:
     minors = {m.get("user_id") for m in await resolve_minor_recipients(db, barn_id=horse.get("barn_id") or "",
                                                                        user_ids=people)} if people else set()
     # Who a notice reaches, less any minor: a list shown to others names a minor owner's guardians, never the minor.
-    return [(uid, as_guardian) for uid, as_guardian in await hlc_notices.routed(db, barn_id=horse.get("barn_id"),
-                                                                                user_ids=people)
-            if uid not in minors]
+    routed = await hlc_notices.routed(db, barn_id=horse.get("barn_id"), user_ids=people)
+    return [(uid, as_guardian) for uid, as_guardian in routed if uid not in minors], bool(minors)
 
 
 async def _providers(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -199,14 +199,15 @@ async def help_list(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
     items: List[Dict[str, Any]] = []
     owner_note = None
     if reads_as != "owner" and OWNER_IDENTITY not in redactions:
-        owners = await _owners(db, horse)
+        owners, minor_held = await _owners(db, horse)
         people = await _names(db, [uid for uid, _ in owners])
         for uid, as_guardian in owners:
             name = _person_name(people.get(uid) or {})
             if name:
                 kind = "owner_guardian" if as_guardian else "owner"
                 items.append({"kind": kind, "label": LABELS[kind], "name": name, "company": None})
-        if not items:   # nobody may be named (a minor owner with no standing guardian): say who to ask
+        if not items and minor_held and reads_as != "staff":
+            # A minor owner with no standing guardian, never named: say who to ask. Barn staff are the barn.
             owner_note = OWNER_NOTE
     # trainer_id first, as horse_moves, care_lifecycle and community_help read it (a move writes trainer_id).
     trainer_id = next((horse.get(f) for f in ("trainer_id", "trainer_user_id") if isinstance(horse.get(f), str)), None)
