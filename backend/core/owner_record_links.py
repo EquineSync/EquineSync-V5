@@ -141,14 +141,19 @@ async def refuse_if_works_at_the_barn(db, *, user: Dict[str, Any], invitation: D
                                   "message": "An account that works at this barn can't accept its owner invitations."})
 
 
-async def refuse_if_guardian_managed(db, user: Dict[str, Any]) -> None:
+async def refuse_if_guardian_managed(db, user: Dict[str, Any], *, invitation: Dict[str, Any]) -> None:
     """As a barn's invitation does (routes/invites.py, founder answer 13): a child's login a guardian now manages is
     refused, with the words the sign-in page shows."""
     import os
     if "under_13_guardian_profiles" not in (os.environ.get("IDENTITY_FEATURES") or "").lower():
         return
     from core.guardian_managed_login import GUARDIAN_MANAGED_MESSAGE, guardian_managed
-    if await guardian_managed(db, await _home(db, user.get("id"))):
+    stored = await _home(db, user.get("id"))
+    if await guardian_managed(db, stored):
+        from core import audit
+        await audit.record(action="owner_invitation.accept_blocked", user=stored, resource_type="owner_invitation",
+                           resource_id=invitation.get("id"), outcome="denied", status_code=403,
+                           metadata={"reason_code": "guardian_managed"}, _db=db)
         raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
 
 
@@ -174,7 +179,7 @@ async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(403, {"code": "owner_invitation_wrong_account",
                                   "message": "Sign in with the verified email address this invitation was sent to."})
     await refuse_if_works_at_the_barn(db, user=user, invitation=row)
-    await refuse_if_guardian_managed(db, user)
+    await refuse_if_guardian_managed(db, user, invitation=row)
     await refuse_if_linked(db, record)
     unlinked = {"$and": [{"$or": [{f: {"$exists": False}}, {f: None}, {f: ""}, {f: []}]} for f in people_fields()]}
     now = _now().isoformat()
@@ -267,7 +272,7 @@ async def tell_management(db, *, record: Dict[str, Any], invitation: Dict[str, A
     """The lead's ruling (9 Nov 2026, 21:58Z) on the limit that the barn is the source of the owner's email: each link
     is told to the barn's owner and managers other than the sender, a second pair of eyes at the barn. It names the
     horses, the linked account's name and email, and who sent the invitation. Nothing records a change to an owner
-    record's email (no product path edits it after POST /owners creates it, and creation keeps no creator), so the
+    record's email (no product path edits it after POST /owners creates it; see _recently_added), so the
     notice says when the record, and so its email, was added if that was within 30 days before the invitation.
     Returns who was told, and whether there was no second reviewer at the barn, for the link's audit row."""
     from core import barn_members, in_app_notices  # C47: the one in-app notice writer (call time)
@@ -281,7 +286,10 @@ async def tell_management(db, *, record: Dict[str, Any], invitation: Dict[str, A
     names = [h.get("name") for h in horses if h.get("name")]
     horse_words = ", ".join(names) if names else "their horses"
     who = user.get("full_name") or "An account"
-    recent = await _recently_added(db, record, invitation)
+    try:
+        recent = await _recently_added(db, record, invitation)
+    except Exception:  # noqa: BLE001 - the notice still goes, without the line about when the record was added
+        recent = ""
     told: List[str] = []
     for uid in recipients:
         notice_id = f"orl_linked_{invitation['id']}_{uid}"
@@ -320,7 +328,8 @@ async def _recently_added(db, record: Dict[str, Any], invitation: Dict[str, Any]
     key = stored.get("_id")
     if isinstance(key, str) and key.startswith("quickadd:"):
         from core.quick_add_commands import COLLECTION as QUICK_ADD_RECEIPTS
-        receipt = await db[QUICK_ADD_RECEIPTS].find_one({"_id": key[len("quickadd:"):]}, {"_id": 0, "actor_id": 1}) or {}
+        receipt = await db[QUICK_ADD_RECEIPTS].find_one({"_id": key[len("quickadd:"):], "barn_id": record.get("barn_id")},
+                                                         {"_id": 0, "actor_id": 1}) or {}
         person = await db.users.find_one({"id": receipt.get("actor_id")}, {"_id": 0, "full_name": 1}) \
             if receipt.get("actor_id") else None
         if person and person.get("full_name"):

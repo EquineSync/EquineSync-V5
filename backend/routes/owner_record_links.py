@@ -99,6 +99,7 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
                                                    "invitation_id": record.get("linked_via_invitation_id")}, _db=db) as act:
             act.outcome_metadata.update({"user_id": record.get(links.LINK_FIELD),
                                          "invitation_id": record.get("linked_via_invitation_id")})
+            act.effect_started()   # R-420-02: a local write can commit an effect
             removed = await links.unlink(db, record=record)
             if not removed:
                 raise HTTPException(409, {"code": "owner_record_not_linked", "message": "This owner record isn't linked."})

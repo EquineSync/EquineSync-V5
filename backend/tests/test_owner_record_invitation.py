@@ -437,7 +437,7 @@ def test_a_record_added_lately_by_quick_add_names_who_added_it(client, isolated_
     row = db.owners.find_one({"id": "own_rec"}, {"_id": 0})
     db.owners.delete_one({"id": "own_rec"})
     db.owners.insert_one({**row, "_id": "quickadd:rcpt_1", "created_at": datetime.now(timezone.utc).isoformat()})
-    db.quick_add_command_receipts.insert_one({"_id": "rcpt_1", "actor_id": ADMIN, "adapter": "quick_add_owner"})
+    db.quick_add_command_receipts.insert_one({"_id": "rcpt_1", "actor_id": ADMIN, "barn_id": BARN, "adapter": "quick_add_owner"})
     assert _accept(client, _token(_invite(client))).status_code == 200
     [notice] = list(db.notifications.find({"event_type": "owner_record.linked"}, {"_id": 0}))
     assert "The owner record, and so its email, was added by Ada Admin on" in notice["summary"]
@@ -485,4 +485,6 @@ def test_a_childs_login_a_guardian_manages_is_refused(client, isolated_app_datab
     monkeypatch.setattr(guardian_managed_login, "guardian_managed", managed)
     refused = _accept(client, _token(_invite(client)))
     assert refused.status_code == 403 and "parent or guardian" in refused.text
+    [blocked] = list(db.audit_log.find({"action": "owner_invitation.accept_blocked"}, {"_id": 0}))
+    assert blocked["metadata"]["reason_code"] == "guardian_managed"
     assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
