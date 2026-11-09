@@ -73,6 +73,12 @@ _USER_SAFE_FIELDS = {
     "membership_tier": 1, "subscription_status": 1,
 }
 
+# A deleted account's rider-health purge that failed and stopped retrying (FF-48-R005). That a person used rider
+# health is itself health data, so only the roles that see the rider_health_purge_failed alert read it, and only on
+# the user detail, never in the shared projection above.
+_RIDER_HEALTH_PURGE_FIELDS = {"_id": 0, "rider_health_purge_failed_at": 1, "rider_health_purge_attempts": 1}
+_RIDER_HEALTH_PURGE_ROLES = {"super_admin", "platform_admin", "support_admin"}
+
 # Note cap to keep audit metadata bounded + prevent free-text abuse.
 _REVIEW_NOTE_MAX_LEN = 500
 
@@ -330,6 +336,8 @@ def register(router, ctx) -> None:
     async def get_user_detail(user_id: str, request: Request, user=Depends(get_current_user)):
         require_platform_role(user)
         target = await _fetch_target_user(user_id)
+        if platform_role(user) in _RIDER_HEALTH_PURGE_ROLES:
+            target.update(await db.users.find_one({"id": user_id}, _RIDER_HEALTH_PURGE_FIELDS) or {})
 
         # Barn summary (safe fields only). Codex 7A.2b round-2 fix:
         # `subscription_id` must NEVER cross the API boundary on the

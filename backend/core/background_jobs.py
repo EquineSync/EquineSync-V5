@@ -124,6 +124,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Reminds the payer on days 1, 4 and 10 after a failed or returned barn-invoice payment while it is "
             "still owed; no-op unless FINANCE_FEATURES names payment_recovery.",
             "Finance owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 12 min warm-up"),
+    JobSpec("rider_health_purge_retry", "_rider_health_purge_retry_loop", "DISABLE_RIDER_HEALTH_PURGE_RETRY", True,
+            "Finishes deleting a deleted account's rider-health sessions and readings when the deletion's own purge "
+            "failed; at most five tries per account, then the account is marked so support sees the purge failed "
+            "(FF-48-R005, consent draft 7.3).", "AI owner", (DATA_DELETE, DATA_WRITE), "hourly after a 9 min warm-up"),
     JobSpec("provider_succession_handover", "_provider_succession_handover_loop",
             "DISABLE_PROVIDER_SUCCESSION_HANDOVER", True,
             "Ends each departing provider's own grants once their handover date has come (FF-46-R009 C.4); "
