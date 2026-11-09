@@ -218,7 +218,7 @@ def test_the_screens_fixture_is_what_the_routes_return(world, monkeypatch):
     free_mine = client.get("/api/service-provider/succession", headers=h(FREE))   # the START form is offered
     assert free_mine.status_code == 200 and free_mine.json()["can_start"] is True, free_mine.text
     captured["provider_succession_can_start"] = free_mine.json()
-    found = client.get("/api/service-provider/succession/provider", headers=h(FREE), params={"email": VET + "@example.invalid"})
+    found = client.post("/api/service-provider/succession/provider", headers=h(FREE), json={"email": VET + "@example.invalid"})
     assert found.status_code == 200, found.text
     captured["succession_provider_lookup"] = found.json()                          # what START confirms by name
     gone = client.post("/api/service-provider/succession", headers=h(FREE), json={
@@ -230,8 +230,8 @@ def test_the_screens_fixture_is_what_the_routes_return(world, monkeypatch):
     captured["owner_handovers_unnamed"] = {"items": [row for row in unnamed.json()["items"] if row["needs_name"]]}
     [waiting] = captured["owner_handovers_unnamed"]["items"]
     assert waiting["can_name"] is True and waiting["horse_id"] == "pvs-h1"
-    lookup = client.get(f"/api/me/succession-requests/{waiting['id']}/provider", headers=h(OWNER),
-                        params={"email": VET + "@example.invalid"})
+    lookup = client.post(f"/api/me/succession-requests/{waiting['id']}/provider", headers=h(OWNER),
+                         json={"email": VET + "@example.invalid"})
     assert lookup.status_code == 200, lookup.text
     captured["owner_provider_lookup"] = lookup.json()                              # what the owner confirms by name
     assert captured["free_capabilities"] == {"client_notes": "locked"}

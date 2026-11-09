@@ -1324,7 +1324,7 @@ def naming(monkeypatch):
 
 
 def lookup(client, uid, rid, email):
-    return client.get(f"{MINE}/{rid}/provider", headers=h(uid), params={"email": email})
+    return client.post(f"{MINE}/{rid}/provider", headers=h(uid), json={"email": email})
 
 
 def name_one(client, uid, rid, provider=NEXT):
@@ -1338,14 +1338,12 @@ def unnamed(client):
 def test_without_the_naming_switch_a_successor_is_still_required(client, isolated_app_database, enabled):
     seed(isolated_app_database)
     assert unnamed(client).status_code == 422
-    assert client.get(f"{START}/provider", headers=h(VET), params={"email": NEXT + "@example.invalid"}).status_code == 404
+    assert client.post(f"{START}/provider", headers=h(VET), json={"email": NEXT + "@example.invalid"}).status_code == 404
     handover(client)
     rid = requests_for(client, OWNER)[0]["id"]
     assert requests_for(client, OWNER)[0]["needs_name"] is False
-    for path in ("provider", "name", "later"):
-        call = client.get if path == "provider" else client.post
-        assert call(f"{MINE}/{rid}/{path}", headers=h(OWNER), **({"params": {"email": "x@y.z"}} if path == "provider"
-                                                                 else {"json": {"provider_user_id": NEXT}})).status_code == 404
+    for path, body in (("provider", {"email": "x@y.z"}), ("name", {"provider_user_id": NEXT}), ("later", None)):
+        assert client.post(f"{MINE}/{rid}/{path}", headers=h(OWNER), json=body).status_code == 404
 
 
 def test_a_provider_may_leave_without_naming_and_each_owner_is_asked_to_name_one(client, isolated_app_database, naming):
@@ -1357,7 +1355,7 @@ def test_a_provider_may_leave_without_naming_and_each_owner_is_asked_to_name_one
     assert mine["needs_name"] is True and mine["successor_name"] is None and mine["expires_at"] is None
     assert mine["can_decide"] and mine["can_name"] and not mine["can_accept"] and mine["chose_later"] is False
     told = db.notifications.find_one({"user_id": OWNER, "event_type": "provider_succession.name_requested"})
-    assert "haven't named anyone" in told["summary"] and "now or later" in told["summary"]
+    assert "hasn't named anyone" in told["summary"] and "now or later" in told["summary"]
     assert told["link"] == "/owner/horses/su-h1#provider-handover"
     assert db.notifications.count_documents({"event_type": "provider_succession.requested"}) == 0
     assert decide(client, OWNER, mine["id"]).status_code == 409                    # nobody to accept yet
@@ -1476,7 +1474,7 @@ def test_a_guardian_names_for_a_minor_owner_who_does_not(client, family, naming)
 
 def test_the_departing_provider_finds_their_successor_by_email(client, isolated_app_database, naming):
     seed(isolated_app_database)
-    find = lambda uid, email: client.get(f"{START}/provider", headers=h(uid), params={"email": email})
+    find = lambda uid, email: client.post(f"{START}/provider", headers=h(uid), json={"email": email})
     assert find(VET, NEXT + "@example.invalid").json() == {"user_id": NEXT, "name": NEXT.title()}
     assert find(VET, VET + "@example.invalid").status_code == 422                     # not themselves
     assert find(VET, OWNER + "@example.invalid").status_code == 404                   # not a provider's account
@@ -1518,3 +1516,123 @@ def test_start_is_offered_only_with_naming_on_nothing_open_and_horses_to_hand_ov
     assert offered() is False                                                         # one is open
     client.post(f"{START}/{made['id']}/cancel", headers=h(VET))
     assert offered() is True
+
+
+def _record_horse(db, record_people, horse_id="su-h3", grant_id="su-g3"):
+    db.owners.insert_one({"id": "rec-" + horse_id, "barn_id": BARN, **record_people})
+    db.horses.insert_one({"id": horse_id, "barn_id": BARN, "name": "Pip", "owner_id": "rec-" + horse_id})
+    db.horse_access_grants.insert_one({
+        "id": grant_id, "barn_id": BARN, "horse_id": horse_id, "grant_type": "ledger_view", "category": "provider",
+        "grantee_user_id": VET, "granted_by_user_id": OWNER, "granted_by_role": "owner", "status": "active",
+        "scope": ["read"], "redactions": [], "ends_at": None,
+        "starts_at": "2026-01-01T00:00:00+00:00", "created_at": "2026-01-01T00:00:00+00:00"})
+
+
+def test_a_horse_a_minor_owns_through_a_record_is_asked_and_the_guardian_answers(client, family, naming):
+    db = family
+    _record_horse(db, {"user_id": "su-teen"})
+    unnamed(client)
+    row = db.provider_succession_requests.find_one({"horse_id": "su-h3"})
+    assert row and row["owner_user_id"] == "su-teen"
+    assert "su-mum" in {n["user_id"] for n in db.notifications.find({"event_type": "provider_succession.name_requested",
+                                                                       "subject_horse_ids": "su-h3"})}
+    refused = name_one(client, "su-teen", row["id"])
+    assert refused.status_code == 403 and "expires" not in refused.json()["detail"]   # no expiry is promised
+    assert name_one(client, "su-mum", row["id"]).status_code == 200
+
+
+def test_while_a_naming_holds_its_claim_no_one_else_decides_and_a_failure_puts_back_only_its_own(
+        client, isolated_app_database, naming, monkeypatch):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [OWNER2]}})
+    unnamed(client)
+    rid = requests_for(client, OWNER)[0]["id"]
+    seen = {}
+    real = hlg.grant
+
+    async def meanwhile(app_db, *args, **kwargs):   # another owner acts while the grant is being issued
+        from fastapi import HTTPException
+        from core import provider_succession as ps
+        seen["status"] = db.provider_succession_requests.find_one({"id": rid})["status"]
+        other = db.users.find_one({"id": OWNER2}, {"_id": 0})
+        for key, act in (("decline", ps.decide(app_db, other, rid, decision="decline")),
+                         ("name", ps.name(app_db, other, rid, "su-staff"))):
+            try:
+                await act
+                seen[key] = 200
+            except HTTPException as refused:
+                seen[key] = refused.status_code
+        return await real(app_db, *args, **kwargs)
+    monkeypatch.setattr(hlg, "grant", meanwhile)
+    done = name_one(client, OWNER, rid)
+    assert done.status_code == 200 and done.json()["status"] == "accepted", done.text
+    assert seen == {"status": "accepting", "decline": 409, "name": 409}
+    row = db.provider_succession_requests.find_one({"id": rid})
+    assert row["successor_user_id"] == NEXT and row["grant_id"] and row["named_by"] == OWNER
+    assert db.horse_access_grants.count_documents({"grantee_user_id": NEXT, "horse_id": "su-h1"}) == 1
+
+
+def test_naming_once_the_departing_provider_lost_the_horse_closes_the_request(client, isolated_app_database, naming):
+    db = seed(isolated_app_database)
+    unnamed(client)
+    db.horse_access_grants.update_one({"id": "su-g1"}, {"$set": {"status": "revoked"}})
+    rid = db.provider_succession_requests.find_one({"horse_id": "su-h1"})["id"]
+    assert name_one(client, OWNER, rid).status_code == 409
+    assert db.provider_succession_requests.find_one({"id": rid})["status"] == "withdrawn"
+
+
+def test_a_guardian_reads_their_wards_requests_and_no_one_elses(client, family, naming):
+    db = family
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"owner_id": "su-teen", "secondary_owner_ids": []}})
+    unnamed(client)
+    mine = [r["horse_id"] for r in requests_for(client, "su-mum")]
+    assert mine == ["su-h1"]                                                       # the ward's, not Duke (OWNER2's)
+
+
+def test_the_bell_asks_for_a_name_until_that_reader_chooses_later(client, isolated_app_database, naming):
+    db = seed(isolated_app_database)
+    db.horses.update_one({"id": "su-h1"}, {"$set": {"secondary_owner_ids": [OWNER2]}})
+
+    def needed(uid):
+        rows = client.get("/api/notifications", headers=h(uid)).json()
+        rows = rows.get("items", rows) if isinstance(rows, dict) else rows
+        return [n.get("action_needed") for n in rows
+                if n.get("event_type") == "provider_succession.name_requested" and "su-h1" in (n.get("subject_horse_ids") or [])]
+    unnamed(client)
+    assert needed(OWNER) == [True] and needed(OWNER2) == [True]
+    rid = db.provider_succession_requests.find_one({"horse_id": "su-h1"})["id"]
+    client.post(f"{MINE}/{rid}/later", headers=h(OWNER))
+    assert needed(OWNER) == [False] and needed(OWNER2) == [True]
+    name_one(client, OWNER2, rid)
+    assert needed(OWNER2) == [False]
+
+
+def test_lookups_are_limited_per_person(client, isolated_app_database, naming, monkeypatch):
+    from core import provider_succession as ps
+    seed(isolated_app_database)
+    monkeypatch.setenv("RATE_LIMIT_ENABLED", "true")
+    monkeypatch.setattr(ps, "LOOKUP_LIMIT", "2/hour")
+    monkeypatch.setattr(ps, "_lookups", None)
+    find = lambda uid: client.post(f"{START}/provider", headers=h(uid), json={"email": NEXT + "@example.invalid"})
+    assert [find(VET).status_code for _ in range(3)] == [200, 200, 429]
+    assert find(NEXT).status_code == 422                                           # another person's own count
+
+
+def test_no_account_and_not_a_provider_answer_alike(client, isolated_app_database, naming):
+    seed(isolated_app_database)
+    find = lambda email: client.post(f"{START}/provider", headers=h(VET), json={"email": email})
+    nobody, owner = find("nobody@example.invalid"), find(OWNER + "@example.invalid")
+    assert nobody.status_code == owner.status_code == 404
+    assert nobody.json()["detail"] == owner.json()["detail"] == "No provider with a current account uses that email."
+
+
+def test_a_named_providers_records_read_follows_one_switch(client, isolated_app_database, naming, monkeypatch):
+    from core import provider_succession as ps
+    db = seed(isolated_app_database)
+    _predecessor_records(db)
+    unnamed(client)
+    assert name_one(client, OWNER, requests_for(client, OWNER)[0]["id"]).status_code == 200
+    received = lambda: client.get(f"{START}/received", headers=h(NEXT)).json()["horses"]
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 200 and [x["id"] for x in received()] == ["su-h1"]
+    monkeypatch.setattr(ps, "NAMED_PROVIDER_READS_RECORDS", False)
+    assert client.get(READ.format("su-h1"), headers=h(NEXT)).status_code == 404 and received() == []

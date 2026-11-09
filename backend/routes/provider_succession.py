@@ -7,7 +7,8 @@ All routes 404 unless ``PROVIDER_FEATURES`` names ``succession``.
 The departing provider:
   POST /service-provider/succession                       a handover date, and a successor (optional with
                                                           succession_naming: owners then name one)
-  GET  /service-provider/succession/provider?email=       succession_naming: a current provider, by name, to confirm
+  POST /service-provider/succession/provider              succession_naming: a current provider by email (in the
+                                                          body, not the address), by name, to confirm
   GET  /service-provider/succession                       their handovers and each request's state
   POST /service-provider/succession/{succession_id}/cancel
 
@@ -19,7 +20,7 @@ The horse's current owner:
   GET  /me/succession-requests
   POST /me/succession-requests/{request_id}/decision      accept (their own grant) or decline
 With succession_naming, on a request naming nobody (founder, 8 Nov 2026):
-  GET  /me/succession-requests/{request_id}/provider?email=   a current provider, by name, to confirm
+  POST /me/succession-requests/{request_id}/provider          a current provider by email, by name, to confirm
   POST /me/succession-requests/{request_id}/name              name them: accepting a handover to them
   POST /me/succession-requests/{request_id}/later             stop asking this person; any of them can name later
 
@@ -48,6 +49,10 @@ class DecisionIn(BaseModel):
     decision: str = Field(..., max_length=20)
 
 
+class LookupIn(BaseModel):
+    email: str = Field(..., max_length=320)
+
+
 class NameIn(BaseModel):
     provider_user_id: str = Field(..., min_length=1, max_length=120)
 
@@ -70,9 +75,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                      "horse_ids": row["requested_horse_ids"], "handover_on": row["handover_on"]})
         return row
 
-    @router.get("/service-provider/succession/provider", dependencies=gated)
-    async def find_successor(email: str = "", user=Depends(get_current_user)):
-        return await ps.find_successor(db, user, email)
+    @router.post("/service-provider/succession/provider", dependencies=gated)
+    async def find_successor(body: LookupIn, user=Depends(get_current_user)):
+        return await ps.find_successor(db, user, body.email)
 
     @router.get("/service-provider/succession", dependencies=gated)
     async def mine(user=Depends(get_current_user)):
@@ -106,9 +111,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            metadata={"horse_id": out["horse_id"]})
         return out
 
-    @router.get("/me/succession-requests/{request_id}/provider", dependencies=gated)
-    async def find_for_request(request_id: str, email: str = "", user=Depends(get_current_user)):
-        return await ps.find_for_request(db, user, request_id, email)
+    @router.post("/me/succession-requests/{request_id}/provider", dependencies=gated)
+    async def find_for_request(request_id: str, body: LookupIn, user=Depends(get_current_user)):
+        return await ps.find_for_request(db, user, request_id, body.email)
 
     @router.post("/me/succession-requests/{request_id}/name", dependencies=gated)
     async def name(request_id: str, body: NameIn, request: Request, user=Depends(get_current_user)):

@@ -57,8 +57,8 @@ function NamingRow({ item, busy, saving, notice, onName, onLater, onClear, reque
     const mine = ++lookups.current;
     setFinding(true); setWhy(null); setFound(null); onClear();
     try {
-      const { data } = await api.get(`/me/succession-requests/${encodeURIComponent(item.id)}/provider`,
-        { ...requestConfig, params: { email: email.trim() } });
+      const { data } = await api.post(`/me/succession-requests/${encodeURIComponent(item.id)}/provider`,
+        { email: email.trim() }, requestConfig);
       if (mine === lookups.current) setFound(data);
     } catch (error) {
       if (mine === lookups.current) setWhy(refusal(error, "That couldn't be checked. Try again."));

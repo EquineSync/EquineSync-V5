@@ -111,7 +111,7 @@ function StartForm({ capture, requestConfig, onStarted }) {
     const mine = ++lookups.current;
     setFinding(true); setWhy(null); setFound(null);
     try {
-      const { data } = await api.get("/service-provider/succession/provider", { ...requestConfig, params: { email: email.trim() } });
+      const { data } = await api.post("/service-provider/succession/provider", { email: email.trim() }, requestConfig);
       if (mine === lookups.current) setFound(data);
     } catch (error) {
       if (mine === lookups.current) setWhy(refusal(error, "That couldn't be checked. Try again."));
