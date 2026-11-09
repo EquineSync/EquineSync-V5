@@ -198,8 +198,10 @@ BARN_ACCESS_FIELDS = ("lessee_user_ids", "ledger_viewer_user_ids", "removed_cust
 
 
 # Account ids on a horse whose names don't end in _user_id(s). A provider never receives them (lead, 9 Nov 2026: "a
-# share never hands its recipient an account id"), and neither does a provider the barn assigned.
-HORSE_ACCOUNT_FIELDS = ("trainer_id", "owner_id", "primary_owner_id", "secondary_owner_ids")
+# share never hands its recipient an account id"), and neither does a provider the barn assigned. pending_owner_id is
+# the incoming owner of a staged transfer (an account id when they have one); rider_id a manager-set rider.
+HORSE_ACCOUNT_FIELDS = ("trainer_id", "owner_id", "primary_owner_id", "secondary_owner_ids", "pending_owner_id",
+                        "rider_id")
 
 
 def _is_account_key(key: Any) -> bool:
