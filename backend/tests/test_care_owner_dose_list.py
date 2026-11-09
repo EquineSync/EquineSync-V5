@@ -1,6 +1,6 @@
 """Founder, 8 Nov 2026 (item 10): the owner's care page lists the medication given, with "who (name and profile type),
 name of medication or supplement, dose size, timestamp, and any notes (if added)". Read from the task path
-(core.care_dose_list), behind CARE_OWNER_DOSE_LIST_ENABLED; an active lessee is not offered it (not answered).
+(core.care_dose_list), behind CARE_OWNER_DOSE_LIST_ENABLED. An active lessee: test_care_lessee_medication_lists.py.
 Fake DB, no network, no Mongo.
 """
 from __future__ import annotations
@@ -10,7 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from core import care_dose_list, care_note_release
-from test_owner_side_lessee import LESSEE, _leased
+from test_owner_side_lessee import LESSEE
 from test_owner_sees_everything import MANAGER, OWNER, REMOVED_TRAINER, _client, _db
 
 PATH = "/api/horse-ledger/h-bella/medications-given"
@@ -263,12 +263,6 @@ def test_a_dose_that_is_not_a_finite_number_is_not_shown_as_one():
     _dose(db, "inf", payload={"med_name": "Bute", "dose": float("inf"), "unit": "g"})
     rows = _items(db, OWNER)
     assert rows["nan"]["dose"] is None and rows["inf"]["dose"] is None
-
-
-def test_a_lessee_is_not_offered_the_list():
-    db = _leased(_world("c1"), "h-bella")
-    r = _client(db, LESSEE).get(PATH)
-    assert r.status_code == 403 and "not offered to a lessee" in r.text
 
 
 def test_a_role_the_check_gate_admits_but_that_is_not_barn_staff_is_refused():

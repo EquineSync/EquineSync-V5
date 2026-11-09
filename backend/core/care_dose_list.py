@@ -1,8 +1,8 @@
 """The medication given to a horse, as the owner's care page lists it (founder, 8 Nov 2026, item 10).
 
 The founder's words: "Show who (name and profile type), name of medication or supplement, dose size, timestamp, and
-any notes (if added)". Whether an active lessee sees the list was not answered, so a lessee is not offered it
-(the route refuses them); staff and the owner side are.
+any notes (if added)". Staff and the owner side read it; an active lessee too (founder answer 11, 9 Nov 2026:
+"an active leasee may see medication list and the medication given list").
 
 A dose given on the Medications screen is a Task Engine completion of a medication task: no screen writes
 ``medication_logs`` (Care, 7 Nov 2026). So this reads the task path and writes nothing: the medication task events

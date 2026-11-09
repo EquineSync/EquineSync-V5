@@ -748,6 +748,26 @@ def register_lifecycle(app, *, send_nudges):
         if os.environ.get("DISABLE_PAYMENT_RECOVERY", "").lower() not in ("1", "true", "yes"):
             asyncio.create_task(_payment_recovery_loop())
 
+        # FF-48-R005 (lead 9 Nov 2026, consent draft 7.3): a rider-health purge that failed during account deletion
+        # is retried, at most five times per account; after that support sees "purge failed" on the account.
+        async def _rider_health_purge_retry_loop():
+            await asyncio.sleep(9 * 60)
+            while True:
+                try:
+                    from core.account_lifecycle import retry_rider_health_purges
+                    purge_counts = await retry_rider_health_purges(db)
+                    if purge_counts.get("purged") or purge_counts.get("stopped") or purge_counts.get("resolved"):
+                        logger.info("Rider health purge retry sweep: %s", purge_counts)
+                    if purge_counts.get("failed"):  # a deleted account's readings are still stored
+                        runtime_state.mark_job_failure("rider_health_purge_retry")
+                except Exception:
+                    logger.exception("Rider health purge retry sweep failed")
+                    runtime_state.mark_job_failure("rider_health_purge_retry")
+                await asyncio.sleep(60 * 60)
+
+        if os.environ.get("DISABLE_RIDER_HEALTH_PURGE_RETRY", "").lower() not in ("1", "true", "yes"):
+            asyncio.create_task(_rider_health_purge_retry_loop())
+
         # ---------- Notification dispatcher ----------
         async def _notification_dispatcher_supervisor(mailer_handle):
             # Belt-and-suspenders alongside start_dispatcher's own

@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import logging
 import secrets
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from core.minor_safety import (
@@ -569,6 +569,93 @@ async def revoke_gmail_of_deleted_accounts(db, *, apply: bool = True) -> Dict[st
     return {"open_connections": len(due), "revoked": revoked, "failed": failed}
 
 
+RIDER_HEALTH_STEP = "rider_health"
+# Lead, 9 Nov 2026 (consent draft section 7.3): a failed purge is retried at most this many times per account, at
+# most once per RIDER_HEALTH_PURGE_GAP however often the API restarts; after that the account is marked and support
+# finishes it by hand.
+RIDER_HEALTH_PURGE_ATTEMPTS = 5
+RIDER_HEALTH_PURGE_GAP = timedelta(minutes=55)
+RIDER_HEALTH_PURGE_BATCH = 100
+_RIDER_HEALTH_PURGE_MARKS = ("rider_health_purge_failed_at", "rider_health_purge_attempts",
+                             "rider_health_purge_last_failed_at")
+
+
+async def retry_rider_health_purges(db, *, apply: bool = True, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Finish deleting the rider-health sessions and readings of deleted accounts (FF-48-R005).
+
+    Selected: a deleted account whose deletion recorded the rider_health step
+    as incomplete, or that still holds rider-health sessions or samples,
+    whose last failed try is at least RIDER_HEALTH_PURGE_GAP old, and that has
+    not been given up on. Each account is tried on its own, in id order, at
+    most RIDER_HEALTH_PURGE_BATCH per pass. A failed try is counted on the
+    user row; the try that reaches RIDER_HEALTH_PURGE_ATTEMPTS stamps
+    rider_health_purge_failed_at, which stops the retries and shows support
+    "purge failed" (admin Alerts and the user drawer). A success clears the
+    step and the counters. A given-up account that no longer holds any rows
+    (finished by hand) is purged once more, which with no rows left only
+    records the revoke events the ledger needs, and on success is cleared
+    the same way, so its alert ends; unsetting the stamp re-arms the
+    retries. Dry run with ``apply=False``."""
+    from core import rider_health as rh
+    now = (now or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    at, cutoff = now.isoformat(), (now - RIDER_HEALTH_PURGE_GAP).isoformat()
+    has_collections = await rh._has_collections(db)  # never stored anything here: no rows can be left
+
+    async def holds_rows(uid):
+        return has_collections and bool(await db[rh.SESSIONS].find_one({"user_id": uid}, {"_id": 1})
+                                        or await db[rh.SAMPLES].find_one({"user_id": uid}, {"_id": 1}))
+
+    due, resolved = [], []
+    async for user in db.users.find({"account_status": "deleted"},
+                                    {"_id": 0, "id": 1, "deletion_cleanup_incomplete": 1,
+                                     "rider_health_purge_failed_at": 1, "rider_health_purge_last_failed_at": 1}):
+        uid = user["id"]
+        if user.get("rider_health_purge_failed_at"):
+            if not await holds_rows(uid):
+                resolved.append(uid)
+            continue
+        if str(user.get("rider_health_purge_last_failed_at") or "") > cutoff:
+            continue  # tried within the gap, by an earlier boot's pass
+        if RIDER_HEALTH_STEP in (user.get("deletion_cleanup_incomplete") or []) or await holds_rows(uid):
+            due.append(uid)
+    due = sorted(due)[:RIDER_HEALTH_PURGE_BATCH]
+    counts = {"due": len(due), "purged": 0, "failed": 0, "stopped": 0, "resolved": len(resolved)}
+    if not apply:
+        return counts
+    clear = {"$pull": {"deletion_cleanup_incomplete": RIDER_HEALTH_STEP},
+             "$unset": {mark: "" for mark in _RIDER_HEALTH_PURGE_MARKS}}
+    for uid in sorted(resolved):
+        # The rows are gone, but the revokes may not be: a purge that deleted and then failed on the ledger, or rows
+        # removed by hand. Purging again writes only what is missing (the revokes are idempotent by request id).
+        try:
+            await rh.purge_for_account(db, uid, at=at)
+            await db.users.update_one({"id": uid, "rider_health_purge_failed_at": {"$exists": True}}, clear)
+        except Exception:
+            logger.exception("Rider health purge for deleted account %s: ledger not finished", uid)
+            counts["resolved"] -= 1
+            counts["failed"] += 1
+    for uid in due:
+        try:
+            await rh.purge_for_account(db, uid, at=at)
+            await db.users.update_one({"id": uid}, clear)
+            counts["purged"] += 1
+        except Exception:
+            logger.exception("Rider health purge for deleted account %s not finished", uid)
+            counts["failed"] += 1
+            try:
+                await db.users.update_one({"id": uid}, {"$inc": {"rider_health_purge_attempts": 1},
+                                                        "$set": {"rider_health_purge_last_failed_at": at},
+                                                        "$addToSet": {"deletion_cleanup_incomplete": RIDER_HEALTH_STEP}})
+                stopped = await db.users.update_one(
+                    {"id": uid, "rider_health_purge_attempts": {"$gte": RIDER_HEALTH_PURGE_ATTEMPTS},
+                     "rider_health_purge_failed_at": {"$exists": False}},
+                    {"$set": {"rider_health_purge_failed_at": at}})
+                counts["stopped"] += int(getattr(stopped, "modified_count", 0) or 0)
+            except Exception:
+                logger.exception("Rider health purge for deleted account %s: could not record the failed try", uid)
+    return counts
+
+
 async def anonymize_and_deactivate_user(
     db,
     user: Dict[str, Any],
@@ -690,7 +777,7 @@ async def anonymize_and_deactivate_user(
         # FF-48-R005: rider health data does not outlive the account.
         from core.rider_health import purge_for_account
         await purge_for_account(db, uid, at=now)
-    await _step("rider_health", _rider_health)
+    await _step(RIDER_HEALTH_STEP, _rider_health)  # retry_rider_health_purges finishes it
 
     async def _owner_tack():
         # B7 phase 1: a person's own tack list is their personal data, with no ledger role: it goes with them.

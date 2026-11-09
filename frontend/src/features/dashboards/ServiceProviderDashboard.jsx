@@ -19,6 +19,8 @@ import {useOperationalContext} from "../../hooks/useOperationalRecovery";
 import OperationalRecoveryStatus from "../../components/onboarding/OperationalRecoveryStatus";
 import {openProtectedFile} from "../../lib/openProtectedFile";
 import HorseDocumentsSection from "../../components/HorseDocumentsSection";
+import DocumentRemovalConfirm from "../../components/DocumentRemovalConfirm";
+import { removedToast } from "../../lib/documentRemoval";
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
 
@@ -641,6 +643,11 @@ const ProviderDocumentsCard = ({ state, horses }) => {
   const [kind, setKind] = useState("vet_report");
   const [title, setTitle] = useState("");
   const [file, setFile] = useState(null);
+  const [archiving, setArchiving] = useState(null);   // the document whose archiving is being confirmed
+  const [archivingBusy, setArchivingBusy] = useState(false);
+  const documentsRef = useRef(null);                  // where focus goes once an archived row is gone
+  // A question about a document that is no longer listed (the context changed, or it went elsewhere) closes.
+  useEffect(() => { if (archiving && !items.some((row) => row.id === archiving.id)) setArchiving(null); }, [items, archiving]);
   const files=usePrivateAttachments({adapter:"provider_document_editor",subjectId:"provider-dashboard",sourceVersion:"everyday-editor:v1",enabled:granted});
   const editor=useWorkspaceEditor({adapter:"provider_document_editor",subjectId:"provider-dashboard",enabled:granted,form:{horse_id:horseId,kind,title},setForm:value=>{setHorseId(value.horse_id||"");setKind(value.kind||"vet_report");setTitle(value.title||"");},emptyForm:{horse_id:"",kind:"vet_report",title:""},label:"Provider document",onSuccess:()=>{setFile(null);files.clearDisplay();toast.success("Document attached.");load();}});
   const busy=editor.busy;
@@ -649,13 +656,18 @@ const ProviderDocumentsCard = ({ state, horses }) => {
 
   const archive = async (doc) => {
     const current=scope.capture();
+    setArchivingBusy(true);
     try {
       await api.delete(`/service-provider/documents/${doc.id}`,scope.requestConfig);
       if(!current())return;
-      toast.success("Document archived");
+      setArchiving(null);
+      documentsRef.current?.focus();
+      toast.success(removedToast("Archive"));
       load();
     } catch (err) {
       if(current())toast.error(err?.response?.data?.detail || "Could not archive the document.");
+    } finally {
+      setArchivingBusy(false);
     }
   };
 
@@ -696,6 +708,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
               </button>
             </div>
           </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
+          <div ref={documentsRef} tabIndex={-1} role="group" aria-label="Your documents" data-testid="provider-document-card-list">
           {items.length === 0 ? (
             <div className="text-[13px] text-equine-inkMuted">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
           ) : (
@@ -708,12 +721,17 @@ const ProviderDocumentsCard = ({ state, horses }) => {
                   </div>
                   <div className="flex items-center gap-2">
                     {doc.status === "uploaded" && <button type="button" onClick={() => open(doc)} className="btn-secondary text-[12px]">Open</button>}
-                    <button type="button" onClick={() => archive(doc)} className="btn-secondary text-[12px]">Archive</button>
+                    <button type="button" onClick={() => setArchiving(doc)} className="btn-secondary text-[12px]" data-testid={`provider-document-archive-${doc.id}`}>Archive</button>
                   </div>
                 </div>
               ))}
+              {archiving && (
+                <DocumentRemovalConfirm key={archiving.id} testid="provider-document-archive-confirm" name={archiving.title || archiving.filename} verb="Archive"
+                  busy={archivingBusy} onConfirm={() => archive(archiving)} onCancel={() => setArchiving(null)} />
+              )}
             </div>
           )}
+          </div>
         </>
       )}
     </Card>
