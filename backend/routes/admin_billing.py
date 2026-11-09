@@ -18,23 +18,17 @@ from __future__ import annotations
 
 import os
 import re
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends, HTTPException, Query
 
-from core.account_memberships import backfill_account_memberships_from_users
-from core.audit import record as audit_record
-from core.barn_joining import WORKSPACE_BARN, in_private_workspace
 from core.recurring_revenue import (  # P01-F
     CATALOG_CURRENCY, CONTRACT_VERSION, PROVISIONAL_LABEL,
     classify_subscription, compute_recurring_revenue, headline_cents, load_plans_by_tier, load_subscriptions,
 )
 from core.store_subscriptions import is_store_subscription, manage_through_for, subscription_provider
 from core.permissions import require, require_capability, require_platform_role
-from core import privileged_session
 
 # Statuses that imply revenue-committed subscriptions (committed MRR).
 # P01-F (D-06): the recurring-value definition both admin surfaces report.
@@ -56,15 +50,6 @@ PERMANENT_FAIL_STATUS = "permanent_failure"
 
 DEFAULT_STUCK_MINUTES = 10
 
-# Phase 15.E round-2 blocker #1 — backend allowlist for the role-elevation
-# endpoint. Frontend already filters the button, but the API itself must
-# enforce. `barn_manager` is included only to keep the idempotent no-op
-# branch reachable; anything else (admin, horse_owner, rider,
-# veterinarian, farrier, etc.) is rejected with 409.
-ELEVATION_ELIGIBLE_ROLES = frozenset({
-    "barn_owner", "trainer", "service_provider",
-    "barn_manager",  # idempotent no-op only
-})
 
 # Phase 15.E round-2 should-fix #4 — admin search is regex-injected into
 # Mongo. Even though the endpoint is admin-gated, we escape + length-cap
@@ -176,16 +161,6 @@ def _public_sub(sub: Dict[str, Any], *, owner_email: Optional[str] = None,
         "created_at": sub.get("created_at"),
         "updated_at": sub.get("updated_at"),
     }
-
-
-# ---------------------------------------------------------------------------
-# Pydantic models
-# ---------------------------------------------------------------------------
-
-class GrantFacilityAccessBody(BaseModel):
-    barn_id: Optional[str] = Field(None, description="Existing barn id to assign.")
-    create_new_barn: bool = Field(False, description="When true, create a new barn for this user.")
-    new_barn_name: Optional[str] = Field(None, description="Required when create_new_barn=true.")
 
 
 # ---------------------------------------------------------------------------
@@ -461,13 +436,13 @@ def build_router(*, db, get_current_user):
         return {"items": rows}
 
     # =====================================================================
-    # F. Role-elevation: grant facility access
+    # F. Barn list (id and name only)
     # =====================================================================
     @router.get("/admin/barns")
     async def list_barns(q: Optional[str] = Query(None, max_length=SEARCH_MAX_LEN),
                          user=Depends(get_current_user)):
-        """Tiny admin-only list endpoint feeding the 'Grant facility access'
-        picker. Read-only; returns up to 200 barns with id+name only. No PII.
+        """Tiny admin-only barn list. It fed the retired 'Grant facility access'
+        picker (removed 9 Nov 2026, founder answer 14). Read-only; returns up to 200 barns with id+name only. No PII.
         """
         require_platform_role(user, *_PLATFORM_BILLING_READ)
         flt: Dict[str, Any] = {}
@@ -481,132 +456,5 @@ def build_router(*, db, get_current_user):
             flt, {"_id": 0, "id": 1, "name": 1},
         ).sort([("name", 1)]).limit(200).to_list(length=200)
         return {"items": rows}
-
-    @router.post("/admin/users/{user_id}/grant-facility-access")
-    async def grant_facility_access(user_id: str,
-                                    body: GrantFacilityAccessBody,
-                                    request: Request,
-                                    user=Depends(get_current_user)):
-        # Audit X2: this promotes a user to manager of any barn and can create
-        # barns; it is a platform action, never a barn admin's.
-        require_platform_role(user, "super_admin", "platform_admin")
-        privileged_session.enforce_step_up(user)  # P01-D (D-03 (4)): sensitive action, step-up
-
-        target = await db.users.find_one(
-            {"id": user_id}, {"_id": 0, "password_hash": 0})
-        if not target:
-            raise HTTPException(404, "User not found.")
-
-        # Decision #2 — must be approved first.
-        if target.get("role_status") != "approved":
-            raise HTTPException(
-                409,
-                f"User must be approved before facility access is granted "
-                f"(current: {target.get('role_status') or 'unknown'}).",
-            )
-
-        from_role = target.get("role")
-
-        # Round-2 blocker #1: backend allowlist for eligible roles. The
-        # frontend already filters the button, but the API itself must
-        # also reject (otherwise an admin curl could promote a
-        # `horse_owner` or `rider` to `barn_manager`).
-        if from_role not in ELEVATION_ELIGIBLE_ROLES:
-            raise HTTPException(
-                409,
-                f"Role '{from_role}' is not eligible for facility-access "
-                f"elevation. Eligible roles: "
-                f"{sorted(ELEVATION_ELIGIBLE_ROLES - {'barn_manager'})}.",
-            )
-
-        # Idempotent — if already a barn_manager we just no-op.
-        if from_role == "barn_manager" and target.get("barn_id"):
-            if in_private_workspace(target):
-                # Granted before this route moved accounts into the barn: finish
-                # that move now (barn_id is already the barn) and refresh the mirror.
-                await db.users.update_one({"id": user_id}, {"$set": {"workspace": WORKSPACE_BARN}})
-                await backfill_account_memberships_from_users(db, users=[{**target, "workspace": WORKSPACE_BARN}])
-            return {
-                "ok": True, "noop": True,
-                "from_role": from_role, "to_role": from_role,
-                "barn_id": target.get("barn_id"),
-            }
-
-        # Decision #1d — pick existing OR create new, but never silently
-        # elevate without a barn context. Validate body.
-        if not body.barn_id and not body.create_new_barn:
-            raise HTTPException(
-                400,
-                "Supply either `barn_id` (existing) or set `create_new_barn=true` with `new_barn_name`.",
-            )
-        if body.barn_id and body.create_new_barn:
-            raise HTTPException(
-                400,
-                "Pick one: either an existing `barn_id` or `create_new_barn`, not both.",
-            )
-
-        created_barn = False
-        barn_id: str
-        if body.create_new_barn:
-            name = (body.new_barn_name or "").strip()
-            if not name:
-                raise HTTPException(
-                    400, "`new_barn_name` is required when creating a new barn.")
-            barn_id = f"barn_{uuid.uuid4().hex[:10]}"
-            await db.barns.insert_one({
-                "id": barn_id,
-                "name": name,
-                "created_at": _now_iso(),
-                "created_by": user.get("id"),
-                "source": "admin_grant_facility_access",
-            })
-            created_barn = True
-        else:
-            existing = await db.barns.find_one(
-                {"id": body.barn_id}, {"_id": 0, "id": 1})
-            if not existing:
-                raise HTTPException(404, "Barn not found.")
-            barn_id = body.barn_id  # type: ignore[assignment]
-
-        new_role = "barn_manager"
-        update: Dict[str, Any] = {
-            "role": new_role,
-            "barn_id": barn_id,
-            "facility_access_granted_at": _now_iso(),
-            "facility_access_granted_by": user.get("id"),
-        }
-        # An account still in its private workspace moves into the barn, as
-        # joining one does (FD-2026-10-05-47).
-        if in_private_workspace(target):
-            update.update({"workspace": WORKSPACE_BARN, "previous_workspace_id": target.get("barn_id")})
-        await db.users.update_one({"id": user_id}, {"$set": update})
-        # Refresh the membership mirror now, not at the next restart, so
-        # membership-based checks and cohorts see the person in the new barn.
-        await backfill_account_memberships_from_users(db, users=[{**target, **update}])
-
-        # Audit — minimal metadata per 15.E guardrail. NO email/name values.
-        await audit_record(
-            action="admin.grant_facility_access",
-            user=user,
-            request=request,
-            resource_type="user",
-            resource_id=user_id,
-            outcome="success",
-            status_code=200,
-            metadata={
-                "from_role": from_role,
-                "to_role": new_role,
-                "barn_id": barn_id,
-                "created_barn": created_barn,
-            },
-        )
-
-        return {
-            "ok": True,
-            "from_role": from_role,
-            "to_role": new_role,
-            "barn_id": barn_id,
-            "created_barn": created_barn,
-        }
 
     return router

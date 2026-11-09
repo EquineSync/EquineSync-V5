@@ -254,7 +254,6 @@
  "backend/tests/test_gate7_pilot_support_runbook.py": 0.0,
  "backend/tests/test_gate7_pr70_stripe_catalog_static_supersession.py": 0.0,
  "backend/tests/test_gate_c1_cross_barn_isolation_ci_proof.py": 1.1,
- "backend/tests/test_grant_facility_access_membership_mirror.py": 0.9,
  "backend/tests/test_grantor_termination.py": 8.9,
  "backend/tests/test_guardian_authority_fences.py": 3.8,
  "backend/tests/test_guardian_authority_review_regressions.py": 1.6,
