@@ -119,10 +119,17 @@ async def _key_changes(db, collection: str, row: Dict[str, Any], keyed: Dict[str
     if source not in parts:
         raise _Stays("its key doesn't name the horse")
     after = ":".join(target if part == source else part for part in parts)
-    held = await db[collection].find_one({field: after}, {"_id": 0, "id": 1}, session=session)
+    held = await db[collection].find_one({field: after}, {"_id": 1, "id": 1}, session=session)
     if not held:
         return [{"path": field, "before": key, "after": after}], False
     fill = {registry.HELD: held.get("id"), registry.NOW: _now().isoformat()}
+    # A snapshot read alone doesn't conflict with a later write: writing the holder does, so if it closes meanwhile the
+    # transaction is retried and this row moves with its own key. Not a reference, so not journalled.
+    touched = await db[collection].update_one(
+        {"_id": held["_id"], field: after},
+        {"$set": {name: fill.get(value, value) for name, value in keyed["touch_held"].items()}}, session=session)
+    if touched.matched_count != 1:
+        raise _Stays("the open record on the kept horse changed during the move")
     closing = [{"path": name, "before": row.get(name), "after": fill.get(value, value)} for name, value in keyed["close"].items()]
     return [{"path": field, "before": key, "after": None}, *closing], True
 

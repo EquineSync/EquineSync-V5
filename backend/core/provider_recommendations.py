@@ -151,7 +151,7 @@ async def withdraw(db, user: Dict[str, Any], recommendation_id: str) -> Dict[str
     if not row:
         raise HTTPException(404, "Recommendation not found")
     if not done.modified_count:
-        raise HTTPException(409, "This recommendation has already been decided or withdrawn.")
+        raise HTTPException(409, "This recommendation has already been decided, withdrawn or combined with another.")
     return provider_view(row)
 
 
@@ -171,7 +171,8 @@ async def tell_merged(db, recommendation_id: str) -> None:
     notice_id = f"prec_merged_{recommendation_id}"
     try:
         await in_app_notices.insert_one(db, {
-            "_id": notice_id, "id": notice_id, "user_id": row.get("provider_user_id"), "event_id": recommendation_id,
+            "_id": notice_id, "id": notice_id, "user_id": row.get("provider_user_id"), "barn_id": row.get("barn_id"),
+            "event_id": recommendation_id,
             "event_type": "provider.recommendation.merged", "category": "providers",
             "title": f"Two of your {kind} recommendations for {horse} were combined",
             "summary": (f"The barn merged a duplicate profile for {horse}. You already had an open {kind} recommendation "

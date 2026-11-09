@@ -6,10 +6,15 @@ merged into that one, and the provider is told. Decided and withdrawn ones stay 
 Real application, normal JWT, test DB, the C81 merge run (core/horse_merge_run.py, registry KEYED_BY_HORSE)."""
 from __future__ import annotations
 
+import asyncio
+import os
+
 import pytest
+from motor.motor_asyncio import AsyncIOMotorClient
 from pymongo.errors import DuplicateKeyError
 
 from core import hlc_features, provider_features
+from core import provider_recommendations as pr
 from core.auth import create_token
 
 BARN = "barn_prm"
@@ -112,6 +117,8 @@ def test_a_clash_closes_the_moved_one_into_the_open_one_and_tells_the_provider_o
     assert (clash["horse_id"], clash["status"], clash["merged_into"], clash["open_key"]) == ("h_main", "merged", "r_held", None)
     assert isinstance(clash["merged_at"], str) and clash["merged_at"]
     assert (held["status"], held["open_key"], held["horse_id"]) == ("open", f"{VET}:h_main:medication", "h_main")
+    # the move wrote the holder, so a withdraw or decision on it during the move conflicts and is retried
+    assert held["updated_at"] == clash["merged_at"]
     entry = db.horse_merge_move_items.find_one({"collection": "provider_recommendations", "changes.after": "merged"})
     assert {c["path"] for c in entry["changes"]} == {"horse_id", "open_key", "status", "merged_into", "merged_at"}
     assert {c["path"]: c["before"] for c in entry["changes"]}["status"] == "open"
@@ -121,13 +128,21 @@ def test_a_clash_closes_the_moved_one_into_the_open_one_and_tells_the_provider_o
     assert "Comet" in told[0]["title"] and "medication" in told[0]["title"]
     assert told[0]["subject_horse_ids"] == ["h_main"] and told[0]["link"] == "/service-provider/recommendations"
     assert OWNER not in str(told[0])   # the notice names no owner
+    assert told[0]["barn_id"] == BARN   # so a provider based elsewhere reads which barn
+    # told once: a second call (a retried pass, a second worker) writes nothing new
+    motor = AsyncIOMotorClient(os.environ["MONGO_URL"])
+    try:
+        asyncio.run(pr.tell_merged(motor[db.name], "r_clash"))
+    finally:
+        motor.close()
+    assert db.notifications.count_documents({"event_type": "provider.recommendation.merged"}) == 1
 
     # the provider reads it as combined, and can't withdraw it
     mine = client.get("/api/service-provider/recommendations", headers=_headers(VET, "veterinarian")).json()["items"]
     merged = next(item for item in mine if item["id"] == "r_clash")
     assert merged["status"] == "merged" and merged["merged_at"] == clash["merged_at"]
     refused = client.post("/api/service-provider/recommendations/r_clash/withdraw", headers=_headers(VET, "veterinarian"))
-    assert refused.status_code == 409
+    assert refused.status_code == 409 and "combined" in refused.json()["detail"]
 
 
 def test_with_the_feature_off_the_close_still_happens_but_nobody_is_told(client, isolated_app_database, monkeypatch):
@@ -136,4 +151,29 @@ def test_with_the_feature_off_the_close_still_happens_but_nobody_is_told(client,
     _seed(db)
     _merge_and_finish(client)
     assert _row(db, "r_clash")["status"] == "merged"
+    assert db.notifications.count_documents({"event_type": "provider.recommendation.merged"}) == 0
+
+
+def test_a_holder_withdrawn_mid_move_is_never_merged_into(client, isolated_app_database, monkeypatch):
+    """The race the touch closes: the provider withdraws the open one on the kept horse after the move's snapshot was
+    taken (its row read comes first) and before the move commits. The snapshot still shows the holder open, so without
+    a write to it the move would close into a withdrawn row. With it, the write conflicts, the row's transaction is
+    tried again, and it moves with its own key."""
+    from core import horse_merge_run as run_module
+    db = isolated_app_database
+    _seed(db)
+    real, raced = run_module._key_changes, []
+
+    async def racing(db_, collection, row, keyed, source, target, session):
+        if row.get("id") == "r_clash" and not raced:
+            raced.append(True)
+            db.provider_recommendations.update_one({"id": "r_held"}, {"$set": {"status": "withdrawn", "open_key": None}})
+        return await real(db_, collection, row, keyed, source, target, session)
+
+    monkeypatch.setattr(run_module, "_key_changes", racing)
+    _merge_and_finish(client)
+    assert raced
+    clash = _row(db, "r_clash")
+    assert (clash["status"], clash["horse_id"], clash["open_key"]) == ("open", "h_main", f"{VET}:h_main:medication")
+    assert clash.get("merged_into") is None and _row(db, "r_held")["status"] == "withdrawn"
     assert db.notifications.count_documents({"event_type": "provider.recommendation.merged"}) == 0
