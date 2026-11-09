@@ -70,6 +70,15 @@ def test_the_old_trainers_hand_over_asks_the_owner_and_the_receiving_trainer(cli
     _reads(told["trainer_2"], "act_trainer", new, "/horses/h1")
 
 
+def test_a_co_owner_is_told_not_asked_when_the_owner_side_sent_it(client, db, running):
+    old, target = running
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_user_ids": ["owner_other"]}})   # owns it with owner_tp
+    new = ok(_hand(client, old, target, "owner_tp"))["to"]   # the owner side agreed by sending
+    told = _told(db, "sent")
+    assert set(told) == {"owner_other", "trainer_2", "trainer_tp"}
+    _reads(told["owner_other"], "proposed", new, "/owner/horses/h1")
+
+
 def test_a_trainer_moving_it_to_their_own_program_asks_only_the_owner(client, db, running):
     old, _ = running
     mine = ok(program(client, rid="tp-prog-mine", name="Second program"))
@@ -125,6 +134,14 @@ def test_a_plain_proposal_owes_no_hand_over_notice(client, db, switch):
 
 
 # ---------------------------------------------------------------- who may be asked
+
+def test_a_trainer_who_no_longer_works_here_is_not_told(client, db, running):
+    old, target = running
+    new = ok(_hand(client, old, target, "trainer_tp"))["to"]
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"barn_id": "barn_tp_other"}})   # left for another barn
+    ok(_trainer(client, ok(decide(client, new, rid="tp-dec-ho"))))
+    assert set(_told(db, "handed_over")) == {"owner_tp"}
+
 
 def test_a_suspended_trainer_and_a_closed_owner_are_not_told(client, db, running):
     old, target = running
