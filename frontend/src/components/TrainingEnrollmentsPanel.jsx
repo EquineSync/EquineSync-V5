@@ -1,6 +1,8 @@
-// FF-13-R001 (founder items 11a and 11c, D1): a horse's training programs. The owner side reads the exact terms and
+// FF-13-R001 (founder items 11a and 11c, D1 and D2): a horse's training programs. The owner side reads the exact terms and
 // accepts or declines a proposal; whoever may end one (its current trainer or the owner side, with
-// TRAINING_FEATURES=enrollment_handover on) ends it from a date. The backend decides everything and says, per
+// TRAINING_FEATURES=enrollment_handover on) ends it from a date. With hand-overs on, the owner side or the current
+// trainer hands running training to another program; the trainer of that program accepts or declines it, and the
+// trainer who sent it may withdraw it while it waits. The backend decides everything and says, per
 // enrollment, what this viewer may do now (`can`); this panel offers only that. It hides itself while programs are off
 // or the viewer may not see the horse's training (the list answers 403 or 404).
 import React, { useCallback, useEffect, useRef, useState } from "react";
@@ -66,8 +68,12 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
   const [notice, setNotice] = useState(null);
   const [ending, setEnding] = useState(null);   // the enrollment whose end is being filled in
   const [endForm, setEndForm] = useState({ effective_to: "", reason: "" });
+  const [handing, setHanding] = useState(null);   // the running enrollment being handed over (D2)
+  const [handForm, setHandForm] = useState({ program_id: "", effective_from: "", effective_to: "", reason: "" });
+  const [options, setOptions] = useState(null);   // the programs it could move to: null while loading
   // One attempt per action: a network retry resends the same request (never done twice); a refusal ends it.
   const attempts = useRef({});
+  const optionsFor = useRef(0);   // counts each opening of the hand-over form
 
   const load = useCallback(() => api.get(`/horses/${encodeURIComponent(horseId)}/training-enrollments`)
     .then((r) => { setItems(r.data?.items || []); setNote(r.data?.note || ""); setFailed(false); })
@@ -89,6 +95,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
       delete attempts.current[key];
       setNotice({ ok: true, text: done });
       setEnding(null);
+      setHanding(null);
       await load();
     } catch (error) {
       const refused = Boolean(error?.response) && error.response.status < 500;
@@ -128,6 +135,40 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
       { effective_to: endForm.effective_to, reason: endForm.reason.trim() }, row, "Ended.");
   };
 
+  // D2: the receiving trainer's answer, for their side of a hand-over.
+  const trainerDecide = (row, decision) => send(`handover-decide-${row.id}-${decision}`, "handover-decision",
+    { decision, ...(decision === "accept" ? { terms_version: row.terms_version } : {}) }, row,
+    decision === "accept" ? "Accepted into your program." : "Declined.");
+
+  // D2: hand running training over to another program. The programs offered, with their terms, come from the backend.
+  const startHanding = (row) => {
+    setEnding(null);
+    setHanding(row.id);
+    setHandForm({ program_id: "", effective_from: today(), effective_to: "", reason: "" });
+    setOptions(null);
+    const asked = (optionsFor.current += 1);   // a slower answer for a form since reopened is dropped
+    api.get(`/training-enrollments/${encodeURIComponent(row.id)}/handover-options`)
+      .then((r) => { if (optionsFor.current === asked) setOptions(r.data?.items || []); })
+      .catch((error) => {
+        if (optionsFor.current !== asked) return;
+        setOptions([]);
+        setNotice({ ok: false, text: refusal(error, "The programs it could move to could not be loaded.") });
+      });
+  };
+
+  const handOver = (event, row) => {
+    event.preventDefault();
+    const chosen = (options || []).find((option) => option.id === handForm.program_id);
+    if (!chosen || !handForm.effective_from || !handForm.reason.trim()) {
+      setNotice({ ok: false, text: "Choose a program, the day it starts and say why." });
+      return;
+    }
+    const body = { program_id: chosen.id, terms_version: chosen.terms_version, effective_from: handForm.effective_from,
+                   ...(handForm.effective_to ? { effective_to: handForm.effective_to } : {}), reason: handForm.reason.trim() };
+    send(`handover-${row.id}-${JSON.stringify(body)}`, "handover", body, row,
+      "Hand-over sent. It moves once the owner side and the trainer of that program have both agreed.");
+  };
+
   const byId = Object.fromEntries(items.map((item) => [item.id, item]));
   const row = (item) => {
     const name = item.terms?.name || "Training program";
@@ -161,11 +202,81 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
             <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => decide(item, "decline")}
               data-testid={`training-enrollment-decline-${item.id}`} aria-label={`Decline ${name}`}>Decline</button>
           )}
+          {can.trainer_accept && (
+            <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => trainerDecide(item, "accept")}
+              data-testid={`training-enrollment-trainer-accept-${item.id}`}
+              aria-label={`Accept into my program: ${name}`}>Accept into my program</button>
+          )}
+          {can.trainer_decline && (
+            <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => trainerDecide(item, "decline")}
+              data-testid={`training-enrollment-trainer-decline-${item.id}`}
+              aria-label={`Decline the hand-over to ${name}`}>Decline the hand-over</button>
+          )}
+          {can.handover && handing !== item.id && (
+            <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => startHanding(item)}
+              data-testid={`training-enrollment-handover-start-${item.id}`} aria-label={`Hand over ${name}`}>Hand over</button>
+          )}
           {can.end && ending !== item.id && (
-            <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => startEnding(item)}
-              data-testid={`training-enrollment-end-${item.id}`} aria-label={`End ${name}`}>End</button>
+            <button type="button" className="underline min-h-[44px]" disabled={busy}
+              onClick={() => { setHanding(null); startEnding(item); }}
+              data-testid={`training-enrollment-end-${item.id}`}
+              aria-label={`${item.state === "proposed" ? "Withdraw" : "End"} ${name}`}>
+              {item.state === "proposed" ? "Withdraw" : "End"}</button>
           )}
         </div>
+        {handing === item.id && (
+          <form onSubmit={(event) => handOver(event, item)} className="mt-2 flex flex-col gap-2 text-[13px]"
+            data-testid={`training-enrollment-handover-form-${item.id}`}>
+            {options === null && <p className="text-[12px] text-equine-inkMuted">Loading the programs it could move to…</p>}
+            {options !== null && options.length === 0 && (
+              <p className="text-[12px] text-equine-inkMuted" data-testid="training-enrollment-handover-none">
+                There is no other program in this barn it could move to now.</p>
+            )}
+            {options !== null && options.length > 0 && (
+              <fieldset disabled={busy} className="flex flex-col gap-2">
+                <legend className="text-[12px]">Move to</legend>
+                {options.map((option) => (
+                  <label key={option.id} className="flex items-start gap-2 rounded border border-equine-hairline p-2">
+                    <input type="radio" name={`handover-program-${item.id}`} value={option.id}
+                      checked={handForm.program_id === option.id} className="mt-1 min-h-[20px] min-w-[20px]"
+                      onChange={() => setHandForm((f) => ({ ...f, program_id: option.id }))}
+                      data-testid={`training-enrollment-handover-option-${option.id}`} />
+                    <span className="flex-1">
+                      <span className="font-medium">{option.terms?.name || "Training program"}
+                        {option.trainer_name ? ` · ${option.trainer_name}` : ""}</span>
+                      <Terms terms={option.terms} />
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+            )}
+            <div className="flex flex-wrap items-end gap-2">
+              <label className="flex flex-col">
+                <span className="text-[12px]">Starts</span>
+                <input type="date" value={handForm.effective_from} disabled={busy}
+                  onChange={(e) => setHandForm((f) => ({ ...f, effective_from: e.target.value }))}
+                  className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-handover-from" />
+              </label>
+              <label className="flex flex-col">
+                <span className="text-[12px]">Ends (optional)</span>
+                <input type="date" value={handForm.effective_to} min={handForm.effective_from || undefined} disabled={busy}
+                  onChange={(e) => setHandForm((f) => ({ ...f, effective_to: e.target.value }))}
+                  className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-handover-to" />
+              </label>
+              <label className="flex flex-col flex-1 min-w-[180px]">
+                <span className="text-[12px]">Reason</span>
+                <input value={handForm.reason} maxLength={500} disabled={busy}
+                  onChange={(e) => setHandForm((f) => ({ ...f, reason: e.target.value }))}
+                  className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-handover-reason" />
+              </label>
+            </div>
+            <div className="flex flex-wrap gap-4">
+              <button type="submit" className="underline min-h-[44px]" disabled={busy || !options?.length}
+                data-testid="training-enrollment-handover-submit">Send the hand-over</button>
+              <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => setHanding(null)}>Not now</button>
+            </div>
+          </form>
+        )}
         {ending === item.id && (
           <form onSubmit={(event) => end(event, item)} className="mt-2 flex flex-wrap items-end gap-2 text-[13px]"
             data-testid={`training-enrollment-end-form-${item.id}`}>
@@ -182,7 +293,7 @@ export default function TrainingEnrollmentsPanel({ horseId, className = "" }) {
                 className="border rounded px-2 py-1 min-h-[44px]" data-testid="training-enrollment-end-reason" />
             </label>
             <button type="submit" className="underline min-h-[44px]" disabled={busy}
-              data-testid="training-enrollment-end-submit">End the training</button>
+              data-testid="training-enrollment-end-submit">{item.state === "proposed" ? "Withdraw it" : "End the training"}</button>
             <button type="button" className="underline min-h-[44px]" disabled={busy} onClick={() => setEnding(null)}>Not now</button>
           </form>
         )}

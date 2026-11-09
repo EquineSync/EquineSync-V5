@@ -404,7 +404,9 @@ async def enrollments_view(db, user, horse_id: str) -> Dict[str, Any]:
     """The horse's enrollments, each with what this viewer may do with it now (``can``: accept, decline, end), by the
     rules the routes apply on who may act, so a screen offers no one an action that isn't theirs. Whether this viewer
     acts as the horse's owner is read once for the request. ``accept`` can still be refused for what has changed since
-    (the program archived, its trainer gone, the period over, a hand-over's start passed); the refusal says which."""
+    (the program archived, its trainer gone, the period over, a hand-over's start passed); the refusal says which.
+    ``handover``, ``trainer_accept`` and ``trainer_decline`` follow the hand-over routes the same way (D2)."""
+    from core import training_features
     te = _te()
     horse = await _horse(db, user, horse_id)
     staff = te.is_staff(user)
@@ -419,14 +421,26 @@ async def enrollments_view(db, user, horse_id: str) -> Dict[str, Any]:
     rows = await db[ENROLLMENTS].find({"barn_id": horse["barn_id"], "horse_id": horse["id"], **scope}, {"_id": 0}
                                       ).sort([("proposed_at", 1), ("id", 1)]).to_list(200)
     names = await _trainer_names(db, rows)
+    uid = user.get("id")
+    trainer_here = bool(uid) and await _trainer_current(db, user, uid)   # read once, as ``agrees`` is
+    handovers_on = training_features.enabled(training_features.ENROLLMENT_HANDOVER)
     items = []
     for r in rows:
         decides = r["state"] == PROPOSED and await _decide_refusal(db, user, r, horse, agrees=agrees) is None
         # A hand-over the owner side has agreed to already (the owner side's own sending counts) waits for the trainer:
         # its owner side may still decline, but accepting again is refused (already_accepted), so it isn't offered.
         agreed = bool(r.get("handover_from_enrollment_id") and r.get("owner_accepted_at"))
+        # The trainer of the program a hand-over moves to answers for their side (trainer_decide_handover), as long as
+        # they are a current trainer here; once they have agreed, accepting again is refused, so it isn't offered.
+        receiving = (bool(r.get("handover_from_enrollment_id")) and r["state"] == PROPOSED and bool(uid)
+                     and uid == r.get("trainer_user_id") and trainer_here)
+        # Running training may be handed over by the owner side or its own current trainer (_handover_sender).
+        hands_over = (handovers_on and r["state"] == ACCEPTED
+                      and (agrees or (bool(uid) and uid == r.get("trainer_user_id") and trainer_here)))
         can = {"accept": decides and not agreed, "decline": decides,
-               "end": r["state"] in (PROPOSED, ACCEPTED) and await _may_end(db, user, r, horse, agrees)}
+               "end": r["state"] in (PROPOSED, ACCEPTED) and await _may_end(db, user, r, horse, agrees),
+               "handover": hands_over,
+               "trainer_accept": receiving and not r.get("trainer_accepted_at"), "trainer_decline": receiving}
         items.append({**enrollment_view(r, staff=staff, trainer_names=names), "can": can})
     return {"horse_id": horse["id"], "items": items,
             "note": "Enrollment is not ownership. Nothing here charges or changes a fee."}
@@ -584,6 +598,16 @@ END_MINOR = ("A minor can't end this as an owner. Ask your guardian, or ask the 
              "it's wrong.")
 
 
+async def _withdraws_handover(db, user, row: Dict[str, Any], trainer_here: Optional[bool] = None) -> bool:
+    """The trainer who sent a hand-over may withdraw it while it waits (lead, 9 Nov 2026, L4), as long as they are a
+    current trainer here. (The owner side withdraws as the owner side; the receiving trainer as that row's trainer.)
+    ``trainer_here``: ``_trainer_current`` for this person, when the caller has asked it already."""
+    if not (row.get("state") == PROPOSED and row.get("handover_from_enrollment_id") and user.get("id")
+            and user["id"] == row.get("proposed_by_user_id")):
+        return False
+    return trainer_here if trainer_here is not None else await _trainer_current(db, user, user["id"])
+
+
 async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[str, Any],
                                     agrees: Optional[bool] = None) -> None:
     """Founder item 11a (lead session, 8 Nov 2026 ~22:29Z): "only an owner or trainer currently assigned".
@@ -598,6 +622,8 @@ async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[s
     from core import leasee_grants
     from core.barn_members import person_is_current  # call time: harnesses stub core modules
     if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
+        return
+    if await _withdraws_handover(db, user, row):
         return
     # As the trainer above: a suspended role or a closed account isn't current, whatever the owner standing says.
     # ``agrees``: the same question (_owner_agrees: current, and acting as owner), when the caller has asked it already.
@@ -922,6 +948,29 @@ async def _transaction(db, callback):
 
 async def _handover_response(db, user, from_id: str, to_id: str) -> Dict[str, Any]:
     return {"from": await _respond(db, user, from_id), "to": await _respond(db, user, to_id)}
+
+
+async def handover_options(db, user, enrollment_id: str) -> Dict[str, Any]:
+    """The programs this running training could be handed over to (D2), for someone who may send that hand-over
+    (``_handover_sender``): published programs here other than its own, whose trainer is a current trainer here, that
+    the horse holds no live place in. Each with its terms, as the sender chooses them and the owner side agrees to
+    them. Sending still checks everything again."""
+    from core.barn_members import members
+    te = _te()
+    row = await _enrollment(db, user, enrollment_id)
+    horse = await _horse(db, user, row["horse_id"])
+    await _handover_sender(db, user, row, horse)
+    if row["state"] != ACCEPTED:
+        raise te._changed("not_running", "Only training that is running can be handed over.")
+    programs = await db[PROGRAMS].find({"barn_id": row["barn_id"], "status": "active", "id": {"$ne": row["program_id"]}},
+                                       {"_id": 0}).sort([("created_at", 1), ("id", 1)]).to_list(200)
+    held = {r["program_id"] for r in await db[ENROLLMENTS].find(
+        {"barn_id": row["barn_id"], "horse_id": row["horse_id"], "live_key": "live"}, {"_id": 0, "program_id": 1}).to_list(200)}
+    trainers = await members(db, row["barn_id"], TRAINER_ROLES, only=sorted({p["trainer_user_id"] for p in programs}))
+    names = await _trainer_names(db, programs)
+    return {"enrollment_id": row["id"], "items": [
+        {"id": p["id"], "terms_version": p["terms_version"], "terms": p["terms"], "trainer_name": names.get(p["trainer_user_id"])}
+        for p in programs if p["trainer_user_id"] in trainers and p["id"] not in held]}
 
 
 async def handover_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:

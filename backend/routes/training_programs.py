@@ -115,6 +115,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await handover_notices.deliver_safely(db, view["to"]["id"])
         return view
 
+    @router.get("/training-enrollments/{enrollment_id}/handover-options")
+    async def handover_options(enrollment_id: str, user=Depends(get_current_user)):
+        # D2: the programs a running training could be handed over to, for whoever may send that hand-over.
+        _on()
+        if not training_features.enabled(training_features.ENROLLMENT_HANDOVER):
+            raise HTTPException(404, "Not found")
+        return await tp.handover_options(db, user, enrollment_id)
+
     @router.post("/training-enrollments/{enrollment_id}/handover-decision")
     async def handover_decision(enrollment_id: str, request: Request, body: Dict[str, Any] = Body(...),
                                 user=Depends(get_current_user)):

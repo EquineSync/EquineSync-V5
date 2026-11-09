@@ -1,6 +1,6 @@
-// FF-13-R001 (D1): a horse's training programs, the owner side's decision and End.
+// FF-13-R001 (D1, D2): a horse's training programs, the owner side's decision, End, and hand-over.
 import React from "react";
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn() } }));
@@ -140,11 +140,17 @@ test("End on training whose last day has passed offers that last day", async () 
 });
 
 test("the accessible names start with the words on the buttons", async () => {
-  listing([proposed]);
+  listing([proposed, { ...running, can: { end: true, handover: true } },
+           { ...proposed, id: "ten_5", handover_from_enrollment_id: "ten_2",
+             can: { trainer_accept: true, trainer_decline: true } }]);
   render(<TrainingEnrollmentsPanel horseId="h1" />);
   expect(await screen.findByRole("button", { name: /^Accept these terms/ })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /^Decline/ })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: /^End/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Decline Five/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Withdraw/ })).toHaveTextContent(/^Withdraw$/);   // ten_1 hasn't run
+  expect(screen.getByRole("button", { name: /^End/ })).toHaveTextContent(/^End$/);             // ten_2 runs
+  expect(screen.getByRole("button", { name: /^Hand over/ })).toHaveTextContent(/^Hand over$/);
+  expect(screen.getByRole("button", { name: /^Accept into my program/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /^Decline the hand-over/ })).toBeInTheDocument();
 });
 
 test("earlier training sits apart, and an ended one says why", async () => {
@@ -170,4 +176,158 @@ test("a list that couldn't load says so and offers a retry", async () => {
   render(<TrainingEnrollmentsPanel horseId="h1" />);
   await userEvent.click(await screen.findByText("Try again"));
   expect(await screen.findByTestId("training-enrollment-ten_1")).toBeInTheDocument();
+});
+
+// ---------------------------------------------------------------- D2: hand-over from the screen
+
+const JUMPING = { ...TERMS, name: "Jumping program", discipline: "Show jumping",
+                  exception_policy: "A missed session is not made up." };
+const option = { id: "tp_9", terms_version: 7, terms: JUMPING, trainer_name: "Jo" };
+const handing = { ...running, can: { accept: false, decline: false, end: true, handover: true } };
+const viewerToday = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+// One change event per field: typing a character at a time is slow enough to time out under a loaded run.
+const fill = (testId, value) => fireEvent.change(screen.getByTestId(testId), { target: { value } });
+// The list and the hand-over options both come by GET; answer each by its path.
+const serve = (items, options) => api.get.mockImplementation((url) => (url.endsWith("/handover-options")
+  ? (typeof options === "function" ? options(url) : Promise.resolve({ data: { enrollment_id: "ten_2", items: options } }))
+  : Promise.resolve({ data: { horse_id: "h1", items, note: NOTE } })));
+
+test("Hand over is offered only where the backend says so", async () => {
+  serve([running, { ...handing, id: "ten_6" }], [option]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await screen.findByTestId("training-enrollment-ten_2");
+  expect(screen.queryByTestId("training-enrollment-handover-start-ten_2")).toBeNull();
+  expect(screen.getByTestId("training-enrollment-handover-start-ten_6")).toBeInTheDocument();
+});
+
+test("Hand over lists the programs it could move to with their exact terms, and sends the chosen one", async () => {
+  serve([handing], [option]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  expect(api.get).toHaveBeenCalledWith("/training-enrollments/ten_2/handover-options");
+  const form = screen.getByTestId("training-enrollment-handover-form-ten_2");
+  const choice = await within(form).findByTestId("training-enrollment-handover-option-tp_9");
+  expect(within(form).getByText("Jumping program · Jo")).toBeInTheDocument();
+  expect(within(form).getByTestId("training-enrollment-terms")).toHaveTextContent(JUMPING.exception_policy);
+  expect(screen.getByTestId("training-enrollment-handover-from")).toHaveValue(viewerToday());
+  fill("training-enrollment-handover-reason", "Moving to jumping");
+  await userEvent.click(screen.getByTestId("training-enrollment-handover-submit"));
+  expect(api.post).not.toHaveBeenCalled();   // no program chosen yet
+  expect(screen.getByTestId("training-enrollments-notice")).toHaveTextContent("Choose a program");
+  await userEvent.click(choice);
+  await userEvent.click(screen.getByTestId("training-enrollment-handover-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const [url, body] = api.post.mock.calls[0];
+  expect(url).toBe("/training-enrollments/ten_2/handover");
+  expect(body).toMatchObject({ program_id: "tp_9", terms_version: 7, version: 1, effective_from: viewerToday(),
+                               reason: "Moving to jumping" });
+  expect(body).not.toHaveProperty("effective_to");   // left open
+  expect(body.request_id).toMatch(/^[A-Za-z0-9_-]{6,128}$/);
+  expect(await screen.findByTestId("training-enrollments-notice")).toHaveTextContent("Hand-over sent.");
+  expect(screen.queryByTestId("training-enrollment-handover-form-ten_2")).toBeNull();
+});
+
+test("a hand-over sends its end date and needs a reason", async () => {
+  serve([handing], [option]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-option-tp_9"));
+  fill("training-enrollment-handover-from", "2099-02-01");
+  fill("training-enrollment-handover-to", "2099-05-31");
+  await userEvent.click(screen.getByTestId("training-enrollment-handover-submit"));
+  expect(api.post).not.toHaveBeenCalled();   // no reason yet
+  fill("training-enrollment-handover-reason", "   ");
+  await userEvent.click(screen.getByTestId("training-enrollment-handover-submit"));
+  expect(api.post).not.toHaveBeenCalled();   // spaces are no reason
+  fill("training-enrollment-handover-reason", "  Spring jumping  ");
+  await userEvent.click(screen.getByTestId("training-enrollment-handover-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][1]).toMatchObject({ effective_from: "2099-02-01", effective_to: "2099-05-31",
+                                                    reason: "Spring jumping" });
+});
+
+test("with nowhere to move it the form says so and can't be sent", async () => {
+  serve([handing], []);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  expect(await screen.findByTestId("training-enrollment-handover-none")).toBeInTheDocument();
+  expect(screen.getByTestId("training-enrollment-handover-submit")).toBeDisabled();
+});
+
+test("a refused options list shows the backend's words", async () => {
+  serve([handing], () => Promise.reject(refusedWith(409, { code: "not_running", message: "Only training that is running can be handed over." })));
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  expect(await screen.findByText("Only training that is running can be handed over.")).toBeInTheDocument();
+  expect(screen.getByTestId("training-enrollment-handover-submit")).toBeDisabled();
+});
+
+test("a slower answer for a form since reopened doesn't replace the new one", async () => {
+  const pending = [];
+  serve([handing], () => new Promise((resolve) => pending.push(resolve)));
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-handover-start-ten_2"));
+  await userEvent.click(screen.getByText("Not now"));
+  await userEvent.click(screen.getByTestId("training-enrollment-handover-start-ten_2"));
+  expect(pending).toHaveLength(2);
+  await act(async () => { pending[1]({ data: { items: [option] } }); });
+  await act(async () => { pending[0]({ data: { items: [] } }); });
+  expect(screen.getByTestId("training-enrollment-handover-option-tp_9")).toBeInTheDocument();
+  expect(screen.queryByTestId("training-enrollment-handover-none")).toBeNull();
+});
+
+test("opening Hand over closes End, and opening End closes Hand over", async () => {
+  serve([handing], [option]);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-end-ten_2"));
+  expect(screen.getByTestId("training-enrollment-end-form-ten_2")).toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("training-enrollment-handover-start-ten_2"));
+  expect(screen.queryByTestId("training-enrollment-end-form-ten_2")).toBeNull();
+  await userEvent.click(screen.getByTestId("training-enrollment-end-ten_2"));
+  expect(screen.queryByTestId("training-enrollment-handover-form-ten_2")).toBeNull();
+});
+
+const arriving = { ...proposed, id: "ten_7", handover_from_enrollment_id: "ten_2", terms: JUMPING, terms_version: 7,
+                   can: { accept: false, decline: false, end: false, handover: false,
+                          trainer_accept: true, trainer_decline: true } };
+
+test("the receiving trainer accepts into their program by the terms version they read", async () => {
+  serve([running, arriving], []);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await userEvent.click(await screen.findByTestId("training-enrollment-trainer-accept-ten_7"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  const [url, body] = api.post.mock.calls[0];
+  expect(url).toBe("/training-enrollments/ten_7/handover-decision");
+  expect(body).toMatchObject({ decision: "accept", terms_version: 7, version: 1 });
+  expect(await screen.findByTestId("training-enrollments-notice")).toHaveTextContent("Accepted into your program.");
+});
+
+test("the receiving trainer's decline sends no terms version, and an agreed trainer isn't offered Accept again", async () => {
+  serve([running, { ...arriving, trainer_accepted_at: "2026-11-09T00:00:00+00:00",
+                    can: { ...arriving.can, trainer_accept: false } }], []);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  await screen.findByTestId("training-enrollment-ten_7");
+  expect(screen.queryByTestId("training-enrollment-trainer-accept-ten_7")).toBeNull();
+  expect(screen.getByText("waiting for the owner")).toBeInTheDocument();
+  await userEvent.click(screen.getByTestId("training-enrollment-trainer-decline-ten_7"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][0]).toBe("/training-enrollments/ten_7/handover-decision");
+  expect(api.post.mock.calls[0][1]).toMatchObject({ decision: "decline", version: 1 });
+  expect(api.post.mock.calls[0][1]).not.toHaveProperty("terms_version");
+});
+
+test("the sender withdraws a waiting hand-over through End, which says Withdraw", async () => {
+  serve([running, { ...arriving, can: { end: true } }], []);
+  render(<TrainingEnrollmentsPanel horseId="h1" />);
+  const withdraw = await screen.findByTestId("training-enrollment-end-ten_7");
+  expect(withdraw).toHaveTextContent(/^Withdraw$/);
+  await userEvent.click(withdraw);
+  expect(screen.getByTestId("training-enrollment-end-submit")).toHaveTextContent("Withdraw it");
+  fill("training-enrollment-end-reason", "Not now");
+  await userEvent.click(screen.getByTestId("training-enrollment-end-submit"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(1));
+  expect(api.post.mock.calls[0][0]).toBe("/training-enrollments/ten_7/end");
 });
