@@ -2,8 +2,12 @@
  * The inline boot script in public/index.html (launch screen B, 8 Nov 2026).
  *
  * In the Capacitor shells it keeps the page Midnight Graphite with #root
- * hidden until React replaces the static fallback, so the launch screen does
- * not cut to a white page of fallback text. On the web it must do nothing.
+ * hidden until the first screen has drawn (React has replaced the static
+ * fallback and a direct child of the app wrapper is at least half the
+ * viewport tall), so the launch
+ * screen does not cut to a white page of fallback text, nor to a bare page
+ * while "/" renders only its redirect (9 Nov 2026). On the web it must do
+ * nothing.
  */
 const fs = require("fs");
 const path = require("path");
@@ -19,17 +23,43 @@ const flush = () => new Promise((resolve) => setTimeout(resolve, 0));
 const fallbackRoot = html.match(/<div id="root">[\s\S]*?<\/main>\s*<\/div>/)[0];
 
 function parseFallback() {
-  // What the HTML parser inserts after the head script has run.
+  // What the HTML parser inserts after the head script has run. #root is height 100% (index.css), so it is
+  // screen-tall before anything has drawn.
   document.body.innerHTML = fallbackRoot;
+  document.getElementById("root").dataset.height = String(window.innerHeight);
 }
 
+// jsdom has no layout, so a screen's height is given by a data attribute.
+const realOffsetHeight = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+beforeAll(() => {
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+    configurable: true,
+    get() { return Number(this.dataset.height || 0); },
+  });
+});
+afterAll(() => {
+  Object.defineProperty(HTMLElement.prototype, "offsetHeight", realOffsetHeight);
+});
+
 function reactMounts() {
-  // createRoot().render clears the container on its first commit.
+  // createRoot().render clears the container on its first commit: the .App wrapper with, at "/" in the
+  // shell, only a redirect inside, which draws nothing.
   const root = document.getElementById("root");
   root.replaceChildren();
-  const app = document.createElement("div");
-  app.textContent = "app";
-  root.appendChild(app);
+  const wrapper = document.createElement("div");
+  wrapper.className = "App";
+  wrapper.dataset.height = String(window.innerHeight);    // .App is min-height 100vh, so it is screen-tall too
+  const toasts = document.createElement("section");       // sonner's toast list, 0px until a toast shows
+  wrapper.appendChild(toasts);
+  root.appendChild(wrapper);
+  return wrapper;
+}
+
+function screenDraws(wrapper, height = window.innerHeight) {
+  const screen = document.createElement("div");
+  screen.dataset.height = String(height);
+  screen.textContent = "Sign in";
+  wrapper.appendChild(screen);
 }
 
 afterEach(() => {
@@ -70,7 +100,7 @@ test("an object named webkit without the bridge handler is still the web", async
 test.each([
   ["Android", () => { window.androidBridge = {}; }],
   ["iOS", () => { window.webkit = { messageHandlers: { bridge: {} } }; }],
-])("in the %s shell the page stays dark until React replaces the fallback", async (_platform, installBridge) => {
+])("in the %s shell the page stays dark until the first screen has drawn", async (_platform, installBridge) => {
   installBridge();
   new Function(script)();
   expect(document.documentElement.classList.contains(BOOT)).toBe(true);
@@ -79,8 +109,33 @@ test.each([
   await flush();
   expect(document.documentElement.classList.contains(BOOT)).toBe(true);
 
-  reactMounts();
+  const wrapper = reactMounts();               // only the redirect: nothing drawn yet
   await flush();
+  expect(document.documentElement.classList.contains(BOOT)).toBe(true);
+
+  screenDraws(wrapper, 100);                   // a toast or a small element is not a screen
+  await flush();
+  expect(document.documentElement.classList.contains(BOOT)).toBe(true);
+
+  screenDraws(wrapper);
+  await flush();
+  expect(document.documentElement.classList.contains(BOOT)).toBe(false);
+});
+
+test("once React has mounted, the page is shown after 1.5 seconds even if no screen-sized element appears", async () => {
+  jest.useFakeTimers();
+  window.androidBridge = {};
+  new Function(script)();
+  parseFallback();
+  await Promise.resolve();
+  reactMounts();
+  await Promise.resolve();
+  jest.advanceTimersByTime(1000);
+  screenDraws(document.querySelector(".App"), 100);     // later small changes do not restart the 1.5 seconds
+  await Promise.resolve();
+  jest.advanceTimersByTime(499);
+  expect(document.documentElement.classList.contains(BOOT)).toBe(true);
+  jest.advanceTimersByTime(1);
   expect(document.documentElement.classList.contains(BOOT)).toBe(false);
 });
 

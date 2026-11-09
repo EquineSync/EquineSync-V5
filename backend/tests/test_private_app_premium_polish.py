@@ -65,7 +65,8 @@ def test_support_form_uses_light_legible_private_app_fields():
     assert "const fieldClass =" in src
     assert "bg-white" in src
     assert "text-equine-ink" in src
-    assert "placeholder:text-equine-inkSoft" in src
+    assert "placeholder:text-equine-inkMuted" in src     # inkSoft measured under 3:1 (colour rule, 7 Nov 2026)
+    assert "equine-cloud" not in src                       # an undefined token: it emitted no CSS
     assert "bg-equine-navy/50" not in src
     assert "placeholder:text-equine-platinum/35" not in src
 

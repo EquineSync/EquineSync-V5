@@ -10,6 +10,9 @@
   "plugins": {
     "App": {
       "disableBackButtonHandler": true
+    },
+    "SystemBars": {
+      "style": "DARK"
     }
   }
 }

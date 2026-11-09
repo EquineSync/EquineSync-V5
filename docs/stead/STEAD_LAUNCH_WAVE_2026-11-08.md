@@ -58,7 +58,7 @@ Pose 1 is not shipped. It is the strip's first standing pose, but it sits furthe
 - **Caveat for later.** A retained tap goes to the first listener only. If notification taps are ever routed to a screen, that router must own this listener and end the wave itself.
 - **Links.** A link into the app that changes the first path gets no wave.
 
-**Serious screens.** The policy's denied routes and denied states don't apply to the wave. It plays before any screen or data has loaded, so there is nothing to classify. That is an exception to NAV-REQ-017 ("unknown classification means suppression") for this one surface. The founder approved the wave itself, not this exception by name, so the exception is open for their review (founder decisions list, 8 Nov). It covers the app for at most about 1.3 seconds, and ends at once on a tap or a notification open.
+**Serious screens.** The policy's denied routes and denied states don't apply to the wave. It plays before any screen or data has loaded, so there is nothing to classify. That is an exception to NAV-REQ-017 ("unknown classification means suppression") for this one surface. The founder approved this exception on 9 Nov 2026 at about 03:15Z (decisions list item 14e: "Yes"), after approving the wave itself on 8 Nov. It covers the app for at most about 1.3 seconds, and ends at once on a tap or a notification open.
 
 **Screen readers.** The wave is hidden from assistive technology. While it is up (about 1.3 seconds), a tap meant for something underneath ends the wave instead of reaching it.
 
