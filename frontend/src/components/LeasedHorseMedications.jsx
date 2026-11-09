@@ -1,18 +1,21 @@
 import React, { useEffect, useState } from "react";
-import { api } from "../lib/api";
+import { activeBarn, api } from "../lib/api";
+import { useAuth } from "../context/AuthContext";
 import { MedicationsGiven } from "./OwnerCareRecords";
 
 // Founder answer 11, 9 Nov 2026 07:56Z: "an active leasee may see medication list and the medication given list".
 // The lead's ruling: those two lists only, for any active lessee whatever their account's role, on a screen they reach.
 // A rider-role lessee's home is the rider dashboard, so the lists are here, one block per leased horse. The server
 // decides who reads each (GET /horse-ledger/{id}/lessee-medications and /medications-given): a lease that is not
-// active, or a list that is switched off, reads nothing and its part is left out.
+// active, or a list that is switched off, reads nothing and its part is left out. Only a lease at the barn signed into,
+// on a horse still at that barn, is listed: any other lease reads nothing here (its lists are read at its own barn).
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 
-function leasedHorses(items) {
+function leasedHorses(items, barnId) {
   const seen = new Map();
   for (const grant of Array.isArray(items) ? items : []) {
     if (!grant || grant.awaiting_agreement) continue;  // a lease not yet in effect reads nothing
+    if (!barnId || grant.barn_id !== barnId || grant.horse?.barn_id !== barnId) continue;  // another barn's, or moved
     const id = text(grant.horse?.id) || text(grant.horse_id);
     if (id && !seen.has(id)) seen.set(id, text(grant.horse?.name));
   }
@@ -21,11 +24,12 @@ function leasedHorses(items) {
 
 const MED_FIELDS = [["Dose", "dosage"], ["Route", "route"], ["How often", "frequency"], ["Prescribed by", "prescribing_vet"]];
 
-function MedicationList({ horseId }) {
+function MedicationList({ horseId, horseName }) {
   const [state, setState] = useState({ rows: null, failed: false });
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let live = true;
+    setState((s) => ({ ...s, retrying: s.failed }));
     api.get(`/horse-ledger/${encodeURIComponent(horseId)}/lessee-medications`)
       .then(({ data }) => {
         if (!live) return;
@@ -42,11 +46,12 @@ function MedicationList({ horseId }) {
   if (state.hidden || (!state.rows && !state.failed)) return null;
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-2"
-             data-testid={`lessee-medication-list-${horseId}`}>
-      <h3 className="font-display text-xl">Medications</h3>
+             aria-label={`Medications for ${horseName}`} data-testid={`lessee-medication-list-${horseId}`}>
+      <h4 className="font-display text-xl">Medications</h4>
       {state.failed && <div className="space-y-2">
         <p className="text-sm" role="status">Medications could not be loaded. They are not shown, not missing.</p>
-        <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)}>Try loading medications again</button>
+        <button type="button" className="btn-secondary" onClick={() => setAttempt((n) => n + 1)} disabled={state.retrying}>
+          {state.retrying ? "Loading…" : "Try loading medications again"}</button>
       </div>}
       {state.rows && state.rows.length === 0 &&
         <p className="text-sm text-equine-inkMuted" role="status">No medications are recorded for this horse.</p>}
@@ -67,24 +72,27 @@ function MedicationList({ horseId }) {
 }
 
 export default function LeasedHorseMedications() {
+  const { user } = useAuth();
+  const barnId = activeBarn.get() || user?.barn_id || null;
   const [horses, setHorses] = useState(null);
   useEffect(() => {
     let live = true;
     api.get("/me/leasee-grants")
-      .then(({ data }) => { if (live) setHorses(leasedHorses(data?.items)); })
+      .then(({ data }) => { if (live) setHorses(leasedHorses(data?.items, barnId)); })
       .catch(() => { if (live) setHorses([]); });  // no lease read: nothing to show
     return () => { live = false; };
-  }, []);
+  }, [barnId]);
   if (!horses || !horses.length) return null;
   return (
     <section className="space-y-4 mb-8" aria-label="Medication for horses you lease" data-testid="leased-horse-medications">
       <h2 className="font-display text-2xl">Medication for horses you lease</h2>
       {horses.map((horse) => (
-        <div key={horse.id} className="space-y-3" data-testid={`leased-horse-${horse.id}`}>
-          <p className="font-medium">{horse.name || "Leased horse"}</p>
-          <MedicationList horseId={horse.id} />
+        <section key={horse.id} className="space-y-3" aria-label={horse.name || "Leased horse"}
+                 data-testid={`leased-horse-${horse.id}`}>
+          <h3 className="font-display text-xl">{horse.name || "Leased horse"}</h3>
+          <MedicationList horseId={horse.id} horseName={horse.name || "this horse"} />
           <MedicationsGiven horseId={horse.id} />
-        </div>
+        </section>
       ))}
     </section>
   );

@@ -54,11 +54,12 @@ function useList(read, horseId, path, params) {
   return [state, load, clear];
 }
 
-function Section({ title, testid, state, reload, empty, more, children }) {
+function Section({ title, testid, state, reload, empty, more, children, level = 2 }) {
   if (state.hidden || (!state.rows && !state.failed)) return null;  // left out, or still loading
+  const Heading = level === 4 ? "h4" : "h2";  // nested under a horse's heading on a lessee's home
   return (
     <section className="rounded-xl border border-equine-hairline bg-equine-card p-5 space-y-2" data-testid={testid}>
-      <h2 className="font-display text-2xl">{title}</h2>
+      <Heading className={level === 4 ? "font-display text-xl" : "font-display text-2xl"}>{title}</Heading>
       {state.failed && <div className="space-y-2">
         <p className="text-sm" role="status">{title} could not be loaded. They are not shown, not missing.</p>
         <button type="button" className="btn-secondary" onClick={reload} disabled={state.retrying}>
@@ -140,7 +141,7 @@ export function MedicationsGiven({ horseId, title = "Medication and supplements 
   clears.current = [clearDoses];
   if (!horseId) return null;
   return (
-    <Section title={title} testid={`lessee-medications-given-${horseId}`} state={doses} reload={reloadDoses}
+    <Section title={title} testid={`lessee-medications-given-${horseId}`} state={doses} reload={reloadDoses} level={4}
       empty="No medication or supplements are recorded for this horse in the last 30 days."
       more="Not every dose from the last 30 days is shown here: these are the latest.">
       {(doses.rows || []).map((d) => <DoseRow key={d.id} d={d} />)}

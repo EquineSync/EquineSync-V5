@@ -8,9 +8,11 @@ import {api} from '../lib/api';
 import LeasedHorseMedications from './LeasedHorseMedications';
 
 const err=(status)=>Object.assign(new Error('x'),{response:{status}});
-const grants={items:[{id:'g1',horse_id:'h1',horse:{id:'h1',name:'Bella'}},
-                     {id:'g2',horse_id:'h2',horse:{id:'h2',name:'Pending Pete'},awaiting_agreement:true},
-                     {id:'g3',horse_id:'h1',horse:{id:'h1',name:'Bella'}}]};  // a second grant on one horse: one block
+let grantNo=0;
+const at=(id,name,extra={})=>({id:`g-${id}-${++grantNo}`,barn_id:'barn',horse_id:id,horse:{id,name,barn_id:'barn'},...extra});
+const grants={items:[at('h1','Bella'),
+                     at('h2','Pending Pete',{awaiting_agreement:true}),
+                     at('h1','Bella')]};  // a second grant on one horse: one block
 const meds={items:[{id:'m1',name:'Bute',dosage:'1g',route:'oral',frequency:'pm',times:['18:00'],notes:'With feed'}]};
 const doses={items:[{id:'c1',kind:'medication',medication:'Bute',dose:'2',unit:'g',outcome:'done',given_at:'2026-11-09T08:00:00Z',
                      given_by:{name:'Gina Groom',profile_type:'Groom'}}]};
@@ -80,4 +82,21 @@ test('only strings are shown',async()=>{
   expect(row).toHaveTextContent('Medication');
   expect(row).not.toHaveTextContent('PRIVATE');
   expect(row).not.toHaveTextContent('5');
+});
+
+test('a lease at another barn, or on a horse that has moved away, is not listed',async()=>{
+  route({g:{items:[at('h3','Elsewhere',{barn_id:'barn-2',horse:{id:'h3',name:'Elsewhere',barn_id:'barn-2'}}),
+                   at('h4','Moved',{horse:{id:'h4',name:'Moved',barn_id:'barn-2'}})]}});
+  const {container}=render(<LeasedHorseMedications/>);
+  await waitFor(()=>expect(api.get).toHaveBeenCalledWith('/me/leasee-grants'));
+  expect(container).toBeEmptyDOMElement();
+  expect(api.get).toHaveBeenCalledTimes(1);
+});
+
+test('each horse is a heading over its two lists',async()=>{
+  route();
+  render(<LeasedHorseMedications/>);
+  expect(await screen.findByRole('heading',{level:3,name:'Bella'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{level:4,name:'Medications'})).toBeInTheDocument();
+  expect(await screen.findByRole('heading',{level:4,name:'Medication and supplements given'})).toBeInTheDocument();
 });

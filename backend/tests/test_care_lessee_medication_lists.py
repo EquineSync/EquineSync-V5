@@ -21,7 +21,9 @@ MEDS = "/api/horse-ledger/h-bella/lessee-medications"
 # The lessee fixtures elsewhere hold the rider role; a lessee may hold any of leasee_grants.LESSEE_ROLES.
 OWNER_ROLE_LESSEE = {"id": "lessee-2", "role": "horse_owner", "barn_id": "barn-1", "email": "lou@x.test",
                      "full_name": "Lou Lessee"}
-LESSEES = pytest.mark.parametrize("lessee", [LESSEE, OWNER_ROLE_LESSEE], ids=["rider", "horse_owner"])
+PARENT_LESSEE = {"id": "lessee-3", "role": "parent", "barn_id": "barn-1", "email": "pat@x.test", "full_name": "Pat Lessee"}
+LESSEES = pytest.mark.parametrize("lessee", [LESSEE, OWNER_ROLE_LESSEE, PARENT_LESSEE],
+                                  ids=["rider", "horse_owner", "parent"])
 NOT_ACTIVE = pytest.mark.parametrize("lease", [{"status": "pending"}, *LAPSED],
                                      ids=["pending", "expired", "revoked", "past_its_end"])
 STRANGERS = pytest.mark.parametrize("stranger", [
@@ -31,14 +33,45 @@ STRANGERS = pytest.mark.parametrize("stranger", [
 ], ids=["rider_without_a_lease", "another_owner", "another_barn"])
 
 
-def _leased_to(db, person, status="active", **extra):
-    horse = next(h for h in db.horses.rows if h["id"] == "h-bella")
+def _leased_to(db, person, status="active", horse_id="h-bella", **extra):
+    horse = next(h for h in db.horses.rows if h["id"] == horse_id)
     horse[leasee_grants.HORSE_FIELD] = [*(horse.get(leasee_grants.HORSE_FIELD) or []), person["id"]]
-    db.users.rows.append(dict(person))
+    if not any(u.get("id") == person["id"] for u in db.users.rows):
+        db.users.rows.append(dict(person))
     db[leasee_grants.COLLECTION].rows.append({
-        "id": f"lease-{person['id']}", "horse_id": "h-bella", "barn_id": "barn-1",
+        "id": f"lease-{person['id']}-{horse_id}", "horse_id": horse_id, "barn_id": "barn-1",
         "grant_type": leasee_grants.GRANT_TYPE, "grantee_user_id": person["id"], "status": status, **extra})
     return db
+
+
+def _lease_on_another_horse(db, lessee):
+    db.horses.rows.append({"id": "h-other", "barn_id": "barn-1", "name": "Other"})
+    return _leased_to(db, lessee, horse_id="h-other"), lessee
+
+
+def _suspended(db, lessee):
+    _leased_to(db, lessee)
+    next(u for u in db.users.rows if u["id"] == lessee["id"])["account_status"] = "suspended"
+    return db, lessee
+
+
+def _removed_custodian(db, lessee):
+    _leased_to(db, lessee)
+    next(h for h in db.horses.rows if h["id"] == "h-bella")["removed_custodian_user_ids"].append(lessee["id"])
+    return db, lessee
+
+
+def _signed_into_another_barn(db, lessee):
+    _leased_to(db, lessee)
+    return db, {**lessee, "barn_id": "barn-2"}
+
+
+# Each holds or held a lease, and none reads the lists: the lease is on another horse, the account is suspended, the
+# owner removed them from the horse (FD-27), or they're signed into another barn.
+NOT_THIS_LEASE = pytest.mark.parametrize("setup", [_lease_on_another_horse, _suspended, _removed_custodian,
+                                                   _signed_into_another_barn],
+                                         ids=["lease_on_another_horse", "suspended", "removed_custodian",
+                                              "signed_into_another_barn"])
 
 
 @pytest.fixture(autouse=True)
@@ -71,6 +104,14 @@ def test_an_active_lessee_reads_the_given_list_as_the_owner_does(lessee):
 def test_a_lease_that_is_not_active_reads_no_given_list(lessee, lease):
     db = _doses(_leased_to(_world(), lessee, **lease))
     r = _client(db, lessee).get(PATH)
+    assert r.status_code in (403, 404), r.text
+    assert "Bute" not in r.text and "carrot" not in r.text
+
+
+@NOT_THIS_LEASE
+def test_a_lessee_without_this_active_lease_reads_no_given_list(setup):
+    db, reader = setup(_doses(_world()), LESSEE)
+    r = _client(db, reader).get(PATH)
     assert r.status_code in (403, 404), r.text
     assert "Bute" not in r.text and "carrot" not in r.text
 
@@ -123,6 +164,13 @@ def test_the_medication_list_is_the_horses_current_barn_only():
 def test_a_lease_that_is_not_active_reads_no_medication_list(lessee, lease):
     db = _leased_to(_world(), lessee, **lease)
     r = _client(db, lessee).get(MEDS)
+    assert r.status_code == 404 and "Bute" not in r.text
+
+
+@NOT_THIS_LEASE
+def test_a_lessee_without_this_active_lease_reads_no_medication_list(setup):
+    db, reader = setup(_world(), OWNER_ROLE_LESSEE)
+    r = _client(db, reader).get(MEDS)
     assert r.status_code == 404 and "Bute" not in r.text
 
 
