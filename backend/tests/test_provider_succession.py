@@ -1805,7 +1805,7 @@ def test_a_sale_closes_an_unnamed_request_for_the_provider_too(client, isolated_
     assert requests_for(client, STRANGER) == [] and requests_for(client, OWNER) == []
 
 
-def test_a_grant_run_out_before_the_handover_supplies_no_accept_and_the_notice_promises_nothing(
+def test_a_grant_run_out_before_the_pass_supplies_no_accept_and_the_notice_promises_nothing(
         client, isolated_app_database, enabled, staff):
     db = seed(isolated_app_database)
     handover(client, handover_on=today())                                           # named: to NEXT
@@ -1817,3 +1817,14 @@ def test_a_grant_run_out_before_the_handover_supplies_no_accept_and_the_notice_p
     assert db.provider_succession_requests.find_one({"id": bella["id"]})["status"] == "withdrawn"
     told = db.notifications.find_one({"user_id": VET, "event_type": "provider_succession.handed_over"})
     assert "None of your own access" in told["summary"] and "can still" not in told["summary"]
+
+
+def test_the_took_effect_notice_promises_only_what_owners_can_still_do(client, isolated_app_database, enabled, staff):
+    db = seed(isolated_app_database)
+    handover(client, handover_on=today())
+    for uid in (OWNER, OWNER2):                                                     # every owner answered already
+        rid = requests_for(client, uid)[0]["id"]
+        assert decide(client, uid, rid, "decline").status_code == 200
+    assert run(client)["handed_over"] == 1
+    told = db.notifications.find_one({"user_id": VET, "event_type": "provider_succession.handed_over"})
+    assert "ended on" in told["summary"] and "can still" not in told["summary"]

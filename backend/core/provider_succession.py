@@ -872,25 +872,24 @@ def _assignments_of(pid: str, before: str) -> Dict[str, Any]:
             "$or": [{"created_at": {"$lt": before}}, {"created_at": {"$exists": False}}, {"created_at": None}]}
 
 
-def _ran_out_first(grant: Dict[str, Any], start: Optional[datetime]) -> bool:
-    """A grant whose end came at or before the handover's start ended on its own (read as effective_status reads it),
-    whenever the pass then ran."""
-    value = grant.get("ends_at")
-    ends = hlg.parse_iso(value.isoformat() if isinstance(value, datetime) else value)
-    return bool(ends and start and ends <= start)
+def _ran_out_first(grant: Dict[str, Any]) -> bool:
+    """A grant that had run out by the time the pass revoked it ended on its own (read as effective_status reads it):
+    the same answer every read before the pass gave, so reading early or late never changes the outcome."""
+    def when(value: Any) -> Optional[datetime]:
+        return hlg.parse_iso(value.isoformat() if isinstance(value, datetime) else value)
+    ends, revoked = when(grant.get("ends_at")), when(grant.get("revoked_at"))
+    return bool(ends and revoked and ends <= revoked)
 
 
 async def ended_by(db, succession_id: str, predecessor_id: str, horse_ids: Optional[List[str]] = None) -> List[str]:
     """The horses whose predecessor grant this handover itself ended, read from the grant records (so a
     retried or interrupted pass, or a request made while it ran, sees the same answer)."""
     only = {"horse_id": {"$in": horse_ids}} if horse_ids is not None else {}
-    # A grant that had already run out by the handover's start ended on its own, not by this handover.
-    succession = await db[SUCCESSIONS].find_one({"id": succession_id}, {"_id": 0, "handover_on": 1})
-    start = hlg.parse_iso(_handover_start(succession)) if succession and succession.get("handover_on") else None
+    # A grant that had already run out when the pass revoked it ended on its own, not by this handover.
     ledger = [g["horse_id"] for g in await db[hlg.COLLECTION].find({
         "grantee_user_id": predecessor_id, "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_REVOKED,
-        "revoke_reason": _reason(succession_id), **only}, {"_id": 0, "horse_id": 1, "ends_at": 1}).to_list(5000)
-        if not _ran_out_first(g, start)]
+        "revoke_reason": _reason(succession_id), **only}, {"_id": 0, "horse_id": 1, "ends_at": 1, "revoked_at": 1}).to_list(5000)
+        if not _ran_out_first(g)]
     rows = await db.horse_provider_assignments.distinct("horse_id", {
         "provider_user_id": predecessor_id, "status": "revoked", "revoked_reason": HANDOVER_REASON,
         "succession_id": succession_id, **only})
@@ -930,11 +929,14 @@ async def _hand_over(db, row: Dict[str, Any], current: datetime) -> int:
         return ended
     day = date.fromisoformat(row["handover_on"])
     on = f"{day:%b} {day.day}, {day.year}"
+    waiting = await db[REQUESTS].find_one({"succession_id": row["id"], "horse_id": {"$in": horses},
+                                           "status": {"$in": [PENDING, ACCEPTING]}}, {"_id": 1}) if horses else None
     if horses:
-        summary = (f"Grants naming you on {len(horses)} horse(s) ended on {on} (access through a practice listing is "
-                   f"not changed); " + (f"owners can still accept {row['successor_name'] or 'your successor'}."
-                                        if row.get("successor_user_id") else "owners can still name a new provider."))
-    else:   # nothing of theirs was left to end, so nothing is left for owners to accept or name either
+        summary = f"Grants naming you on {len(horses)} horse(s) ended on {on} (access through a practice listing is not changed)."
+        if waiting:   # promise only what an owner can still do
+            summary += (f" Owners can still accept {row['successor_name'] or 'your successor'}." if row.get("successor_user_id")
+                        else " Owners can still name a new provider.")
+    else:   # nothing of their own was left to end
         summary = f"Your handover date, {on}, has passed. None of your own access to a horse was left to end."
     await _notify(db, pid, {"succession_id": row["id"], "horse_id": None}, "Your handover took effect", summary,
                   event="provider_succession.handed_over", link="/dashboard/service-provider")   # their handover panel
