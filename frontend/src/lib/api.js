@@ -245,6 +245,17 @@ api.interceptors.response.use(
         return Promise.reject(refreshErr);
       }
     }
+    // Founder answer 13: the server ended a session that has no refresh token to try (none was stored, or it was
+    // already used) because a guardian now manages this child's login. Say so on the sign-in page, as the refresh
+    // path does, rather than leave the child on a screen that silently stops working.
+    if (status === 401 && !isAuthEndpoint && error?.response?.data?.detail === GUARDIAN_MANAGED_MESSAGE && tokens.getAccess()) {
+      const endedAccess = tokens.getAccess();
+      await sealRecovery();
+      if (tokens.getAccess() !== endedAccess) return Promise.reject(error);   // a newer session took over meanwhile
+      sessionIdentity.set(null);
+      tokens.clear();
+      redirectToLoginAfterExpiry(undefined, { notice: GUARDIAN_MANAGED_MESSAGE });
+    }
     return Promise.reject(error);
   },
 );
