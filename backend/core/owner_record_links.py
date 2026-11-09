@@ -129,14 +129,27 @@ async def refuse_if_works_at_the_barn(db, *, user: Dict[str, Any], invitation: D
     from core.account_memberships import MEMBERSHIP_COLLECTION
     uid, barn_id = user.get("id"), invitation.get("barn_id")
     stored = await _home(db, uid)
-    staff = sorted(barn_scope.BARN_STAFF_ROLES)
+    staff = barn_scope.BARN_STAFF_ROLES
+    rows = await db[MEMBERSHIP_COLLECTION].find(
+        {"user_id": uid, "membership_status": "active", "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]},
+        {"_id": 0, "role": 1}).to_list(50)
     works_here = uid == invitation.get("sent_by_user_id") \
-        or (stored.get("barn_id") == barn_id and stored.get("role") in barn_scope.BARN_STAFF_ROLES) \
-        or await db[MEMBERSHIP_COLLECTION].find_one({"user_id": uid, "barn_id": barn_id, "membership_status": "active",
-                                                     "role": {"$in": staff}}, {"_id": 0, "id": 1})
+        or (stored.get("barn_id") == barn_id and barn_scope.role_of(stored) in staff) \
+        or any(barn_scope.role_of(r) in staff for r in rows)
     if works_here:
         raise HTTPException(403, {"code": "owner_invitation_barn_staff",
                                   "message": "An account that works at this barn can't accept its owner invitations."})
+
+
+async def refuse_if_guardian_managed(db, user: Dict[str, Any]) -> None:
+    """As a barn's invitation does (routes/invites.py, founder answer 13): a child's login a guardian now manages is
+    refused, with the words the sign-in page shows."""
+    import os
+    if "under_13_guardian_profiles" not in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+        return
+    from core.guardian_managed_login import GUARDIAN_MANAGED_MESSAGE, guardian_managed
+    if await guardian_managed(db, await _home(db, user.get("id"))):
+        raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
 
 
 async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
@@ -161,6 +174,7 @@ async def accept(db, *, raw_token: str, user: Dict[str, Any]) -> Dict[str, Any]:
         raise HTTPException(403, {"code": "owner_invitation_wrong_account",
                                   "message": "Sign in with the verified email address this invitation was sent to."})
     await refuse_if_works_at_the_barn(db, user=user, invitation=row)
+    await refuse_if_guardian_managed(db, user)
     await refuse_if_linked(db, record)
     unlinked = {"$and": [{"$or": [{f: {"$exists": False}}, {f: None}, {f: ""}, {f: []}]} for f in people_fields()]}
     now = _now().isoformat()
@@ -230,10 +244,11 @@ async def join_barn(db, *, user: Dict[str, Any], record: Dict[str, Any], invitat
 
 async def unlink(db, *, record: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Remove the account link the invitation made. Returns what was removed, or None if nothing was linked by one."""
-    uid = record.get(LINK_FIELD)
-    if not uid:
+    uid, via = record.get(LINK_FIELD), record.get("linked_via_invitation_id")
+    if not uid or not via:   # only a link an invitation made; any other is not this screen's to undo
         return None
-    done = await db.owners.update_one({"id": record["id"], "barn_id": record.get("barn_id"), LINK_FIELD: uid},
+    done = await db.owners.update_one({"id": record["id"], "barn_id": record.get("barn_id"), LINK_FIELD: uid,
+                                       "linked_via_invitation_id": via},
                                       {"$unset": {LINK_FIELD: "", "linked_at": "", "linked_via_invitation_id": ""}})
     return {"user_id": uid, "invitation_id": record.get("linked_via_invitation_id")} if done.modified_count else None
 
@@ -266,14 +281,7 @@ async def tell_management(db, *, record: Dict[str, Any], invitation: Dict[str, A
     names = [h.get("name") for h in horses if h.get("name")]
     horse_words = ", ".join(names) if names else "their horses"
     who = user.get("full_name") or "An account"
-    recent = ""
-    try:
-        created = datetime.fromisoformat(str(record.get("created_at")).replace("Z", "+00:00"))
-        sent = datetime.fromisoformat(str(invitation.get("created_at")).replace("Z", "+00:00"))
-        if created.tzinfo and created >= sent - timedelta(days=RECENT_RECORD_DAYS):
-            recent = f" The owner record, and so its email, was added on {created.date().isoformat()}."
-    except (TypeError, ValueError):
-        pass   # no creation date recorded: nothing to say
+    recent = await _recently_added(db, record, invitation)
     told: List[str] = []
     for uid in recipients:
         notice_id = f"orl_linked_{invitation['id']}_{uid}"
@@ -292,7 +300,32 @@ async def tell_management(db, *, record: Dict[str, Any], invitation: Dict[str, A
         except Exception:  # noqa: BLE001 - the link stands; the audit row says who was and wasn't told
             import logging
             logging.getLogger(__name__).exception("owner record link: telling management failed")
-    return {"told": told, "no_second_reviewer": False}
+    return {"told": told, "no_second_reviewer": False, "recipients": recipients}
+
+
+async def _recently_added(db, record: Dict[str, Any], invitation: Dict[str, Any]) -> str:
+    """Who set the record's email, and when, if within 30 days before the invitation. No product path edits an owner
+    record's email after it is created, so creation is when it was set. A record added from the Owners page goes
+    through Quick Add: its _id is "quickadd:<receipt id>", and that receipt (quick_add_command_receipts) keeps who
+    added it. Only existing records are read; nothing new is stored."""
+    stored = await db.owners.find_one({"id": record["id"]}, {"_id": 1, "created_at": 1}) or {}
+    try:
+        created = datetime.fromisoformat(str(stored.get("created_at")).replace("Z", "+00:00"))
+        sent = datetime.fromisoformat(str(invitation.get("created_at")).replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return ""   # no creation date recorded: nothing to say
+    if not created.tzinfo or created < sent - timedelta(days=RECENT_RECORD_DAYS):
+        return ""
+    by = ""
+    key = stored.get("_id")
+    if isinstance(key, str) and key.startswith("quickadd:"):
+        from core.quick_add_commands import COLLECTION as QUICK_ADD_RECEIPTS
+        receipt = await db[QUICK_ADD_RECEIPTS].find_one({"_id": key[len("quickadd:"):]}, {"_id": 0, "actor_id": 1}) or {}
+        person = await db.users.find_one({"id": receipt.get("actor_id")}, {"_id": 0, "full_name": 1}) \
+            if receipt.get("actor_id") else None
+        if person and person.get("full_name"):
+            by = f" by {person['full_name']}"
+    return f" The owner record, and so its email, was added{by} on {created.date().isoformat()}."
 
 
 async def renotify_waiting_requests(db, record: Dict[str, Any]) -> None:

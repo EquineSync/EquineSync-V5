@@ -426,3 +426,63 @@ def test_a_record_added_lately_says_when_its_email_was_set(client, isolated_app_
     assert _accept(client, _token(_invite(client))).status_code == 200
     [notice] = list(db.notifications.find({"event_type": "owner_record.linked"}, {"_id": 0}))
     assert "The owner record, and so its email, was added on" in notice["summary"]
+
+
+def test_a_record_added_lately_by_quick_add_names_who_added_it(client, isolated_app_database):
+    """A record added from the Owners page goes through Quick Add: its _id names the receipt, which keeps who added
+    it. The notice says who set the email and when, from that existing record only."""
+    db = isolated_app_database
+    _world(db)
+    _second_manager(db)
+    row = db.owners.find_one({"id": "own_rec"}, {"_id": 0})
+    db.owners.delete_one({"id": "own_rec"})
+    db.owners.insert_one({**row, "_id": "quickadd:rcpt_1", "created_at": datetime.now(timezone.utc).isoformat()})
+    db.quick_add_command_receipts.insert_one({"_id": "rcpt_1", "actor_id": ADMIN, "adapter": "quick_add_owner"})
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    [notice] = list(db.notifications.find({"event_type": "owner_record.linked"}, {"_id": 0}))
+    assert "The owner record, and so its email, was added by Ada Admin on" in notice["summary"]
+
+
+def test_a_link_made_another_way_is_not_this_screens_to_undo(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.owners.update_one({"id": "own_rec"}, {"$set": {"linked_user_id": PAT}})   # not by an invitation
+    view = client.get("/api/owners/own_rec/link", headers=_admin()).json()
+    assert view["linked_user_id"] is None and view["other_links"] == [PAT]
+    assert client.post("/api/owners/own_rec/unlink", headers=_admin()).status_code == 409
+    assert db.owners.find_one({"id": "own_rec"})["linked_user_id"] == PAT
+
+
+def test_undoing_fails_closed_when_the_audit_cannot_be_written(client, isolated_app_database, monkeypatch):
+    """Condition 3: the audit row is the only trace of who removed a link, so with no audit nothing is removed."""
+    db = isolated_app_database
+    _world(db)
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    from core import audit
+
+    async def down(*args, **kwargs):
+        raise audit.AuditUnavailable("owner_record.unlinked")
+
+    monkeypatch.setattr(audit, "record_required", down)
+    assert client.post("/api/owners/own_rec/unlink", headers=_admin()).status_code == 503
+    assert db.owners.find_one({"id": "own_rec"})["linked_user_id"] == PAT
+
+
+def test_a_childs_login_a_guardian_manages_is_refused(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    monkeypatch.setenv("IDENTITY_FEATURES", "under_13_guardian_profiles")
+    from core import guardian_managed_login
+
+    real = guardian_managed_login.guardian_managed
+
+    async def managed(db_, user, **kwargs):   # only the accept's own check, not the sign-in gate
+        import inspect
+        if any(frame.filename.endswith("owner_record_links.py") for frame in inspect.stack()):
+            return user.get("id") == PAT
+        return await real(db_, user, **kwargs)
+
+    monkeypatch.setattr(guardian_managed_login, "guardian_managed", managed)
+    refused = _accept(client, _token(_invite(client)))
+    assert refused.status_code == 403 and "parent or guardian" in refused.text
+    assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None

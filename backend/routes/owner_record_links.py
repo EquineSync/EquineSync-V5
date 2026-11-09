@@ -45,7 +45,8 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
     async def read_link(owner_id: str, user=Depends(get_current_user), _active=Depends(facility)):
         """Condition 4: who the record is linked to, and any invitation still waiting."""
         record = await _record(user, owner_id)
-        uid = record.get(links.LINK_FIELD)
+        # Condition 4 is about the link an invitation made: one set any other way is listed with the other links.
+        uid = record.get(links.LINK_FIELD) if record.get("linked_via_invitation_id") else None
         person = await db.users.find_one({"id": uid}, {"_id": 0, "full_name": 1, "email": 1}) if uid else None
         # Only one that can still be accepted: unexpired, and to the record's email as it stands now.
         waiting = await db[links.COLLECTION].find_one(
@@ -87,12 +88,20 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
     async def unlink_owner(owner_id: str, request: Request, user=Depends(get_current_user), _active=Depends(facility)):
         """Condition 4: undo the link. The owner's decision rights go with it, since they come only from the link."""
         record = await _record(user, owner_id)
-        removed = await links.unlink(db, record=record)
-        if not removed:
-            raise HTTPException(409, {"code": "owner_record_not_linked", "message": "This owner record isn't linked."})
-        await audit.record(action="owner_record.unlinked", user=user, request=request, resource_type="owner_record",
-                           resource_id=owner_id, metadata={"user_id": removed["user_id"],
-                                                           "invitation_id": removed["invitation_id"]}, _db=db)
+        if not (record.get(links.LINK_FIELD) and record.get("linked_via_invitation_id")):
+            raise HTTPException(409, {"code": "owner_record_not_linked",
+                                      "message": "This owner record isn't linked by an invitation."})
+        # Condition 3, fail-closed: the audit row is the only trace of who removed the link, so the intent is recorded
+        # before anything changes, or nothing changes.
+        async with audit.required_action(action="owner_record.unlinked", user=user, request=request,
+                                         resource_type="owner_record", resource_id=owner_id,
+                                         metadata={"user_id": record.get(links.LINK_FIELD),
+                                                   "invitation_id": record.get("linked_via_invitation_id")}, _db=db) as act:
+            act.outcome_metadata.update({"user_id": record.get(links.LINK_FIELD),
+                                         "invitation_id": record.get("linked_via_invitation_id")})
+            removed = await links.unlink(db, record=record)
+            if not removed:
+                raise HTTPException(409, {"code": "owner_record_not_linked", "message": "This owner record isn't linked."})
         # The lead: undoing removes the owner's decision rights only; the barn membership stays the barn's to end.
         names = await links.who_can_act(db, record.get("barn_id"))
         person = await db.users.find_one({"id": removed["user_id"]}, {"_id": 0, "full_name": 1}) or {}
@@ -117,8 +126,10 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
             import logging
             logging.getLogger(__name__).exception("owner record link: telling management failed")
             second = {"told": [], "no_second_reviewer": False, "failed": True}
+        told, meant = second.get("told", []), second.get("recipients", [])
         reviewer = ("no second reviewer at the barn" if second.get("no_second_reviewer")
-                    else "telling management failed" if second.get("failed") or not second.get("told")
+                    else "telling management failed" if second.get("failed") or not told
+                    else "told some of the barn's other management" if len(told) < len(meant)
                     else "told the barn's other management")
         await audit.record(action="owner_record.linked", user=user, request=request, resource_type="owner_record",
                            resource_id=record["id"], barn_id=record.get("barn_id"),
