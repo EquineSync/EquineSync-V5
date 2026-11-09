@@ -197,9 +197,11 @@ test("an arena the server says isn't set up is named as such; one it says is set
   expect(screen.queryByTestId("arena-recurrence-unconfigured")).toBeNull();
 });
 
-test("with another booking there and no riders entered, the overlap comes first", () => {
-  expect(occurrenceStatus({ local_time: ok, would_save: false, conflict: { ...unknownCount, overlaps: [PRIVATE] } }).text)
-    .toBe("Overlaps 1 booking in this arena. Enter how many riders to check its limit of 4 too.");
+test("with another booking there and no riders entered, it is named as present, not as the problem", () => {
+  // True in a shared arena (the overlap is allowed) and in an exclusive one; the result doesn't say which.
+  const text = (overlaps) => occurrenceStatus({ local_time: ok, would_save: false, conflict: { ...unknownCount, overlaps } }).text;
+  expect(text([PRIVATE])).toBe("Another booking is here at this time. Enter how many riders to check against this arena's limit of 4.");
+  expect(text([PRIVATE, { ...PRIVATE, id: "b8" }])).toBe("2 other bookings are here at this time. Enter how many riders to check against this arena's limit of 4.");
 });
 
 test.each([

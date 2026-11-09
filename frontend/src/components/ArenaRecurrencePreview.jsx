@@ -39,10 +39,11 @@ const reviewText = (conflict, riders) => {
   if (conflict?.reason === "times_unknown") return "A booking in this arena that day has times that can't be read, so it may overlap.";
   if (conflict?.reason === "capacity_not_configured") return `Shares the arena with ${plural(overlaps, "booking")}, but this arena has no limit set.`;
   if (capacity?.requires_review && capacity.limit) {
-    // Without a count the limit can't be checked; with another booking there, that overlap is the first reason.
+    // Without a count the limit can't be checked. Whether another booking there is allowed depends on the arena's
+    // mode, which this result doesn't carry, so it is named as present, not as the problem.
     if (capacity.unknown_count && !riders) {
       return overlaps
-        ? `Overlaps ${plural(overlaps, "booking")} in this arena. Enter how many riders to check its limit of ${capacity.limit} too.`
+        ? `${overlaps === 1 ? "Another booking is" : `${overlaps} other bookings are`} here at this time. Enter how many riders to check against this arena's limit of ${capacity.limit}.`
         : `This arena allows ${capacity.limit} at once. Enter how many riders to check against it.`;
     }
     return capacity.unknown_count
