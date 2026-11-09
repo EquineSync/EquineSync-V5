@@ -78,7 +78,7 @@ function ShareReview({ review, muted, text }) {
   );
 }
 
-export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUnavailable = false }) {
+export default function HorseLedgerAccessPanel({ horseId, showUnavailable = false }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
   const [forbidden, setForbidden] = useState(false);
@@ -145,18 +145,13 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
   }
   if (forbidden || !data) return null;
 
-  const light = tone === "light";
-  // Every caller uses the default tone, and every surface it renders on is light (the HorseProfile card,
-  // OwnerCareLedger): the old text and muted tokens measured 4.23:1 and 1.71:1 there, so text and muted are the
-  // light-surface tokens whatever the tone.
+  // The panel only ever renders on light surfaces (the HorseProfile card, OwnerCareLedger), so it has one look.
+  // A "dark" tone, the default every caller used, drew the field's typed value in silver (#666674), the same colour as
+  // its placeholder; it was removed after the colour-rule sweep.
   const text = "text-equine-ink";
   const muted = "text-equine-inkMuted";
-  const rowFrame = light
-    ? "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4"
-    : "rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4";
-  const input = light
-    ? "w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
-    : "w-full bg-equine-black/60 border border-equine-silver/20 rounded-lg px-3 py-2.5 text-equine-silver placeholder:text-equine-inkMuted outline-none focus:border-equine-silver/50";
+  const rowFrame = "rounded-lg border border-equine-hairline bg-equine-soft/55 p-4";
+  const input = "w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac";
   const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 hover:text-equine-ink px-4 py-2 rounded disabled:opacity-50";
 
   const viewerRole = data.viewer_role;
@@ -447,7 +442,7 @@ export default function HorseLedgerAccessPanel({ horseId, tone = "dark", showUna
 
       {showForm && (
         <form onSubmit={submitReview} className={`${rowFrame} mb-3 space-y-2`} data-testid="ledger-grant-form">
-          <PrivacyNudge context="ledger" tone={tone} />
+          <PrivacyNudge context="ledger" />
           <label className={`text-[12px] ${muted} block`}>
             Who is this for
             <select disabled={editor.busy || editor.pending || editor.locked} value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} className={input} data-testid="ledger-grant-category">
