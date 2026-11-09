@@ -17,8 +17,21 @@ test("a role the screen doesn't know is left out, never shown as a raw key", () 
   expect(screen.getByTestId("owner-care-recorded-by")).toHaveTextContent(/^Recorded by: Sam$/);
 });
 
-test("no attribution, or the switch off, draws no line", () => {
-  render(<OwnerCareSection name="health" sections={health([{ id: "v1", title: "Exam", attribution: null }, { id: "v2", title: "Other" }])} />);
+test("with the switch off (no attribution sent) no line is drawn", () => {
+  render(<OwnerCareSection name="health" sections={health([{ id: "v2", title: "Other" }])} />);
   expect(screen.queryByTestId("owner-care-recorded-by")).toBeNull();
-  expect(screen.getByText("Exam")).toBeInTheDocument();
+  expect(screen.queryByTestId("owner-care-recorded-by-unknown")).toBeNull();
+  expect(screen.getByText("Other")).toBeInTheDocument();
+});
+
+test("a row nobody's recorded as writing says Author not recorded, in the founder's words", () => {
+  render(<OwnerCareSection name="health" sections={health([{ id: "v1", title: "Exam", attribution: null }])} />);
+  expect(screen.getByTestId("owner-care-recorded-by-unknown")).toHaveTextContent(/^Author not recorded$/);
+  expect(screen.queryByTestId("owner-care-recorded-by")).toBeNull();
+});
+
+test("an author with no name recorded reads Individual recorder unknown, with what else was recorded", () => {
+  render(<OwnerCareSection name="health" sections={health([{ id: "v1", title: "Exam",
+    attribution: { name: null, role: "groom", org: "Willow Barn", recorded_at: null } }])} />);
+  expect(screen.getByTestId("owner-care-recorded-by")).toHaveTextContent(/^Recorded by: Individual recorder unknown · Groom · Willow Barn$/);
 });
