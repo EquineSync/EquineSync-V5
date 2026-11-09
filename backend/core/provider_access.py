@@ -197,11 +197,33 @@ BARN_ACCESS_FIELDS = ("lessee_user_ids", "ledger_viewer_user_ids", "removed_cust
                       "profile_updated_by", "profile_last_request_id")
 
 
+# Account ids on a horse whose names don't end in _user_id(s). A provider never receives them (lead, 9 Nov 2026: "a
+# share never hands its recipient an account id"), and neither does a provider the barn assigned.
+HORSE_ACCOUNT_FIELDS = ("trainer_id", "owner_id", "primary_owner_id", "secondary_owner_ids")
+
+
+def _is_account_key(key: Any) -> bool:
+    return isinstance(key, str) and (key in ("user_id", "user_ids") or key.endswith("_user_id")
+                                     or key.endswith("_user_ids"))
+
+
+def strip_account_ids(value: Any) -> Any:
+    """Every key named user_id or user_ids, or ending _user_id or _user_ids, at any depth. An account id stored under
+    another name isn't caught: a writer uses one of those names, or adds the field to HORSE_ACCOUNT_FIELDS."""
+    if isinstance(value, dict):
+        return {k: strip_account_ids(v) for k, v in value.items() if not _is_account_key(k)}
+    if isinstance(value, list):
+        return [strip_account_ids(v) for v in value]
+    return value
+
+
 def provider_horse_view(horse: Dict[str, Any], grants: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """The horse as a provider receives it: FD-27 redactions, then without
-    the barn's access bookkeeping."""
+    """The horse as a provider receives it: FD-27 redactions, then without the barn's access bookkeeping, and without
+    anyone's account id: the trainer's, the owners' (whatever the owner_identity redaction; owners' names still follow
+    it), a guardian's, or whoever listed the horse. Internal checks still read the stored row."""
     shown = redact_for_grants(horse, grants)
-    return {k: v for k, v in (shown or {}).items() if k not in BARN_ACCESS_FIELDS}
+    kept = {k: v for k, v in (shown or {}).items() if k not in BARN_ACCESS_FIELDS and k not in HORSE_ACCOUNT_FIELDS}
+    return strip_account_ids(kept)
 
 
 async def require_provider_horse_access(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
