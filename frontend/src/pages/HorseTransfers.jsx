@@ -258,7 +258,7 @@ function AcceptReview({ review, onConfirm, onClose, working }) {
       ) : null}
       <div className="flex gap-2">
         <button type="button" onClick={onConfirm} disabled={working} data-testid="transfer-accept-confirm"
-          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40">
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-ink px-4 py-2 rounded disabled:opacity-40">
           {working ? "Accepting…" : "Confirm acceptance"}
         </button>
         <button type="button" onClick={onClose} disabled={working}
@@ -384,7 +384,7 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
               onClick={accept}
               disabled={working || transfer.status === "owner_approved"}
               data-testid={`horse-transfer-accept-${transfer.id}`}
-              className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40"
+              className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-ink px-4 py-2 rounded disabled:opacity-40"
             >
               {working ? "Accepting…" : "Accept"}
             </button>
