@@ -30,15 +30,18 @@ export const Card = ({ children, className = "", hover = true, elevated = false,
 );
 
 export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Icon }) => {
+  // The colour rule (founder, 7 Nov 2026): a 44px value is still text, and on the card the old accents drew it at
+  // 1.50-2.99:1. Every accent now reads in ink. Only `clay` keeps a colour, for a count that needs attention (5.08:1).
   const colors = {
-    ivory: "text-equine-ivory",
-    sage: "text-equine-sage",
-    amber: "text-equine-amber",
+    ivory: "text-equine-ink",
+    neutral: "text-equine-ink",
+    sage: "text-equine-ink",
+    amber: "text-equine-ink",
     clay: "text-equine-clay",
-    brass: "text-equine-icyLight",
-    steel: "text-equine-lilac",
-    ice: "text-equine-icy",
-    lilac: "text-equine-lilac",
+    brass: "text-equine-ink",
+    steel: "text-equine-ink",
+    ice: "text-equine-ink",
+    lilac: "text-equine-ink",
   };
   return (
     <Card data-testid={testid}>
