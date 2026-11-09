@@ -43,6 +43,10 @@ def test_a_provider_reads_the_owners_name_on_the_authorization_only_if_owner_ide
     assert view.json()["authorized"] is True and view.json()["viewer"] == "provider"
     assert (view.json()["updated_by_name"] == NAME) is shown
     assert (NAME in view.text) is shown and (NAME in horse.text) is shown
+    listed = client.get("/api/horses", headers=h(VET))   # the provider's horse list reads the same way
+    assert listed.status_code == 200, listed.text
+    [row] = [r for r in listed.json() if r["id"] == "pvs-h9"]
+    assert (NAME in str(row)) is shown
 
 
 def test_the_owner_still_reads_their_own_name(client, isolated_app_database):
@@ -62,3 +66,12 @@ def test_the_listed_redacted_fields_are_unchanged():
         == {"emergency_vet_authorization": {"authorized": False}}
     assert hlg.redact_horse({"emergency_vet_authorization": "not a dict"}, ["owner_identity"]) == \
         {"emergency_vet_authorization": "not a dict"}
+
+
+def test_nested_redactions_name_real_redactions_and_never_change_the_row_they_read():
+    assert set(hlg.NESTED_REDACTIONS) <= set(hlg.REDACTIONS)
+    stored = {"emergency_vet_authorization": {"authorized": True, "updated_by_name": NAME}, "owner_name": NAME}
+    once = hlg.redact_horse(stored, ["owner_identity", "billing_identity"])
+    assert once == {"emergency_vet_authorization": {"authorized": True}}
+    assert stored == {"emergency_vet_authorization": {"authorized": True, "updated_by_name": NAME}, "owner_name": NAME}
+    assert hlg.redact_horse(once, ["owner_identity"]) == once
