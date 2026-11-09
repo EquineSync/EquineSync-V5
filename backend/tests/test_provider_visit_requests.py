@@ -652,6 +652,11 @@ def test_a_guardians_request_is_theirs_only_while_their_link_still_stands(client
         assert accept(client, answered).status_code == 200
         told = {"user_id": guard, "event_type": {"$regex": "^provider_visit_request"}}
         assert db.notifications.count_documents(told) == 1                       # standing, the guardian is told
+        # An accept that planned its visit and stopped before recording it (the state _cancel_unfinished heals).
+        crashed = ask(client, guard, service="Accept that stopped").json()["id"]
+        assert accept(client, crashed).status_code == 200
+        db.provider_visit_requests.update_one({"id": crashed}, {"$set": {"status": "open", "visit_id": None}})
+        told_before = db.notifications.count_documents(told)
         rid = ask(client, guard).json()["id"]
         listed_only = ask(client, guard, service="Only listed").json()["id"]
         assert client.get(f"/api/provider-visit-requests/{rid}", headers=h(guard)).status_code == 200
@@ -667,8 +672,13 @@ def test_a_guardians_request_is_theirs_only_while_their_link_still_stands(client
         listed = {r["id"]: r["status"] for r in client.get("/api/service-provider/visit-requests", headers=h(VET)).json()["items"]}
         assert listed[rid] == "closed" and listed[answered] == "accepted"       # and the list says so
         assert listed[listed_only] == "closed"                                   # reading the list closes it too
-        assert db.provider_visits.count_documents({"operation_id": f"visit-request-{rid}"}) == 0
-        assert db.notifications.count_documents(told) == 1                       # nothing more to the guardian
+        assert listed[crashed] == "closed"
+        assert db.provider_visits.find_one({"operation_id": f"visit-request-{crashed}"})["status"] == "cancelled"
+        closed = {e["resource_id"] for e in db.audit_log.find({"action": "provider_visit_request.closed"})}
+        assert closed == {rid, listed_only, crashed}                             # each close audited, once
+        client.get("/api/service-provider/visit-requests", headers=h(VET))
+        assert db.audit_log.count_documents({"action": "provider_visit_request.closed"}) == 3
+        assert db.notifications.count_documents(told) == told_before             # nothing more to the guardian
     finally:
         for uid in (kid, guard):
             ROLES.pop(uid, None)

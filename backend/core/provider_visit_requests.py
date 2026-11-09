@@ -18,7 +18,15 @@ does (routes/provider_visits.py). A request comes from an adult; when the
 provider's grant hides the owner's identity, the requester's name is withheld.
 A visit planned by an accept that never finished is cancelled when the request
 is withdrawn or declined, or when a retried accept finds it closed (expired
-included); nothing cancels it on expiry alone.
+included), or when a guardian's request is closed because its asker no longer
+speaks for its horses (``closed``, below); nothing cancels it on expiry alone.
+
+**A guardian's request** (founder C20, 8 Nov 2026; behind ``guardian_visit_requests``). A minor owner's guardian
+asks as the owner side through a standing link granting ``GUARDIAN_VISIT_REQUEST_SCOPE``, for a ward known to be
+a minor. The row records ``requested_through`` ``guardian``. It stays theirs only while they still speak for every
+horse on it; once they don't (a link suspended, disputed, expired or restricted since, a horse moved, or the
+switch off), the provider finds it ``closed`` the next time they list or answer it (audited, and any unfinished
+planned visit cancelled). Closing is final: a guardian standing again asks again.
 
 **A barn's request** (Care's grouped provider visits, FF-10; contract agreed by
 Providers, Care and the lead, 1 Nov 2026). A request made by the barn's
@@ -68,6 +76,7 @@ MANAGEMENT_ROLES = ("admin", "barn_owner", "barn_manager")
 MAX_RESPOND_DAYS = 30
 OPEN, ACCEPTED, DECLINED, WITHDRAWN, EXPIRED = "open", "accepted", "declined", "withdrawn", "expired"
 CLOSED = "closed"   # a guardian's open request whose asker no longer speaks for its horses (C20; fails closed)
+SYSTEM_ACTOR = {"id": None, "full_name": "EquineSync", "role": "system"}   # as core/account_lifecycle.py
 OWNER, MANAGEMENT = "owner", "management"   # requested_as
 SOURCE_KINDS = ("care_group_visit",)
 # The minor_safety authority scope that lets a minor owner's guardian ask a provider for a visit: a care decision,
@@ -198,12 +207,17 @@ async def _close_if_lapsed(db, row: Dict[str, Any]) -> Dict[str, Any]:
     if status_of(row) != OPEN or await _asker_stands(db, row):
         return row
     now = _now().isoformat()
-    await db[COLLECTION].update_one({"id": row["id"], "status": OPEN, "version": row.get("version")},
-                                    {"$set": {"status": CLOSED, "decided_at": now, "closed_reason": "asker_no_longer_speaks"},
-                                     "$inc": {"version": 1}})
+    done = await db[COLLECTION].update_one({"id": row["id"], "status": OPEN, "version": row.get("version")},
+                                           {"$set": {"status": CLOSED, "decided_at": now,
+                                                     "closed_reason": "asker_no_longer_speaks"}, "$inc": {"version": 1}})
     row = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0})
-    if status_of(row) == CLOSED:
-        await _cancel_unfinished(db, row)
+    if done.modified_count == 1:   # this call closed it: say so once, and end what an unfinished accept planned
+        cancelled = await _cancel_unfinished(db, row)
+        from core import audit   # at call time: test harnesses stub core modules
+        await audit.record(action="provider_visit_request.closed", user=SYSTEM_ACTOR,
+                           resource_type="provider_visit_request", resource_id=row["id"],
+                           metadata={"reason": "asker_no_longer_speaks", "requested_by": row.get("requested_by"),
+                                     "horse_ids": row.get("horse_ids"), "visit_cancelled": cancelled})
     return row
 
 
