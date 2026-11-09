@@ -4,6 +4,7 @@ These source checks keep the PP-1/PP-2 pass focused on user-visible polish:
 role dashboards should read like product surfaces, support inputs should remain
 legible on light cards, and gated owner routing must stay gated.
 """
+import re
 from pathlib import Path
 
 
@@ -78,8 +79,15 @@ def test_approved_polish_tokens_are_defined_and_mapped():
     for token in ["ice:", "lilac:", "lavender:"]:
         assert token in tailwind
 
-    assert 'ice: "text-equine-icy"' in primitives
-    assert 'lilac: "text-equine-lilac"' in primitives
+    # The colour rule (founder, 7 Nov 2026) supersedes the PP-1/PP-2 accent colours: a Stat value is text, so every
+    # accent maps to ink, and only `clay` keeps a colour, for counts that need attention.
+    stat = primitives.split("export const Stat", 1)[1].split("return (", 1)[0]
+    accents = dict(re.findall(r'(\w+): "(text-equine-[\w/]+)"', stat))
+    assert {"ice", "lilac", "sage", "amber", "brass", "steel", "clay", "ivory", "neutral"} <= set(accents)
+    assert accents["clay"] == "text-equine-clay"
+    assert all(value in {"text-equine-ink", "text-equine-clay"} for value in accents.values()), accents
+    for low in ["icy", "icyLight", "lilac", "sage", "steel", "amber", "lavender", "platinum", "inkSoft"]:
+        assert f'"text-equine-{low}"' not in stat
 
 
 def test_sample_state_seeders_use_premium_display_names():

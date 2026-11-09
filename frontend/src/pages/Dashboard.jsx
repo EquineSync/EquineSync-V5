@@ -362,7 +362,7 @@ function DashboardWorkspace({ actorId, barnId }) {
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-5 animate-fade-in-delay-3">
         <Stat testid="stat-horses"   label="Horses in Barn"   value={summary?.total_horses ?? "—"}    caption="Active in operations" icon={HorseshoeIcon} />
         <Stat testid="stat-wellness" label="Avg Wellness"     value={wellness.value}    accent="sage"   caption={wellness.caption} icon={Heart} />
-        <Stat testid="stat-meds-due" label="Meds Due"         value={summary?.meds_due ?? 0}          accent="amber"  caption={`${summary?.meds_missed ?? 0} missed today`} icon={Pill} />
+        <Stat testid="stat-meds-due" label="Meds Due"         value={summary?.meds_due ?? 0}          accent="clay"   caption={`${summary?.meds_missed ?? 0} missed today`} icon={Pill} />
         <Stat testid="stat-injuries" label="Active Injuries"  value={summary?.active_injuries ?? 0}   accent="clay"   caption={`${summary?.stall_rest ?? 0} on stall rest`} icon={Stethoscope} />
         {billing.visible && <Stat testid="stat-revenue" label="Outstanding service balance" value={billing.value} accent="lilac" caption={billing.caption} icon={Receipt} />}
       </div>
