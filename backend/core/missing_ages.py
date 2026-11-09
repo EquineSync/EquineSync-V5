@@ -29,16 +29,16 @@ from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException
 
 from core.minor_safety import (GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION, MINOR_STATUS_UNDER_13, MINOR_STATUS_UNKNOWN,
-                               STUDENT_PROFILE_COLLECTION, minor_status_for_student, minor_status_from_birthdate,
-                               under_13_guardian_profiles_enabled)
+                               AGE_BASIS_BIRTHDATE, AGE_BASIS_FIELD, STUDENT_PROFILE_COLLECTION, minor_status_for_student,
+                               minor_status_from_birthdate, normalize_minor_status, under_13_guardian_profiles_enabled)
 
 KIND_ACCOUNT = "account"
 KIND_STUDENT_PROFILE = "student_profile"
 KIND_RIDER = "rider"
 ALREADY_RECORDED = "An age is already on file for this rider. Correct it from the rider's record."
 NO_UNDER_13_PROFILE = "EquineSync does not keep profiles for riders under 13. Ask the barn to review this rider's profile."
-UNDER_13_HAS_LOGIN = ("This rider has a login of their own, and EquineSync does not keep a login for a rider under 13. "
-                      "Barn management reviews this rider's record.")
+UNDER_13_HAS_LOGIN = ("This rider's profile is linked to a login, and EquineSync does not keep a login for a rider "
+                      "under 13. Barn management reviews this rider's record.")
 UNDER_13_BAND = MINOR_STATUS_UNDER_13
 _ENDED = {"deleted", "disabled", "suspended"}
 
@@ -48,6 +48,13 @@ def _missing(row: Optional[Dict[str, Any]]) -> bool:
     not read; only a rider row's is, and rider rows are left to their own route)."""
     status = str((row or {}).get("minor_status") or "").strip().lower()
     return not (row or {}).get("birthdate") and status in ("", MINOR_STATUS_UNKNOWN)
+
+
+def _band_only(row: Optional[Dict[str, Any]]) -> bool:
+    """A profile recorded as "under 13" with no date (switch on only). A date may still be added to it, so a
+    trainer's band can be made exact by the guardian or the barn, and the child then ages with that date."""
+    return (under_13_guardian_profiles_enabled() and not (row or {}).get("birthdate")
+            and normalize_minor_status((row or {}).get("minor_status")) == MINOR_STATUS_UNDER_13)
 
 
 async def _target(db, user_row: Dict[str, Any]) -> Tuple[str, str]:
@@ -172,16 +179,34 @@ async def ages_to_record(db, barn_id: Optional[str], user: Dict[str, Any]) -> Di
                 items.append({"kind": kind, "target_id": target_id, "user_id": row["id"],
                               "name": row.get("full_name") or "Rider", "relation": "rider",
                               "has_guardian": bool(item.get("guardian_user_ids"))})
+        if under_13_guardian_profiles_enabled():
+            # The barn's profiles with no login and no age (a child's profile, which may now be under 13) are not
+            # reached through a rider account above, so they are listed here; absent while the switch is off.
+            for profile in await db[STUDENT_PROFILE_COLLECTION].find(
+                    {"barn_id": barn_id, "birthdate": {"$in": [None, ""]}}, {"_id": 0}).to_list(500):
+                profile_id = str(profile.get("id") or "")
+                if (not profile_id or (KIND_STUDENT_PROFILE, profile_id) in seen or not _missing(profile)
+                        or minor_status_for_student(profile) != MINOR_STATUS_UNKNOWN or await profile_logins(db, profile)):
+                    continue
+                seen.add((KIND_STUDENT_PROFILE, profile_id))
+                guardian = await db[GUARDIAN_LINK_COLLECTION].find_one(
+                    {"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0, "id": 1})
+                items.append({"kind": KIND_STUDENT_PROFILE, "target_id": profile_id, "user_id": None,
+                              "name": profile.get("display_name") or profile.get("full_name") or "Rider",
+                              "relation": "rider", "has_guardian": bool(guardian)})
     for profile_id in await _guardian_profile_ids(db, str(user.get("id") or "")):
         profile = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": profile_id}, {"_id": 0})
-        if not profile or minor_status_for_student(profile) != MINOR_STATUS_UNKNOWN or not _missing(profile):
+        band_only = _band_only(profile)          # the guardian is asked for the date a band left out
+        if not profile or (not band_only and (minor_status_for_student(profile) != MINOR_STATUS_UNKNOWN
+                                              or not _missing(profile))):
             continue
         if (KIND_STUDENT_PROFILE, profile_id) in seen:
             continue
         seen.add((KIND_STUDENT_PROFILE, profile_id))
         items.append({"kind": KIND_STUDENT_PROFILE, "target_id": profile_id, "user_id": None,
                       "name": profile.get("display_name") or profile.get("full_name") or "Your rider",
-                      "relation": "guardian", "has_guardian": True})
+                      "relation": "guardian", "has_guardian": True,
+                      **({"under_13_without_date": True} if band_only else {})})
     if under_13_guardian_profiles_enabled():
         # Whether "under 13" may be recorded on each profile item (no login of its own); absent while the switch
         # is off, so the list reads as before.
@@ -216,8 +241,9 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
         guardian = target_id in await _guardian_profile_ids(db, str(user.get("id") or ""))
         if not guardian and not await _manages_riders(db, profile.get("barn_id"), user):
             raise HTTPException(404, "Rider not found")
-        if not _missing(profile):
-            raise HTTPException(409, ALREADY_RECORDED)
+        band_only = _band_only(profile)
+        if not (_missing(profile) or (band_only and birthdate)):
+            raise HTTPException(409, ALREADY_RECORDED)  # a band may be made exact by a date, never replaced by a band
         if status == MINOR_STATUS_UNDER_13:
             # Switch off (founder, 6 Sep 2026): no profile is kept for a rider under 13 (POST /student-profiles
             # refuses one), so the profile stays unknown age, which is guardian-only, the same as under 13.
@@ -227,9 +253,24 @@ async def record_age(db, barn_id: Optional[str], user: Dict[str, Any], *, kind: 
             refusal = await _under_13_refusal(db, profile)
             if refusal:
                 raise HTTPException(422, refusal)
-        result = await db[STUDENT_PROFILE_COLLECTION].update_one(
-            {"id": target_id, "birthdate": {"$in": [None, ""]}, "minor_status": {"$in": [None, "", MINOR_STATUS_UNKNOWN]}},
-            {"$set": {"birthdate": birthdate, "minor_status": status}})
+        query = {"id": target_id, "birthdate": {"$in": [None, ""]}, "minor_status": {"$in": [None, "", MINOR_STATUS_UNKNOWN]}}
+        update = {"birthdate": birthdate, "minor_status": status}
+        if under_13_guardian_profiles_enabled():
+            from core.minor_communication import _STUDENT_USER_FIELDS
+            if band_only:
+                query["minor_status"] = profile.get("minor_status")   # exactly the band that was read
+            if status == MINOR_STATUS_UNDER_13:
+                # Still no login linked when written: issue-login claims linked_user_id first, so one of the two
+                # fails rather than leaving an under-13 profile with a login.
+                query.update({field: {"$in": [None, ""]} for field in _STUDENT_USER_FIELDS})
+                if birthdate:
+                    update[AGE_BASIS_FIELD] = AGE_BASIS_BIRTHDATE      # ages to 13 to 17 with the date
+        result = await db[STUDENT_PROFILE_COLLECTION].update_one(query, {"$set": update})
+        if result.matched_count != 1 and status == MINOR_STATUS_UNDER_13 and under_13_guardian_profiles_enabled():
+            current = await db[STUDENT_PROFILE_COLLECTION].find_one({"id": target_id}, {"_id": 0}) or profile
+            refusal = await _under_13_refusal(db, current)
+            if refusal:
+                raise HTTPException(422, refusal)
         if result.matched_count == 1 and status != MINOR_STATUS_UNDER_13:
             # An under-13 age is written only where no account is linked (_under_13_refusal), so there is none to fill.
             await _also_fill_unknown_accounts(db, profile, birthdate, status)

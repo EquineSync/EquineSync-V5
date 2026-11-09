@@ -69,6 +69,12 @@ IDENTITY_FEATURES_ENV = "IDENTITY_FEATURES"
 UNDER_13_GUARDIAN_PROFILES = "under_13_guardian_profiles"
 
 
+# A stored "under 13" that came from a recorded date (switch on): it ages with the date to 13 to 17, where a typed
+# or imported "under 13" stays the stricter value as before. Adulthood still goes through its own case.
+AGE_BASIS_FIELD = "minor_status_basis"
+AGE_BASIS_BIRTHDATE = "birthdate"
+
+
 def under_13_guardian_profiles_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(IDENTITY_FEATURES_ENV) or ""
     return UNDER_13_GUARDIAN_PROFILES in {part.strip().lower() for part in raw.split(",") if part.strip()}
@@ -265,6 +271,11 @@ def minor_status_for_student(student: Dict[str, Any], *, as_of: Optional[date] =
         from_birthdate = minor_status_from_birthdate(student.get("birthdate"), as_of=as_of)
         if explicit == MINOR_STATUS_UNKNOWN:
             return from_birthdate
+        if (explicit == MINOR_STATUS_UNDER_13 and student.get(AGE_BASIS_FIELD) == AGE_BASIS_BIRTHDATE
+                and from_birthdate in (MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_ADULT)):
+            # Founder, 9 Nov 2026: 13 and over may have their own profile, so an under-13 written from this date
+            # is 13 to 17 once the date says so (never adult here: the adulthood case moves a minor to adult).
+            explicit = MINOR_STATUS_MINOR_13_TO_17
         # Fail closed on conflicts: use the more restrictive classification so
         # a stale/manual `minor_status="adult"` cannot bypass a minor birthdate.
         return max(
