@@ -270,7 +270,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                             filters=body.filters, context=context)
         if fmt == rx.FORMAT_MANIFEST:
             content["filename"] = filename
-            content = JSONResponse(content=content)
+            content = JSONResponse(content=content, headers=dict(rx.NO_STORE))
         fresh = await check()
         await selection.bounded(audit.record(
             action="report_export.generated", user=fresh, request=request,
@@ -282,7 +282,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await check()
         if fmt == rx.FORMAT_MANIFEST:return content
         return Response(content=content, media_type=rx.CONTENT_TYPES[fmt],
-            headers={"Content-Disposition": f'attachment; filename="{filename}"',
+            headers={**rx.NO_STORE, "Content-Disposition": f'attachment; filename="{filename}"',
                      "X-EquineSync-Row-Count": str(row_count),
                      "X-EquineSync-Coverage": context["coverage_state"]})
 

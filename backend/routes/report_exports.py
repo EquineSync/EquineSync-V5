@@ -43,9 +43,6 @@ from core.financial_report_projection import (
 from routes.backlog import DEFAULT_BARN_ID, MODULES, _matches_report_filters, _module_for
 
 REPORTING_READ = "reporting:read"
-# FF-31-R006: an export carries barn records (health, finance), so no browser, proxy or shared cache keeps a copy
-# that outlives the reader's access.
-NO_STORE = {"Cache-Control": "no-store, private"}
 
 
 def _now() -> datetime:
@@ -76,7 +73,7 @@ def _normalise_format(value: Optional[str], *, allow_manifest: bool) -> str:
 def _file_response(content: bytes, fmt: str, filename: str, *, skipped: Optional[List[str]] = None,
                    row_count: int = 0, context=None) -> Response:
     headers = {
-        **NO_STORE,
+        **rx.NO_STORE,
         "Content-Disposition": f'attachment; filename="{filename}"',
         "X-EquineSync-Row-Count": str(row_count),
     }
@@ -139,7 +136,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if fmt == rx.FORMAT_MANIFEST:
             content = rx.manifest(name, sheets, family=family, generated_at=now, context=context)
             content.update(filename=filename, skipped_sources=skipped)
-            content = JSONResponse(content=content, headers=NO_STORE)  # Validate actual JSON bytes before success audit.
+            content = JSONResponse(content=content, headers=dict(rx.NO_STORE))  # Validate actual JSON bytes before success audit.
         elif fmt == rx.FORMAT_XLSX:
             content = rx.write_xlsx(sheets, title=name, generated_at=now, context=context)
         else:
