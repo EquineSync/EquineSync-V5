@@ -1109,8 +1109,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # unless it is no longer open or its terms changed since (then it is closed,
         # and its Session expired so the earlier tab can no longer pay for it).
         existing = await db.trainer_package_purchases.find_one({"open_attempt_key": attempt_key}, {"_id": 0})
-        if existing and not (attempt_is_open(existing, now)
-                             and existing.get("checkout_terms") == purchase_doc["checkout_terms"]):
+        reuse = bool(existing) and attempt_is_open(existing, now) \
+            and existing.get("checkout_terms") == purchase_doc["checkout_terms"]
+        if reuse and existing.get("stripe_checkout_session_id"):
+            # Inside the reuse window the stored Session is handed back only while Stripe still has it
+            # open. One expired early (by the API or the dashboard) is dead even if its webhook was lost;
+            # a complete one is paid with its webhook on the way. Either way _close_attempt decides:
+            # expired or missing starts fresh, complete refuses. If Stripe cannot answer, the stored
+            # Session is reused as before: at worst a dead link, never a second payable Session.
+            reuse = _stripe_session_status(client, existing["stripe_checkout_session_id"]) \
+                not in ("expired", "missing", "complete")
+        if existing and not reuse:
             await _close_attempt(client, existing, now)
             existing = None
         if existing is None:
