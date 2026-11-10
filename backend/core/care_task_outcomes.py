@@ -275,6 +275,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         raise HTTPException(409, {"code": "care_correction_operation_reused",
                                   "message": "That correction id was already used for a different change."})
     if row["state"] == "applied":
+        await _tell_if_error(db, task, row, user, barn_id)   # a resend tells whoever the first attempt missed
         return {"correction": _public(row), "replayed": True}
     if row["state"] == "conflict":
         raise HTTPException(409, {"code": "care_correction_conflict",
@@ -329,14 +330,24 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                            "corrected_at": row["corrected_at"]})  # when typed (owner T4)
         except DuplicateKeyError:
             pass  # a resend of this correction wrote it first
+    await _tell_if_error(db, task, row, user, barn_id)   # before "applied", so a crash here is retried by a resend
     await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},
                                      {"$set": {"state": "applied", "task_status": status}})
     row = {**row, "state": "applied", "task_status": status}
-    if row["after"]["outcome"] == "issue":   # C58: a dose corrected to an error tells the people it names
-        corrected = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id}, {"_id": 0})
-        if corrected:
-            await care_dose_outcomes.after_record(db, task, corrected, user)
     return {"correction": _public(row), "replayed": replayed, "task_status": status}
+
+
+async def _tell_if_error(db, task: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any], barn_id: str) -> None:
+    """C58: a dose corrected to an error tells the people it names. Idempotent (one notice per record and person), and
+    it never raises, so it can run on every attempt of the same correction."""
+    if row["after"]["outcome"] != "issue":
+        return
+    from core import care_dose_outcomes
+    if not (care_dose_outcomes.enabled() and care_dose_outcomes.is_dose(task)):
+        return
+    corrected = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id}, {"_id": 0})
+    if corrected:
+        await care_dose_outcomes.after_record(db, task, corrected, user)
 
 
 async def mark_audited(db, key: str) -> None:

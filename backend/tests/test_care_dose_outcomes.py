@@ -265,7 +265,9 @@ def _correct(db, completion_id, outcome, *, who="dw_manager", role="barn_manager
 @pytest.mark.parametrize("before,payload,after", [("done", {"amount": "2 g"}, "refused"),
                                                   ("done", {"amount": "2 g"}, "skipped"),
                                                   ("refused", {"reason": "spat out"}, "done"),
-                                                  ("skipped", {"reason": "not given"}, "partial")])
+                                                  ("skipped", {"reason": "not given"}, "partial"),
+                                                  ("done", {"amount": "2 g"}, "partial"),
+                                                  ("partial", {"amount": "1 g", "reason": "spat some"}, "done")])
 def test_a_correction_never_adds_or_strands_an_amount(client, world, before, payload, after):
     db, people = world
     _task(db)
@@ -276,14 +278,15 @@ def test_a_correction_never_adds_or_strands_an_amount(client, world, before, pay
     assert db[outcomes.CORRECTIONS].count_documents({}) == 0 and _live(db)[0]["outcome"] == before
 
 
-@pytest.mark.parametrize("before,payload,after", [("done", {"amount": "2 g"}, "partial"),
-                                                  ("refused", {"reason": "spat out"}, "skipped")])
+@pytest.mark.parametrize("before,payload,after", [("refused", {"reason": "spat out"}, "skipped"),
+                                                  ("issue", {"amount": "4 g", "reason": "twice"}, "done")])
 def test_a_correction_within_the_same_amount_rule_stands(client, world, before, payload, after):
     db, people = world
     _task(db)
     made = _complete(client, people["groom"], outcome=before, payload_actual=payload)
+    told_before = _notices(db)   # an error recorded at first has told them already
     _correct(db, made.json()["completion"]["id"], after)
-    assert _live(db)[0]["outcome"] == after and _notices(db) == []
+    assert _live(db)[0]["outcome"] == after and _notices(db) == told_before   # the correction tells no one more
 
 
 def test_a_dose_corrected_to_an_error_tells_the_people_c58_names(client, world):
@@ -304,3 +307,29 @@ def test_a_dose_corrected_to_an_error_tells_the_people_c58_names(client, world):
 def test_the_inbox_says_what_was_recorded(outcome, text):
     snapshot = {"title": "Bute", **({"outcome": outcome} if outcome else {})}
     assert notifications._summarize({"event_type": "task.completed", "payload_snapshot": snapshot}) == text
+
+
+def test_a_correction_to_an_error_that_could_not_tell_anyone_tells_them_on_resend(client, world, monkeypatch):
+    db, people = world
+    _task(db)
+    made = _complete(client, people["groom"], outcome="done", payload_actual={"amount": "4 g"})
+    from core import care_instruction_reviews as cir
+    real = cir._role_holders
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("members unreadable")
+    monkeypatch.setattr(cir, "_role_holders", broken)
+    _correct(db, made.json()["completion"]["id"], "issue")   # applied; nobody could be told
+    assert _live(db)[0]["outcome"] == "issue" and _notices(db) == []
+    monkeypatch.setattr(cir, "_role_holders", real)
+    _correct(db, made.json()["completion"]["id"], "issue")   # the same correction, sent again
+    assert sorted(n["user_id"] for n in _notices(db)) == ["dw_barn_owner", "dw_owner", "dw_vet"]
+
+
+def test_with_the_switch_off_a_correction_to_an_error_tells_no_one(client, world, monkeypatch):
+    db, people = world
+    monkeypatch.delenv(doses.ENV)
+    _task(db)
+    made = _complete(client, people["groom"], outcome="done")
+    _correct(db, made.json()["completion"]["id"], "issue")
+    assert _live(db)[0]["outcome"] == "issue" and _notices(db) == []

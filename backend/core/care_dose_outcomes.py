@@ -95,12 +95,16 @@ def check(task: Mapping[str, Any], *, outcome: str, payload_actual: Dict[str, An
 
 
 def check_correction(task: Mapping[str, Any], before: Optional[str], after: str) -> None:
-    """A correction carries a reason but no new amount, so with the switch on it may move a dose only between words
-    whose amount rule is the same: administered, partial and error keep the amount recorded; not given and refused
-    have none. Anything else is voided (founder C59) and recorded again with its amount."""
+    """A correction carries a reason but no new amount, so with the switch on it may change only what the recorded
+    amount still says: between not given and refused (no amount), or to or from error (the amount given stays what was
+    given; only the verdict changes). Administered and partial differ in the amount itself, so that, and any move
+    between an amount and none, is voided (founder C59) and recorded again with its amount."""
     if not (enabled() and is_dose(task)):
         return
-    if ((before or "done") in WITH_AMOUNT) != (after in WITH_AMOUNT):
+    before = before or "done"
+    without = {before, after} <= (set(WORDS) - WITH_AMOUNT)
+    verdict_only = {before, after} <= WITH_AMOUNT and "issue" in {before, after}
+    if not (without or verdict_only):
         raise HTTPException(409, {"code": "care_dose_correction_by_void",
                                   "message": "Void this dose record and record it again, so the amount given is "
                                              "recorded too."})
