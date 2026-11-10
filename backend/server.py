@@ -86,6 +86,7 @@ from routes.leasee_grants import build_router as build_leasee_grants_router
 from routes.planned_rides import build_router as build_planned_rides_router
 from routes.show_approvals import build_router as build_show_approvals_router
 from routes.horse_ledger_grants import build_router as build_horse_ledger_grants_router
+from routes.owner_record_links import build_router as build_owner_record_links_router
 from routes.operations import build_router as build_operations_router
 from routes.sync_conflicts import build_router as build_sync_conflicts_router
 from routes.care_lifecycle import build_router as build_care_lifecycle_router
@@ -806,6 +807,15 @@ api_router.include_router(build_horse_ledger_grants_router(
     db=db,
     get_current_user=get_current_user,
 ), dependencies=PRODUCT_FACILITY_DEPS)
+
+# Founder 14b; the lead's six conditions, 9 Nov 2026 (routes/owner_record_links.py): barn management invites an owner
+# record's owner, and accepting links the record to their account. Accepting needs no plan, so the facility gate is on
+# the barn's own routes only, not on the router.
+api_router.include_router(build_owner_record_links_router(
+    db=db,
+    get_current_user=get_current_user,
+    require_active_facility=require_active_facility,
+))
 
 # Operations (routes/operations.py; built above, beside the lesson openings that book through it)
 api_router.include_router(operations_router, dependencies=PRODUCT_FACILITY_DEPS)

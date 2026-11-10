@@ -62,6 +62,7 @@ import Care from "./pages/Care";
 import CommunityHelp from "./pages/CommunityHelp";
 import MyWork from "./pages/MyWork";
 import MyRequests from "./pages/MyRequests";
+import OwnerInvitation from "./pages/OwnerInvitation";
 import Rehab from "./pages/Rehab";
 import Turnout from "./pages/Turnout";
 import StallMap from "./pages/StallMap";
@@ -424,6 +425,8 @@ function App() {
                   person: someone who asked as a trainer keeps a limited receipt after their role changes, and the server
                   shows each person only their own. */}
               <Route path="/my-requests" element={<MyRequests />} />
+              {/* Founder 14b: an owner accepts a barn's invitation; the server checks the invitation and the email. */}
+              <Route path="/owner-invitation" element={<OwnerInvitation />} />
               <Route path="/community-help" element={permit(<CommunityHelp />, ROLE_GROUPS.communityHelp)} />
               <Route path="/barn-board" element={<Navigate to="/today" replace />} />
               <Route path="/setup/facility" element={<SetupProtected><Onboarding /></SetupProtected>} />
