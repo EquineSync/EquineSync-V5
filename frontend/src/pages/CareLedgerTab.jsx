@@ -26,7 +26,7 @@ import useCareEditor from "../hooks/useCareEditor";
 import CareEditorStatus from "../components/CareEditorStatus";
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
-import { api, fmtDateTime } from "../lib/api";
+import { api, fmtDate, fmtDateTime } from "../lib/api";
 import { enqueue as enqueueWrite, subscribe as subscribeWriteQueue } from "../lib/writeQueue";
 import PendingWrites from "../components/PendingWrites";
 import SyncConflictsCard from "../components/SyncConflictsCard";
@@ -1483,6 +1483,12 @@ const StatusBadge = ({ status }) => {
 };
 
 const fmtWhen = (iso) => fmtDateTime(iso); // G1 A17: shared, date-only safe
+// FD11 (founder, 10 Nov 2026): a provider's words an owner released follow the horse. Words a previous owner
+// released say so, by role only and never whether a guardian acted for a minor.
+export const sharedByLabel = (words) => {
+  if (words?.shared_by === "previous_owner") return `Shared by a previous owner${words.approved_at ? ` on ${fmtDate(words.approved_at)}` : ""}`;
+  return `Shared by ${words?.acting_for_minor ? "the owner's guardian" : "the owner"}`;
+};
 
 function DailyChecksSection({ horseId, checks, currentUserId, role, requiredExperience, callerExperience, onAddCheck, onAmend }) {
   const canAmend = (c) => MANAGEMENT_ROLES.has(role) || c?.checked_by_user_id === currentUserId;
@@ -2105,7 +2111,7 @@ export function HistorySection({ horseId }) {
                   {it.shared_words.service_performed && <div className="break-words">{it.shared_words.service_performed}</div>}
                   {it.shared_words.remaining_work && <div className="break-words">Still to do: {it.shared_words.remaining_work}</div>}
                   {it.shared_words.notes && <div className="whitespace-pre-wrap break-words">{it.shared_words.notes}</div>}
-                  <div className="text-[11.5px] text-equine-inkMuted">Shared by {it.shared_words.acting_for_minor ? "the owner's guardian" : "the owner"}</div>
+                  <div className="text-[11.5px] text-equine-inkMuted">{sharedByLabel(it.shared_words)}</div>
                 </div>
               )}
             </li>

@@ -185,6 +185,7 @@ def test_document_attach_is_byte_bound_reconciles_lost_receipt_and_sharing_revok
         result=await c.post('/api/editor-commands/document_editor_upload/attach',json=body);assert result.status_code==200,result.text
         docid=result.json()['result']['id'];assert result.json()['state']=='completed'
         filed=await db.horse_documents.find_one({'id':docid});assert (filed['issuer'],filed['issuer_entry'])==('Dr. Pell','typed')
+        assert filed['filed_owner_side_ids']==['author'] and filed['filed_name_withheld_later'] is False   # FD11: the owner side when filed
         spent={row['id']:row.get('certificate_filed') async for row in db.ai_draft_jobs.find({})}
         filed_as={'document_id':docid,'veterinarian_name':'Dr. Pell'}
         assert spent=={'job-1':filed_as,'job-2':filed_as,'job-3':filed_as,'job-other':None}   # the person's word on the kind stands over the model's

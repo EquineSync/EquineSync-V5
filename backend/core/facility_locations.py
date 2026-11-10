@@ -366,6 +366,20 @@ def _same_horse(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return bool(name_key(a.get("horse_name"))) and name_key(a.get("horse_name")) == name_key(b.get("horse_name"))
 
 
+def _compared(row: Dict[str, Any], data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The data a horse check compares for a saved row, or for ``data`` about to replace it. With
+    FACILITY_FEATURES=location_ids (FF-18-R003), a row's data without an id carries the horse id the
+    server stored on the row, and so does replacing data that names the same horse by the same name;
+    off, it is the data as before."""
+    from core import location_ids
+    before = row.get("data") or {}
+    data = before if data is None else data
+    if (not location_ids.enabled() or not row.get("horse_id") or data.get("horse_id")
+            or name_key(data.get("horse_name")) != name_key(before.get("horse_name"))):
+        return data
+    return {**data, "horse_id": row["horse_id"]}
+
+
 async def _live_assignments(db, barn_id: str, session=None) -> List[Dict[str, Any]]:
     rows = await db[ASSIGNMENTS].find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0},
                                       session=session).to_list(5001)
@@ -383,7 +397,7 @@ async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: 
     occupying = str(data.get("status") or "occupied").lower() in OCCUPYING
     if existing is not None and _occupying(existing):
         if (name_key(previous.get("stall_id")) != name_key(data.get("stall_id"))
-                or _horse_key(previous) != _horse_key(data)):
+                or _horse_key(_compared(existing)) != _horse_key(_compared(existing, data))):
             raise HTTPException(409, {"code": "assignment_is_history",
                                       "message": "This assignment is a record of where the horse was. End it and start a new one."})
         if not occupying:
@@ -423,7 +437,7 @@ async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: 
         if len(here) + 1 > location["capacity"]:
             raise HTTPException(409, {"code": "location_full", "message": f"{location['name']} holds {location['capacity']}."})
     if _horse_key(data):
-        elsewhere = next((r for r in rows if _occupying(r) and _same_horse(r.get("data") or {}, data)), None)
+        elsewhere = next((r for r in rows if _occupying(r) and _same_horse(_compared(r), data)), None)
         if elsewhere:
             raise HTTPException(409, {"code": "horse_already_housed",
                                       "message": f"This horse is already in {(elsewhere.get('data') or {}).get('stall_id') or 'another place'}. "

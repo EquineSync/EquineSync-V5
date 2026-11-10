@@ -1,5 +1,6 @@
-"""Providers Phase 4a: a provider's recommendations (core/provider_recommendations.py), behind
-PROVIDER_FEATURES=provider_recommendations (every route is 404 while it is off)."""
+"""Providers Phase 4a and 4b: a provider's recommendations (core/provider_recommendations.py), and the owner side's
+and barn management's decisions on them, behind PROVIDER_FEATURES=provider_recommendations (every route is 404 while
+it is off)."""
 from __future__ import annotations
 
 from typing import Any, Dict, Optional
@@ -9,6 +10,12 @@ from pydantic import BaseModel, Field
 
 from core import audit
 from core import provider_recommendations as pr
+
+
+class DecisionIn(BaseModel):
+    side: str = Field(..., max_length=20)
+    decision: str = Field(..., max_length=20)
+    explanation: Optional[str] = Field(None, max_length=pr.EXPLANATION_LIMIT)
 
 
 class RecommendationIn(BaseModel):
@@ -37,6 +44,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create(body: RecommendationIn, request: Request, user=Depends(get_current_user)):
         made = await pr.create(db, user, body.model_dump())
         await _audit("created", user, request, made)
+        await pr.tell_created(db, made["id"])
         return made
 
     @router.get("/service-provider/recommendations", dependencies=gated)
@@ -49,5 +57,21 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await pr.withdraw(db, user, recommendation_id)
         await _audit("withdrawn", user, request, row)
         return row
+
+    @router.get("/horses/{horse_id}/provider-recommendations", dependencies=gated)
+    async def for_horse(horse_id: str, side: str, user=Depends(get_current_user)):
+        """4b: the owner side's (side=owner) or barn management's (side=management) recommendations on a horse."""
+        return {"items": await pr.for_horse(db, user, horse_id, side), "side": side}
+
+    @router.post("/provider-recommendations/{recommendation_id}/decide", dependencies=gated)
+    async def decide(recommendation_id: str, body: DecisionIn, request: Request, user=Depends(get_current_user)):
+        row = await pr.decide(db, user, recommendation_id, body.side, body.decision, body.explanation)
+        await audit.record(action="provider.recommendation.decided", user=user, request=request,
+                           barn_id=(row.get("_horse") or {}).get("barn_id") or row.get("barn_id"),
+                           resource_type="provider_recommendation", resource_id=row["id"],
+                           metadata={"horse_id": row.get("horse_id"), "kind": row.get("kind"), "side": body.side,
+                                     "decision": body.decision, "status": row.get("status")})
+        await pr.tell_decided(db, row, body.side, user, body.decision)
+        return pr.decider_view(row, body.side, user.get("id"), row.get("_horse"))
 
     return router
