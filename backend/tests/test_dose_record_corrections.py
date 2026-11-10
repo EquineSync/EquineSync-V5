@@ -221,15 +221,27 @@ def test_a_status_in_another_case_is_still_a_dose_record(client, barn):
     assert (refused.status_code, refused.json()["detail"]) == (403, dose_corrections.NOT_YOURS)
 
 
-@pytest.mark.parametrize("status", ["given", "Administered", "administered\u200b"])
+@pytest.mark.parametrize("status", ["given", "Administered", "administered\u200b", ["administered"], {}, 1, None])
 def test_a_status_outside_the_four_is_refused(client, barn, status):
     db, people = barn
     made = client.post(RECORDS, headers=people["groom"], json={"data": {**DOSE, "status": status}})
     assert (made.status_code, made.json()["detail"]) == (
         422, "Medication log status must be scheduled, administered, missed or held")
+    assert db.medication_administration_logs.count_documents({}) == 0
     plan = _seed(db, status="scheduled", stamped=False)
     moved = _patch(client, people["groom"], plan, {"status": status})
     assert moved.status_code == 422 and _stored(db, plan)["data"]["status"] == "scheduled"
+
+
+def test_a_quick_add_refused_for_its_status_is_answered_as_a_refusal(client, barn):
+    """A refusal inside refusal_writes_nothing: the Quick Add claim is released, not left held as uncertain."""
+    db, people = barn
+    sent = client.post(RECORDS, headers={**people["groom"], "X-Editor-Request-ID": "qa-dose-status-1"},
+                       json={"data": {**DOSE, "status": "given"}})
+    assert sent.status_code == 422, sent.text
+    assert sent.json() == {"detail": "Medication log status must be scheduled, administered, missed or held",
+                           "code": "quick_add_rejected"}
+    assert db.medication_administration_logs.count_documents({}) == 0
 
 
 # ---------------- archiving a dose record ----------------
