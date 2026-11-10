@@ -247,7 +247,7 @@ def current_decision(row: Dict[str, Any], horse: Dict[str, Any], side: str) -> O
         changed = _when(horse.get("moved_at"))
     else:
         changed = _when(horse.get("ownership_transfer_last_at"))
-    return None if changed and (at is None or at < changed) else made
+    return None if changed and (at is None or at <= changed) else made   # at the change itself lapses, as changed_since
 
 
 def as_of(row: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> Dict[str, Any]:
@@ -312,6 +312,12 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str, side: str) -> List[
         query |= {"kind": {"$in": sorted(BARN_WORK)},
                   "$or": [{"status": OPEN}, {"barn_id": here}, {"management_decision.barn_id": here}]}
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
+    if side == OWNER_SIDE:
+        # The owners the horse has now: open ones, and ones decided since the latest ownership change. An earlier
+        # owner's decided history (their name, their decline words) stays theirs, as a move leaves a barn's behind.
+        changed = _when(horse.get("ownership_transfer_last_at"))
+        if changed:
+            rows = [r for r in rows if r.get("status") == OPEN or ((_when(r.get("decided_at")) or changed) > changed)]
     return [decider_view(r, side, user.get("id"), horse) for r in rows]
 
 
@@ -503,17 +509,20 @@ async def tell_decided(db, row: Dict[str, Any], side: str, user: Dict[str, Any],
     if other:
         try:
             title = f"{this} {did} {_who(row)}'s {kind} recommendation for {name}"
+            # One notice per decision, not per side: a side that decides again after its first decision lapsed (a move,
+            # an ownership change) is a new decision, and the other side hears of it.
+            key = f"prec_{side}:{rid}:{(row.get(f'{side}_decision') or {}).get('at') or now}"
             if status == OPEN:
                 summary, minor = ("Open the horse to see whether it still needs your decision. Nothing changes until it's "
                                   "accepted."), "Your guardian decides it."
             else:
                 summary, minor = f"It was {status}: nothing is waiting on you.", None
             if other == OWNER_SIDE:
-                await _tell_owner_side(db, horse, key=f"prec_{side}:{rid}", event="provider.recommendation.decided",
+                await _tell_owner_side(db, horse, key=key, event="provider.recommendation.decided",
                                        title=title, summary=summary, minor_summary=minor, now=now,
                                        exclude=[user.get("id"), row.get("provider_user_id")])
             else:
-                await _tell_management(db, horse, key=f"prec_{side}:{rid}", event="provider.recommendation.decided",
+                await _tell_management(db, horse, key=key, event="provider.recommendation.decided",
                                        title=title, summary=summary, now=now,
                                        exclude=[user.get("id"), row.get("provider_user_id")])
         except Exception:  # noqa: BLE001

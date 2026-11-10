@@ -406,3 +406,33 @@ def test_a_manager_or_trainer_the_owner_removed_is_never_told(client, isolated_a
     assert _notices(db, TRAINER) == []
     assert _notices(db, OWNER, "provider.recommendation.created")   # the owner side is still told
     assert db.provider_recommendations.find_one({"id": rid})["status"] == "open"
+
+
+def test_a_side_deciding_again_after_a_lapse_is_heard_by_the_other_side(client, isolated_app_database):
+    """One notice per decision, not per side: barn A accepted, the horse moved, and barn B's decline is a new decision
+    the owner side must hear of (it ends it)."""
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "medication")
+    _decide(client, rid, "management", "accept", MANAGER)
+    assert len(_notices(db, OWNER, "provider.recommendation.decided")) == 1
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"barn_id": "pdr-barn-2", "moved_at": _stamp()}})
+    _decide(client, rid, "owner", "accept", OWNER)
+    assert _decide(client, rid, "management", "decline", ELSEWHERE, "Not at our barn.").json()["status"] == "declined"
+    told = _notices(db, OWNER, "provider.recommendation.decided")
+    [ended] = [n for n in told if "declined" in n["title"]]
+    assert len(told) == 2 and "nothing is waiting on you" in ended["summary"]
+
+
+def test_new_owners_dont_read_the_old_owners_decided_history(client, isolated_app_database):
+    """The owner side is the owners the horse has now: an earlier owner's decided recommendations (their name and decline
+    words) stay theirs, as a move leaves a barn's trail behind. Open ones still need the new owners' decision."""
+    db = isolated_app_database
+    _world(db)
+    feed, turnout = _made(client, "feed"), _made(client, "turnout")
+    _decide(client, feed, "owner", "decline", OWNER, "Private reason from the old owner.")
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"owner_id": STRANGER, "ownership_transfer_last_at": _stamp()}})
+    items = _list(client, "owner", STRANGER).json()["items"]
+    assert [i["id"] for i in items] == [turnout] and "Private reason" not in str(items) and "Pvs-Owner" not in str(items)
+    _decide(client, turnout, "owner", "decline", STRANGER, "Not now.")
+    assert {i["id"] for i in _list(client, "owner", STRANGER).json()["items"]} == {turnout}   # their own decisions stay
