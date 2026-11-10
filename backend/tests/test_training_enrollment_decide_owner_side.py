@@ -105,6 +105,11 @@ def test_with_the_switch_off_the_earlier_rule_stands(client, db, monkeypatch, pe
 
 # ---------------------------------------------------------------- the list a screen reads (D1)
 
+def _three(can):
+    """D1's flags (D2 adds the hand-over ones, tested in test_training_enrollment_handover_screen.py)."""
+    return {k: can[k] for k in ("accept", "decline", "end")}
+
+
 def _listed(client, user, horse="h1"):
     return client.get(f"/api/horses/{horse}/training-enrollments", headers=h(user))
 
@@ -112,26 +117,26 @@ def _listed(client, user, horse="h1"):
 def test_whoever_may_decide_may_see_the_list_and_is_offered_the_decision(client, db, switch, person):
     enr = _kid_horse(client, db, person)
     items = ok(_listed(client, "parent_tp", horse="h4"))["items"]
-    assert [i["id"] for i in items] == [enr["id"]] and items[0]["can"] == {"accept": True, "decline": True, "end": True}
+    assert [i["id"] for i in items] == [enr["id"]] and _three(items[0]["can"]) == {"accept": True, "decline": True, "end": True}
     kid = ok(_listed(client, "kid_tp", horse="h4"))["items"]   # a minor owner reads, and isn't offered what they can't do
-    assert kid[0]["can"] == {"accept": False, "decline": False, "end": False}
+    assert _three(kid[0]["can"]) == {"accept": False, "decline": False, "end": False}
 
 
 def test_the_trainer_is_offered_end_and_not_the_decision(client, db, switch):
     enr = _proposed(client)
     item = ok(_listed(client, "trainer_tp"))["items"][0]
-    assert item["id"] == enr["id"] and item["can"] == {"accept": False, "decline": False, "end": True}
+    assert item["id"] == enr["id"] and _three(item["can"]) == {"accept": False, "decline": False, "end": True}
     other = ok(_listed(client, "trainer_2"))["items"][0]   # not this enrollment's trainer
-    assert other["can"] == {"accept": False, "decline": False, "end": False}
+    assert _three(other["can"]) == {"accept": False, "decline": False, "end": False}
 
 
 def test_a_decided_enrollment_offers_no_decision(client, db, switch):
     enr = ok(decide(client, _proposed(client)))
     item = ok(_listed(client, "owner_tp"))["items"][0]
-    assert item["state"] == "accepted" and item["can"] == {"accept": False, "decline": False, "end": True}
+    assert item["state"] == "accepted" and _three(item["can"]) == {"accept": False, "decline": False, "end": True}
     ok(client.post(f"/api/training-enrollments/{enr['id']}/end", headers=h("owner_tp"), json={
         "request_id": "tp-end-d", "version": enr["version"], "effective_to": "2026-12-31", "reason": "Done"}))
-    assert ok(_listed(client, "owner_tp"))["items"][0]["can"] == {"accept": False, "decline": False, "end": False}
+    assert _three(ok(_listed(client, "owner_tp"))["items"][0]["can"]) == {"accept": False, "decline": False, "end": False}
 
 
 def test_a_lessee_still_cannot_read_the_list(client, db, switch, person):
@@ -151,7 +156,7 @@ def test_an_owner_sent_hand_over_is_offered_to_its_owner_side_to_decline_not_to_
         "request_id": "tp-ho-d1", "version": old["version"], "program_id": target["id"],
         "terms_version": target["terms_version"], "effective_from": "2099-01-01", "reason": "Moving to jumping"}))["to"]
     item = next(i for i in ok(_listed(client, "owner_tp"))["items"] if i["id"] == new["id"])
-    assert item["can"] == {"accept": False, "decline": True, "end": True}   # the owner side agreed by sending it
+    assert _three(item["can"]) == {"accept": False, "decline": True, "end": True}   # the owner side agreed by sending it
     assert code(decide(client, new, rid="tp-dec-again")) == "already_accepted"   # what accepting again would meet
 
 
@@ -166,7 +171,7 @@ def _handed(client, sender, rid="tp-ho-t"):
 def test_a_trainer_sent_hand_over_is_offered_to_the_owner_side_to_accept(client, db, switch):
     new = _handed(client, "trainer_tp")
     item = next(i for i in ok(_listed(client, "owner_tp"))["items"] if i["id"] == new["id"])
-    assert item["can"] == {"accept": True, "decline": True, "end": True}
+    assert _three(item["can"]) == {"accept": True, "decline": True, "end": True}
 
 
 def test_accept_is_offered_again_once_the_owner_agreement_it_held_has_lapsed(client, db, switch):
@@ -178,7 +183,7 @@ def test_accept_is_offered_again_once_the_owner_agreement_it_held_has_lapsed(cli
         "terms_version": new["terms_version"]}))
     assert waiting["state"] == "proposed" and not waiting["owner_accepted_at"]
     item = next(i for i in ok(_listed(client, "owner_other"))["items"] if i["id"] == new["id"])
-    assert item["can"] == {"accept": True, "decline": True, "end": True}
+    assert _three(item["can"]) == {"accept": True, "decline": True, "end": True}
 
 
 def test_an_owner_side_reader_sees_the_owner_view_never_staff_fields(client, db, switch, person):
@@ -213,11 +218,11 @@ def test_end_is_offered_to_management_by_the_rule_the_switch_chooses(client, db,
     monkeypatch.setenv("TRAINING_FEATURES", "programs,enrollment_handover" if handover_on else "programs")
     _proposed(client)
     item = ok(_listed(client, "manager_tp"))["items"][0]
-    assert item["can"] == {"accept": False, "decline": False, "end": not handover_on}
+    assert _three(item["can"]) == {"accept": False, "decline": False, "end": not handover_on}
 
 
 def test_with_the_switch_off_only_the_named_owner_reads_as_owner(client, db, monkeypatch, person):
     monkeypatch.setenv("TRAINING_FEATURES", "programs")
     _kid_horse(client, db, person)
     assert _listed(client, "parent_tp", horse="h4").status_code == 404
-    assert ok(_listed(client, "kid_tp", horse="h4"))["items"][0]["can"] == {"accept": False, "decline": False, "end": False}
+    assert _three(ok(_listed(client, "kid_tp", horse="h4"))["items"][0]["can"]) == {"accept": False, "decline": False, "end": False}

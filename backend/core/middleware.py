@@ -24,6 +24,7 @@ from core.logging_config import (
     user_role_var,
     barn_id_var,
     request_method_var,
+    mask_token_paths,
     request_path_var,
     sanitize_request_id,
 )
@@ -66,7 +67,9 @@ class RequestContextMiddleware:
             await send(message)
 
         method = scope.get("method")
-        path = scope.get("path")  # path only — never the query string
+        # path only — never the query string — with a share-link token masked (FF-31-R006); every log line written
+        # during the request reads this masked path
+        path = mask_token_paths(scope.get("path"))
         t_method = request_method_var.set(method)
         t_path = request_path_var.set(path)
         start = time.perf_counter()
