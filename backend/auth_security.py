@@ -192,6 +192,13 @@ class SecurityHeadersMiddleware:
         "X-Permitted-Cross-Domain-Policies": "none",
     }
 
+    # FF-31-R006: an /api response that sets no Cache-Control of its own is never stored by a browser, proxy or
+    # shared cache. Most carry a person's or a barn's records (an authenticated read, or a token-in-URL read such as
+    # /api/invites/verify), and none sets freshness or validators. A route that wants caching sets its own header,
+    # which is kept (GET /api/billing/plans-public sends "public, max-age=300").
+    API_PREFIX = "/api"
+    DEFAULT_API_CACHE_CONTROL = "no-store, private"
+
     def __init__(self, app):
         self.app = app
 
@@ -208,6 +215,9 @@ class SecurityHeadersMiddleware:
                 wanted = dict(self.HEADERS)
                 # CSP is configurable via env so admins can loosen it without a deploy
                 wanted["Content-Security-Policy"] = os.environ.get("CSP_POLICY") or self.DEFAULT_CSP
+                path = scope.get("path") or ""
+                if path == self.API_PREFIX or path.startswith(self.API_PREFIX + "/"):
+                    wanted["Cache-Control"] = self.DEFAULT_API_CACHE_CONTROL
                 for name, value in wanted.items():
                     if name.lower().encode("latin-1") not in present:
                         headers.append((name.lower().encode("latin-1"), value.encode("latin-1")))
