@@ -899,6 +899,9 @@ class TaskEngine:
         honest = care_task_outcomes.enabled()
         if honest:
             care_task_outcomes.require_reason(body.outcome, body.payload_actual, body.notes)
+        from core import care_dose_outcomes  # FF-10-R003 / C58: a dose says what was given, when, and why not
+        care_dose_outcomes.check(task, outcome=body.outcome, payload_actual=body.payload_actual, notes=body.notes,
+                                 completed_at=body.completed_at)
 
         from core.recovery_attachments import validate_task_references
         await validate_task_references(self.db, user, task_id, body.evidence_attachments)
@@ -1009,6 +1012,8 @@ class TaskEngine:
                    "evidence_attachment_count": len(completion.get("evidence_attachments") or []),
                    **side_effects},
         )
+        if not stays_open:  # C58: a medication error tells management, the owner side and a vet with a grant
+            await care_dose_outcomes.after_record(self.db, task, completion, user)
         try:
             res = self._track(f"task.{body.outcome}", {"task_id": task_id, "category": task.get("category")}, user["id"])
             # _track may be sync or async depending on how the engine was wired.

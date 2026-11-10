@@ -1,0 +1,167 @@
+"""core/care_dose_outcomes.py — what a dose given from a medication task records (FF-10-R003, founder C58).
+
+Founder C58 (3 Nov 2026): "administered, partial, not given, refused and error, each with the actual amount and
+time and, where needed, a reason. An error tells barn management and the owner in the app, and the vet only where a
+vet holds a grant; it never suggests a treatment."
+
+A dose given on the Medications screen is a Task Engine completion, so the five words sit over the engine's own
+outcomes, which every reader already understands: administered = done, partial, not given = skipped, refused, error =
+issue. With ``CARE_DOSE_OUTCOMES_ENABLED`` on, a medication task's completion:
+
+- carries the actual amount (``payload_actual.amount``, a number with a supported unit, the order's own rule) when the
+  dose was administered, partial or an error, and none when it was not given or refused;
+- carries a reason for partial, not given, refused and error;
+- is dated by a time with a zone that is not in the future (a missing time is when the server received it).
+
+An error then tells barn management, the owner side and any vet holding an active grant on the horse, in words that
+say what was recorded and never what to do about it.
+"""
+from __future__ import annotations
+
+import logging
+import os
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Mapping, Optional
+
+from fastapi import HTTPException
+
+_log = logging.getLogger(__name__)
+
+ENV = "CARE_DOSE_OUTCOMES_ENABLED"
+CATEGORY = "medication"
+WORDS = {"done": "administered", "partial": "partial", "skipped": "not given", "refused": "refused", "issue": "error"}
+WITH_AMOUNT = frozenset({"done", "partial", "issue"})
+WITH_REASON = frozenset({"partial", "skipped", "refused", "issue"})
+CLOCK_SKEW = timedelta(minutes=5)
+NOTICE_EVENT = "care.dose_error"
+NOTICE_CATEGORY = "medication"
+
+AMOUNT_REQUIRED = "Record the amount actually given, as a number with a unit (for example 2 g or 10 ml)."
+AMOUNT_NOT_EXPECTED = "A dose that was not given or was refused has no amount."
+REASON_REQUIRED = "Say why: a partial, not given, refused or error dose needs a reason."
+TIME_UNREADABLE = "The time given must be a full date and time with its time zone."
+TIME_AHEAD = "The time given can't be in the future."
+
+
+def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    value = (env if env is not None else os.environ).get(ENV, "")
+    return str(value).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def is_dose(task: Optional[Mapping[str, Any]]) -> bool:
+    return (task or {}).get("category") == CATEGORY
+
+
+def word(outcome: Optional[str]) -> Optional[str]:
+    return WORDS.get(outcome or "done")
+
+
+def _reason(payload_actual: Mapping[str, Any], notes: Optional[str]) -> str:
+    for value in ((payload_actual or {}).get("reason"), notes):
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return ""
+
+
+def _check_time(value: Any, now: datetime) -> None:
+    if value is None:
+        return   # the engine dates it when the server receives it
+    try:
+        moment = datetime.fromisoformat(str(value).strip().replace("Z", "+00:00"))
+    except ValueError:
+        raise HTTPException(422, {"code": "care_dose_time_unreadable", "message": TIME_UNREADABLE})
+    if moment.tzinfo is None:
+        raise HTTPException(422, {"code": "care_dose_time_unreadable", "message": TIME_UNREADABLE})
+    if moment > now + CLOCK_SKEW:
+        raise HTTPException(422, {"code": "care_dose_time_ahead", "message": TIME_AHEAD})
+
+
+def check(task: Mapping[str, Any], *, outcome: str, payload_actual: Dict[str, Any], notes: Optional[str],
+          completed_at: Any, now: Optional[datetime] = None) -> None:
+    """Refuse a medication completion that doesn't say what C58 asks for. Writes nothing; trims the amount in place."""
+    if not (enabled() and is_dose(task)):
+        return
+    from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE  # the order's own rule (read when used)
+    amount = payload_actual.get("amount")
+    if outcome in WITH_AMOUNT:
+        if not isinstance(amount, str) or not MEDICATION_DOSAGE_RE.match(amount):
+            raise HTTPException(422, {"code": "care_dose_amount_required", "message": AMOUNT_REQUIRED})
+        payload_actual["amount"] = amount.strip()
+    elif amount not in (None, ""):
+        raise HTTPException(422, {"code": "care_dose_amount_not_expected", "message": AMOUNT_NOT_EXPECTED})
+    if outcome in WITH_REASON and not _reason(payload_actual, notes):
+        raise HTTPException(422, {"code": "care_dose_reason_required", "message": REASON_REQUIRED})
+    _check_time(completed_at, now or datetime.now(timezone.utc))
+
+
+# ---------------- an error tells the people C58 names ----------------
+
+async def _vets_with_a_grant(db, horse: Mapping[str, Any]) -> List[str]:
+    from core import horse_ledger_grants as hlg
+    grants = await db[hlg.COLLECTION].find(
+        {"horse_id": horse["id"], "grant_type": hlg.GRANT_TYPE, "category": hlg.CATEGORY_PROVIDER,
+         "status": hlg.STATUS_ACTIVE}, {"_id": 0}).to_list(200)
+    ids = sorted({g["grantee_user_id"] for g in grants
+                  if isinstance(g.get("grantee_user_id"), str) and hlg.effective_status(g) == hlg.STATUS_ACTIVE
+                  and (not g.get("barn_id") or g.get("barn_id") == horse.get("barn_id"))})
+    if not ids:
+        return []
+    return [u["id"] for u in await db.users.find({"id": {"$in": ids}, "role": "veterinarian"},
+                                                 {"_id": 0, "id": 1}).to_list(len(ids))]
+
+
+async def _removed(db, horses: Iterable[Mapping[str, Any]]) -> set:
+    from core.horse_ledger_grants import REMOVED_FIELD, is_removed_custodian
+    return {u for h in horses for u in (h.get(REMOVED_FIELD) or []) if is_removed_custodian({"id": u}, h)}
+
+
+async def _notify(db, uid: str, *, event_id: str, barn_id: str, title: str, summary: str,
+                  link: Optional[str], horse_ids: List[str], task_id: Optional[str], stamp: str) -> None:
+    nid = f"{NOTICE_EVENT}:{event_id}:{uid}"
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.update_one(db, {"_id": nid}, {"$setOnInsert": {
+        "id": nid, "user_id": uid, "event_id": event_id, "event_type": NOTICE_EVENT, "category": NOTICE_CATEGORY,
+        "barn_id": barn_id, "title": title[:200], "summary": summary[:200], "link": link, "link_label": "See it",
+        "task_id": task_id, "subject_horse_ids": horse_ids, "occurred_at": stamp, "read_at": None,
+        "created_at": stamp}}, upsert=True)
+
+
+async def after_record(db, task: Mapping[str, Any], completion: Mapping[str, Any], user: Mapping[str, Any]) -> List[str]:
+    """After a medication error is committed: one notice for each person C58 names. The dose record stands whatever
+    happens here; a notice that can't be written is logged, never raised. Returns who was told."""
+    if not (enabled() and is_dose(task) and completion.get("outcome") == "issue" and not completion.get("voided")):
+        return []
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    from core import care_instruction_reviews as cir
+    from core.turnout_approvals import owner_side_recipients
+    barn_id = completion.get("barn_id") or task.get("barn_id")
+    horse_ids = [h for h in (task.get("linked_horse_ids") or []) if isinstance(h, str)]
+    horses = await db.horses.find({"id": {"$in": horse_ids}, "barn_id": barn_id}, {"_id": 0}).to_list(20)
+    removed = await _removed(db, horses)
+    payload = task.get("payload") or {}
+    medicine = str(payload.get("med_name") or task.get("title") or "a medication")[:80]
+    horse_names = ", ".join(h.get("name") or "a horse" for h in horses) or "a horse"
+    title = f"Medication error recorded: {medicine} for {horse_names}"
+    recorder = str(user.get("full_name") or "Barn staff")
+    stamp = completion.get("server_received_at") or datetime.now(timezone.utc).isoformat()
+    told: Dict[str, Optional[str]] = {}
+    for uid in await cir._role_holders(db, barn_id, sorted(BARN_MANAGEMENT_ROLES)):
+        told.setdefault(uid, "/medications")
+    for horse in horses:
+        for uid in await owner_side_recipients(db, barn_id, horse):
+            told.setdefault(uid, f"/owner/horses/{horse['id']}")
+        for uid in await _vets_with_a_grant(db, horse):
+            told.setdefault(uid, None)
+    told.pop(user.get("id"), None)   # the person who recorded it knows
+    for uid in removed:
+        told.pop(uid, None)
+    summary = f"{recorder} recorded an error with this dose. The barn is following it up."
+    written: List[str] = []
+    for uid, link in sorted(told.items()):
+        try:
+            await _notify(db, uid, event_id=completion["id"], barn_id=barn_id, title=title, summary=summary,
+                          link=link, horse_ids=horse_ids, task_id=task.get("id"), stamp=stamp)
+            written.append(uid)
+        except Exception:  # noqa: BLE001 - the dose is recorded; one lost notice never blocks the others
+            _log.warning("care: medication error notice not written for %s", uid, exc_info=True)
+    return written

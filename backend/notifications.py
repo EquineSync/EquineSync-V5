@@ -529,6 +529,11 @@ def _summarize(event: dict) -> str:
     et = event.get("event_type")
     outcome = snap.get("outcome")
     if et == "task.completed":
+        # Only a done is "done": a partial or a problem closes the task too, and never reads as done (C58).
+        if outcome == "partial":
+            return f"{title} partly done"
+        if outcome == "issue":
+            return f"{title}: problem recorded"
         return f"{title} marked done"
     if et == "task.skipped":
         if outcome == "refused":
