@@ -1052,6 +1052,10 @@ class TaskEngine:
             )
         if not canonical:
             raise HTTPException(404, "No active completion to void")
+        if dose and expected_completion_id and expected_completion_id != canonical["id"]:
+            # The record this void was written about is no longer the live one: never void another dose instead.
+            raise HTTPException(409, {"code": "care_dose_record_changed",
+                                      "message": "This dose record just changed. Reload it and try again."})
         if dose:
             # Founder C59: voiding a dose is a correction. Whoever recorded it, within 24 hours, or barn management;
             # a reason always. The record stays, marked void with who, when and why.

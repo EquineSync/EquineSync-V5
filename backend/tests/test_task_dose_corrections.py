@@ -34,8 +34,9 @@ def _dose(db, *, by=GROOM, hours_ago=1.0, task_id="task-med", ccid="dose-given-1
     return row
 
 
-def _void(db, user, reason, task_id="task-med"):
-    return _app(db, user).post(f"/api/tasks/{task_id}/void", json={} if reason is None else {"reason": reason})
+def _void(db, user, reason, task_id="task-med", **extra):
+    return _app(db, user).post(f"/api/tasks/{task_id}/void",
+                               json={**({} if reason is None else {"reason": reason}), **extra})
 
 
 # ---------------- correcting a dose ----------------
@@ -84,6 +85,7 @@ def test_a_dose_correction_reason_follows_the_dose_rule(honest):
     row = _dose(db)
     refused = _correct(db, GROOM, "task-med", row["id"], "refused", reason="x" * 600)
     assert refused.status_code == 422 and row["outcome"] == "done"
+    assert db[outcomes.CORRECTIONS].rows == []   # refused before anything was written
 
 
 def test_other_care_keeps_its_rule(honest):
@@ -157,3 +159,47 @@ def test_other_care_is_still_voided_by_any_staff_with_no_reason(honest):
     assert voided.status_code == 200, voided.text
     row = next(r for r in db.task_completions.rows if r["task_id"] == "task-feed")
     assert row["voided_reason"] == "voided" and "voided_at" not in row
+
+
+def test_the_24_hours_run_from_when_the_server_received_it_not_the_device_time(honest):
+    db = _seeded_db()
+    row = _dose(db, hours_ago=1)
+    row["completed_at"] = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()   # given days ago, synced now
+    assert _correct(db, GROOM, "task-med", row["id"], "refused").status_code == 200
+
+
+def test_a_recent_device_time_never_reopens_an_old_record(honest):
+    db = _seeded_db()
+    row = _dose(db, hours_ago=30)
+    row["completed_at"] = datetime.now(timezone.utc).isoformat()
+    refused = _correct(db, GROOM, "task-med", row["id"], "refused")
+    assert (refused.status_code, refused.json()["detail"]) == (403, dose_corrections.WINDOW_PASSED)
+
+
+def test_the_void_rule_holds_with_the_outcomes_switch_off(monkeypatch):
+    monkeypatch.delenv(outcomes.ENV, raising=False)   # as in production today
+    _capture_audit(monkeypatch)
+    db = _seeded_db()
+    row = _dose(db)
+    assert _void(db, GROOM_2, "not mine").status_code == 403
+    assert _void(db, GROOM, None).status_code == 422
+    assert not row.get("voided")
+    assert _void(db, GROOM, "wrong horse").status_code == 200 and row["voided"] is True
+
+
+def test_a_void_written_about_another_record_never_voids_this_one(honest):
+    db = _seeded_db()
+    row = _dose(db)
+    refused = _void(db, MANAGER, "duplicate", expected_completion_id="an-older-record")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "care_dose_record_changed"
+    assert not row.get("voided")
+    assert _void(db, MANAGER, "duplicate", expected_completion_id=row["id"]).status_code == 200
+
+
+def test_a_partial_dose_is_voided_under_the_same_rule(honest):
+    db = _seeded_db()
+    partial = _complete(db, "task-med", "dose-partial-1", "partial", user=GROOM, notes="spat half out")
+    row = next(r for r in db.task_completions.rows if r["id"] == partial["completion"]["id"])
+    assert row.get(outcomes.PROGRESS_FIELD) is True
+    assert _void(db, GROOM_2, "not mine").status_code == 403
+    assert _void(db, GROOM, "recorded on the wrong horse").status_code == 200 and row["voided"] is True
