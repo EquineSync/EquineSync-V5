@@ -121,3 +121,58 @@ def test_the_profile_manager_cannot_remind_about_their_own_request(client, isola
     _maker(db)
     rid = _rid(_ask(client, _maker_headers(), {"breed": "Arabian"}))
     assert _remind(client, rid).status_code == 403
+
+
+def test_the_profile_manager_sees_waiting_requests_but_not_closed_ones_or_their_notes(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    _maker(db)
+    closed = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    from test_ff06_r002_identity_requests import _owner
+    assert client.post(f"{URL}/requests/{closed}/decline", json={"note": "PRIVATE owner explanation"},
+                       headers=_owner()).status_code == 200
+    waiting = _rid(_ask(client, _trainer(), {"color": "Bay"}))
+    view = client.get(f"{URL}/authority", headers=_maker_headers()).json()
+    assert [r["id"] for r in view["requests"]] == [waiting]
+    assert "PRIVATE owner explanation" not in str(view["closed_requests"])
+    assert all(r["id"] != closed for r in view["closed_requests"])
+
+
+def test_with_no_owner_on_file_the_profile_manager_sees_only_their_own(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, owner=None)
+    _maker(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    view = client.get(f"{URL}/authority", headers=_maker_headers()).json()
+    assert all(r["id"] != rid for r in view["requests"])
+
+
+def test_an_owner_who_manages_the_profile_cannot_remind(client, isolated_app_database):
+    """The owner side decides; there is nobody for them to remind, so no receipt ever says they did."""
+    db = isolated_app_database
+    _seed(db)
+    _maker(db)
+    db.horses.update_one({"id": "h_comet"}, {"$set": {"owner_id": MAKER, "primary_owner_id": MAKER}})
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert _remind(client, rid).status_code == 403
+    assert db.horse_identity_requests.find_one({"id": rid}).get("last_reminded_at") is None
+
+
+def test_a_reminder_that_reaches_nobody_is_refused_and_undone(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _seed(db)
+    _maker(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    from core import horse_identity_requests as requests
+    real = requests._tell
+
+    async def reaches_nobody(db_, **kwargs):
+        if kwargs.get("event") == "horse_identity.reminded":
+            return []
+        return await real(db_, **kwargs)
+
+    monkeypatch.setattr(requests, "_tell", reaches_nobody)
+    refused = _remind(client, rid)
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "identity_request_nobody_to_remind"
+    row = db.horse_identity_requests.find_one({"id": rid})
+    assert row.get("last_reminded_at") is None and not row.get("reminders")

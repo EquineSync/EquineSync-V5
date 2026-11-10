@@ -207,6 +207,6 @@ test('the profile manager reminds a reachable owner, and the request says when (
   expect(screen.queryByTestId('identity-accept-r1')).toBeNull();
   api.get.mockResolvedValue(asking({requests:[{...open,can_decide:false,can_remind:true,last_reminded_at:'2026-11-10T04:00:00Z'}]}));
   render(<HorseIdentityEdit horseId='h'/>);
-  expect(await screen.findByTestId('identity-reminded-r1')).toHaveTextContent('The owner was reminded 2026-11-10.');
+  expect(await screen.findByTestId('identity-reminded-r1')).toHaveTextContent(/^The owner was reminded .+\.$/);
   mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
 });

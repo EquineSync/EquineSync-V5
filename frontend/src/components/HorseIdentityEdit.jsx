@@ -121,7 +121,7 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
                 <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "accept")} data-testid={`identity-accept-${row.id}`}>Accept</button>
                 <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "decline")} data-testid={`identity-decline-${row.id}`}>Decline</button>
               </div>}
-              {row.last_reminded_at && <p className="text-equine-inkMuted" data-testid={`identity-reminded-${row.id}`}>The owner was reminded {String(row.last_reminded_at).slice(0, 10)}.</p>}
+              {row.last_reminded_at && <p className="text-equine-inkMuted" data-testid={`identity-reminded-${row.id}`}>The owner was reminded {fmtDate(row.last_reminded_at)}.</p>}
               {row.can_remind && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => remind(row)} data-testid={`identity-remind-${row.id}`}>Remind the owner</button>}
               {row.requester_user_id === user?.id && <NotNotified row={row} onRetry={retry} busy={busy} />}
               {!canEdit && row.requester_user_id === user?.id && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => act(row, "withdraw")} data-testid={`identity-withdraw-${row.id}`}>Withdraw</button>}

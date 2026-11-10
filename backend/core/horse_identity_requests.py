@@ -331,10 +331,14 @@ async def tell_the_decider(db, row: Dict[str, Any], horse: Dict[str, Any], *, no
                 now=now, minor_text=(f"A change to {horse.get('name') or 'your horse'} was asked for", "Your guardian decides this."))
 
 
-async def manages_profile(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    """Whoever manages the horse's profile (core/horse_profile_creators): they see its pending requests, to decide them
-    while the owner can't be reached and to remind the owner while they can."""
+async def watches_for_owner(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Answer 18 part A: while an owner on file can be reached, whoever manages the horse's profile (and isn't on the
+    owner side) sees its pending requests, to remind the owner. Not the closed ones, and not with no owner on file."""
     from core import horse_profile_creators
+    if authority.no_owner_on_file(horse) or not await owner_reachable(db, horse):
+        return False
+    if user.get("id") in await owner_people(db, horse):
+        return False
     return user.get("id") in await horse_profile_creators.profile_managers(db, horse)
 
 
@@ -366,11 +370,26 @@ class RemindedRecently(Exception):
         self.again_at = again_at
 
 
+class NobodyToRemind(Exception):
+    """No one on the owner side could be reached with this reminder (a minor owner with no guardian standing, say)."""
+
+
+class NoLongerPending(Exception):
+    """The request was decided, withdrawn or went stale meanwhile."""
+
+
+def _again_after(stamp: str) -> str:
+    from datetime import datetime, timedelta
+    return (datetime.fromisoformat(str(stamp).replace("Z", "+00:00")) + timedelta(hours=REMIND_EVERY_HOURS)).isoformat()
+
+
 async def may_remind(db, user: Dict[str, Any], horse: Dict[str, Any], row: Dict[str, Any]) -> bool:
     """Founder answer 18, part A: with an owner who can be reached, the profile's manager is told and may nudge them,
     but doesn't decide (that stays the owner's). Never the requester, who has their own retry while nobody was told."""
     if authority.no_owner_on_file(horse) or row.get("requester_user_id") == user.get("id"):
         return False
+    if user.get("id") in await owner_people(db, horse):
+        return False   # the owner side decides; there is nobody for them to remind
     if not await owner_reachable(db, horse, exclude=row.get("requester_user_id")):
         return False   # then the profile's manager decides, so there is nobody to remind
     from core import horse_profile_creators
@@ -380,29 +399,43 @@ async def may_remind(db, user: Dict[str, Any], horse: Dict[str, Any], row: Dict[
 async def remind_owner(db, row: Dict[str, Any], horse: Dict[str, Any], *, by: Dict[str, Any], now: str) -> Dict[str, Any]:
     """Send the owner side a fresh reminder of a request still waiting for them, at most once every
     REMIND_EVERY_HOURS per request. The reminder is claimed on the request first, so two at once send one."""
-    from datetime import datetime, timedelta
+    from datetime import datetime
+    from pymongo import ReturnDocument
     last = row.get("last_reminded_at")
-    if last:
-        again = datetime.fromisoformat(str(last).replace("Z", "+00:00")) + timedelta(hours=REMIND_EVERY_HOURS)
-        if datetime.fromisoformat(now.replace("Z", "+00:00")) < again:
-            raise RemindedRecently(again.isoformat())
-    claimed = await db[COLLECTION].update_one(
+    if last and datetime.fromisoformat(now.replace("Z", "+00:00")) < datetime.fromisoformat(_again_after(last)):
+        raise RemindedRecently(_again_after(last))
+    claimed = await db[COLLECTION].find_one_and_update(
         {"id": row["id"], "status": PENDING, "last_reminded_at": last} if last else
         {"id": row["id"], "status": PENDING, "last_reminded_at": {"$in": [None]}},
-        {"$set": {"last_reminded_at": now}, "$push": {"reminders": {"at": now, "by_user_id": by.get("id")}}})
-    if not claimed.modified_count:
-        current = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "last_reminded_at": 1}) or {}
-        raise RemindedRecently(str(current.get("last_reminded_at") or now))
-    count = len(row.get("reminders") or []) + 1
-    told = await _tell(db, barn_id=row["barn_id"], user_ids=await owner_people(db, horse),
-                       exclude=[row.get("requester_user_id"), by.get("id")],
-                       key=f"identity_request:{row['id']}:reminder:{count}", event="horse_identity.reminded",
-                       title=f"A reminder: a change to {horse.get('name') or 'your horse'} is waiting for you",
-                       summary=f"{by.get('full_name') or 'The barn'} asks you to look at the request to change "
-                               f"{_named(row)}. You decide.{_reference(row)}",
-                       horse_id=horse["id"], now=now,
-                       minor_text=(f"A reminder about a change to {horse.get('name') or 'your horse'}",
-                                   "Your guardian decides this."))
+        {"$set": {"last_reminded_at": now}, "$push": {"reminders": {"at": now, "by_user_id": by.get("id")}}},
+        projection={"_id": 0, "reminders": 1}, return_document=ReturnDocument.AFTER)
+    if not claimed:
+        current = await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0, "status": 1, "last_reminded_at": 1}) or {}
+        if current.get("status") != PENDING:
+            raise NoLongerPending()
+        raise RemindedRecently(_again_after(current.get("last_reminded_at") or now))
+
+    async def undo():   # nobody was reminded: the claim goes, so the receipt never says they were
+        await db[COLLECTION].update_one({"id": row["id"], "last_reminded_at": now},
+                                        {"$set": {"last_reminded_at": last}, "$pull": {"reminders": {"at": now}}})
+
+    count = len(claimed.get("reminders") or [])
+    try:
+        told = await _tell(db, barn_id=row["barn_id"], user_ids=await owner_people(db, horse),
+                           exclude=[row.get("requester_user_id"), by.get("id")],
+                           key=f"identity_request:{row['id']}:reminder:{count}", event="horse_identity.reminded",
+                           title=f"A reminder: a change to {horse.get('name') or 'your horse'} is waiting for you",
+                           summary=f"{by.get('full_name') or 'The barn'} asks you to look at the request to change "
+                                   f"{_named(row)}. You decide.{_reference(row)}",
+                           horse_id=horse["id"], now=now,
+                           minor_text=(f"A reminder about a change to {horse.get('name') or 'your horse'}",
+                                       "Your guardian decides this."))
+    except Exception:
+        await undo()
+        raise
+    if not told:
+        await undo()
+        raise NobodyToRemind()
     return {"reminded_at": now, "told": told}
 
 

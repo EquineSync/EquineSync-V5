@@ -652,9 +652,10 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # Founder answer 18: while the owner on file can't be reached, the profile's manager decides others' requests.
         # Who may decide depends on who asked (nobody decides their own), so each request says so for this reader.
         decides = not acting and await requests.decides_for_unreachable_owner(db, user, horse)
-        # Answer 18 part A: whoever manages the profile also sees the requests waiting for a reachable owner, to remind.
-        sees_all = sees_all or decides or (not acting and await requests.manages_profile(db, user, horse))
-        pending = await requests.pending_for(db, horse, user_id=None if sees_all else user.get("id"))
+        # Answer 18 part A: whoever manages the profile also sees the requests waiting for a reachable owner, to remind
+        # (pending ones only; the closed ones keep their readers).
+        watches = not acting and await requests.watches_for_owner(db, user, horse)
+        pending = await requests.pending_for(db, horse, user_id=None if sees_all or decides or watches else user.get("id"))
         for row in pending:
             row["can_decide"] = bool(acting) or (not acting and row.get("requester_user_id") != user.get("id")
                                                  and await requests.decides_for_unreachable_owner(db, user, horse, row))
@@ -886,6 +887,12 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                                                  "while the owner can be reached."})
         try:
             done = await requests.remind_owner(db, row, horse, by=user, now=_iso(_now_utc()))
+        except requests.NoLongerPending:
+            raise HTTPException(409, {"code": "identity_request_not_pending",
+                                      "message": "This request has already been decided or withdrawn."})
+        except requests.NobodyToRemind:
+            raise HTTPException(409, {"code": "identity_request_nobody_to_remind",
+                                      "message": "Nobody on the owner's side could be reached with a reminder."})
         except requests.RemindedRecently as recent:
             raise HTTPException(409, {"code": "identity_request_reminded_recently",
                                       "message": f"The owner was reminded recently. You can remind them again after "
