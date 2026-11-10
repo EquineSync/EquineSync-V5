@@ -109,7 +109,7 @@ async def decide(db,user,horse,viewer,body,action,request_id):
     update={'status':verb,verb+'_at':stamp,verb+'_by_user_id':user['id'],{'decline':'decline_reason','revoke':'revoke_reason','cancel':'cancel_reason'}[action]:body.reason.strip()[:1000]}
     if action!='cancel':
         update[verb+'_by_name']=user.get('full_name')
-        if action=='revoke':update['revoked_by_role']=viewer
+        if action=='revoke':update['revoked_by_role']=viewer;update.update(await docs.owner_side_stamp(db,user,horse,viewer,act='revoked'))
         recipients=await docs.managers_told(db,horse,row['barn_id']) if viewer==docs.VIEWER_OWNER else docs.owner_user_ids(horse)
         if action=='revoke':recipients=[uid for uid in recipients if uid!=user['id']]
         notifications=inbox(recipients,key=key,horse=horse,event_type='document.'+verb,title=f"{row.get('title') or docs.KIND_LABELS.get(row.get('kind'),'Document')} for {horse.get('name')} was {verb}",summary=body.reason.strip()[:240],resource_id=row['id'])
