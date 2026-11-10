@@ -35,6 +35,7 @@ Adding a provider to this list is a founder decision; adding an integration to t
 | Soft-delete recovery | 30 days | a soft-deleted record (`archived_at`, `deleted_at`) can be restored by an admin during the window; after it, it enters irreversible deletion |
 | Routine backups | 30 days, unless the provider's default is longer (Atlas continuous backup and snapshots follow the cluster's policy) | rotated by the provider |
 | Legal and audit records (audit log, billing ledgers, `billing_actions`, `provider_billing_actions`, consent and attestation records, signed documents, KYC reviews) | 7 years | irreversible deletion, unless a legal hold applies |
+| Clinical dose records (archived dose records in the Health Care Logs store, with their corrections) | 7 years from archive (FD-2026-09-20-01 D-V6 default; a longer override may be set) | irreversible deletion, unless a legal hold applies |
 | Irreversible deletion | completed within 90 days of the request, unless a legal hold applies | object storage keys and database rows removed; backups age out on the schedule above |
 
 ## 3. Archival and deletion SLAs

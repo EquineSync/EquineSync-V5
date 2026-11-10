@@ -2592,6 +2592,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         visits = await db.horse_provider_visit_entries.find(visit_q, {"_id": 0}) \
             .sort("completed_at", -1).to_list(cap)
         from core.care_provider_visits import public_facts as _visit_facts, shared_words as _visit_words
+        from core.horse_documents import owner_side_people as _owner_people
+        from core.provider_dormancy import deciders as _deciders
+        # FD11: whoever decides for the horse now (its owners, a record's people and adult account holder, a minor's
+        # guardians and the minor they act for), so only a release by someone who no longer does reads as a previous owner's
+        _current_owners: set = set()
+        if any(v.get("approved_words") for v in visits):   # worked out only when a visit has released words
+            _decide = await _deciders(db, horse)
+            _current_owners = await _owner_people(db, horse) | set(_decide) | {v for v in _decide.values() if v}
         # Merge + sort desc by ts (per-entry timestamp field varies).
         def _ts(entry, key):
             return entry.get(key) or ""
@@ -2620,7 +2628,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "visit_id": v.get("visit_id"), **_visit_facts(v),
                            "provider_name": v.get("provider_name"),
                            **({"attribution": _pv.attribution(v)} if named else {}),
-                           "shared_words": _visit_words(v)})  # only what the owner approved for this version
+                           # only what an owner approved for this version; one approved by a previous owner says so
+                           "shared_words": _visit_words(v, current_owner_ids=_current_owners)})
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]
         # Stripe-scrub the merged response.

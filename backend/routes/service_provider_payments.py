@@ -60,7 +60,6 @@ from core import dispute_cases
 from core import provider_payer_designation as ppd
 from core import service_plan_invoices
 from pymongo.errors import DuplicateKeyError
-from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 from core import provider_branding as branding
 from core.minor_communication import resolve_delivery_recipients
 from core.provider_entitlements import require_provider_capability, capability_granted, resolve_provider_entitlements
@@ -611,18 +610,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         basis = await ppd.current_basis(db, invoice)
         if basis["payer_kind"] != "facility":
             return [basis["payer_id"]] if basis.get("payer_id") else []
-        # A barn payer: its current billing staff, home-barn or by an active facility membership
-        # (the roles acts_for_payer accepts), as core/facility_maintenance._barn_leads finds leads.
-        barn_id, roles = basis["payer_id"], list(ppd.FACILITY_PAYER_ROLES)
-        ids = {row["id"] for row in await db.users.find({"barn_id": barn_id, "role": {"$in": roles}},
-                                                         {"_id": 0, "id": 1}).to_list(500)}
-        rows = await db.account_memberships.find(
-            {"membership_status": "active", "account_type": "facility", "role": {"$in": roles},
-             "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(500)
-        ids |= {row["user_id"] for row in rows if row.get("user_id")}
-        people = await db.users.find({"id": {"$in": sorted(ids)}},
-                                     {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(1000)
-        return sorted(p["id"] for p in people if principal_is_current(p))
+        # A barn payer: its current billing staff (the roles acts_for_payer accepts) by the read path's rule
+        # (core/barn_members): a billing person who moved to another barn isn't told about this one's invoices.
+        from core.barn_members import member_ids
+        return await member_ids(db, basis["payer_id"], ppd.FACILITY_PAYER_ROLES)
 
     async def _invoice_access(user, invoice: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
         """FF-27-R010: the issuing provider, or whoever provider_invoice_access lets in (the payer

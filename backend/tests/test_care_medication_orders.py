@@ -50,7 +50,7 @@ def test_the_route_returns_what_it_did_and_records_one_audit(client, isolated_ap
     assert made.status_code == 200, made.text
     body = made.json()
     assert {k: body[k] for k in ("horse_id", "name", "dosage", "frequency", "route", "times", "barn_id")} == {
-        "horse_id": "h_adult", "name": "Bute", "dosage": "1 g", "frequency": "daily", "route": "oral", "times": [],
+        "horse_id": "h_adult", "name": "Bute", "dosage": "1 g", "frequency": "daily", "route": None, "times": [],
         "barn_id": BARN}
     assert body["created_by_user_id"] == "manager" and "source" not in body
     stored = db.medications.find_one({"id": body["id"]}, {"_id": 0})
@@ -58,6 +58,25 @@ def test_the_route_returns_what_it_did_and_records_one_audit(client, isolated_ap
     audits = _audits(db)
     assert len(audits) == 1 and audits[0]["resource_id"] == body["id"]
     assert db.medication_logs.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("route,stored", [(None, None), ("", None), ("   ", None), (" IV ", "IV"), ("topical", "topical")])
+def test_the_route_is_what_the_person_entered_and_never_filled_in(client, isolated_app_database, route, stored):
+    """Founder C54 (3 Nov 2026): order fields stay optional and no value is filled in for the person ("oral" was)."""
+    db = isolated_app_database
+    _seed(db, client)
+    sent = {"horse_id": "h_adult", **ORDER, **({} if route is None else {"route": route})}
+    made = client.post("/api/medications", headers=_headers("manager", "barn_manager"), json=sent)
+    assert made.status_code == 200, made.text
+    assert made.json()["route"] == stored
+    assert db.medications.find_one({"id": made.json()["id"]}, {"_id": 0})["route"] == stored
+
+
+def test_a_recommendation_without_a_route_orders_none(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db, client)
+    (made,) = _run(db, (MANAGER, _order()))
+    assert made["route"] is None
 
 
 @pytest.mark.parametrize("body,detail", [
