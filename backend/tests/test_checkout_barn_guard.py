@@ -296,9 +296,10 @@ def test_a_second_barn_bills_only_as_the_read_path_places_the_person():
         assert await billing_workspace.may_bill_barn(db, trainer, "barn_new")
         assert not await billing_workspace.may_bill_barn(db, trainer, "barn_old")  # the corrected row's old barn
         assert not await billing_workspace.may_bill_barn(db, trainer, "barn_two")  # acts there as groom (first row)
-        assert not await billing_workspace.may_bill_barn(db, trainer, "barn_paused")
+        assert not await billing_workspace.may_bill_barn(db, trainer, "barn_paused")  # a suspended role isn't one
+        # Placement only: a status change after purchase doesn't repoint a subscription on a webhook replay.
         await db.users.update_one({"id": "u_trainer"}, {"$set": {"account_status": "closed"}})
-        assert not await billing_workspace.may_bill_barn(db, trainer, "barn_new")  # a closed account bills nothing
+        assert await billing_workspace.may_bill_barn(db, trainer, "barn_new")
         # Webhooks resolve the barn the same way: a session opened at OLD bills the buyer's own workspace now.
         assert await billing_workspace.billing_barn_for(db, "barn_old", "u_trainer") == \
             billing_workspace.personal_workspace_id(trainer)

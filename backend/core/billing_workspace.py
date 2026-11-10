@@ -46,11 +46,20 @@ async def may_bill_barn(db, user: Optional[Dict[str, Any]], barn_id: Optional[st
         return barn.get("owner_user_id") == user.get("id")
     if role_of(user) in BARN_MANAGEMENT_ROLES and user.get("barn_id") == barn_id:
         return True
-    # Otherwise as the read path places them (core/barn_members): at their home barn their home role decides, at
-    # another barn their first active row there, so a corrected row doesn't count at its old barn and a person
-    # acting there by a groom row doesn't pass on a later manager row.
-    from core.barn_members import members
-    return bool(user.get("id")) and user["id"] in await members(db, barn_id, BARN_MANAGEMENT_ROLES, only=[user["id"]])
+    # Otherwise where the read path places them (core/barn_members.first_rows): at their home barn their home role
+    # decides, at another barn their first active row there, so a corrected row doesn't count at its old barn and a
+    # person acting there by a groom row doesn't pass on a later manager row. Placement only: account status is
+    # judged as before, because webhooks replay this on stored rows and a later status change mustn't repoint a
+    # subscription bought while the person managed the barn (#1351 review).
+    if not user.get("id"):
+        return False
+    from core.barn_members import first_rows
+    from core.tenancy import resolve_barn_id
+    stored = await db.users.find_one({"id": user["id"]}, {"_id": 0, "barn_id": 1, "role": 1})
+    if stored and resolve_barn_id(stored) == barn_id:
+        return role_of(stored) in BARN_MANAGEMENT_ROLES
+    row = (await first_rows(db, barn_id, [user["id"]])).get(user["id"])
+    return bool(row) and row.get("role") in BARN_MANAGEMENT_ROLES
 
 
 async def billing_barn_for(db, barn_id: Optional[str], owner_user_id: Optional[str]) -> Optional[str]:
