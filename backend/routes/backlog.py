@@ -1416,9 +1416,9 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
     if ids is not None and not owner_view:
         # A name with an unlinked row is marked on its horse entry whichever row the entry shows; a copy, so the
         # linked stall row it may be keeps its own (unmarked) state in the stall list.
+        unlinked = {place_key(r.get("horse_name"), None) for r in stall_rows if r.get("name_shared")}
         for key, entry in list(horse_locations.items()):
-            if not entry.get("name_shared") and any(
-                    r.get("name_shared") and place_key(r.get("horse_name"), None) == key for r in stall_rows):
+            if key in unlinked and not entry.get("name_shared"):
                 horse_locations[key] = {**entry, "name_shared": True}
     return {
         "share": _share_payload(share, owner_view=owner_view),

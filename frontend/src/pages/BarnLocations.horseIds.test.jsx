@@ -35,11 +35,12 @@ test("two horses of one name are two rows, and an unlinked row says why owners d
   errors.mockRestore();
 });
 
-test("an unlinked horse location carries the same note", async () => {
+test("a horse-list entry says a row for the name is unlinked, since the row it shows may be linked", async () => {
   api.get.mockResolvedValue({ data: {
     share: { enabled: true, title: "Board" }, share_state: { state: "published" }, pastures: [], stats: {}, stalls: [],
     horse_locations: [stallRow("r3", "C1", { horse_id: null, name_shared: true })],
   } });
   render(<MemoryRouter><BarnLocations /></MemoryRouter>);
-  expect(await screen.findByTestId("barn-location-name-shared")).toHaveTextContent("Use a barn name only one of them goes by.");
+  const note = await screen.findByTestId("barn-location-name-shared");
+  expect(note).toHaveTextContent("More than one horse in this barn is named Star, and a row for Star isn't linked to any of them, so their owners don't see it. Use a barn name only one of them goes by.");
 });
