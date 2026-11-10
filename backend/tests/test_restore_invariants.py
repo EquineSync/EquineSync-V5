@@ -39,7 +39,8 @@ class _Coll:
 
     def find(self, query, projection=None):
         self.projections.append(projection)
-        keep = [k for k, on in (projection or {}).items() if on]
+        # As Mongo does for a dotted inclusion: the top-level field comes back (lists included).
+        keep = {k.split(".")[0] for k, on in (projection or {}).items() if on}
         out = []
         for row in self.rows:
             if _match(row, query):
@@ -111,7 +112,7 @@ def test_a_changed_field_a_sent_notice_and_an_outbox_row_each_fail():
     assert after["passed"] is False
     problems = [p for f in after["fixtures"] for c in f["checks"] for p in c.get("problems", [])]
     assert any("effective_until changed" in p for p in problems)
-    assert any("state is 'sent'" in p for p in problems)
+    assert any('state is "sent"' in p for p in problems)
     assert any("sent_at is present" in p for p in problems)
     assert any("count 1, expected 0" in p for p in problems)
 
@@ -290,11 +291,16 @@ def test_a_restore_that_changes_a_type_fails_even_when_the_text_looks_the_same()
     after = _both(source, restored, spec)
     problems = after["fixtures"][0]["checks"][0]["problems"]
     assert after["passed"] is False and len(problems) == 3
-    assert any("(datetime) -> '2026-01-01 00:00:00' (str)" in p for p in problems)
+    assert any('until changed: {"$date"' in p and '-> "2026-01-01 00:00:00"' in p for p in problems)
+    assert any('{"$numberInt": "5"} -> {"$numberDouble": "5.0"}' in p for p in problems)
 
 
-@pytest.mark.parametrize("stored,want,ok", [(True, True, True), (1, True, False), (True, 1, False),
-                                            (5, 5, True), (5.0, 5, False), ("5", 5, False)])
+@pytest.mark.parametrize("stored,want,ok", [
+    (True, True, True), (1, True, False), (True, 1, False), (5, 5, True), (5.0, 5, False), ("5", 5, False),
+    (__import__("bson").Int64(5), 5, True),                                   # a 64-bit int is still the spec's 5
+    (__import__("datetime").datetime(2026, 1, 1), {"$date": "2026-01-01T00:00:00Z"}, True),
+    (__import__("datetime").datetime(2026, 1, 1), "2026-01-01T00:00:00Z", False),  # a string is not a date
+])
 def test_equals_compares_type_as_well_as_value(stored, want, ok):
     spec = {"fixtures": [{"id": "F1", "checks": [{"collection": "c", "match": {"id": "rr-1"},
             "expect": {"v": {"equals": want}}}]}]}
@@ -344,3 +350,34 @@ def test_a_target_that_cannot_be_read_exits_2_not_1(tmp_path, monkeypatch):
                     "--out", str(tmp_path / "b.json")]) == 2
     assert ri.main(["--uri", "mongodb://127.0.0.1:27017", "--db", "rr", "--spec", str(tmp_path / "missing.json"),
                     "--stage", "before", "--out", str(tmp_path / "b.json")]) == 2
+
+
+# Re-review of b6de89bd: nested types and paths through arrays.
+
+def test_unchanged_sees_a_type_change_inside_a_sub_document_or_a_list():
+    from datetime import datetime as _dt
+    spec = {"fixtures": [{"id": "F3", "checks": [{"collection": "c", "match": {"id": "rr-1"},
+            "expect": {"terms": {"unchanged": True}, "dates": {"unchanged": True}, "lines": {"unchanged": True}}}]}]}
+    source, restored = _DB(), _DB()
+    source["c"] = _Coll([{"id": "rr-1", "terms": {"until": _dt(2026, 1, 1)}, "dates": [_dt(2026, 1, 1)],
+                          "lines": [{"amount": 5, "status": "open"}]}])
+    restored["c"] = _Coll([{"id": "rr-1", "terms": {"until": "2026-01-01 00:00:00"}, "dates": ["2026-01-01 00:00:00"],
+                            "lines": [{"amount": 999, "status": "sent"}]}])
+    after = _both(source, restored, spec)
+    assert after["passed"] is False and len(after["fixtures"][0]["checks"][0]["problems"]) == 3
+
+
+def test_a_path_through_an_array_fails_instead_of_reading_as_missing():
+    spec = {"fixtures": [{"id": "F3", "checks": [{"collection": "c", "match": {"id": "rr-1"},
+            "expect": {"lines.amount": {"unchanged": True}, "lines.status": {"exists": False}}}]}]}
+    db = _DB()
+    db["c"] = _Coll([{"id": "rr-1", "lines": [{"amount": 5, "status": "sent"}]}])
+    after = _both(db, db, spec)
+    problems = after["fixtures"][0]["checks"][0]["problems"]
+    assert after["passed"] is False and len(problems) == 2
+    assert all("crosses an array" in p or "crossed an array" in p for p in problems)
+
+
+def test_a_before_record_that_is_not_an_object_is_refused():
+    with pytest.raises(ri.Refused):
+        ri.check_before_record(["not", "an", "object"], "0" * 64)

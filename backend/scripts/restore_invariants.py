@@ -51,9 +51,15 @@ or on any error reading the target. A spec check looks like::
        "app_check": "Access is denied at the current clock"}]}
 
 Field expectations: ``equals``, ``in`` (a list), ``exists`` (true/false),
-``unchanged`` (same value and type as the before stage). ``equals`` and ``in``
-compare type too, so ``true`` never matches 1 and 5 never matches 5.0.
-Dotted paths reach nested fields.
+``unchanged``. Values are compared as MongoDB extended JSON:
+- ``unchanged`` compares canonical extended JSON, so a change of BSON type at
+  any depth fails (a date inside a sub-document restored as a string, an int
+  as a double);
+- ``equals`` and ``in`` compare relaxed extended JSON, so a 64-bit 5 equals the
+  spec's 5 but ``true`` never matches 1 and 5 never matches 5.0; a date is
+  written ``{"$date": "2026-01-01T00:00:00Z"}``.
+Dotted paths reach into sub-documents. A path that meets an array fails the
+check ("crosses an array"): name the whole field and use ``unchanged``.
 """
 from __future__ import annotations
 
@@ -68,6 +74,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
+from bson import json_util
+from bson.json_util import CANONICAL_JSON_OPTIONS, RELAXED_JSON_OPTIONS
+
 SYNTHETIC_PREFIX = "rr-"
 ID_FIELDS = ("id", "_id", "ref_id", "purchase_id", "invoice_id", "record_id", "grant_id", "document_id",
              "client_write_id", "subject_id", "resource_id")
@@ -76,6 +85,7 @@ FIELD_OPS = {"equals", "in", "exists", "unchanged"}
 LOCAL_HOSTS = {"127.0.0.1", "localhost", "::1"}
 _SRV_URI = re.compile(r"^mongodb\+srv://([A-Za-z0-9.-]+)(/[A-Za-z0-9_.-]*)?(\?[A-Za-z0-9_=&.-]*)?$")
 _MISSING = object()
+_ARRAY = object()  # a dotted path met an array part-way
 
 
 class SpecError(ValueError):
@@ -167,32 +177,27 @@ def spec_digest(raw: bytes) -> str:
 def _get(doc: Optional[Dict[str, Any]], path: str) -> Any:
     node: Any = doc
     for part in path.split("."):
+        if isinstance(node, list):
+            return _ARRAY
         if not isinstance(node, dict) or part not in node:
             return _MISSING
         node = node[part]
     return node
 
 
-def _type_name(value: Any) -> Optional[str]:
-    return None if value is _MISSING else type(value).__name__
+def _canonical(value: Any) -> str:
+    """Every BSON type at every depth: the key ``unchanged`` compares."""
+    return json_util.dumps(value, json_options=CANONICAL_JSON_OPTIONS, sort_keys=True)
 
 
-def _plain(value: Any) -> Any:
-    """JSON-safe form for the report (dates, ObjectIds and the like as text)."""
-    if value is _MISSING:
-        return None
-    if isinstance(value, (str, int, float, bool)) or value is None:
-        return value
-    if isinstance(value, list):
-        return [_plain(v) for v in value]
-    if isinstance(value, dict):
-        return {k: _plain(v) for k, v in value.items()}
-    return str(value)
+def _relaxed(value: Any) -> str:
+    """Numbers by kind (int vs double, not 32 vs 64 bit), dates as $date: the key ``equals`` compares."""
+    return json_util.dumps(value, json_options=RELAXED_JSON_OPTIONS, sort_keys=True)
 
 
-def _same(value: Any, value_type: Optional[str], want: Any) -> bool:
-    """Equal in value and in JSON type: true is not 1, and 5 is not 5.0."""
-    return value == want and value_type == type(want).__name__
+def _spec_value(want: Any) -> str:
+    """A spec value read as extended JSON, so {"$date": ...} means a date."""
+    return _relaxed(json_util.loads(json.dumps(want)))
 
 
 def _check_key(fixture_id: str, index: int) -> str:
@@ -212,8 +217,14 @@ def read_check(db, check: Dict[str, Any], existing: Optional[Set[str]] = None) -
     rows = list(coll.find(check["match"], projection).limit(2))
     observed: Dict[str, Any] = {"rows": len(rows)}
     if len(rows) == 1:
-        observed["fields"] = {f: _plain(_get(rows[0], f)) for f in fields}
-        observed["types"] = {f: _type_name(_get(rows[0], f)) for f in fields}
+        values = {f: _get(rows[0], f) for f in fields}
+        observed["crosses_array"] = sorted(f for f, v in values.items() if v is _ARRAY)
+        kept = {f: v for f, v in values.items() if v is not _ARRAY}
+        observed["present"] = {f: v is not _MISSING for f, v in kept.items()}
+        found = {f: v for f, v in kept.items() if v is not _MISSING}
+        observed["fields"] = {f: json.loads(_relaxed(v)) for f, v in found.items()}  # readable, synthetic rows only
+        observed["canonical"] = {f: _canonical(v) for f, v in found.items()}
+        observed["relaxed"] = {f: _relaxed(v) for f, v in found.items()}
     return observed
 
 
@@ -229,21 +240,29 @@ def evaluate(check: Dict[str, Any], observed: Dict[str, Any],
     if observed["rows"] != 1:
         return False, [f"{observed['rows']} matching rows, expected exactly 1"]
     for field, rule in check["expect"].items():
-        value, value_type = observed["fields"][field], observed["types"][field]
+        if field in observed["crosses_array"]:
+            problems.append(f"{field}: the path crosses an array; name the whole field and use 'unchanged'")
+            continue
+        present = observed["present"][field]
+        relaxed, canonical = observed["relaxed"].get(field), observed["canonical"].get(field)
         op, want = next(iter(rule.items()))
-        if op == "equals" and not _same(value, value_type, want):
-            problems.append(f"{field} is {value!r} ({value_type}), expected {want!r}")
-        elif op == "in" and not any(_same(value, value_type, w) for w in want):
-            problems.append(f"{field} is {value!r} ({value_type}), expected one of {want!r}")
-        elif op == "exists" and (value_type is not None) != bool(want):
+        if op == "equals" and (not present or relaxed != _spec_value(want)):
+            problems.append(f"{field} is {relaxed if present else 'missing'}, expected {_spec_value(want)}")
+        elif op == "in" and (not present or relaxed not in {_spec_value(w) for w in want}):
+            problems.append(f"{field} is {relaxed if present else 'missing'}, expected one of "
+                            f"{[_spec_value(w) for w in want]}")
+        elif op == "exists" and present != bool(want):
             problems.append(f"{field} {'is missing' if want else 'is present'}")
         elif op == "unchanged":
-            if before is None or "fields" not in before:
+            if before is None or "present" not in before or field not in before.get("present", {}):
                 problems.append(f"{field}: no before record to compare with")
+            elif field in before.get("crosses_array", []):
+                problems.append(f"{field}: the path crossed an array in the before stage")
             else:
-                was, was_type = before["fields"].get(field), before.get("types", {}).get(field)
-                if was != value or was_type != value_type:
-                    problems.append(f"{field} changed: {was!r} ({was_type}) -> {value!r} ({value_type})")
+                was_present, was = before["present"][field], before.get("canonical", {}).get(field)
+                if was_present != present or was != canonical:
+                    problems.append(f"{field} changed: {was if was_present else 'missing'} -> "
+                                    f"{canonical if present else 'missing'}")
     return not problems, problems
 
 
@@ -289,8 +308,8 @@ def before_index(report: Dict[str, Any]) -> Dict[str, Any]:
     return {c["key"]: c["observed"] for f in report.get("fixtures", []) for c in f.get("checks", [])}
 
 
-def check_before_record(before: Dict[str, Any], digest: str) -> None:
-    if before.get("stage") != "before":
+def check_before_record(before: Any, digest: str) -> None:
+    if not isinstance(before, dict) or before.get("stage") != "before":
         raise Refused("the --before file is not a before-stage report")
     if before.get("spec_sha256") != digest:
         raise Refused("the --before report was made from a different spec; rerun the before stage")
@@ -390,7 +409,10 @@ def main(argv: Optional[List[str]] = None) -> int:
     except PyMongoError as exc:
         return _stop(f"could not read the target: {type(exc).__name__}")
     report.update({"db": args.db, "spec_sha256": digest})
-    args.out.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+    try:
+        args.out.write_text(json.dumps(report, indent=2, sort_keys=True), encoding="utf-8")
+    except OSError as exc:
+        return _stop(f"could not write {args.out}: {exc}")
     for fixture in report["fixtures"]:
         line = f"{fixture['id']}: {fixture.get('result', 'recorded')}"
         if fixture.get("app_check"):
