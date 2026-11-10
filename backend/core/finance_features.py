@@ -21,6 +21,7 @@ PAYMENT_RECOVERY = "payment_recovery"  # FF-34-R006: reminders on days 1, 4 and 
 BARN_CREDIT = "barn_credit"  # FF-34-R004: an overpayment stays the payer's credit with the barn
 NONPAYMENT_READ_ONLY = "nonpayment_read_only"  # FF-35-R006: read-only from day 14 past due (replaces the day-60 block)
 CONNECT_RESYNC = "connect_resync"  # FF-33-R004: an operator re-reads a Connect account from Stripe
+CO_OWNER_PAYERS = "co_owner_payers"  # C98: any one co-owner designates or ends a provider payer
 
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:

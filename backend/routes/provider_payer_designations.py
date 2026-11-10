@@ -61,6 +61,14 @@ def build_router(*, db, get_current_user):
         who = [{'owner_id': user['id']}, {'payer_kind': 'user', 'payer_id': user['id']}]
         if user.get('role') in ppd.FACILITY_PAYER_ROLES:
             who.append({'payer_kind': 'facility', 'payer_id': resolve_barn_id(user)})
+        if ppd.co_owners_decide():
+            # C98: every owner of a horse sees, and may end, the current owner's designations for it, whoever made
+            # them; not a previous owner's (owner_id pins each clause to the horse's owner now). Only horses that
+            # have a designation are read, so the owner check runs on a handful, not the whole barn.
+            designated = await db[ppd.COLLECTION].distinct('horse_id', barn_filter(user, {}))
+            for horse in await db.horses.find(barn_filter(user, {'id': {'$in': designated}}), {'_id': 0}).to_list(length=None):
+                if horse.get('owner_id') and await ppd.decides_for_horse(db, user, horse):
+                    who.append({'horse_id': horse['id'], 'owner_id': horse['owner_id']})
         return await db[ppd.COLLECTION].find(barn_filter(user, {'$or': who}), {'_id': 0, 'open_key': 0, 'create_request_hash': 0}
                                              ).sort('created_at', -1).to_list(length=None)
 
@@ -70,8 +78,8 @@ def build_router(*, db, get_current_user):
         billing_access.require_not_minor(user)
         if not await ppd.owner_may_act(db, user):
             raise HTTPException(403, 'Adult billing eligibility is required to designate a payer')
-        horse = await db.horses.find_one(barn_filter(user, {'id': body.horse_id}), {'_id': 0, 'id': 1, 'name': 1, 'barn_id': 1, 'owner_id': 1})
-        if not horse or horse.get('owner_id') != user['id']:
+        horse = await db.horses.find_one(barn_filter(user, {'id': body.horse_id}), {'_id': 0})
+        if not horse or not horse.get('owner_id') or not await ppd.decides_for_horse(db, user, horse):
             raise HTTPException(404, 'Horse not found')
         provider = await db.users.find_one({'id': body.provider_user_id, 'role': {'$in': sorted(PROVIDER_ROLES)}},
                                            {'_id': 0, 'id': 1, 'full_name': 1, 'email': 1})
@@ -79,8 +87,9 @@ def build_router(*, db, get_current_user):
             raise HTTPException(404, 'Provider not found')
         barn_id = resolve_barn_id(user)
         if body.payer_kind == 'user':
-            if body.payer_user_id == user['id']:
-                raise HTTPException(409, 'You already pay this provider by default')
+            if body.payer_user_id == horse['owner_id']:  # the horse's owner pays by default, whoever designates (C96)
+                raise HTTPException(409, 'You already pay this provider by default' if horse['owner_id'] == user['id']
+                                    else "The horse's owner already pays this provider by default")
             payer = await br.require_adult(db, user, body.payer_user_id)
             payer_id, payer_name = payer['id'], payer.get('full_name')
         else:
@@ -93,7 +102,7 @@ def build_router(*, db, get_current_user):
         request_key = hashlib.sha256(f"{barn_id}:{user['id']}:{body.request_id}".encode()).hexdigest()
         row = {'id': str(uuid4()), 'barn_id': barn_id, 'horse_id': horse['id'], 'horse_name': horse.get('name'),
                'provider_user_id': provider['id'], 'provider_name': provider.get('full_name') or provider.get('email'),
-               'owner_id': user['id'], 'payer_kind': body.payer_kind, 'payer_id': payer_id, 'payer_name': payer_name,
+               'owner_id': horse['owner_id'], 'payer_kind': body.payer_kind, 'payer_id': payer_id, 'payer_name': payer_name,
                'effective_from': terms['effective_from'], 'effective_through': terms.get('effective_through'),
                'version': 1, 'status': 'pending', 'actions': sorted(ppd.ACTIONS), 'accepted_version': None,
                'created_at': br.now(), 'created_by': user['id'], 'legal_signature_claim': False}
@@ -140,8 +149,13 @@ def build_router(*, db, get_current_user):
         billing_access.require_not_minor(user)
         scope = barn_filter(user, {'id': designation_id, 'version': body.version, 'status': {'$in': ['pending', 'active']}})
         row = await db[ppd.COLLECTION].find_one(scope, {'_id': 0})
-        # The owner who made it, or the payer it names, may end it.
-        if not row or (row.get('owner_id') != user['id'] and not await ppd.acts_for_payer(db, user, row.get('payer_kind'), row.get('payer_id'))):
+        # The owner who made it (any one of the horse's owners, C98), or the payer it names, may end it.
+        owner_side = bool(row) and row.get('owner_id') == user['id']
+        if row and not owner_side and ppd.co_owners_decide():
+            horse = await db.horses.find_one(barn_filter(user, {'id': row.get('horse_id')}), {'_id': 0})
+            owner_side = (bool(horse) and horse.get('owner_id') == row.get('owner_id')
+                          and await ppd.decides_for_horse(db, user, horse))
+        if not row or (not owner_side and not await ppd.acts_for_payer(db, user, row.get('payer_kind'), row.get('payer_id'))):
             raise HTTPException(404, 'Designation not found')
         result = await db[ppd.COLLECTION].update_one(scope, {'$set': {'status': 'revoked', 'revoked_at': br.now(),
             'revoked_by': user['id'], 'revocation_reason': body.reason}, '$unset': {'open_key': ''}, '$inc': {'version': 1}})

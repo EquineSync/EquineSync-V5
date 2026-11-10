@@ -248,3 +248,104 @@ def test_creation_guards_and_facility_paths_cannot_touch_it(monkeypatch):
         listed = (await c.get(BASE)).json()
         assert [r['status'] for r in listed] == ['pending', 'revoked'] and 'open_key' not in listed[0]
     asyncio.run(scenario(check, monkeypatch))
+
+
+async def _co_owners(db, monkeypatch, *, on=True):
+    """C98: a second owner named on the horse, a person on an owner record the horse names, and a minor co-owner
+    ("kid") whose verified guardian holds RELATIONSHIP_ADMINISTRATION (C104)."""
+    if on:
+        monkeypatch.setenv('FINANCE_FEATURES', 'co_owner_payers')
+    else:
+        monkeypatch.delenv('FINANCE_FEATURES', raising=False)
+    people = {'coowner': 'horse_owner', 'recowner': 'horse_owner', 'guardian': 'parent'}
+    await db.users.insert_many([{'id': i, 'barn_id': 'barn', 'role': r, 'minor_status': 'adult', 'full_name': i.title()}
+                                for i, r in people.items()])
+    await db.users.insert_one({'id': 'kid', 'barn_id': 'barn', 'role': 'rider', 'minor_status': 'minor_13_to_17',
+                               'student_profile_id': 'sp-kid', 'full_name': 'Kid'})
+    await db.student_profiles.insert_one({'id': 'sp-kid', 'barn_id': 'barn', 'minor_status': 'minor_13_to_17', 'linked_user_id': 'kid'})
+    await db.guardian_links.insert_one({'id': 'gl-kid', 'student_profile_id': 'sp-kid', 'guardian_user_id': 'guardian',
+                                        'barn_id': 'barn', 'status': 'active', 'authority_scopes': ['RELATIONSHIP_ADMINISTRATION']})
+    await db.owners.insert_one({'id': 'owner-record', 'barn_id': 'barn', 'user_ids': ['recowner']})
+    await db.horses.update_one({'id': 'horse'}, {'$set': {'secondary_owner_ids': ['coowner', 'owner-record', 'kid']}})
+    return {i: {'id': i, 'barn_id': 'barn', 'role': r, 'minor_status': 'adult', 'full_name': i.title()} for i, r in people.items()}
+
+
+def test_any_co_owner_designates_for_the_horse_owner_and_it_holds(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        actor['value'] = actors['coowner']
+        made = await c.post(BASE, json=terms())
+        assert made.status_code == 200, made.text
+        row = made.json()
+        assert row['owner_id'] == 'owner' and row['created_by'] == 'coowner'  # the horse owner's, made by the co-owner
+        actor['value'] = actors['payer']
+        assert (await c.post(f"{BASE}/{row['id']}/accept", json={'version': 1, 'accept_responsibility': True})).status_code == 200
+        payer, inv = await issue(db, actors)
+        assert payer['payer_kind'] == 'user' and payer['payer_id'] == 'payer'  # it holds: not lapsed as another owner's
+        assert (await access(db, actors, 'owner', inv))['access'] == 'owner_view'
+        for who in ('owner', 'coowner', 'recowner', 'guardian'):  # every owner sees it, whoever made it
+            actor['value'] = actors[who]
+            assert [r['id'] for r in (await c.get(BASE)).json()] == [row['id']], who
+        for who in ('other', 'manager'):
+            actor['value'] = actors[who]
+            assert (await c.get(BASE)).json() == [], who
+        actor['value'] = actors['recowner']  # another owner ends it; the history names who
+        assert (await c.post(f"{BASE}/{row['id']}/revoke", json={'version': 1, 'reason': 'We agreed to stop'})).status_code == 200
+        ended = await db[ppd.COLLECTION].find_one({'id': row['id']})
+        assert ended['status'] == 'revoked' and ended['revoked_by'] == 'recowner' and ended['created_by'] == 'coowner'
+        actor['value'] = actors['recowner']
+        assert (await c.post(BASE, json=terms())).status_code == 200  # someone on an owner record designates too
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_switch_off_only_the_horse_owner_decides(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch, on=False))
+        for who in ('coowner', 'recowner'):
+            actor['value'] = actors[who]
+            assert (await c.post(BASE, json=terms())).status_code == 404, who
+        row = await designate(c, actors, actor, accept_as=None)
+        for who in ('coowner', 'recowner'):
+            actor['value'] = actors[who]
+            assert (await c.get(BASE)).json() == [], who
+            assert (await c.post(f"{BASE}/{row['id']}/revoke", json={'version': 1, 'reason': 'Not mine to end'})).status_code == 404
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_minor_co_owners_guardian_decides_until_removed(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        actor['value'] = actors['guardian']  # C104: a minor owner's guardian acts for them
+        made = await c.post(BASE, json=terms())
+        assert made.status_code == 200, made.text
+        assert made.json()['owner_id'] == 'owner' and made.json()['created_by'] == 'guardian'
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'removed_custodian_user_ids': ['guardian']}})
+        assert (await c.get(BASE)).json() == []  # FD-27: someone the owner removed decides nothing
+        assert (await c.post(f"{BASE}/{made.json()['id']}/revoke", json={'version': 1, 'reason': 'Removed but trying'})).status_code == 404
+        actor['value'] = {'id': 'kid', 'barn_id': 'barn', 'role': 'rider', 'minor_status': 'minor_13_to_17'}
+        assert (await c.post(BASE, json=terms())).status_code == 403  # the minor owner never designates
+        actor['value'] = actors['coowner']
+        assert (await c.post(f"{BASE}/{made.json()['id']}/revoke", json={'version': 1, 'reason': 'Guardian removed'})).status_code == 200
+        await db.guardian_links.update_one({'id': 'gl-kid'}, {'$set': {'authority_scopes': ['COMMUNICATION']}})
+        await db.horses.update_one({'id': 'horse'}, {'$unset': {'removed_custodian_user_ids': ''}})
+        actor['value'] = actors['guardian']  # a link narrowed to messages is respected
+        assert (await c.post(BASE, json=terms())).status_code == 404
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_co_owner_payer_check_and_previous_owner(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        actor['value'] = actors['coowner']
+        refused = await c.post(BASE, json=terms(payer_user_id='owner'))  # the horse owner already pays by default
+        assert refused.status_code == 409 and "horse's owner" in refused.json()['detail']
+        assert (await c.post(BASE, json=terms(payer_user_id='coowner'))).status_code == 200  # a co-owner may pay
+        row = (await c.get(BASE)).json()[0]
+        # A sale: the buyer's co-owners don't see, or end, the previous owner's designation.
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'owner_id': 'other'}})
+        actor['value'] = actors['recowner']
+        assert (await c.get(BASE)).json() == []
+        assert (await c.post(f"{BASE}/{row['id']}/revoke", json={'version': 1, 'reason': 'Not ours any more'})).status_code == 404
+        actor['value'] = actors['owner']  # the previous owner still ends their own
+        assert (await c.post(f"{BASE}/{row['id']}/revoke", json={'version': 1, 'reason': 'Sold the horse'})).status_code == 200
+    asyncio.run(scenario(check, monkeypatch))

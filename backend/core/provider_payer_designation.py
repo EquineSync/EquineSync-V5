@@ -11,6 +11,12 @@ is no longer an adult or no longer current in the barn, or a new horse owner)
 hands the invoice back to the owner, so an open invoice always has someone able
 to pay it. The designated person then loses read and pay at once.
 
+Who decides (founder C98, 4 Nov 2026): any one of a horse's owners designates
+or ends a payer, and the history names who (``created_by``, ``revoked_by``); a
+minor owner's guardian acts for them (C104). The designation stays the horse
+owner's (``owner_id`` is the horse's), so it holds while that owner does. Behind
+``FINANCE_FEATURES=co_owner_payers``; off, only the horse's ``owner_id`` decides.
+
 Behind ``PROVIDER_FEATURES=payer_designation``; off, the owner is the payer.
 Designations are stored apart from ``billing_responsibilities`` so no facility
 issuer path (list, revoke, payer choices, payer changes) can see or end one.
@@ -135,6 +141,23 @@ async def current_basis(db, invoice: Dict[str, Any]) -> Dict[str, Any]:
             or not await _holding(db, row, horse, invoice.get('provider_user_id'))):
         return default
     return _designated_basis(row)
+
+
+def co_owners_decide(env=None) -> bool:
+    from core import finance_features  # read when used: harnesses stub core modules
+    return finance_features.enabled(finance_features.CO_OWNER_PAYERS, env)
+
+
+async def decides_for_horse(db, user, horse: Optional[Dict[str, Any]]) -> bool:
+    """This person may designate or end a payer for this horse's provider invoices: any one of its owners, by its owner
+    fields or an owner record, or a minor owner's guardian, never someone the owner removed (founder C98, C104;
+    ``horse_ledger_grants.decides_as_owner``, as for a provider handover). Off, only the horse's ``owner_id``."""
+    if not horse or not user.get('id'):
+        return False
+    if not co_owners_decide():
+        return horse.get('owner_id') == user['id']
+    from core import horse_ledger_grants as hlg
+    return await hlg.decides_as_owner(db, user, horse)
 
 
 async def owner_may_act(db, user) -> bool:
