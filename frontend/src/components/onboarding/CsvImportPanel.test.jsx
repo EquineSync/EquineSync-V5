@@ -172,3 +172,68 @@ test("late results from an older import cannot replace current counts or origina
   expect(screen.getByTestId('riders-csv-results')).not.toHaveTextContent('99 created');
   expect(screen.getByTestId('riders-csv-text')).toHaveValue('current');
 });
+
+test("FF-05-R003: the preview states where the rows go, the column mapping, who may import and that there is no bulk undo", async () => {
+  api.post.mockResolvedValueOnce({ data: previewResponse({ dry_run: {
+    destination: { barn_id: "barn", barn_name: "Willow Barn", kind: "riders", record_type: "Riders" },
+    mapping: [{ column: "full_name", field: "full_name" }, { column: "dob", field: "birthdate" }, { column: "shoe_size", field: null }],
+    ignored_columns: ["shoe_size"], absent_fields: ["skill_level"],
+    permission: { who_may_commit: "Staff who manage rider records.", actor_may_commit: true },
+    side_effects: ["A rider whose birthdate or age is missing or under 18 is held for guardian review, not created."],
+    constraints: { undo: false, reconciliation: "receipt", statement: "There is no bulk undo: created records stay." },
+  } }) });
+  render(<CsvImportPanel kind="riders" label="riders" />);
+  await pasteAndPreview();
+  expect(await screen.findByTestId("riders-csv-destination")).toHaveTextContent("Riders in Willow Barn");
+  expect(screen.getByTestId("riders-csv-mapping")).toHaveTextContent("full_name, dob → birthdate");
+  expect(screen.getByTestId("riders-csv-mapping")).toHaveTextContent("ignored: shoe_size");
+  expect(screen.getByTestId("riders-csv-mapping")).toHaveTextContent("not in file: skill_level");
+  expect(screen.getByTestId("riders-csv-permission")).toHaveTextContent("Staff who manage rider records.");
+  expect(screen.getByTestId("riders-csv-effects")).toHaveTextContent(/held for guardian review/);
+  expect(screen.getByTestId("riders-csv-constraints")).toHaveTextContent("no bulk undo");
+});
+
+test("FF-05-R012: the rest of an import can be cancelled; saved rows keep their results", async () => {
+  const horseRows = [{ name: "Aster" }, { name: "Birch" }];
+  api.post.mockResolvedValueOnce({ data: {
+    rows: horseRows, count: 2, source_version: "cancel-version", commit_allowed: true,
+    row_reviews: [{ status: "ready", display: "Aster" }, { status: "ready", display: "Birch" }],
+    review_summary: { ready: 2, warnings: 0, errors: 0, holds: 0 },
+  } }).mockResolvedValueOnce({ data: { state: "completed", result: { kind: "horses", batch_id: "cancel-batch", created: 1, not_started: 1, skipped: 0, errors: 0, held: 0 } } })
+    .mockResolvedValueOnce({ data: { kind: "horses", batch_id: "cancel-batch", created: 1, not_started: 0, cancelled: 1, skipped: 0, errors: 0, held: 0, pending: 0,
+                                     cancelled_at: "2026-11-03T12:00:00+00:00", rows: [{ index: 0, state: "created", record_id: "saved" }, { index: 1, state: "cancelled" }], source_indexes: [0, 1] } });
+  api.get.mockResolvedValue({ data: { created: 1, not_started: 1, skipped: 0, errors: 0, held: 0, pending: 0, rows: [
+    { index: 0, state: "created", selected: true, record_id: "saved" }, { index: 1, state: "not_started", selected: false },
+  ], source_indexes: [0, 1] } });
+  render(<CsvImportPanel kind="horses" defaultOpen />);
+  await userEvent.type(screen.getByTestId("horses-csv-text"), "name\nAster\nBirch\n");
+  await userEvent.click(screen.getByTestId("horses-csv-preview"));
+  await userEvent.click(await screen.findByTestId("horses-csv-select-1"));
+  await userEvent.click(screen.getByTestId("horses-csv-commit"));
+  await userEvent.click(await screen.findByTestId("horses-csv-cancel"));
+  await waitFor(() => expect(api.post).toHaveBeenLastCalledWith("/onboarding/csv-results/horses/cancel-batch/cancel", {}, expect.any(Object)));
+  expect(await screen.findByTestId("horses-csv-cancelled")).toHaveTextContent("never started");
+  expect(screen.getByTestId("horses-csv-results")).toHaveTextContent("1 cancelled");
+  expect(screen.queryByTestId("horses-csv-cancel")).not.toBeInTheDocument();
+  // Starting another import closes the cancelled one, although its acknowledgement still counted untouched rows.
+  await userEvent.click(screen.getByTestId("horses-csv-start-another"));
+  await waitFor(() => expect(screen.queryByTestId("horses-csv-results")).not.toBeInTheDocument());
+  expect(screen.getByTestId("horses-csv-text")).toHaveValue("");
+});
+
+test("FF-05-R012: committing a file whose import was cancelled says so instead of reporting an import", async () => {
+  const horseRows = [{ name: "Aster" }, { name: "Birch" }];
+  api.post.mockResolvedValueOnce({ data: {
+    rows: horseRows, count: 2, source_version: "again-version", commit_allowed: true,
+    row_reviews: [{ status: "ready", display: "Aster" }, { status: "ready", display: "Birch" }],
+    review_summary: { ready: 2, warnings: 0, errors: 0, holds: 0 },
+  } }).mockResolvedValueOnce({ data: { state: "completed", result: { kind: "horses", batch_id: "cancel-batch", created: 1, not_started: 0, cancelled: 1, skipped: 0, errors: 0, held: 0, pending: 0, cancelled_at: "2026-11-03T12:00:00+00:00" } } });
+  api.get.mockResolvedValue({ data: { created: 1, cancelled: 1, cancelled_at: "2026-11-03T12:00:00+00:00", rows: [], source_indexes: [0, 1] } });
+  render(<CsvImportPanel kind="horses" defaultOpen />);
+  await userEvent.type(screen.getByTestId("horses-csv-text"), "name\nAster\nBirch\n");
+  await userEvent.click(screen.getByTestId("horses-csv-preview"));
+  await userEvent.click(await screen.findByTestId("horses-csv-select-1"));
+  await userEvent.click(screen.getByTestId("horses-csv-commit"));
+  expect(await screen.findByText(/the rest was cancelled/)).toBeInTheDocument();
+  expect(toast.success).not.toHaveBeenCalled();
+});

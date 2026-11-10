@@ -11,13 +11,23 @@ import horseDarkSquare from "../assets/brand/icon_horse_dark_square.png";
  * paired with a CSS-composed "EquineSync" wordmark — "Sync" in Smoky Lilac.
  *
  * API preserved from the previous placeholder: `size`, `withText`, `onNavy`.
- * Added (additive, optional): `variant` ('horizontal' | 'icon'), `tone` ('dark' | 'light').
+ * Added (additive, optional): `variant` ('horizontal' | 'stacked' | 'icon'), `tone` ('dark' | 'light').
+ *
+ * `align` applies to 'stacked' only and centres the lockup for the landing
+ * footer and the signup wizard; it defaults to 'start' so the landing header
+ * is unchanged.
+ *
+ * 'stacked' is the Primary Logo of the brand guide's Logo Usage System: the
+ * horse mark with the wordmark beneath it and the tagline beneath that, for
+ * the website hero. 'horizontal' remains the Secondary Compact Lockup used by
+ * dashboard nav, mobile headers and footers, and is unchanged.
  */
 export const Logo = ({
   size = 36,
   withText = true,
   onNavy = false,
   variant = "horizontal",
+  align = "start",
   tone,
   linkTo = "/",
   wordmarkSize,
@@ -41,6 +51,8 @@ export const Logo = ({
   const iconSrc = variant === "icon"
     ? (dark ? horseFrostSquare : horseDarkSquare)
     : (dark ? horseFrost : horseDark);
+
+  const stacked = variant === "stacked";
 
   const iconEl = (
     <img
@@ -72,7 +84,7 @@ export const Logo = ({
   return (
     <Wrapper
       {...wrapperProps}
-      className={`es-logo ${constrained ? "es-logo--constrained" : ""} group/logo flex items-center gap-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-lavenderSoft/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent`}
+      className={`es-logo ${constrained ? "es-logo--constrained" : ""} group/logo flex ${stacked ? `flex-col gap-2 ${align === "center" ? "items-center text-center" : "items-start"}` : "items-center gap-3"} focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-lavenderSoft/70 focus-visible:ring-offset-2 focus-visible:ring-offset-transparent`}
       style={typeStyle}
       data-testid={linkTo ? "logo-home-link" : "logo"}
     >

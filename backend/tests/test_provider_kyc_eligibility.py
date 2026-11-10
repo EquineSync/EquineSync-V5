@@ -101,6 +101,10 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
             if not any(_matches(doc, c) for c in expected):
                 return False
             continue
+        if key == "$and":
+            if not all(_matches(doc, c) for c in expected):
+                return False
+            continue
         if not _match_value(_get(doc, key), expected):
             return False
     return True
@@ -109,6 +113,10 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
 class _Cursor:
     def __init__(self, rows):
         self.rows = rows
+
+    def limit(self, count):
+        self.rows = self.rows[:count]
+        return self
 
     def sort(self, field, direction=1):
         self.rows.sort(key=lambda r: str(_get(r, field) or ""), reverse=direction < 0)
@@ -134,10 +142,13 @@ class _Coll:
         self.indexes[name] = {"key": keys, **options}
         return name
 
+    async def count_documents(self, query):
+        return len(self.find(query).rows)
+
     def find(self, query=None, projection=None):
         return _Cursor([r for r in self.rows if _matches(r, query or {})])
 
-    async def find_one(self, query, projection=None):
+    async def find_one(self, query, projection=None, **_options):   # sort= etc. accepted and ignored
         for r in self.rows:
             if _matches(r, query or {}):
                 return copy.deepcopy(r)

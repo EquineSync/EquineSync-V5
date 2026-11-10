@@ -157,8 +157,8 @@ def test_ai_work_candidates_include_voice_work_ticket_candidates():
 def test_status_pill_forwards_test_hook_props():
     source = PRIMITIVES.read_text()
 
-    assert 'dot = false, ...rest' in source
-    assert '<span className={`pill ${map[tone]}`} {...rest}>' in source
+    assert 'dot, surface, ...rest }' in source
+    assert '<span className={`status-label${backing}`} data-tone={known} {...rest}>' in source
 
 
 def test_ai_reviewer_structured_review_sections_have_stable_test_ids():

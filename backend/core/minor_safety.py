@@ -9,7 +9,8 @@ from __future__ import annotations
 from datetime import date, datetime, timezone
 import hashlib
 import json
-from typing import Any, Dict, Iterable, Optional
+import os
+from typing import Any, Dict, Iterable, Mapping, Optional
 
 
 STUDENT_PROFILE_COLLECTION = "student_profiles"
@@ -59,6 +60,24 @@ WORKFLOW_DECISIONS = {
 }
 
 UNDER_13_POLICY_PARENT_MANAGED_ONLY = "parent_managed_only"
+
+# Founder, 9 Nov 2026 (item 14): the under-13 rule is about creating a profile of the child's own. A guardian may
+# record any age under 18 for their child, and barn management or a trainer may record a rider as under 13; the
+# child then exists only inside their guardian's management, never with a login of their own. Behind
+# IDENTITY_FEATURES=under_13_guardian_profiles, off: while it is off the 6 Sep 2026 rule below stands unchanged.
+IDENTITY_FEATURES_ENV = "IDENTITY_FEATURES"
+UNDER_13_GUARDIAN_PROFILES = "under_13_guardian_profiles"
+
+
+# A stored "under 13" that came from a recorded date (switch on): it ages with the date to 13 to 17, where a typed
+# or imported "under 13" stays the stricter value as before. Adulthood still goes through its own case.
+AGE_BASIS_FIELD = "minor_status_basis"
+AGE_BASIS_BIRTHDATE = "birthdate"
+
+
+def under_13_guardian_profiles_enabled(env: Optional[Mapping[str, str]] = None) -> bool:
+    raw = (env if env is not None else os.environ).get(IDENTITY_FEATURES_ENV) or ""
+    return UNDER_13_GUARDIAN_PROFILES in {part.strip().lower() for part in raw.split(",") if part.strip()}
 
 WORKFLOW_INDEPENDENT_LOGIN = "independent_login"
 WORKFLOW_LESSON_READY = "lesson_ready"
@@ -252,6 +271,11 @@ def minor_status_for_student(student: Dict[str, Any], *, as_of: Optional[date] =
         from_birthdate = minor_status_from_birthdate(student.get("birthdate"), as_of=as_of)
         if explicit == MINOR_STATUS_UNKNOWN:
             return from_birthdate
+        if (explicit == MINOR_STATUS_UNDER_13 and student.get(AGE_BASIS_FIELD) == AGE_BASIS_BIRTHDATE
+                and from_birthdate in (MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_ADULT)):
+            # Founder, 9 Nov 2026: 13 and over may have their own profile, so an under-13 written from this date
+            # is 13 to 17 once the date says so (never adult here: the adulthood case moves a minor to adult).
+            explicit = MINOR_STATUS_MINOR_13_TO_17
         # Fail closed on conflicts: use the more restrictive classification so
         # a stale/manual `minor_status="adult"` cannot bypass a minor birthdate.
         return max(
@@ -297,6 +321,8 @@ def can_create_independent_student_account(
 ACCOUNT_CREATION_ALLOW = "allow"
 ACCOUNT_CREATION_BLOCKED_UNDER_13 = "blocked_under_13"
 ACCOUNT_CREATION_GUARDIAN_MUST_INITIATE = "guardian_must_initiate"
+UNDER_13_NO_ACCOUNT = ("EquineSync does not create accounts for riders under 13. "
+                       "A parent or guardian manages their child's profile.")
 
 
 def account_creation_decision(minor_status: Any) -> Dict[str, str]:
@@ -313,10 +339,13 @@ def account_creation_decision(minor_status: Any) -> Dict[str, str]:
     """
     status = normalize_minor_status(minor_status)
     if status == MINOR_STATUS_UNDER_13:
+        # With IDENTITY_FEATURES=under_13_guardian_profiles (founder, 9 Nov 2026) the block is the same; only the
+        # words change, since a guardian-managed profile for the child may then exist.
         return {
             "decision": "block",
             "reason_code": ACCOUNT_CREATION_BLOCKED_UNDER_13,
-            "message": "EquineSync does not create accounts or profiles for riders under 13.",
+            "message": UNDER_13_NO_ACCOUNT if under_13_guardian_profiles_enabled()
+            else "EquineSync does not create accounts or profiles for riders under 13.",
         }
     if status in (MINOR_STATUS_MINOR_13_TO_17, MINOR_STATUS_UNKNOWN):
         return {
@@ -540,6 +569,33 @@ def _legacy_link_barn_proven(link: Dict[str, Any], *, student: Dict[str, Any], b
 def guardian_link_barn_proven(link: Dict[str, Any], *, student: Dict[str, Any], barn_id: str) -> bool:
     """Public wrapper for the central legacy Guardian-link barn provenance rule."""
     return _legacy_link_barn_proven(link, student=student, barn_id=barn_id)
+
+
+def guardian_link_stands(link: Dict[str, Any], *, student: Dict[str, Any], required_scope: Optional[str] = None,
+                         as_of: Optional[datetime] = None) -> bool:
+    """A guardian link that still gives its guardian a say for this student, outside any one workflow (lead, 1 Nov
+    2026: reads and acts refuse any link that is not fully valid, fail closed). It passes the central link checks
+    (barn provenance, active, not expired, suspended or disputed, a guardian named), carries authority, and restricts
+    nothing: any restricted scope or workflow refuses it, whatever is asked, because a restriction's reach outside its
+    own workflow is not known here. With ``required_scope`` the link must also grant that scope. An expiry that cannot
+    be read refuses it too."""
+    scope = (required_scope or "").strip().upper() or None  # "" or a lower-case name never skips a check
+    now = as_of or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    if link.get("expires_at") not in (None, "") and _parse_instant(link.get("expires_at")) is None:
+        return False
+    try:
+        if _link_failure_reason(link, student=student, barn_id=str(student.get("barn_id") or ""), workflow="",
+                                required_scope=scope or "", as_of=now):
+            return False
+        if not _clean_scope_set(link.get("authority_scopes")):
+            return False
+        if _clean_scope_set(link.get("restricted_scopes")) or _clean_id_list(link.get("restricted_workflows")):
+            return False
+    except (TypeError, ValueError, AttributeError):  # a malformed link row is refused, not a server error
+        return False
+    return True
 
 
 def _public_code_for_workflow(workflow: str, internal_reason: str) -> str:
@@ -1135,3 +1191,68 @@ async def ensure_guardian_minor_safeguarding_indexes(db) -> None:
         [("barn_id", 1), ("guardian_user_id", 1), ("workflow", 1), ("status", 1)],
         name="gwc_barn_guardian_workflow_status",
     )
+    # Last, so they never keep an index above from being created: a minor's own account by its student profile, and
+    # owner records by id and by the person fields that name a minor (the guardian lookups behind the owner horse
+    # lists and owner-portal feeds, care_item_instructions.guardian_horse_ids and owner_side_basis, B7-5). Sparse,
+    # as most users and records carry none of these fields.
+    await _ensure_lookup_index(db.users, "student_profile_id", "users_student_profile_id")
+    for field in ("id", "user_id", "owner_user_id", "linked_user_id", "user_ids"):
+        await _ensure_lookup_index(db.owners, field, f"owners_{field}")
+    # A young rider's own rider profile and their guardian's minor-rider intake, read by owner when names are withheld
+    # (core/ai_minor_names). These are core/recovery_profiles SPECS role_profile_rider and role_profile_guardian.
+    await _ensure_recovery_owner_index(db.rider_profiles, "user_id")
+    await _ensure_recovery_owner_index(db.guardian_minor_rider_profiles, "guardian_user_id")
+
+
+_INDEX_EXISTS_CODES = {85, 86}  # IndexOptionsConflict, IndexKeySpecsConflict
+_DUPLICATE_KEY = 11000
+
+
+async def _ensure_recovery_owner_index(collection, owner_key: str) -> None:
+    """The one-profile-per-owner index the profile save path makes on its first save (core/recovery_profiles.py),
+    made here at startup with the same key, options and name, so each call is a no-op for the other. (An identical
+    unique index under another name, or this name on another key or options, would make the save path's call fail;
+    a plain or sparse index on the key would not.) Nothing here stops startup: an equivalent index, a name taken by
+    another index, or legacy duplicate or missing owner keys (which the save path already refuses) is logged, and the
+    lookup is then served by that index or stays unindexed."""
+    import logging
+    from pymongo.errors import OperationFailure
+    try:
+        await collection.create_index([(owner_key, 1)], unique=True, name="recovery_profile_owner")
+    except OperationFailure as exc:
+        log = logging.getLogger(__name__)
+        code = getattr(exc, "code", None)
+        existing = (await collection.index_information()).get("recovery_profile_owner") if code == 86 else None
+        if code == 86 and existing is not None and list(existing.get("key") or []) != [(owner_key, 1)]:
+            # Our name holds an index on another key: the lookup is not indexed, and every first save will fail.
+            log.error("recovery_profile_owner on %s is on %s, not %s: this lookup is not indexed; drop or rename it",
+                      collection.name, existing.get("key"), owner_key)
+        elif code in _INDEX_EXISTS_CODES:
+            log.info("recovery_profile_owner on %s.%s: an equivalent index on that key or name already exists (code %s)",
+                     collection.name, owner_key, code)
+        elif code == _DUPLICATE_KEY:
+            log.error("recovery_profile_owner on %s.%s not created: duplicate or missing owner keys; the lookup is "
+                      "unindexed until those profiles are merged or fixed", collection.name, owner_key)
+        else:
+            raise
+
+
+async def _ensure_lookup_index(collection, field: str, name: str) -> None:
+    """A lookup index that may already exist under another name or options (an index an operator or the database
+    advisor made): that index serves the lookup, so the conflict is logged and startup carries on."""
+    import logging
+    from pymongo.errors import OperationFailure
+    try:
+        await collection.create_index(field, name=name, sparse=True)
+    except OperationFailure as exc:
+        if getattr(exc, "code", None) not in _INDEX_EXISTS_CODES:
+            raise
+        log = logging.getLogger(__name__)
+        existing = (await collection.index_information()).get(name)
+        if exc.code == 86 and existing is not None and list(existing.get("key") or []) != [(field, 1)]:
+            # Our name holds an index on another key: the lookup is not indexed. Say so loudly, but do not stop
+            # startup over a missing lookup index (lead, 2 Nov 2026).
+            log.error("index %s is taken by an index on %s, not %s: this lookup is not indexed; drop or rename it",
+                      name, existing.get("key"), field)
+            return
+        log.info("index %s: an equivalent index on %s already exists (code %s)", name, field, exc.code)

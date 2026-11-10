@@ -1,0 +1,232 @@
+"""Who reads an owner update in the app when a horse's owner is a minor (founder C47, design row 13; lead
+rulings 3 Nov 2026). Behind ``COMMS_FEATURES=minor_sender_policy``: with it off, nothing here changes a read.
+
+- **Guardians read.** A guardian whose own link to a minor owner (or lessee) stands, with the COMMUNICATION
+  scope, reads that horse's published owner-facing care updates and the training updates published to the minor.
+  These are the rows messaging uses: core.minor_communication.resolve_minor_recipients, then
+  care_item_instructions.guardian_stands_for_minor. Their view names the child, first name only ("For Tia: ...").
+  A guardian never reads more than the child could: care updates only for a minor whose own role is horse_owner
+  (the care owner view's rule), training updates only for a minor who owns the horse.
+- **A minor does not read an ineligible author.** A minor reader (13 to 17, under 13 or unknown age, as the
+  recipient rules class them) does not read an update whose author may not message minors
+  (core.minor_sender_policy.eligible_to_message_minors).
+  - The answer is stamped on the update at publish (``author_may_reach_minors``: the owner-update publish and
+    approve routes, a care-plan change told to owners, a training update). Owners and guardians never see it.
+  - An older update with no stamp is decided at read time from the author's current standing, once per author
+    per request. A missing stamp is never taken as eligible.
+  - Each read that hides any leaves one ids-free audit row with the count, so the switch-on read can size it.
+"""
+from __future__ import annotations
+
+from typing import Any, Dict, Iterable, List, Optional, Tuple
+
+STAMP = "author_may_reach_minors"
+_LINK_CAP = 200
+
+
+def in_effect() -> bool:
+    from core.minor_sender_policy import in_effect as on  # call time: harnesses stub core modules
+    return on()
+
+
+async def _eligible(db, barn_id: Optional[str], author_id: Any) -> bool:
+    if not author_id:
+        return False
+    from core import minor_sender_policy
+    return await minor_sender_policy.eligible_to_message_minors(db, barn_id, {"id": str(author_id)})
+
+
+async def stamp(db, barn_id: Optional[str], author_id: Any) -> Dict[str, bool]:
+    """The publish-time stamp, whether or not C47 is on (it must hold once it is). A failed read leaves the update
+    unstamped, to be decided when it is read; publishing is never refused for it."""
+    try:
+        return {STAMP: await _eligible(db, barn_id, author_id)}
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+async def is_minor_reader(db, user: Dict[str, Any]) -> bool:
+    from core.minor_communication import resolve_minor_recipients
+    uid = str(user.get("id") or "")
+    if not uid:
+        return False
+    return bool(await resolve_minor_recipients(db, barn_id=str(user.get("barn_id") or "primary"), user_ids=[uid]))
+
+
+async def visible_to_minor(db, docs: Iterable[Dict[str, Any]], *, author_field: str, kind: str,
+                           barn_id: Optional[str]) -> List[Dict[str, Any]]:
+    """The updates a minor reader may read: their author may message minors (stamped, else decided now and
+    cached per author for this call; a failed read hides the update). Hidden ones are counted, never named.
+
+    The audit counts reads, not updates or summaries: the same hidden update counts again on each read, and the
+    AI weekly summary (kind ``ai_week``) rebuilds its sources on context, prepare and every re-read, so its totals
+    run above the number of distinct summaries."""
+    cache: Dict[Tuple[Any, Any], bool] = {}
+    kept: List[Dict[str, Any]] = []
+    hidden = 0
+    for doc in docs:
+        ok = doc.get(STAMP)
+        if ok is None:
+            key = (doc.get("barn_id"), doc.get(author_field))
+            if key not in cache:
+                try:
+                    cache[key] = await _eligible(db, key[0], key[1])
+                except Exception:  # noqa: BLE001 - fail closed: the update is hidden
+                    cache[key] = False
+            ok = cache[key]
+        if ok is True:
+            kept.append(doc)
+        else:
+            hidden += 1
+    if hidden:
+        from core import audit
+        await audit.record(action="minor_communication.owner_update_hidden", user=None, request=None, barn_id=barn_id,
+                           resource_type="owner_update", resource_id=None,
+                           metadata={"kind": kind, "hidden": hidden, "shown": len(kept)}, _db=db)
+    return kept
+
+
+
+async def email_audience(db, doc: Dict[str, Any], audience: List[str], *, author_field: str, care: bool) -> List[str]:
+    """The same rule for who is told about an update by email, digest or bell (core/owner_update_email; lead, 3 Nov).
+    A minor reader to whom this update is hidden is not told, and their guardians are told in their place exactly
+    where the app shows it to them (``guardian_horses``: a standing COMMUNICATION link, the guardian's own barn, and
+    for care a ward whose role is horse_owner). A minor it is not hidden from stays: the delivery rules already copy
+    their guardians (or reach them instead), so nobody is told twice. Unchanged with C47 off."""
+    if not in_effect() or not audience:
+        return audience
+    ok = doc.get(STAMP)
+    if ok is True:      # most updates: nothing is hidden, so no reader is looked up
+        return audience
+    from core.minor_communication import resolve_minor_recipients
+    resolved = await resolve_minor_recipients(db, barn_id=str(doc.get("barn_id") or "primary"), user_ids=audience)
+    if not resolved:
+        return audience
+    if ok is None:
+        try:
+            ok = await _eligible(db, doc.get("barn_id"), doc.get(author_field))
+        except Exception:  # noqa: BLE001 - fail closed: the update is hidden from the minor
+            ok = False
+    if ok is True:
+        return audience
+    hidden = {item["user_id"] for item in resolved}
+    candidates = sorted({str(g) for item in resolved for g in item.get("guardian_user_ids") or []} - hidden)
+    guardians = set()
+    for gid in candidates:
+        guardian = await db.users.find_one({"id": gid}, {"_id": 0})
+        wards = (await guardian_horses(db, guardian, care=care)).get(doc.get("horse_id"), []) if guardian else []
+        if any(uid in hidden for uid, _name in wards):   # the app shows it to them for one of the hidden minors
+            guardians.add(gid)
+    return sorted((set(audience) - hidden) | guardians)
+
+
+async def _first_name(db, user_id: str) -> str:
+    row = await db.users.find_one({"id": user_id}, {"_id": 0, "full_name": 1, "name": 1})
+    name = str((row or {}).get("full_name") or (row or {}).get("name") or "").strip()
+    return name.split()[0] if name else "your rider"
+
+
+
+def _recorded_adult(account: Dict[str, Any]) -> bool:
+    from core import minor_safety
+    if minor_safety.normalize_minor_status(account.get("minor_status")) == minor_safety.MINOR_STATUS_ADULT:
+        return True
+    return bool(account.get("birthdate")) and minor_safety.minor_status_from_birthdate(
+        account["birthdate"]) == minor_safety.MINOR_STATUS_ADULT
+
+async def guardian_minors(db, reader: Dict[str, Any]) -> Dict[str, str]:
+    """The minors this reader stands for with the COMMUNICATION scope: minor user id -> first name. A minor is found
+    through the linked profile, an account naming it, or a rider row carrying it (the places the recipient rules read
+    a minor from); the rules then decide."""
+    from core import minor_safety
+    from core.care_item_instructions import guardian_stands_for_minor
+    from core.minor_communication import _RIDER_USER_FIELDS, _STUDENT_USER_FIELDS, resolve_minor_recipients
+    rid = str(reader.get("id") or "")
+    if not rid:
+        return {}
+    links = await db[minor_safety.GUARDIAN_LINK_COLLECTION].find(
+        {"guardian_user_id": rid}, {"_id": 0, "student_profile_id": 1}).to_list(_LINK_CAP)
+    sids = sorted({str(link["student_profile_id"]) for link in links if link.get("student_profile_id")})
+    if not sids:
+        return {}
+    candidates = set()
+    for profile in await db[minor_safety.STUDENT_PROFILE_COLLECTION].find({"id": {"$in": sids}}, {"_id": 0}).to_list(len(sids)):
+        candidates.update(str(profile[f]) for f in _STUDENT_USER_FIELDS if profile.get(f))
+    for row in await db.users.find({"student_profile_id": {"$in": sids}}, {"_id": 0, "id": 1}).to_list(len(sids) * 2):
+        candidates.add(str(row["id"]))
+    rider_only = set()
+    riders = getattr(db, "riders", None)
+    if riders is not None:   # C47 row 13 follow-up: a minor linked to the profile only through a rider row
+        for row in await riders.find({"student_profile_id": {"$in": sids}},
+                                     {"_id": 0, **{f: 1 for f in _RIDER_USER_FIELDS}}).to_list(_LINK_CAP):
+            rider_only.update(str(row[f]) for f in _RIDER_USER_FIELDS if row.get(f))
+        rider_only -= candidates
+    candidates = (candidates | rider_only) - {rid}
+    if candidates:           # accounts only: a rider row's own id is not one
+        accounts = {str(u["id"]): u for u in await db.users.find(
+            {"id": {"$in": sorted(candidates)}}, {"_id": 0, "id": 1, "student_profile_id": 1, "minor_status": 1,
+                                                  "birthdate": 1}).to_list(len(candidates))}
+        # Lead, 3 Nov: a rider row alone never makes someone a ward who has a student profile of their own or is
+        # recorded as an adult (a mis-keyed imported or legacy row fails toward privacy).
+        own = set()
+        if rider_only:
+            for profile in await db[minor_safety.STUDENT_PROFILE_COLLECTION].find(
+                    {"$or": [{f: {"$in": sorted(rider_only)}} for f in _STUDENT_USER_FIELDS]}, {"_id": 0}).to_list(_LINK_CAP):
+                own.update(str(profile[f]) for f in _STUDENT_USER_FIELDS if profile.get(f))
+        candidates = {uid for uid, account in accounts.items()
+                      if uid not in rider_only or not (account.get("student_profile_id") or uid in own or _recorded_adult(account))}
+    out: Dict[str, str] = {}
+    for item in await resolve_minor_recipients(db, barn_id=str(reader.get("barn_id") or "primary"), user_ids=sorted(candidates)):
+        if rid in (item.get("guardian_user_ids") or []) and await guardian_stands_for_minor(
+                db, rid, item, scope=minor_safety.AUTHORITY_SCOPE_COMMUNICATION):
+            out[item["user_id"]] = await _first_name(db, item["user_id"])
+    return out
+
+
+async def guardian_horses(db, reader: Dict[str, Any], *, care: bool = True) -> Dict[str, List[Tuple[str, str]]]:
+    """Horses in the reader's barn whose owner (or, for care, lessee) is a minor they stand for: horse id ->
+    [(minor id, first name)], every such minor. A guardian never reads more than the child could: for care updates,
+    whose owner view is a horse_owner's, only a minor whose own role is horse_owner counts; training updates go to
+    owners only (core.training_programs.owner_ids_of), so leases do not count there. Empty with C47 off."""
+    if not in_effect():
+        return {}
+    minors = await guardian_minors(db, reader)
+    if not minors:
+        return {}
+    from core import leasee_grants as fd08
+    from core.tenancy import barn_filter
+    ids: List[str] = []
+    leased: Dict[str, List[str]] = {}
+    for uid in sorted(minors):
+        minor_user = await db.users.find_one({"id": uid}, {"_id": 0})
+        if not minor_user or (care and str(minor_user.get("role") or "").strip().lower() != "horse_owner"):
+            continue
+        ids.append(uid)
+        leased[uid] = await fd08.leased_horse_ids(db, minor_user) if care else []
+    if not ids:
+        return {}
+    clauses: List[Dict[str, Any]] = [{f: {"$in": ids}} for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS]
+    every_leased = sorted({h for hs in leased.values() for h in hs})
+    if every_leased:
+        clauses.append(fd08.lessee_ids_clause(every_leased))
+    horses = await db.horses.find(barn_filter(reader, {"$or": clauses}), {"_id": 0}).to_list(500)
+    out: Dict[str, List[Tuple[str, str]]] = {}
+    for horse in horses:
+        owners = {horse.get(f) for f in fd08.OWNER_FIELDS} | {v for f in fd08.OWNER_LIST_FIELDS for v in horse.get(f) or []}
+        wards = [(uid, minors[uid]) for uid in ids if uid in owners or horse["id"] in leased[uid]]
+        if wards:
+            out[horse["id"]] = wards
+    return out
+
+
+def owner_view(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """An update as an owner or guardian reads it: without the stamp (whether an author may message minors is
+    not theirs to see)."""
+    return {k: v for k, v in doc.items() if k != STAMP}
+
+
+def for_child(doc: Dict[str, Any], wards: List[Tuple[str, str]], field: str) -> Dict[str, Any]:
+    """A guardian's view of an update: the child (or children) named, first name only."""
+    names = [name for _uid, name in wards]
+    label = names[0] if len(names) == 1 else ", ".join(names[:-1]) + " and " + names[-1]
+    return {**owner_view(doc), "for_child": label, field: f"For {label}: {doc.get(field) or ''}"}

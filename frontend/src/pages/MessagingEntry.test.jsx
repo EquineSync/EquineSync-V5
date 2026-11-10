@@ -5,6 +5,7 @@ jest.mock("../context/AuthContext", () => ({ useAuth: () => ({ user: { role: moc
 jest.mock("./Messaging", () => () => <div>Staff composer</div>);
 jest.mock("./ParticipantInbox", () => () => <div>Participant conversations</div>);
 jest.mock("./Forbidden", () => () => <div>Forbidden</div>);
+jest.mock("./Broadcasts", () => ({ BroadcastsLink: () => null }));
 import MessagingEntry from "./MessagingEntry";
 import { getRoleNavigation } from "../lib/roleNavigation";
 test.each(["horse_owner","parent","rider"])("%s gets separate participant page, never staff composer", role => { mockRole=role;render(<MessagingEntry/>);expect(screen.getByText("Participant conversations")).toBeVisible();expect(screen.queryByText("Staff composer")).toBeNull(); });

@@ -1,0 +1,176 @@
+{
+ "acknowledged": {
+  "capabilities": {
+   "acknowledge": true,
+   "download_attachments": false,
+   "reply": true
+  },
+  "context": {
+   "barn_id": "barn-a",
+   "label": "Cedar Barn"
+  },
+  "context_version": "1fee9a7ad8ee488484de9d70d8e327797074e02deeda80b95dde6670f936fec9",
+  "conversation_id": "msg-8ff1450a",
+  "lineage_kind": "legacy_message_root",
+  "messages": [
+   {
+    "attachments": [],
+    "author": {
+     "is_self": false,
+     "name": "Trainer-1"
+    },
+    "body": "Lesson moves to 11am.",
+    "correction": {
+     "acknowledged": true,
+     "corrected_at": "2026-11-04T05:25:08.734377+00:00",
+     "version": 2,
+     "versions": [
+      {
+       "at": "2026-11-04T05:25:08.258871+00:00",
+       "body": "Lesson moves to 10am.",
+       "reason": null,
+       "version": 1
+      },
+      {
+       "at": "2026-11-04T05:25:08.734377+00:00",
+       "body": "Lesson moves to 11am.",
+       "reason": "Wrong time",
+       "version": 2
+      }
+     ]
+    },
+    "created_at": "2026-11-04T05:25:08.258871+00:00",
+    "id": "msg-8ff1450a",
+    "state": "stored",
+    "subject": "Saturday lesson"
+   }
+  ],
+  "participants": [
+   {
+    "is_self": true,
+    "name": "Owner-1"
+   },
+   {
+    "is_self": false,
+    "name": "Trainer-1"
+   }
+  ],
+  "root_message_id": "msg-8ff1450a"
+ },
+ "author": {
+  "capabilities": {
+   "acknowledge": false,
+   "download_attachments": false,
+   "reply": true
+  },
+  "context": {
+   "barn_id": "barn-a",
+   "label": "Cedar Barn"
+  },
+  "context_version": "04fcac45e15e4a2a7ec702ff820ea94e5cf0b224c143d0117338af1307d537ca",
+  "conversation_id": "msg-ecf38809",
+  "lineage_kind": "legacy_message_root",
+  "messages": [
+   {
+    "attachments": [],
+    "author": {
+     "is_self": true,
+     "name": "Owner-1"
+    },
+    "body": "Lesson moves to 11am.",
+    "correction": {
+     "acknowledged": false,
+     "corrected_at": "2026-11-04T05:25:09.741200+00:00",
+     "version": 2,
+     "versions": [
+      {
+       "at": "2026-11-04T05:25:09.555120+00:00",
+       "body": "Lesson moves to 10am.",
+       "reason": null,
+       "version": 1
+      },
+      {
+       "at": "2026-11-04T05:25:09.741200+00:00",
+       "body": "Lesson moves to 11am.",
+       "reason": null,
+       "version": 2
+      }
+     ]
+    },
+    "created_at": "2026-11-04T05:25:09.555120+00:00",
+    "id": "msg-ecf38809",
+    "state": "stored",
+    "subject": "Saturday lesson"
+   }
+  ],
+  "participants": [
+   {
+    "is_self": true,
+    "name": "Owner-1"
+   },
+   {
+    "is_self": false,
+    "name": "Trainer-1"
+   }
+  ],
+  "root_message_id": "msg-ecf38809"
+ },
+ "corrected": {
+  "capabilities": {
+   "acknowledge": true,
+   "download_attachments": false,
+   "reply": true
+  },
+  "context": {
+   "barn_id": "barn-a",
+   "label": "Cedar Barn"
+  },
+  "context_version": "1fee9a7ad8ee488484de9d70d8e327797074e02deeda80b95dde6670f936fec9",
+  "conversation_id": "msg-8ff1450a",
+  "lineage_kind": "legacy_message_root",
+  "messages": [
+   {
+    "attachments": [],
+    "author": {
+     "is_self": false,
+     "name": "Trainer-1"
+    },
+    "body": "Lesson moves to 11am.",
+    "correction": {
+     "acknowledged": false,
+     "corrected_at": "2026-11-04T05:25:08.734377+00:00",
+     "version": 2,
+     "versions": [
+      {
+       "at": "2026-11-04T05:25:08.258871+00:00",
+       "body": "Lesson moves to 10am.",
+       "reason": null,
+       "version": 1
+      },
+      {
+       "at": "2026-11-04T05:25:08.734377+00:00",
+       "body": "Lesson moves to 11am.",
+       "reason": "Wrong time",
+       "version": 2
+      }
+     ]
+    },
+    "created_at": "2026-11-04T05:25:08.258871+00:00",
+    "id": "msg-8ff1450a",
+    "state": "stored",
+    "subject": "Saturday lesson"
+   }
+  ],
+  "participants": [
+   {
+    "is_self": true,
+    "name": "Owner-1"
+   },
+   {
+    "is_self": false,
+    "name": "Trainer-1"
+   }
+  ],
+  "root_message_id": "msg-8ff1450a"
+ }
+}

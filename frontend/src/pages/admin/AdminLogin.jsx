@@ -156,7 +156,7 @@ export default function AdminLogin() {
   };
 
   const inputClass =
-    "mt-2 w-full rounded-lg bg-equinesync-graphite/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-frost placeholder-equinesync-frost/30 focus:outline-none focus:border-equinesync-lilac/40";
+    "mt-2 w-full rounded-lg bg-equinesync-graphite/60 border border-white/10 px-3.5 py-2.5 text-[14px] text-equinesync-frost placeholder-equinesync-frost/55 focus:outline-none focus:border-equinesync-lilac/40";
 
   return (
     <div
@@ -174,7 +174,8 @@ export default function AdminLogin() {
           <div className="mt-5 text-[10px] tracking-[0.36em] text-equinesync-lilac">
             EquineSync
           </div>
-          <h1 className="mt-2 font-display text-3xl tracking-tight font-light">
+          {/* Its own colour: the global h1 rule sets --ink (dark), which measured 1.08:1 on this graphite page. */}
+          <h1 className="mt-2 font-display text-3xl tracking-tight font-medium text-equinesync-frost">
             Admin Portal
           </h1>
           <p className="mt-3 text-[13px] text-equinesync-frost/60 max-w-sm mx-auto">
@@ -295,7 +296,7 @@ export default function AdminLogin() {
           </button>
         </form>
 
-        <div className="mt-6 text-center text-[11.5px] tracking-wide text-equinesync-frost/45">
+        <div className="mt-6 text-center text-[11.5px] tracking-wide text-equinesync-frost/60">
           Not a platform admin?{" "}
           <a
             href="/login"

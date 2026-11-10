@@ -119,6 +119,7 @@ class _FakeDB:
              "date": "2026-09-15", "cancelled": True, "status": "cancelled"},
         ])
         self.lesson_training_events = _Collection([])
+        self.owners = _Collection([])
         self.owner_updates = _Collection([
             {"id": "ou-1", "barn_id": "barn-1", "horse_id": "horse-1", "kind": "training",
              "body": "Narrative update from Owner Updates", "owner_facing": True},
@@ -126,7 +127,9 @@ class _FakeDB:
         for name in ("users", "horse_care_profiles", "horse_owner_visibility_policy", "horse_equipment",
                      "horse_provider_assignments", "medications", "medication_logs", "vet_records",
                      "injuries", "wellness", "horse_ledger_alerts", "service_requests", "lessons",
-                     "training_plans", "riders", "student_profiles"):
+                     "training_plans", "riders", "student_profiles",
+                     # read by the owner summary's care_state (FF-11-R006)
+                     "task_events", "task_completions", "horse_daily_check_logs", "horse_provider_visit_entries"):
             setattr(self, name, _Collection([]))
 
     def __getitem__(self, name):

@@ -160,17 +160,28 @@ def test_a_grant_is_usable_only_after_its_opening_is_audited(on, audit_rows, mon
         seen = {}
 
         async def unavailable_while_pending(**kwargs):
+            action = kwargs.get("action") or ""
+            if action.startswith("admin.assist.read."):
+                # The read below records its outcome first (founder 14i). Accept that row and keep
+                # what it says, so a pending grant that wrongly unlocked would show as "success".
+                seen.setdefault("assist_rows", []).append((kwargs.get("outcome"), kwargs.get("status_code")))
+                return {}
             # While the audit write is in flight the grant exists but unlocks nothing.
             seen["status"] = (await db.break_glass_grants.find_one({"barn_id": "barn-2"}))["status"]
-            seen["read"] = (await _call(db, SA, "GET", _q("/api/admin/portal/assist/facilities/barn-2"))).status_code
-            raise AuditUnavailable(kwargs.get("action") or "")
+            read = await _call(db, SA, "GET", _q("/api/admin/portal/assist/facilities/barn-2"))
+            seen["read"] = read.status_code
+            seen["disclosed"] = "members" in read.text or "horse_count" in read.text
+            raise AuditUnavailable(action)
         monkeypatch.setattr("core.audit.record_required", unavailable_while_pending)
         r = await _open(db, barn="barn-2")
         assert r.status_code == 503, r.text
-        assert seen == {"status": "pending_audit", "read": 403}
+        # Not unlocked: refused with 403, its refusal recorded first, and nothing read through the grant.
+        assert seen == {"status": "pending_audit", "read": 403, "disclosed": False,
+                        "assist_rows": [("denied", 403)]}
         stored = await db.break_glass_grants.find_one({"barn_id": "barn-2"})
         assert stored["status"] == "closed" and stored["closed_reason"] == "open_not_audited"
         assert "open_key" not in stored and stored["notice_skipped"] == "never_active"
+        assert not stored.get("reads"), "the pending grant unlocked a read"
         assert await db.notifications.count_documents({"event_id": stored["id"]}) == 0, "nothing was read"
     run_db(check)
 
@@ -287,7 +298,7 @@ def test_the_recorded_owner_and_member_managers_are_told_and_an_empty_barn_is_ma
         await db.users.insert_many([{"id": "rec-own", "barn_id": "barn-elsewhere", "role": "rider"},
                                     {"id": "mem-mgr", "barn_id": "barn-elsewhere", "role": "rider"}])
         await db.account_memberships.insert_one({"user_id": "mem-mgr", "barn_id": "barn-3", "role": "barn_manager",
-                                                 "membership_status": "active"})
+                                                 "membership_status": "active", "account_type": "facility"})
         grant = (await _open(db, barn="barn-3")).json()
         await _call(db, SA, "POST", f"/api/admin/break-glass/grants/{grant['id']}/close")
         told = await db.notifications.find({"event_id": grant["id"]}).to_list(10)
@@ -325,6 +336,11 @@ def test_closing_early_and_the_review_rules(on, audit_rows):
     run_db(check)
 
 
+from core.notification_links import link_for  # noqa: E402
+
+OVERDUE_LINK = "/admin/portal/emergency-access"
+
+
 def test_an_overdue_review_is_flagged_to_super_admins_once(on):
     async def check(db):
         await _seed(db)
@@ -335,6 +351,7 @@ def test_an_overdue_review_is_flagged_to_super_admins_once(on):
         assert (await bg.sweep(db))["overdue"] == 1
         assert (await bg.sweep(db))["overdue"] == 0
         flagged = await db.notifications.find({"event_type": "break_glass_review_overdue"}, {"_id": 0}).to_list(10)
+        assert flagged and all(link_for(n, SA)[0] == OVERDUE_LINK for n in flagged)   # the notice opens the screen
         assert [n["user_id"] for n in flagged] == ["sa-1"]
         listed = (await _call(db, SA, "GET", "/api/admin/break-glass/grants")).json()
         assert listed["count"] == 1 and "sid" not in listed["items"][0]
@@ -357,11 +374,11 @@ def test_a_notice_that_fails_part_way_is_completed_without_sending_twice(on, mon
     real = bg._store_notice
     calls = {"n": 0}
 
-    async def second_fails(db, grant_id, uid, summary, now):
+    async def second_fails(db, grant_id, uid, summary, now, *rest):
         calls["n"] += 1
         if calls["n"] == 2:
             raise RuntimeError("synthetic write failure")
-        await real(db, grant_id, uid, summary, now)
+        await real(db, grant_id, uid, summary, now, *rest)
     monkeypatch.setattr(bg, "_store_notice", second_fails)
 
     async def check(db):
@@ -406,10 +423,10 @@ def test_a_sweep_with_a_failing_notice_finishes_the_pass_and_reports_failure(on,
         first = (await _open(db)).json()
         real = bg._store_notice
 
-        async def barn_1_fails(db_, grant_id, uid, summary, now):
+        async def barn_1_fails(db_, grant_id, uid, summary, now, *rest):
             if grant_id == first["id"]:
                 raise RuntimeError("synthetic write failure")
-            await real(db_, grant_id, uid, summary, now)
+            await real(db_, grant_id, uid, summary, now, *rest)
         monkeypatch.setattr(bg, "_store_notice", barn_1_fails)
         await db.break_glass_grants.update_one({"id": first["id"]}, {"$set": {"status": "closed",
                                                                             "closed_reason": "expired"},
@@ -485,3 +502,11 @@ def test_a_second_open_is_refused_even_without_the_unique_index(on, monkeypatch)
         assert (await _open(db, barn="barn-2")).status_code == 409
         assert await db.break_glass_grants.count_documents({"operator_user_id": SA["id"]}) == 1
     run_db(check)
+
+
+def test_the_overdue_notices_link_is_a_route_the_portal_has():
+    from pathlib import Path
+    app = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "App.js").read_text()
+    portal = app[app.index('<Route path="/admin/portal" element={<AdminLayout />}>'):app.index('<Route path="/admin/portal/login"')]
+    assert OVERDUE_LINK.startswith("/admin/portal/")
+    assert f'<Route path="{OVERDUE_LINK.rsplit("/", 1)[1]}" element={{<AdminEmergencyAccess />}} />' in portal

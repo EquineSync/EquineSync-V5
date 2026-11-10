@@ -55,3 +55,98 @@ test("a pending invitation can be sent again or withdrawn; an accepted one canno
   expect(screen.queryByTestId("add-people-resend-i2")).not.toBeInTheDocument();
   expect(screen.getByRole("option", { name: "Groom" })).toBeInTheDocument();
 });
+
+// Barn owners have no Staff menu entry (their menu and home are pinned), so this is their way to /staff.
+test.each(["admin", "barn_owner", "barn_manager"])("%s gets a link to Staff", async (role) => {
+  mockUser = { id: "m1", role, barn_id:"barn" };
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(()=>expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  expect(screen.getByRole("link", { name: "Staff" })).toHaveAttribute("href", "/staff");
+});
+
+test("a trainer, who can open this page, gets no link to Staff", async () => {
+  mockUser = { id: "t1", role: "trainer", barn_id:"barn" };
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(()=>expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  expect(screen.queryByTestId("add-people-staff-link")).not.toBeInTheDocument();
+});
+
+test("a resend the server proves saved nothing frees the page, says why, and reads the version before the list", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id: "barn" };
+  const pending = { id: "inv1", email: "owner@example.com", full_name: "Owner", role: "horse_owner", status: "pending" };
+  const reads = [];
+  api.get.mockImplementation(async (url) => {
+    reads.push(url);
+    return { data: url.startsWith("/editor-sources/") ? { source_version: "v1" } : [pending] };
+  });
+  api.post.mockImplementation(async (url, b) => ({ data: { state: "rejected", request_id: b.request_id, adapter: "workspace_invite_action",
+    action: "resend", rejection_code: "module_action_not_applied", requires_source_review: true,
+    message: "Invitations changed. Review the current list before acting." } }));
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  const again = await screen.findByTestId("add-people-resend-inv1");
+  await waitFor(() => expect(again).toBeEnabled());
+  reads.length = 0;
+  await userEvent.click(again);
+  expect(await screen.findByText("Invitations changed. Review the current list before acting.")).toBeInTheDocument();
+  await waitFor(() => expect(reads).toEqual(expect.arrayContaining(["/invites"])));
+  expect(reads.filter((u) => u === "/invites" || u.startsWith("/editor-sources/")))
+    .toEqual(["/editor-sources/workspace_invite_action", "/editor-sources/workspace_invite", "/invites"]);
+  await waitFor(() => expect(screen.getByTestId("add-people-resend-inv1")).toBeEnabled());  // not held
+});
+
+// A completed action reads both editors' versions, then the list, and nothing after it, so the next action of either
+// kind is checked against the invitations shown. Each version read returns a new value, so a read after the list
+// would leave a base newer than the rows.
+const versionsThenList = (pending) => {
+  let n = 0; const reads = [];
+  api.get.mockImplementation(async (url) => {
+    if (url.startsWith("/editor-sources/")) { const v = `v${++n}`; reads.push([url, v]); return { data: { source_version: v } }; }
+    reads.push([url]); return { data: url === "/invites" ? pending : [] };
+  });
+  return reads;
+};
+const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
+
+test("a completed resend reads both versions before the list, and the next action is checked against them", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id: "barn" };
+  const reads = versionsThenList([{ id: "inv1", email: "owner@example.com", role: "horse_owner", status: "pending" }]);
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId("add-people-resend-inv1")).toBeEnabled());
+  await waitFor(() => expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  reads.length = 0;
+  await userEvent.click(screen.getByTestId("add-people-resend-inv1"));
+  await waitFor(() => expect(reads.map(([u]) => u)).toContain("/invites"));
+  await settle();
+  expect(reads.map(([u]) => u)).toEqual(["/editor-sources/workspace_invite_action", "/editor-sources/workspace_invite", "/invites"]);
+  const [[, action]] = reads;
+  const confirm = jest.spyOn(window, "confirm").mockReturnValue(true);
+  await waitFor(() => expect(screen.getByTestId("add-people-revoke-inv1")).toBeEnabled());
+  reads.length = 0;
+  await userEvent.click(screen.getByTestId("add-people-revoke-inv1"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(2));
+  expect(api.post.mock.calls[1][1].base_version).toBe(action);  // the action version read before the list
+  await waitFor(() => expect(reads.map(([u]) => u)).toContain("/invites"));
+  await settle();
+  const [, [, create]] = reads;  // the revoke's own success: action version, create version, list
+  await userEvent.type(screen.getByTestId("add-people-email"), "new@example.com");
+  await waitFor(() => expect(screen.getByTestId("add-people-send")).toBeEnabled());
+  await userEvent.click(screen.getByTestId("add-people-send"));
+  await waitFor(() => expect(api.post).toHaveBeenCalledTimes(3));
+  expect(api.post.mock.calls[2][0]).toBe("/editor-commands/workspace_invite/create");
+  expect(api.post.mock.calls[2][1].base_version).toBe(create);  // the create version read before the list
+
+  confirm.mockRestore();
+});
+
+test("a completed invitation reads both versions before the list, and nothing after it", async () => {
+  mockUser = { id: "m1", role: "barn_manager", barn_id: "barn" };
+  const reads = versionsThenList([]);
+  render(<MemoryRouter><AddPeople /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId("add-people-name")).toBeEnabled());
+  await userEvent.type(screen.getByTestId("add-people-email"), "new@example.com");
+  reads.length = 0;
+  await userEvent.click(screen.getByTestId("add-people-send"));
+  await waitFor(() => expect(reads.map(([u]) => u)).toContain("/invites"));
+  await settle();
+  expect(reads.map(([u]) => u)).toEqual(["/editor-sources/workspace_invite", "/editor-sources/workspace_invite_action", "/invites"]);
+});

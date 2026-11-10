@@ -93,8 +93,9 @@ async def inbox(db, attempt, notification=None):
     if not document:
         raise HTTPException(409, 'This notice has no safely repeatable inbox identity')
     expected = {k: document[k] for k in ('_id', 'id', 'barn_id', 'user_id', 'event_id', 'invoice_notice_attempt')}
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
     try:
-        await db.notifications.insert_one(copy.deepcopy(document))
+        written = await in_app_notices.insert_one(db, copy.deepcopy(document))
     except Exception:
         # A duplicate or lost write acknowledgement is not evidence of failure.
         try:
@@ -104,9 +105,19 @@ async def inbox(db, attempt, notification=None):
         outcome = {'status': 'created', 'notification_id': document['id']} if stored and all(
             stored.get(k) == v for k, v in expected.items()) else {'status': 'unknown'}
     else:
-        outcome = {'status': 'created', 'notification_id': document['id']}
+        outcome = _in_app_outcome(in_app_notices.outcome(written), document)
     current = await channel(db, attempt, 'in_app', outcome)
     return current['delivery']['in_app']
+
+
+def _in_app_outcome(routed, document):
+    """What the bell write did (founder C47 PR 2): a notice for a minor with no guardian who may receive it is
+    held, and one only their guardians got is not the payer's own row; neither is recorded as created."""
+    if routed == 'held':
+        return {'status': 'held', 'reason': 'minor_without_guardian'}
+    if routed == 'guardian_only':
+        return {'status': 'guardian_copies', 'reason': 'minor_guardian_only'}
+    return {'status': 'created', 'notification_id': document['id']}
 
 
 async def finish(db, attempt, email):
@@ -141,13 +152,19 @@ async def repair(db, attempt, actor):
         if locked.matched_count != 1:
             raise HTTPException(409, 'Invoice or recipient changed; inbox repair is held')
         stored = await db.notifications.find_one({'_id': document['_id']}, session=session)
+        in_app = {'status': 'created', 'notification_id': document['id']}
         if stored is None:
-            await db.notifications.insert_one(copy.deepcopy(document), session=session)
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            # Rows (and any guardian copies) are written in this session; the ids-free routing audit row is
+            # not, so a retried or aborted transaction can leave an extra one (fail-open, like every audit).
+            written = await in_app_notices.insert_one(db, copy.deepcopy(document), session=session)
+            in_app = _in_app_outcome(in_app_notices.outcome(written), document)
         elif any(stored.get(k) != document[k] for k in ('id', 'barn_id', 'user_id', 'event_id', 'invoice_notice_attempt')):
             raise HTTPException(409, 'Inbox identity needs review')
         await db.invoice_notice_attempts.update_one({'_id': attempt['_id']}, {'$set': {
-            'delivery.in_app': {'status': 'created', 'notification_id': document['id']},
-            'delivery.inbox': True, 'inbox_reconciled_at': now(), 'inbox_reconciled_by': actor['id']}}, session=session)
+            'delivery.in_app': in_app,
+            'delivery.inbox': in_app['status'] == 'created', 'inbox_reconciled_at': now(),
+            'inbox_reconciled_by': actor['id']}}, session=session)
         current = await db.invoice_notice_attempts.find_one({'_id': attempt['_id']}, session=session)
         value = projection(current)
         await db.invoices.update_one(scope, {'$set': {'last_delivery': value}}, session=session)

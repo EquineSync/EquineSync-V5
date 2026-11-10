@@ -1,4 +1,5 @@
-export const isObservedInventorySource = (sourceType) => ["photo_inventory", "invoice", "service_invoice"].includes(sourceType);
+// Mirrors backend core/ai_review_provenance.OBSERVED_INVENTORY_SOURCES: a walk note is not a stock count either.
+export const isObservedInventorySource = (sourceType) => ["photo_inventory", "invoice", "service_invoice", "barn_walk"].includes(sourceType);
 
 export const hasCurrentQuantity = (value) => value !== null && value !== undefined && String(value).trim() !== "";
 

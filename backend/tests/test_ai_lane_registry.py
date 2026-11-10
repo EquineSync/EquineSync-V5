@@ -40,10 +40,19 @@ def lanes_for(role, *, extractor=None, env=ON, usage_env=None):
 def test_registry_matches_the_constants_that_enforce_each_lane():
     by_id = {lane["id"]: lane for lane in ai_lanes.registry()["lanes"]}
     assert set(by_id) == {"draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "horse_week_summary", "agreement_explanation",
-                          "equipment_comparison"}
+                          "shift_briefing", "day_plan_summary", "lesson_prep_summary", "training_log_draft", "owner_update_draft", "lesson_schedule_proposal",
+                          "horse_week_summary", "agreement_explanation", "equipment_comparison", "shift_changes_summary", "incident_report_draft", "owner_message_draft",
+                          "lesson_checklist_draft"}
+    assert set(by_id["shift_changes_summary"]["roles"]) == {"admin", "barn_manager"}  # B4: barn managers
+    # B3: barn staff, the official-save roles
+    assert set(by_id["incident_report_draft"]["roles"]) == {"admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"}
     assert set(by_id["horse_week_summary"]["roles"]) == {"horse_owner"}  # O1: owners with paid coverage (B26c)
+    assert set(by_id["owner_message_draft"]["roles"]) == {"horse_owner"}  # O2: owners with O1's paid coverage (FD 31 Oct 13:40Z)
     assert set(by_id["lesson_prep_summary"]["roles"]) == {"trainer"}  # T1: the lesson's own trainer only
+    assert set(by_id["lesson_checklist_draft"]["roles"]) == {"trainer"}  # FF-16-R003: the lesson's own trainer
+    assert set(by_id["training_log_draft"]["roles"]) == {"trainer"}  # T2: trainers, for horses they may read
+    assert set(by_id["owner_update_draft"]["roles"]) == {"trainer"}  # T3: trainers who write owner updates
+    assert set(by_id["lesson_schedule_proposal"]["roles"]) == {"trainer"}  # T4: the lesson's own trainer applies
     # FF-38-R011 B1 (founder B23): barn owners and managers, and grooms for their own tasks.
     assert set(by_id["day_plan_summary"]["roles"]) == {"admin", "barn_owner", "barn_manager", "groom"}
     for lane in ("inventory_supply", "work_task_repair"):
@@ -81,10 +90,11 @@ def test_no_admitted_effect_is_a_reserved_decision_and_retained_designs_have_no_
         assert family in names
     assert registry["role_experiences"] == {
         # A trainer may ask about an agreement they are party to (founder 28 Oct 2026).
-        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "agreement_explanation",
-                    "equipment_comparison"],
+        "trainer": ["draft_extraction", "inventory_supply", "work_task_repair", "lesson_prep_summary", "lesson_checklist_draft", "training_log_draft", "owner_update_draft",
+                    "lesson_schedule_proposal", "incident_report_draft", "agreement_explanation", "equipment_comparison"],
         "barn": ["draft_extraction", "inventory_supply", "work_task_repair", "billing_invoice_preparation", "care_checklist",
-                 "shift_briefing", "day_plan_summary", "agreement_explanation", "equipment_comparison"],
+                 "shift_briefing", "day_plan_summary", "shift_changes_summary", "incident_report_draft", "agreement_explanation",
+                 "equipment_comparison"],
         "rider": [], "document": [],
     }
 
@@ -110,17 +120,20 @@ def test_each_role_sees_only_its_eligible_lanes_with_truthful_states():
     assert states == {"draft_extraction": "available", "inventory_supply": "available", "work_task_repair": "available",
                       "billing_invoice_preparation": "not_activated", "care_checklist": "available",
                       "shift_briefing": "not_activated", "day_plan_summary": "not_activated", "agreement_explanation": "not_activated",
-                      "equipment_comparison": "not_activated"}
+                      "equipment_comparison": "not_activated", "shift_changes_summary": "not_activated",
+                      "incident_report_draft": "not_activated"}
     groom = {lane["id"] for lane in lanes_for("groom").json()["lanes"]}
     # Agreement explanations follow AI-drafting admission for any party (founder 28 Oct 2026).
-    assert groom == {"draft_extraction", "inventory_supply", "work_task_repair", "day_plan_summary", "agreement_explanation"}
+    assert groom == {"draft_extraction", "inventory_supply", "work_task_repair", "day_plan_summary", "agreement_explanation",
+                     "incident_report_draft"}  # B3: grooms file incidents too
     on = {lane["id"]: lane["state"] for lane in lanes_for("groom", env={**ON, "AI_FEATURES": "lane_registry,assistant_day_plan"}).json()["lanes"]}
     assert on["day_plan_summary"] == "available"
     owner = {lane["id"] for lane in lanes_for("horse_owner").json()["lanes"]}
     # The backend refuses official saves for horse owners. An owner may ask for an
     # agreement explanation only of a version a request of theirs carried.
     # FF-25-R007: an owner compares equipment for their own horse's setups.
-    assert owner == {"draft_extraction", "agreement_explanation", "horse_week_summary", "equipment_comparison"}
+    assert owner == {"draft_extraction", "agreement_explanation", "horse_week_summary", "equipment_comparison",
+                     "owner_message_draft"}
     assert lanes_for("rider").json()["lanes"] == []
     text = manager.text.lower()
     for historical in ("trainer assistant", "horse intelligence", "founder executive", "guardian assistant", "scheduling"):
@@ -169,11 +182,13 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     ids = [row["id"] for row in rows]
     assert len(ids) == len(set(ids))
     assert {row["requirement"] for row in rows} >= {f"FF-48-R00{i}" for i in range(1, 7)}
-    built = [row["id"] for row in rows if row["state"] not in {"not_built", "deferred", "built_unverified"}]
+    built = [row["id"] for row in rows if row["state"] not in {"not_built", "deferred", "built_unverified", "boundary_enforced"}]
     assert [row["id"] for row in rows if row["state"] == "built_unverified"] == ["foreground_voice_capture", "watch_glance_acknowledgment", "siri_app_intents"]
     assert {row["id"] for row in rows if row["state"] == "deferred"} == {
         "horse_sensor_connection", "external_health_sensor", "other_smartwatch", "android_health_connection"}
     assert built == ["pasted_transcript_review"]
+    assert [row["id"] for row in rows if row["state"] == "boundary_enforced"] == [
+        "background_capture_continuation", "lock_screen_projection"]  # FF-48-R003
     for row in rows:
         assert row["missing"]
     # If a shell starts requesting one of these permissions, this record is stale.
@@ -184,15 +199,37 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     for key in ("healthkit", "NSBluetooth"):
         assert key.lower() not in (plist + entitlements).lower(), key
     assert not list((root / "android").glob("**/wear*"))
-    # The Apple Watch target (FF-48-R004, founder A27) exists but is not embedded in,
-    # or a dependency of, the iPhone app until its app id is registered: an embedded
-    # target with an unregistered id would break every iOS release build.
+    # The Apple Watch target (FF-48-R004, founder A27) is embedded in the iPhone app since
+    # its app id com.equinesync.app.watchkitapp was registered (2 Nov 2026, team D9UV2ZSFR5):
+    # the App target depends on it and copies it into Watch/, and App Store validation needs
+    # the watch's own icon and the same version and build number as the iPhone app.
     project = (root / "ios/App/App.xcodeproj/project.pbxproj").read_text()
     assert "/* EquineSyncWatch */ = {" in project and "com.equinesync.app.watchkitapp" in project
-    assert "Embed Watch Content" not in project and "$(CONTENTS_FOLDER_PATH)/Watch" not in project
     app_target = project[project.index("504EC3031FED79650016851F /* App */ = {"):]
     app_target = app_target[:app_target.index("};")]
-    assert "dependencies = (\n\t\t\t);" in app_target
+    assert "/* Embed Watch Content */," in app_target and "/* PBXTargetDependency */," in app_target
+    embed = project[project.index("/* Embed Watch Content */ = {"):]
+    embed = embed[:embed.index("};")]
+    assert 'dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";' in embed and "dstSubfolderSpec = 16;" in embed
+    assert "EquineSyncWatch.app in Embed Watch Content" in embed
+    dependency = project[project.index("/* Begin PBXTargetDependency section */"):project.index("/* End PBXTargetDependency section */")]
+    assert "target = FDA5E31C922E34C2A7B32D2C /* EquineSyncWatch */;" in dependency
+    import re
+    for setting in ("MARKETING_VERSION", "CURRENT_PROJECT_VERSION"):
+        values = re.findall(rf"{setting} = ([^;]+);", project)
+        # set in all four configurations (iPhone and watch, Debug and Release), to one value: the watch matches
+        assert len(values) == 4 and len(set(values)) == 1, (setting, values)
+    # -sdk would force the embedded watch onto the iOS SDK and fail its icon catalog: the repo's builds use -destination.
+    repo = root.parent
+    for path in (".github/workflows/native-builds.yml", "docs/MOBILE_BUILD_RUNBOOK.md", ".github/workflows/ios-testflight.yml"):
+        text = (repo / path).read_text()
+        assert "-scheme App" in text and "generic/platform=iOS" in text, path
+        assert not re.search(r"(?<!`)-sdk\s+\S*iphone", text), path  # a backticked mention in prose is fine
+    assert project.count("INFOPLIST_KEY_WKCompanionAppBundleIdentifier = com.equinesync.app;") == 2
+    assert project.count("ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;") == 4  # iPhone and watch, Debug and Release
+    icon = json.loads((root / "ios/App/EquineSyncWatch/Assets.xcassets/AppIcon.appiconset/Contents.json").read_text())
+    assert [(i["platform"], i["size"]) for i in icon["images"]] == [("watchos", "1024x1024")]
+    assert (root / "ios/App/EquineSyncWatch/Assets.xcassets/AppIcon.appiconset" / icon["images"][0]["filename"]).exists()
     # Foreground dictation (FF-48-R002, founder A21) is the only capture the iOS shell
     # asks for: the microphone and on-device speech, never in the background.
     by_id = {row["id"]: row for row in rows}
@@ -204,6 +241,15 @@ def test_device_capabilities_are_independent_records_and_match_the_native_shells
     for key in ("NSLocationWhenInUseUsageDescription", "NSLocationAlwaysAndWhenInUseUsageDescription",
                 "NSHealthShareUsageDescription", "NSHealthUpdateUsageDescription"):
         assert key not in plist, key
+    # FF-48-R003: capture stops, and says why, when the phone locks or the app leaves the screen; nothing is
+    # drawn on the lock screen but a push's generic preview (no widget, Live Activity or notification extension).
+    dictation = (root / "ios/App/App/Voice/DictationPlugin.swift").read_text()
+    assert "UIApplication.willResignActiveNotification" in dictation and 'interrupt(reason: "left_screen")' in dictation
+    assert "UIApplication.shared.applicationState != .active" in dictation  # a lock during start is caught too
+    assert "NSSupportsLiveActivities" not in plist and "NSExtension" not in plist
+    for kit in ("WidgetKit", "ActivityKit", "UNNotificationContentExtension", "UNNotificationServiceExtension",
+                ".appex", "com.apple.product-type.app-extension"):
+        assert kit not in project, kit  # the watch app is its own .app target, not an extension
     for permission in ("RECORD_AUDIO", "ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION", "ACCESS_BACKGROUND_LOCATION",
                        "BODY_SENSORS", "ACTIVITY_RECOGNITION", "health.", "BLUETOOTH", "FOREGROUND_SERVICE"):
         assert permission not in manifest, permission
@@ -227,3 +273,32 @@ def test_exhausted_token_or_byte_allowance_is_reported_like_the_server_refuses()
         lanes = {l["id"]: l["state"] for l in client.get("/api/ai/lanes").json()["lanes"]}
     # Nothing was used, so the token allowance is not "spent"; it is simply too small.
     assert lanes["draft_extraction"] == "available"
+
+
+def test_the_lesson_schedule_lane_follows_its_switch_for_trainers_only():
+    def state(role, env):
+        lanes = {l["id"]: l["state"] for l in lanes_for(role, env=env).json()["lanes"]}
+        return lanes.get("lesson_schedule_proposal")
+    assert state("trainer", ON) == "not_activated"
+    assert state("trainer", {**ON, "AI_FEATURES": "lane_registry,assistant_lesson_schedule"}) == "available"
+    assert state("barn_manager", {**ON, "AI_FEATURES": "lane_registry,assistant_lesson_schedule"}) is None
+
+
+
+def test_only_the_lesson_schedule_lane_may_reach_a_reserved_decision_and_only_a_schedule_change():
+    """A schedule change is reserved (FF-38-R009). The one exception is T4: the lesson's own trainer
+    applies an AI proposal with confirm_apply after the full recheck (founder A23). Widening this
+    table, or any lane declaring a reserved decision outside it, fails here."""
+    registry = ai_lanes.registry()
+    reserved = set(registry["reserved_decisions"])
+    assert "schedule_change" in reserved
+    assert {lane: set(rules) for lane, rules in registry["reserved_exceptions"].items()} == {
+        "lesson_schedule_proposal": {"schedule_change"}}
+    assert "confirm_apply" in registry["reserved_exceptions"]["lesson_schedule_proposal"]["schedule_change"]
+    for lane in registry["lanes"]:
+        reaches = set(lane["reaches_reserved"])
+        assert reaches <= reserved, lane["id"]
+        assert reaches == set(registry["reserved_exceptions"].get(lane["id"], {})), lane["id"]
+    by_id = {lane["id"]: lane for lane in registry["lanes"]}
+    assert by_id["lesson_schedule_proposal"]["reaches_reserved"] == ["schedule_change"]
+    assert by_id["lesson_schedule_proposal"]["roles"] == ["trainer"]

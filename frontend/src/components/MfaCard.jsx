@@ -29,7 +29,7 @@ export function failureText(err, wrongCodeFallback) {
   return wrongCodeFallback;
 }
 
-const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
+const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
 
 // `platformRole`: the account holds a platform role (the caller knows it from the
 // signed-in user); the copy and the step-up prompt are worded for that policy.
@@ -129,7 +129,7 @@ export default function MfaCard({ className = "", platformRole = false }) {
         <div>
           <div className="label-eyebrow">Sign-in</div>
           <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><KeyRound className="w-5 h-5 text-equine-lilac" /> Second factor</h3>
-          <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl" data-testid="mfa-policy-copy">
+          <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl" data-testid="mfa-policy-copy">
             A code from an authenticator app (any that speaks TOTP) when you sign in, with eight one-time recovery codes for a lost phone.{" "}
             {platform
               ? "This account holds a platform role: the code is asked on every sign-in, a remembered device never substitutes for it, and replacing or turning off the factor needs a code confirmed within the last ten minutes."
@@ -176,9 +176,9 @@ export default function MfaCard({ className = "", platformRole = false }) {
                 src={`data:image/svg+xml;base64,${btoa(unescape(encodeURIComponent(enrol.qr_svg)))}`} />
             </div>
           ) : null}
-          <div className="text-[12px] text-equine-silver/70">Can't scan? Type this key into the app instead.</div>
+          <div className="text-[12px] text-equine-inkMuted">Can't scan? Type this key into the app instead.</div>
           <div className="font-mono text-[14px] tracking-wider text-equine-ivory break-all" data-testid="mfa-secret">{enrol.secret}</div>
-          <a href={enrol.otpauth_uri} className="text-[12px] text-equine-lilac underline break-all">Open in an authenticator app on this device</a>
+          <a href={enrol.otpauth_uri} className="text-[12px] text-equine-ink underline break-all">Open in an authenticator app on this device</a>
           <input value={code} onChange={(e) => setCode(e.target.value)} inputMode="numeric" placeholder="6-digit code" data-testid="mfa-confirm-code" className={input} />
           <div className="flex flex-wrap gap-2"><button type="submit" disabled={code.trim().length < 6 || busy} data-testid="mfa-confirm" className="btn-primary disabled:opacity-40">{enrol.replacing ? "Confirm and replace" : "Confirm and turn on"}</button><button type="button" onClick={() => { cancelContinuation(); setEnrol(null); setCode(""); }} data-testid="mfa-enrol-cancel" className="btn-secondary">Cancel</button></div>
         </form>

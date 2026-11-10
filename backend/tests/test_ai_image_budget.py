@@ -338,7 +338,6 @@ def test_overlarge_confirmed_size_cannot_unbound_storage_read_when_daily_enforce
 def test_shared_image_text_and_detail_are_the_actual_provider_request():
     import asyncio
     from services.ai_draft_extractor import OpenAIDraftExtractor, image_request_text
-    from services.ai_usage_estimator import IMAGE_DETAIL
     sent = []
     extractor = OpenAIDraftExtractor(api_key="synthetic-no-network")
     async def respond(payload):
@@ -349,7 +348,7 @@ def test_shared_image_text_and_detail_are_the_actual_provider_request():
     assert len(sent) == 1
     content = sent[0]["input"][0]["content"]
     assert content[0]["text"] == image_request_text("photo_inventory", "Review this exact task")
-    assert content[1]["detail"] == IMAGE_DETAIL == "low"
+    assert content[1]["detail"] == extractor.shape.image_detail == "low"
     assert sent[0]["max_output_tokens"] == 1800
 
 

@@ -106,9 +106,10 @@ async def owner_horses(db, owner: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not uid:
         return []
     ors = [{f: uid} for f in fd08.OWNER_FIELDS] + [{f: uid} for f in fd08.OWNER_LIST_FIELDS]
-    projection = {"_id": 0, "id": 1, "name": 1, "barn_id": 1, "status": 1}
+    projection = {"_id": 0, "id": 1, "name": 1, "barn_id": 1, "status": 1, "lifecycle_state": 1}
     projection.update({f: 1 for f in fd08.OWNER_FIELDS + fd08.OWNER_LIST_FIELDS})
-    return await db.horses.find({"$or": ors}, projection).to_list(length=500)
+    rows = await db.horses.find({"$or": ors}, projection).to_list(length=500)
+    return [row for row in rows if row.get("lifecycle_state") != "merged"]   # FF-06-R005: approve refuses one too
 
 
 async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: List[str], request=None,
@@ -125,6 +126,8 @@ async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: 
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if not horse or not fd08.is_owner_of(owner, horse):
             raise ValueError(f"You do not own horse {horse_id}.")
+        if horse.get("lifecycle_state") == "merged":   # a card opened before the merge
+            raise ValueError(f"{horse.get('name') or 'That horse'} was merged into another profile. Choose that one.")
         horses.append(horse)
     grant_ids: List[str] = []
     for horse in horses:
@@ -148,14 +151,19 @@ async def approve(db, *, row: Dict[str, Any], owner: Dict[str, Any], horse_ids: 
     return {**row, "status": STATUS_APPROVED, "horse_ids": list(horse_ids), "grant_ids": grant_ids, "decided_at": ts}
 
 
-async def attach_pending_requests(db, user: Dict[str, Any], *, now: Optional[datetime] = None) -> int:
+async def attach_pending_requests(db, user: Dict[str, Any], *, now: Optional[datetime] = None,
+                                  via_invite: bool = False) -> int:
     """Phase B: a client who signs up with the email a provider requested by
-    finds the request waiting. Called from both signup routes and from invite
-    acceptance for a new user. Expired requests are left alone. Returns the
-    number attached."""
+    finds the request waiting. Called when the account verifies its email
+    (never at signup: an unverified account gets nothing yet, ``config.inbox_proven``)
+    and from invite acceptance, whose emailed link proves the inbox. Expired
+    requests are left alone. Returns the number attached."""
+    from core.config import inbox_proven
     email = (user.get("email") or "").strip().lower()
     uid = user.get("id")
     if not email or not uid:
+        return 0
+    if not via_invite and not inbox_proven(user):
         return 0
     current = now or now_utc()
     try:

@@ -86,7 +86,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _on()
         view = await tp.decide_enrollment(db, user, enrollment_id, body)
         await _audit("training_enrollment.decided", user, request, "training_enrollment", enrollment_id,
-                     {"state": view["state"], "terms_version": view["terms_version"]})
+                     {"state": view["state"], "terms_version": view["terms_version"],
+                      "handover_from_enrollment_id": view.get("handover_from_enrollment_id")})
+        await _audit_handed_over(user, request, view)
         return view
 
     @router.post("/training-enrollments/{enrollment_id}/end")
@@ -95,6 +97,37 @@ def build_router(*, db, get_current_user) -> APIRouter:
         view = await tp.end_enrollment(db, user, enrollment_id, body)
         await _audit("training_enrollment.ended", user, request, "training_enrollment", enrollment_id, {"effective_to": view["effective_to"]})
         return view
+
+    @router.post("/training-enrollments/{enrollment_id}/handover")
+    async def handover(enrollment_id: str, request: Request, body: Dict[str, Any] = Body(...), user=Depends(get_current_user)):
+        _on()
+        if not training_features.enabled(training_features.ENROLLMENT_HANDOVER):
+            raise HTTPException(404, "Not found")
+        view = await tp.handover_enrollment(db, user, enrollment_id, body)
+        await _audit("training_enrollment.handover_sent", user, request, "training_enrollment", enrollment_id,
+                     {"to_enrollment_id": view["to"]["id"], "program_id": view["to"]["program_id"],
+                      "state": view["to"]["state"], "effective_from": view["to"]["effective_from"]})
+        await _audit_handed_over(user, request, view["to"])
+        return view
+
+    @router.post("/training-enrollments/{enrollment_id}/handover-decision")
+    async def handover_decision(enrollment_id: str, request: Request, body: Dict[str, Any] = Body(...),
+                                user=Depends(get_current_user)):
+        # Behind ``programs`` only, as the owner's decision is: a hand-over sent while enrollment_handover was on can
+        # still be finished or declined after it is turned off.
+        _on()
+        view = await tp.trainer_decide_handover(db, user, enrollment_id, body)
+        await _audit("training_enrollment.handover_decided", user, request, "training_enrollment", enrollment_id,
+                     {"state": view["state"], "decision": body.get("decision"), "terms_version": view["terms_version"]})
+        await _audit_handed_over(user, request, view)
+        return view
+
+    async def _audit_handed_over(user, request: Request, new: Dict[str, Any]) -> None:
+        """When a hand-over has finished, the training it replaced gets its own audit row, once (a replay adds none)."""
+        if new.get("state") == "accepted" and new.get("handover_from_enrollment_id") and not await db.audit_log.find_one(
+                {"action": "training_enrollment.handed_over", "resource_id": new["handover_from_enrollment_id"]}, {"_id": 1}):
+            await _audit("training_enrollment.handed_over", user, request, "training_enrollment",
+                         new["handover_from_enrollment_id"], {"to_enrollment_id": new["id"], "effective_from": new["effective_from"]})
 
     # FF-13-R003/R004/R005/R008/R010: dated work, actual work, completion, exceptions, corrections.
     @router.post("/training-enrollments/{enrollment_id}/work")
@@ -147,8 +180,25 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _on()
         view = await updates.publish(db, user, work_id, body)
         await _audit("training_owner_update.published", user, request, "training_work", work_id,
-                     {"update_id": view["id"], "audience_count": len(view.get("audience_user_ids") or []), "notice": "not_sent"})
+                     {"update_id": view["id"], "audience_count": len(view.get("audience_user_ids") or []),
+                      "notice": view["delivery"]["notice"]})
+        await _email_readers(view["id"], user)
         return view
+
+    async def _email_readers(update_id: str, user) -> None:
+        """FF-29-R009 part (b2), COMMS_FEATURES=owner_update_email: queue the update
+        for readers who chose an email for each update. Never blocks a publish."""
+        from core import owner_update_email as oue
+        if not oue.enabled():
+            return
+        try:
+            from core.tenancy import resolve_barn_id
+            doc = await db[updates.UPDATES].find_one({"id": update_id, "barn_id": resolve_barn_id(user)}, {"_id": 0})
+            if doc:
+                await oue.emit_training_update(db, doc, user.get("id"))
+        except Exception:
+            import logging
+            logging.getLogger(__name__).exception("training owner update email event failed for update=%s", update_id)
 
     @router.get("/horses/{horse_id}/training-updates")
     async def horse_updates(horse_id: str, user=Depends(get_current_user)):

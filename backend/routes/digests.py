@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import os
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException, Request
 
-from core.permissions import require, require_capability
+from core import audit, privileged_session
+from core.permissions import require, require_capability, require_platform_role
 from mailer import send as send_email, render as render_email
 from owner_digest import (
     build_digest_for_owner,
@@ -28,6 +29,13 @@ from owner_digest import (
     send_weekly_recap_to_owner,
     run_weekly_recap_pass,
 )
+
+
+def _refuse_if_switched_off(switch: str) -> None:
+    """A run-now pass reaches every barn, so it's a platform operator's (lead, 4 Nov 2026), and the job's off switch
+    stops it too: production's DISABLE_ switches are the off switch. Each handler steps up first."""
+    if os.environ.get(switch, "").lower() in ("1", "true", "yes"):
+        raise HTTPException(409, "This job is switched off here.")
 
 
 def build_router(*, db, get_current_user) -> APIRouter:
@@ -59,15 +67,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         res = await send_digest_to_owner(db, mailer_handle, user["id"])
         return res
 
-    @router.post(
-        "/admin/digest/run-now",
-        dependencies=[Depends(require_capability("digest:admin", get_current_user))],
-    )
-    async def digest_run_now(user=Depends(get_current_user)):
-        """Admin: force-run today's digest pass (idempotent — won't double-send)."""
-        require(user, "digest:admin")
+    @router.post("/admin/digest/run-now")
+    async def digest_run_now(request: Request, user=Depends(get_current_user)):
+        """Platform operator: force-run today's digest pass (idempotent — won't double-send)."""
+        require_platform_role(user, "super_admin", "platform_admin")
+        privileged_session.enforce_step_up(user)
+        _refuse_if_switched_off("DISABLE_OWNER_DIGEST")
         mailer_handle = {"send": send_email, "render": render_email}
-        return await run_daily_digest_pass(db, mailer_handle)
+        out = await run_daily_digest_pass(db, mailer_handle)
+        await audit.record(action="owner_digest.pass", user=user, request=request, resource_type="owner_digest", resource_id="pass",
+                           metadata={"sent": out.get("sent"), "skipped": out.get("skipped")})
+        return out
 
     # ---------------- Owner weekly recap (lightweight Sunday update) ----------------
 
@@ -94,14 +104,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         mailer_handle = {"send": send_email, "render": render_email}
         return await send_weekly_recap_to_owner(db, mailer_handle, user["id"])
 
-    @router.post(
-        "/admin/weekly-recap/run-now",
-        dependencies=[Depends(require_capability("digest:admin", get_current_user))],
-    )
-    async def weekly_recap_run_now(user=Depends(get_current_user)):
-        """Admin: force-run this week's recap pass (idempotent on ISO week key)."""
-        require(user, "digest:admin")
+    @router.post("/admin/weekly-recap/run-now")
+    async def weekly_recap_run_now(request: Request, user=Depends(get_current_user)):
+        """Platform operator: force-run this week's recap pass (idempotent on ISO week key)."""
+        require_platform_role(user, "super_admin", "platform_admin")
+        privileged_session.enforce_step_up(user)
+        _refuse_if_switched_off("DISABLE_OWNER_WEEKLY_RECAP")
         mailer_handle = {"send": send_email, "render": render_email}
-        return await run_weekly_recap_pass(db, mailer_handle)
+        out = await run_weekly_recap_pass(db, mailer_handle)
+        await audit.record(action="owner_weekly_recap.pass", user=user, request=request, resource_type="owner_digest", resource_id="pass",
+                           metadata={"sent": out.get("sent"), "skipped": out.get("skipped")})
+        return out
 
     return router

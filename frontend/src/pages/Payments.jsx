@@ -85,7 +85,7 @@ export default function Payments() {
       <PageHeader
         eyebrow="Financial"
         title="Payments & Auto-Pay"
-        subtitle="Track owner payment provider references and auto-pay enrollment status. Stripe processing remains provider-required until credentials, checkout, and webhooks are verified."
+        subtitle="See your payment method and auto-pay status. Card payments run through the payment provider your barn connects."
         action={
           <div className="flex items-center gap-3">
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="payments-refresh">
@@ -107,7 +107,7 @@ export default function Payments() {
               <div className="text-[12.5px] text-equine-inkMuted mt-1">
                 No credentials or card data are stored here. Live checkout and webhooks stay behind the integration abstraction.
               </div>
-              {readinessItems[0] && <div className="text-[11.5px] text-equine-inkSoft mt-2">{readinessItems[0].ready_for.join(" · ")}</div>}
+              {readinessItems[0] && <div className="text-[11.5px] text-equine-inkMuted mt-2">{readinessItems[0].ready_for.join(" · ")}</div>}
             </div>
           </div>
           <button type="button" onClick={prepareStripe} className="btn-secondary text-[12px] py-2 px-4" data-testid="prepare-stripe">
@@ -129,7 +129,7 @@ export default function Payments() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading payment profiles…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading payment profiles…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -142,7 +142,7 @@ export default function Payments() {
         <Empty>
           <Landmark strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No payment profiles</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add an owner payment profile or auto-pay invite status.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add an owner payment profile or auto-pay invite status.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="payments-empty-add">
             <Plus className="w-4 h-4" /> Add first profile
           </button>

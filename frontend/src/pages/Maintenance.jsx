@@ -1,10 +1,10 @@
 import React, { useCallback, useEffect, useState } from "react";
-import { Link, Navigate, useLocation, useNavigate, useParams } from "react-router-dom";
-import { ArrowLeft } from "lucide-react";
+import { Link, Navigate, useLocation, useParams } from "react-router-dom";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
 import { ROLE_GROUPS } from "../lib/permissions";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import BackLink from "../components/BackLink";
 import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 import { registerRecoveryLifecycle } from "../lib/recoveryLifecycle";
 import Equipment from "./Equipment";
@@ -89,7 +89,7 @@ export function MaintenanceHome() {
   if (caps === null) return <p className="text-sm text-equine-inkMuted">Checking whether maintenance is available…</p>;
   if (!caps.enabled) {
     // Switched off: /maintenance stays the Equipment page it has always been.
-    return ROLE_GROUPS.operations.includes(user?.role) ? <Equipment /> : <Navigate to="/" replace />;
+    return ROLE_GROUPS.equipment.includes(user?.role) ? <Equipment /> : <Navigate to="/" replace />;  // as /equipment
   }
   return <MaintenanceWork caps={caps} />;
 }
@@ -465,13 +465,10 @@ function Visits({ openIssues }) {
 export function MaintenanceIssueDetail() {
   const { issueId } = useParams();
   const caps = useMaintenanceCapabilities();
-  const location = useLocation();
-  const navigate = useNavigate();
   const [issue, setIssue] = useState(null);
   const [state, setState] = useState("loading");
   const [message, setMessage] = useState("");
   const [conflict, setConflict] = useState(null);
-  const back = location.state?.from || HOME;
   const load = useCallback(() => api.get(`${API}/issues/${issueId}`)
     .then((r) => { setIssue(r.data); setState("ready"); })
     .catch((e) => setState(e?.response?.status === 404 ? "unavailable" : "error")), [issueId]);
@@ -498,18 +495,18 @@ export function MaintenanceIssueDetail() {
 
   if (caps === null) return <p className="text-sm">Checking whether maintenance is available…</p>;
   if (!caps.enabled) return <Navigate to={HOME} replace />;
-  const header = (
-    <button type="button" onClick={() => navigate(back)} className="inline-flex items-center gap-1 text-[13px]"><ArrowLeft className="w-4 h-4" /> Back</button>
-  );
+  // The app-wide Back: where the reader came from, checked, else Maintenance.
+  const header = <BackLink />;
   if (state === "unavailable") {
     return <div>{header}<p role="alert" data-testid="issue-unavailable">This maintenance record is unavailable. It may not exist, or you may not have access to it.</p>
       <Link to={HOME}>Go to Maintenance</Link></div>;
   }
-  if (state === "error") return <div>{header}<p role="alert">Could not load this issue. Try again.</p></div>;
+  // FF-01-R010: a failed read offers a retry; the retry is the same read, never a write.
+  if (state === "error") return <div>{header}<p role="alert">Could not load this issue.</p>
+    <button type="button" className="btn-secondary min-h-[44px]" onClick={() => { setState("loading"); load(); }} data-testid="issue-retry">Try again</button></div>;
   if (!issue) return <div>{header}<p>Loading…</p></div>;
   return (
     <div className="space-y-5" data-testid="maintenance-issue-detail">
-      {header}
       <PageHeader eyebrow="Maintenance" title={issue.target?.label} subtitle={issue.description} />
       <div className="flex flex-wrap gap-3 text-[13px]">
         <StatusPill tone={STATUS_TONE[issue.status]}>{STATUS_LABEL[issue.status]}</StatusPill>

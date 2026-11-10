@@ -136,7 +136,8 @@ test("a new session starts its own refresh instead of waiting on an earlier acco
 
 test("failed refresh seals private work, clears expired credentials and preserves the sign-in target without replay", async () => {
   const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
-  const failure = new Error("refresh expired");
+  // An expired refresh is the server refusing it (401), not a lost reply.
+  const failure = Object.assign(new Error("refresh expired"), { response: { status: 401 } });
   jest.spyOn(axios, "post").mockRejectedValue(failure);
   let finishSeal;
   const seal = jest.fn(() => new Promise((resolve) => { finishSeal = resolve; }));
@@ -176,7 +177,8 @@ test("an old failed refresh cannot clear a later sign-in or redirect its page", 
 
 test("a sign-in that arrives while expired private work seals is not cleared or redirected", async () => {
   const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
-  const failure = new Error("refresh expired");
+  // An expired refresh is the server refusing it (401), not a lost reply.
+  const failure = Object.assign(new Error("refresh expired"), { response: { status: 401 } });
   jest.spyOn(axios, "post").mockRejectedValue(failure);
   let finishSeal;
   const unregister = registerRecoveryLifecycle({ seal: () => new Promise((resolve) => { finishSeal = resolve; }) });
@@ -194,3 +196,63 @@ test("a sign-in that arrives while expired private work seals is not cleared or 
     expect(redirect).not.toHaveBeenCalled(); expect(adapter).toHaveBeenCalledTimes(1);
   } finally { unregister(); }
 });
+
+test("a token refresh that gets no answer keeps the session and does not send anyone to sign-in", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  jest.spyOn(axios, "post").mockRejectedValue(Object.assign(new Error("Network Error"), { code: "ERR_NETWORK" }));
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  const outcome = await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(outcome.response).toBeUndefined();
+  expect(tokens.getAccess()).toBe("token-a"); expect(tokens.getRefresh()).toBe("refresh-a");
+  expect(sessionIdentity.get()?.userId).toBe("person-a"); expect(redirect).not.toHaveBeenCalled();
+});
+
+test("a refused token refresh ends the session", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  jest.spyOn(axios, "post").mockRejectedValue(Object.assign(new Error("Request failed with status code 401"), { response: { status: 401 } }));
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(tokens.getAccess()).toBeNull(); expect(sessionIdentity.get()).toBeNull(); expect(redirect).toHaveBeenCalled();
+});
+
+test("the credentials' owner survives a page hide and a refresh, and is forgotten when the credentials change", () => {
+  expect(sessionIdentity.boundUser()).toBe("person-a");
+  sessionIdentity.invalidate(false);
+  expect(sessionIdentity.boundUser()).toBe("person-a");
+  tokens.set({ token: "token-a2", refresh_token: "refresh-a2" });
+  expect(sessionIdentity.boundUser()).toBe("person-a");
+  localStorage.setItem("equine_token", "other-tab-token");
+  expect(sessionIdentity.boundUser()).toBeNull();
+  tokens.clear();
+  expect(sessionIdentity.boundUser()).toBeNull();
+});
+
+test("a refresh never rotates credentials another tab wrote during a check", async () => {
+  const post = jest.spyOn(axios, "post");
+  sessionIdentity.beginValidation();
+  localStorage.setItem("equine_token", "token-b"); localStorage.setItem("equine_refresh_token", "refresh-b");
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  const outcome = await api.get("/auth/me", { adapter }).catch((error) => error);
+  expect(post).not.toHaveBeenCalled();
+  expect(outcome.sessionChanged).toBe(true);
+  expect(sessionIdentity.boundUser()).toBeNull();
+  expect(tokens.getAccess()).toBe("token-b"); expect(tokens.getRefresh()).toBe("refresh-b");
+});
+
+test("a refresh answered for a different person drops the owner and holds requests", async () => {
+  jest.spyOn(axios, "post").mockResolvedValue({ data: { token: "token-x", refresh_token: "refresh-x", user: { id: "person-b" } } });
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  const outcome = await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(outcome.sessionChanged).toBe(true);
+  expect(sessionIdentity.boundUser()).toBeNull(); expect(sessionIdentity.get()).toBeNull();
+  expect(adapter).toHaveBeenCalledTimes(1);
+});
+
+test("a refresh refused with 403 ends the session", async () => {
+  const redirect = jest.spyOn(loginReturn, "redirectToLoginAfterExpiry").mockImplementation(() => {});
+  jest.spyOn(axios, "post").mockRejectedValue(Object.assign(new Error("Request failed with status code 403"), { response: { status: 403 } }));
+  const adapter = jest.fn(async (config) => { throw { config, response: { status: 401 } }; });
+  await api.get("/invoices", { adapter }).catch((error) => error);
+  expect(tokens.getAccess()).toBeNull(); expect(sessionIdentity.get()).toBeNull(); expect(redirect).toHaveBeenCalled();
+});
+

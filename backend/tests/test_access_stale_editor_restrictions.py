@@ -38,7 +38,17 @@ async def _version(client, prefix, name, subject):
     return response.json()['source_version']
 
 
+async def _with_review(client, path, body):
+    """FF-07-R003: a ledger share carries the version of its review; other routes are unchanged."""
+    if not path.endswith('/ledger-access'):
+        return body
+    r = await client.post(path + '/review', json=body)
+    return {**body, 'projection_version': r.json().get('projection_version')} if r.status_code == 200 else body
+
+
 async def _command(client, prefix, name, action, subject, version, data, request_id):
+    if name == 'access_ledger' and action == 'create':
+        data = await _with_review(client, prefix + '/horses/' + subject + '/ledger-access', data)
     body = {'request_id': request_id, 'context': _context(subject), 'base_version': version, 'data': data}
     return await client.post(prefix + '/editor-commands/care_editor_' + name + '/' + action, json=body)
 
@@ -68,7 +78,7 @@ IN_VERSION = [
          'status': 'revoked', 'revoked_by_user_id': 'manager', 'revoke_reason': 'Synthetic restriction'}),
      None),
     ('ledger_after_manager_revoke', 'access_ledger', 'create', 'horse', OWNER, '',
-     {'category': 'provider', 'user_id': 'vet', 'redactions': []}, None,
+     {'category': 'provider', 'user_id': 'vet', 'redactions': [], 'purpose': 'Synthetic share purpose'}, None,
      lambda db: db.horse_access_grants.insert_one({
          'id': 'old-ledger', 'barn_id': 'barn', 'horse_id': 'horse', 'grant_type': 'ledger_viewer', 'category': 'provider',
          'grantee_user_id': 'vet', 'status': 'revoked', 'revoked_by_user_id': 'manager'}),
@@ -163,7 +173,7 @@ GRANTEE_ENDS = [
      'trainer', _ended('disabled', True), 'delegations'),
     ('lease_rider_disabled', 'access_lease', 'create', 'horse', OWNER, {'user_id': 'rider'},
      'rider', _ended('account_status', 'disabled'), 'horse_access_grants'),
-    ('ledger_vet_deleted', 'access_ledger', 'create', 'horse', OWNER, {'category': 'provider', 'user_id': 'vet', 'redactions': []},
+    ('ledger_vet_deleted', 'access_ledger', 'create', 'horse', OWNER, {'category': 'provider', 'user_id': 'vet', 'redactions': [], 'purpose': 'Synthetic share purpose'},
      'vet', _ended('account_status', 'deleted'), 'horse_access_grants'),
 ]
 
@@ -202,7 +212,7 @@ def test_grantee_that_ended_after_the_editor_opened_is_refused_at_commit(_requir
 LEGACY = [
     ('lease', OWNER, '/horses/horse/leasee-grants', {'user_id': 'rider'}, 'rider'),
     ('lease_by_email', OWNER, '/horses/horse/leasee-grants', {'email': 'rider@example.test'}, 'rider'),
-    ('ledger', OWNER, '/horses/horse/ledger-access', {'category': 'provider', 'user_id': 'vet', 'redactions': []}, 'vet'),
+    ('ledger', OWNER, '/horses/horse/ledger-access', {'category': 'provider', 'user_id': 'vet', 'redactions': [], 'purpose': 'Synthetic share purpose'}, 'vet'),
     ('invoice_authority', MANAGER, '/barn-grants/invoice-authority', {'trainer_user_id': 'trainer'}, 'trainer'),
     ('lesson_cover', {'id': 'trainer', 'barn_id': 'barn', 'role': 'trainer'}, '/barn-grants/lesson-cover',
      {'trainer_user_id': 'trainer2'}, 'trainer2'),
@@ -218,13 +228,13 @@ def test_legacy_routes_refuse_an_ended_grantee(_require_mongo, case, user, path,
                                    'email': 'trainer2@example.test', 'account_status': 'active'})
         await db.users.update_one({'id': grantee}, {'$set': {'account_status': 'deleted'}})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(db, dict(user))), base_url='http://test') as client:
-            refused = await client.post(path, json=body)
+            refused = await client.post(path, json=await _with_review(client, path, body))
             assert refused.status_code == 409, refused.text
             assert 'not active' in refused.text, refused.text
             assert await db.horse_access_grants.count_documents({}) == 0
             assert await db.barn_privilege_grants.count_documents({}) == 0
             await db.users.update_one({'id': grantee}, {'$set': {'account_status': 'active'}})
-            assert (await client.post(path, json=body)).status_code in {200, 201}
+            assert (await client.post(path, json=await _with_review(client, path, body))).status_code in {200, 201}
     run_db(check)
 
 
@@ -268,7 +278,7 @@ def test_staff_grant_names_a_legacy_status_suspension(_require_mongo):
 @pytest.mark.requires_mongo
 @pytest.mark.parametrize('path,body,grantee,field', [
     ('/horses/horse/leasee-grants', {'user_id': 'rider'}, 'rider', 'lessee_user_ids'),
-    ('/horses/horse/ledger-access', {'category': 'provider', 'user_id': 'vet', 'redactions': []}, 'vet', 'ledger_viewer_user_ids'),
+    ('/horses/horse/ledger-access', {'category': 'provider', 'user_id': 'vet', 'redactions': [], 'purpose': 'Synthetic share purpose'}, 'vet', 'ledger_viewer_user_ids'),
 ], ids=['lease', 'ledger'])
 def test_suspension_does_not_stop_an_owner_horse_grant(_require_mongo, path, body, grantee, field):
     """Founder decision, 25 Oct 2026: owner horse grants follow the horse and
@@ -277,7 +287,7 @@ def test_suspension_does_not_stop_an_owner_horse_grant(_require_mongo, path, bod
         await access_seed(db)
         await db.users.update_one({'id': grantee}, {'$set': {'account_status': 'suspended'}})
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(db, dict(OWNER))), base_url='http://test') as client:
-            granted = await client.post(path, json=body)
+            granted = await client.post(path, json=await _with_review(client, path, body))
             assert granted.status_code == 200, granted.text
         assert grantee in (await db.horses.find_one({'id': 'horse'})).get(field, [])
     run_db(check)

@@ -221,7 +221,7 @@ function QuickAddEditor({
       if(!current())return false;
       if (acknowledged) { setError("The record was accepted. Refresh this list; do not submit the same record again."); return true; }
       // Post-claim HTTP errors can follow effects. Keep the exact attempt held
-      // unless the server marks a refusal before any receipt claim.
+      // unless the server marks a clean refusal (no receipt is held).
       const detail = err?.response?.data?.detail;
       const rejected = submitted && err?.response?.data?.code === "quick_add_rejected";
       if (!submitted) setSubmission(null);
@@ -274,7 +274,8 @@ function QuickAddEditor({
           <fieldset disabled={saving || scope.locked || !recovery.ready || Boolean(submission)}>
           {/* Optional content rendered above the form fields (e.g. soft
               usage indicators surfaced inside the create flow). */}
-          {typeof renderTop === "function" && renderTop(form, { prefix })}
+          {/* fill(values) merges reviewed values into the form, as the person's own edit (they still save). */}
+          {typeof renderTop === "function" && renderTop(form, { prefix, fill: values => { setForm(f => ({ ...f, ...values })); setEdited(true); } })}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             {fields.map((f) => {
               // G1 WS-E: a field may depend on the rest of the form (incident facts by type).
@@ -306,7 +307,7 @@ function QuickAddEditor({
                       placeholder={f.placeholder}
                       onChange={(e) => update(f.key, e.target.value)}
                       data-testid={`${prefix}-${f.key}`}
-                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] transition-colors resize-y"
+                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors resize-y"
                     />
                   </label>
                 );
@@ -322,7 +323,7 @@ function QuickAddEditor({
                       onChange={(e) => update(f.key, e.target.value)}
                       placeholder={f.placeholder}
                       data-testid={`${prefix}-${f.key}`}
-                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] transition-colors min-h-[44px]"
+                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none text-[14px] transition-colors min-h-[44px]"
                     />
                   </label>
                 </div>
@@ -334,7 +335,7 @@ function QuickAddEditor({
           {error && (
             <div
               data-testid={`${prefix}-error`}
-              className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/8 border border-equine-amber/25 text-equine-amber text-[12.5px] leading-relaxed"
+              className="flex items-start gap-2.5 px-3.5 py-2.5 rounded-lg bg-equine-amber/10 border border-equine-amber/25 text-equine-ink text-[12.5px] leading-relaxed"
             >
               <AlertCircle strokeWidth={1.6} className="w-4 h-4 mt-px shrink-0" />
               <span>{error}</span>

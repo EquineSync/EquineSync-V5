@@ -1035,6 +1035,39 @@ def test_catalogue_items_have_a_kind_a_price_history_and_retire_rather_than_dele
     assert staff.patch("/api/billing/catalog/nope", json={"unit_amount": 1}).status_code == 404
 
 
+def test_a_board_level_stays_monthly_whichever_field_a_change_carries():
+    """PATCH used to check "a board level is a monthly item" only when the
+    request carried category, so billing_kind alone could make a board item
+    per_occurrence while recurring charges still billed it as board (31 Oct)."""
+    db = _FakeDB()
+    staff, _ = _billing_client(_admin(), db)
+    board = staff.post("/api/billing/catalog", json={"description": "Full board", "unit_amount": 900,
+                                                     "billing_kind": "recurring", "category": "board"}).json()
+    # Kind alone, then category alone: each judged on the merged item.
+    r = staff.patch(f"/api/billing/catalog/{board['id']}", json={"billing_kind": "per_occurrence"})
+    assert r.status_code == 422 and r.json()["detail"] == "A board level is a monthly item"
+    lesson = staff.post("/api/billing/catalog", json={"description": "Lesson", "unit_amount": 60,
+                                                      "billing_kind": "per_occurrence"}).json()
+    r = staff.patch(f"/api/billing/catalog/{lesson['id']}", json={"category": "board"})
+    assert r.status_code == 422
+    stored = {row["id"]: row for row in db.invoice_quick_items.rows}
+    assert (stored[board["id"]]["billing_kind"], stored[board["id"]]["category"]) == ("recurring", "board")
+    assert stored[lesson["id"]].get("category") is None
+
+    # The legitimate orders: leave board first, then change the kind; become
+    # monthly first, then join board; or both in one request.
+    assert staff.patch(f"/api/billing/catalog/{board['id']}", json={"category": "none"}).status_code == 200
+    moved = staff.patch(f"/api/billing/catalog/{board['id']}", json={"billing_kind": "per_occurrence"})
+    assert moved.status_code == 200 and moved.json()["billing_kind"] == "per_occurrence"
+    assert staff.patch(f"/api/billing/catalog/{lesson['id']}", json={"billing_kind": "recurring"}).status_code == 200
+    joined = staff.patch(f"/api/billing/catalog/{lesson['id']}", json={"category": "board"})
+    assert joined.status_code == 200 and joined.json()["category"] == "board"
+    both = staff.patch(f"/api/billing/catalog/{board['id']}", json={"billing_kind": "recurring", "category": "board"})
+    assert both.status_code == 200 and (both.json()["billing_kind"], both.json()["category"]) == ("recurring", "board")
+    # Changes that touch neither field still pass on a board item.
+    assert staff.patch(f"/api/billing/catalog/{board['id']}", json={"unit_amount": 950}).status_code == 200
+
+
 def test_a_catalogue_price_change_applies_forward_to_the_recurring_run(monkeypatch):
     """The recurring charge carries the catalogue reference; the monthly run
     bills the item's current name and price, numbers the invoice, marks it sent

@@ -23,14 +23,14 @@ export default function BarnJoinRequestsCard({ className = "" }) {
     <Card className={className} data-testid="barn-join-requests-card">
       <div className="label-eyebrow">Membership</div>
       <h3 className="font-display text-2xl text-equine-ivory mt-1 flex items-center gap-2"><UserPlus className="w-5 h-5 text-equine-lilac" /> Requests to join</h3>
-      <p className="text-equine-silver/70 text-[13.5px] mt-2 max-w-xl">People who signed up on their own and asked to join this barn. They see nothing of the barn until you approve. Staff still join by invitation.</p>
-      {data.pending.length === 0 && <div className="text-[12.5px] text-equine-platinum/55 mt-3" data-testid="barn-join-requests-empty">No requests waiting.</div>}
+      <p className="text-equine-inkMuted text-[13.5px] mt-2 max-w-xl">People who signed up on their own and asked to join this barn. They see nothing of the barn until you approve. Staff still join by invitation.</p>
+      {data.pending.length === 0 && <div className="text-[12.5px] text-equine-inkMuted mt-3" data-testid="barn-join-requests-empty">No requests waiting.</div>}
       {data.pending.map((r) => <JoinDecision key={r.id} req={r} onSaved={load} />)}
       {data.answered.length > 0 && (
         <div className="mt-4">
           <div className="label-eyebrow mb-1">Answered</div>
           {data.answered.slice(0, 10).map((r) => (
-            <div key={r.id} className="py-2 hairline flex items-center justify-between gap-3 text-[13px] text-equine-platinum/80">
+            <div key={r.id} className="py-2 hairline flex items-center justify-between gap-3 text-[13px] text-equine-inkMuted">
               <span>{r.requester_name} · {label(r.role)}</span><StatusPill tone={r.status === "approved" ? "success" : "neutral"}>{label(r.status)}</StatusPill>
             </div>
           ))}

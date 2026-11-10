@@ -37,7 +37,7 @@ export const privateDraftHome = (adapter, subject, record, role) => {
     const tab = ['passport','correction','reconcile'].includes(name) ? 'identity' : name.startsWith('stall_') ? 'overview' : 'care';
     return `${horseHome}?tab=${tab}&careDraft=${name}${target}`;
   }
-  if (adapter.startsWith("admin_")) return adapter === "admin_assist_editor" ? "/admin/portal/assist" : adapter === "admin_support_editor" ? `/admin/portal/support?ticket=${encoded}` : adapter.startsWith("admin_facility_") ? `/admin/portal/facilities?facility=${encoded}` : `/admin/portal/users?user=${encoded}&action=${encodeURIComponent(record || "")}`;
+  if (adapter.startsWith("admin_")) return adapter === "admin_emergency_access_editor" ? "/admin/portal/emergency-access" : adapter === "admin_assist_editor" ? "/admin/portal/assist" : adapter === "admin_support_editor" ? `/admin/portal/support?ticket=${encoded}` : adapter.startsWith("admin_facility_") ? `/admin/portal/facilities?facility=${encoded}` : `/admin/portal/users?user=${encoded}&action=${encodeURIComponent(record || "")}`;
   if (adapter.startsWith("provider_") && adapter.endsWith("_editor")) return "/dashboard/service-provider";
   if (adapter.startsWith('document_editor_')) return adapter === 'document_editor_scan' ? '/mobile-readiness' : `${horseHome}?tab=care`;
   const quickHomes = {
@@ -117,7 +117,6 @@ function DraftList({ user, barn }) {
   };
   return <div data-testid="private-drafts-page">
     <PageHeader eyebrow="Your account" title="Private drafts" subtitle="Review your account-saved input for this facility. Restoring a draft does not submit it." />
-    <Link className="underline" to="/account">Back to Account</Link>
     <Card className="mt-4">
       <p className="text-sm">Only drafts your current access permits are listed. Discarded drafts can be restored within 30 days. Device-only changes and conflicting copies may need review in their original editor.</p>
       {locked ? <p role="status">Sign in again to review your private drafts.</p> : <>

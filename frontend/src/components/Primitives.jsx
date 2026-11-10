@@ -1,9 +1,12 @@
 import React from "react";
+import { TriangleAlert } from "lucide-react";
 import FeatureHomeTitle from "./FeatureHomeTitle";
+import BackLink from "./BackLink";
 
 export const PageHeader = ({ eyebrow, title, subtitle, action }) => (
   <div className="flex items-end justify-between mb-10 gap-4 flex-wrap">
     <div className="max-w-2xl">
+      <BackLink />
       {eyebrow && <div className="label-eyebrow mb-3">{eyebrow}</div>}
       <h1 className="font-display text-4xl sm:text-5xl lg:text-[56px] text-equine-ivory leading-[1.05]"><FeatureHomeTitle>{title}</FeatureHomeTitle></h1>
       {subtitle && <p className="mt-4 text-equine-inkMuted text-[15.5px] leading-relaxed">{subtitle}</p>}
@@ -27,15 +30,18 @@ export const Card = ({ children, className = "", hover = true, elevated = false,
 );
 
 export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Icon }) => {
+  // The colour rule (founder, 7 Nov 2026): a 44px value is still text, and on the card the old accents drew it at
+  // 1.50-2.99:1. Every accent now reads in ink. Only `clay` keeps a colour, for a count that needs attention (5.08:1).
   const colors = {
-    ivory: "text-equine-ivory",
-    sage: "text-equine-sage",
-    amber: "text-equine-amber",
+    ivory: "text-equine-ink",
+    neutral: "text-equine-ink",
+    sage: "text-equine-ink",
+    amber: "text-equine-ink",
     clay: "text-equine-clay",
-    brass: "text-equine-icyLight",
-    steel: "text-equine-lilac",
-    ice: "text-equine-icy",
-    lilac: "text-equine-lilac",
+    brass: "text-equine-ink",
+    steel: "text-equine-ink",
+    ice: "text-equine-ink",
+    lilac: "text-equine-ink",
   };
   return (
     <Card data-testid={testid}>
@@ -44,33 +50,33 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
         {Icon && <Icon strokeWidth={1.4} className="text-equine-icy/60 w-4 h-4" />}
       </div>
       <div className={`font-display text-[44px] leading-none ${colors[accent]}`}>{value}</div>
-      {caption && <div className="mt-2.5 text-[11.5px] text-equine-platinum/55 tracking-wide">{caption}</div>}
+      {caption && <div className="mt-2.5 text-[11.5px] text-equine-inkMuted tracking-wide">{caption}</div>}
     </Card>
   );
 };
 
-export const StatusPill = ({ tone = "info", children, dot = false, ...rest }) => {
-  const map = {
-    success: "bg-equine-sage/12 text-equine-sage border-equine-sage/30",
-    warning: "bg-equine-amber/12 text-equine-amber border-equine-amber/30",
-    critical: "bg-equine-clay/12 text-equine-clay border-equine-clay/30",
-    info: "bg-equine-icy/12 text-equine-icyLight border-equine-icy/30",
-    brass: "bg-equine-icy/12 text-equine-icyLight border-equine-icy/35",
-    saddle: "bg-equine-lavenderSoft/12 text-equine-lilac border-equine-lavenderSoft/35",
-    neutral: "bg-equine-soft text-equine-platinum/85 border-equine-graphite/40",
-  };
-  const dotColor = {
-    success: "bg-equine-sage", warning: "bg-equine-amber", critical: "bg-equine-clay",
-    info: "bg-equine-icyLight", brass: "bg-equine-icyLight", saddle: "bg-equine-lavenderSoft", neutral: "bg-equine-platinum/50",
-  }[tone];
+// The jewel ladder (founder, 7 Nov): every label is a tinted pill in its own deep ink, and only urgency adds weight.
+// `urgent` is the one solid label, for something a person must act on now. `warning` adds an amber edge. The colours
+// live in index.css, keyed on data-tone, and sit outside the brand colours by the founder's decision.
+// Only `urgent` carries an icon. The other tones mean different things on different screens (success is "done" on
+// one and "planned" on another), so a dot in their ink marks them rather than a picture that could contradict the words.
+const STATUS_ICONS = { urgent: TriangleAlert };
+const STATUS_TONES = ["urgent", "warning", "success", "critical", "info", "brass", "saddle", "neutral"];
+
+export const StatusPill = ({ tone = "info", children, dot, surface, ...rest }) => {
+  // `dot` is still accepted from older callers and kept off the span. surface="dark" rings the solid label on a navy
+  // panel; surface="photo" rings every label, so its edge shows over the darker parts of a photo.
+  const known = STATUS_TONES.includes(tone) ? tone : "neutral";     // a tone not listed here reads as neutral, never as no styling
+  const backing = { dark: " status-label-dark", photo: " status-label-photo" }[surface] || "";
+  const Icon = STATUS_ICONS[known];
   return (
-    <span className={`pill ${map[tone]}`} {...rest}>
-      {dot && <span className={`w-1.5 h-1.5 rounded-full mr-1.5 ${dotColor}`} />}
+    <span className={`status-label${backing}`} data-tone={known} {...rest}>
+      {Icon ? <Icon className="status-label-icon" aria-hidden="true" strokeWidth={2.25} /> : <span className="status-label-dot" aria-hidden="true" />}
       {children}
     </span>
   );
 };
 
 export const Empty = ({ children }) => (
-  <Card hover={false} className="text-center py-14 text-equine-platinum/60">{children}</Card>
+  <Card hover={false} className="text-center py-14 text-equine-inkMuted">{children}</Card>
 );

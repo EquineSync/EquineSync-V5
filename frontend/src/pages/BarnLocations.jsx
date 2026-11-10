@@ -8,6 +8,9 @@ import { useAuth } from "../context/AuthContext";
 import { ADMIN_ROLES } from "../lib/permissions";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 
+// routes/backlog.py refuses an owner or guardian with this until the barn publishes: not a fault, so no error card.
+const NOT_SHARED = "Barn location sharing is not enabled";
+
 const toneFor = {
   occupied: "success",
   open: "info",
@@ -27,10 +30,11 @@ export default function BarnLocations() {
   const [board, setBoard] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
+  const [notShared, setNotShared] = useState(false);
 
   const [note, setNote] = useState("");
   const [baseVersion, setBaseVersion] = useState("");
-  const editor = useOperationalRecovery({adapter:"onboarding_operations",subjectId:"location-share",action:"location-share",form:{note,title:board?.share?.title || "Barn Location Board"},setForm:value=>setNote(value.note || ""),emptyForm:{note:"",title:"Barn Location Board"},baseVersion,setBaseVersion,enabled:canPublish,label:"Barn Location Board sharing note",
+  const editor = useOperationalRecovery({adapter:"onboarding_operations",subjectId:"location-share",action:"location-share",form:{note,title:board?.share?.title || "Barn Location Board"},setForm:value=>setNote(value.note || ""),emptyForm:{note:"",title:"Barn Location Board"},baseVersion,setBaseVersion,enabled:canPublish && Boolean(baseVersion) && Boolean(board),label:"Barn Location Board sharing note",
     onLock:()=>{setBoard(null);setNote("");},onSuccess:async result=>{setBaseVersion(result.source_version || "");toast.success("Sharing settings saved");await load();} });
   const saving = editor.busy;
   const editorRef=useRef(editor);editorRef.current=editor;
@@ -44,20 +48,26 @@ export default function BarnLocations() {
     try {
       const r = await api.get("/barn-location-share", requestConfig);
       if (!current()) return;
+      setNotShared(false);
       setBoard(r.data);
     } catch (err) {
-      if (current()) setError(err?.response?.data?.detail || "Barn locations are not available.");
+      if (!current()) return;
+      setNotShared(err?.response?.status === 403 && err?.response?.data?.detail === NOT_SHARED);
+      setError(err?.response?.data?.detail || "Barn locations are not available.");
     } finally {
       if (current()) setLoading(false);
     }
   }, [capture, requestConfig]);
 
   useEffect(() => { load(); }, [load]);
+  // Load the current source before recovery starts (it is enabled only once baseVersion and the board are
+  // here), so the loaded note and title are its baseline, not an unsaved edit. A retained draft is restored
+  // over them when recovery starts.
   useEffect(() => {
-    if (!canPublish || !editor.recovery.ready || baseVersion) return;
+    if (!canPublish || baseVersion) return;
     const active=editorRef.current,current=active.capture();
-    api.get("/onboarding/sources/location-share",active.requestConfig).then(r=>{if(current()){setBaseVersion(r.data.source_version);if(!editorRef.current.recovery.restored && !editorRef.current.recovery.dirty)setNote(r.data.data?.note || "");}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Retain your note and refresh before publishing.");});
-  },[canPublish,editor.recovery.ready,baseVersion]);
+    api.get("/onboarding/sources/location-share",active.requestConfig).then(r=>{if(current()){setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);}}).catch(()=>{if(current())active.setError("The current sharing source is unavailable. Refresh the page to load it before editing or publishing.");});
+  },[canPublish,baseVersion]);
 
 
   const pastureByName = useMemo(() => {
@@ -70,12 +80,19 @@ export default function BarnLocations() {
     return Array.from(map.entries());
   }, [board]);
 
+  // Read after the await, so a second response cannot overwrite a note typed since; one review at a time.
+  const baseVersionRef=useRef(baseVersion);baseVersionRef.current=baseVersion;
+  const reviewing=useRef(false);
   const reviewSource = async () => {
+    if(reviewing.current)return;
+    reviewing.current=true;
     const current=editor.capture();
     try {
       const r=await api.get("/onboarding/sources/location-share",editor.requestConfig);
-      if(current()){setBaseVersion(r.data.source_version);editor.setError("");await load();}
+      // With no source loaded yet there is no note to keep: load it with its version, never publish over it blank.
+      if(current()){if(!baseVersionRef.current)setNote(r.data.data?.note || "");setBaseVersion(r.data.source_version);editor.setError("");await load();}
     } catch {if(current())editor.setError("The current source is unavailable. Your note is retained.");}
+    finally {reviewing.current=false;}
   };
 
   const publish = async enabled => {
@@ -102,9 +119,9 @@ export default function BarnLocations() {
         subtitle="Read-only stall list and pasture map for everyone approved to see where horses are located."
         action={
           <div className="flex items-center gap-3">
-            <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-copy">
+            {!notShared && <button onClick={copyLink} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-copy">
               <Copy className="w-4 h-4" /> Copy link
-            </button>
+            </button>}
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="barn-locations-refresh">
               <RefreshCw className="w-4 h-4" /> Refresh
             </button>
@@ -119,12 +136,12 @@ export default function BarnLocations() {
             <div className="flex-1">
               <div className="label-eyebrow-muted mb-1.5">Owner note</div>
               <textarea
-                disabled={editor.disabled}
+                disabled={editor.disabled || !baseVersion || !board}
                 value={note}
                 onChange={(event) => setNote(event.target.value)}
                 rows={2}
                 placeholder="Note: Please check this board before turning horses out."
-                className="w-full bg-white border border-equine-cloud rounded-lg px-3 py-2.5 text-[13px] text-equine-ink outline-none focus:border-equine-lilac"
+                className="w-full bg-white border border-equine-hairline rounded-lg px-3 py-2.5 text-[13px] text-equine-ink placeholder:text-equine-inkMuted outline-none focus:border-equine-lilac"
                 data-testid="barn-locations-note"
               />
             </div>
@@ -132,7 +149,7 @@ export default function BarnLocations() {
               <button
                 type="button"
                 onClick={() => publish(true)}
-                disabled={saving || editor.disabled || !baseVersion}
+                disabled={saving || editor.disabled || !baseVersion || !board}
                 className="btn-primary inline-flex items-center gap-2 disabled:opacity-60"
                 data-testid="barn-locations-publish"
               >
@@ -141,7 +158,7 @@ export default function BarnLocations() {
               <button
                 type="button"
                 onClick={() => publish(false)}
-                disabled={saving || editor.disabled || !baseVersion}
+                disabled={saving || editor.disabled || !baseVersion || !board}
                 className="btn-secondary disabled:opacity-60"
                 data-testid="barn-locations-pause"
               >
@@ -153,7 +170,13 @@ export default function BarnLocations() {
       )}
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading barn locations...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading barn locations...</div></Card>
+      ) : notShared ? (
+        <Empty>
+          <MapIcon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
+          <div className="font-display text-2xl text-equine-ivory mb-1" data-testid="barn-locations-not-shared">Your barn hasn't shared this yet</div>
+          <div className="text-[13px] text-equine-inkMuted">The location board shows here once your barn publishes it.</div>
+        </Empty>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -166,7 +189,7 @@ export default function BarnLocations() {
         <Empty>
           <MapIcon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No location board yet</div>
-          <div className="text-[13px] text-equine-platinum/60">A barn owner can publish the shared location board here.</div>
+          <div className="text-[13px] text-equine-inkMuted">A barn owner can publish the shared location board here.</div>
         </Empty>
       ) : (
         <>
@@ -204,12 +227,12 @@ export default function BarnLocations() {
                       <StatusPill tone={toneFor[row.status] || "info"}>{labelFor(row.status)}</StatusPill>
                     </div>
                     {row.location_type === "pasture" && (
-                      <div className="text-[12px] text-equine-inkSoft mt-2">
+                      <div className="text-[12px] text-equine-inkMuted mt-2">
                         {row.planned ? "Planned: " : ""}{row.start_time || "—"} to {row.end_time || "—"}
                       </div>
                     )}
                     {row.planned_turnout && (
-                      <div className="text-[12px] text-equine-inkSoft mt-2" data-testid={`barn-location-planned-${row.horse_name}`}>
+                      <div className="text-[12px] text-equine-inkMuted mt-2" data-testid={`barn-location-planned-${row.horse_name}`}>
                         Planned turnout: {row.planned_turnout.pasture || "Pasture"} · {row.planned_turnout.start_time || "—"} to {row.planned_turnout.end_time || "—"} ({labelFor(row.planned_turnout.status)})
                       </div>
                     )}
@@ -232,7 +255,7 @@ export default function BarnLocations() {
                       </div>
                       <StatusPill tone={toneFor[row.status] || "neutral"}>{labelFor(row.status)}</StatusPill>
                     </div>
-                    <div className="text-[12px] text-equine-inkSoft mt-2">Grid R{row.row || "—"} C{row.column || "—"}</div>
+                    <div className="text-[12px] text-equine-inkMuted mt-2">Grid R{row.row || "—"} C{row.column || "—"}</div>
                   </div>
                 ))}
                 {(board.stalls || []).length === 0 && <SoftEmpty text="No stalls shared yet." />}
@@ -261,7 +284,7 @@ export default function BarnLocations() {
                         </div>
                         <div className="text-[12px] text-equine-inkMuted">{row.start_time || "—"} to {row.end_time || "—"}</div>
                         <div className="text-[12.5px] text-equine-ink mt-2">{row.horse_names?.join(", ") || "No horses listed"}</div>
-                        {row.weather_rule && <div className="text-[11.5px] text-equine-inkSoft mt-2">{row.weather_rule}</div>}
+                        {row.weather_rule && <div className="text-[11.5px] text-equine-inkMuted mt-2">{row.weather_rule}</div>}
                       </div>
                     ))}
                   </div>
@@ -277,7 +300,7 @@ export default function BarnLocations() {
 }
 
 const Metric = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2">{label}</div>
     <div className="flex items-end justify-between gap-3">
       <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
@@ -287,7 +310,7 @@ const Metric = ({ label, value, tone }) => (
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-cloud bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
     {text}
   </div>
 );

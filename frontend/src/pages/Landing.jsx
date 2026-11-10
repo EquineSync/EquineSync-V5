@@ -4,45 +4,51 @@ import { useAuth } from "../context/AuthContext";
 import { Logo } from "../components/Logo";
 import { Check, ArrowRight, ShieldCheck, Sparkles, Users, Calendar, FileText } from "lucide-react";
 import {
-  CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents, priceCentsForCycle,
-  sortPlans,
+  BILLING_CYCLES, CYCLE_LABEL, CYCLE_SUFFIX, availableCycles, cycleSavingsPct, effectiveCycle, formatCents,
+  planOffersCycle, priceCentsForCycle, sortPlans,
 } from "../lib/subscriptionBilling";
 import { api } from "../lib/api";
 import LeadForm from "../components/LeadForm";
 import { PUBLIC_CAPABILITY_MATRIX } from "../lib/businessWorkflow";
+import heroJpg from "../assets/landing/hero.jpg";
+import heroWebp from "../assets/landing/hero.webp";
+import ownerJpg from "../assets/landing/owner.jpg";
+import ownerWebp from "../assets/landing/owner.webp";
+import barnJpg from "../assets/landing/barn.jpg";
+import barnWebp from "../assets/landing/barn.webp";
+import providerJpg from "../assets/landing/provider.jpg";
+import providerWebp from "../assets/landing/provider.webp";
+import trainerJpg from "../assets/landing/trainer.jpg";
+import trainerWebp from "../assets/landing/trainer.webp";
 
 const ROLE_CARDS = [
   {
     id: "horse_owner",
     label: "Individual Horse Owner",
     blurb: "Build a horse ledger and passport with care records, appointments, documents, reminders, and shared updates.",
-    image:
-      "https://images.unsplash.com/photo-1600715151005-e6d44b9ef840?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NjA1NTN8MHwxfHNlYXJjaHwzfHxsdXh1cnklMjBlcXVlc3RyaWFuJTIwaG9yc2UlMjByaWRlcnxlbnwwfHx8fDE3ODEzNDE1NDl8MA&ixlib=rb-4.1.0&q=85",
-    span: "md:col-span-3",
+    image: ownerJpg,
+    imageWebp: ownerWebp,
   },
   {
     id: "barn_owner",
     label: "Barn Owner / Manager",
     blurb: "Run a facility workspace for horses, stalls, staff tasks, owner updates, billing, and records.",
-    image:
-      "https://images.unsplash.com/photo-1576692192914-9abed71b3ef9?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxODF8MHwxfHNlYXJjaHwxfHxtb2Rlcm4lMjBob3JzZSUyMGJhcm58ZW58MHx8fHwxNzgxMzQxNTQ5fDA&ixlib=rb-4.1.0&q=85",
-    span: "md:col-span-3",
+    image: barnJpg,
+    imageWebp: barnWebp,
   },
   {
     id: "service_provider",
     label: "Service Provider",
     blurb: "Create a reviewed profile for vet, farrier, bodywork, and care services with scoped client access.",
-    image:
-      "https://images.unsplash.com/photo-1649127616601-6f0a3ea26eae?crop=entropy&cs=srgb&fm=jpg&ixid=M3w3NTY2Njl8MHwxfHNlYXJjaHwxfHxlcXVlc3RyaWFuJTIwZmFycmllcnxlbnwwfHx8fDE3ODEzNDE1NjF8MA&ixlib=rb-4.1.0&q=85",
-    span: "md:col-span-2",
+    image: providerJpg,
+    imageWebp: providerWebp,
   },
   {
     id: "trainer",
     label: "Trainer",
     blurb: "Start with reviewed trainer intake, assigned-horse visibility, training notes, plans, and lesson workflows.",
-    image:
-      "https://images.unsplash.com/photo-1594768816441-1dd241ffaa67?crop=entropy&cs=srgb&fm=jpg&ixid=M3w4NTYxOTB8MHwxfHNlYXJjaHwxfHxlcXVlc3RyaWFuJTIwdHJhaW5lcnxlbnwwfHx8fDE3ODEzNDE1NDl8MA&ixlib=rb-4.1.0&q=85",
-    span: "md:col-span-2",
+    image: trainerJpg,
+    imageWebp: trainerWebp,
   },
 ];
 
@@ -104,9 +110,10 @@ const LANDING_BULLETS_BY_TIER = {
   service_provider_free: [
     "Granted horses, appointments and certificate uploads",
     "Visit invoices paid through EquineSync",
-    "Free when a barn or owner invites you",
+    "No charge: barns and owners share their horses with you",
   ],
   service_provider_premium: [
+    null,   // the catalogue's price line (buildLandingLimitBullet)
     "Everything in invited access",
     "Client visit notes, documents, reporting and messaging",
     "Client invites, care reminders, recurring and branded invoices",
@@ -175,11 +182,17 @@ const LANDING_ROLE_SIGNUP_PATHS = {
 const buildLandingLimitBullet = (plan) => {
   const limits = plan.feature_limits || {};
   const parts = [];
+  // FF-45-R002: the Provider plan's first line is the catalogue's own prices,
+  // for exactly the periods it offers (USD), never a static figure; invited
+  // access keeps its own bullets.
   if (plan.tier_code === "service_provider_free") {
-    return "Free service-provider signup";
+    return null;
   }
   if (plan.tier_code === "service_provider_premium") {
-    return "$15/month premium provider subscription";
+    const priced = BILLING_CYCLES.filter((c) => planOffersCycle(plan, c));
+    return priced.length
+      ? `${priced.map((c) => `${formatCents(priceCentsForCycle(plan, c))} ${CYCLE_SUFFIX[c]}`).join(" or ")} (USD)`
+      : null;
   }
   if (limits.horses != null) {
     parts.push(`Up to ${limits.horses} horse${limits.horses === 1 ? "" : "s"}`);
@@ -308,8 +321,13 @@ export default function Landing() {
             <Logo onNavy size={36} withText={false} />
           </span>
         </div>
+        {/* Primary Logo (brand guide, Logo Usage System): horse mark, wordmark
+            beneath it, tagline beneath that. Sizes sit in the guide's spacious
+            band - wordmark 48-64px desktop, tagline 18-20px. The former
+            taglineSize={9.5} is dropped: the guide forbids restoring the
+            8.5-9.5px tagline, and the component clamped it to 14px anyway. */}
         <div className="hidden md:block">
-          <Logo onNavy size={60} wordmarkSize={28} taglineSize={9.5} />
+          <Logo onNavy variant="stacked" size={192} wordmarkSize={48} taglineSize={18} />
         </div>
         <nav className="flex items-center gap-3.5 md:gap-6 shrink-0 pl-3 md:pl-0">
           <a
@@ -338,19 +356,72 @@ export default function Landing() {
 
       {/* Hero */}
       <section className="relative overflow-hidden min-h-[75vh] flex flex-col justify-center">
-        <img
-          src="https://images.unsplash.com/photo-1550785330-003a9afa3bd9?auto=format&fit=crop&w=2400&q=85"
-          alt="Equestrian"
-          className="absolute inset-0 w-full h-full object-cover opacity-45"
-        />
-        <div className="absolute inset-0 bg-gradient-to-b from-equine-navyDeep/90 via-equine-navy/68 to-equine-navyDeep/92" />
+        {/* Decorative: the headline carries the meaning, so alt is empty. */}
+        <picture className="contents">
+          <source srcSet={heroWebp} type="image/webp" />
+          <img src={heroJpg} alt="" className="absolute inset-0 w-full h-full object-cover" />
+        </picture>
+        {/* Two scrims instead of one flat veil. The vertical layer keeps the
+            top and bottom edges legible; the horizontal layer lays a dark bed
+            under the text column so the photograph can stay open on the right.
+            The horizontal layer only falls away to transparent from `lg` up:
+            below that the headline and paragraph span nearly the full width,
+            with no open side to give back, so it stays a near-even 0.76 veil.
+            `lg` and not `md` because at 768px the paragraph still reaches 93%
+            of the width and the falloff left it at 3.92:1.
+
+            The clear point is scoped per breakpoint because the copy sits in a
+            centred `max-w-7xl` container, so its position AS A FRACTION of the
+            viewport moves as the window grows. From `lg` up the body paragraph
+            is the binding constraint, and it is unforgiving: measured on the
+            built page, a single 55% stop gives body 2.80:1 at 1024, 3.66:1 at
+            1280 and 3.67:1 at 1536, clearing AA only by 1920. 1024 tolerates no
+            earlier than 72% (4.81:1), which is why `lg` holds 76% and the
+            opening waits for `xl`. Below `lg` the EYEBROW binds instead, not
+            the body: it is 11px Dusty Lavender near the top of the frame, so it
+            is the top stop that protects it, which is why that stop is 0.28
+            below `lg` and only 0.18 from `lg` up, where the text sits lower and
+            the body takes over as the constraint.
+
+            Tailwind gotcha, learned the hard way here: `from-*` does not only
+            set the first stop. It rewrites `--tw-gradient-stops` to the
+            two-stop form and resets `--tw-gradient-to`. A bare `lg:from-*`
+            therefore DROPS the via and the to at that breakpoint - the vertical
+            layer silently became `0.18 -> transparent`, losing the 0.30 bottom,
+            and only a computed-style check caught it. All three stops are
+            re-declared at `lg` for that reason; do not collapse them.
+
+            Measured in the browser over the real glyph rectangles, worst case
+            per breakpoint.
+            Below `lg` (320 / 375 / 390 / 414 / 767):
+              eyebrow  4.83 4.83 4.86 4.93 5.98
+              headline 8.57 8.59 8.62 8.65 8.03
+              accent   4.23 4.10 4.10 4.12 3.82
+              body     4.95 4.98 4.98 5.00 4.99
+            From `lg` (1024 / 1280 / 1440 / 1920):
+              eyebrow  6.07 5.95 5.69 5.74
+              headline 8.72 6.04 9.21 9.20
+              accent   4.72 4.53 4.56 4.57
+              body     5.99 5.42 5.62 5.96
+            All clear AA: the eyebrow is 11px and the body 18px so both need
+            4.5; the headline and accent are display sizes needing 3.0.
+
+            Photo transmission across the whole band, which is what the veil
+            costs the photograph: 14.0% -> 15.7% below `lg`, 16.9% -> 21.1% at
+            1024, and 17.0% -> 25.3% from 1280 up. Most of that comes from
+            thinning the vertical layer, which used to dim the open right half
+            where no text ever goes. */}
+        <div className="absolute inset-0 bg-gradient-to-b from-equine-navyDeep/[0.28] via-equine-navyDeep/[0.02] to-equine-navyDeep/[0.30] lg:from-equine-navyDeep/[0.18] lg:via-equine-navyDeep/[0.02] lg:to-equine-navyDeep/[0.30]" />
+        <div className="absolute inset-0 bg-gradient-to-r from-equine-navyDeep/[0.93] via-equine-navyDeep/[0.76] lg:via-equine-navyDeep/[0.80] via-[62%] lg:via-[76%] xl:via-[66%] to-equine-navyDeep/[0.76] lg:to-transparent" />
         <div className="relative max-w-7xl mx-auto px-6 md:px-12 py-20 md:py-28">
           <div className="max-w-3xl">
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-6">
               Stable operating software
             </div>
-            <h1 className="font-display text-5xl md:text-7xl font-light leading-[1.04] text-white">
-              The operating home and lifetime record for modern horse care.
+            <h1 className="es-hero text-5xl md:text-7xl leading-[1.04] text-white">
+              The operating home and{" "}
+              <em className="es-hero-accent">lifetime record</em>{" "}
+              for modern horse care.
             </h1>
             <p className="mt-8 text-lg md:text-xl text-white/75 leading-relaxed max-w-2xl">
               EquineSync is built around a horse ledger and horse passport: a care history
@@ -395,13 +466,13 @@ export default function Landing() {
       </section>
 
       {/* Product suite */}
-      <section className="border-b border-white/10 bg-equine-paper text-equine-ink">
+      <section className="border-b border-equine-hairline bg-equine-tertiary text-equine-ink">
         <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
           <div className="max-w-3xl mb-12">
-            <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderDeep font-semibold mb-4">
+            <div className="text-[11px] tracking-[0.28em] uppercase text-equine-navy font-semibold mb-4">
               What <span className="normal-case">EquineSync</span> Offers
             </div>
-            <h2 className="font-display text-4xl md:text-5xl font-light text-equine-ink">
+            <h2 className="es-hero text-4xl md:text-5xl text-equine-ink">
               One platform for the work around every horse.
             </h2>
             <p className="mt-5 text-[15px] md:text-base leading-relaxed text-equine-inkMuted max-w-2xl">
@@ -414,9 +485,9 @@ export default function Landing() {
             {PRODUCT_AREAS.map((area) => (
               <div
                 key={area.title}
-                className="rounded-2xl border border-equine-cloud bg-white p-6 shadow-[0_18px_55px_-42px_rgba(35,39,52,0.65)]"
+                className="rounded-2xl border border-equine-hairline bg-white p-6 shadow-[0_18px_55px_-42px_rgba(35,39,52,0.65)]"
               >
-                <area.Icon className="w-5 h-5 text-equine-lavenderDeep mb-5" strokeWidth={1.6} />
+                <area.Icon className="w-5 h-5 text-equine-navy mb-5" strokeWidth={1.6} />
                 <h3 className="font-display text-2xl text-equine-ink">{area.title}</h3>
                 <p className="mt-3 text-[13.5px] leading-relaxed text-equine-inkMuted">{area.body}</p>
               </div>
@@ -430,13 +501,13 @@ export default function Landing() {
         <div className="max-w-7xl mx-auto px-6 md:px-12 py-20">
           <div className="max-w-3xl mb-10">
             <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
-              Capability posture
+              What you can use today
             </div>
-            <h2 className="font-display text-4xl md:text-5xl font-light text-white">
-              Clear about what is ready, gated, and provider-required.
+            <h2 className="es-hero text-4xl md:text-5xl text-white">
+              Straight answers about what's ready now, and what still needs setting up.
             </h2>
             <p className="mt-5 text-[15px] md:text-base leading-relaxed text-white/65 max-w-2xl">
-              EquineSync can sell the horse ledger and operating system vision while staying honest about which workflows need provider proof, deeper lifecycle controls, or later approval.
+              We would rather tell you plainly what EquineSync does today than promise what it might do later. Here is where each part of the platform stands.
             </p>
           </div>
 
@@ -462,29 +533,46 @@ export default function Landing() {
           <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
             Join as
           </div>
-          <h2 className="font-display text-4xl md:text-5xl font-light text-white">
+          <h2 className="es-hero text-4xl md:text-5xl text-white">
             Four public paths. Invitation-only barn roles.
           </h2>
         </div>
-        <div className="grid grid-cols-1 md:grid-cols-6 gap-5 md:gap-6">
+        <div className="grid grid-cols-1 gap-5 md:gap-6">
           {ROLE_CARDS.map((card) => (
             <button
               key={card.id}
               onClick={() => goToEnrollment(card.id)}
-              className={`group relative overflow-hidden text-left ${card.span} col-span-1 bg-equine-navy/60 hover:bg-equine-navy border border-white/5 hover:border-equine-lavenderSoft/40 transition-all duration-500 rounded-2xl min-h-[280px] flex flex-col justify-end p-6 md:p-7`}
+              className="group relative overflow-hidden text-left bg-equine-navy/60 hover:bg-equine-navy border border-white/5 hover:border-equine-lavenderSoft/40 transition-all duration-500 rounded-2xl min-h-[300px] md:min-h-[340px] flex flex-col justify-center p-7 md:p-10"
               data-testid={`role-card-${card.id}`}
             >
-              <img
-                src={card.image}
-                alt={card.label}
-                className="absolute inset-0 w-full h-full object-cover opacity-30 group-hover:opacity-45 group-hover:scale-105 transition-all duration-700"
-              />
-              <div className="absolute inset-0 bg-gradient-to-t from-equine-navyDeep via-equine-navyDeep/40 to-transparent" />
+              <picture className="contents">
+                <source srcSet={card.imageWebp} type="image/webp" />
+                <img
+                  src={card.image}
+                  alt=""
+                  className="absolute inset-0 w-full h-full object-cover group-hover:scale-105 transition-transform duration-700"
+                />
+              </picture>
+              {/* The card is a full-width band, so its scrim runs left to
+                  right like the hero's: a dark bed under the caption, opening
+                  on the right where these landscape photographs have room to
+                  read. It only clears to transparent from `lg` up - below
+                  that the caption spans most of the card and there is no open
+                  side to give back. Measured over all four images at
+                  375 / 768 / 1024 / 1440 / 1920, every label, caption and
+                  call to action clears WCAG AA. */}
+              <div className="absolute inset-0 bg-gradient-to-r from-equine-navyDeep/[0.94] via-equine-navyDeep/[0.88] lg:via-equine-navyDeep/[0.84] via-[62%] lg:via-[55%] to-equine-navyDeep/[0.88] lg:to-transparent" />
+              {/* Square brand mark as a quiet texture behind the caption.
+                  Decorative, so it is hidden from assistive technology and
+                  takes no pointer events. */}
+              <div className="pointer-events-none absolute bottom-5 right-5 opacity-10" aria-hidden="true">
+                <Logo variant="icon" tone="dark" size={64} linkTo={null} />
+              </div>
               <div className="relative">
                 <div className="font-display text-2xl md:text-3xl text-white group-hover:text-equine-lavenderSoft transition-colors">
                   {card.label}
                 </div>
-                <div className="mt-2 text-[13.5px] text-white/65 leading-relaxed max-w-xs">{card.blurb}</div>
+                <div className="mt-3 text-[14px] text-white/65 leading-relaxed max-w-md xl:max-w-lg">{card.blurb}</div>
                 <div className="mt-5 inline-flex items-center gap-1.5 text-[12px] tracking-wide text-white/80 group-hover:text-equine-lavenderSoft transition-colors">
                   Join as {card.label} <ArrowRight className="w-3.5 h-3.5" />
                 </div>
@@ -502,12 +590,14 @@ export default function Landing() {
               <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft font-medium mb-4">
                 Membership
               </div>
-              <h2 className="font-display text-4xl md:text-5xl font-light text-white">
+              <h2 className="es-hero text-4xl md:text-5xl text-white">
                 Pricing that respects your time.
               </h2>
               <p className="mt-4 text-white/65 text-[15px] leading-relaxed">
-                Start free as an invited owner or service provider. Upgrade when you need more. Paid plans include a
-                <span className="text-equine-lavenderSoft font-medium"> 14-day free trial</span>. Cancel anytime.
+                Invited owners and service providers start at no charge; a provider sees the horses their barns and
+                owners share. Your first paid subscription includes a
+                <span className="text-equine-lavenderSoft font-medium"> 14-day free trial</span>; a provider who joined
+                through an invite upgrades without one. Cancel anytime.
               </p>
             </div>
             {/* Monthly / Annual toggle */}
@@ -556,7 +646,7 @@ export default function Landing() {
               <div className="text-[11px] tracking-[0.28em] uppercase text-equine-lavenderSoft/80 font-medium mb-3">
                 Membership
               </div>
-              <h3 className="font-display text-3xl text-white font-light">
+              <h3 className="font-display text-3xl text-white font-medium">
                 Pricing is temporarily unavailable.
               </h3>
               <p className="mt-3 text-white/65 text-[14px] max-w-md mx-auto">
@@ -603,11 +693,11 @@ export default function Landing() {
                   </div>
 
                   {contactSales ? (
-                    <div className="font-display text-4xl text-white font-light">
+                    <div className="font-display text-4xl text-white font-medium">
                       Let&apos;s talk
                     </div>
                   ) : (
-                    <div className="font-display text-5xl text-white font-light">
+                    <div className="font-display text-5xl text-white font-medium">
                       {formatCents(priceCents)}
                       <span className="text-[14px] text-white/50 font-sans tracking-wide ml-2">{cycleLabel}</span>
                     </div>
@@ -651,7 +741,9 @@ export default function Landing() {
                       } transition-colors py-3 text-[13px] tracking-wide font-medium rounded-full`}
                       data-testid={`pricing-cta-${tier.tier_code}`}
                     >
-                      {isFree ? "Start free" : `Start ${tier.name}`}
+                      {tier.tier_code === "service_provider_free"
+                        ? "Start with invited access"
+                        : isFree ? "Start free" : `Start ${tier.name}`}
                     </button>
                   )}
                 </div>
@@ -666,6 +758,11 @@ export default function Landing() {
 
       {/* Footer */}
       <footer className="border-t border-white/10 py-10 px-6 md:px-12">
+        {/* Primary Logo closes the page the way the header opens it. Unlinked:
+            the header already carries the home link, and this is a sign-off. */}
+        <div className="max-w-7xl mx-auto mb-8 flex justify-center">
+          <Logo onNavy variant="stacked" align="center" size={120} wordmarkSize={30} taglineSize={15} linkTo={null} />
+        </div>
         <div className="max-w-7xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4 text-[12px] tracking-wide text-white/40">
           <div>© EquineSync · Built by horse owners and equestrians for the people and facilities who care for horses</div>
           <div className="flex gap-6">

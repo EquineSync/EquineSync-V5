@@ -264,11 +264,16 @@ async def set_membership(db, *, barn_id: str, user: Dict[str, Any], opted_in: bo
 
 # --- scope resolution ----------------------------------------------------------
 
-async def trainer_roster_horse_ids(db, barn_id: str, trainer_user_id: str) -> Set[str]:
+async def trainer_roster_horse_ids(db, barn_id: str, trainer_user_id: str, purpose: str = "adjust") -> Set[str]:
     """The horses a trainer's roster covers: horses assigned to the trainer
     plus horses on that trainer's lessons and training rows — the same
     resolution routes/trainer_operating_center.py uses for the trainer's
-    own view."""
+    own view. With FACILITY_FEATURES=trainer_authority on, the founder's C72
+    grounds instead (core/trainer_authority.roster); ``purpose`` "recommend"
+    there also counts the owner's recommend opt-in."""
+    from core import trainer_authority
+    if trainer_authority.enabled():
+        return await trainer_authority.roster(db, barn_id, trainer_user_id, purpose)
     horse_ids: Set[str] = set()
     trainer_clause = {"$or": [{"trainer_id": trainer_user_id}, {"trainer_user_id": trainer_user_id}]}
     for coll in ("lessons", "training"):
@@ -279,38 +284,56 @@ async def trainer_roster_horse_ids(db, barn_id: str, trainer_user_id: str) -> Se
     return horse_ids
 
 
-async def member_horse_ids(db, barn_id: str, user: Dict[str, Any]) -> Set[str]:
+async def member_horse_ids(db, barn_id: str, user: Dict[str, Any], *, writing: bool = False) -> Set[str]:
     """Horses a member is personally connected to: owned, ridden (directly
     or through their rider record), or, for a guardian, ridden by a rider
-    they are linked to."""
+    they are linked to or owned by a known minor they stand for. A minor owner
+    reads as an owner; to report or raise (``writing``), an owner's horse counts
+    through ``may_write_as_owner``, so never a minor alone (founder C103)."""
     user_id = user.get("id")
     ids: Set[str] = set()
     rider_ids: Set[str] = {user_id}
     riders = await db.riders.find({"barn_id": barn_id, "user_id": user_id}, {"_id": 0, "id": 1}).to_list(50)
     rider_ids.update(r.get("id") for r in riders if r.get("id"))
     if _role(user) == "parent":
+        from core.care_item_instructions import guardian_stands_for_minor
         links = await db.guardian_links.find(
             {"barn_id": barn_id, "guardian_user_id": user_id}, {"_id": 0, "student_profile_id": 1},
         ).to_list(100)
-        student_ids = [link.get("student_profile_id") for link in links if link.get("student_profile_id")]
+        student_ids = sorted({link["student_profile_id"] for link in links if link.get("student_profile_id")})
         if student_ids:
             students = await db.student_profiles.find(
-                {"barn_id": barn_id, "id": {"$in": student_ids}}, {"_id": 0, "linked_user_id": 1, "rider_id": 1},
+                {"barn_id": barn_id, "id": {"$in": student_ids}}, {"_id": 0, "id": 1, "linked_user_id": 1, "rider_id": 1},
             ).to_list(100)
             for s in students:
+                # Lead, 1 Nov: every row is read, so a suspended or disputed one outweighs a clean duplicate.
+                if not await guardian_stands_for_minor(db, user_id, {"student_profile_id": s["id"]}):
+                    continue
                 for key in ("linked_user_id", "rider_id"):
                     if s.get(key):
                         rider_ids.add(s[key])
+    from core.care_item_instructions import guardian_horse_ids
+    from core.horse_scope import fenced_horse_ids
+    from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS, a_minor_guardian, is_owner_of, may_write_as_owner, owner_clause
     horses = await db.horses.find(
-        {"barn_id": barn_id, "$or": [{"owner_id": user_id}, {"rider_id": {"$in": sorted(rider_ids)}}]},
-        {"_id": 0, "id": 1},
+        {"barn_id": barn_id, "$or": [*owner_clause(user_id)["$or"], {"rider_id": {"$in": sorted(rider_ids)}}]},
+        {"_id": 0, "id": 1, "barn_id": 1, "rider_id": 1, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
     ).to_list(1000)
-    ids.update(h.get("id") for h in horses if h.get("id"))
+    for horse in horses:
+        owned = await may_write_as_owner(db, user, horse) if writing else is_owner_of(user, horse)
+        if owned or horse.get("rider_id") in rider_ids:
+            ids.add(horse.get("id"))
+    # The link decides, not the role (C104). With guardian_never_minor on, a known minor doesn't act as an owner through one,
+    # though they read (C103; founder 8 Nov, #1191 option C).
+    if not (writing and await a_minor_guardian(db, user_id, barn_id)):
+        ids.update(await guardian_horse_ids(db, user, barn_id, known_only=True))
+    ids.difference_update(await fenced_horse_ids(db, user, barn_id))           # FD-27: a guardian isn't an owner, so it reaches them
+    ids.discard(None)
     return ids
 
 
-async def resolve_member_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
-    scope = await _program_scope(db, barn_id, user)
+async def resolve_member_scope(db, barn_id: str, user: Dict[str, Any], *, writing: bool = False) -> Dict[str, Any]:
+    scope = await _program_scope(db, barn_id, user, writing=writing)
     from core import community_help_programs as programs
     if programs.enabled():
         # FF-23-R001 (help_programs): only the programs that admitted the member count.
@@ -318,14 +341,14 @@ async def resolve_member_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[s
     return scope
 
 
-async def resolve_alert_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+async def resolve_alert_scope(db, barn_id: str, user: Dict[str, Any], *, writing: bool = False) -> Dict[str, Any]:
     """Scope for raising an alert: B31 (founder, 27 Oct) needs only opting in, so
     admission (help_programs) does not narrow it. Tasks and reports keep
     ``resolve_member_scope``. The board, the alert route and the care editor all use this."""
-    return await _program_scope(db, barn_id, user)
+    return await _program_scope(db, barn_id, user, writing=writing)
 
 
-async def _program_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, Any]:
+async def _program_scope(db, barn_id: str, user: Dict[str, Any], *, writing: bool = False) -> Dict[str, Any]:
     """What a member may see.
 
     ``mode`` is one of:
@@ -342,13 +365,16 @@ async def _program_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, An
     membership = await membership_for(db, barn_id, user)
     opted_in = bool(membership.get("opted_in"))
     facility = await facility_settings(db, barn_id)
+    # FD-27: a person the owner removed from a horse stays off it, whatever else a program covers.
+    from core.horse_scope import fenced_horse_ids
+    fenced = await fenced_horse_ids(db, user, barn_id)
     if facility.get("enabled"):
         return {"mode": "facility" if opted_in else "not_opted_in", "covered_by": "facility",
-                "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in}
+                "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in, "fenced_horse_ids": fenced}
     programs = await enabled_trainer_programs(db, barn_id)
     if not programs:
         return {"mode": "off", "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in}
-    mine = await member_horse_ids(db, barn_id, user)
+    mine = await member_horse_ids(db, barn_id, user, writing=writing)
     covered: Set[str] = set()
     trainers: List[str] = []
     for program in programs:
@@ -362,7 +388,8 @@ async def _program_scope(db, barn_id: str, user: Dict[str, Any]) -> Dict[str, An
     if not trainers:
         return {"mode": "off", "horse_ids": None, "trainer_user_ids": [], "opted_in": opted_in}
     return {"mode": "trainer" if opted_in else "not_opted_in", "covered_by": "trainer",
-            "horse_ids": sorted(covered), "trainer_user_ids": trainers, "opted_in": opted_in}
+            "horse_ids": sorted(covered - set(fenced)), "trainer_user_ids": trainers, "opted_in": opted_in,
+            "fenced_horse_ids": fenced}
 
 
 def scope_is_active(scope: Dict[str, Any]) -> bool:
@@ -372,14 +399,16 @@ def scope_is_active(scope: Dict[str, Any]) -> bool:
 def task_in_scope(scope: Dict[str, Any], task: Dict[str, Any]) -> bool:
     if not scope_is_active(scope):
         return False
+    linked = set(task.get("linked_horse_ids") or [])
+    if linked & set(scope.get("fenced_horse_ids") or []):
+        return False
     if scope.get("horse_ids") is None:
         return True
-    linked = set(task.get("linked_horse_ids") or [])
     return bool(linked & set(scope["horse_ids"]))
 
 
 def horse_in_scope(scope: Dict[str, Any], horse_id: str) -> bool:
-    if not scope_is_active(scope):
+    if not scope_is_active(scope) or horse_id in (scope.get("fenced_horse_ids") or []):
         return False
     if scope.get("horse_ids") is None:
         return True
@@ -434,14 +463,16 @@ def _board_task(task: Dict[str, Any]) -> Dict[str, Any]:
 
 async def notify_users(db, user_ids: Iterable[str], *, event_type: str, title: str, summary: str,
                        resource_id: str, task_id: Optional[str] = None,
-                       horse_ids: Optional[List[str]] = None, now: Optional[datetime] = None) -> int:
+                       horse_ids: Optional[List[str]] = None, now: Optional[datetime] = None,
+                       barn_id: Optional[str] = None) -> int:
     """Append one inbox notification per recipient, in the exact document
     shape notifications.py's ``_deliver_inbox`` writes so the existing bell,
     unread counts, and mark-read routes work unchanged."""
     ts = iso(now or now_utc())
     count = 0
     for uid in dict.fromkeys(u for u in user_ids if u):
-        await db.notifications.insert_one({
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
             "id": new_id(),
             "user_id": uid,
             "event_id": resource_id,
@@ -454,26 +485,26 @@ async def notify_users(db, user_ids: Iterable[str], *, event_type: str, title: s
             "occurred_at": ts,
             "read_at": None,
             "created_at": ts,
+            **({"barn_id": barn_id} if barn_id else {}),  # names the barn for a second-barn reader
         })
         count += 1
     return count
 
 
 async def barn_staff_ids(db, barn_id: str, roles: Iterable[str]) -> List[str]:
-    rows = await db.users.find(
-        {"barn_id": barn_id, "role": {"$in": sorted(set(roles))}}, {"_id": 0, "id": 1},
-    ).to_list(500)
-    return [r["id"] for r in rows if r.get("id")]
+    from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts (call time)
+    return await member_ids(db, barn_id, roles)
 
 
 async def assigned_trainer_id(db, barn_id: str, horse: Dict[str, Any]) -> Optional[str]:
     """The horse's assigned trainer, if that user exists as a trainer in the
     barn. A stale id on the horse row never routes an alert to nobody."""
-    candidate = horse.get("trainer_user_id") or horse.get("trainer_id")
+    # trainer_id is the current trainer: every writer sets it (the horse page, a trainer move); a legacy
+    # trainer_user_id counts only when no trainer_id is recorded (as core/care_lifecycle, C79).
+    candidate = horse.get("trainer_id") or horse.get("trainer_user_id")
     if not candidate:
         return None
-    trainer = await db.users.find_one({"id": candidate, "barn_id": barn_id, "role": "trainer"}, {"_id": 0, "id": 1})
-    return trainer["id"] if trainer else None
+    return candidate if candidate in await barn_staff_ids(db, barn_id, ["trainer"]) else None
 
 
 async def alert_recipients(db, barn_id: str, horse: Dict[str, Any]) -> Tuple[List[str], str]:
@@ -566,7 +597,7 @@ async def run_community_help_escalation_tick(db, *, barn_id: Optional[str] = Non
             db, admins, event_type="community_help.alert_escalated",
             title=f"Escalated: {alert.get('kind', 'issue').replace('_', ' ')} on {alert.get('horse_name') or 'a horse'}",
             summary=(f"Community alert unacknowledged for {hours}h: {alert.get('message', '')[:140]}"),
-            resource_id=alert["id"], horse_ids=[alert.get("horse_id")], now=current,
+            resource_id=alert["id"], horse_ids=[alert.get("horse_id")], now=current, barn_id=alert.get("barn_id"),
         )
         await audit.record(
             action="community_help.alert.escalated", barn_id=alert["barn_id"],
@@ -622,7 +653,7 @@ async def supersede_pending_reports(db, *, task: Dict[str, Any], completion: Dic
             db, [report.get("reported_by_user_id")], event_type="community_help.report_superseded",
             title=f"Recorded by staff: {report.get('task_title')}",
             summary=f"{_name(actor)} {recorded} before your report was reviewed; your report is closed",
-            resource_id=report["id"], task_id=task.get("id"), horse_ids=report.get("linked_horse_ids"), now=now,
+            resource_id=report["id"], task_id=task.get("id"), horse_ids=report.get("linked_horse_ids"), now=now, barn_id=barn_id,
         )
         await audit.record(
             action="community_help.report.superseded", user=actor, barn_id=barn_id,

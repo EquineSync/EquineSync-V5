@@ -4,6 +4,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 jest.mock("../lib/api", () => ({ api: { get: jest.fn(), post: jest.fn(), put: jest.fn() } }));
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
 import { api } from "../lib/api";
+import { toast } from "sonner";
 import InventoryOperationsCard from "./InventoryOperationsCard";
 
 beforeEach(() => jest.resetAllMocks());
@@ -64,3 +65,58 @@ test("records a delivery with good, damaged and wrong quantities", async () => {
     version: 4, final: false, lines: [{ line_id: "l1", quantity: 2, damaged: 1, wrong: 0 }] })));
   expect(screen.queryByText("Mark received")).toBeNull();  // only purchasers
 });
+
+const PEOPLE = [{ id: "g1", name: "Gus", role: "groom" }, { id: "t1", name: "Tess", role: "trainer" }];
+const purchasing = (list) => (url) => (url.endsWith("/purchasers") ? (list instanceof Error ? Promise.reject(list) : Promise.resolve({ data: list })) : reply({ caps: { can_designate: true } })(url));
+
+test("management names purchasers from whom the server offers, carrying the version", async () => {
+  api.get.mockImplementation(purchasing({ user_ids: ["g1"], version: 3, people: PEOPLE }));
+  api.put.mockResolvedValue({ data: {} });
+  render(<InventoryOperationsCard />);
+  expect(await screen.findByTestId("inventory-purchaser-g1")).toBeChecked();
+  expect(screen.getByTestId("inventory-purchasers-save")).toBeDisabled();
+  fireEvent.click(screen.getByTestId("inventory-purchaser-t1"));
+  fireEvent.click(screen.getByTestId("inventory-purchasers-save"));
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/inventory-operations/purchasers", { user_ids: ["g1", "t1"], version: 3 }));
+});
+
+test("someone no longer staff here is said, saves nothing by themselves, and isn't sent back", async () => {
+  api.get.mockImplementation(purchasing({ user_ids: ["gone", "g1"], version: 1, people: PEOPLE }));
+  api.put.mockResolvedValue({ data: {} });
+  render(<InventoryOperationsCard />);
+  const box = await screen.findByTestId("inventory-purchaser-t1");
+  expect(screen.getByTestId("inventory-purchasers-away")).toHaveTextContent("One person on this list isn't current staff here.");
+  expect(screen.getByTestId("inventory-purchasers-save")).toBeDisabled();
+  fireEvent.click(box);
+  fireEvent.click(screen.getByTestId("inventory-purchasers-save"));
+  await waitFor(() => expect(api.put).toHaveBeenCalledWith("/inventory-operations/purchasers", { user_ids: ["g1", "t1"], version: 1 }));
+});
+
+test("a refused save says why and rereads the list", async () => {
+  api.get.mockImplementation(purchasing({ user_ids: [], version: 2, people: PEOPLE }));
+  api.put.mockRejectedValue({ response: { data: { detail: { message: "The purchaser list changed. Review it first." } } } });
+  render(<InventoryOperationsCard />);
+  fireEvent.click(await screen.findByTestId("inventory-purchaser-g1"));
+  fireEvent.click(screen.getByTestId("inventory-purchasers-save"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith("The purchaser list changed. Review it first."));
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url.endsWith("/purchasers"))).toHaveLength(2));
+});
+
+test("nobody to choose, or a list that can't be read, says so", async () => {
+  api.get.mockImplementation(purchasing({ user_ids: [], version: 0, people: [] }));
+  const first = render(<InventoryOperationsCard />);
+  expect(await screen.findByTestId("inventory-purchasers-none")).toBeInTheDocument();
+  first.unmount();
+  api.get.mockImplementation(purchasing(new Error("offline")));
+  render(<InventoryOperationsCard />);
+  expect(await screen.findByTestId("inventory-purchasers-failed")).toBeInTheDocument();
+});
+
+test("without the right to designate, the list isn't read", async () => {
+  api.get.mockImplementation(reply());
+  render(<InventoryOperationsCard />);
+  await screen.findByTestId("inventory-purchase-orders");
+  expect(screen.queryByTestId("inventory-purchasers")).not.toBeInTheDocument();
+  expect(api.get).not.toHaveBeenCalledWith("/inventory-operations/purchasers");
+});
+

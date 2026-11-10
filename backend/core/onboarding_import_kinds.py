@@ -23,6 +23,7 @@ Row statuses:
 """
 from __future__ import annotations
 
+import math
 import re
 import uuid
 from dataclasses import dataclass, field
@@ -36,9 +37,11 @@ from core.minor_safety import (
     MINOR_STATUS_UNDER_13,
     MINOR_STATUS_UNKNOWN,
     minor_status_for_student,
+    normalize_minor_status,
     requires_guardian,
 )
 from core.tenancy import barn_filter, resolve_barn_id
+from core.authorship import author_snapshot
 from core.inventory_stock import confirmed_quantity
 
 # Shared with routes/care.py so an imported dosage passes the same rule as a
@@ -171,15 +174,29 @@ def _first(row: Dict[str, str], *keys: str) -> str:
 def _maybe_int(value: Any) -> Optional[int]:
     try:
         return int(float(value)) if value not in (None, "") else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def _maybe_float(value: Any) -> Optional[float]:
+    """A number the app can store and send back. inf and nan parse, but no response can carry them: one stored in
+    height_hands fails the whole barn's horse list, so they read as any other unreadable cell."""
     try:
-        return float(value) if value not in (None, "") else None
+        number = float(value) if value not in (None, "") else None
     except (TypeError, ValueError):
         return None
+    return number if number is None or math.isfinite(number) else None
+
+
+MAX_AGE = 120  # as rider_access.minor_status_for_rider_fields reads an age
+AGE_OUT_OF_RANGE = f"Age must be a whole number from 0 to {MAX_AGE}, or left blank."
+
+
+def _age_out_of_range(value: Any) -> bool:
+    """A readable age that can't be a real one. It stays an error in the preview, because a number too large to store
+    would otherwise read as ready and stop the batch at commit."""
+    years = _maybe_int(value)
+    return years is not None and not 0 <= years <= MAX_AGE
 
 
 def _split_list(value: str, *seps: str) -> List[str]:
@@ -232,7 +249,26 @@ async def _horses_context(db, user, rows, settings) -> ImportContext:
     ctx = ImportContext(user=user, barn_id=resolve_barn_id(user), settings=settings)
     ctx.existing = set((await _horses_by_name(db, user)).keys())
     owners = await _rows(db.owners.find(barn_filter(user), {"_id": 0, "id": 1, "full_name": 1}))
-    ctx.lookups["owners"] = {(o.get("full_name") or "").lower(): o["id"] for o in owners if o.get("id")}
+    # FF-05-R003: as on the add-horse form, the owner is an owner record or a member of this barn. Every id a name
+    # or email points to is kept, so a name that fits more than one person is refused rather than guessed.
+    members = await _rows(db.users.find(barn_filter(user), {"_id": 0, "id": 1, "full_name": 1, "email": 1}))
+    candidates: Dict[str, Set[str]] = {}
+    for o in owners:
+        if o.get("id") and o.get("full_name"):
+            candidates.setdefault(o["full_name"].lower(), set()).add(o["id"])
+    for m in members:
+        for key in (m.get("full_name"), m.get("email")):
+            if m.get("id") and key:
+                candidates.setdefault(key.lower(), set()).add(m["id"])
+    ctx.lookups["owner_candidates"] = candidates
+    # Founder C103: a minor isn't a horse's owner on their own, so a row naming one is refused rather than left without an owner.
+    from core.leasee_grants import names_a_minor
+    named = {(_first(normalize_row(row), "owner", "owner_name") or "").lower() for row in rows}
+    ctx.lookups["minor_owners"] = {i for name in named for i in candidates.get(name, ()) if await names_a_minor(db, i, ctx.barn_id)}
+    # C72 (lead, 3 Nov): a new horse's stall and turnout group are the barn's (or a trainer's off a shared facility).
+    from core import turnout_approvals
+    ctx.lookups["turnout"] = {"sets_location": (not turnout_approvals.enabled())
+                              or await turnout_approvals.sets_location_directly(db, user, ctx.barn_id)}
     return ctx
 
 
@@ -240,17 +276,34 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     name = _first(row, "name")
     if not name:
         return RowResult(STATUS_ERROR, [MISSING_IDENTITY])
+    if _age_out_of_range(row.get("age")):
+        return RowResult(STATUS_ERROR, [AGE_OUT_OF_RANGE])
     raw_score = row.get("wellness_score")
-    try:
-        wellness_score = _maybe_int(raw_score)
-    except OverflowError:
-        wellness_score = None
+    wellness_score = _maybe_int(raw_score)
     if raw_score not in (None, "") and wellness_score is None:
         return RowResult(STATUS_ERROR, ["Wellness score must be a finite numeric value or left blank."])
+    if not ctx.lookups.get("turnout", {}).get("sets_location", True) and any(
+            (row.get(f) or "").strip() for f in ("stall", "turnout_group")):
+        return RowResult(STATUS_ERROR, ["The barn sets a new horse's stall and turnout group. Leave those columns blank."])
     # BSON integer storage limits; this does not define a clinical score range.
     if wellness_score is not None and not -(1 << 63) <= wellness_score < (1 << 63):
         return RowResult(STATUS_ERROR, ["Wellness score cannot be stored as entered. Check the value or leave it blank."])
-    owners = ctx.lookups.get("owners", {})
+    owner_name = _first(row, "owner", "owner_name")
+    owner_id, messages = None, []
+    if owner_name:
+        matches = ctx.lookups.get("owner_candidates", {}).get(owner_name.lower(), set())
+        if not matches:
+            return RowResult(STATUS_ERROR, [f"Owner {owner_name!r} not found in this barn. Name an owner record or a "
+                                            "member of this barn, or leave the owner blank."])
+        if len(matches) > 1:
+            return RowResult(STATUS_ERROR, [f"More than one owner in this barn is named {owner_name!r}. Use the "
+                                            "owner's email, or add this horse from the horse page."])
+        owner_id = next(iter(matches))
+        if owner_id in ctx.lookups.get("minor_owners", ()):
+            return RowResult(STATUS_ERROR, [f"{owner_name} is a minor and can't be a horse's owner on their own. Name their guardian as the owner."])
+    else:
+        messages.append("No owner named; the horse is saved marked \"Owner needed\" and stays on management's to-do "
+                        "until its owner is chosen on the horse's page.")
     doc = {
         "id": ctx.settings["new_id"](),
         "barn_id": ctx.barn_id,
@@ -262,7 +315,7 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "height_hands": _maybe_float(row.get("height_hands")),
         "discipline": row.get("discipline") or None,
         "stall": row.get("stall") or None,
-        "owner_id": owners.get(_first(row, "owner", "owner_name").lower()),
+        "owner_id": owner_id,
         "status": row.get("status") or "active",
         "wellness_score": wellness_score,
         "allergies": _split_list(row.get("allergies", ""), ";"),
@@ -272,7 +325,7 @@ def _build_horse(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "photo_url": row.get("photo_url") or None,
         "created_at": _now_iso(),
     }
-    return _result(STATUS_READY, doc, [], name.lower(), name, ctx)
+    return _result(STATUS_READY, doc, messages, name.lower(), name, ctx)
 
 
 # ---------------------------------------------------------------- owners
@@ -341,6 +394,8 @@ def _build_rider(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     name = _first(row, "full_name", "name")
     if not name:
         return RowResult(STATUS_ERROR, [MISSING_IDENTITY])
+    if _age_out_of_range(row.get("age")):
+        return RowResult(STATUS_ERROR, [AGE_OUT_OF_RANGE])
     status = rider_minor_status(row)
     if requires_guardian(status):
         reason = ("age not given" if status == MINOR_STATUS_UNKNOWN else f"classified {status}")
@@ -503,6 +558,8 @@ async def _medications_context(db, user, rows, settings) -> ImportContext:
     ctx.lookups["horses"] = await _horses_by_name(db, user)
     existing = await _rows(db.medications.find(barn_filter(user), {"_id": 0, "horse_id": 1, "name": 1}))
     ctx.existing = {_key(m.get("horse_id") or "", m.get("name") or "") for m in existing}
+    # FF-06-R008 and 14d: the person running the import entered each row, as they are now.
+    ctx.lookups["author"] = await author_snapshot(db, user, barn_id=ctx.barn_id)
     return ctx
 
 
@@ -534,6 +591,9 @@ def _build_medication(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "notes": row.get("notes") or None,
         "times": _split_list(row.get("times", ""), ";", ","),
         "created_at": _now_iso(),
+        # FF-06-R008 and 14d: the person running the import entered it.
+        **(ctx.lookups.get("author") or {"created_by_user_id": ctx.user.get("id"),
+                                         "created_by_name": ctx.user.get("full_name") or None}),
     }
     return _result(STATUS_READY, doc, [], _key(horse["id"], name), f"{horse_name}: {name}", ctx)
 
@@ -592,7 +652,53 @@ async def _training_context(db, user, rows, settings) -> ImportContext:
     ctx.lookups["trainers"] = await _trainers_by_name(db, user)
     existing = await _rows(db.training.find(barn_filter(user), {"_id": 0, "horse_id": 1, "date": 1, "discipline": 1}))
     ctx.existing = {_key(t.get("horse_id") or "", t.get("date") or "", t.get("discipline") or "") for t in existing}
+    # FF-05-R003: the training form puts a session through the guardian checks when the horse's rider is not a
+    # proven adult. An import cannot answer those checks, so such a horse's rows are held for the form.
+    ridden = await _rows(db.horses.find(horse_read_filter(user, {"rider_id": {"$nin": [None, ""]}}),
+                                        {"_id": 0, "id": 1, "rider_id": 1}))
+    ridden = [h for h in ridden if h.get("id") and h.get("rider_id")]
+    riders = {r["id"]: r for r in await _rows(db.riders.find(
+        barn_filter(user, {"id": {"$in": [h["rider_id"] for h in ridden]}}),
+        {"_id": 0, "id": 1, "minor_status": 1, "birthdate": 1, "age": 1, "student_profile_id": 1}))}
+    # As on the form: a rider id with no rider record names no one, so it brings no guardian check.
+    ctx.lookups["guarded_horses"] = {h["id"] for h in ridden
+                                     if h["rider_id"] in riders and not _rider_is_adult(riders[h["rider_id"]])}
+    # The form refuses training for a horse under a Safety Stop (or whose safety status cannot be read).
+    stopped = await _rows(db.safety_stops.find(barn_filter(user, {"status": {"$in": ["active", "hard_stop"]}}),
+                                               {"_id": 0, "subject_id": 1}))
+    flagged = await _rows(db.horses.find(horse_read_filter(user, {"$or": [
+        {"safety_stop_active": {"$nin": [None, False]}}, {"suitability_status": {"$nin": [None, ""]}}]}),
+        {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}))
+    ctx.lookups["stopped_horses"] = {s.get("subject_id") for s in stopped if s.get("subject_id")} | {
+        h["id"] for h in flagged if h.get("id") and _horse_safety_blocked(h)}
     return ctx
+
+
+def horse_safety_blocked(horse: Dict[str, Any]) -> bool:
+    """A horse whose own record stops riding: the stop flag on, a blocking suitability, or either unreadable (the
+    training form's _enforce_safety_stop). Shared with planned rides (core/planned_rides.py)."""
+    return _horse_safety_blocked(horse)
+
+
+def _horse_safety_blocked(horse: Dict[str, Any]) -> bool:
+    flag, suitability = horse.get("safety_stop_active"), horse.get("suitability_status")
+    if (flag is not None and type(flag) is not bool) or (suitability is not None and not isinstance(suitability, str)):
+        return True
+    return flag is True or (suitability or "").strip().lower() in {"blocked", "not_suitable", "safety_stop"}
+
+
+def _rider_is_adult(rider: Dict[str, Any]) -> bool:
+    """Proven adult from the rider record. A rider linked to a student profile is decided by the form, which
+    reads the profile; an import holds it."""
+    if rider.get("student_profile_id"):
+        return False
+    # The training form's order (routes/operations.py _student_from_rider): the stated status, else the age; then
+    # the birthdate, which keeps whichever of the two is stricter.
+    status = normalize_minor_status(rider.get("minor_status") or MINOR_STATUS_UNKNOWN)
+    if status == MINOR_STATUS_UNKNOWN and rider.get("age") is not None:
+        status = _minor_status_from_age(rider.get("age"))
+    status = minor_status_for_student({"minor_status": status, "birthdate": rider.get("birthdate")})
+    return status == MINOR_STATUS_ADULT
 
 
 def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
@@ -605,6 +711,13 @@ def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     horse = ctx.lookups.get("horses", {}).get(horse_name.lower())
     if not horse:
         return RowResult(STATUS_ERROR, [f"Horse {horse_name!r} not found in this barn."])
+    if horse.get("id") in ctx.lookups.get("stopped_horses", set()):
+        return RowResult(STATUS_ERROR, ["A Safety Stop blocks training for this horse, as on the training page."],
+                         display=f"{horse_name} {date_value}")
+    if horse.get("id") in ctx.lookups.get("guarded_horses", set()):
+        return RowResult(STATUS_HOLD, ["This horse's rider is not recorded as an adult. Record this session from "
+                                       "the training page so the guardian checks apply."],
+                         display=f"{horse_name} {date_value}")
     messages: List[str] = []
     user = ctx.user
     trainer_col = _first(row, "trainer", "trainer_name", "trainer_email")
@@ -745,6 +858,77 @@ def import_kind_catalog() -> List[Dict[str, Any]]:
          "setup_role_required": False, "note": reason, "status": "deferred"}
         for kind, reason in DEFERRED_IMPORT_KINDS.items()
     ]
+
+
+# ---------------------------------------------------------------- dry run (FF-05-R003)
+
+# Columns a kind reads besides its template, and the template field each one fills.
+COLUMN_ALIASES: Dict[str, Dict[str, str]] = {
+    "horses": {"owner_name": "owner"},
+    "owners": {"name": "full_name"},
+    "riders": {"name": "full_name", "trainer_name": "trainer", "trainer_email": "trainer",
+               "date_of_birth": "birthdate", "dob": "birthdate"},
+    "staff": {"name": "full_name"},
+    "inventory": {"item": "name"},
+    "medications": {"horse_name": "horse", "medication": "name"},
+    "recurring_schedules": {"days": "days_of_week", "location_name": "location"},
+    "training": {"horse_name": "horse", "trainer_name": "trainer", "trainer_email": "trainer"},
+    "service_providers": {"full_name": "name"},
+}
+# Fields a kind reads that its template does not list.
+EXTRA_FIELDS: Dict[str, Tuple[str, ...]] = {"riders": ("minor_status",)}
+
+# Who may commit each kind; the same authority the commit checks (core/recovery_onboarding.py).
+COMMIT_AUTHORITY: Dict[str, str] = {
+    "horses": "Barn management or a trainer.",
+    "medications": "Barn staff.",
+    "training": "People who record training; a trainer imports only their own sessions.",
+    "riders": "Staff who manage rider records.",
+}
+DEFAULT_COMMIT_AUTHORITY = "Barn management."
+
+# What committing a kind does besides creating its records.
+SIDE_EFFECTS: Dict[str, Tuple[str, ...]] = {
+    "staff": ("Creates pending invitations. No mail is sent; send each from the Team step.",),
+    "riders": ("A rider whose birthdate or age is missing or under 18 is held for guardian review, not created.",),
+    "horses": ("An owner named in the file must already be an owner record or a member of this barn.",),
+    "medications": ("Creates medication records for the named horses. No dose is given or logged.",),
+    "training": ("Imported sessions are internal: not shown to owners, and linked to no student.",
+                 "A horse under a Safety Stop is refused, as on the training page.",
+                 "A session for a horse whose rider is not recorded as an adult is held for the training page.",),
+}
+NO_SIDE_EFFECTS = ("Creates records only. No one is notified.",)
+
+RECONCILIATION_STATEMENT = (
+    "There is no bulk undo: created records stay, and each is changed or removed on its own page. Every row keeps "
+    "a receipt. A retry writes only rows that failed or never started; a row whose outcome is uncertain is held "
+    "until its receipt confirms it, so nothing is created twice.")
+
+
+def column_mapping(spec: ImportKind, columns: List[str]) -> Dict[str, Any]:
+    """Which uploaded column fills which field, which are ignored, and which template fields are absent."""
+    fields = set(spec.template) | set(EXTRA_FIELDS.get(spec.kind, ()))
+    aliases = COLUMN_ALIASES.get(spec.kind, {})
+    mapping = [{"column": column, "field": column if column in fields else aliases.get(column)} for column in columns]
+    filled = {m["field"] for m in mapping if m["field"]}
+    return {
+        "mapping": mapping,
+        "ignored_columns": [m["column"] for m in mapping if not m["field"]],
+        "absent_fields": [f for f in spec.template if f not in filled],
+    }
+
+
+def dry_run_statement(spec: ImportKind, columns: List[str], barn: Dict[str, Any]) -> Dict[str, Any]:
+    """What a commit would do, stated before it: destination, mapping, authority, effects and constraints."""
+    return {
+        "destination": {"barn_id": barn.get("id"), "barn_name": barn.get("name"), "kind": spec.kind,
+                        "record_type": spec.label},
+        **column_mapping(spec, columns),
+        "permission": {"who_may_commit": COMMIT_AUTHORITY.get(spec.kind, DEFAULT_COMMIT_AUTHORITY),
+                       "actor_may_commit": True},
+        "side_effects": list(SIDE_EFFECTS.get(spec.kind, NO_SIDE_EFFECTS)),
+        "constraints": {"undo": False, "reconciliation": "receipt", "statement": RECONCILIATION_STATEMENT},
+    }
 
 
 async def load_import_context(db, user: Dict[str, Any], spec: ImportKind,

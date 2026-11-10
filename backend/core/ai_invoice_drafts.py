@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from pymongo.errors import DuplicateKeyError
 from core import billing_access, billing_age, billing_responsibility as br, trainer_billing_authority as tba
+from core.ai_minor_names import barn_minor_names, redactor, shorten
 from core.tenancy import barn_filter, resolve_barn_id
 
 PROPOSALS = 'ai_invoice_draft_preparations'
@@ -291,7 +292,7 @@ class Bridge:
             'kind': kind, 'id': record_id, 'key': key,
             'version': digest({'record': source_row, 'applied': row, 'assignment': assignment, 'scope': scope, 'prior': prior}),
             'service_date': day, 'service_through': scope['service_through'] if kind == 'recurring_charge' else day,
-            'label': str(row.get('description') or row.get('name') or ('Lesson' if kind == 'lesson' else 'Horse training' if kind == 'training' else 'Configured charge'))[:500],
+            'label': shorten(str(row.get('description') or row.get('name') or ('Lesson' if kind == 'lesson' else 'Horse training' if kind == 'training' else 'Configured charge')), 500),
             'status': row.get('status') or ('completed' if row.get('completed') else 'recorded'),
             'flags': flags, 'rate_status': 'requires_agreed_rate_review',
             'configured_lines': [{k: i.get(k) for k in ('description', 'quantity', 'unit_amount', 'catalog_item_id')} for i in (row.get('items') or [])[:20]] if kind == 'recurring_charge' else [],
@@ -406,8 +407,9 @@ class Bridge:
             fail('ai_invoice_duplicate_selection', 'Select each service once.', 422)
         from routes.ai_assistant import DraftJobCreateIn
         generation_key = 'billing_' + digest(identity)[:64]
+        clean = redactor(await barn_minor_names(self.db, actor))
         model_context = {'issuer_kind': 'facility', 'period': [body.scope.service_from, body.scope.service_through],
-            'sources': [{'source_key': e['key'], 'description': e['label'], 'service_date': e['service_date'],
+            'sources': [{'source_key': e['key'], 'description': clean(e['label'], None), 'service_date': e['service_date'],
                          'service_through': e['service_through'], 'status': e['status'], 'flags': e['flags']} for e in evidence]}
         source_text = json.dumps(model_context, separators=(',', ':'))
         if len(source_text) > 16000:

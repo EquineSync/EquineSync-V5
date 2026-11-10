@@ -1,4 +1,5 @@
 import React from "react";
+import { fmtDate } from "../lib/api";
 
 // Only known care display fields are rendered. Receiving a larger record never
 // turns arbitrary note, contact, billing, actor, or internal keys into UI fields.
@@ -14,12 +15,24 @@ const FIELDS = {
 const TITLES = { identity: "Identity", feeding: "Feeding", hay_access: "Hay & access", stall_bedding: "Stall & bedding", turnout: "Turnout", handling_behavior: "Handling & behavior", riding_training: "Riding & training" };
 const ITEM_FIELDS = { name: "Name", label: "Description", time: "Time", amount: "Amount", amount_value: "Amount", amount_unit: "Unit", quantity: "Quantity", unit: "Unit", duration: "Duration", paddock: "Paddock", type: "Type", schedule: "Schedule", instructions: "Instructions", category: "Category", storage_location: "Storage location", dosage: "Recorded dosage", frequency: "Frequency", route: "Route", title: "Title", date: "Date", status: "Status", score: "Score", summary: "Summary" };
 const present = value => value != null && value !== "" && !(Array.isArray(value) && value.length === 0);
+// 14d: who recorded a clinical entry, as they were then. The server sends it only to the owner side, behind the
+// historical_attribution switch; a role this map doesn't know is left out rather than shown as a raw key.
+const ROLE_LABELS = { admin: "Barn admin", barn_owner: "Barn owner", barn_manager: "Barn manager", trainer: "Trainer", groom: "Groom", working_student: "Working student", horse_owner: "Owner", parent: "Guardian", rider: "Rider", veterinarian: "Veterinarian", farrier: "Farrier", service_provider: "Provider" };
+// Founder 14d: where nothing reliable was recorded, say so in these words rather than guess from today's staff. The
+// server sends attribution null for such a row (and no attribution at all with the switch off: then nothing is said).
+function RecordedBy({ by }) {
+  const cls = "text-[12.5px] text-equine-inkMuted mt-1";
+  if (!by || typeof by !== "object") return <p className={cls} data-testid="owner-care-recorded-by-unknown">Author not recorded</p>;
+  const parts = [by.name || "Individual recorder unknown", ROLE_LABELS[by.role], by.org, by.recorded_at && fmtDate(by.recorded_at)].filter(Boolean);
+  return <p className={cls} data-testid="owner-care-recorded-by">Recorded by: {parts.join(" · ")}</p>;
+}
 function Value({ value }) {
   if (!present(value)) return <span>Not recorded</span>;
   if (Array.isArray(value)) return <ul className="space-y-1">{value.map((item, index) => <li key={index}><Value value={item} /></li>)}</ul>;
   if (typeof value === "object") {
     const entries = Object.entries(ITEM_FIELDS).filter(([key]) => present(value[key]));
-    return entries.length ? <dl className="space-y-1">{entries.map(([key, label]) => <div key={key} className="flex flex-wrap gap-x-2"><dt>{label}:</dt><dd><Value value={value[key]} /></dd></div>)}</dl> : <span>Details are recorded. Ask the barn to review the current instructions.</span>;
+    const body = entries.length ? <dl className="space-y-1">{entries.map(([key, label]) => <div key={key} className="flex flex-wrap gap-x-2"><dt>{label}:</dt><dd><Value value={value[key]} /></dd></div>)}</dl> : <span>Details are recorded. Ask the barn to review the current instructions.</span>;
+    return Object.prototype.hasOwnProperty.call(value, "attribution") ? <div>{body}<RecordedBy by={value.attribution} /></div> : body;
   }
   return <span>{typeof value === "boolean" ? value ? "Yes" : "No" : String(value)}</span>;
 }

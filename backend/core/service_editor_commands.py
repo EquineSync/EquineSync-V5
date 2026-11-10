@@ -6,7 +6,7 @@ from core.editor_commands import register_editor_command,version
 from core import recovery_notifications as recovery,barn_scope
 from core.tenancy import barn_filter,resolve_barn_id
 from core.horse_scope import horse_read_filter
-from core.leasee_grants import is_owner_of
+from core.provider_lessee_reads import is_active_lessee
 active_command=ContextVar('service_editor_command',default=None)
 class ServiceForm(BaseModel):
     model_config=ConfigDict(extra='forbid')
@@ -29,7 +29,11 @@ async def request_source(db,user):
 async def authorize_horse(db,user,horse_id):
     horse=await db.horses.find_one(horse_read_filter(user,{'id':horse_id}))
     uid=user['id']
-    if not horse or (not barn_scope.is_barn_staff(user) and not (is_owner_of(user,horse) or horse.get('guardian_user_id')==uid or uid in horse.get('guardian_user_ids',[]) or uid in horse.get('lessee_user_ids',[]) or horse.get('rider_user_id')==uid or uid in horse.get('rider_user_ids',[]))):raise HTTPException(404,'Horse not found')
+    # FF-07-R004: a lessee through the lease itself, as routes/operations create_sr.
+    # B7-5: a minor owner's verified guardian through a link that stands, never the horse record's guardian fields.
+    from core import care_item_instructions as cii
+    from core.leasee_grants import asks_from_an_owner_record, is_owner_of
+    if not horse or (not barn_scope.is_barn_staff(user) and not (is_owner_of(user,horse) or horse.get('rider_user_id')==uid or uid in horse.get('rider_user_ids',[]) or await is_active_lessee(db,user,horse) or await cii.guardian_of_minor_owner(db,user,horse,horse.get('barn_id') or '') or await asks_from_an_owner_record(db,user,horse))):raise HTTPException(404,'Horse not found')
     return horse
 async def verify_source(db,user,base):
     if version(await request_source(db,user))!=base:raise HTTPException(409,'The service request list changed. Review it before submitting.')
@@ -92,10 +96,16 @@ def register(router,db,get_current_user,create_callback,approve_callback,decline
 
 def register_owner(router,db,get_current_user,create_callback,receipt_callback):
     def data(body,request_id):
-        return {'request_type':'appointment_request' if body.type in {'lesson','hauling','show_prep'} else 'care_follow_up','message':'Service type: '+body.type.replace('_',' ')+ ('\nDetails: '+body.details.strip() if body.details.strip() else ''),'preferred_contact':'app','request_id':request_id}
+        return {'request_type':'appointment_request' if body.type in {'lesson','hauling','show_prep'} else 'care_follow_up','message':'Service type: '+body.type.replace('_',' ')+ ('\nDetails: '+body.details.strip() if body.details.strip() else ''),'preferred_contact':'app','request_id':request_id,**({'service_type':body.type} if body.type in {'lesson','hauling','show_prep'} else {})}
     async def preflight(body,user,context,base):
-        await verify_source(db,user,base);await authorize_horse(db,user,body.horse_id)
+        await verify_source(db,user,base);horse=await authorize_horse(db,user,body.horse_id)
+        # The callback refuses this too, after the claim: here the form stays free, for a minor named on the horse as well.
+        from core import leasee_grants
+        if await leasee_grants.owner_writes_closed(db,user,horse):raise HTTPException(403,leasee_grants.MINOR_OWNER_MESSAGE)
         if user.get('role') not in {'horse_owner','parent'} or body.type not in {'extra_ride','grooming','body_clip','hand_walk','lesson','hauling','show_prep'}:raise HTTPException(422,'Use an authorized owner care request type')
+        if body.type=='lesson':
+            from core import lesson_booking_requests
+            await lesson_booking_requests.refuse_a_minor(db,user)
     async def execute(body,request,user,context,base,request_id):
         await preflight(body,user,context,base)
         result=await create_callback(body.horse_id,data(body,request_id),user)
@@ -131,7 +141,7 @@ async def check_arena_availability(db,barn_id,data):
     rows=await db.arena_schedule_blocks.find({'barn_id':barn_id,'archived_at':{'$exists':False},'data.date':data['date'],'data.source_request_id':{'$ne':data['source_request_id']}},{'_id':0}).to_list(10001)
     if len(rows)>10000:raise HTTPException(409,'Arena inventory requires review')
     conflict=_classify_arena_conflicts(data,rows)
-    if conflict['requires_review']:raise HTTPException(409,{'code':'calendar_conflict_review_required',**conflict})
+    if conflict['requires_review']:raise arena_admission.refused(conflict)
     return {**data,'conflict_state':conflict['state'],'conflict_details':conflict}
 
 async def repair_arena_projection(db,user,row):

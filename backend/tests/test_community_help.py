@@ -139,7 +139,7 @@ class _Coll:
     def find(self, query=None, projection=None):
         return _Cursor([r for r in self.rows if _matches(r, query or {})])
 
-    async def find_one(self, query, projection=None):
+    async def find_one(self, query, projection=None, **_options):  # sort= etc.: rows are already in insertion order
         for r in self.rows:
             if _matches(r, query or {}):
                 return copy.deepcopy(r)
@@ -163,6 +163,13 @@ class _Coll:
             row.pop(k, None)
         for k, v in (update.get("$inc") or {}).items():
             row[k] = (row.get(k) or 0) + v
+        for k, v in (update.get("$push") or {}).items():
+            if isinstance(v, dict) and "$each" in v:   # $each, with an optional $slice, as Mongo applies them
+                pushed = [*(row.get(k) or []), *copy.deepcopy(v["$each"])]
+                cut = v.get("$slice")
+                row[k] = pushed if cut is None else (pushed[cut:] if cut < 0 else pushed[:cut])
+            else:
+                row[k] = [*(row.get(k) or []), copy.deepcopy(v)]
 
     async def update_one(self, query, update, upsert=False):
         self.db.written.add(self.name)
@@ -1046,3 +1053,53 @@ def test_an_appeal_waits_for_a_pending_report_filed_before_slots_existed(monkeyp
     db[ch.SLOTS_COLLECTION].rows.clear()
     appeal = _client(OWNER, db).post(f"/api/community-help/reports/{first['id']}/appeal", json={"note": "I filled it"})
     assert appeal.status_code == 409 and appeal.json()["detail"]["report_id"] == "rep-legacy"
+
+
+import pytest  # noqa: E402
+
+
+@pytest.mark.parametrize("field,value", [("primary_owner_id", "co-1"), ("owner_user_id", "co-1"),
+                                         ("secondary_owner_ids", ["co-1"]), ("owner_user_ids", ["co-1"])])
+def test_a_co_owner_is_covered_by_a_horse_they_own_and_a_name_on_another_field_is_not(field, value):
+    # Founder C91: any field naming an owner connects them to the horse's trainer program.
+    db = _seeded_db()
+    co, stranger = _user("co-1", "horse_owner"), _user("stranger-1", "horse_owner")
+    db.seed("users", [co, stranger])
+    db.seed("horses", [{"id": "horse-4", "barn_id": BARN, "name": "Ivy", "owner_id": "owner-1", field: value},
+                       {"id": "horse-5", "barn_id": BARN, "name": "Ash", "owner_id": "owner-1", "trainer_id": "stranger-1"}])
+    db.seed("lessons", [{"id": "lesson-4", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-4", "rider_id": "rider-9"},
+                        {"id": "lesson-5", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-5", "rider_id": "rider-9"}])
+    assert _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
+    assert _opt_in(db, co)["scope"]["mode"] == "trainer"
+    assert _opt_in(db, stranger)["scope"]["mode"] == "off"    # named on a roster horse as its trainer, not as an owner
+
+
+def test_a_minor_owner_reads_the_board_and_does_not_report_alone():
+    # Founder C103: a minor reads as an owner; reporting or raising isn't theirs to do alone.
+    db = _seeded_db()
+    teen = _user("co-1", "horse_owner", minor_status="minor_13_to_17")
+    db.seed("users", [teen])
+    db.seed("horses", [{"id": "horse-4", "barn_id": BARN, "name": "Ivy", "owner_id": "co-1"}])
+    db.seed("tasks", [_task("task-ivy", "feed", ["horse-4"])])
+    db.seed("lessons", [{"id": "lesson-4", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-4", "rider_id": "rider-9"}])
+    assert _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
+    assert _opt_in(db, teen)["scope"]["mode"] == "trainer"
+    board = _client(teen, db).get("/api/community-help/board").json()
+    assert "task-ivy" in [t["id"] for t in board["tasks"]]                         # the read stands
+    assert board["report_task_ids"] == [] and board["can_alert"] is False and board["alertable_horses"] == []
+    assert _report(db, teen, "task-ivy").status_code == 403
+    assert _client(teen, db).post("/api/community-help/alerts", json={"horse_id": "horse-4", "kind": "injury", "message": "She is lame"}).status_code == 403
+
+
+def test_a_minor_who_rides_the_horse_still_reports():
+    db = _seeded_db()
+    teen = _user("co-1", "rider", minor_status="minor_13_to_17")
+    db.seed("users", [teen])
+    db.seed("horses", [{"id": "horse-4", "barn_id": BARN, "name": "Ivy", "owner_id": "co-1", "rider_id": "co-1"}])
+    db.seed("tasks", [_task("task-ivy", "feed", ["horse-4"])])
+    db.seed("lessons", [{"id": "lesson-4", "barn_id": BARN, "trainer_id": "trainer-1", "horse_id": "horse-4", "rider_id": "rider-9"}])
+    assert _client(TRAINER, db).put("/api/community-help/settings/trainer", json={"enabled": True}).status_code == 200
+    assert _opt_in(db, teen)["scope"]["mode"] == "trainer"
+    board = _client(teen, db).get("/api/community-help/board").json()
+    assert "task-ivy" in board["report_task_ids"] and board["can_alert"] is True
+    assert _report(db, teen, "task-ivy").status_code in (200, 201)

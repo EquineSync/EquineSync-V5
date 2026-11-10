@@ -54,3 +54,110 @@ test("a manager resolves and preserves; a sealed incident shows the seal and mar
   await userEvent.click(screen.getByTestId("incident-resolve-submit"));
   await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("resolve", { resolution: "Caught, vet stitched the cut" }));
 });
+
+test("a barn owner reads the incident (who to call, escalations, evidence) but is offered no action the server refuses", async () => {
+  useAuth.mockReturnValue({ user: { role: "barn_owner" } });
+  api.get.mockResolvedValue({ data: detail({
+    escalations: [{ id: "s1", level: "manager", by_name: "Gina Groom", at: "2026-10-31T10:00:00Z" }],
+    evidence: [{ id: "e1", kind: "statement", text: "Seen at the gate", recorded_by_name: "Gina Groom", recorded_at: "2026-10-31T10:05:00Z" }],
+  }) });
+  render(<IncidentDetail incidentId="i1" />);
+  expect(await screen.findByTestId("incident-call-c1")).toHaveAttribute("href", "tel:555-0100");
+  expect(screen.getByTestId("incident-evidence-e1")).toBeInTheDocument();
+  expect(screen.getByText("To manager")).toBeInTheDocument();
+  for (const id of ["incident-escalate-submit", "incident-escalate-level", "incident-evidence-submit", "incident-evidence-text",
+    "incident-resolve-submit", "incident-preserve"]) {
+    expect(screen.queryByTestId(id)).not.toBeInTheDocument();
+  }
+});
+
+test("a delegated incident:resolve counts, but only alongside incident:evidence, which every editor action needs", async () => {
+  api.get.mockResolvedValue({ data: detail() });
+  useAuth.mockReturnValue({ user: { role: "groom", delegated_capabilities: ["incident:resolve"] } });
+  const { unmount } = render(<IncidentDetail incidentId="i1" />);
+  expect(await screen.findByTestId("incident-resolve-submit")).toBeInTheDocument();
+  expect(screen.getByTestId("incident-preserve")).toBeInTheDocument();
+  unmount();
+  useAuth.mockReturnValue({ user: { role: "barn_owner", delegated_capabilities: ["incident:resolve"] } });
+  render(<IncidentDetail incidentId="i1" />);
+  await screen.findByTestId("incident-call-c1");
+  expect(screen.queryByTestId("incident-resolve-submit")).not.toBeInTheDocument();
+  expect(screen.queryByTestId("incident-preserve")).not.toBeInTheDocument();
+});
+
+describe("FF-41-R002: the care an incident stopped", () => {
+  const tasks = [
+    { id: "t1", title: "Bute", category: "medication", status: "scheduled", scheduled_at: "2026-11-07T08:00:00Z" },
+    { id: "t2", title: "Morning feed", category: "feed", status: "completed", scheduled_at: "2026-11-07T07:00:00Z" },
+    { id: "t3", title: "Turn out", category: "turnout_out", status: "scheduled", scheduled_at: "2026-11-07T09:00:00Z" },
+  ];
+  const getFor = (incident) => (url) => Promise.resolve({ data: url === "/tasks" ? { items: tasks } : url.startsWith("/incidents/") ? incident : {} });
+
+  test("staff pick an open task and record it as not done, with the reason and what was done instead", async () => {
+    useAuth.mockReturnValue({ user: { role: "groom" } });
+    api.get.mockImplementation(getFor(detail({ horse_id: "h1" })));
+    render(<IncidentDetail incidentId="i1" />);
+    const choose = await screen.findByTestId("incident-care-exception-task");
+    // Only open care is offered; turnout stays on its own board.
+    expect(Array.from(choose.querySelectorAll("option")).map((o) => o.value)).toEqual(["", "t1"]);
+    expect(screen.getByTestId("incident-care-exception-submit")).toBeDisabled();
+    await userEvent.selectOptions(choose, "t1");
+    await userEvent.type(screen.getByTestId("incident-care-exception-reason"), "Vet said hold it");
+    await userEvent.type(screen.getByTestId("incident-care-exception-substitute"), "Cold hosed");
+    await userEvent.click(screen.getByTestId("incident-care-exception-submit"));
+    await waitFor(() => expect(mockCareExecute).toHaveBeenCalledWith("care_exception",
+      { task_id: "t1", reason: "Vet said hold it", substitute_action: "Cold hosed" }));
+    // Not done is the only thing this records: there is no button that marks the care done.
+    expect(screen.queryByRole("button", { name: /^(mark |record )?(as )?(done|given|completed)$/i })).not.toBeInTheDocument();
+  });
+
+  test("recorded exceptions and the lesson's stop are shown, and a changed record says so", async () => {
+    useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+    api.get.mockImplementation(getFor(detail({ horse_id: "h1",
+      safety_stops: [{ id: "s1", subject_type: "rider", status: "active", reason: "Fell at the oxer" }],
+      care_exceptions: [
+        { id: "x1", category: "medication", reason: "Vet said hold it", substitute_action: "Cold hosed", stands: true, at: "2026-11-07" },
+        { id: "x2", category: "feed", reason: "Off feed", stands: false, at: "2026-11-07" }] })));
+    render(<IncidentDetail incidentId="i1" />);
+    expect(await screen.findByTestId("incident-safety-stop-s1")).toHaveTextContent("Safety stop on the rider");
+    expect(screen.getByTestId("incident-care-exception-x1")).toHaveTextContent("Done instead: Cold hosed");
+    expect(screen.getByTestId("incident-care-exception-x1")).not.toHaveTextContent("record changed since");
+    expect(screen.getByTestId("incident-care-exception-x2")).toHaveTextContent("record changed since");
+  });
+
+  test("the picker asks for the day around the incident and reads again after a record", async () => {
+    useAuth.mockReturnValue({ user: { role: "barn_manager" } });
+    api.get.mockImplementation(getFor(detail({ horse_id: "h1", occurred_at: "2026-11-07T10:00:00Z" })));
+    render(<IncidentDetail incidentId="i1" />);
+    await screen.findByTestId("incident-care-exception-task");
+    const reads = () => api.get.mock.calls.filter(([url]) => url === "/tasks");
+    expect(reads()[0][1].params).toEqual({ horse_id: "h1", start: "2026-11-06T10:00:00.000Z", end: "2026-11-08T10:00:00.000Z", limit: 200 });
+    await userEvent.selectOptions(screen.getByTestId("incident-care-exception-task"), "t1");
+    await userEvent.type(screen.getByTestId("incident-care-exception-reason"), "Vet said hold it");
+    const before = reads().length;
+    await userEvent.click(screen.getByTestId("incident-care-exception-submit"));
+    await waitFor(() => expect(reads().length).toBeGreaterThan(before));
+  });
+
+  test("someone delegated evidence who isn't barn staff isn't offered the task board", async () => {
+    useAuth.mockReturnValue({ user: { role: "vet", delegated_capabilities: ["incident:evidence"], capabilities: ["incident:evidence"] } });
+    api.get.mockImplementation(getFor(detail({ horse_id: "h1" })));
+    render(<IncidentDetail incidentId="i1" />);
+    await screen.findByTestId("incident-care-stopped");
+    expect(screen.queryByTestId("incident-care-exception-form")).not.toBeInTheDocument();
+    expect(api.get.mock.calls.some(([url]) => url === "/tasks")).toBe(false);
+  });
+
+  test("a barn owner, a resolved incident and an incident with no horse offer no exception form", async () => {
+    api.get.mockReset();
+    for (const [role, incident] of [["barn_owner", detail({ horse_id: "h1" })], ["barn_manager", detail({ horse_id: "h1", status: "resolved" })],
+      ["barn_manager", detail({})]]) {
+      useAuth.mockReturnValue({ user: { role } });
+      api.get.mockImplementation(getFor(incident));
+      const { unmount } = render(<IncidentDetail incidentId="i1" />);
+      await screen.findByTestId("incident-care-stopped");
+      expect(screen.queryByTestId("incident-care-exception-form")).not.toBeInTheDocument();
+      unmount();
+    }
+  });
+});

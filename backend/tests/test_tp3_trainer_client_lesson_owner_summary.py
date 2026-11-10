@@ -11,12 +11,18 @@ from fastapi.testclient import TestClient
 os.environ.setdefault("MONGO_URL", "mongodb://localhost:27017/test")
 os.environ.setdefault("DB_NAME", "equinesync_test")
 
-admin_portal_pkg = types.ModuleType("routes.admin_portal")
-admin_portal_pkg.__path__ = []
-admin_helpers = types.ModuleType("routes.admin_portal._helpers")
-admin_helpers._redact_stripe_in_string = lambda value: value
-sys.modules.setdefault("routes.admin_portal", admin_portal_pkg)
-sys.modules.setdefault("routes.admin_portal._helpers", admin_helpers)
+# Use the real admin-portal package when it imports. A stub left in sys.modules
+# would shadow it for every later test in the same process, and which tests share
+# a process depends on the CI shard plan, not on this file.
+try:
+    import routes.admin_portal._helpers  # noqa: F401
+except ImportError:
+    admin_portal_pkg = types.ModuleType("routes.admin_portal")
+    admin_portal_pkg.__path__ = []
+    admin_helpers = types.ModuleType("routes.admin_portal._helpers")
+    admin_helpers._redact_stripe_in_string = lambda value: value
+    sys.modules.setdefault("routes.admin_portal", admin_portal_pkg)
+    sys.modules.setdefault("routes.admin_portal._helpers", admin_helpers)
 
 from routes.horse_ledger import build_router as build_horse_ledger_router
 
@@ -102,6 +108,12 @@ class _Collection:
 
 
 class _FakeDB:
+    def __getattr__(self, name):   # the minor-owner check reads people's records; nobody here has one
+        return _Collection([])
+
+    def __getitem__(self, name):
+        return getattr(self, name)
+
     def __init__(self):
         self.horses = _Collection([
             {"id": "horse-owned", "barn_id": "barn-1", "name": "Valencia", "owner_id": "owner-1", "status": "active"},
@@ -118,6 +130,11 @@ class _FakeDB:
         self.wellness = _Collection([])
         self.horse_ledger_alerts = _Collection([])
         self.service_requests = _Collection([])
+        # read by the owner summary's care_state (FF-11-R006)
+        self.task_events = _Collection([])
+        self.task_completions = _Collection([])
+        self.horse_daily_check_logs = _Collection([])
+        self.horse_provider_visit_entries = _Collection([])
         self.lessons = _Collection([
             {
                 "id": "lesson-owner-visible",

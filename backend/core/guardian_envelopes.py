@@ -14,7 +14,9 @@ itself never carries an envelope; ``settle`` derives its outcome from the
 rows after every status change:
 
 * the winner is the completed row with the earliest completion time
-  (``provider_status_changed_at``), ties broken by envelope id. The request
+  (``provider_event_at``: when the applied completion happened, the status
+  time or, with no envelope summary, DocuSign's event time; never an earlier
+  status time the row kept), ties broken by envelope id. The request
   records that guardian's consent with a compare-and-set that only ever
   moves to a strictly earlier completion, so concurrent settles converge;
 * every other completed row is marked ``superseded``, never counted;
@@ -98,7 +100,8 @@ async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str
     now = _now()
     for uid in dict.fromkeys(u for u in user_ids if u):
         notice_id = "ntf_" + hashlib.sha256(f"{parent['id']}|{event}|{uid}".encode()).hexdigest()[:32]
-        await db.notifications.update_one({"id": notice_id}, {"$setOnInsert": {
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
             "id": notice_id, "user_id": uid, "event_id": parent["id"], "event_type": f"document_request.{event}",
             "category": NOTICE_CATEGORY, "title": title[:200], "summary": summary[:300], "link": NOTICE_LINK,
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
@@ -119,13 +122,14 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         raise envelopes.SendRefused(409, "copies_ended",
                                     "Every guardian's copy has ended without a signature that counts. "
                                     "Create a new request to send it again.")
-    rows, sent, refused = [], [], {}
+    rows, sent, refused, errors = [], [], {}, {}
     for gid in guardians:
         plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
         try:
             rows.append((gid, await envelopes.load_signers(db, plan, barn_id=parent["barn_id"])))
         except envelopes.SendRefused as refusal:   # one guardian's account never holds back the others
             refused[gid] = refusal.code
+            errors[gid] = refusal
     for gid, signers in rows:
         row = child_row(parent, gid, [s["user_id"] for s in signers])
         await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$setOnInsert": row}, upsert=True)
@@ -139,6 +143,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             sent.append(gid)
         except envelopes.SendRefused as refusal:
             refused[gid] = refusal.code
+            errors[gid] = refusal
     now = _now()
     if sent:
         await db[collection].update_one(
@@ -157,13 +162,14 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         if (current or {}).get(CONSENT_FIELD):
             any_copy = await db[collection].find_one({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0})
             await settle(db, collection=collection, child=any_copy, env=env)
-    return {"sent": sent, "refused": refused}
+    return {"sent": sent, "refused": refused, "errors": errors}
 
 
 def _completion_key(row: Dict[str, Any]) -> str:
     """Completion time as one UTC format (so strings compare as instants),
     then the envelope id to break a tie. An unreadable time sorts last."""
-    raw = str(row.get("provider_status_changed_at") or row.get("updated_at") or "").strip()
+    raw = str(row.get("provider_event_at") or row.get("provider_status_changed_at")
+              or row.get("updated_at") or "").strip()
     try:
         when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
@@ -279,7 +285,7 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
         first = completed[0]
         key = _completion_key(first)
         consent = {"guardian_user_id": first.get("guardian_user_id"), "row_id": first["id"],
-                   "completed_at": first.get("provider_status_changed_at"), "order_key": key, "recorded_at": _now()}
+                   "completed_at": first.get("provider_event_at") or first.get("provider_status_changed_at"), "order_key": key, "recorded_at": _now()}
         update = {CONSENT_FIELD: consent, "status": "completed", "local_status": "completed", "provider_status": "completed",
                   "provider_completion_evidence": "callback_only", "updated_at": consent["recorded_at"]}
         if first.get(receipts.ENVELOPE_FIELD):

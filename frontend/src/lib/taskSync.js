@@ -38,10 +38,12 @@ export const enqueueComplete = (
   });
 };
 
-export const enqueueSkip = (task_id, { refused = false, reason, notes, client_completion_id = newClientCompletionId(), turnout_source_version, turnout = false } = {}) => {
+// completed_at: when the skip was recorded on this device, so a note typed offline is dated by when it was typed
+// (owner transparency T4), as enqueueComplete does.
+export const enqueueSkip = (task_id, { refused = false, reason, notes, client_completion_id = newClientCompletionId(), completed_at = new Date().toISOString(), turnout_source_version, turnout = false } = {}) => {
   return wq.enqueue("task_skip", {
     path: `/tasks/${task_id}/skip`,
-    body: { client_completion_id, refused, reason: reason || null, notes: notes || null, ...(turnout_source_version ? { turnout_source_version } : {}) },
+    body: { client_completion_id, refused, reason: reason || null, notes: notes || null, completed_at, ...(turnout_source_version ? { turnout_source_version } : {}) },
     meta: { task_id, ...(turnout ? { turnout: true } : {}) },
   });
 };

@@ -146,14 +146,11 @@ async def _items(db, barn_id: str, raw: Any, existing: Optional[List[Dict[str, A
 
 
 async def barn_riders(db, barn_id: str) -> Dict[str, str]:
-    """Current rider accounts of this barn (home or by active membership), id -> name."""
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    linked = {r["user_id"] for r in await db.account_memberships.find(
-        {"membership_status": "active", "account_type": "facility", "role": "rider",
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 0, "user_id": 1}).to_list(1000) if r.get("user_id")}
-    rows = await db.users.find({"$or": [{"barn_id": barn_id, "role": "rider"}, {"id": {"$in": sorted(linked)}}]},
-                               {**PRINCIPAL_STATUS_PROJECTION, "id": 1, "full_name": 1}).to_list(1000)
-    return {r["id"]: r.get("full_name") or "Rider" for r in rows if principal_is_current(r)}
+    """Current rider accounts of this barn (home or by active membership, core/barn_members.py), id -> name."""
+    from core.barn_members import members  # call time: harnesses stub core modules
+    here = await members(db, barn_id, ["rider"])
+    rows = await db.users.find({"id": {"$in": sorted(here)}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(None)
+    return {r["id"]: r.get("full_name") or "Rider" for r in rows}
 
 
 async def shareable_riders(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any]) -> Dict[str, str]:

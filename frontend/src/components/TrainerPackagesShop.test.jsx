@@ -106,3 +106,51 @@ test("a pending bank-transfer purchase is labelled as awaiting the transfer", as
   expect(await screen.findByTestId("shop-purchase-tpp_1")).toHaveTextContent("awaiting bank transfer");
   expect(screen.getByTestId("shop-purchase-tpp_2")).toHaveTextContent("payment returned");
 });
+
+test("the buyer reads a package's expiry terms before buying, and each purchase's expiry", async () => {
+  const expiring = { ...pkg, id: "tpkg_x", credit_expiry: { expires: true, expires_after_days: 60, at_expiry: "refund", refund_form: "cash", terms_version: 1 } };
+  const bought = { id: "tpp_x", package_name: "Ten lessons", price: 481.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 4, activated_at: "2025-11-02T12:00:00+00:00",
+    credit_expiry: expiring.credit_expiry, credit_expires_at: "2026-01-01T12:00:00+00:00" };
+  api.get.mockImplementation((url) => {
+    if (url === "/trainer-packages") return Promise.resolve({ data: [pkg, expiring] });
+    if (url === "/trainer-package-purchases") return Promise.resolve({ data: [bought] });
+    if (url === "/trainer-packages/buyable-riders") return Promise.resolve({ data: [{ id: "r1", full_name: "Riley Rider" }] });
+    return Promise.resolve({ data: [] });
+  });
+  render(<TrainerPackagesShop />);
+  expect(await screen.findByTestId("shop-package-terms-tpkg_x")).toHaveTextContent("Credits expire 60 days after they are issued. Unused credits are then refunded as cash, once the trainer confirms.");
+  expect(screen.queryByTestId("shop-package-terms-tpkg_1")).not.toBeInTheDocument();  // never-expiring packages read as before
+  expect(await screen.findByTestId("shop-purchase-expiry-tpp_x")).toHaveTextContent(/^Expired /);
+});
+
+test.each([[true, /^Expired Jan 1, 2099, 10:00\sAM MT\./], [false, /start before Jan 1, 2099, 10:00\sAM MT\.$/]])(
+  "a purchase's expiry reads on the barn's clock with the zone named (expired: %s)", async (expired, words) => {
+    const bought = { id: "tpp_z", package_name: "Ten lessons", price: 481.5, status: "active", lesson_credits_total: 10, lesson_credits_remaining: 4,
+      credit_expiry: { expires: true, expires_after_days: 60, at_expiry: "forfeit", terms_version: 1 }, credit_expires_at: "2099-01-01T17:00:00+00:00",
+      expired, barn_timezone: "America/Denver" };
+    api.get.mockImplementation((url) => Promise.resolve({ data: url === "/trainer-package-purchases" ? [bought] : [] }));
+    render(<TrainerPackagesShop />);
+    expect(await screen.findByTestId("shop-purchase-expiry-tpp_z")).toHaveTextContent(words);
+  });
+
+// FF-14-R006: the payer sees account credit held with each trainer, only while the API offers it.
+test("account credit with trainers is listed when the API offers it, and absent when it answers 404", async () => {
+  const base = api.get.getMockImplementation();
+  api.get.mockImplementation((url) => url === "/trainer-credit-wallets"
+    ? Promise.resolve({ data: { wallets: [
+        { wallet_id: "barn|t1|me", trainer_user_id: "t1", trainer_name: "Avery Trainer", balance_cents: 10500 },
+        { wallet_id: "barn|t2|me", trainer_user_id: "t2", trainer_name: "Spent Trainer", balance_cents: 0 }] } })
+    : base(url));
+  const { unmount } = render(<TrainerPackagesShop />);
+  const list = await screen.findByTestId("shop-credit-wallets");
+  expect(list).toHaveTextContent("Avery Trainer");
+  expect(list).toHaveTextContent("$105.00");
+  expect(list).not.toHaveTextContent("Spent Trainer");  // nothing held, nothing listed
+  unmount();
+
+  api.get.mockImplementation((url) => url === "/trainer-credit-wallets" ? Promise.reject({ response: { status: 404 } }) : base(url));
+  render(<TrainerPackagesShop />);
+  await screen.findByTestId("shop-package-tpkg_1");
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/trainer-credit-wallets"));
+  expect(screen.queryByTestId("shop-credit-wallets")).toBeNull();
+});

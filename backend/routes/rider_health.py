@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from typing import List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
 
 from core import audit
 from core import rider_health as rh
@@ -67,7 +67,7 @@ class SampleIn(BaseModel):
     source_sample_id: str = Field(min_length=8, max_length=100)
     data_type: str = Field(max_length=40)
     unit: str = Field(max_length=20)
-    value: float
+    value: FiniteFloat
     start_at: str
     end_at: Optional[str] = None
 

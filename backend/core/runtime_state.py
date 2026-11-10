@@ -61,7 +61,8 @@ JOB_NAMES = (
     "trainer_invoice_automation", "subscription_email_dispatcher", "dunning_tick",
     "community_help_escalation", "retention_job", "break_glass", "adulthood_transition", "inbox_recurrence",
     "tack_loan_overdue", "provider_succession_handover", "provider_service_plan_sweep",
-    "provider_dormancy", "liveness_db_watchdog",
+    "provider_dormancy", "liveness_db_watchdog", "package_credit_expiry", "payment_recovery",
+    "facility_authority_notice", "lesson_notice_retry", "horse_merge_sweep", "sale_arrival_sweep",
 )
 
 # Sentinel for a block that was deliberately not run because its feature is

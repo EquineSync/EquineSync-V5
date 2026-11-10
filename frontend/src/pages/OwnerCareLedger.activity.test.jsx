@@ -26,6 +26,7 @@ test('selected full Daily Care exposes the exact horse timeline in its current c
 test('denied owner summary never opens another owner history endpoint',async()=>{
  api.get.mockRejectedValue({response:{status:404}});mount();await screen.findByRole('alert');
  expect(api.get.mock.calls.some(([path])=>path.includes('/timeline?'))).toBe(false);
+ expect(api.get.mock.calls.some(([path])=>path.includes('/daily-checks')||path.includes('/alerts'))).toBe(false);
  expect(screen.queryByText('Second horse morning feed completed')).not.toBeInTheDocument();
 });
 test('M03 purpose-only content stays distinct and retains selected full care link',async()=>{

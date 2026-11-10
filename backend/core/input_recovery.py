@@ -22,7 +22,7 @@ from fastapi import HTTPException
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from core import barn_scope, billing_access
+from core import barn_scope, billing_access, comms_features
 from core.tenancy import resolve_barn_id
 from core.permissions import require_permission
 
@@ -30,7 +30,6 @@ COLLECTION = "private_input_recovery"
 MAX_BYTES = 256 * 1024
 SCHEMA_VERSION = 1
 AI_ROLES = {"admin", "barn_owner", "barn_manager", "trainer", "horse_owner"}
-CARE_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
 FIELDS = {
     "ai_care_intake": {"sourceIds", "sourceVersion", "photoJobId", "photoVersion", "suppliedDetails", "pendingCreate", "jobId"},
     "ai_care_review": {"clarifications", "pendingConfirmation"},
@@ -59,7 +58,7 @@ FORM_FIELDS = {
     "invoice_composer": {"service_from", "service_through", "owner_id", "horse_id", "issue_date", "due_date", "notes", "payer_assignment_id", "payer_assignment_version", "rider_id", "student_profile_id", "billing_agreement_id", "attachment_refs"},
     "quick_add_owner": {"full_name", "email", "phone"},
     "quick_add_rider": {"full_name", "age", "skill_level", "goals", "emergency_contact"},
-    "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan"},
+    "quick_add_horse": {"name", "barn_name", "owner_id", "breed", "age", "color", "height_hands", "discipline", "stall", "turnout_group", "status", "feed_plan", "turnout_schedule"},
     "quick_add_incident": {"type", "severity", "horse_id", "medication_name", "dose_given", "dose_expected", "route", "last_seen_location", "containment", "title", "occurred_at", "description", "follow_up"},
 }
 # Per-feature allowlists and current-authority checks remain with their owners.
@@ -104,7 +103,8 @@ _MODULES = {'arena-schedule': {'fields': ['arena_name',
                                'visibility',
                                'horse_name',
                                'owner_name',
-                               'notes'],
+                               'notes',
+                               'lesson_id'],
                     'write_permission': 'barn:manage'},
  'competitions': {'fields': ['show_name', 'horse_name', 'rider_name', 'start_date', 'entry_status', 'results'],
                   'write_permission': 'training:write'},
@@ -134,7 +134,7 @@ _MODULES = {'arena-schedule': {'fields': ['arena_name',
                                 'notes'],
                      'write_permission': 'health:write'},
  'forms-signatures': {'fields': ['form_name', 'recipient_name', 'status', 'signature_provider', 'signed_at'],
-                      'write_permission': 'communication:write'},
+                      'write_permission': 'document_forms:write'},
  'handoff-reports': {'fields': ['shift_date',
                                 'outgoing_staff',
                                 'incoming_staff',
@@ -199,6 +199,7 @@ for _adapter, _module in QUICK_MODULE_ADAPTERS.items():
 FORM_FIELDS["quick_add_handoff_reports"].update({"outgoing_staff_user_id", "incoming_staff_user_id", "priority", "status"})
 FORM_FIELDS["quick_add_staff_scheduling"].add("staff_user_id")
 FORM_FIELDS["quick_add_time_clock"].add("staff_user_id")
+FORM_FIELDS["quick_add_arena_schedule"].update({"start_fold", "end_fold"})
 FORM_FIELDS["quick_add_training_plans"].update({"horse_id", "trainer_user_id"})
 FORM_FIELDS.update({
     "quick_add_inventory": {"category", "name", "quantity", "unit", "reorder_at", "vendor", "cost_per_unit", "notes"},
@@ -364,7 +365,7 @@ def validate_payload(adapter, payload, context=None):
         elif adapter == "owner_request":
             _object(payload["submission"], {"state", "request_id", "body"})
             if "body" in payload["submission"]:
-                _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact"})
+                _object(payload["submission"]["body"], {"request_type", "message", "preferred_contact", "service_type"})
         elif adapter == "engine_turnout":
             # Exact complete/skip bodies and source binding are checked by
             # the owning registered module above; this is not a generic send.
@@ -419,8 +420,16 @@ def validate_payload(adapter, payload, context=None):
             _object(fields, sections[section])
 
 
+def _daily_check_roles():
+    """The ledger's daily-check creators (barn_scope.DAILY_CHECK_ROLES), read when used: test harnesses load this module
+    beside a stubbed barn_scope."""
+    from core.barn_scope import DAILY_CHECK_ROLES
+    return DAILY_CHECK_ROLES
+
+
 async def _check_experience(db, user, horse_id, kind):
-    if kind in {"feed", "hay", "hay_net", "water", "bedding"} and user.get("role") not in {"admin", "barn_manager"}:
+    from core.barn_scope import is_barn_management
+    if kind in {"feed", "hay", "hay_net", "water", "bedding"} and not is_barn_management(user):
         profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}) or {}
         required = (profile.get("handling_behavior") or {}).get("required_staff_experience_level")
         ranks = {"novice": 0, "intermediate": 1, "experienced": 2, "advanced": 3}
@@ -502,7 +511,10 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
         if adapter == "ai_review":
             from routes.ai_assistant import _output_version
             job = await db.ai_draft_jobs.find_one({"id": record, "user_id": user["id"], "barn_id": barn})
-            if not job or job.get("source_type") in {"care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+            if not job or job.get("source_type") in {"care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
+                fail(404, "recovery_denied", "This recovery context is unavailable.")
+            from core.ai_original_sources import output_removed
+            if await output_removed(db, job):  # FF-38-R014: no historical draft of a removed output either
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
             current_version = _output_version(job)
             historical = current_version != context.get("source_version")
@@ -517,7 +529,7 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
     elif adapter in {"quick_add_lesson", "quick_add_training"}:
         require_permission(user, "training:write")
     elif adapter in {"quick_add_document_template", "quick_add_document_request"}:
-        if role not in {"admin", "barn_manager"}:
+        if role not in barn_scope.BARN_MANAGEMENT_ROLES:   # routes.document_signatures.DOCUMENT_MANAGER_ROLES
             fail(403, "recovery_denied", "This recovery context is unavailable.")
     elif adapter == "quick_add_owner":
         barn_scope.require_barn_management(user)
@@ -532,21 +544,29 @@ async def authorize(db, user, context, *, allow_historical_ai=False):
             fail(403, "recovery_denied", "This recovery context is unavailable.")
     elif adapter in {"care_daily_check", "owner_request"}:
         horse = await db.horses.find_one({"id": subject, "barn_id": barn})
-        if not horse or user["id"] in (horse.get("removed_custodian_user_ids") or []):
+        from core.horse_ledger_grants import is_removed_custodian
+        if not horse or is_removed_custodian(user, horse):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
         if adapter == "owner_request":
-            owner = user["id"] in [horse.get("owner_id"), horse.get("primary_owner_id"), *(horse.get("secondary_owner_ids") or []), *(horse.get("lessee_user_ids") or [])]
-            guardian = user["id"] in [horse.get("guardian_user_id"), *(horse.get("guardian_user_ids") or []), *(horse.get("lessee_user_ids") or [])]
+            # FF-07-R004: a lessee through the lease itself, not the horse's lessee_user_ids.
+            from core.provider_lessee_reads import is_active_lessee
+            lessee = await is_active_lessee(db, user, horse)
+            from core.leasee_grants import is_owner_of
+            owner = lessee or is_owner_of(user, horse)
+            # B7-5, as horse_ledger's owner request contract: a verified guardian through a link that stands.
+            from core import care_item_instructions as cii
+            guardian = lessee or (role == "parent" and await cii.guardian_of_minor_owner(db, user, horse, barn))
             if not ((role == "horse_owner" and owner) or (role == "parent" and guardian)):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
         elif record:
             check = await db.horse_daily_check_logs.find_one({"id": record, "horse_id": subject, "barn_id": barn})
-            if not check or not (role in {"admin", "barn_manager"} or check.get("checked_by_user_id") == user["id"]):
+            from core.barn_scope import is_barn_management
+            if not check or not (is_barn_management(user) or check.get("checked_by_user_id") == user["id"]):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
             if (check.get("amended_at") or "original") != context.get("source_version"):
                 fail(409, "recovery_source_changed", "This check changed. Review the current record before restoring edits.")
             await _check_experience(db, user, subject, check.get("check_type"))
-        elif role not in CARE_ROLES:
+        elif role not in _daily_check_roles():
             fail(403, "recovery_denied", "This recovery context is unavailable.")
         else:
             version = context.get("source_version") or ""
@@ -566,7 +586,8 @@ async def validate_subject_fields(db, user, row, payload):
         return
     if horse_id and horse_id != "__none__":
         horse = await db.horses.find_one({"id": horse_id, "barn_id": barn})
-        if not horse or user["id"] in (horse.get("removed_custodian_user_ids") or []):
+        from core.horse_ledger_grants import is_removed_custodian
+        if not horse or is_removed_custodian(user, horse):
             fail(404, "recovery_denied", "This recovery context is unavailable.")
     adapter = row["adapter"]
     if adapter == "participant_reply":
@@ -611,7 +632,10 @@ async def validate_subject_fields(db, user, row, payload):
             trainer_id = form["trainer_user_id"]
             if user.get("role") == "trainer" and trainer_id != user["id"]:
                 fail(403, "recovery_denied", "This recovery context is unavailable.")
-            if not await db.users.find_one({"id": trainer_id, "barn_id": barn, "role": "trainer"}):
+            from core.barn_members import members
+            # A home trainer who has since left still passes: the save decides, and a plan outlives its trainer.
+            if not isinstance(trainer_id, str) or (trainer_id not in await members(db, barn, {"trainer"}, only=[trainer_id])
+                                                   and not await db.users.find_one({"id": trainer_id, "barn_id": barn, "role": "trainer"})):
                 fail(404, "recovery_denied", "This recovery context is unavailable.")
     if adapter == "quick_add_lesson" and form.get("rider_id"):
         if not await db.riders.find_one({"id": form["rider_id"], "barn_id": barn}):
@@ -648,14 +672,23 @@ class RecoveryStore:
         self.db = db
         self.rows = db[COLLECTION]
 
-    async def _owned(self, draft_id, user, *, active=True):
+    async def _owned(self, draft_id, user, *, active=True, discarding=False):
         query = {"draft_id": draft_id, "user_id": user["id"], "barn_id": resolve_barn_id(user)}
         if active:
             query["state"] = "active"
         row = await self.rows.find_one(query)
         if not row:
             fail(404, "recovery_not_found", "This private recovery draft is unavailable.")
-        await authorize(self.db, user, row)
+        try:
+            await authorize(self.db, user, row)
+        except HTTPException as exc:
+            # A person may always discard (tombstone) their own private copy: a 404 or 409
+            # here means the record is gone, removed (FF-38-R014) or changed, or the person's
+            # current access to it changed, and none of that may hold the copy indefinitely.
+            # 401, 403 and 422 (session, account, unknown adapter) still stop the discard;
+            # in-flight commands are refused by discard's own pending check.
+            if not discarding or exc.status_code not in (404, 409):
+                raise
         return row
 
     def _decrypt_snapshot(self, row, key):
@@ -678,7 +711,12 @@ class RecoveryStore:
         await validate_subject_fields(self.db, user, row, payload)
         from core.recovery_source_dependencies import record_snapshot_sources
         await record_snapshot_sources(self.db, row, payload)
+        # The write the stored snapshot came from: the server may re-encrypt a snapshot it redacted
+        # (core/recovery_intake_redaction), so a client recognises its own lost-response write by this id.
+        last = row.get("last_write") or {}
+        snapshot_write_id = last.get("write_id") if row.get("snapshot") and (last.get("receipt") or {}).get("revision") == row["snapshot"].get("revision") else None
         return {**{k: row.get(k) for k in ("draft_id", "adapter", "subject_id", "record_id", "source_version", "schema_version", "revision", "snapshot", "updated_at")},
+                "snapshot_write_id": snapshot_write_id,
                 "binding": binding_for(row), "key_b64": b64(key), "retention_policy_id": row["retention_policy_id"]}
 
     async def open(self, user, context):
@@ -713,7 +751,18 @@ class RecoveryStore:
                     fail(409, "recovery_conflict", "The recovery context changed. Reopen this form.")
         return await self._response(row, user, keys)
 
-    async def discover(self, user, adapter, after=None, subject_id=None):
+    async def _holds_input(self, row):
+        """Whether the server itself knows of input on this row: text, a completion marker, a preserved file, or a device
+        that reported unsaved words. False doesn't make it empty. Opening a conversation makes a row before a word is typed,
+        and words typed after a correction are refused, so they may exist only on the device (see discover)."""
+        if row.get("snapshot") or row.get("revision") or row.get("lifecycle"):
+            return True
+        from core.recovery_attachments import COLLECTION
+        scope = {"draft_id": row["draft_id"], "state": {"$ne": "discarded"}}
+        return (await self.db[COLLECTION].find_one(scope, {"_id": 1}) is not None
+                or await self.db.private_recovery_branches.find_one(scope, {"_id": 1}) is not None)
+
+    async def discover(self, user, adapter, after=None, subject_id=None, device_check=False):
         # Metadata only. Every candidate receives current authorization;
         # plaintext input, wrapped keys and key material are never listed.
         configuration()
@@ -745,6 +794,9 @@ class RecoveryStore:
         rows = await self.rows.find(query).sort("draft_id", 1).to_list(100)
         drafts = []
         held_drafts = False
+        unconfirmed = []
+        stuck = []
+        other_hold = False        # a hold discarding can't lift: then it isn't offered at all, on any page
         for row in rows:
             try:
                 access = await authorize(self.db, user, row, allow_historical_ai=True)
@@ -752,8 +804,21 @@ class RecoveryStore:
                 if exc.status_code in {403, 404, 409}:
                     # A stale binding may hold another reply only after the
                     # exact requested root was positively current-readable.
+                    # With nothing on the server it may still hold words on a
+                    # device, which only that device can tell: it's named back
+                    # to its own author, never called empty. A client that
+                    # doesn't look (an older bundle, a native shell) stays held.
                     if adapter == "participant_reply" and subject_id is not None and exc.status_code == 409:
-                        held_drafts = True
+                        holds = not device_check or await self._holds_input(row)
+                        if holds:
+                            held_drafts = True
+                        else:
+                            unconfirmed.append(row["draft_id"])
+                        # This author can't open it any more, so it's theirs to discard (founder, 4 Nov). The device
+                        # decides for a row only it can speak for, so a copy on another device isn't offered here.
+                        if (row.get("lifecycle") or {}).get("unresolved_command"):
+                            other_hold = True
+                        stuck.append({"draft_id": row["draft_id"], "revision": row["revision"], "on_server": holds})
                     continue
                 raise
             item = {key: row.get(key) for key in ("draft_id", "subject_id", "record_id", "source_version")}
@@ -775,6 +840,7 @@ class RecoveryStore:
                         if exc.status_code not in {403, 404, 409}: raise
                 if item.get("completed_reply") is not True and subject_id is not None:
                     held_drafts = True
+                    other_hold = True
             drafts.append(item)
         if adapter == "participant_reply":
             # No private key/plaintext is projected, and a changed stored
@@ -792,7 +858,8 @@ class RecoveryStore:
                 if current_root["context_version"] != participant_root_version:
                     fail(409, "recovery_context_changed", "The conversation changed. Refresh its current context.")
         return {"drafts": drafts, "has_more": len(rows) == 100, "next_after": rows[-1]["draft_id"] if len(rows) == 100 else None,
-                **({"held_drafts": held_drafts} if adapter == "participant_reply" else {})}
+                **({"held_drafts": held_drafts, "unconfirmed_draft_ids": unconfirmed} if adapter == "participant_reply" else {}),
+                **({"stuck_drafts": stuck, "other_hold": other_hold} if device_check and comms_features.enabled(comms_features.SAVED_REPLY_DISCARD) else {})}
 
     async def get(self, draft_id, user):
         _, keys, _ = configuration()
@@ -823,6 +890,17 @@ class RecoveryStore:
         payload = self._decrypt_snapshot({**row, "snapshot": snapshot}, _unwrap(row, keys))
         validate_payload(row["adapter"], payload, context=row)
         await validate_subject_fields(self.db, user, row, payload)
+        # Barn walk notes and voice transcripts: young riders' names are withheld from the stored copy too
+        # (core/recovery_intake_redaction). Re-encrypted under the same per-draft key with a fresh random nonce,
+        # never the client's; a refusal stores nothing.
+        from core.recovery_intake_redaction import redact_snapshot
+        payload, redaction, redacted = await redact_snapshot(self.db, user, row, payload)
+        if redacted:
+            nonce = secrets.token_bytes(12)
+            cipher = AESGCM(_unwrap(row, keys)).encrypt(nonce, canonical(payload), snapshot_aad(row, revision))
+            if len(cipher) > MAX_BYTES + 16:
+                fail(413, "recovery_too_large", "This recovery draft exceeds the supported size.")
+            snapshot = {"revision": revision, "nonce_b64": b64(nonce), "ciphertext_b64": b64(cipher)}
         from core.recovery_source_dependencies import record_snapshot_sources
         await record_snapshot_sources(self.db, row, payload)
         stamp = now()
@@ -830,7 +908,7 @@ class RecoveryStore:
         result = await self.rows.update_one({"_id": row["_id"], "state": "active", "revision": row["revision"]}, {"$set": {
             "snapshot": snapshot, "revision": revision, "updated_at": stamp,
             "last_write": {"write_id": body["write_id"], "hash": request_hash, "receipt": receipt},
-            "lifecycle": lifecycle_metadata(payload),
+            "lifecycle": lifecycle_metadata(payload), **(redaction or {}),
         }})
         if result.matched_count != 1:
             current = await self._owned(draft_id, user)
@@ -841,7 +919,7 @@ class RecoveryStore:
 
     async def discard(self, draft_id, user, expected_revision):
         _, keys, _ = configuration()
-        row = await self._owned(draft_id, user, active=False)
+        row = await self._owned(draft_id, user, active=False, discarding=True)
         from core.recovery_disposition import require_current_policy
         require_current_policy(row)
         if row["state"] == "discarded" and row.get("discarded_revision") == expected_revision:

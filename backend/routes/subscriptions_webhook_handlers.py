@@ -883,6 +883,8 @@ async def _h_subscription_created(db, event):
         upsert=True,
     )
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
+    # FF-35-R006: a new subscription lifts a read-only state the barn's old one left behind.
+    await sync_dunning_state(db, subscription_id=stripe_subscription_id, status=obj.get("status"))
     return barn_id, ("subscription_created", stripe_subscription_id)
 
 
@@ -1051,6 +1053,8 @@ async def _h_subscription_deleted(db, event):
             stripe_subscription_id=stripe_subscription_id,
         )
     await sync_account_subscription_by_id(db, stripe_subscription_id=stripe_subscription_id)
+    # FF-35-R006: an ended subscription no longer holds its barn read-only.
+    await sync_dunning_state(db, subscription_id=stripe_subscription_id, status="canceled")
     if barn_id:
         await ledger.record(db, key=f"stripe:cancel:{stripe_subscription_id}:deleted", account_id=barn_id,
                             source=ledger.SOURCE_STRIPE, kind=ledger.KIND_CANCELED,
@@ -1393,6 +1397,11 @@ async def _h_charge_dispute(db, event):
     pi_id = _ref_id(obj.get("payment_intent"))
     barn_id = await _subscription_account_for_payment(db, pi_id, None)
     if not barn_id:
+        # FF-34-R005: a chargeback on an invoice, package or provider payment is Finance's case,
+        # matched to our own recorded payment (core/chargeback_intake.py); off, acknowledged as before.
+        from core import chargeback_intake
+        if chargeback_intake.enabled() and obj.get("object") == "dispute":
+            return await chargeback_intake.handle(db, event)
         raise _NotSubscriptionEvent("dispute on a charge that did not pay a subscription")
     closed = (event.get("type") or "").endswith(".closed")
     kind = ledger.KIND_DISPUTE_CLOSED if closed else ledger.KIND_DISPUTED

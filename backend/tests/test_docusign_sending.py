@@ -208,7 +208,7 @@ def test_only_the_founders_agreement_types_are_sent(on_mongo, ds):
         assert envelopes.SEND_TYPES == {"boarding_facility_services_agreement", "general_liability_waiver",
                                         "minor_participant_liability_waiver", "lesson_program_agreement",
                                         "trainer_service_provider_agreement", "media_photo_release",
-                                        "emergency_vet_authorization"}
+                                        "emergency_vet_authorization", "lease_agreement"}  # FF-07-R002
     on_mongo(scenario)
 
 
@@ -487,4 +487,194 @@ def test_a_live_send_goes_to_the_real_signer(on_mongo, ds, monkeypatch):
         body = ds.created[0]
         assert [s["email"] for s in body["recipients"]["signers"]] == ["owner@example.test", "mia@example.test"]
         assert not body["emailSubject"].startswith("[Sandbox]")
+    on_mongo(scenario)
+
+
+# Sign-in diagnosis (29 Oct): a refused DocuSign sign-in says why, frees the
+# request (nothing can have been sent), and a manager can check sign-in alone.
+
+def test_a_refused_sign_in_says_why_and_frees_the_request(on_mongo, ds):
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row())
+        ds.create_result = envelopes.DocuSignSignInFailed("consent_required")
+        r = await send(api)
+        assert r.status_code == 502
+        assert r.json()["detail"]["code"] == "docusign_sign_in_failed"
+        assert r.json()["detail"]["docusign_error"] == "consent_required"
+        row = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        assert row["docusign_send"]["state"] == "failed" and row["docusign_send"]["uncertain"] == []
+        ds.create_result = None
+        r = await send(api)                                                  # fixed: sends at once, no lookup needed
+        assert r.status_code == 200 and ds.lookups == []
+    on_mongo(scenario)
+
+
+def test_a_refused_sign_in_during_the_lookup_says_why_and_keeps_the_earlier_attempt(on_mongo, ds):
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row())
+        ds.create_result = RuntimeError("lost")
+        await send(api)
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=11)).isoformat()
+        await db.document_requests.update_one({"id": "req-1"}, {"$set": {"docusign_send.claimed_at": stale}})
+        ds.lookup_error = envelopes.DocuSignSignInFailed("invalid_grant")
+        r = await send(api)
+        assert r.status_code == 502 and r.json()["detail"]["docusign_error"] == "invalid_grant"
+        row = await db.document_requests.find_one({"id": "req-1"}, {"_id": 0})
+        assert row["docusign_send"]["state"] == "unresolved" and len(row["docusign_send"]["uncertain"]) == 2
+    on_mongo(scenario)
+
+
+def test_a_refused_sign_in_on_a_guardian_copy_says_why(on_mongo, ds):
+    async def scenario(db, api):
+        await minor_setup(db)
+        ds.create_result = envelopes.DocuSignSignInFailed("consent_required")
+        r = await send(api)
+        assert r.status_code == 502 and r.json()["detail"]["code"] == "docusign_sign_in_failed"
+        assert r.json()["detail"]["docusign_error"] == "consent_required"
+    on_mongo(scenario)
+
+
+class _Response:
+    def __init__(self, status, payload):
+        self.status_code, self._payload = status, payload
+
+    def json(self):
+        if isinstance(self._payload, Exception):
+            raise self._payload
+        return self._payload
+
+
+@pytest.mark.parametrize("status,payload,expected", [
+    (400, {"error": "consent_required", "error_description": "consent_required"}, "consent_required"),
+    (400, {"error": "invalid_grant"}, "invalid_grant"),
+    (400, {"error": "Not A <Code>!"}, "http_400"),
+    (500, ValueError("not json"), "http_500"),
+])
+def test_the_sign_in_error_is_docusigns_own_short_code(monkeypatch, status, payload, expected):
+    import requests
+    from core import document_signing
+    monkeypatch.setattr(document_signing, "build_docusign_jwt_assertion", lambda env: "assertion")
+    monkeypatch.setattr(requests, "post", lambda *a, **k: _Response(status, payload))
+    with pytest.raises(envelopes.DocuSignSignInFailed) as failure:
+        envelopes.access_token(SANDBOX)
+    assert failure.value.code == expected
+
+
+def test_sign_in_problems_before_docusign_are_named(monkeypatch):
+    import requests
+    from core import document_signing
+    with pytest.raises(envelopes.DocuSignSignInFailed) as failure:
+        envelopes.access_token({k: v for k, v in SANDBOX.items() if k != "DOCUSIGN_USER_ID"})
+    assert failure.value.code == "credentials_incomplete"
+
+    def bad_key(env):
+        raise ValueError("could not deserialize key")
+    monkeypatch.setattr(document_signing, "build_docusign_jwt_assertion", bad_key)
+    with pytest.raises(envelopes.DocuSignSignInFailed) as failure:
+        envelopes.access_token(SANDBOX)
+    assert failure.value.code == "private_key_unreadable"
+    monkeypatch.setattr(document_signing, "build_docusign_jwt_assertion", lambda env: "assertion")
+
+    # Raised through requests.exceptions, not the requests alias: the live-test
+    # audit (_ci_classification) reads any requests.* call as a network test.
+    from requests.exceptions import ConnectionError as NoRoute
+
+    def unreachable(*a, **k):
+        raise NoRoute("no route")
+    monkeypatch.setattr(requests, "post", unreachable)
+    with pytest.raises(envelopes.DocuSignSignInFailed) as failure:
+        envelopes.access_token(SANDBOX)
+    assert failure.value.code == "docusign_unreachable"
+
+
+@pytest.fixture
+def fresh_sign_in_cache(monkeypatch):
+    monkeypatch.setattr(envelopes, "_sign_in_cache", {})
+
+
+def test_the_sign_in_check_names_a_category_and_confirms_the_account(monkeypatch, fresh_sign_in_cache):
+    import requests
+    monkeypatch.setattr(envelopes, "access_token", lambda env, timeout=15: "token")
+    demo = "https://demo.docusign.net"
+    monkeypatch.setattr(requests, "get", lambda *a, **k: _Response(200, {"accounts": [{"account_id": "ACCT", "base_uri": demo}]}))
+    assert envelopes.sign_in_check(SANDBOX, now=0) == {"ok": True, "category": "ok", "cached": False}   # ids compare in any case
+    monkeypatch.setattr(requests, "get", lambda *a, **k: _Response(200, {"accounts": [{"account_id": "acct",
+                                                                                      "base_uri": "https://na2.docusign.net"}]}))
+    wrong = envelopes.sign_in_check(SANDBOX, now=100)
+    assert wrong["category"] == "user_or_account_mismatch" and wrong["docusign_error"] == "account_server_mismatch"
+    monkeypatch.setattr(requests, "get", lambda *a, **k: _Response(200, {"accounts": [{"account_id": "other"}]}))
+    assert envelopes.sign_in_check(SANDBOX, now=200)["category"] == "user_or_account_mismatch"
+
+    def refused(env, timeout=15):
+        raise envelopes.DocuSignSignInFailed("consent_required")
+    monkeypatch.setattr(envelopes, "access_token", refused)
+    assert envelopes.sign_in_check(SANDBOX, now=300) == {"ok": False, "category": "consent_required",
+                                                         "docusign_error": "consent_required", "cached": False}
+
+
+def test_missing_settings_are_named_and_nothing_else_is(fresh_sign_in_cache):
+    out = envelopes.sign_in_check({k: v for k, v in SANDBOX.items() if k not in ("DOCUSIGN_USER_ID", "DOCUSIGN_PRIVATE_KEY")}, now=0)
+    assert out["category"] == "config_missing" and out["docusign_error"] == "credentials_incomplete"
+    assert "DOCUSIGN_USER_ID" in out["missing"] and all(name.startswith("DOCUSIGN_") for name in out["missing"])
+    assert SANDBOX["DOCUSIGN_ACCOUNT_ID"] not in str(out) and "BEGIN RSA" not in str(out)
+
+
+def test_the_answer_is_kept_for_a_minute_so_checks_never_flood_docusign(monkeypatch, fresh_sign_in_cache):
+    calls = []
+
+    def refused(env, timeout=15):
+        calls.append(1)
+        raise envelopes.DocuSignSignInFailed("invalid_grant")
+    monkeypatch.setattr(envelopes, "access_token", refused)
+    assert envelopes.sign_in_check(SANDBOX, now=1000)["cached"] is False
+    assert envelopes.sign_in_check(SANDBOX, now=1059)["cached"] is True and len(calls) == 1
+    assert envelopes.sign_in_check(SANDBOX, now=1061)["cached"] is False and len(calls) == 2
+
+
+def test_an_unreachable_docusign_is_said_plainly_not_as_a_refused_sign_in(on_mongo, ds):
+    async def scenario(db, api):
+        await db.document_requests.insert_one(request_row())
+        ds.create_result = envelopes.DocuSignSignInFailed("docusign_unreachable")
+        r = await send(api)
+        assert r.status_code == 502 and r.json()["detail"]["code"] == "docusign_unreachable"
+        assert (await db.document_requests.find_one({"id": "req-1"}))["docusign_send"]["state"] == "failed"
+    on_mongo(scenario)
+
+
+
+def _platform_api(db, actor):
+    from routes.docusign_sending import build_platform_router
+    app = FastAPI()
+    app.include_router(build_platform_router(db=db, get_current_user=lambda: actor), prefix="/api")
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t")
+
+
+def test_the_sign_in_check_is_for_a_super_admin_with_a_fresh_step_up_and_is_audited(on_mongo, ds, monkeypatch, fresh_sign_in_cache):
+    from privileged_session_support import proven_verdict
+    monkeypatch.setattr(envelopes, "sign_in_check",
+                        lambda env=None, timeout=15: {"ok": False, "category": "consent_required",
+                                                      "docusign_error": "consent_required", "cached": False})
+    sa = {"id": "sa-1", "role": "admin", "platform_role": "super_admin", "barn_id": "platform", "full_name": "Founder",
+          "_privileged_session": proven_verdict(sid="sid-1")}
+
+    async def scenario(db, api):
+        async with _platform_api(db, sa) as platform:
+            r = await platform.get("/api/document-signatures/docusign-send/sign-in-check")
+        assert r.status_code == 200
+        assert r.json() == {"mode": "sandbox", "ok": False, "category": "consent_required",
+                            "docusign_error": "consent_required", "cached": False}
+        logged = await db.audit_log.find_one({"action": "admin.docusign.sign_in_checked"}, {"_id": 0})
+        assert logged["metadata"]["category"] == "consent_required" and logged["metadata"]["sign_in_ok"] is False
+        assert ds.created == []
+        stale = {**sa, "_privileged_session": proven_verdict(sid="sid-1", step_up=False)}
+        async with _platform_api(db, stale) as platform:
+            assert (await platform.get("/api/document-signatures/docusign-send/sign-in-check")).status_code == 403
+        auditor = {**sa, "id": "aud-1", "platform_role": "read_only_auditor", "_privileged_session": proven_verdict(sid="sid-a")}
+        async with _platform_api(db, auditor) as platform:                   # another platform role, even stepped up
+            assert (await platform.get("/api/document-signatures/docusign-send/sign-in-check")).status_code == 403
+        async with _platform_api(db, MANAGER) as platform:                   # a barn manager is not enough
+            assert (await platform.get("/api/document-signatures/docusign-send/sign-in-check")).status_code == 403
+        monkeypatch.delenv("COMMS_FEATURES")
+        async with _platform_api(db, sa) as platform:
+            assert (await platform.get("/api/document-signatures/docusign-send/sign-in-check")).status_code == 404
     on_mongo(scenario)

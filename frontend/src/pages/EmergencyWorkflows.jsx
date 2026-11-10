@@ -6,7 +6,7 @@ import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 
 const WORKFLOW_STATUSES = ["open", "stabilizing", "resolved", "closed"];
-const STATUS_TONE = { open: "critical", stabilizing: "warning", resolved: "success", closed: "neutral" };
+const STATUS_TONE = { open: "urgent", stabilizing: "warning", resolved: "success", closed: "neutral" };
 
 const ADD_FIELDS = [
   { key: "horse_name", label: "Horse", required: true, placeholder: "Horse name" },
@@ -111,7 +111,7 @@ export default function EmergencyWorkflows() {
       />
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading emergency workflows...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading emergency workflows...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -124,7 +124,7 @@ export default function EmergencyWorkflows() {
         <Empty>
           <ShieldAlert strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No emergency workflows</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Start a workflow when an urgent contact chain or vet call needs tracking.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Start a workflow when an urgent contact chain or vet call needs tracking.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="emergency-workflows-empty-add">
             <Plus className="w-4 h-4" /> Start first workflow
           </button>
@@ -135,7 +135,7 @@ export default function EmergencyWorkflows() {
             <Card key={status} hover={false} className="p-4" data-testid={`emergency-workflows-${status}`}>
               <div className="flex items-center justify-between mb-3">
                 <div className="label-eyebrow capitalize">{labelFor(status)}</div>
-                <StatusPill tone={STATUS_TONE[status]}>{grouped[status].length}</StatusPill>
+                <StatusPill tone={grouped[status].length ? STATUS_TONE[status] : "neutral"}>{grouped[status].length}</StatusPill>
               </div>
               <div className="space-y-3">
                 {grouped[status].map((record) => {
@@ -152,24 +152,24 @@ export default function EmergencyWorkflows() {
                         <MiniStatus label="Vet" value={data.vet_status || "not_called"} />
                       </div>
                       {contact.phone && (
-                        <a href={`tel:${contact.phone}`} className="mt-3 inline-flex items-center gap-1 text-[12px] text-equine-navy hover:text-equine-lilac">
+                        <a href={`tel:${contact.phone}`} className="mt-3 inline-flex items-center gap-1 text-[12px] text-equine-navy hover:underline">
                           <PhoneCall className="w-3.5 h-3.5" /> {contact.phone}
                         </a>
                       )}
                       {data.notes && <div className="text-[12.5px] text-equine-inkMuted mt-2 leading-relaxed">{data.notes}</div>}
                       <div className="hairline mt-3 pt-3 flex flex-wrap items-center gap-2">
                         {data.owner_status !== "authorized" && (
-                          <button type="button" onClick={() => updateRecord(record, { owner_status: "authorized" })} className="text-[12px] text-equine-navy hover:text-equine-lilac">
+                          <button type="button" onClick={() => updateRecord(record, { owner_status: "authorized" })} className="text-[12px] text-equine-navy underline">
                             Owner authorized
                           </button>
                         )}
                         {data.vet_status !== "on_site" && data.vet_status !== "complete" && (
-                          <button type="button" onClick={() => updateRecord(record, { vet_status: "on_site" })} className="text-[12px] text-equine-navy hover:text-equine-lilac">
+                          <button type="button" onClick={() => updateRecord(record, { vet_status: "on_site" })} className="text-[12px] text-equine-navy underline">
                             Vet on site
                           </button>
                         )}
                         {status !== "resolved" && (
-                          <button type="button" onClick={() => updateRecord(record, { workflow_status: "resolved", vet_status: "complete" })} className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
+                          <button type="button" onClick={() => updateRecord(record, { workflow_status: "resolved", vet_status: "complete" })} className="text-[12px] text-equine-navy underline inline-flex items-center gap-1">
                             <CheckCircle2 className="w-3.5 h-3.5" /> Resolve
                           </button>
                         )}
@@ -210,7 +210,7 @@ export default function EmergencyWorkflows() {
 }
 
 const MiniStatus = ({ label, value }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/60 p-2">
+  <div className="rounded-lg border border-equine-hairline bg-white/60 p-2">
     <div className="label-eyebrow-muted mb-1">{label}</div>
     <div className="text-[12px] text-equine-ink capitalize">{labelFor(value)}</div>
   </div>

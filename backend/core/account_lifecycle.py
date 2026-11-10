@@ -345,13 +345,16 @@ async def export_user_data(db, user: Dict[str, Any]) -> Dict[str, Any]:
             {"barn_id": barn_id, "$or": id_or_email_clauses}, {"_id": 0}
         ).to_list(2000)
 
+    from core.leasee_grants import owner_clause  # every owner field, co-owners included (founder C91)
     out["horses_owned_reference"] = (
         await db.horses.find(
-            {"barn_id": barn_id, "owner_user_id": uid}, {"_id": 0, "id": 1, "name": 1}
+            {"barn_id": barn_id, **owner_clause(uid)}, {"_id": 0, "id": 1, "name": 1}
         ).to_list(2000)
         if uid
         else []
     )
+    # The person's own actor rows. A safeguarding case's notice rows are system rows (no actor), so they are never
+    # here; filtering this further would only drop rows the person wrote themselves (C48 lead review).
     out["audit_log_about_me"] = (
         await db.audit_log.find({"actor_user_id": uid}, {"_id": 0}).to_list(2000) if uid else []
     )
@@ -451,6 +454,27 @@ async def end_horse_grants_of_ended_accounts(db, *, actor: Optional[Dict[str, An
     found = await db[leasee_grants.COLLECTION].count_documents(
         {**query, "status": {"$in": [leasee_grants.STATUS_ACTIVE, leasee_grants.STATUS_PENDING]}}) if ended else 0
     revoked = await _revoke_horse_grants(db, query, actor or _SYSTEM_ACTOR) if (apply and ended) else 0
+    return {"ended_accounts": len(ended), "open_grants": found, "revoked": revoked}
+
+
+async def end_trainer_grants_of_ended_accounts(db, *, apply: bool = True) -> Dict[str, Any]:
+    """Idempotent sweep: trainer grants given or held by an account that has ended (deleted or disabled), for accounts that
+    closed before ``trainer_authority.end_for_account`` ran. A suspension is not an end (founder decision, 25 Oct 2026)."""
+    from core.account_memberships import MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION, membership_status_for_user
+    from core import trainer_authority
+
+    people = set()
+    async for row in db[trainer_authority.GRANTS].find({"active": True}, {"_id": 0, "granted_by_user_id": 1, "trainer_user_id": 1}):
+        people.update(v for v in (row.get("granted_by_user_id"), row.get("trainer_user_id")) if v)
+    ended = sorted(u["id"] for u in await db.users.find(
+        {"id": {"$in": sorted(people)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(people) or 1)
+        if membership_status_for_user(u) == MEMBERSHIP_STATUS_ENDED)
+    query = {"active": True, "$or": [{"granted_by_user_id": {"$in": ended}}, {"trainer_user_id": {"$in": ended}}]}
+    found = await db[trainer_authority.GRANTS].count_documents(query) if ended else 0
+    revoked = 0
+    if apply:
+        for uid in ended:
+            revoked += await trainer_authority.end_for_account(db, uid)
     return {"ended_accounts": len(ended), "open_grants": found, "revoked": revoked}
 
 
@@ -641,6 +665,26 @@ async def anonymize_and_deactivate_user(
         from core.delegation import end_for_account
         await end_for_account(db, uid, now=now)
     await _step("delegations", _delegations)
+
+    async def _health_review_grants():
+        from core.care_health_review_grant import end_for_account
+        await end_for_account(db, uid)
+    await _step("health_review_grants", _health_review_grants)
+
+    async def _review_delegations():
+        from core.care_review_delegation import end_for
+        await end_for(db, uid)
+    await _step("review_delegations", _review_delegations)
+
+    async def _trainer_horse_grants():
+        from core.trainer_authority import end_for_account
+        await end_for_account(db, uid)
+    await _step("trainer_horse_grants", _trainer_horse_grants)
+
+    async def _trainer_client_links():
+        from core.trainer_clients import end_for_account
+        await end_for_account(db, uid)
+    await _step("trainer_client_links", _trainer_client_links)
 
     async def _rider_health():
         # FF-48-R005: rider health data does not outlive the account.

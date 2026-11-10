@@ -7,7 +7,7 @@ from datetime import date, datetime, timezone
 
 from fastapi import HTTPException
 
-from core import billing_responsibility as br, rider_access
+from core import barn_clock, billing_responsibility as br, lesson_arena, lesson_outcome, package_terms, rider_access
 from core.billing_projection import project_package_purchase
 from core.minor_safety import (
     AUTHORITY_SCOPE_LESSON_PARTICIPATION, WORKFLOW_LESSON_READY,
@@ -64,15 +64,65 @@ async def visible_riders(db, user):
 
 
 async def _trainer_current(db, user, trainer_id):
+    from core.barn_members import members
     try:
-        trainer = await br.require_adult(db, user, trainer_id)
-        return trainer.get('role') == 'trainer'
+        await br.require_adult(db, user, trainer_id)
     except HTTPException:
         return False
+    return trainer_id in await members(db, resolve_barn_id(user), {'trainer'}, only=[trainer_id])
 
 
 def _count(value):
     return value if isinstance(value, int) and not isinstance(value, bool) and value >= 0 else None
+
+
+# FF-15-R010 (lead, 3 Nov): the one family projection of a lesson, for GET /my-lessons and a family's GET /lessons,
+# so the two cannot drift. An explicit allowlist: no cancellation or safety-stop reason, trainer or completion notes,
+# guardian tokens or scope references, package ids or credit counts, request stamps or command proofs.
+# actual_horse_id stays (FF-15-R005): a family knows which horse their rider was on.
+FAMILY_LESSON_FIELDS = ('id', 'rider_id', 'start_time', 'duration_min', 'trainer_name', 'horse_name', 'actual_horse_id', 'location_name')
+
+
+def family_status(row) -> str:
+    return 'cancelled' if row.get('cancelled') or row.get('status') == 'cancelled' else 'completed' if row.get('completed') else 'scheduled'
+
+
+def with_offset(value, zone):
+    """A start stored with no offset is the barn's wall clock, so a family's screen is told which instant that is.
+    A date alone stays as stored: it is not a time, and readers tell a person they could not read one."""
+    try:
+        moment = datetime.fromisoformat(value)
+    except (TypeError, ValueError):
+        return value
+    if moment.tzinfo or len(value) <= 10:
+        return value
+    return moment.replace(tzinfo=zone).isoformat()
+
+
+async def family_lessons(db, user, rows):
+    rows = [row for row in rows if not row.get('deleted_at')]
+    zone = await barn_clock.barn_zone(db, resolve_barn_id(user))
+    # An arena move changes the Facilities booking, not the lesson (FF-15-R007).
+    arenas = await lesson_arena.booked_arenas(db, resolve_barn_id(user), rows)
+    return [{k: row.get(k) for k in FAMILY_LESSON_FIELDS}
+            | dict(zip(('location_name', 'location_source'), lesson_arena.location(row, arenas, row.get('location_name'))))
+            | {'start_time': with_offset(row.get('start_time'), zone), 'status': family_status(row), 'completed': bool(row.get('completed')),
+               # FF-15-R010 slice 4 (lead, 3 Nov): the booking state (a stop shows "stopped", never why) and attendance.
+               'outcome': lesson_outcome.family_outcome(row)}
+            for row in rows]
+
+
+async def family_lesson_rows(db, user, riders):
+    """A family's lessons, for GET /my-lessons and a family's GET /lessons: only the riders visible_riders allows
+    (the current role, granted consent, a current in-scope guardian link, an available record), the shared
+    projection in start order, and the visibility fence again after the reads."""
+    rider_ids = [r['id'] for r in riders]
+    if not rider_ids:
+        return []
+    lessons = await db.lessons.find(barn_filter(user, {'rider_id': {'$in': rider_ids}}), {'_id': 0}).sort('start_time', 1).to_list(None)
+    rows = await family_lessons(db, user, lessons)
+    allowed = {r['id'] for r in await visible_riders(db, user)}
+    return [row for row in rows if row['rider_id'] in allowed]
 
 
 async def workspace(db, user):
@@ -80,12 +130,9 @@ async def workspace(db, user):
     rider_ids = [r['id'] for r in riders]
     if not rider_ids:
         return {'riders': [], 'lessons': [], 'allowances': []}
-    lessons = await db.lessons.find(barn_filter(user, {'rider_id': {'$in': rider_ids}}), {'_id': 0}).sort('start_time', 1).to_list(None)
     # Each projection is an explicit allowlist; notes, payment amounts, payer
     # identities, invoice references and provider identifiers never leave here.
-    lesson_rows = [{k: row.get(k) for k in ('id', 'rider_id', 'start_time', 'duration_min', 'trainer_name', 'horse_name', 'location_name')}
-        | {'status': 'cancelled' if row.get('cancelled') or row.get('status') == 'cancelled' else 'completed' if row.get('completed') else 'scheduled'}
-        for row in lessons if not row.get('deleted_at')]
+    lesson_rows = await family_lesson_rows(db, user, riders)
     allowances = []
     purchases = await db.trainer_package_purchases.find(barn_filter(user, {'rider_id': {'$in': rider_ids}, 'status': {'$in': ['active', 'depleted']}}), {'_id': 0}).to_list(None)
     for row in purchases:
@@ -97,7 +144,10 @@ async def workspace(db, user):
             continue  # refund, settlement or credit use changed during review
         allowances.append({'id': 'package:' + row['id'], 'rider_id': row['rider_id'], 'kind': 'package_credits',
             'label': row.get('package_name') or 'Lesson package', 'total': row['lesson_credits_total'],
-            'remaining': projection['available_credits']})
+            'remaining': projection['available_credits'],
+            # FF-14-R006: when the credits expire, as the buyer accepted; None means never.
+            'expires_at': row.get('credit_expires_at') if row.get('credit_expiry') else None,
+            'expired': bool(row.get('credit_expiry')) and not package_terms.usable_for(row, None)})
     student_riders = {r['student_profile_id']: r['id'] for r in riders if r.get('student_profile_id')}
     agreements = await db.trainer_billing_agreements.find(barn_filter(user, {'status': 'active', '$or': [
         {'versions': {'$elemMatch': {'beneficiary.kind': 'rider', 'beneficiary.id': {'$in': rider_ids}}}},

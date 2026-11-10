@@ -108,9 +108,9 @@ def test_horse_read_filter_carries_the_exclusion_and_never_loses_the_barn_scope(
     q = horse_scope.horse_read_filter(REMOVED_MANAGER, {"id": "h-bella", "barn_id": "barn-9"})
     assert q["barn_id"] == "barn-1"  # caller-supplied barn never wins (tenancy hardening)
     assert q["id"] == "h-bella"
-    assert q[REMOVED_FIELD] == {"$nin": ["mgr-0"]}
+    assert q["$and"][0]["$or"][0] == {REMOVED_FIELD: {"$nin": ["mgr-0"]}}
     assert horse_scope.removed_custodian_exclusion({}) == {}
-    assert REMOVED_FIELD not in horse_scope.horse_read_filter({"barn_id": "barn-1"})
+    assert "$and" not in horse_scope.horse_read_filter({"barn_id": "barn-1"})
 
 
 def test_a_removed_manager_gets_404_on_the_horse_and_never_sees_it_in_the_list():
@@ -193,7 +193,8 @@ def test_the_fence_reaches_the_onboarding_and_operations_reads_and_the_care_scop
     assert "db.horses.find(barn_filter(" not in import_kinds
     assert import_kinds.count('db.horses.find(horse_read_filter(user)') == 1
     assert "db.horses.find_one(barn_filter(" not in operations.replace("\n", "").replace(" ", "")
-    assert operations.count('horse_read_filter(user, {"id": ') == 8  # FF-15-R006 impact read and R005 actual horse are fenced too
+    # FF-15-R006 impact read and R005 actual horse are fenced too, and so is FF-41-R002's care exception reader.
+    assert operations.count('horse_read_filter(user, {"id": ') == 9
     assert 'db.horses.find_one(barn_filter(user, {"id": ' not in horses
     assert "account_horse_read_filter(db, user" in horses
     assert "await care_read_filter(db, user" in care and 'barn_filter(user, extra)' not in care

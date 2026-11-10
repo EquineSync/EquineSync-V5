@@ -195,6 +195,10 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # verified standing; it is on the D-03 step-up inventory (access_change,
     # Founder decision 25 Oct 2026) and steps up in its handler too. Its audit
     # row is the plain fail-open audit.record after the write.
+    # routes/digests.py (#1152): a pass emails every barn's owners, for super_admin and platform_admin, with a step-up
+    # (D-03, lead, 4 Nov 2026). Its audit row is the plain fail-open audit.record after the pass.
+    ("POST", "/api/admin/digest/run-now"),
+    ("POST", "/api/admin/weekly-recap/run-now"),
     ("GET", "/api/admin/provider-credentials"),
     ("GET", "/api/admin/provider-credentials/{credential_id}"),
     ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),

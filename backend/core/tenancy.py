@@ -22,6 +22,13 @@ from typing import Any, Dict, Optional
 PRIMARY_BARN_ID = "primary"
 
 
+def current_barn_rows(horse: Dict[str, Any]) -> Dict[str, Any]:
+    """A horse's health rows in the barn it's at. After a move or a sale to another barn the old barn keeps its originals
+    under the same horse id and the new barn holds copies of what travels (horse_moves.carry_health_history), so a read
+    by horse id alone mixes both barns and shows each record twice."""
+    return {"horse_id": horse.get("id"), "barn_id": horse.get("barn_id")}
+
+
 def resolve_barn_id(user: Optional[Dict[str, Any]]) -> str:
     """Authoritative barn id for a user document.
 
@@ -102,10 +109,10 @@ def make_require_active_facility(db, get_current_user):
     """
     # Imports kept local so this module remains framework-agnostic for
     # the existing pure unit tests on `resolve_barn_id` etc.
-    from fastapi import Depends, HTTPException
+    from fastapi import Depends, HTTPException, Request
     from core.permissions import PLATFORM_ROLES, platform_role as _platform_role
 
-    async def _require_active_facility(user=Depends(get_current_user)):
+    async def _require_active_facility(user=Depends(get_current_user), request: Request = None):
         # Codex round-1 fix: bypass only for KNOWN platform_role
         # values. `platform_role()` lowercases + strips; we check
         # the result against the canonical PLATFORM_ROLES set so an
@@ -120,7 +127,7 @@ def make_require_active_facility(db, get_current_user):
         # along on the same read (G1 dunning engine, core/dunning.py) so
         # this stays a one-query gate rather than two.
         barn = await db.barns.find_one(
-            {"id": barn_id}, {"_id": 0, "status": 1, "dunning_restricted": 1},
+            {"id": barn_id}, {"_id": 0, "status": 1, "dunning_restricted": 1, "dunning_read_only": 1},
         )
         if not barn:
             # Ghost barn (legacy / mis-stamped user) — leave to existing
@@ -138,14 +145,112 @@ def make_require_active_facility(db, get_current_user):
         # founder's explicit data-continuity carve-out — so this check
         # comes after the unconditional `disabled` check but is otherwise
         # independent of it.
-        if barn.get("dunning_restricted") and (user.get("role") or "").strip().lower() != "horse_owner":
+        horse_owner = (user.get("role") or "").strip().lower() == "horse_owner"
+        from core.dunning import read_only_enabled
+        if read_only_enabled():
+            # FF-35-R006 (founder, C37): from day 14 past due the barn is read-only, replacing the
+            # day-60 block. Reads and exports stay; nothing new is recorded or changed, except payments
+            # and safety actions (ALLOWED_WHILE_READ_ONLY, which also lists the reads that are POSTs).
+            # A direct call with no request has no method to
+            # judge: report_selection's and ai_workflows' late re-checks run inside a gated request, and
+            # ai_workflow_cleanup (a background job) only deletes private provider files.
+            if ((barn.get("dunning_read_only") or barn.get("dunning_restricted")) and not horse_owner
+                    and request is not None and request.method not in ("GET", "HEAD", "OPTIONS")
+                    and not _allowed_while_read_only(request)):
+                raise HTTPException(status_code=403, detail=READ_ONLY_DETAIL)
+            return user
+        if barn.get("dunning_restricted") and not horse_owner:
             raise HTTPException(
                 status_code=403,
                 detail="Account access restricted — subscription payment required",
             )
         return user
 
+    # The module uses postponed annotations and imports Request locally, so FastAPI cannot resolve the
+    # string "Request" from this module's globals; give it the class itself.
+    _require_active_facility.__annotations__["request"] = Request
     return _require_active_facility
+
+
+# FF-35-R006: what a read-only barn may still do besides GET, as (method, route template) pairs, so a
+# later PUT or DELETE on the same path is not let through. Matched on the route's template, never the URL,
+# so a path parameter cannot make one request look like another. test_nonpayment_read_only pins this list
+# against the app's gated routes.
+ALLOWED_WHILE_READ_ONLY = frozenset({
+    # Reads that are POSTs: each handler was read to confirm it records nothing for the barn (an audit
+    # row is not a record).
+    ("POST", "/api/reports/export"),
+    ("POST", "/api/reports/export/file"),
+    ("POST", "/api/reports/families/{family}/export"),
+    ("POST", "/api/reports/custom-builder"),
+    ("POST", "/api/service-provider/reports/{family}/export"),
+    ("POST", "/api/staff-portal/payroll-export"),
+    ("POST", "/api/payroll-rules/summary"),
+    ("POST", "/api/integrations/quickbooks/export"),
+    ("POST", "/api/integrations/google-calendar/export"),
+    ("POST", "/api/integrations/push-notifications/preview"),
+    ("POST", "/api/notifications/digest/preview"),
+    ("POST", "/api/notifications/weekly-recap/preview"),
+    ("POST", "/api/inbox/gmail/search"),
+    ("POST", "/api/recovery-drafts/dispositions"),    # receipts for drafts already discarded: a find, nothing written
+    # Customers keep paying the barn's and trainers' invoices (founder, C45, 2 Nov).
+    ("POST", "/api/invoices/{invoice_id}/checkout"),
+    ("POST", "/api/billing/trainer-invoices/{invoice_id}/checkout"),
+    # Safety is never blocked (lead ruling 2 Nov, founder may overrule): a safeguarding report, revoking or
+    # restricting a guardian's link (not lifting a restriction), and staff clocking in and out.
+    ("POST", "/api/safeguarding/reports"),
+    ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/revoke"),
+    ("POST", "/api/student-profiles/{student_id}/guardian-links/{link_id}/restrict"),
+    ("POST", "/api/student-profiles/editor-commands/care_editor_access_guardian/restrict"),
+    ("POST", "/api/staff-portal/time-clock/clock-in"),
+    ("POST", "/api/staff-portal/time-clock/{record_id}/clock-out"),
+    # Horse continuity (FF-07-R007; lead 7 Nov, confirmed by the founder 8 Nov 22:29Z): sales between barns,
+    # transfers for a minor owner and departures go ahead while the barn is read-only for nonpayment. Each route keeps
+    # its own check of who may act; this only stops the barn's nonpayment refusing it. The editor routes are the same
+    # create and cancel, as the owner's page sends them.
+    ("POST", "/api/horse-transfers"),
+    ("POST", "/api/horse-stays"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/create"),
+    ("POST", "/api/horse-transfers/{transfer_id}/barn-approve"),
+    ("POST", "/api/horse-transfers/{transfer_id}/accept"),
+    ("POST", "/api/horse-transfers/{transfer_id}/cancel"),
+    ("POST", "/api/horse-transfers/editor-commands/care_editor_transfer/cancel"),
+    ("POST", "/api/horse-stays/{stay_id}/departure"),
+    ("POST", "/api/horse-stays/{stay_id}/finish"),
+    # The owner's page saves a private draft before it starts a transfer. routes/input_recovery.py opens these for the
+    # transfer editor's drafts only, as the gate can't see which editor a draft belongs to.
+    ("POST", "/api/recovery-drafts/open"),
+    ("PUT", "/api/recovery-drafts/{draft_id}"),
+    ("DELETE", "/api/recovery-drafts/{draft_id}"),
+})
+
+# The continuity group above (FF-07-R007), confirmed by the founder 8 Nov 22:29Z.
+HORSE_CONTINUITY_WHILE_READ_ONLY = frozenset(path for path in ALLOWED_WHILE_READ_ONLY
+                                             if path[1].startswith(("/api/horse-transfers", "/api/horse-stays"))
+                                             or path in {("POST", "/api/recovery-drafts/open"),
+                                                         ("PUT", "/api/recovery-drafts/{draft_id}"),
+                                                         ("DELETE", "/api/recovery-drafts/{draft_id}")})
+READ_ONLY_DETAIL = ("This barn is read-only until the subscription payment is made. "
+                    "Viewing and exporting records still work.")
+
+
+async def read_only_for(db, user: Dict[str, Any]) -> bool:
+    """The read-only gate's answer for this person, for a route the gate lets through but whose handler must narrow it:
+    the switch is on, their barn is past due, and they're neither a horse owner nor a platform admin in session."""
+    from core.dunning import read_only_enabled
+    from core.permissions import PLATFORM_ROLES, platform_role
+    if not read_only_enabled() or (user.get("role") or "").strip().lower() == "horse_owner":
+        return False
+    if platform_role(user) in PLATFORM_ROLES and _privileged_ok(user):
+        return False
+    barn_id = user.get("barn_id") or resolve_barn_id(user)
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "dunning_read_only": 1, "dunning_restricted": 1}) if barn_id else None
+    return bool(barn and (barn.get("dunning_read_only") or barn.get("dunning_restricted")))
+
+
+def _allowed_while_read_only(request) -> bool:
+    route = request.scope.get("route")
+    return (request.method, getattr(route, "path_format", None)) in ALLOWED_WHILE_READ_ONLY
 
 
 def _privileged_ok(user) -> bool:

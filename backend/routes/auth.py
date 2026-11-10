@@ -111,6 +111,21 @@ MODERN_STRIPE_PLAN_TIERS = {
 
 # ---------------- helpers ----------------
 
+
+def welcome_trial_line(user: dict, tier: str, tier_label: str, *, local_trial: bool, modern: bool) -> str:
+    """The welcome email's trial sentence (FF-35-R002). Only the legacy
+    marketplace tiers carry the local seven-day no-card trial; a modern plan's
+    trial is Stripe's, decided at checkout by the same rule (FD-2026-10-07-51)."""
+    if local_trial:
+        return (f"Your 7-day free trial of the {tier_label} tier starts now. "
+                "No card on file — we'll remind you before it ends.")
+    if modern:
+        from routes.subscriptions import trial_days_for
+        days = trial_days_for(user, tier, 0)
+        return (f"Your {days}-day free trial of the {tier_label} plan starts when you finish checkout."
+                if days else f"Finish checkout to start the {tier_label} plan.")
+    return ""
+
 def hash_pwd(p: str) -> str:
     return bcrypt.hashpw(p.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
 
@@ -224,6 +239,11 @@ async def user_safe_with_context(db, user: dict) -> dict:
         # endpoints still enforce current authority and the UI offers retry.
         safe["billing_capabilities"] = {"draft_invoices": False, "manage_invoices": False, "manage_responsibilities": False,
                                         "my_bills": False, "review_responsibility": False, "unavailable": True}
+    from core import inventory_operations
+    try:
+        safe["purchase_orders"] = await inventory_operations.holds_purchase_orders(db, user)
+    except Exception:  # a menu entry; its own page and routes still check
+        safe["purchase_orders"] = False
     role = (safe.get("role") or "").strip().lower()
     # The Settings account card shows the barn's name, falling back to its id;
     # the response never carried the name, so production showed the id.
@@ -246,12 +266,21 @@ async def user_safe_with_context(db, user: dict) -> dict:
     for internal in ("home_role", "active_membership_id"):
         safe.pop(internal, None)
     if role in {"admin", "barn_owner"} and not safe.get("platform_role"):
-        progress = await db.onboarding_progress.find_one(
-            {"user_id": safe["id"]}, {"_id": 0, "completed": 1}
-        )
-        completed = bool(progress.get("completed")) if progress else False
+        # FF-05-R001: progress is per person and barn. Setup counts as complete for this barn when this person
+        # completed it here (a record from before, with no barn, still answers), or when this barn's setup was
+        # launched by anyone (only /onboarding/complete stamps completed_at; a joining member's row never does).
+        from core.onboarding_progress import find_progress
+        barn = resolve_barn_id(safe)
+        mine = await find_progress(db, safe["id"], barn, {"_id": 0, "completed": 1})
+        launched = None if (mine or {}).get("completed") else await db.onboarding_progress.find_one(
+            {"barn_id": barn, "completed": True, "completed_at": {"$nin": [None, ""]}}, {"_id": 0, "completed": 1})
+        completed = bool((mine or {}).get("completed") or launched)
         safe["onboarding_completed"] = completed
         safe["facility_setup_complete"] = completed
+    # FF-04-R008: a rider account with no age is asked for its date of birth.
+    from routes.adulthood import rider_age_missing
+    if rider_age_missing(user):
+        safe["needs_birthdate"] = True
     # FD-02 limited-trial enforcement: the shell reads the window and the cap.
     trial = limited_trial.limited_trial_state(user)
     if trial:
@@ -472,11 +501,8 @@ def build_router(db) -> APIRouter:
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
         await db.users.insert_one(user)
-        # FD-08: a leasee grant issued to this email before the account
-        # existed becomes active now (same barn only).
-        await leasee_grants.activate_pending_grants(db, user)
-        await horse_ledger_grants.activate_pending_grants(db, user)  # FD-27
-        await provider_client_requests.attach_pending_requests(db, user)  # FD-2026-09-28-38 item 3, Phase B
+        # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
+        # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
         # Issue + send an email-verification token (best-effort; never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
@@ -653,11 +679,8 @@ def build_router(db) -> APIRouter:
         }
         user.update(barn_joining.signup_workspace_fields(user))  # FD-2026-10-02-44: its own workspace
         await db.users.insert_one(user)
-        # FD-08: a leasee grant issued to this email before the account
-        # existed becomes active now (same barn only).
-        await leasee_grants.activate_pending_grants(db, user)
-        await horse_ledger_grants.activate_pending_grants(db, user)  # FD-27
-        await provider_client_requests.attach_pending_requests(db, user)  # FD-2026-09-28-38 item 3, Phase B
+        # FD-08, FD-27 and provider requests addressed to this email wait until the email is verified (verify_email
+        # below): a signup alone doesn't prove the inbox, so it binds nothing addressed to it.
         # Best-effort verification email (never blocks signup).
         verify_ttl = email_verify_ttl_hours()
         raw_verify = await issue_token(db, user["id"], PURPOSE_EMAIL_VERIFY, verify_ttl)
@@ -677,11 +700,9 @@ def build_router(db) -> APIRouter:
                     "credentials check out. You'll have full read access in the "
                     "meantime — we'll email you the moment you're verified."
                 )
-            elif is_paid:
-                extra = (
-                    f"Your 7-day free trial of the {tier_label} tier starts now. "
-                    "No card on file — we'll remind you before it ends."
-                )
+            else:
+                extra = welcome_trial_line(user, chosen_tier, tier_label,
+                                           local_trial=bool(trial_expires_at), modern=is_modern_stripe_plan)
             html = f"""
             <div style='font-family: Inter, sans-serif; color: #232734; max-width: 560px; margin: 0 auto;'>
               <div style='font-family: Cormorant Garamond, serif; font-size: 32px; margin-bottom: 8px;'>Welcome to EquineSync.</div>
@@ -1243,8 +1264,14 @@ def build_router(db) -> APIRouter:
         )
         u = await db.users.find_one(
             {"id": rec["user_id"]},
-            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1},
+            {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1, "barn_id": 1, "email_verified": 1},
         )
+        if u:
+            # The inbox is proven now: what was addressed to this email binds to this account (FD-08, FD-27,
+            # provider requests). Each is idempotent, so a second verification binds nothing twice.
+            await leasee_grants.activate_pending_grants(db, u)
+            await horse_ledger_grants.activate_pending_grants(db, u)
+            await provider_client_requests.attach_pending_requests(db, u)
         if u and u.get("email"):
             await _send_email_verified_app_download(u)
         await audit.record(

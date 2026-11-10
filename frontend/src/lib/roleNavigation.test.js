@@ -1,4 +1,4 @@
-import { BARN_OWNER_NAVIGATION, FACILITY_ADMIN_NAVIGATION, GUARDIAN_NAVIGATION, MANAGER_NAVIGATION, OWNER_NAVIGATION, RIDER_NAVIGATION } from "./roleNavigation";
+import { BARN_OWNER_NAVIGATION, getRoleNavigation, FACILITY_ADMIN_NAVIGATION, GUARDIAN_NAVIGATION, MANAGER_NAVIGATION, OWNER_NAVIGATION, RIDER_NAVIGATION } from "./roleNavigation";
 import { isBillingPayer, isMinorAccount } from "./billingAccess";
 
 // F-27-5 (Directive 27, 1 Oct 2026): the barn owner's Billing menu item used to
@@ -148,3 +148,60 @@ test("draft-only delegation adds its own workspace without full billing authorit
   expect(getRoleNavigation({ role: "groom", minor_status: "adult" }).flatMap((group) => group.items).some((item) => item.to === "/billing/drafts")).toBe(false);
   expect(getRoleNavigation({ role: "groom", minor_status: "minor_13_to_17", billing_capabilities: { draft_invoices: true } }).flatMap((group) => group.items).some((item) => item.to === "/billing/drafts")).toBe(false);
 });
+
+// Screen audit, 4 Nov 2026: pages the route admits but no menu reached. A page in a role's menu must be one its route lets in.
+describe("pages that had no way in", () => {
+  const { getRoleNavigation } = require("./roleNavigation");
+  const { ROLE_GROUPS } = require("./permissions");
+  const paths = (user) => getRoleNavigation({ id: "actor", barn_id: "barn-a", ...user }).flatMap((section) => section.items).map((entry) => entry.to);
+  const once = (user, to) => expect(paths(user).filter((path) => path === to)).toHaveLength(1);
+
+  test.each(["admin", "barn_owner", "barn_manager"])("%s reaches stalls, the time clock and shift handoffs", (role) => {
+    for (const to of ["/stall-map", "/time-clock", "/handoff-reports"]) once({ role }, to);
+    expect(ROLE_GROUPS.admin).toContain(role);
+    expect(ROLE_GROUPS.stallMap).toContain(role);
+  });
+
+  test.each(["trainer", "groom", "working_student"])("%s keeps the management pages out of the menu", (role) => {
+    for (const to of ["/stall-map", "/time-clock", "/handoff-reports"]) expect(paths({ role })).not.toContain(to);
+  });
+
+  test.each(["admin", "barn_manager", "trainer", "groom", "working_student"])("%s can clock in from My Tasks", (role) => {
+    once({ role }, "/my-work");
+    expect(ROLE_GROUPS.staff).toContain(role);
+  });
+
+  test.each(["horse_owner", "parent"])("%s reaches the facility board", (role) => {
+    once({ role }, "/barn-locations");
+    expect(ROLE_GROUPS.locationBoard).toContain(role);
+  });
+
+  test("an adult owner keeps the Owner Portal, and its arena request, when Billing moves to My Bills", () => {
+    const owner = { role: "horse_owner", billing_capabilities: { my_bills: true } };
+    const items = getRoleNavigation({ id: "actor", barn_id: "barn-a", ...owner }).flatMap((section) => section.items);
+    expect(items.find((entry) => entry.label === "Billing").to).toBe("/my-bills");
+    expect(items.find((entry) => entry.label === "Owner Portal").to).toBe("/owner-portal");
+    expect(items.filter((entry) => entry.to === "/owner-portal")).toHaveLength(1);
+  });
+
+  test("a minor owner gets no Owner Portal entry, and a guardian's stays on My horses", () => {
+    expect(paths({ role: "horse_owner", minor_status: "minor_13_to_17" })).not.toContain("/owner-portal");
+    const guardian = getRoleNavigation({ id: "actor", barn_id: "barn-a", role: "parent", billing_capabilities: { my_bills: true } }).flatMap((section) => section.items);
+    expect(guardian.filter((entry) => entry.to === "/owner-portal").map((entry) => entry.label)).toEqual(["My horses"]);
+  });
+});
+
+// Screen audit, 4 Nov 2026: a transfer waits on a manager's approval or a new owner's acceptance, and neither had a way in.
+test("everyone who acts on a transfer has a way to reach it", () => {
+  const menus = require("./roleNavigation");
+  for (const menu of ["FACILITY_ADMIN_NAVIGATION", "MANAGER_NAVIGATION", "OWNER_NAVIGATION", "INDIVIDUAL_OWNER_NAVIGATION", "GUARDIAN_NAVIGATION"]) {
+    expect(menus[menu].flatMap((group) => group.items).map((entry) => entry.to)).toContain("/horse-transfers");
+  }
+});
+
+// FF-24-R003: only someone the server says holds it gets the entry.
+test.each([["trainer", true], ["groom", true], ["trainer", false], ["groom", undefined]])("%s with purchase_orders %s", (role, held) => {
+  const routes = getRoleNavigation({ role, barn_id: "b1", purchase_orders: held }).flatMap((section) => section.items.map((entry) => entry.to));
+  expect(routes.includes("/purchase-orders")).toBe(held === true);
+});
+

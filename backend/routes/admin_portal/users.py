@@ -346,9 +346,10 @@ def register(router, ctx) -> None:
 
         # Horses count + small recent sample (last 5 — for context only).
         try:
-            horses_count = await db.horses.count_documents({"owner_user_id": user_id})
+            from core.leasee_grants import owner_clause  # every owner field (founder C91)
+            horses_count = await db.horses.count_documents(owner_clause(user_id))
             horses_recent = await db.horses.find(
-                {"owner_user_id": user_id},
+                owner_clause(user_id),
                 {"_id": 0, "id": 1, "name": 1, "created_at": 1},
             ).sort("created_at", -1).limit(5).to_list(length=5)
         except Exception:
@@ -496,9 +497,19 @@ def register(router, ctx) -> None:
             "reactivated_at": datetime.now(timezone.utc).isoformat(),
             "reactivated_by": user["id"],
         }
-        return await _apply_user_mutation(
+        result = await _apply_user_mutation(
             user_id=user_id, action="reactivate", actor=user, request=request,
             set_doc=set_doc,
             noop_when={"account_status": "active"},
         )
+        # Reinstatement (lead, 2 Nov): a guardian's held and parked rider-assessment
+        # notices are looked at again once their account is active. Best-effort; it
+        # never fails the reactivation, and a no-op reactivation releases nothing.
+        if not result.get("_noop"):
+            try:
+                from core import rider_assessments
+                await rider_assessments.release_held_notices_for_guardian(db, user, user_id, request=request)
+            except Exception:
+                logger.exception("admin.user.reactivate: held assessment notices not looked at again")
+        return result
 

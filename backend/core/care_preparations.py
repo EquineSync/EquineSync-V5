@@ -23,7 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Mapping, Optional
 
 from fastapi import HTTPException
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, field_validator, model_validator
 from pymongo.errors import DuplicateKeyError
 
 COLLECTION = "care_preparations"
@@ -55,7 +55,7 @@ class PreparedItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
     kind: str
     item: str
-    quantity: float
+    quantity: FiniteFloat
     unit: str
 
     @field_validator("kind")

@@ -6,8 +6,22 @@ from core import recovery_care_editors as recovery
 from core.tenancy import resolve_barn_id
 
 
+# Concurrency counters and claim markers other features set on the horse row. They say nothing about the horse, so a
+# bump never makes a pending hay assignment look changed: Training's lesson completion and safety-stop raise
+# (lesson_completion_authority_revision; lead, 3 Nov 2026, from #973), a horse life-fact write that leaves the life
+# status and its basis fact as they were (life_rev; life_status and life_status_fact_id are kept), the AI care-handoff
+# confirmation (_care_handoff_revision, core/ai_care_handoffs), and Finance's board-move claim (board_move_command,
+# routes/recurring_charges.py): set while a board move or board charge is being recorded and cleared (None) when it
+# finishes; a crashed move can leave it set until Finance reconciles it, with the board fields as they were, so the
+# hash rightly stays the same. While set it carries that move's billing intent (catalog item, proration, recurring
+# charge), which no hay assignment reads; the move's lasting result lands in board_item_id, board_level and
+# board_since, and those stay in the hash (lead, 3 Nov 2026).
+HORSE_FENCE_COUNTERS = frozenset({'lesson_completion_authority_revision', 'life_rev', '_care_handoff_revision',
+                                  'board_move_command'})
+
+
 def hay_horse_source_version(horse):
-    """W1-only logical source: retain business/missing/null fields, exclude G1.
+    """W1-only logical source: retain business/missing/null fields, exclude G1 and the fence counters above.
 
     Existing editor hash/CAS behavior is unchanged. The W1 consumer must also
     use the real Identity guard; this projection alone is no conflict fence.
@@ -16,7 +30,7 @@ def hay_horse_source_version(horse):
     field = '_care_authority_guard_rev'
     if field in horse and (type(horse[field]) is not Int64 or not 0 <= horse[field] < 2**63):
         raise ValueError('Invalid technical horse guard revision')
-    logical = {k: v for k, v in horse.items() if k not in {'_id', field}}
+    logical = {k: v for k, v in horse.items() if k not in {'_id', field, *HORSE_FENCE_COUNTERS}}
     return hashlib.sha256(json.dumps(logical, sort_keys=True, separators=(',', ':'),
                                     default=str, allow_nan=False).encode()).hexdigest()
 
@@ -222,6 +236,43 @@ def bind(router, db, get_current_user, name, action, callback, *, model=dict,
              project_result=project_result, validator=validator, dependencies=dependencies)
 
 
+NOT_YOURS_TO_RAISE = "This one isn't yours to report. Ask your guardian or the barn."
+
+
+async def _care_exception_preflight(db, user, incident_id, task_id):
+    """FF-41-R002: the refusals routes/operations.record_care_exception would give, before the claim, so one never leaves
+    the incident's editor held. A try already recorded or left half done passes: the route replays or finishes it."""
+    from core import barn_scope
+    from core.horse_scope import fenced_horse_ids
+    from core.tenancy import barn_filter
+    from task_engine import TERMINAL_TASK_STATUSES
+    import re
+    barn_scope.require_barn_staff(user)
+    incident = await db.incidents.find_one(barn_filter(user, {"id": incident_id}), {"_id": 0, "horse_id": 1, "status": 1})
+    if not incident:
+        raise HTTPException(404, "Incident not found")
+    task = await db.tasks.find_one(barn_filter(user, {"id": task_id}), {"_id": 0})
+    horse_ids = (task or {}).get("linked_horse_ids") or []
+    if not task or set(horse_ids) & set(await fenced_horse_ids(db, user)):
+        raise HTTPException(404, "Task not found")
+    if incident.get("horse_id") and incident["horse_id"] not in horse_ids:
+        raise HTTPException(409, "That task isn't for this incident's horse")
+    if task.get("category") in ("turnout_out", "turnout_in"):
+        raise HTTPException(409, "Record turnout on the turnout board, where the plan is checked")
+    prefix = f"incident-{incident_id}-{task_id}-"
+    live = await db.task_completions.find_one(barn_filter(user, {
+        "task_id": task_id, "voided": {"$ne": True}, "client_completion_id": {"$regex": f"^{re.escape(prefix)}"}}),
+        {"_id": 0, "id": 1, "outcome": 1})
+    if live and await db.incident_care_exceptions.find_one({"_id": live["id"]}, {"_id": 1}):
+        return  # recorded already: the route replays it
+    if live and live.get("outcome") not in ("skipped", "refused"):
+        raise HTTPException(409, "That task is already recorded")
+    if incident.get("status") == "resolved":
+        raise HTTPException(409, "A resolved incident can't take a care exception; report a new one")
+    if not live and task.get("status") in TERMINAL_TASK_STATUSES:  # a half-done try is finished by the route
+        raise HTTPException(409, "That task is already recorded")
+
+
 async def validate_registered(db, name, action, parsed, user, context):
     """Reject ordinary validation errors before acquiring an uncertain claim."""
     data = parsed if isinstance(parsed, dict) else parsed.model_dump()
@@ -243,6 +294,9 @@ async def validate_registered(db, name, action, parsed, user, context):
                 if not str(data.get('url') or '').startswith(('http://', 'https://')): raise HTTPException(422, 'Provide an HTTP or HTTPS evidence link.')
             elif data.get('kind') == 'document': required('document_id')
             else: raise HTTPException(422, 'Choose a supported evidence kind.')
+        if action == 'care_exception':
+            required('task_id'); required('reason')
+            await _care_exception_preflight(db, user, context['subject_id'], data['task_id'])
         if action == 'escalate' and data.get('level') not in {'manager', 'owner', 'vet', 'emergency_services'}: raise HTTPException(422, 'Choose an escalation level.')
     if name == 'provider':
         from core.onboarding_import_kinds import PROVIDER_CATEGORIES
@@ -274,7 +328,21 @@ async def validate_registered(db, name, action, parsed, user, context):
         from core import community_help_v2
         if community_help_v2.enabled(): await community_help_v2.check_review(db, resolve_barn_id(user), user, action, record)
     if name == 'community_task' and action == 'report':
-        from core import community_help_v2
+        from core import community_help as ch, community_help_programs as programs, community_help_v2
+        barn = resolve_barn_id(user)
+        task = await db.tasks.find_one({'id': context.get('subject_id'), 'barn_id': barn}, {'_id': 0})
+        # The report's own gates, before the claim: a minor owner may read this task and not report it (C103).
+        scope = await ch.resolve_member_scope(db, barn, user, writing=True)
+        if not task or not ch.task_in_scope(scope, task):
+            if task and ch.task_in_scope(await ch.resolve_member_scope(db, barn, user), task): raise HTTPException(403, NOT_YOURS_TO_RAISE)
+            raise HTTPException(404, 'Task not found')
+        if programs.enabled() and not programs.task_allowed(scope, task):
+            raise HTTPException(403, 'This task needs a qualification your program has not given you')
         if community_help_v2.enabled():
-            task = await db.tasks.find_one({'id': context.get('subject_id'), 'barn_id': resolve_barn_id(user)}, {'_id': 0, 'created_at': 1})
-            await community_help_v2.check_report_input(db, resolve_barn_id(user), user, task, data)
+            await community_help_v2.check_report_input(db, barn, user, task, data)
+    if name == 'community_alert' and action == 'alert':
+        from core import community_help as ch
+        barn, horse_id = resolve_barn_id(user), data.get('horse_id')
+        if not ch.horse_in_scope(await ch.resolve_alert_scope(db, barn, user, writing=True), horse_id):
+            if ch.horse_in_scope(await ch.resolve_alert_scope(db, barn, user), horse_id): raise HTTPException(403, NOT_YOURS_TO_RAISE)
+            raise HTTPException(404, 'Horse not found')

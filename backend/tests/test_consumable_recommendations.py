@@ -41,6 +41,7 @@ def rec(client, user="trainer_cr", rid="crec-000001", **body):
     return client.post(ROOT, headers=h(user), json={"request_id": rid, "horse_id": "h_comet", "owner_user_id": "owner_cr",
                                                     "item_name": "Joint supplement", "kind": "supplement",
                                                     "how_often": "One scoop daily, about a tub a month",
+                                                    "instructions": "One scoop in the evening feed; stop if loose stools.",
                                                     "purchase_url": "https://www.feedstore.example.com/joint?size=5lb&utm_source=x",
                                                     **body})
 
@@ -95,7 +96,7 @@ def test_bought_adds_it_to_the_owners_recurring_orders_once(client, db, on):
     bought = client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
     assert bought.status_code == 200, bought.text
     order_id = bought.json()["recurring_order_id"]
-    assert bought.json()["care_change_id"] is None  # the care-instruction proposal waits for Care's entry point
+    assert bought.json()["care"] is None  # Care's switch is off here: nothing is written to the care plan
     # Someone the notice did not reach cannot answer it, before or after.
     assert client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner2_cr"), json={"status": "not_needed"}).status_code == 404
     [mine] = client.get(ORDERS, headers=h("owner_cr")).json()
@@ -163,3 +164,171 @@ def test_a_bought_answer_is_kept_when_adding_the_order_fails_and_the_next_look_a
 def test_a_removed_custodian_cannot_recommend_for_the_horse(client, db, on):
     db.horses.update_one({"id": "h_comet"}, {"$set": {"removed_custodian_user_ids": ["mgr_cr"]}})
     assert rec(client, user="mgr_cr", rid="crec-removed-1").status_code == 404
+
+
+# ---- care instructions travel with the recommendation (founder B7-4, final, 28 Oct; Care's #738) ----
+
+@pytest.fixture
+def care_on(monkeypatch):
+    from core import care_item_instructions as cip
+    monkeypatch.setenv(cip.ENV, "1")
+
+
+def care_row(db, rec_id):
+    return db.care_item_instructions.find_one({"source.recommendation_id": rec_id})
+
+
+def delivered(client, rec_id, user="owner_cr"):
+    return client.post(f"{ROOT}/{rec_id}/delivered", headers=h(user))
+
+
+def test_instructions_are_required_and_go_with_the_notice(client, db, on):
+    assert rec(client, rid="crec-noinst-1", instructions=" ").status_code == 422
+    row = rec(client).json()
+    assert row["instructions"] == "One scoop in the evening feed; stop if loose stools."
+    message = db.messages.find_one({"id": row["notice"]["message_id"]})
+    assert "Care instructions: One scoop in the evening feed; stop if loose stools." in message["body"]
+    assert row["care"] is None and db.care_item_instructions.count_documents({}) == 0  # Care off: nothing written there
+
+
+def test_a_supplement_is_drafted_then_pending_then_in_effect_on_delivery(client, db, on, care_on):
+    row = rec(client).json()
+    assert row["care"]["state"] == "drafted" and care_row(db, row["id"])["instructions"].startswith("One scoop")
+    assert delivered(client, row["id"]).status_code == 409  # not bought yet
+    bought = client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"}).json()
+    assert bought["care"]["state"] == "pending_delivery" and bought["recurring_order_id"]
+    done = delivered(client, row["id"])
+    assert done.status_code == 200, done.text
+    assert done.json()["care"]["state"] == "active" and done.json()["delivered_by"]["id"] == "owner_cr"
+    assert care_row(db, row["id"])["state"] == "active"
+    again = delivered(client, row["id"])
+    assert again.json()["changed"] is False and db.audit_log.count_documents({"action": "consumable_recommendation.delivered"}) == 1
+    assert delivered(client, row["id"], user="owner2_cr").status_code == 404  # not theirs
+
+
+def test_a_medication_takes_effect_only_when_a_barn_lead_confirms(client, db, on, care_on):
+    row = rec(client, rid="crec-med-0001", kind="medication", item_name="Ulcer paste").json()
+    client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    reported = delivered(client, row["id"]).json()
+    assert reported["care"]["state"] == "pending_delivery"
+    assert reported["care"]["held_reason"] == "medication_awaits_lead_confirmation"  # nothing on the owner's word alone
+    confirmed = delivered(client, row["id"], user="mgr_cr")
+    assert confirmed.status_code == 200, confirmed.text
+    assert confirmed.json()["care"]["state"] == "active" and confirmed.json()["lead_confirmed_by"]["id"] == "mgr_cr"
+    assert db.audit_log.count_documents({"action": "care.item_instruction.medication_confirmed"}) == 1
+    assert db.audit_log.count_documents({"action": "consumable_recommendation.medication_confirmed"}) == 1
+    assert delivered(client, row["id"], user="mgr_cr").json()["changed"] is False
+
+
+def test_not_needed_withdraws_the_drafted_instruction(client, db, on, care_on):
+    row = rec(client).json()
+    answered = client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "not_needed"}).json()
+    assert answered["care"]["state"] == "withdrawn" and care_row(db, row["id"])["state"] == "withdrawn"
+
+
+def test_events_missed_while_care_was_off_are_replayed_in_order(client, db, on, monkeypatch):
+    row = rec(client).json()
+    client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    assert db.care_item_instructions.count_documents({}) == 0
+    from core import care_item_instructions as cip
+    monkeypatch.setenv(cip.ENV, "1")
+    [listed] = client.get(ROOT, headers=h("owner_cr")).json()
+    assert listed["care"]["state"] == "pending_delivery"  # recommended, then purchased
+    history = [e["event"] for e in care_row(db, row["id"])["history"]]
+    assert history == ["recommended", "purchased"]
+    assert care_row(db, row["id"])["recommended_by"]["user_id"] == "trainer_cr"  # replayed as the sender, not the reader
+
+
+def test_a_care_failure_never_blocks_the_purchase(client, db, on, care_on, monkeypatch):
+    from core import care_item_instructions as cip
+    row = rec(client).json()
+    real = cip.mark_purchased
+
+    async def boom(*a, **k):
+        raise RuntimeError("care is down")
+    monkeypatch.setattr(cip, "mark_purchased", boom)
+    bought = client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    assert bought.status_code == 200 and bought.json()["status"] == "bought" and bought.json()["recurring_order_id"]
+    assert bought.json()["care"]["state"] == "drafted"
+    monkeypatch.setattr(cip, "mark_purchased", real)
+    [listed] = client.get(ROOT, headers=h("owner_cr")).json()
+    assert listed["care"]["state"] == "pending_delivery"
+
+
+def test_staff_see_a_horses_recommendations_and_confirm_delivery(client, db, on, care_on):
+    row = rec(client).json()
+    client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    listed = client.get(ROOT, params={"horse_id": "h_comet"}, headers=h("mgr_cr"))
+    assert listed.status_code == 200 and [r["id"] for r in listed.json()] == [row["id"]]
+    assert client.get(ROOT, params={"horse_id": "h_comet"}, headers=h("owner2_cr")).status_code == 403
+    done = delivered(client, row["id"], user="mgr_cr")
+    assert done.status_code == 200 and done.json()["care"]["state"] == "active" and done.json()["delivered_by"]["id"] == "mgr_cr"
+
+
+def test_a_replay_acts_in_the_records_barn_and_the_role_at_the_time(client, db, on, monkeypatch):
+    row = rec(client).json()
+    client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    # The trainer's own account now says another home barn and role (a second-barn member, or a later change).
+    db.users.update_one({"id": "trainer_cr"}, {"$set": {"barn_id": "barn_cr_home", "role": "horse_owner"}})
+    from core import care_item_instructions as cip
+    monkeypatch.setenv(cip.ENV, "1")
+    [listed] = client.get(ROOT, headers=h("owner_cr")).json()
+    assert listed["care"]["state"] == "pending_delivery"  # recommended as the trainer in this barn, then purchased
+    assert care_row(db, row["id"])["recommended_by"]["role"] == "trainer"
+
+
+def test_a_medication_report_replayed_after_a_promotion_still_waits_for_a_lead(client, db, on, monkeypatch):
+    db.tasks.insert_one({"id": "task_med", "barn_id": BARN, "status": "due", "linked_horse_ids": ["h_comet"],
+                         "assignee_user_id": "groom_cr", "title": "Evening meds"})
+    row = rec(client, rid="crec-med-0002", kind="medication", item_name="Ulcer paste").json()
+    client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    assert delivered(client, row["id"], user="groom_cr").status_code == 200  # Care off: the fact is recorded
+    db.users.update_one({"id": "groom_cr"}, {"$set": {"role": "barn_manager"}})  # promoted later
+    from core import care_item_instructions as cip
+    monkeypatch.setenv(cip.ENV, "1")
+    [listed] = client.get(ROOT, headers=h("owner_cr")).json()
+    assert listed["care"]["state"] == "pending_delivery"
+    assert listed["care"]["held_reason"] == "medication_awaits_lead_confirmation"  # replayed as the groom it was
+
+
+def test_a_lead_who_reported_the_delivery_does_not_confirm_it_twice(client, db, on, care_on):
+    row = rec(client, rid="crec-med-0003", kind="medication", item_name="Ulcer paste").json()
+    client.post(f"{ROOT}/{row['id']}/decision", headers=h("owner_cr"), json={"status": "bought"})
+    first = delivered(client, row["id"], user="mgr_cr").json()
+    assert first["care"]["state"] == "active" and first["changed"] is True
+    again = delivered(client, row["id"], user="mgr_cr").json()
+    assert again["changed"] is False and again["lead_confirmed_by"] is None
+    assert db.audit_log.count_documents({"action": "consumable_recommendation.medication_confirmed"}) == 0
+    audits = list(db.audit_log.find({"action": "care.item_instruction.medication_confirmed"}))
+    assert len(audits) == 1 and audits[0].get("barn_id") == BARN
+
+
+def test_an_owner_who_is_staff_elsewhere_never_replays_as_a_lead_here(client, db, on, monkeypatch):
+    # Dana trains in another barn (her home) and owns a horse here; she reports a medication's delivery
+    # while signed in to her own barn, with Care off. The replay must not treat her as a lead in this barn.
+    db.barns.insert_one({"id": "barn_cr_a", "name": "Dana's barn", "status": "active"})
+    db.users.insert_one({"id": "dana_cr", "email": "dana_cr@example.test", "full_name": "Dana", "role": "trainer",
+                         "barn_id": "barn_cr_a", "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    db.horses.insert_one({"id": "h_dana", "barn_id": BARN, "name": "Bree", "owner_user_id": "dana_cr"})
+    rec_id = "crec_" + "d" * 32
+    db.consumable_recommendations.insert_one({
+        "id": rec_id, "barn_id": BARN, "horse_id": "h_dana", "horse_name": "Bree", "owner_user_id": "dana_cr",
+        "owner_name": "Dana", "from_user_id": "mgr_cr", "from_name": "mgr_cr", "from_role": "barn_manager",
+        "item_name": "Ulcer paste", "kind": "medication", "how_often": "Daily", "instructions": "One tube daily.",
+        "note": None, "purchase_url": None, "purchase_site": None, "status": "bought", "recurring_order_id": None,
+        "decided_by": {"id": "dana_cr", "name": "Dana", "role": None},
+        "notice": {"outcome": "sent", "message_id": "m_dana", "recipient_rule": "direct"},
+        "audience_user_ids": ["dana_cr"], "delivered_at": None, "delivered_by": None, "lead_confirmed_by": None,
+        "care": None, "care_events": {}, "version": 2, "created_at": "2026-10-29T10:00:00+00:00",
+        "updated_at": "2026-10-29T10:00:00+00:00", "create_request_id": "seed-dana", "create_fingerprint": "x"})
+    dana = {"Authorization": f"Bearer {create_token('dana_cr', 'trainer', 'barn_cr_a')}", "Content-Type": "application/json"}
+    reported = client.post(f"{ROOT}/{rec_id}/delivered", headers=dana)
+    assert reported.status_code == 200, reported.text
+    assert reported.json()["delivered_by"]["role"] is None  # her role there is not a role here
+    assert "barn_cr_a" not in reported.text  # nor is which other barn she was in
+    from core import care_item_instructions as cip
+    monkeypatch.setenv(cip.ENV, "1")
+    [listed] = client.get(ROOT, headers=dana).json()
+    assert listed["care"]["state"] == "pending_delivery"
+    assert listed["care"]["held_reason"] == "medication_awaits_lead_confirmation"  # still waits for a lead here

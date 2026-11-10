@@ -37,3 +37,23 @@ test("the owner sees which fields changed, when and why, and no form", async () 
   expect(screen.getByTestId("care-plan-change-c1")).toHaveTextContent("Vet advised");
   expect(screen.queryByTestId("care-plan-change-form")).not.toBeInTheDocument();
 });
+
+test("the field once called staff-only warnings is named handling warnings, and value and reason say the owner reads them", async () => {
+  api.get.mockResolvedValue({ data: { owner_view: false, changes: [{ id: "c2", sections: { handling_behavior: { staff_only_warnings: "Two handlers" } }, previous: {}, reason: "Kicked", effective_date: "2026-10-30", created_by_name: "Ada" }] } });
+  render(<CarePlanChangesPanel horseId="h1" canEdit />);
+  expect(await screen.findByText(/handling warnings:/)).toBeInTheDocument();
+  expect(screen.queryByText(/staff only warnings/)).toBeNull();
+  await userEvent.selectOptions(screen.getByTestId("care-plan-section"), "handling_behavior");
+  expect(screen.getByRole("option", { name: "handling warnings" })).toBeInTheDocument();
+  for (const id of ["care-plan-value", "care-plan-reason"]) {
+    const label = screen.getByTestId(id).closest("label");
+    expect(label).not.toHaveTextContent("owner can read");  // not part of the field's name
+    expect(label.nextElementSibling).toHaveTextContent("The horse's owner can read this.");
+  }
+});
+
+test("the owner's view speaks of this horse, since a guardian reads it too", async () => {
+  api.get.mockResolvedValue({ data: { owner_view: true, changes: [] } });
+  render(<CarePlanChangesPanel horseId="h1" ownerView />);
+  expect(await screen.findByText(/Changes the barn made to this horse's routine/)).toBeInTheDocument();
+});

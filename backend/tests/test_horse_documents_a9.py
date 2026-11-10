@@ -80,6 +80,7 @@ def test_owner_uploads_a_certificate_and_every_permitted_reader_sees_it(client, 
     doc = _upload(client, world["owner"], hid, title="Coggins", issued_at=issued, expires_at=expires, issuer="State Lab")
     assert doc["status"] == "uploaded" and doc["uploaded_by_role"] == "owner" and doc["owner_user_id"] == world["owner_id"]
     assert doc["kind_label"] == "Coggins / EIA result" and doc["expires_at"] == expires
+    assert doc["issuer"] == "State Lab" and doc["issuer_entry"] == "typed"
     assert "storage_key" not in doc and "upload_url" not in doc
     # owner, facility manager and the granted provider list it; another owner in the barn does not
     for who, viewer, can_upload, can_archive in (("owner", "owner", True, True), ("mgr", "facility", False, False), ("prov", "provider", True, False)):

@@ -30,7 +30,9 @@ def db(isolated_app_database):
     for uid, role in {**USERS, "far_l": "rider"}.items():
         db.users.insert_one({"id": uid, "email": f"{uid}@example.test", "full_name": uid, "role": role,
                              "barn_id": "barn_far" if uid == "far_l" else BARN,
-                             "email_verified": True, "account_status": "active", "role_status": "active"})
+                             # Adults: since FF-04-R008 a rider with no age at all is held as unknown age.
+                             "email_verified": True, "account_status": "active", "role_status": "active",
+                             "minor_status": "adult"})
     db.equipment_items.insert_one({"id": "eq_bridle", "barn_id": BARN, "data": {"name": "Spare bridle", "condition": "good"}})
     db.equipment_items.insert_one({"id": "eq_saddle", "barn_id": BARN, "data": {"name": "Owner's saddle", "condition": "good"}})
     db.equipment_items.insert_one({"id": "eq_broken", "barn_id": BARN, "data": {"name": "Cracked tree", "condition": "repair"}})
@@ -117,6 +119,21 @@ def test_a_departed_custodian_never_blocks_narrowing(client, db, on):
     gone = profile(client, "eq_bridle", version=2, custodian_user_ids=["trainer_l"])
     assert gone.status_code == 200 and [c["id"] for c in gone.json()["custodians"]] == ["trainer_l"]
     assert profile(client, "eq_bridle", version=3, custodian_user_ids=["trainer_l", "groom_l"]).status_code == 422
+
+
+def test_an_owner_who_stopped_counting_keeps_their_own_item_but_cannot_be_newly_named(client, db, on):
+    from core.active_barn import HEADER
+    db.account_memberships.insert_one({"id": "m_far", "user_id": "far_l", "barn_id": BARN, "account_id": BARN, "source": "invite",
+                                       "account_type": "facility", "membership_status": "active", "role": "horse_owner"})
+    named = profile(client, "eq_saddle", ownership="client", owner_user_id="far_l")
+    assert named.status_code == 200
+    db.account_memberships.update_one({"id": "m_far"}, {"$unset": {"role": ""}})     # still acts here, no longer counts
+    saved = client.put(f"{ROOT}/items/eq_saddle", headers={**h("far_l", "barn_far"), HEADER: BARN},
+                       json={"version": named.json()["version"], "loanable": True})
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["loanable"] is True and saved.json()["owner"]["id"] == "far_l"
+    assert profile(client, "eq_bridle", ownership="client", owner_user_id="far_l").status_code == 422
+    assert profile(client, "eq_bridle", ownership="client").status_code == 422                # and an owner must be named
 
 
 def test_one_item_one_active_loan_and_restrictions(client, db, on):

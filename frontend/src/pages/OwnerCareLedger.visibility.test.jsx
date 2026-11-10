@@ -59,13 +59,36 @@ test("the no-follow-up state is a record overview, not assurance that care was p
 
 test.each([
   ['barn_reviewing', 'Barn team reviewing', 'The barn team is reviewing care for this horse.'],
-  ['follow_up_available', 'Follow-up in progress', 'Your follow-up is with the barn team.'],
+  ['follow_up_available', 'Follow-up in progress', 'A follow-up is with the barn team.'],
 ])('the existing %s state retains its scoped follow-up meaning', async (care_status, label, message) => {
   api.get.mockResolvedValue({data:{...fixture(),care_status}});
   show(); await screen.findByTestId('owner-care-status');
   expect(screen.getByTestId('owner-care-status')).toHaveTextContent(label);
   expect(screen.getByTestId('owner-care-status')).toHaveTextContent(message);
   expect(api.post).not.toHaveBeenCalled();
+});
+
+test("C103: a minor owner reads the horse and is offered neither owner action", async () => {
+  api.get.mockResolvedValue({ data: { ...fixture(), owner_writes_closed: true } });
+  show(); await screen.findByText('Synthetic feed');
+  expect(screen.queryByTestId('owner-request-ask-button')).not.toBeInTheDocument();
+  expect(screen.queryByTestId('horse-passport-transfer-start')).not.toBeInTheDocument();
+  expect(screen.getByTestId('horse-passport-transfer-pending-link')).toBeInTheDocument();
+});
+
+test("someone on an owner record asks the barn and isn't offered a transfer they can't start", async () => {
+  api.get.mockResolvedValue({ data: { ...fixture(), transfer_closed: true } });
+  show(); await screen.findByText('Synthetic feed');
+  expect(screen.getByTestId('owner-request-ask-button')).toBeInTheDocument();
+  expect(screen.queryByTestId('horse-passport-transfer-start')).not.toBeInTheDocument();
+  expect(screen.getByTestId('horse-passport-transfer-pending-link')).toBeInTheDocument();
+});
+
+test("an adult owner keeps both", async () => {
+  api.get.mockResolvedValue({ data: fixture() });
+  show(); await screen.findByText('Synthetic feed');
+  expect(screen.getByTestId('owner-request-ask-button')).toBeInTheDocument();
+  expect(screen.getByTestId('horse-passport-transfer-start')).toBeInTheDocument();
 });
 
 test("unknown care status remains unavailable", async () => {
@@ -181,6 +204,14 @@ test.each(['admin', 'barn_manager'])("%s denied preview retains an authorized sa
   api.get.mockRejectedValue({response:{status:404}});
   show(); await screen.findByRole('alert');
   expect(screen.getByRole('link', {name:'Back to Horses'})).toHaveAttribute('href', '/horses');
+  expect(screen.queryByRole('link', {name:'Back to My Horses'})).not.toBeInTheDocument();
+});
+
+test("a guardian returns to the Owner Portal: /my-horses refuses a parent", async () => {
+  mockActor = {...mockActor, id:'pat', role:'parent'};
+  render(<MemoryRouter initialEntries={['/owner/horses/Juniper']}><Routes><Route path="/owner/horses/:horseId" element={<OwnerCareLedger />} /></Routes></MemoryRouter>);
+  await screen.findByText('Synthetic feed');
+  expect(screen.getByRole('link', {name:'Back to Owner Portal'})).toHaveAttribute('href', '/owner-portal');
   expect(screen.queryByRole('link', {name:'Back to My Horses'})).not.toBeInTheDocument();
 });
 

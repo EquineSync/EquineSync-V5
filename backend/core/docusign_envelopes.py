@@ -16,7 +16,7 @@ Founder rows:
 
 * D1: boarding agreements, lease agreements, liability waivers and releases,
   and training and lesson contracts go to DocuSign; anything else stays an
-  in-app acknowledgement (``SEND_TYPES``; lease has no document type yet).
+  in-app acknowledgement (``SEND_TYPES``; the lease is ``lease_agreement``, FF-07-R002).
 * D3: for a minor, any one verified guardian signs and the minor never does.
   The guardian must hold a current guardian link, checked at send through the
   same guardian guard as every other document action; an account link never
@@ -45,6 +45,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import urlparse
 
+from core import barn_scope
+
 FEATURE = "docusign_send"
 LIVE_FLAG = "DOCUSIGN_LIVE_ENVELOPES_ENABLED"
 LIVE_AUTH_SERVER = "account.docusign.com"
@@ -62,8 +64,9 @@ SEND_TYPES = frozenset({
     "minor_participant_liability_waiver",
     "lesson_program_agreement",
     "trainer_service_provider_agreement",
+    "lease_agreement",
 })
-FACILITY_COUNTERSIGNER_ROLES = frozenset({"admin", "barn_manager", "barn_owner"})
+FACILITY_COUNTERSIGNER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES
 
 SEND_FIELD = "docusign_send"
 CLAIMED, SENT, FAILED = "claimed", "sent", "failed"
@@ -76,11 +79,39 @@ MAX_TEXT_BYTES = 400_000
 
 
 class SendRefused(Exception):
-    """A send that must not go ahead, with the HTTP status and a stable code."""
+    """A send that must not go ahead, with the HTTP status and a stable code
+    (and DocuSign's own error code, when DocuSign gave one)."""
 
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(self, status: int, code: str, message: str, provider_error: Optional[str] = None):
         super().__init__(message)
-        self.status, self.code, self.message = status, code, message
+        self.status, self.code, self.message, self.provider_error = status, code, message, provider_error
+
+
+def _sign_in_refusal(failure: "DocuSignSignInFailed") -> "SendRefused":
+    if failure.code == "docusign_unreachable":
+        return SendRefused(502, "docusign_unreachable", "DocuSign could not be reached to sign in. Nothing was sent; try again later.",
+                           provider_error=failure.code)
+    return SendRefused(502, "docusign_sign_in_failed",
+                       f"DocuSign refused EquineSync's sign-in ({failure.code}). Nothing was sent.", provider_error=failure.code)
+
+
+class DocuSignSignInFailed(RuntimeError):
+    """DocuSign refused EquineSync's sign-in (the JWT token), so no call that
+    needs it can have done anything. ``code`` is DocuSign's short error code
+    (for example consent_required or invalid_grant) or one of ours
+    (private_key_unreadable, credentials_incomplete, docusign_unreachable).
+    Never a secret."""
+
+    def __init__(self, code: str, missing: Optional[List[str]] = None):
+        super().__init__(code)
+        self.code = code
+        self.missing = list(missing or [])   # setting names only, never values
+
+
+def _safe_code(value: Any, fallback: str) -> str:
+    import re
+    text = str(value or "").strip().lower()
+    return text if re.fullmatch(r"[a-z0-9_]{1,64}", text) else fallback
 
 
 def enabled() -> bool:
@@ -243,9 +274,112 @@ def render_pdf(*, title: str, text: str, reference: Dict[str, Any], signers: Lis
 
 # ------------------------------------------------------------ DocuSign REST
 
+def access_token(env: Mapping[str, str], timeout: int = 15) -> str:
+    """A DocuSign access token for the API user, or DocuSignSignInFailed with
+    a code that says why. The token and the key are never logged or returned
+    anywhere else."""
+    import requests
+    from core.document_signing import (
+        DOCUSIGN_JWT_GRANT_TYPE,
+        build_docusign_jwt_assertion,
+        docusign_auth_server,
+        docusign_missing_required_env,
+    )
+    missing = docusign_missing_required_env(env)
+    if missing:
+        raise DocuSignSignInFailed("credentials_incomplete", missing=missing)
+    try:
+        assertion = build_docusign_jwt_assertion(env)
+    except Exception:  # noqa: BLE001 - a malformed or unreadable key
+        raise DocuSignSignInFailed("private_key_unreadable")
+    try:
+        response = requests.post(f"https://{docusign_auth_server(env)}/oauth/token", timeout=timeout,
+                                 data={"grant_type": DOCUSIGN_JWT_GRANT_TYPE, "assertion": assertion})
+    except Exception:  # noqa: BLE001
+        raise DocuSignSignInFailed("docusign_unreachable")
+    try:
+        payload = response.json()
+    except ValueError:
+        payload = {}
+    if response.status_code != 200 or not payload.get("access_token"):
+        raise DocuSignSignInFailed(_safe_code(payload.get("error"), f"http_{response.status_code}"))
+    return payload["access_token"]
+
+
+# DocuSign's answer, grouped into what to do about it.
+SIGN_IN_CATEGORIES = {
+    "credentials_incomplete": "config_missing",
+    "private_key_unreadable": "key_unparseable",
+    "consent_required": "consent_required",
+    "invalid_grant": "invalid_grant",
+    "user_not_found": "user_or_account_mismatch",
+    "account_not_found": "user_or_account_mismatch",
+    "account_server_mismatch": "user_or_account_mismatch",
+    "docusign_unreachable": "network",
+    "userinfo_unavailable": "network",
+}
+SIGN_IN_CHECK_CACHE_SECONDS = 60
+_sign_in_cache: Dict[str, Any] = {}
+
+
+def _same_host(a: Any, b: Any) -> bool:
+    from urllib.parse import urlparse
+    try:
+        return bool(a) and (urlparse(str(a)).hostname or "").lower() == (urlparse(str(b)).hostname or "").lower()
+    except ValueError:
+        return False
+
+
+def _classified(code: str, missing: Optional[List[str]] = None) -> Dict[str, Any]:
+    out: Dict[str, Any] = {"ok": False, "category": SIGN_IN_CATEGORIES.get(code, "other"), "docusign_error": code}
+    if missing:
+        out["missing"] = missing
+    return out
+
+
+def sign_in_check(env: Optional[Mapping[str, str]] = None, timeout: int = 15, *, now: Optional[float] = None) -> Dict[str, Any]:
+    """Whether DocuSign accepts EquineSync's sign-in and the configured
+    account belongs to the API user: {"ok": True, "category": "ok"} or
+    {"ok": False, "category": ..., "docusign_error": code[, "missing": names]}.
+    Sends nothing. The answer is kept for a minute, so repeated checks never
+    eat into DocuSign's limit on sign-ins that real sends need."""
+    import time
+    import requests
+    from core.document_signing import docusign_auth_server, docusign_base_url
+    e = _env(env)
+    stamp = time.monotonic() if now is None else now
+    cached = _sign_in_cache.get("result")
+    if cached is not None and stamp - _sign_in_cache.get("at", float("-inf")) < SIGN_IN_CHECK_CACHE_SECONDS:
+        return {**cached, "cached": True}
+    try:
+        token = access_token(e, timeout=timeout)
+    except DocuSignSignInFailed as failure:
+        result = _classified(failure.code, failure.missing)
+    else:
+        try:
+            response = requests.get(f"https://{docusign_auth_server(e)}/oauth/userinfo", timeout=timeout,
+                                    headers={"Authorization": f"Bearer {token}"})
+            accounts = ((response.json() or {}).get("accounts") or []) if response.status_code == 200 else None
+        except Exception:  # noqa: BLE001
+            accounts = None
+        account_id = str(e.get("DOCUSIGN_ACCOUNT_ID") or "").strip().lower()
+        account = next((a for a in accounts or [] if str(a.get("account_id") or "").strip().lower() == account_id), None)
+        if accounts is None:
+            result = _classified("userinfo_unavailable")
+        elif account is None:
+            result = _classified("account_not_found")
+        elif not _same_host(account.get("base_uri"), docusign_base_url(e)):
+            # The right account on another DocuSign server: every real send would fail.
+            result = _classified("account_server_mismatch")
+        else:
+            result = {"ok": True, "category": "ok"}
+    _sign_in_cache.update(result=result, at=stamp)
+    return {**result, "cached": False}
+
+
 def _session(env: Mapping[str, str]) -> Dict[str, str]:
-    from core.document_signing import docusign_base_url, request_docusign_access_token
-    token = request_docusign_access_token(env)["access_token"]
+    from core.document_signing import docusign_base_url
+    token = access_token(env)
     return {"base": f"{docusign_base_url(env)}/v2.1/accounts/{env['DOCUSIGN_ACCOUNT_ID'].strip()}",
             "auth": f"Bearer {token}"}
 
@@ -412,6 +546,9 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
         since = min(datetime.fromisoformat(u["claimed_at"]) for u in uncertain) - timedelta(days=1)
         try:
             envelopes_found = await asyncio.to_thread(find_envelopes, e, request_id=doc["id"], since=since)
+        except DocuSignSignInFailed as failure:
+            await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
+            raise _sign_in_refusal(failure)
         except Exception:  # noqa: BLE001 - without an answer, creating could make a second envelope
             # Release at once (the uncertain attempts stay recorded), so the next try looks again.
             await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": "unresolved"}})
@@ -427,6 +564,13 @@ async def send(db, *, collection: str, doc: Dict[str, Any], title: str, text_row
                              sandbox_inbox=sandbox_inbox)
         try:
             created = await asyncio.to_thread(create_envelope, e, body)
+        except DocuSignSignInFailed as failure:
+            # No token, so no envelope can exist for this attempt; earlier
+            # uncertain ones were looked up and are absent too.
+            await db[collection].update_one(mine, {"$set": {f"{SEND_FIELD}.state": FAILED,
+                                                            f"{SEND_FIELD}.failed_at": _now().isoformat(),
+                                                            f"{SEND_FIELD}.uncertain": []}})
+            raise _sign_in_refusal(failure)
         except EnvelopeRejected:
             # DocuSign said no, so nothing exists for this attempt; earlier
             # uncertain ones were looked up and are absent too.

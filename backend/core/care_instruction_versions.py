@@ -12,7 +12,7 @@ import math
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from bson import BSON
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat
 
 ADAPTER = "care_hay_assignment"
 ACTION = "assign"
@@ -63,9 +63,9 @@ class _ProducerMeal(BaseModel):
     # router/auth graph. The protected producer separately forbids extra fields.
     meal: str
     hay_type: str | None = None
-    hay_lbs: float | None = 0
+    hay_lbs: FiniteFloat | None = 0
     grain_type: str | None = None
-    grain_lbs: float | None = 0
+    grain_lbs: FiniteFloat | None = 0
     supplements: str | None = None
     med_timing: str | None = None
     instructions: str | None = None

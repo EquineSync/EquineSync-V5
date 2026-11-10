@@ -60,8 +60,8 @@ def _require_rider(user: Dict[str, Any]) -> None:
 
 
 def _clean_text(value: Optional[str]) -> Optional[str]:
-    if value is None:
-        return None
+    if not isinstance(value, str):  # the field's own type refuses anything else
+        return value
     cleaned = value.strip()
     return cleaned or None
 

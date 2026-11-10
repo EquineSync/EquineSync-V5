@@ -66,13 +66,13 @@ def setup(*, role="horse_owner", plan="individual_owner", status="active", owner
         {"id": "u-draft", "barn_id": "barn", "horse_id": "h1", "status": "draft", "visibility": "owner_facing",
          "published_at": RECENT, "body": "draft text"},
     ]
-    db.vet_records.rows = [{"id": "v1", "horse_id": "h1", "date": TODAY, "title": "Lameness check", "notes": "private clinical note"}]
-    db.medications.rows = [{"id": "m1", "horse_id": "h1", "name": "Bute", "dosage": "1 g", "frequency": "daily"}]
-    db.injuries.rows = [{"id": "i1", "horse_id": "h1", "title": "Heel bruise", "status": "open"},
-                        {"id": "i-old", "horse_id": "h1", "title": "Healed cut", "status": "resolved"}]
-    db.wellness.rows = [{"id": "w1", "horse_id": "h1", "created_at": RECENT, "status": "ok", "score": 3, "summary": "Bright and eating"}]
+    db.vet_records.rows = [{"id": "v1", "barn_id": "barn", "horse_id": "h1", "date": TODAY, "title": "Lameness check", "notes": "private clinical note"}]
+    db.medications.rows = [{"id": "m1", "barn_id": "barn", "horse_id": "h1", "name": "Bute", "dosage": "1 g", "frequency": "daily"}]
+    db.injuries.rows = [{"id": "i1", "barn_id": "barn", "horse_id": "h1", "title": "Heel bruise", "status": "open"},
+                        {"id": "i-old", "barn_id": "barn", "horse_id": "h1", "title": "Healed cut", "status": "resolved"}]
+    db.wellness.rows = [{"id": "w1", "barn_id": "barn", "horse_id": "h1", "created_at": RECENT, "status": "ok", "score": 3, "summary": "Bright and eating"}]
     db.horse_documents.rows = [{"id": "d1", "horse_id": "h1", "status": "uploaded", "created_at": RECENT, "title": "Coggins 2026",
-                                "kind": "coggins", "storage_key": "secret/key"}]
+                                "kind": "coggins", "storage_key": "secret/key", "issuer": "Dr. Typed Name", "issuer_entry": "typed"}]
     extractor = Extractor()
     return db, extractor, TestClient(app_for(db, actor, extractor=extractor))
 
@@ -191,7 +191,7 @@ def test_the_week_reads_only_what_the_owner_sees_and_no_young_riders_name(on):
     assert ids == ["training:t1", "update:u1", "vet:v1", "medication:m1", "injury:i1", "wellness:w1", "document:d1"]
     text = json.dumps(ctx)
     for hidden in ("Mia", "internal staff note", "not shared", "last month", "draft text", "private clinical note",
-                   "Healed cut", '"score"', "secret/key"):
+                   "Healed cut", '"score"', "secret/key", "Dr. Typed Name"):
         assert hidden not in text, hidden
     assert ctx["notice"].startswith("This summary only restates") and "not medical advice" in ctx["notice"]
     assert ctx["scope"]["horse"] == "June" and ctx["scope"]["days"] == 7
@@ -212,15 +212,15 @@ def test_points_from_health_records_are_marked_and_nothing_changes(on):
     assert [db.training.rows, db.vet_records.rows, db.owner_updates.rows] == before
 
 
-def test_removed_custodians_and_owner_user_id_only_are_refused_as_the_ledger_does(on):
+def test_the_removed_list_never_fences_an_owner_and_a_name_off_the_owner_fields_is_refused(on):
     db, _, client = setup()
     db.horses.rows[0]["removed_custodian_user_ids"] = ["owner-a"]
-    assert client.get(ROOT + "/context?subject=h1").status_code == 404
+    assert client.get(ROOT + "/context?subject=h1").status_code == 200   # FD-27: the list never fences an owner
     db.horses.rows[0].pop("removed_custodian_user_ids")
     db.horses.rows[0]["owner_id"] = "someone-else"
-    db.horses.rows[0]["owner_user_id"] = "owner-a"
+    db.horses.rows[0]["trainer_id"] = "owner-a"
     assert client.get(ROOT + "/context?subject=h1").status_code == 404
-    db.horses.rows[0]["secondary_owner_ids"] = ["owner-a"]
+    db.horses.rows[0]["owner_user_id"] = "owner-a"   # founder C91: any field naming an owner
     assert client.get(ROOT + "/context?subject=h1").status_code == 200
 
 
@@ -231,3 +231,79 @@ def test_future_dated_records_are_not_this_week(on):
     db.vet_records.rows.append({"id": "v-booked", "horse_id": "h1", "date": soon, "title": "Booked dental"})
     ids = [s["id"] for s in client.get(ROOT + "/context?subject=h1").json()["sources"]]
     assert "training:t-future" not in ids and "vet:v-booked" not in ids
+
+
+# ---------------- C47 row 13 (lead, 3 Nov): a stored summary not built under a minor's filter is stale for them
+
+@pytest.fixture
+def minor_later(monkeypatch):
+    """A helper for the switch-on moment: the reader is treated as a minor from this call on (C47 on)."""
+    from core import owner_update_readers as readers
+
+    def turn_on():
+        monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")
+
+        async def minor(_db, _user):
+            return True
+        monkeypatch.setattr(readers, "is_minor_reader", minor)
+    return turn_on
+
+
+def _prepare(client, request_id):
+    ctx = client.get(ROOT + "/context?subject=h1").json()
+    made = client.post(ROOT + "/prepare", json={"request_id": request_id, "source_version": ctx["source_version"], "subject": "h1"})
+    assert made.status_code == 201, made.text
+    return made.json()["job"]["id"]
+
+
+def test_a_summary_built_before_the_filter_is_stale_for_a_minor_and_the_next_ask_rebuilds(on, minor_later):
+    db, _extractor, client = setup()
+    db.owner_updates.rows[0].update({"author_user_id": "mgr", "author_may_reach_minors": True})
+    old = _prepare(client, "week-request-old")
+    assert client.get(f"{ROOT}/jobs/{old}").status_code == 200            # adult reader, switch off
+    minor_later()
+    refused = client.get(f"{ROOT}/jobs/{old}")
+    assert refused.status_code == 409 and "June was a star" not in refused.text
+    assert client.get(ROOT + "/create-receipts/week-request-old").status_code == 409
+    assert client.get(ROOT + "/jobs?subject=h1").json()["jobs"] == []
+    new = _prepare(client, "week-request-new")                        # the next ask rebuilds it, stamped
+    assert client.get(f"{ROOT}/jobs/{new}").status_code == 200
+    assert [j["id"] for j in client.get(ROOT + "/jobs?subject=h1").json()["jobs"]] == [new]
+
+
+def test_the_original_source_route_does_not_serve_a_stale_summary(on, minor_later):
+    db, _extractor, client = setup()
+    db.owner_updates.rows[0].update({"author_user_id": "mgr", "author_may_reach_minors": False})
+    old = _prepare(client, "week-request-old")
+    url = f"/api/ai/draft-jobs/{old}/original-source"
+    assert "June was a star" in client.get(url).text                  # its own reader, before the filter
+    minor_later()
+    refused = client.get(url)
+    assert refused.status_code == 409 and "June was a star" not in refused.text
+    assert refused.headers.get("cache-control", "").startswith("private")
+    new = _prepare(client, "week-request-new")                         # rebuilt under the filter: served, without it
+    fresh = client.get(f"/api/ai/draft-jobs/{new}/original-source")
+    assert fresh.status_code == 200 and "June was a star" not in fresh.text
+
+
+def test_a_replayed_request_does_not_bring_a_stale_summary_back(on, minor_later):
+    _db, _extractor, client = setup()
+    ctx = client.get(ROOT + "/context?subject=h1").json()
+    body = {"request_id": "week-request-old", "source_version": ctx["source_version"], "subject": "h1"}
+    assert client.post(ROOT + "/prepare", json=body).status_code == 201
+    minor_later()
+    assert client.post(ROOT + "/prepare", json=body).status_code == 409
+
+
+def test_a_stale_summary_stays_for_an_adult_and_nothing_is_swept(on, monkeypatch):
+    db, _extractor, client = setup()
+    old = _prepare(client, "week-request-old")
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")   # C47 on; this reader is an adult
+    from core import owner_update_readers as readers
+
+    async def adult(_db, _user):
+        return False
+    monkeypatch.setattr(readers, "is_minor_reader", adult)
+    assert client.get(f"{ROOT}/jobs/{old}").status_code == 200
+    assert [j["id"] for j in client.get(ROOT + "/jobs?subject=h1").json()["jobs"]] == [old]
+    assert len([j for j in db.ai_draft_jobs.rows if not j.get("deleted_at")]) == 1

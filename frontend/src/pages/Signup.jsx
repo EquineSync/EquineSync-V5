@@ -554,14 +554,19 @@ export default function Signup() {
 
   return (
     <div className="min-h-screen w-full bg-equine-navyDeep text-white font-sans" data-testid="signup-page">
-      <header className="px-6 md:px-12 py-6 max-w-5xl mx-auto flex items-center justify-between">
-        <Logo onNavy />
+      <header className="px-6 md:px-12 py-6 max-w-5xl mx-auto flex items-center justify-end">
         <Link to="/" className="text-[12px] tracking-wide text-white/60 hover:text-white" data-testid="signup-back-landing">
           ← Back to home
         </Link>
       </header>
 
       <div className="max-w-2xl mx-auto px-6 pb-20">
+        {/* Primary Logo: reassurance at the point where people hand over
+            account details. The header's compact lockup is dropped rather than
+            kept alongside it, so the page carries a single mark. */}
+        <div className="mb-10 flex justify-center">
+          <Logo onNavy variant="stacked" align="center" size={132} wordmarkSize={32} taglineSize={16} />
+        </div>
         {/* Step indicator */}
         <div className="flex items-center justify-between mb-10" data-testid="signup-step-indicator">
           {STEPS.map((label, i) => (
@@ -592,7 +597,7 @@ export default function Signup() {
           {stepIdx === 0 && (
             <div data-testid="signup-step-account">
               <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 1 of 3</div>
-              <h2 className="font-display text-3xl md:text-4xl font-light text-white mb-2">Create your account</h2>
+              <h2 className="font-display text-3xl md:text-4xl font-medium text-white mb-2">Create your account</h2>
               <p className="text-white/60 text-[14px] mb-8">A few basics — you can finish your profile later.</p>
               {enrollmentContext && (
                 <div
@@ -803,7 +808,7 @@ export default function Signup() {
                   </button>
                 )}
               </div>
-              <h2 className="font-display text-3xl md:text-4xl font-light text-white mb-2">
+              <h2 className="font-display text-3xl md:text-4xl font-medium text-white mb-2">
                 Tell us about your {role?.label?.toLowerCase()}
               </h2>
               <p className="text-white/60 text-[14px] mb-8">
@@ -945,7 +950,7 @@ export default function Signup() {
           {stepIdx === 2 && enrollmentContext?.limitedAccess && (
             <div data-testid="signup-step-limited-trial">
               <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 3 of 3</div>
-              <h2 className="font-display text-3xl md:text-4xl font-light text-white mb-2">
+              <h2 className="font-display text-3xl md:text-4xl font-medium text-white mb-2">
                 Start with limited individual-owner access
               </h2>
               <p className="text-white/60 text-[14px] mb-8 leading-relaxed">
@@ -955,7 +960,7 @@ export default function Signup() {
 
               <div className="rounded-xl border border-brand-lilac/30 bg-brand-lilac/10 p-4">
                 <div className="text-[10.5px] tracking-[0.24em] uppercase text-brand-lilac mb-2">
-                  Limited trial posture
+                  What's included in your trial
                 </div>
                 <div className="text-[13px] text-white/65 leading-relaxed">
                   This starts as a limited seven-day account with a one-horse cap, not a barn owner,
@@ -986,7 +991,7 @@ export default function Signup() {
             <div data-testid="signup-step-membership">
               <div className="text-[11px] tracking-[0.28em] uppercase text-brand-lilac font-medium mb-3">Step 3 of 3</div>
               <div className="flex items-end justify-between flex-wrap gap-4 mb-3">
-                <h2 className="font-display text-3xl md:text-4xl font-light text-white">Choose your plan</h2>
+                <h2 className="font-display text-3xl md:text-4xl font-medium text-white">Choose your plan</h2>
                 {/* Monthly / Annual toggle — only meaningful for paid tiers */}
                 <div
                   className="inline-flex bg-white/5 border border-white/10 rounded-full p-0.5"
@@ -1012,8 +1017,9 @@ export default function Signup() {
                 </div>
               </div>
               <p className="text-white/60 text-[14px] mb-8">
-                Paid plans include a <span className="text-brand-lilac font-medium">14-day free trial</span>.
-                Cancel from your account anytime — invited owner portal access stays free.
+                Your first paid subscription includes a <span className="text-brand-lilac font-medium">14-day free trial</span>;
+                a provider who joined through an invite upgrades without one. Cancel from your account anytime — invited
+                owner portal access stays free.
               </p>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="signup-plan-grid">

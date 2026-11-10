@@ -68,7 +68,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         email = body.email.strip().lower()
         if email == (user.get("email") or "").strip().lower():
             raise HTTPException(422, "That is your own address.")
-        owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1})
+        owner = await db.users.find_one({"email": email}, {"_id": 0, "id": 1, "email": 1, "full_name": 1, "role": 1,
+                                                           "email_verified": 1})
+        from core.config import inbox_proven
+        if owner and not inbox_proven(owner):
+            owner = None   # an account that hasn't verified this email: the request waits for whoever verifies it
+        if owner:
+            owner.pop("email_verified", None)
         dup_query = {"provider_user_id": user["id"], "status": pcr.STATUS_PENDING}
         dup_query.update({"owner_user_id": owner["id"]} if owner else {"owner_email": email, "owner_user_id": None})
         dup = await db[pcr.COLLECTION].find_one(dup_query, {"_id": 0, "id": 1, "expires_at": 1})
@@ -290,8 +296,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                         horse_ids=list(dict.fromkeys(body.horse_ids)), op=op)
         return _guarded(call, request_id, request, user)
 
+    async def _refuse_a_minor_owner(user, request_id: str, horse_ids) -> None:
+        """FF-07-R001: approving issues the owner's own ledger grant, which a
+        known minor owner does not do. A request is addressed to the minor, so
+        their guardian can't answer it here yet.
+        Only for a request addressed to this person: anyone else's request id
+        stays the ordinary 404."""
+        from core import leasee_grants as fd08
+        if not await db[pcr.COLLECTION].find_one({"id": request_id, "owner_user_id": user.get("id")},
+                                                 {"_id": 0, "id": 1}):
+            return
+        for horse_id in dict.fromkeys(horse_ids):
+            horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
+            if horse and fd08.is_owner_of(user, horse) and not await fd08.acts_as_owner(db, user, horse):
+                raise HTTPException(403, fd08.MINOR_OWNER_MESSAGE)
+
     @router.post("/me/client-requests/{request_id}/approve")
     async def approve_request(request_id: str, body: ApproveIn, request: Request, user=Depends(get_current_user)):
+        await _refuse_a_minor_owner(user, request_id, body.horse_ids)  # before either path writes anything
         if _guard_on():
             return await _guarded_approve(request_id, body, request, user)
         row = await _owner_pending(user, request_id)
@@ -314,6 +336,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.post("/me/client-requests/{request_id}/decline")
     async def decline_request(request_id: str, request: Request, body: Optional[DecisionIn] = None,
                               user=Depends(get_current_user)):
+        from core import leasee_grants as fd08
+        if await db[pcr.COLLECTION].find_one({"id": request_id, "owner_user_id": user.get("id")}, {"_id": 0, "id": 1}):
+            await fd08.refuse_a_minor(db, user, None)   # before either path writes anything
         if _guard_on():
             return await _guarded_terminal("decline", request_id, request, body, user)
         row = await _owner_pending(user, request_id)

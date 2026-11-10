@@ -112,9 +112,16 @@ TEST_ENV_DEFAULTS = {
     # Rate limiting keyed on a shared in-process counter makes ordering-
     # dependent failures; tests that exercise it enable it explicitly.
     "RATE_LIMIT_ENABLED": "false",
-    # The session TestClient outlives per-test audit-store monkeypatches.
-    # Automatic dunning must be opt-in; direct/manual dunning tests still run.
+    # The session TestClient outlives per-test audit-store monkeypatches, so a
+    # loop that writes an audit row would land it in whichever test's fake
+    # store is patched in at that moment. Every such loop is opt-in; direct
+    # and manual tests of each pass still run. test_ci_environment_defaults.py
+    # keeps this list complete.
     "DISABLE_DUNNING_TICK": "true",
+    "DISABLE_SUBSCRIPTION_EMAIL_DISPATCHER": "true",
+    "DISABLE_RETENTION_JOB": "true",
+    "DISABLE_COMMUNITY_HELP_ESCALATION": "true",
+    "DISABLE_SALE_ARRIVAL_SWEEP": "true",   # tests run the sweep themselves; a background pass would race them
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
     "INPUT_RECOVERY_ENABLED": "true",

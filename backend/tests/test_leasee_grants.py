@@ -41,7 +41,9 @@ TRAINER = {"id": "trainer-1", "role": "trainer", "barn_id": "barn-1", "email": "
 OTHER_TRAINER = {"id": "trainer-2", "role": "trainer", "barn_id": "barn-1", "email": "t2@x.test"}
 MANAGER = {"id": "mgr-1", "role": "barn_manager", "barn_id": "barn-1", "email": "m@x.test", "full_name": "Mo"}
 LESSEE = {"id": "lessee-1", "role": "horse_owner", "barn_id": "barn-1", "email": "lee@x.test", "full_name": "Lee"}
-RIDER = {"id": "rider-1", "role": "rider", "barn_id": "barn-1", "email": "r@x.test", "full_name": "Ria"}
+# An adult rider: an unknown-age rider gets notices only through guardians (FF-04-R008, FF-07-R008).
+RIDER = {"id": "rider-1", "role": "rider", "barn_id": "barn-1", "email": "r@x.test", "full_name": "Ria",
+         "minor_status": "adult"}
 GROOM = {"id": "groom-1", "role": "groom", "barn_id": "barn-1", "email": "g@x.test"}
 FAR_OWNER = {"id": "far-1", "role": "horse_owner", "barn_id": "barn-2", "email": "far@x.test"}
 BELLA = {"id": "h-bella", "barn_id": "barn-1", "name": "Bella", "primary_owner_id": "owner-1",
@@ -178,18 +180,17 @@ def test_pending_email_grant_activates_when_the_account_joins_the_barn(_quiet_au
     assert asyncio.run(lg.activate_pending_grants(db, joined)) == 0  # nothing pending now
 
 
-def test_signup_and_invite_acceptance_call_the_activation_hook():
+def test_verification_and_invite_acceptance_call_the_activation_hook():
     auth = (BACKEND / "routes" / "auth.py").read_text(encoding="utf-8")
     invites = (BACKEND / "routes" / "invites.py").read_text(encoding="utf-8")
-    # Both self-serve sign-ups (public register into the primary barn, and the
-    # marketplace sign-up) activate pending grants right after the user row
-    # exists and before the verification email goes out.
-    hook = "await db.users.insert_one(user)\n        # FD-08"
-    assert auth.count(hook) == 2 and auth.count("await leasee_grants.activate_pending_grants(db, user)") == 2
-    for start in [m.start() for m in re.finditer(re.escape(hook), auth)]:
-        assert auth.index("await leasee_grants.activate_pending_grants(db, user)", start) \
-            < auth.index("_send_verification_email(user, raw_verify", start)
-    assert 'await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})' in invites
+    # Lead, 9 Nov 2026: a signup alone doesn't prove the inbox, so neither self-serve signup activates anything
+    # addressed to its email. Verifying the email does, and so does accepting an emailed invite.
+    verify = auth.index('@router.post("/auth/verify-email")')
+    assert auth.count("await leasee_grants.activate_pending_grants(db, u)") == 1
+    assert auth.index("await leasee_grants.activate_pending_grants(db, u)") > verify
+    assert "leasee_grants.activate_pending_grants(db, user)" not in auth
+    assert ('await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)'
+            in invites)
 
 
 # ---------------------------------------------------------------------------
@@ -286,18 +287,21 @@ def test_active_grant_reaches_owner_updates_and_revocation_removes_it():
     assert {u["id"] for u in _owner_updates_client(db, OWNER).get("/api/owner-updates").json()} == {"ou-1", "ou-2"}
 
 
-def test_owner_safe_clause_lists_and_request_contract_carry_the_lessee_field():
+def test_owner_safe_clause_lists_and_request_contract_carry_the_lessee_through_the_lease():
+    # FF-07-R004: these read through the lease (leased_horse_ids / is_active_lessee), not the horse's
+    # lessee_user_ids alone, which kept an expired lease reading until the expiry pass ran.
     ledger = (BACKEND / "routes" / "horse_ledger.py").read_text(encoding="utf-8")
     backlog = (BACKEND / "routes" / "backlog.py").read_text(encoding="utf-8")
     updates = (BACKEND / "routes" / "owner_updates.py").read_text(encoding="utf-8")
     clauses = ledger.split("def _owner_safe_horse_clauses", 1)[1].split("async def _list_owner_safe_horses", 1)[0]
-    assert '{"lessee_user_ids": uid}' in clauses and '{"owner_user_ids": uid}' in clauses
+    assert "fd08.lessee_ids_clause(leased_ids)" in clauses and '{"owner_user_ids": uid}' in clauses
+    assert '{"lessee_user_ids": uid}' not in clauses
     contract = ledger.split("def _can_use_owner_request_contract", 1)[1].split("def _owner_safe_horse_projection", 1)[0]
-    assert 'user.get("id") in (horse.get("lessee_user_ids") or [])' in contract
+    assert "await is_active_lessee(db, user, horse)" in contract and "lessee_user_ids" not in contract
     owned = backlog.split("async def _owned_horse_ids_for_user", 1)[1].split("horse_docs = await db.horses.find(", 1)[0]
-    assert '{"lessee_user_ids": user_id}' in owned
+    assert "fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user))" in owned
     owner_ids = updates.split("async def _owner_horse_ids", 1)[1].split("return [h[\"id\"] for h in horses]", 1)[0]
-    assert '{"lessee_user_ids": uid}' in owner_ids
+    assert "fd08.lessee_ids_clause(await fd08.leased_horse_ids(db, user))" in owner_ids
     assert lg.lessee_clause({"id": "u"}) == {"lessee_user_ids": "u"}
 
 

@@ -88,7 +88,9 @@ async def _billing_summary(db, barn_id, *, as_of=None, now=None):
         if aging["state"] not in {"current", "due", "past_due"}:
             aging_unknown += 1
         elif aging["state"] == "past_due":
-            overdue += amount
+            # FF-34-R005 C2: an open dispute's amount is not overdue; the undisputed rest is (BPF-REQ-053).
+            disputed = projection.get("disputed_amount_cents") if type(projection.get("disputed_amount_cents")) is int else 0
+            overdue += max(0, amount - disputed)
             overdue_count += 1
     review = bool(held or truncated or outstanding > MAX_CENTS or overdue > MAX_CENTS)
     return {
@@ -118,7 +120,9 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
 
         total_horses = await db.horses.count_documents({"barn_id": barn_id})
-        stall_rest = await db.horses.count_documents({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]}})
+        from core.horse_scope import fence_clause   # FD-27: a horse whose owner removed the reader is not counted
+        stall_rest = await db.horses.count_documents({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]},
+                                                      **await fence_clause(db, user, "id", barn_id)})
         active_injuries = await db.injuries.count_documents({"barn_id": barn_id, "status": {"$in": ["active", "monitoring", "improving"]}})
 
         feed_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
@@ -188,18 +192,29 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         today_end = today_start + timedelta(days=1)
         today_str = _now_utc().date().isoformat()
         barn_id = await resolve_read_facility_barn_id(db, user, account_id=account_id)
+        # FD-27: nothing about a horse whose owner removed the reader (still mounted: tests pin this route).
+        from core.horse_scope import fence_clause
+        tasks_fence = await fence_clause(db, user, "linked_horse_ids", barn_id)
+        horse_fence = await fence_clause(db, user, "horse_id", barn_id)
 
         feed = await db.tasks.find({
             "tenant_id": tenant_id, "barn_id": barn_id, "category": "feed",
-            "scheduled_at": {"$gte": today_start.isoformat(), "$lt": today_end.isoformat()},
+            "scheduled_at": {"$gte": today_start.isoformat(), "$lt": today_end.isoformat()}, **tasks_fence,
         }, {"_id": 0}).sort("scheduled_at", 1).to_list(200)
         meds = await db.tasks.find({
             "tenant_id": tenant_id, "barn_id": barn_id, "category": "medication",
-            "scheduled_at": {"$gte": today_start.isoformat(), "$lt": today_end.isoformat()},
+            "scheduled_at": {"$gte": today_start.isoformat(), "$lt": today_end.isoformat()}, **tasks_fence,
         }, {"_id": 0}).sort("scheduled_at", 1).to_list(200)
-        lessons = await db.lessons.find({"barn_id": barn_id, "start_time": {"$regex": f"^{today_str}"}}, {"_id": 0}).to_list(200)
-        stall_rest = await db.horses.find({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]}}, {"_id": 0}).to_list(100)
-        incidents = await db.incidents.find({"barn_id": barn_id}, {"_id": 0}).sort("occurred_at", -1).to_list(5)
+        # A lesson names its horse, a substitute and the horse actually ridden: none may be a fenced horse.
+        lesson_q = {"barn_id": barn_id, "start_time": {"$regex": f"^{today_str}"}}
+        if horse_fence:
+            fenced = horse_fence["horse_id"]["$nin"]
+            lesson_q["$and"] = [{f: {"$nin": fenced}} for f in ("horse_id", "substitute_horse_id", "actual_horse_id")]
+        lessons = await db.lessons.find(lesson_q, {"_id": 0}).to_list(200)
+        stall_rest = await db.horses.find({"barn_id": barn_id, "status": {"$in": ["stall_rest", "rehab"]},
+                                           **await fence_clause(db, user, "id", barn_id)},
+                                          {"_id": 0, "removed_custodian_user_ids": 0}).to_list(100)
+        incidents = await db.incidents.find({"barn_id": barn_id, **horse_fence}, {"_id": 0}).sort("occurred_at", -1).to_list(5)
         return {
             "date": today_str,
             "feed": feed,

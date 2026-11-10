@@ -10,7 +10,7 @@ FORMS = {
     'access_contact': {'scope', 'adult_user_id', 'reason'},
     'access_ledger': {'grant', 'revokeFor', 'revokeReason', 'removal', 'approveFor', 'successor', 'listing'},
     'access_sharing': {'groups'},
-    'access_lease': {'grant', 'revokeFor', 'revokeReason'},
+    'access_lease': {'grant', 'revokeFor', 'revokeReason', 'termsFor', 'termsDraft'},
     'access_report': {'details', 'about', 'studentId', 'guardianId', 'anonymous'},
     'access_report_close': {'outcome', 'note'},
     'access_guardian_selection': {'studentId'},
@@ -47,14 +47,17 @@ async def authorize(db, user, context):
     if name == 'access_report_close':
         from core.safeguarding import is_lead
         row = await db.safeguarding_reports.find_one({'id': subject, 'barn_id': barn}, {'_id': 0})
-        if not row or not is_lead(user) or row.get('about_user_id') == user['id']: deny(404)
+        # Never its subject, and never its reporter (lead review): neither may close or restore it, nor read its source.
+        if not row or not is_lead(user) or user['id'] in (row.get('about_user_id'), row.get('reported_by_user_id')): deny(404)
         return
     horse = await db.horses.find_one({'id': subject}, {'_id': 0})
-    if not horse or (horse.get('barn_id') != barn and not hlg.is_owner_of(user, horse)): deny(404)
+    owner = await hlg.acts_as_owner(db, user, horse)  # FF-07-R001: owner records count; a minor owner does not act
+    sharing_owner = name == 'access_sharing' and hlg.is_owner_of(user, horse or {})  # horse sharing: unchanged
+    if not horse or (horse.get('barn_id') != barn and not owner and not sharing_owner): deny(404)
     if hlg.is_removed_custodian(user, horse): deny()
     if name == 'access_sharing' and not hlg.is_owner_of(user, horse): deny()
-    if name == 'access_ledger' and not hlg.grantor_role(user, horse): deny()
-    if name == 'access_lease' and not lg.grantor_role(user, horse): deny()
+    if name == 'access_ledger' and not hlg.grantor_role(user, horse, owner=owner): deny()
+    if name == 'access_lease' and not lg.grantor_role(user, horse, owner=owner): deny()
 
 
 async def snapshot(db, user, context):

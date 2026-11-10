@@ -231,7 +231,9 @@ def test_sms_minor_without_a_preference_is_held_and_the_outcome_says_so(monkeypa
 def test_two_users_sharing_an_address_are_delivered_once_under_their_own_reason(monkeypatch):
     _capture(monkeypatch)
     db = _seed(_db())
-    db.users.rows.append({"id": "grown-2", "role": "rider", "barn_id": "barn-1", "email": "GROWN@x.test"})
+    # An adult rider: since FF-04-R008 a rider with no age at all is unknown age and held for that instead.
+    db.users.rows.append({"id": "grown-2", "role": "rider", "barn_id": "barn-1", "email": "GROWN@x.test",
+                          "minor_status": "adult"})
     r = _resolve(db, "email", ["grown-1", "grown-2"])
     assert _delivered(r) == [("grown-1", "recipient")]
     assert _held(r) == {"grown-2": "held_duplicate_address"}
@@ -253,6 +255,22 @@ def test_the_dispatcher_reaches_a_minor_owner_by_the_horse_not_by_the_role(monke
     stored = db.task_events.rows[0]["delivery_recipient_policy"]
     assert [a["user_id"] for a in stored["applied"]] == ["teen-1"]
     assert stored["applied"][0]["outcome"] == "notice_allowlisted" and stored["held"] == []
+
+
+def test_a_minor_co_owner_is_reached_only_through_the_same_delivery_rules(monkeypatch):
+    """C91 with C103: a co-owner is a candidate like any owner, and the chokepoint still decides for a minor."""
+    _capture(monkeypatch)
+    db = _seed(_db())
+    db.horses.rows.append({"id": "h-3", "barn_id": "barn-1", "owner_id": "grown-1", "secondary_owner_ids": ["teen-1"]})
+    sent = []
+    mailer = {"send": lambda **kw: sent.append(kw)}
+    event = {"id": "ev-3", "event_type": "task.skipped", "category": "medication", "barn_id": "barn-1",
+             "subject_horse_ids": ["h-3"], "actor_user_id": "trainer-1", "payload_snapshot": {"title": "Bute"}}
+    db.task_events.rows.append(dict(event))
+    asyncio.run(notifications._dispatch_event(db, event, mailer))
+    stored = db.task_events.rows[0]["delivery_recipient_policy"]
+    assert [(a["user_id"], a["outcome"]) for a in stored["applied"]] == [("teen-1", "notice_allowlisted")]
+    assert stored["held"] == [] and {"teen@x.test"} <= {s["to"] for s in sent}
 
 
 def test_messages_and_group_records_carry_the_delivery_policy_beside_the_recipient_policy(monkeypatch):

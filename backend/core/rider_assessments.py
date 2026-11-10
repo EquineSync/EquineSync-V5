@@ -1,0 +1,869 @@
+"""Recording rider assessments against the approved rubric (FF-16-R008, slice 2).
+
+Founder 2026-10-31T10:23Z (lead session): "rubric v2 approved"; the spec is
+TRAINING_RIDER_RUBRIC_DRAFT_2026-10-31_v2.md. An assessment is a trainer's signed record
+that a rider showed a level's skills on a given day, on a named horse. It records
+evidence: it never unlocks horses, lessons, packages or entries, and no AI suggests or
+reads its ratings.
+
+* **Who may assess.** Barn management, the rider's trainer of record (their trainer, or
+  the trainer who teaches one of their standing lessons), or a staff trainer the barn
+  names in its rubric settings. Never the rider, a family member, a payer, other
+  staff, a platform admin or any AI feature.
+* **Minors.** Assessed only while they have a current verified guardian link, and only by
+  management or their trainer of record: a named assessor who does not teach the minor
+  may not. A rider is a minor unless every recorded fact says adult (rider_access).
+  Founder C34 (2 Nov): barn management may still correct an existing record once the link
+  has lapsed; the correction is marked and audited guardian_link_lapsed, and its guardian
+  notice is held (one per record) until a link is verified again.
+* **The record.** Discipline, level, the day, the horse, the lesson (if any), and every
+  criterion of that level rated not_shown, developing or secure, with an optional note.
+  It keeps the rubric version, and the barn's settings version, height and criteria wording
+  in force on the day assessed. Signed when recorded; never edited. A replay answers only
+  the assessor who sent it.
+* **Never the assessor:** the rider's own login, their guardian, or anyone who pays for the
+  rider (account link, billing responsibility, trainer billing agreement or training package),
+  by identity, whatever staff role that person also holds in the barn.
+* **Corrections.** A correction is a new version of the record, with a reason; the earlier
+  version is kept. Two corrections of the same version cannot both land: (lineage_id,
+  version) is unique, and a lineage's current record is its highest version
+  (``superseded_by_id`` on the earlier one is informational, never what decides current).
+* **Achieved and Mastered** are derived per skill (criterion), never stored, from current
+  records by the same or different assessors on any horses (founder C33, 2 Nov): a skill is
+  Achieved once rated Secure on one assessment, and Mastered once rated Secure on two
+  assessments on different days (two on the same day count once). A level is Achieved when
+  every skill is Achieved and Mastered when every skill is Mastered. Eventing level N also
+  needs Dressage, Jumping and Cross-country each at that status at N or above. Where the barn
+  sets a height for a level, only records at the height it sets now count: a changed height
+  starts that level's skills over (founder C39, 2 Nov).
+
+* **Who reads (slice 3).** Barn staff who may assess the rider see everything. Of the family:
+  an adult rider's own login sees their full record; a minor's verified guardian sees the
+  minor's full record; a minor's own login sees the levels reached only (discipline, level,
+  Achieved or Mastered, and the day of each), never skills, ratings, notes, counts or not-yet
+  levels; and the account that pays for an
+  adult rider sees nothing, not even a level (founder, 31 Oct). Anyone else is answered 404.
+"""
+from __future__ import annotations
+
+import logging
+from typing import Any, Dict, List, Optional, Tuple
+
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
+
+from core import rider_rubric as rr
+
+logger = logging.getLogger("equinesync.rider_assessments")
+ASSESSMENTS = "rider_assessments"
+NOTE_LIMIT = 280
+REASON_LIMIT = 500
+LIMIT = 500
+MANAGEMENT, TRAINER_OF_RECORD, NAMED_ASSESSOR = "management", "trainer_of_record", "named_assessor"
+
+
+def _te():
+    from core import training_events
+    return training_events
+
+
+def _pa():
+    from core import practice_assignments
+    return practice_assignments
+
+
+async def _indexes(db) -> None:
+    await db[ASSESSMENTS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True,
+                                       name="rider_assessments_create_once")
+    await db[ASSESSMENTS].create_index([("lineage_id", 1), ("version", 1)], unique=True, name="rider_assessments_one_version")
+    await db[HELD_NOTICES].create_index([("rider_id", 1), ("barn_id", 1), ("released_at", 1)], name="rider_assessment_held_open")
+
+
+async def _basis(db, user, rider: Dict[str, Any]) -> str:
+    """Why this person may assess this rider, or 403. The minor rule is applied by the caller."""
+    from core.permissions import can, is_platform_admin
+    me = user.get("id")
+    if is_platform_admin(user):
+        raise HTTPException(403, "Platform admins do not assess riders.")
+    if await _is_family(db, user, rider):
+        raise HTTPException(403, "A rider is not assessed by their own login, their guardian or anyone who pays for them.")
+    if can(user, "barn:manage"):
+        return MANAGEMENT
+    if (user.get("role") or "").strip().lower() == "trainer" and can(user, "training:write"):
+        try:
+            await _pa()._require_author(db, user, rider)
+            return TRAINER_OF_RECORD
+        except HTTPException:
+            pass
+        settings = await rr.settings(db, rider["barn_id"])
+        if me in (settings.get("assessor_user_ids") or []):
+            return NAMED_ASSESSOR
+    raise HTTPException(403, "Only barn management, the rider's trainer, or a trainer the barn names as an assessor "
+                             "assess riders.")
+
+
+async def _is_family(db, user, rider: Dict[str, Any]) -> bool:
+    """The rider's own login, a guardian (a link in any status: pending, active, or ended, since a former
+    guardian is still a parent), or anyone who pays for the rider: by identity, whatever staff role the
+    person also holds in the barn (a barn manager whose child rides there). Paying is the rider record's
+    account link, or, for the rider or their student profile, a pending or active billing responsibility,
+    a pending or accepted trainer billing agreement version, or a pending or active training package
+    (spec: "May not: a payer or account holder"). One whose effective_through has passed, a revoked
+    responsibility, a declined version, or a failed, refunded or used-up package no longer bars."""
+    me, sid = user.get("id"), rider.get("student_profile_id")
+    if not me:
+        return True
+    if me in {rider.get("account_user_id"), rider.get("user_id")}:
+        return True
+    from datetime import date
+    current = {"$or": [{"effective_through": None}, {"effective_through": {"$gte": date.today().isoformat()}}]}
+    subjects = [{"rider_id": rider["id"]}] + ([{"student_profile_id": sid}] if sid else [])
+    if await db.billing_responsibilities.find_one({"payer_user_id": me, "status": {"$in": ["active", "pending"]},
+                                                   "barn_id": rider["barn_id"], "$and": [{"$or": subjects}, current]},
+                                                  {"_id": 0, "id": 1}):
+        return True
+    beneficiaries = [{"beneficiary.kind": "rider", "beneficiary.id": rider["id"]}] + (
+        [{"beneficiary.kind": "student", "beneficiary.id": sid}] if sid else [])
+    if await db.trainer_billing_agreements.find_one({"barn_id": rider["barn_id"], "status": "active", "versions": {"$elemMatch": {
+            "payer_user_id": me, "status": {"$in": ["pending", "accepted"]}, "$and": [{"$or": beneficiaries}, current]}}},
+            {"_id": 0, "id": 1}):
+        return True
+    if await db.trainer_package_purchases.find_one({"purchased_by_user_id": me, "rider_id": rider["id"],
+                                                    "barn_id": rider["barn_id"], "status": {"$in": ["pending", "active"]}},
+                                                   {"_id": 0, "id": 1}):
+        return True
+    if not sid:
+        return False
+    if str(user.get("student_profile_id") or "") == str(sid):
+        return True
+    if await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"],
+                                           "$or": [{"linked_user_id": me}, {"user_id": me}]}, {"_id": 0, "id": 1}):
+        return True
+    return bool(await db.guardian_links.find_one({"student_profile_id": sid, "guardian_user_id": me}, {"_id": 0, "id": 1}))
+
+
+async def _guardian_links(db, rider: Dict[str, Any]) -> List[Tuple[Dict[str, Any], Optional[str]]]:
+    """Each active guardian link of the rider's student profile, with why it fails the lesson workspace's
+    verified rule (None when it passes). Pending and ended links are not current guardians and are left out.
+    A link must also stand outright (minor_safety.guardian_link_stands, lead 1 Nov: fail closed): an expiry
+    that cannot be read, or a restriction of any scope or workflow, fails it."""
+    from datetime import datetime, timezone
+    from core.minor_safety import (AUTHORITY_SCOPE_LESSON_PARTICIPATION, GUARDIAN_LINK_ACTIVE, WORKFLOW_LESSON_READY,
+                                   _link_failure_reason, guardian_link_stands, minor_status_for_student)
+    sid, barn = rider.get("student_profile_id"), rider.get("barn_id")
+    if not sid or not barn:
+        return []
+    student = await db.student_profiles.find_one({"id": sid, "barn_id": barn}, {"_id": 0})
+    if (not student or student.get("deleted_at") or student.get("status") in {"deleted", "inactive", "archived"}
+            or minor_status_for_student(student) == "adult"):
+        return []
+    now = datetime.now(timezone.utc)
+    links = await db.guardian_links.find({"student_profile_id": sid, "status": GUARDIAN_LINK_ACTIVE,
+                                          "$or": [{"barn_id": barn}, {"barn_id": None}, {"barn_id": {"$exists": False}}]},
+                                         {"_id": 0}).to_list(100)
+    out = []
+    for link in links:
+        reason = ("consent_not_granted" if link.get("consent_status") != "granted" else
+                  _link_failure_reason(link, student=student, barn_id=barn, workflow=WORKFLOW_LESSON_READY,
+                                       required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now))
+        if reason is None and not guardian_link_stands(link, student=student,
+                                                      required_scope=AUTHORITY_SCOPE_LESSON_PARTICIPATION, as_of=now):
+            reason = "link_does_not_stand"
+        out.append((link, reason))
+    return out
+
+
+async def has_verified_guardian(db, rider: Dict[str, Any]) -> bool:
+    """Whether the rider's student profile has a current verified guardian link (the lesson workspace's rule)."""
+    return any(reason is None for _, reason in await _guardian_links(db, rider))
+
+
+async def require_assessor(db, user, rider: Dict[str, Any], *, correcting: bool = False) -> str:
+    """Founder C34 (2 Nov): barn management may correct an existing record of a minor whose guardian link has
+    lapsed; a new assessment, and anyone else's correction, still needs a current verified link."""
+    basis = await _basis(db, user, rider)
+    if await _pa()._is_minor(db, user, rider):
+        if basis == NAMED_ASSESSOR:
+            raise HTTPException(403, "A minor is assessed only by barn management or a trainer who teaches them.")
+        if not await has_verified_guardian(db, rider) and not (correcting and basis == MANAGEMENT):
+            raise HTTPException(409, {"code": "guardian_link_required",
+                                      "message": "A minor is assessed only while they have a current verified guardian link."})
+    return basis
+
+
+def _level_criteria(settings: Dict[str, Any], discipline: Any, level: Any) -> Tuple[str, int, Dict[str, Any]]:
+    if not isinstance(discipline, str) or discipline not in rr.KEYS:
+        raise HTTPException(422, f"discipline is one of: {', '.join(rr.KEYS)}.")
+    if type(level) is not int or level not in rr.LEVELS:
+        raise HTTPException(422, "level is a whole number from 1 to 5.")
+    used = next((d for d in rr.rubric(settings)["disciplines"] if d["key"] == discipline), None)
+    if not used:
+        raise HTTPException(409, {"code": "discipline_off", "message": "This barn has switched that discipline off."})
+    return discipline, level, used["levels"][level - 1]
+
+
+def _ratings(value: Any, criteria: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    te = _te()
+    if not isinstance(value, list) or len(value) != len(criteria):
+        raise HTTPException(422, f"ratings rates each of this level's {len(criteria)} criteria once.")
+    out: Dict[int, Dict[str, Any]] = {}
+    for item in value:
+        if not isinstance(item, dict) or set(item) - {"index", "rating", "note"}:
+            raise HTTPException(422, "Each rating gives index, rating and an optional note.")
+        index = item.get("index")
+        if type(index) is not int or not 0 <= index < len(criteria) or index in out:
+            raise HTTPException(422, f"ratings rates each of this level's {len(criteria)} criteria once.")
+        if item.get("rating") not in rr.RATINGS:
+            raise HTTPException(422, f"rating is one of: {', '.join(rr.RATINGS)}.")
+        out[index] = {"index": index, "text": criteria[index]["text"], "rating": item["rating"],
+                      "note": te._text(item.get("note"), "note", NOTE_LIMIT)}
+    return [out[i] for i in range(len(criteria))]
+
+
+async def _evidence(db, user, rider: Dict[str, Any], body: Dict[str, Any],
+                    recorded: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """The day, horse and lesson, checked against the barn's own records. For a correction (``recorded``),
+    only what the correction changes is checked: a horse or lesson changed since stays as recorded."""
+    from core.tenancy import barn_filter
+    te, pa = _te(), _pa()
+    # A correction form may resend every field: only a value that differs from the record is a change.
+    given = (lambda key: True) if recorded is None else (lambda key: key in body and body[key] != recorded.get(key))
+    out = {k: recorded.get(k) for k in ("date", "horse_id", "lesson_id")} if recorded else {}
+    if given("date"):
+        day = te._date(body.get("date"), "date")
+        if not day:
+            raise HTTPException(422, "date is required.")
+        if day > await pa._barn_today(db, rider["barn_id"]):
+            raise HTTPException(422, "An assessment records a day that has happened.")
+        out["date"] = day
+    if given("horse_id"):
+        horse_id = te._id(body.get("horse_id"), "horse_id")
+        horse = await db.horses.find_one(barn_filter(user, {"id": horse_id}), {"_id": 0, "id": 1, "deleted_at": 1})
+        if not horse or horse.get("deleted_at"):
+            raise HTTPException(422, "horse_id is a horse in this barn.")
+        out["horse_id"] = horse_id
+    if given("lesson_id"):
+        out["lesson_id"] = None if body.get("lesson_id") is None else te._id(body.get("lesson_id"), "lesson_id")
+    if out["lesson_id"] and (given("lesson_id") or given("date")):
+        lesson = await db.lessons.find_one(barn_filter(user, {
+            "id": out["lesson_id"], "deleted_at": {"$exists": False}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"},
+            "$or": [{"rider_id": rider["id"]}, {"substitute_rider_id": rider["id"]}]}), {"_id": 0})
+        if not lesson or (lesson.get("substitute_rider_id") or lesson.get("rider_id")) != rider["id"]:
+            raise HTTPException(422, "lesson_id is a standing lesson this rider rode.")
+        if await pa._barn_day(db, rider["barn_id"], lesson.get("start_time")) != out["date"]:
+            raise HTTPException(422, "date is the day of that lesson.")
+    return out
+
+
+async def _settings_on(db, barn_id: str, day: str) -> Dict[str, Any]:
+    """The barn's rubric settings in force at the end of that barn-local day (the heights the rider jumped).
+    A version is in force until the ``until`` its history entry records. Only the last 50 versions are
+    kept, so a day before the oldest kept one gets the oldest kept version."""
+    from datetime import date, datetime, time, timedelta, timezone
+    from core import barn_clock
+    current = await rr.settings(db, barn_id)
+    zone = await barn_clock.barn_zone(db, barn_id)
+    end = datetime.combine(date.fromisoformat(day) + timedelta(days=1), time(0), tzinfo=zone).astimezone(timezone.utc)
+    for entry in sorted(current.get("history") or [], key=lambda e: e.get("version", 0)):
+        try:
+            until = datetime.fromisoformat(str(entry.get("until")).replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if (until if until.tzinfo else until.replace(tzinfo=timezone.utc)) > end:
+            return {**current, "version": entry.get("version", 0), "heights": entry.get("heights") or current.get("heights")}
+    return current
+
+
+def view(row: Dict[str, Any], *, current: bool = True) -> Dict[str, Any]:
+    keys = ("id", "lineage_id", "version", "rider_id", "discipline", "level", "date", "horse_id", "lesson_id", "rubric_version",
+            "settings_version", "height_cm", "criteria", "all_secure", "assessor_user_id", "assessor_basis", "signed_at",
+            "corrects_id", "correction_reason")
+    return {**{k: row.get(k) for k in keys}, "current": current,
+            **({"guardian_link_lapsed": True} if row.get("guardian_link_lapsed") else {})}
+
+
+async def _insert(db, row: Dict[str, Any], body_hash: str) -> Dict[str, Any]:
+    te = _te()
+    try:
+        await db[ASSESSMENTS].insert_one(dict(row))
+    except DuplicateKeyError:
+        winner = await db[ASSESSMENTS].find_one({"barn_id": row["barn_id"], "create_request_id": row["create_request_id"]},
+                                                {"_id": 0})
+        if winner and winner.get("create_body_hash") == body_hash and winner.get("assessor_user_id") == row["assessor_user_id"]:
+            return winner  # this request, recorded by a retry that won
+        if winner:
+            raise te._changed("request_id_reused", "This request id was already used for a different assessment.") from None
+        raise te._changed("assessment_changed", "This assessment was corrected meanwhile. Review it again.") from None
+    return row
+
+
+async def _replayed(db, user, barn_id: str, request_id: str, body_hash: str) -> Optional[Dict[str, Any]]:
+    """An earlier answer to this request, for the assessor who sent it (callers authorize first)."""
+    prior = await db[ASSESSMENTS].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
+    if prior and (prior.get("create_body_hash") != body_hash or prior.get("assessor_user_id") != user.get("id")):
+        raise _te()._changed("request_id_reused", "This request id was already used for a different assessment.")
+    return prior
+
+
+async def record(db, user, rider_id: str, body: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+    """Sign one assessment of one rider at one discipline and level: (the record, whether this call signed it)."""
+    te, pa = _te(), _pa()
+    rider = await pa._rider(db, user, rider_id)
+    unknown = set(body) - {"request_id", "discipline", "level", "date", "horse_id", "lesson_id", "ratings"}
+    if unknown:
+        raise HTTPException(422, f"Unknown assessment fields: {', '.join(sorted(unknown))}.")
+    request_id = te.request_id_of(body.get("request_id"))
+    body_hash = te._digest(["record", rider["id"], body])
+    basis = await require_assessor(db, user, rider)
+    await _indexes(db)
+    prior = await _replayed(db, user, rider["barn_id"], request_id, body_hash)
+    if prior:
+        return view(prior), False
+    evidence = await _evidence(db, user, rider, body)
+    # A discipline switched off now takes no new assessments; the heights are those of the day assessed.
+    _level_criteria(await rr.settings(db, rider["barn_id"]), body.get("discipline"), body.get("level"))
+    settings = await _settings_on(db, rider["barn_id"], evidence["date"])
+    discipline, level, used = _level_criteria({**settings, "disciplines_off": []}, body.get("discipline"), body.get("level"))
+    criteria = _ratings(body.get("ratings"), used["criteria"])
+    assessment_id = te._new("ras")
+    now = te._now()
+    row = {"id": assessment_id, "lineage_id": assessment_id, "version": 1, "barn_id": rider["barn_id"], "rider_id": rider["id"],
+           "discipline": discipline, "level": level, **evidence, "rubric_version": rr.RUBRIC_VERSION,
+           "settings_version": settings.get("version", 0), "height_cm": used.get("height_cm"), "criteria": criteria,
+           "all_secure": all(c["rating"] == "secure" for c in criteria), "assessor_user_id": user.get("id"),
+           "assessor_basis": basis, "signed_at": now, "corrects_id": None, "correction_reason": None,
+           "create_request_id": request_id, "create_body_hash": body_hash}
+    saved = await _insert(db, row, body_hash)
+    return view(saved), saved["id"] == assessment_id
+
+
+async def correct(db, user, assessment_id: str, body: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+    """A new version of a signed assessment, with a reason. Discipline and level stay as recorded:
+    a record at the wrong level is corrected to all not_shown with that reason, and a new one recorded."""
+    from core.tenancy import barn_filter
+    te, pa = _te(), _pa()
+    unknown = set(body) - {"request_id", "version", "reason", "date", "horse_id", "lesson_id", "ratings"}
+    if unknown:
+        raise HTTPException(422, f"Unknown correction fields: {', '.join(sorted(unknown))}.")
+    request_id = te.request_id_of(body.get("request_id"))
+    earlier = await db[ASSESSMENTS].find_one(barn_filter(user, {"id": te._id(assessment_id, "assessment_id")}), {"_id": 0})
+    if not earlier:
+        raise HTTPException(404, "Assessment not found")
+    body_hash = te._digest(["correct", earlier["id"], body])
+    rider = await pa._rider(db, user, earlier["rider_id"])
+    basis = await require_assessor(db, user, rider, correcting=True)
+    # Only management passes require_assessor for a minor with no current verified link (C34): mark it.
+    lapsed = (basis == MANAGEMENT and await pa._is_minor(db, user, rider) and not await has_verified_guardian(db, rider))
+    if basis != MANAGEMENT and earlier.get("assessor_user_id") != user.get("id"):
+        raise HTTPException(403, "An assessment is corrected by its assessor or by barn management.")
+    await _indexes(db)
+    prior = await _replayed(db, user, earlier["barn_id"], request_id, body_hash)
+    if prior:
+        return view(prior), False
+    latest = await db[ASSESSMENTS].find({"lineage_id": earlier["lineage_id"]}, {"_id": 0}).sort("version", -1).limit(1).to_list(1)
+    if te._version(body) != earlier["version"] or latest[0]["id"] != earlier["id"]:
+        raise te._changed("assessment_changed", "This assessment was corrected meanwhile. Review it again.", view(latest[0]))
+    reason = te._text(body.get("reason"), "reason", REASON_LIMIT, required=True)
+    # The criteria as recorded that day, so a later rubric or height change never rewrites them.
+    criteria = _ratings(body.get("ratings"), [{"text": c["text"]} for c in earlier["criteria"]])
+    evidence = await _evidence(db, user, rider, body, recorded=earlier)
+    if lapsed and any(evidence.get(k) != earlier.get(k) for k in evidence):
+        # Lead ruling under C34 (2 Nov): with the link lapsed a correction changes ratings and notes only; a new day,
+        # horse or lesson would be a new assessment, which still needs a current verified link.
+        raise HTTPException(409, {"code": "lapsed_correction_ratings_only",
+                                  "message": "While the guardian link has lapsed, a correction may change only the "
+                                             "ratings and notes, not the day, horse or lesson."})
+    if evidence["date"] != earlier["date"] and (await _settings_on(db, rider["barn_id"], evidence["date"])).get(
+            "version", 0) != earlier.get("settings_version"):
+        # The heights and wording kept are those of the recorded day; another day's may differ.
+        raise te._changed("settings_differ_that_day", "The barn's rubric settings were different on that day. "
+                                                      "Correct this record to all not_shown and record that day anew.")
+    if criteria == earlier["criteria"] and all(evidence[k] == earlier.get(k) for k in evidence):
+        raise te._changed("no_change", "That is the assessment as recorded.")
+    now = te._now()
+    row = {**{k: earlier[k] for k in ("lineage_id", "barn_id", "rider_id", "discipline", "level", "rubric_version",
+                                      "settings_version", "height_cm")},
+           "id": te._new("ras"), "version": earlier["version"] + 1, **evidence, "criteria": criteria,
+           "all_secure": all(c["rating"] == "secure" for c in criteria), "assessor_user_id": user.get("id"),
+           "assessor_basis": basis, "signed_at": now, "corrects_id": earlier["id"], "correction_reason": reason,
+           "create_request_id": request_id, "create_body_hash": body_hash,
+           **({"guardian_link_lapsed": True} if lapsed else {})}
+    saved = await _insert(db, row, body_hash)
+    # Informational only: a lineage's current record is its highest version, whether or not this lands.
+    await db[ASSESSMENTS].update_one({"id": earlier["id"], "superseded_by_id": {"$exists": False}},
+                                     {"$set": {"superseded_by_id": saved["id"], "superseded_at": saved["signed_at"]}})
+    return view(saved), saved["id"] == row["id"]
+
+
+STATUSES = ("not_yet", "achieved", "mastered")
+
+
+def _skills(rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Each skill (criterion) of one discipline and level: Achieved on its first Secure day, Mastered on its
+    second different Secure day (founder C33, 2 Nov: two on the same day count once)."""
+    by_index: Dict[int, Dict[str, Any]] = {}
+    for row in sorted(rows, key=lambda r: (r["date"], r.get("signed_at") or "")):
+        for c in row.get("criteria") or []:
+            skill = by_index.setdefault(c["index"], {"index": c["index"], "days": set()})
+            skill["text"] = c.get("text")  # the wording on the latest day it was assessed
+            if c.get("rating") == "secure":
+                skill["days"].add(row["date"])
+    out = []
+    for index in sorted(by_index):
+        days = sorted(by_index[index]["days"])
+        out.append({"index": index, "text": by_index[index]["text"],
+                    "status": STATUSES[min(len(days), 2)],
+                    "achieved_on": days[0] if days else None, "mastered_on": days[1] if len(days) > 1 else None})
+    return out
+
+
+def _same_height(a: Any, b: Any) -> bool:
+    """Heights are whole centimetres (rider_rubric._clean accepts plain ints only): anything else never matches,
+    so 50.9, "50" or True is never taken for a height (lead, 2 Nov)."""
+    return type(a) is int and type(b) is int and a == b
+
+
+def standing(current: List[Dict[str, Any]], heights: Optional[Dict[str, Dict[str, Any]]] = None) -> List[Dict[str, Any]]:
+    """Per discipline and level assessed, from current records only: each skill's status, and the level's.
+    A level is Achieved once every skill is Achieved, and Mastered once every skill is Mastered (on the last
+    skill's day). Eventing level N also needs Dressage, Jumping and Cross-country each at that status at
+    level N or above. Founder C39 (2 Nov): where the barn sets a height for a level, only records at the
+    height it sets now count, so a changed height starts that level's skills over (`heights` is the barn's
+    current settings; records keep the height of their day)."""
+    groups: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
+    for row in current:
+        groups.setdefault((row["discipline"], row["level"]), []).append(row)
+    now = {key: ((heights or {}).get(key[0]) or {}).get(str(key[1])) for key in groups}
+    counted = {key: [r for r in rows if now[key] is None or _same_height(r.get("height_cm"), now[key])]
+               for key, rows in groups.items()}
+    skills = {key: _skills(rows) for key, rows in counted.items()}
+
+    def own_day(key, status: str) -> Optional[str]:  # the day every skill of this level reached `status`
+        days = [s[f"{status}_on"] for s in skills[key]]
+        return max(days) if days and all(days) else None
+
+    def phase_day(phase: str, level: int, status: str) -> Optional[str]:  # first day the phase stood there
+        days = [own_day(k, status) for k in skills if k[0] == phase and k[1] >= level]
+        days = [d for d in days if d]
+        return min(days) if days else None
+
+    out = []
+    for key in sorted(groups, key=lambda k: (rr.KEYS.index(k[0]), k[1])):
+        discipline, level = key
+        reached: Dict[str, Optional[str]] = {}
+        waiting: Dict[str, List[str]] = {}
+        for status in ("achieved", "mastered"):
+            phases = {p: phase_day(p, level, status) for p in rr.EVENTING_PHASES} if discipline == "eventing" else {}
+            waiting[status] = [p for p, day in phases.items() if day is None]
+            own = own_day(key, status)
+            reached[status] = max([own, *phases.values()]) if own and not waiting[status] else None
+        status = "mastered" if reached["mastered"] else "achieved" if reached["achieved"] else "not_yet"
+        out.append({"discipline": discipline, "level": level, "status": status,
+                    "achieved": reached["achieved"] is not None, "achieved_on": reached["achieved"],
+                    "mastered": reached["mastered"] is not None, "mastered_on": reached["mastered"],
+                    "assessments": len(counted[key]), "skills": skills[key],
+                    **({"height_cm": now[key]} if now[key] is not None else {}),
+                    **({"phases_not_yet_achieved": waiting["achieved"], "phases_not_yet_mastered": waiting["mastered"]}
+                       if discipline == "eventing" else {})})
+    return out
+
+
+async def _assessor_names(db, rows: List[Dict[str, Any]]) -> Dict[str, str]:
+    ids = sorted({r.get("assessor_user_id") for r in rows if r.get("assessor_user_id")})
+    users = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1, "name": 1}).to_list(len(ids) or 1)
+    return {u["id"]: u.get("full_name") or u.get("name") or "" for u in users}
+
+
+async def _full(db, rider: Dict[str, Any]) -> Dict[str, Any]:
+    """Current records, earlier versions and standing: what staff, an adult rider and a minor's guardian read."""
+    # Newest signature first: a later version is always signed after the one it corrects, so a cap
+    # never keeps an earlier version of a record without its later one.
+    rows = await db[ASSESSMENTS].find({"barn_id": rider["barn_id"], "rider_id": rider["id"]}, {"_id": 0}
+                                      ).sort([("signed_at", -1), ("id", 1)]).to_list(LIMIT)
+    top: Dict[str, int] = {}
+    for row in rows:
+        top[row["lineage_id"]] = max(top.get(row["lineage_id"], 0), row["version"])
+    current = [r for r in rows if r["version"] == top[r["lineage_id"]]]
+    names = await _assessor_names(db, rows)
+    return {"rider_id": rider["id"], "rubric_version": rr.RUBRIC_VERSION,
+            "assessments": [{**view(r, current=r["version"] == top[r["lineage_id"]]),
+                             "assessor_name": names.get(r.get("assessor_user_id"), "")} for r in rows],
+            "standing": standing(current, (await rr.settings(db, rider["barn_id"])).get("heights") or {}),
+            "capped": len(rows) >= LIMIT,
+            "note": "An assessment records what a trainer saw on a day. It is not a riding clearance or a safety certificate."}
+
+
+async def staff_view(db, user, rider_id: str) -> Dict[str, Any]:
+    """The rider's assessments for those who may assess them: current records, earlier versions, and standing."""
+    rider = await _pa()._rider(db, user, rider_id)
+    await _basis(db, user, rider)
+    await release_held_notices(db, user, rider)  # C34: a link verified by a path with no hook is caught here
+    return {**await _full(db, rider), "reader": "staff"}
+
+
+async def _own_login(db, user, rider: Dict[str, Any]) -> bool:
+    """The rider's own login: their student profile is linked to this person (never the paying-account link).
+    A user record naming the profile counts only while the profile names no one else (as own_lessons does)."""
+    sid, me = rider.get("student_profile_id"), user.get("id")
+    if not sid or not me:
+        return False
+    from core.own_lessons import _available
+    profile = await db.student_profiles.find_one({"id": sid, "barn_id": rider["barn_id"]}, {"_id": 0})
+    if not _available(profile):  # a profile no longer in use is no one's own login (as own_lessons)
+        return False
+    if profile.get("linked_user_id") == me:
+        return True
+    return str(user.get("student_profile_id") or "") == str(sid) and profile.get("linked_user_id") in (None, "")
+
+
+def _login_says_minor(user: Dict[str, Any]) -> bool:
+    """The reader's own login records them as a minor: issued logins copy the profile's status and birth date."""
+    from core.minor_safety import MINOR_STATUS_ADULT, minor_status_from_birthdate
+    status = str(user.get("minor_status") or "").strip().lower()
+    if status and status not in (MINOR_STATUS_ADULT, "unknown"):
+        return True
+    return bool(user.get("birthdate")) and minor_status_from_birthdate(user.get("birthdate")) != MINOR_STATUS_ADULT
+
+
+async def family_view(db, user, rider_id: str) -> Dict[str, Any]:
+    """What the rider's family reads: see "Who reads" above. A reader who may not read is answered 404.
+    Barn staff who are also family (a manager whose child rides) read exactly this view as family."""
+    from core.own_lessons import ROLES as WORKSPACE_ROLES, _available, visible_riders
+    from core.tenancy import barn_filter
+    pa = _pa()
+    wanted = _te()._id(rider_id, "rider_id")
+    if (user.get("role") or "").strip().lower() in WORKSPACE_ROLES:
+        rider = next((r for r in await visible_riders(db, user) if r.get("id") == wanted), None)
+    else:
+        # Being staff costs no one their family rights (lead, 31 Oct): only the lesson workspace's role gate
+        # is passed by; the relation is proven directly below, and this is never the staff view. (A disabled
+        # barn is refused for every route on this router by tenancy's facility guard.)
+        rider = await db.riders.find_one(barn_filter(user, {"id": wanted}), {"_id": 0})
+        rider = rider if _available(rider) else None
+    if not rider:
+        raise HTTPException(404, "Rider not found")
+    minor = await pa._is_minor(db, user, rider)
+    if await _own_login(db, user, rider):
+        if not (minor or _login_says_minor(user)):  # every recorded fact, the reader's own login included
+            return {**await _full(db, rider), "reader": "rider"}
+        full = await _full(db, rider)
+        labels = {d["key"]: d["label"] for d in rr.DISCIPLINES}
+        achieved = [{"discipline": s["discipline"], "discipline_label": labels[s["discipline"]], "level": s["level"],
+                     "status": s["status"], "achieved_on": s["achieved_on"], "mastered_on": s["mastered_on"],
+                     **({"height_cm": s["height_cm"]} if s.get("height_cm") is not None else {})}
+                    for s in full["standing"] if s["achieved"]]
+        return {"rider_id": rider["id"], "reader": "rider", "levels_achieved": achieved,
+                "note": "Levels achieved in EquineSync's own rubric. They are not the certifications of any riding body."}
+    if minor and await pa.verified_guardian(db, user, rider):
+        return {**await _full(db, rider), "reader": "guardian"}
+    # The account that pays for an adult rider, or anyone else the lesson workspace lets see the rider.
+    raise HTTPException(404, "Rider not found")
+
+
+NOTICE_PREFIX = "rider-assessment-signed"
+
+
+async def notify_guardians(db, user, signed: Dict[str, Any], *, fresh: bool, request=None) -> Dict[str, List[str]]:
+    """Tell each verified guardian of a minor that an assessment was signed or corrected (lead, 31 Oct: an
+    in-app notice until a Messages guardian-thread send path exists). The notice names the minor and links
+    to the record; it carries none of the assessment.
+
+    * A guardian is told only when they could open the record: their account is usable and they pass the
+      same verified-guardian rule the family read uses. A link that restricts communication or messaging,
+      or fails that rule (suspended, disputed, expired, restricted, consent not granted), is skipped, and
+      the skip audited once, on the call that signed.
+    * One notice per signed version and guardian, keyed on _id, so a replay or a retry tells no one twice.
+      A write that fails is logged and audited; it is made good only if the client retries the request.
+    * Nothing here raises: the signature stands whatever happens to the notice."""
+    from core import audit
+    try:
+        return await _notify(db, user, signed, fresh=fresh, request=request)
+    except Exception:
+        logger.exception("rider assessment %s: guardian notices not sent", signed.get("id"))
+        await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
+                           resource_type="rider_assessment", resource_id=signed.get("id"), outcome="failed",
+                           metadata={"stage": "recipients"}, _db=db)
+        return {"notified": [], "skipped": [], "failed": ["*"]}
+
+
+def _restricts_communication(link: Dict[str, Any]) -> bool:
+    from core.minor_safety import AUTHORITY_SCOPE_COMMUNICATION, WORKFLOW_MESSAGING
+    scopes = {str(x).strip().upper() for x in (link.get("restricted_scopes") or [])}
+    workflows = {str(x).strip().lower() for x in (link.get("restricted_workflows") or [])}
+    return AUTHORITY_SCOPE_COMMUNICATION in scopes or WORKFLOW_MESSAGING in workflows
+
+
+async def guardian_audience(db, rider: Dict[str, Any]) -> Dict[str, Any]:
+    """Which of a minor rider's guardians may be told about them, by the student profile (C47, HLF-115, C48).
+
+    ``{"reasons": {guardian: None (tell) or why not}, "cases": {guardian: case id}, "uncertain": bool,
+    "verified": bool}``. A guardian is told only when their own link stands for lesson participation (consent
+    granted, not restricted or expired), their account is usable, communication is not restricted, they are a
+    verified guardian of the rider, and safeguarding.notice_cases withholds no one from them. When that read fails,
+    every guardian is withheld (``uncertain``): no one is told while it cannot be known who is withheld. Shared by
+    assessment notices and lesson notices (FF-15-R010 slice 5)."""
+    pa = _pa()
+    by_guardian: Dict[str, List[Tuple[Dict[str, Any], Optional[str]]]] = {}
+    snapshot = await _guardian_links(db, rider)
+    for link, reason in snapshot:
+        if link.get("guardian_user_id"):
+            by_guardian.setdefault(str(link["guardian_user_id"]), []).append((link, reason))
+    uncertain = False
+    # HLF-115: a guardian an open protected report names is never told (as messages, the inbox and adulthood do).
+    try:
+        from core.safeguarding import notice_cases
+        withheld, cases = await notice_cases(db, rider.get("student_profile_id"))   # one read decides both
+    except Exception:  # fail closed: no guardian is told while it cannot be known who is withheld
+        logger.exception("rider %s: protected-report exceptions not read; no guardian told", rider.get("id"))
+        withheld, cases, uncertain = set(by_guardian), {}, True
+    reasons: Dict[str, Optional[str]] = {}
+    for guardian, links in by_guardian.items():
+        account = await db.users.find_one({"id": guardian}, {"_id": 0})
+        if guardian in withheld:
+            reason = "exceptions_unreadable" if uncertain else "guardian_notice_exception"
+        elif (not account or account.get("disabled")
+                or str(account.get("account_status") or "active").lower() in {"disabled", "deleted", "suspended"}):
+            reason = "account_unavailable"
+        elif any(_restricts_communication(link) for link, _ in links):
+            reason = "communication_restricted"
+        elif not any(r is None for _, r in links):  # this guardian's own link must stand, not a sibling's
+            reason = next((r for _, r in links if r), None) or "not_verified"
+        elif not await pa.verified_guardian(db, {**account, "barn_id": rider["barn_id"]}, rider):
+            reason = "not_verified"
+        else:
+            reason = None
+        reasons[guardian] = reason
+    return {"reasons": reasons, "cases": cases, "uncertain": uncertain,
+            "verified": any(reason is None for _, reason in snapshot)}
+
+
+async def _notify(db, user, signed: Dict[str, Any], *, fresh: bool, request=None) -> Dict[str, List[str]]:
+    from core import audit
+    from core.tenancy import barn_filter
+    pa = _pa()
+    rider = await db.riders.find_one(barn_filter(user, {"id": signed["rider_id"]}), {"_id": 0}) or {}
+    out: Dict[str, List[str]] = {"notified": [], "skipped": [], "failed": []}
+    if not rider or not await pa._is_minor(db, user, rider):  # an early exit: an adult's profile has no guardian links here
+        return out
+    corrected = (signed.get("version") or 1) > 1
+    name = (rider.get("full_name") or "your rider").strip()
+    now = _te()._now()
+    audience = await guardian_audience(db, rider)
+    verified, cases = audience["verified"], audience["cases"]  # the hold decision uses this same read
+    if audience["uncertain"]:
+        out["uncertain"] = ["guardian_notice_exceptions"]
+        if fresh:  # once, on the call that signed; a release retry during an outage writes none
+            await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
+                               resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
+                               metadata={"stage": "guardian_notice_exceptions"}, _db=db)
+    for guardian, reason in audience["reasons"].items():
+        if reason is not None:
+            out["skipped"].append(guardian)
+            if fresh and guardian in cases:
+                # C48 (lead ruling): any notice row about a guardian in a protected-report case, for any reason,
+                # is a system safeguarding row under the case, with counts only (hidden from the case's parties).
+                from core.safeguarding import record_case_row
+                await record_case_row(db, "safeguarding.guardian_notice_held", cases[guardian], rider["barn_id"], {"held": 1})
+            elif fresh:
+                await audit.record(action="rider_assessment.guardian_notice_skipped", user=user, request=request,
+                                   resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
+                                   metadata={"guardian_user_id": guardian, "reason": reason}, _db=db)
+            continue
+        notice = {
+            "id": f"{NOTICE_PREFIX}-{signed['id']}-{guardian}",
+            "user_id": guardian,
+            "barn_id": rider["barn_id"],
+            "event_id": signed["id"],
+            "event_type": "rider_assessment.corrected" if corrected else "rider_assessment.signed",
+            "category": "training",
+            "title": f"An assessment of {name} was {'corrected' if corrected else 'signed'}",
+            "summary": "Review it in EquineSync.",
+            "link": f"/my-assessments/{rider['id']}",
+            "link_label": "Review",
+            "task_id": None,
+            "subject_horse_ids": [],
+            "occurred_at": signed.get("signed_at") or now,
+            "read_at": None,
+            "created_at": now,
+        }
+        try:
+            # Keyed on _id, so two racing replays insert one notice; readers drop _id and use `id`.
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.update_one(db, {"_id": notice["id"]}, {"$setOnInsert": notice}, upsert=True)
+            out["notified"].append(guardian)
+        except Exception:
+            logger.exception("rider assessment %s: guardian notice not written; a retried request writes it", signed["id"])
+            out["failed"].append(guardian)
+            if guardian in cases:   # C48: a case guardian's row is a case row, counts only
+                from core.safeguarding import record_case_row
+                await record_case_row(db, "safeguarding.guardian_notice_failed", cases[guardian], rider["barn_id"], {"failed": 1})
+            else:
+                await audit.record(action="rider_assessment.guardian_notice_failed", user=user, request=request,
+                                   resource_type="rider_assessment", resource_id=signed["id"], outcome="failed",
+                                   metadata={"guardian_user_id": guardian}, _db=db)
+    if corrected and not out["notified"] and not out["failed"] and not verified:
+        held = await _hold(db, signed, rider)  # C34: told once a link is verified again
+        out["held"] = [signed["id"]] if held else []
+        if fresh and held:
+            await audit.record(action="rider_assessment.guardian_notice_held", user=user, request=request,
+                               resource_type="rider_assessment", resource_id=signed["id"], outcome="success",
+                               metadata={"rider_id": rider["id"], "lineage_id": signed.get("lineage_id")}, _db=db)
+    return out
+
+
+HELD_NOTICES = "rider_assessment_held_notices"
+
+
+async def _hold(db, signed: Dict[str, Any], rider: Dict[str, Any]) -> bool:
+    """One held notice per record (lineage): a later held correction replaces it, so release tells once. Only a
+    higher version replaces it, so a replayed older request never brings back an earlier version."""
+    lineage, version = signed.get("lineage_id") or signed["id"], signed.get("version") or 1
+    await _indexes(db)
+    try:
+        result = await db[HELD_NOTICES].update_one(
+            {"_id": lineage, "version": {"$lt": version}},
+            {"$set": {"assessment_id": signed["id"], "version": version, "rider_id": rider["id"], "barn_id": rider["barn_id"],
+                      "student_profile_id": rider.get("student_profile_id"), "held_at": _te()._now(), "released_at": None},
+             "$unset": {"outcome": "", "state": "", "waiting_since": ""},  # a reopened row keeps no earlier outcome or state
+             "$setOnInsert": {"id": lineage}},
+            upsert=True)
+        return bool(result.upserted_id or result.modified_count)
+    except DuplicateKeyError:
+        return False  # this version, or a later one, is already held (or was released)
+
+
+WAITING_NO_GUARDIAN = "waiting_no_guardian"
+
+
+async def release_held_notices(db, user, rider: Dict[str, Any], request=None, *, include_waiting: bool = False) -> int:
+    """Send each held correction notice of this rider once a guardian link is verified again (C34). Called when a
+    link is created or a restriction lifted, a student profile's status changes or a safeguarding report closes
+    (``include_waiting``), and lazily on the rider's next assessment write or staff read. Idempotent: the notice
+    is keyed on its version and guardian. Never raises; returns how many records were released.
+
+    A row that finds a standing link but no guardian who may be told is parked (state waiting_no_guardian, lead
+    2 Nov): the lazy reads skip it, and only those triggers look at it again."""
+    from core import audit
+    try:
+        query: Dict[str, Any] = {"rider_id": rider.get("id"), "barn_id": rider.get("barn_id"), "released_at": None}
+        if not include_waiting:
+            query["state"] = {"$ne": WAITING_NO_GUARDIAN}
+        rows = await db[HELD_NOTICES].find(query, {"_id": 1, "assessment_id": 1}).to_list(100)
+        if not rows:
+            return 0
+        actor = {**(user or {}), "barn_id": rider["barn_id"]}
+        from core.safeguarding import notice_cases, record_case_row
+        try:
+            _withheld, cases = await notice_cases(db, rider.get("student_profile_id"))
+        except Exception:   # unknown: a release row then names no guardian (counts only); notify fails closed itself
+            logger.exception("rider %s: protected-report cases not read for the release audit", rider.get("id"))
+            cases = None
+
+        async def close(row, signed_id, outcome, guardians=None) -> bool:
+            done = await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
+                                                     {"$set": {"released_at": _te()._now(), "outcome": outcome},
+                                                      "$unset": {"state": "", "waiting_since": ""}})
+            if done.modified_count:
+                # C48 (lead ruling): a release reaching a guardian in a protected-report case, whatever caused it, is
+                # a system safeguarding row under the case with counts only; anyone else stays on the assessment row.
+                if cases is None:
+                    # Not known whether a told guardian is in a case: a system row (no actor, no request), a count only,
+                    # so it reaches no one's export as theirs (lead review).
+                    await audit.record(action="rider_assessment.guardian_notice_released", user=None, request=None,
+                                       barn_id=rider["barn_id"], resource_type="rider_assessment", resource_id=signed_id,
+                                       outcome="success",
+                                       metadata={"rider_id": rider["id"], "outcome": outcome, "guardians": len(guardians or [])},
+                                       _db=db)
+                    return True
+                in_case = [g for g in guardians or [] if g in cases]
+                for case_id in sorted({cases[g] for g in in_case}):
+                    await record_case_row(db, "safeguarding.guardian_notice_released", case_id, rider["barn_id"],
+                                          {"outcome": outcome, "guardians": sum(1 for g in in_case if cases[g] == case_id)})
+                others = [g for g in guardians or [] if g not in cases]
+                if others or not in_case:
+                    await audit.record(action="rider_assessment.guardian_notice_released", user=actor, request=request,
+                                       resource_type="rider_assessment", resource_id=signed_id, outcome="success",
+                                       metadata={"rider_id": rider["id"], "outcome": outcome, "guardians": others}, _db=db)
+            return bool(done.modified_count)
+
+        if not await _pa()._is_minor(db, actor, rider):  # an adult now: no guardian is told, so nothing waits
+            return sum([await close(row, row["assessment_id"], "rider_adult") for row in rows])
+        if not await has_verified_guardian(db, rider):
+            return 0
+        released = 0
+        for row in rows:
+            signed = await db[ASSESSMENTS].find_one({"id": row["assessment_id"], "barn_id": rider["barn_id"]}, {"_id": 0})
+            if not signed:
+                continue
+            latest = await db[ASSESSMENTS].find({"lineage_id": signed["lineage_id"], "barn_id": rider["barn_id"]},
+                                                {"_id": 0}).sort("version", -1).limit(1).to_list(1)
+            # A later correction stands in its place: tell that one (keyed on version and guardian, so a notice
+            # already sent for it is not sent again), never one the guardian could no longer open as current.
+            told = latest[0] if latest and latest[0]["id"] != signed["id"] else signed
+            # Not fresh: a retry that still reaches no one writes no new skip audit on every read.
+            out = await notify_guardians(db, actor, view(told), fresh=False, request=request)
+            if out.get("notified"):
+                released += await close(row, told["id"], "sent" if told is signed else "superseded", out["notified"])
+            # A link stands, but every guardian is withheld or unavailable: nothing waits. Not when the step failed,
+            # could not read who is withheld, or found no standing link after all (then it held, or tried to).
+            elif not (out.get("failed") or out.get("uncertain") or "held" in out):
+                await db[HELD_NOTICES].update_one({"_id": row["_id"], "assessment_id": row["assessment_id"], "released_at": None},
+                                                  {"$set": {"state": WAITING_NO_GUARDIAN},
+                                                   "$min": {"waiting_since": _te()._now()}})  # keeps the first park time
+        return released
+    except Exception:
+        logger.exception("rider %s: held assessment notices not released; the next link change or read retries", rider.get("id"))
+        return 0
+
+
+async def release_held_notices_for_rider(db, user, rider_id: str, request=None) -> int:
+    """After an assessment write: the rider's held notices, if a link is verified now. Never raises."""
+    try:
+        rider = await db.riders.find_one({"id": rider_id, "barn_id": user.get("barn_id")}, {"_id": 0})
+    except Exception:
+        logger.exception("rider %s: not read for held assessment notices", rider_id)
+        return 0
+    return await release_held_notices(db, user, rider, request=request) if rider else 0
+
+
+async def release_held_notices_for_guardian(db, actor, guardian_user_id: str, request=None) -> int:
+    """The account-reinstatement hook (Reliability's reactivate_user, lead 2 Nov): when a guardian's account is
+    active again, look again at held and parked notices for every student they have an active link to. Checks the
+    account itself rather than trusting the caller; idempotent (a notice is keyed on its version and guardian, so a
+    retried reactivation sends nothing new); never raises; returns how many records were released."""
+    try:
+        account = await db.users.find_one({"id": guardian_user_id}, {"_id": 0, "account_status": 1, "disabled": 1})
+        if (not account or account.get("disabled")
+                or str(account.get("account_status") or "active").lower() != "active"):
+            return 0
+        links = await db.guardian_links.find({"guardian_user_id": guardian_user_id, "status": "active"},
+                                             {"_id": 0, "barn_id": 1, "student_profile_id": 1}).to_list(200)
+        students = set()
+        for link in links:
+            sid, barn = link.get("student_profile_id"), link.get("barn_id")
+            if sid and not barn:
+                # A legacy link with no barn may still stand (minor_safety._legacy_link_barn_proven); the student's
+                # own barn is where its riders and held notices are, and guardian_link_stands decides the rest.
+                barn = ((await db.student_profiles.find_one({"id": sid}, {"_id": 0, "barn_id": 1})) or {}).get("barn_id")
+            if sid and barn:
+                students.add((barn, sid))  # stored values as they are, so the student release matches them
+        total = 0
+        for barn, sid in students:
+            total += await release_held_notices_for_student(db, actor, barn, sid, request=request)
+        return total
+    except Exception:
+        logger.exception("guardian %s: held assessment notices not looked at again", guardian_user_id)
+        return 0
+
+
+async def release_held_notices_for_student(db, user, barn_id: str, student_profile_id: str, request=None) -> int:
+    """The guardian-link routes' hook: release for every rider of this student profile. Never raises."""
+    try:
+        riders = await db.riders.find({"barn_id": barn_id, "student_profile_id": student_profile_id}, {"_id": 0}).to_list(20)
+    except Exception:
+        logger.exception("student %s: riders not read for held assessment notices", student_profile_id)
+        return 0
+    total = 0
+    for rider in riders:
+        total += await release_held_notices(db, user, rider, request=request, include_waiting=True)
+    return total

@@ -38,7 +38,6 @@ CAPABILITIES: Dict[str, Set[str]] = {
     "service_request:approve": {"admin", "barn_manager", "trainer"},
     "service_request:decline": {"admin", "barn_manager", "trainer"},
     "digest:read_own": {"horse_owner"},
-    "digest:admin": {"admin", "barn_manager"},
     "admin:access": {"admin"},
     # Phase 4D — barn provisioning (founder/platform admin). The route ALSO
     # enforces caller-in-primary until a real superadmin role exists.
@@ -67,6 +66,10 @@ CAPABILITIES: Dict[str, Set[str]] = {
     "financial:write": ADMIN_ROLES,
     "communication:read": STAFF_ROLES | OWNER_ROLES,
     "communication:write": STAFF_ROLES,
+    # Forms and signatures: management's work, so a facility owner too (FD-2026-10-02-43, lead 4 Nov 2026). Their own
+    # capability, so the barn owner comes in here without widening communication.
+    "document_forms:read": STAFF_ROLES | OWNER_ROLES | {"barn_owner"},
+    "document_forms:write": STAFF_ROLES | {"barn_owner"},
     "training:read": STAFF_ROLES | OWNER_ROLES,
     "training:write": {"admin", "barn_manager", "trainer"},
     # G1 A16 (V5F-073): a trainer or manager raises a safety stop from a
@@ -74,9 +77,9 @@ CAPABILITIES: Dict[str, Set[str]] = {
     # D4 sync-conflict review).
     "safety_stop:raise": {"admin", "barn_manager", "trainer"},
     "safety_stop:lift": {"admin", "barn_manager"},
-    # G1 WS-E care (ES-FEAT-CARE-007, -016, -017).
-    "care:acknowledge_miss": {"admin", "barn_manager", "trainer"},
-    "stall_rest:manage": {"admin", "barn_manager", "trainer"},
+    # G1 WS-E care (ES-FEAT-CARE-007, -016, -017). C75 (founder, 3 Nov 2026): the barn owner too.
+    "care:acknowledge_miss": {"admin", "barn_owner", "barn_manager", "trainer"},
+    "stall_rest:manage": {"admin", "barn_owner", "barn_manager", "trainer"},
     # G1 WS-E incidents and welfare (ES-FEAT-INCIDENT-012/-013): anyone on
     # staff escalates or adds evidence; a manager or trainer resolves.
     "incident:escalate": STAFF_ROLES,
@@ -170,7 +173,6 @@ _DENY_MESSAGES: Dict[str, str] = {
     "service_request:approve": "Insufficient role to approve service requests",
     "service_request:decline": "Insufficient role to decline service requests",
     "digest:read_own": "Owner accounts only",
-    "digest:admin": "Admin/Manager only",
     "admin:access": "Admin only",
     "barn:create": "Admin access required to create barns",
     "audit:read": "Admin/Manager access required to view audit logs",

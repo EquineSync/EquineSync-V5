@@ -4,8 +4,11 @@ The existing FastAPI dependency graph and route body validation execute before
 this guard calls the original domain handler. No URL/method is accepted from a
 client and no alternate route bypasses endpoint dependencies. Claims contain
 only a fingerprint and safe result identifiers. An unknown effect is held.
-A refusal before the claim keeps FastAPI's standard body and adds
+A refusal before the claim, or from a step a handler proves writes nothing
+(``refusal_writes_nothing``), keeps FastAPI's standard body and adds
 ``code: quick_add_rejected`` beside ``detail``, so the client can release input.
+So does bson refusing a write it can't encode: that write never left this
+process, and every later write on these routes reuses values already stored.
 
 A router that declares a Quick Add route is built with
 ``route_class=QuickAddRoute``. Both guards travel with the route object, so they
@@ -13,19 +16,19 @@ hold whether FastAPI copies an included route into its parent (0.136 and
 earlier) or includes the router lazily (0.137+). ``install`` raises at startup
 unless every path in ``GUARDED_PATHS`` was declared through ``QuickAddRoute``.
 """
+from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from functools import wraps
 import inspect
 import re
 from fastapi import Depends, HTTPException, Response
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from pymongo.errors import DuplicateKeyError
 from core.editor_commands import version, identity, receipt_view, default_projection, validate_projection
-from core import input_recovery
+from core import input_recovery, refusal_detail
 
 COLLECTION='quick_add_command_receipts'
 CURRENT_REQUEST=ContextVar('quick_add_request',default=None)
@@ -44,13 +47,35 @@ DECLARED=set()
 # domain effects. The Mongo primary key atomically binds that record to its
 # claimed command without storing form contents in the receipt.
 SINGLE_RECORDS={'quick_add_owner':'owners','quick_add_rider':'riders','quick_add_horse':'horses','quick_add_inventory':'inventory','quick_add_lesson':'lessons'}
-async def insert_record(db,collection,document):
+async def insert_record(db,collection,document,session=None):
     request=CURRENT_REQUEST.get()
     claim=request.scope.get('quick_add_key') if request else None
     if claim and SINGLE_RECORDS.get(claim['adapter'])==collection:
         document['_id']='quickadd:'+claim['_id']
         request.scope['quick_add_insert_started']=True
+    if session is not None:return await db[collection].insert_one(document,session=session)
     return await db[collection].insert_one(document)
+
+@asynccontextmanager
+async def refusal_writes_nothing():
+    # Around a step the handler can prove writes nothing when it refuses: a pure check, or a transaction that aborts.
+    # Its 4xx is then a clean refusal: the claim is released, so the form is told (REJECTED) and may try again, rather
+    # than holding an attempt no receipt will ever complete. Everywhere else an error after the claim stays held, as it
+    # may follow an effect; so does a 5xx here, and anything once the record's insert began, except bson's own refusal.
+    try:yield
+    except StarletteHTTPException as refusal:
+        request=CURRENT_REQUEST.get()
+        if request and 400<=refusal.status_code<500 and not request.scope.get('quick_add_insert_started'):
+            await release_claim(request)
+        raise
+
+
+async def release_claim(request):
+    claim=request.scope.get('quick_add_key')
+    if claim:
+        await request.app.state.quick_add_db[COLLECTION].delete_one({'_id':claim['_id'],'state':'pending'})
+        request.scope.pop('quick_add_key',None)
+        request.scope['quick_add_claimed']=False
 
 async def recover_record(db,row):
     collection=SINGLE_RECORDS.get(row['adapter'])
@@ -141,21 +166,29 @@ class QuickAddRoute(APIRoute):
             except (StarletteHTTPException,RequestValidationError) as error:
                 if not refused_before_claim(request):raise
                 return rejected(error)
+            except OverflowError as error:
+                # bson refused the write while encoding it, so nothing reached the server and the attempt can be released.
+                if not refusal_detail.too_large_to_store(error):raise
+                await release_claim(request)
+                if not refused_before_claim(request):raise
+                refusal_detail.note_too_large()
+                return rejected(HTTPException(422,refusal_detail.TOO_LARGE))
             finally:CURRENT_REQUEST.reset(token)
         return run
 
 
 REJECTED='quick_add_rejected'
 def refused_before_claim(request):
-    # True only for a Quick Add attempt that claimed no receipt and never
-    # reached the domain handler, so the client may release its held input.
+    # True only for a Quick Add attempt that holds no receipt: refused before the
+    # claim, or by a step proven to write nothing (refusal_writes_nothing), so the
+    # client may release its held input.
     scope=request.scope
     return bool(request.headers.get('X-Editor-Request-ID')) and not scope.get('quick_add_claimed') and not scope.get('quick_add_unguarded')
 
 def rejected(error):
     # FastAPI's standard status, headers and detail, plus the marker beside them.
     if isinstance(error,RequestValidationError):
-        return JSONResponse({'detail':jsonable_encoder(error.errors()),'code':REJECTED},status_code=422)
+        return JSONResponse({'detail':refusal_detail.detail(error.errors()),'code':REJECTED},status_code=422)
     return JSONResponse({'detail':error.detail,'code':REJECTED},status_code=error.status_code,headers=getattr(error,'headers',None))
 
 

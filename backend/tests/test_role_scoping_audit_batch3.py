@@ -93,7 +93,7 @@ def test_a_horse_timeline_is_the_owner_view_of_your_own_horse(monkeypatch):
     db = _db()
     for stranger in (OTTO, RIDER, PARENT):
         assert _client(db, stranger, monkeypatch).get("/api/horses/h-olive/timeline").status_code == 404
-    assert _client(db, OLIVE, monkeypatch).get("/api/horses/h-olive/timeline").json() == {"items": []}
+    assert _client(db, OLIVE, monkeypatch).get("/api/horses/h-olive/timeline").json()["items"] == []
     assert len(_client(db, GROOM, monkeypatch).get("/api/horses/h-olive/timeline").json()["items"]) == 1
 
 

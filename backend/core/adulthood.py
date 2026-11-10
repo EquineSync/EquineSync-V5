@@ -176,7 +176,8 @@ async def _active_links(db, profile_id: str) -> List[Dict[str, Any]]:
         {"student_profile_id": profile_id, "status": GUARDIAN_LINK_ACTIVE}, {"_id": 0}).to_list(50)
 
 
-async def _notify(db, user_id: Optional[str], *, case_id: str, event_type: str, title: str, summary: str) -> None:
+async def _notify(db, user_id: Optional[str], *, case_id: str, event_type: str, title: str, summary: str,
+                  barn_id: Optional[str] = None) -> None:
     """One in-app notice per user, case and event: safe to repeat."""
     if not user_id:
         return
@@ -184,10 +185,12 @@ async def _notify(db, user_id: Optional[str], *, case_id: str, event_type: str, 
                                        {"_id": 1}):
         return
     now = _iso_now()
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": case_id, "event_type": event_type,
         "category": "adulthood_transition", "title": title, "summary": summary, "task_id": None,
         "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
+        **({"barn_id": barn_id} if barn_id else {}),
     })
 
 
@@ -418,16 +421,20 @@ async def complete(db, case_id: str, *, today: Optional[date] = None) -> Optiona
         {"payer_user_id": {"$in": guardian_ids}, "$or": [{"student_profile_id": pid}, {"rider_id": {"$in": rider_rows}}]},
         {"_id": 0, "id": 1}).to_list(100) if guardian_ids else []
     if payer_rows:
-        managers = await db.users.find({"barn_id": case.get("barn_id"), "role": {"$in": ["barn_manager", "admin"]}},
-                                       {"_id": 0, "id": 1}).to_list(20)
-        for manager in managers:
-            await _notify(db, manager["id"], case_id=case["id"], event_type="adulthood_billing_review",
+        from core.barn_members import member_ids  # home barn and second-barn memberships, current accounts (call time)
+        for manager_id in await member_ids(db, case.get("barn_id") or "primary", ["barn_manager", "admin"]):
+            await _notify(db, manager_id, case_id=case["id"], event_type="adulthood_billing_review", barn_id=case.get("barn_id"),
                           title="Review a rider's billing arrangements",
                           summary=(f"A rider reached adulthood. {len(payer_rows)} billing arrangement(s) still name a "
                                    "former guardian as payer; review whether each should continue."))
     outcome = {"kept_link_ids": kept, "ended_link_ids": ended,
                "ended_restriction_ids": [r["id"] for r in restrictions], **settled_riders,
                "billing_responsibility_ids_for_review": [r["id"] for r in payer_rows]}
+    try:  # before the flip, as a retry can't reach anything after it; a transfer waiting on their guardian is theirs now
+        from core import hlc_notices
+        await hlc_notices.an_age_was_recorded(db, user_ids=riders)
+    except Exception:  # noqa: BLE001 - a notice never holds up a rider's adulthood
+        logger.exception("transfer notice failed for adulthood case %s", case["id"])
     await db[COLLECTION].update_one(
         {"id": case["id"], "status": COMPLETING},
         {"$set": {"status": COMPLETED, "completed_at": now, "outcome": outcome},

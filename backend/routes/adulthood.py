@@ -10,6 +10,8 @@ Rider routes (``build_me_router``, mounted without them, so an adult rider can
 always end a guardian's access whatever the barn's billing state):
   GET  /me/guardian-continuations                  the adult rider's continuing guardians
   POST /me/guardian-continuations/{link_id}/end    the adult rider ends one
+  POST /me/birthdate                               FF-04-R008, not behind the switch: a rider
+                                                   account with no age records its date of birth once
 """
 from __future__ import annotations
 
@@ -21,13 +23,25 @@ from pydantic import BaseModel
 from core import adulthood
 from core import audit
 from core import barn_scope
-from core.minor_safety import GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION, MINOR_STATUS_ADULT, STUDENT_PROFILE_COLLECTION
+from core.minor_safety import (GUARDIAN_LINK_ACTIVE, GUARDIAN_LINK_COLLECTION, MINOR_STATUS_ADULT, MINOR_STATUS_UNKNOWN,
+                               STUDENT_PROFILE_COLLECTION, minor_status_from_birthdate)
 from core.tenancy import resolve_barn_id
 
 
 class ContinuationIn(BaseModel):
     billing: bool = False
     horse_care: bool = False
+
+
+class BirthdateIn(BaseModel):
+    birthdate: str
+
+
+def rider_age_missing(user: Dict[str, Any]) -> bool:
+    """FF-04-R008: a rider account with no age of its own (an invited rider
+    recorded none before 31 Oct 2026). The shell asks for a date of birth."""
+    return (str(user.get("role") or "").strip().lower() == "rider"
+            and not user.get("minor_status") and not user.get("birthdate"))
 
 
 def _require_enabled() -> None:
@@ -130,5 +144,31 @@ def build_me_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="adulthood.continuation_ended", user=user, request=request,
                            resource_type="guardian_link", resource_id=link_id)
         return {"ok": True, "status": "revoked"}
+
+    @router.post("/me/birthdate")
+    async def record_my_birthdate(body: BirthdateIn, request: Request, user=Depends(get_current_user)):
+        """FF-04-R008: a rider account with no recorded age is unknown age, so
+        guardian-only, and messages to it are held. The rider records their
+        date of birth once; an adult is then reached directly, a minor stays
+        guardian-only. Only an account with no age of its own may use this,
+        and only once: a recorded age is never replaced here."""
+        from core.minor_communication import barn_records_age_for
+        if not rider_age_missing(user) or await barn_records_age_for(db, user):
+            raise HTTPException(409, "Your age is already on record. Ask your barn to correct it if it is wrong.")
+        status = minor_status_from_birthdate(body.birthdate)
+        if status == MINOR_STATUS_UNKNOWN:
+            raise HTTPException(422, "Enter a valid date of birth")
+        # Any real date is recorded, an under-13 one too: the account already
+        # exists, and recording the age only makes it guardian-only (it is
+        # never loosened here). account_creation_decision governs new accounts.
+        result = await db.users.update_one(
+            {"id": user["id"], "minor_status": {"$in": [None, ""]}, "birthdate": {"$in": [None, ""]}},
+            {"$set": {"birthdate": body.birthdate, "minor_status": status}})
+        if result.matched_count != 1:
+            raise HTTPException(409, "Your age is already on record. Ask your barn to correct it if it is wrong.")
+        await audit.record(action="account.birthdate_recorded", user=user, request=request,
+                           resource_type="user", resource_id=user["id"],
+                           metadata={"minor_status": status, "source": "rider_self_entry"})
+        return {"ok": True, "minor_status": status}
 
     return router

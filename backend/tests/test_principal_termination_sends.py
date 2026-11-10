@@ -106,8 +106,12 @@ def test_held_email_is_not_released_to_a_principal_terminated_during_the_hold(te
     import notifications as N
 
     async def run():
-        client, db = _db()
+        # Its own database: the in-process app's notification dispatcher drains the
+        # shared one every few seconds and claimed this event between the two
+        # passes (CI, 1 Nov 00:00:21Z), so the second pass found it claimed.
+        client, shared = _db()
         tag = uuid.uuid4().hex[:8]
+        db = client[f"{shared.name}_r009h_{tag}"]
         barn = f"barn_r009h_{tag}"
         kept, ended = f"kept_{tag}", f"ended_{tag}"
         tz = ZoneInfo("America/Chicago")
@@ -117,7 +121,8 @@ def test_held_email_is_not_released_to_a_principal_terminated_during_the_hold(te
         emails = []
 
         async def fake_email(_db, uid, _event, _mailer, to_email=None):
-            emails.append(uid)
+            if _event.get("id") == ev_id:  # the swap is process-wide: count only this test's event
+                emails.append(uid)
         real = N._deliver_email
         N._deliver_email = fake_email
         try:
@@ -154,6 +159,7 @@ def test_held_email_is_not_released_to_a_principal_terminated_during_the_hold(te
             await db.users.delete_many({"barn_id": barn})
             await db.task_events.delete_many({"barn_id": barn})
             await db.notifications.delete_many({"user_id": {"$in": [kept, ended]}})
+            await client.drop_database(db.name)
             client.close()
 
     asyncio.run(run())
@@ -278,7 +284,7 @@ def test_recurring_digests_reach_only_current_owners(monkeypatch, weekly):
     owners = [{"id": "owner-current", "role": "horse_owner"},
               {"id": "owner-legacy", "role": "horse_owner", "account_status": "active"}]
     owners += [{"id": "owner-" + name, "role": "horse_owner", **fields} for name, fields in TERMINATED.items()]
-    db = type("DigestDB", (), {"users": _DigestRows(owners), "notification_preferences": _DigestRows([])})()
+    db = type("DigestDB", (), {"users": _DigestRows(owners), "horses": _DigestRows([]), "notification_preferences": _DigestRows([])})()
     sent = []
 
     async def not_yet(*args, **kwargs):

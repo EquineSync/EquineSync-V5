@@ -1,0 +1,308 @@
+/**
+ * AdminCredentials — the provider credential review queue (FF-27-R002).
+ *
+ * A reviewer checks each claim by hand with the licensing authority and records
+ * what they saw. The server decides what is allowed: every decision needs a
+ * fresh step-up (AdminLayout opens the code box and the reviewer sends again, so
+ * this page keeps what was typed), and a claim that changed since it was opened
+ * is refused and reloaded. All routes are 404 while PROVIDER_FEATURES omits
+ * `credentials`.
+ */
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { toast } from "sonner";
+import { api, fmtDate } from "../../lib/api";
+import { privilegedSessionCode } from "../../lib/privilegedSession";
+
+const ROUTE = "/admin/provider-credentials";
+const FILTERS = [
+  ["pending_review", "Waiting for review"],
+  ["verified", "Verified"],
+  ["suspended", "Suspended"],
+  ["revoked", "Revoked"],
+  ["rejected", "Not verified"],
+  ["withdrawn", "Withdrawn"],
+];
+const KIND_LABEL = {
+  veterinary_license: "Veterinary license",
+  farrier_certification: "Farrier certification",
+  professional_license: "Professional license",
+  certification: "Certification",
+};
+const STATUS_LABEL = {
+  pending: "Waiting for review",
+  verified: "Verified",
+  verified_restricted: "Verified, with restrictions",
+  expired: "Expired",
+  suspended: "Suspended",
+  revoked: "Revoked",
+  rejected: "Not verified",
+  withdrawn: "Withdrawn",
+};
+// What the server allows from each stored status (core.provider_credentials.TRANSITIONS).
+const ACTIONS = {
+  pending_review: ["verify", "reject"],
+  verified: ["restrict", "suspend", "revoke"],
+  suspended: ["reinstate", "revoke"],
+};
+const ACTION_LABEL = { verify: "Verify", reject: "Not verified", restrict: "Change restrictions", suspend: "Suspend", revoke: "Revoke", reinstate: "Reinstate" };
+const CHECKED = ["verify", "reinstate"];   // these record the manual check against the authority
+const EMPTY = { action: null, source: "", authority_status_seen: "", identity_match: false, expires_at: "", no_expiry_confirmed: false, restrictions: "", evidence_note: "", reason: "" };
+const FIELD = "w-full rounded-lg border border-equinesync-graphite/20 bg-white px-3 py-2 text-[13px] text-equinesync-graphite";
+const LABEL = "block text-[12px] text-equinesync-graphite/70";
+
+const detailOf = (error, fallback) => {
+  const detail = error?.response?.data?.detail;
+  return typeof detail === "string" ? detail : fallback;
+};
+const listOf = (text) => text.split("\n").map((part) => part.trim()).filter(Boolean);
+
+// The decision body: only what this action takes, so a field left over from
+// another action never reaches the record. The server replaces the restrictions
+// with what it is sent (and keeps them when it is sent none), so the form starts
+// from the list on record and always sends the whole list the reviewer can see.
+export const decisionBody = (form, revision) => {
+  const body = { action: form.action, expected_revision: revision };
+  if (CHECKED.includes(form.action)) {
+    Object.assign(body, {
+      source: form.source.trim(), authority_status_seen: form.authority_status_seen.trim(), identity_match: form.identity_match,
+      evidence_note: form.evidence_note.trim() || null, no_expiry_confirmed: form.no_expiry_confirmed,
+    });
+    if (form.expires_at && !form.no_expiry_confirmed) body.expires_at = form.expires_at;
+    body.restrictions = listOf(form.restrictions);
+    return body;
+  }
+  body.reason = form.reason.trim();
+  if (form.action === "restrict") body.restrictions = listOf(form.restrictions);
+  return body;
+};
+const ready = (form) => {
+  if (CHECKED.includes(form.action)) {
+    return form.source.trim() && form.authority_status_seen.trim() && form.identity_match && (form.expires_at || form.no_expiry_confirmed);
+  }
+  if (form.action === "restrict") return form.reason.trim() && listOf(form.restrictions).length > 0;
+  return Boolean(form.reason.trim());
+};
+
+const Fact = ({ label, children }) => (
+  <div>
+    <div className="text-[10.5px] tracking-[0.18em] uppercase text-equinesync-graphite/55">{label}</div>
+    <div className="text-[13px] text-equinesync-graphite break-words">{children || "—"}</div>
+  </div>
+);
+
+function Review({ id, onChanged }) {
+  const [row, setRow] = useState(null);
+  const [err, setErr] = useState(null);
+  const [form, setForm] = useState(EMPTY);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState(null);
+
+  const load = useCallback(async () => {
+    setErr(null);
+    try {
+      const { data } = await api.get(`${ROUTE}/${id}`);
+      setRow(data);
+    } catch (error) {
+      setErr(detailOf(error, "This credential could not be loaded."));
+    }
+  }, [id]);
+  useEffect(() => { load(); }, [load]);
+
+  const set = (key) => (event) => {
+    const value = event.target.type === "checkbox" ? event.target.checked : event.target.value;
+    setForm((before) => ({ ...before, [key]: value }));
+  };
+
+  const choose = (action) => {
+    const carried = row.restrictions?.length ? row.restrictions : (action === "verify" ? row.prior_restrictions : null);
+    setForm({ ...EMPTY, action, restrictions: (carried || []).join("\n"), expires_at: action === "reinstate" ? (row.expires_at || "").slice(0, 10) : "" });
+    setNotice(null);
+  };
+
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    setBusy(true); setNotice(null);
+    try {
+      await api.post(`${ROUTE}/${id}/decision`, decisionBody(form, row.revision));
+      toast.success("Decision saved.");
+      setForm(EMPTY);
+      await load();
+      onChanged();
+    } catch (error) {
+      if (privilegedSessionCode(error) === "step_up_required") {
+        setNotice("Enter your authenticator code in the box that opened, then press Save again. Nothing was saved yet.");
+      } else if (error?.response?.status === 409) {
+        // Changed since it was opened: what was typed answered the old record, so it goes and the new one shows.
+        setForm(EMPTY);
+        setNotice(detailOf(error, "This credential changed. Review it again."));
+        await load();
+      } else {
+        setNotice(detailOf(error, "The decision could not be saved."));
+      }
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  if (err) return <div className="p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-credential-load-error">{err}</div>;
+  if (!row) return <div className="p-4 text-[13px] text-equinesync-graphite/55">Loading...</div>;
+  const actions = ACTIONS[row.status] || [];
+  const checked = CHECKED.includes(form.action);
+  return (
+    <div className="p-4 bg-equinesync-frost space-y-4" data-testid={`admin-credential-review-${id}`}>
+      <div className="grid gap-3 sm:grid-cols-3">
+        <Fact label="Licensing authority">{row.issuer}</Fact>
+        <Fact label="Jurisdiction">{row.jurisdiction}</Fact>
+        <Fact label="Number">{row.license_number}</Fact>
+        <Fact label="Expiry the provider gave">{row.claimed_expires_at ? fmtDate(row.claimed_expires_at) : null}</Fact>
+        <Fact label="Verified expiry">{row.expires_at ? fmtDate(row.expires_at) : null}</Fact>
+        <Fact label="Restrictions">{(row.restrictions || []).join(", ")}</Fact>
+      </div>
+      {(row.renewal_of || []).length > 0 && (
+        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-renewal">
+          This renews an expired credential.{(row.prior_restrictions || []).length > 0 && ` Its restrictions (${row.prior_restrictions.join(", ")}) carry forward unless you change them.`}
+        </p>
+      )}
+      {(row.related || []).length > 0 && (
+        <p className="text-[12.5px] text-equinesync-graphite/75" data-testid="admin-credential-related">
+          Earlier records for this number: {row.related.map((r) => STATUS_LABEL[r.effective_status] || r.effective_status).join(", ")}
+        </p>
+      )}
+      {actions.length === 0 && <p className="text-[12.5px] text-equinesync-graphite/60">No further decisions can be made on this credential.</p>}
+      {actions.length > 0 && (
+        <div className="flex gap-2 flex-wrap">
+          {actions.map((action) => (
+            <button key={action} type="button" data-testid={`admin-credential-action-${action}`}
+              onClick={() => choose(action)}
+              className={`px-3 py-1.5 rounded-lg text-[12.5px] border ${form.action === action ? "bg-equinesync-graphite text-equinesync-frost border-equinesync-graphite" : "bg-white text-equinesync-graphite border-equinesync-graphite/20"}`}>
+              {ACTION_LABEL[action]}
+            </button>
+          ))}
+        </div>
+      )}
+      {form.action && (
+        <form onSubmit={submit} className="space-y-3 max-w-xl" data-testid="admin-credential-form">
+          {checked && <>
+            <label className={LABEL}>Where you checked, such as the authority's website (the provider sees this)
+              <input className={FIELD} maxLength={500} value={form.source} onChange={set("source")} />
+            </label>
+            <label className={LABEL}>Status the authority showed
+              <input className={FIELD} maxLength={200} value={form.authority_status_seen} onChange={set("authority_status_seen")} />
+            </label>
+            <label className="flex items-center gap-2 text-[12.5px] text-equinesync-graphite">
+              <input type="checkbox" checked={form.identity_match} onChange={set("identity_match")} />
+              The name on the record matches this provider
+            </label>
+            <label className={LABEL}>Expiry the authority showed
+              <input className={FIELD} type="date" disabled={form.no_expiry_confirmed} value={form.expires_at} onChange={set("expires_at")} />
+            </label>
+            <label className="flex items-center gap-2 text-[12.5px] text-equinesync-graphite">
+              <input type="checkbox" checked={form.no_expiry_confirmed} onChange={set("no_expiry_confirmed")} />
+              The authority shows no expiry
+            </label>
+            <label className={LABEL}>Evidence note (optional)
+              <textarea className={FIELD} rows={2} maxLength={2000} value={form.evidence_note} onChange={set("evidence_note")} />
+            </label>
+          </>}
+          {(checked || form.action === "restrict") && (
+            <label className={LABEL}>Restrictions, one per line. What's here replaces the list on record{checked ? " (leave empty for none)" : ""}
+              <textarea className={FIELD} rows={3} value={form.restrictions} onChange={set("restrictions")} />
+            </label>
+          )}
+          {!checked && (
+            <label className={LABEL}>Reason (the provider sees this)
+              <textarea className={FIELD} rows={2} maxLength={1000} value={form.reason} onChange={set("reason")} />
+            </label>
+          )}
+          <button type="submit" disabled={!ready(form) || busy} data-testid="admin-credential-save"
+            className="px-4 py-2 rounded-lg text-[13px] bg-equinesync-graphite text-equinesync-frost disabled:opacity-50">
+            {busy ? "Saving..." : "Save"}
+          </button>
+        </form>
+      )}
+      {notice && <p className="text-[12.5px] text-equinesync-graphite" role="status" data-testid="admin-credential-notice">{notice}</p>}
+    </div>
+  );
+}
+
+export default function AdminCredentials() {
+  const [status, setStatus] = useState(FILTERS[0][0]);
+  const [items, setItems] = useState(null);
+  const [off, setOff] = useState(false);
+  const [err, setErr] = useState(null);
+  const [open, setOpen] = useState(null);
+  const latest = useRef(0);   // only the newest read may fill the list: a slow one must not show under another filter
+
+  const load = useCallback(async () => {
+    const ticket = latest.current + 1;
+    latest.current = ticket;
+    setErr(null);
+    try {
+      const { data } = await api.get(ROUTE, { params: { status } });
+      if (ticket !== latest.current) return;
+      setItems(data.items || []); setOff(false);
+    } catch (error) {
+      if (ticket !== latest.current) return;
+      setItems(null);
+      if (error?.response?.status === 404) setOff(true);
+      else setErr(detailOf(error, "The credentials could not be loaded."));
+    }
+  }, [status]);
+  useEffect(() => { load(); }, [load]);
+  const newest = useRef(load);   // a decision that lands after a filter change reloads the current filter
+  newest.current = load;
+
+  return (
+    <div className="max-w-5xl" data-testid="admin-credentials">
+      <div className="mb-5">
+        <h1 className="font-display text-2xl text-equinesync-graphite">Credentials</h1>
+        <p className="text-[13px] text-equinesync-graphite/65 mt-1 max-w-2xl">
+          Check each provider credential by hand with the licensing authority and record what you saw. A provider's own claim never counts as verified.
+        </p>
+      </div>
+      {off && (
+        <div className="rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-credentials-off">
+          Credential review isn't switched on in this environment.
+        </div>
+      )}
+      {err && (
+        <div className="mb-4 rounded-lg border border-equinesync-graphite/15 bg-white p-4 text-[13px] text-equinesync-graphite/80" data-testid="admin-credentials-error">
+          {err}
+        </div>
+      )}
+      {!off && (
+        <>
+          <label className={`${LABEL} mb-3 max-w-xs`}>Show
+            <select className={FIELD} value={status} data-testid="admin-credentials-filter"
+              onChange={(event) => { setStatus(event.target.value); setOpen(null); setItems(null); }}>
+              {FILTERS.map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+          <div className="bg-white rounded-xl border border-equinesync-graphite/10 overflow-hidden">
+            {items && items.length === 0 && (
+              <div className="p-10 text-center text-[13px] text-equinesync-graphite/55" data-testid="admin-credentials-empty">Nothing here.</div>
+            )}
+            {(items || []).map((row) => (
+              <div key={row.id} className="border-b border-equinesync-graphite/5 last:border-b-0">
+                <button type="button" onClick={() => setOpen(open === row.id ? null : row.id)} data-testid={`admin-credential-row-${row.id}`}
+                  aria-expanded={open === row.id}
+                  className="w-full text-left px-4 py-3 hover:bg-equinesync-frost flex items-start justify-between gap-3 flex-wrap">
+                  <span className="min-w-0">
+                    <span className="block text-[13px] text-equinesync-graphite font-medium">{row.provider?.full_name || "Unknown provider"}</span>
+                    <span className="block text-[11.5px] text-equinesync-graphite/55 break-all">{row.provider?.email}</span>
+                  </span>
+                  <span className="min-w-0 text-[13px] text-equinesync-graphite/75">
+                    {row.credential_label} · {KIND_LABEL[row.kind] || row.kind}
+                    <span className="block text-[11.5px] text-equinesync-graphite/55">{STATUS_LABEL[row.effective_status] || row.effective_status} · sent {fmtDate(row.created_at)}</span>
+                  </span>
+                </button>
+                {open === row.id && <Review id={row.id} onChanged={() => newest.current()} />}
+              </div>
+            ))}
+          </div>
+        </>
+      )}
+    </div>
+  );
+}

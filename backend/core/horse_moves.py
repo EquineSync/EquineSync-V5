@@ -28,17 +28,19 @@ agrees. Nothing is copied: the old trainer keeps their own session notes.
 from __future__ import annotations
 
 import logging
+import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
 from core import transition_editor_commands as te
 
 from core import barn_joining, barn_scope
+from core import authorship
 from core.account_memberships import (MEMBERSHIP_STATUS_ACTIVE, MEMBERSHIP_STATUS_ENDED, SOURCE_USERS_MIRROR,
                                       backfill_account_memberships_from_users, upsert_invite_membership)
-from core.leasee_grants import is_owner_of
+from core.leasee_grants import may_write_as_owner, owner_guardians, refuse_a_minor
 
 logger = logging.getLogger(__name__)
 # Home roles whose account follows its last horse to the new barn.
@@ -49,9 +51,8 @@ KIND_TRAINER = "trainer"
 OPEN_STATUSES = ("awaiting_owner", "awaiting_destination", "awaiting_new_trainer", "awaiting_release")
 
 # Barn-specific details that do not describe the horse and are cleared when it
-# arrives somewhere new.
-_CLEARED_ON_ARRIVAL = ("stall", "turnout_group", "trainer_id", "trainer_user_id", "trainer_name", "rider_id", "rider_name",
-                       "removed_custodian_user_ids")
+# arrives somewhere new. An owner's removal of someone (FD-27) isn't one: it's about a person and goes with the horse.
+_CLEARED_ON_ARRIVAL = ("stall", "turnout_group", "turnout_schedule", "trainer_id", "trainer_user_id", "trainer_name", "rider_id", "rider_name")
 # What travels in each health record. Anything not named here stays behind.
 CARRIED_FIELDS: Dict[str, tuple] = {
     "medications": ("name", "dosage", "route", "frequency", "start_date", "end_date", "prescribing_vet", "notes", "times"),
@@ -128,6 +129,15 @@ async def _no_open_move(db, horse_id: str) -> None:
         raise HTTPException(409, "This horse already has a move waiting for an answer")
 
 
+async def _guardians_of(db, horse: Dict[str, Any]) -> Dict[str, List[str]]:
+    return {"owner_guardian_user_ids": await owner_guardians(db, _owner_user_ids(horse), horse.get("barn_id"))}
+
+
+def _owner_side(row: Dict[str, Any]) -> List[str]:
+    """The owners, and a minor owner's guardians, who act for them (founder C104). A write rechecks the link."""
+    return [*(row.get("owner_user_ids") or []), *(row.get("owner_guardian_user_ids") or [])]
+
+
 def _base(user, horse, kind: str, status: str, note: Optional[str]) -> Dict[str, Any]:
     now = _now()
     return {
@@ -145,7 +155,7 @@ def _base(user, horse, kind: str, status: str, note: Optional[str]) -> Dict[str,
 async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: str, note: Optional[str],
                               transfer_id: Optional[str] = None) -> Dict[str, Any]:
     horse = await _horse(db, horse_id)
-    owner = is_owner_of(user, horse)
+    owner = await may_write_as_owner(db, user, horse)
     if not owner and not _is_source_lead(user, horse):
         raise HTTPException(404, "Horse not found")
     if destination_barn_id == horse.get("barn_id"):
@@ -159,7 +169,7 @@ async def start_facility_move(db, user, *, horse_id: str, destination_barn_id: s
     # The owner agrees to every move of their horse. One with no account yet
     # cannot answer in the app, so the barn that holds their record acts.
     status = "awaiting_destination" if owner or not owner_account else "awaiting_owner"
-    row = {**_base(user, horse, KIND_FACILITY, status, note),
+    row = {**_base(user, horse, KIND_FACILITY, status, note), **await _guardians_of(db, horse),
            "destination_barn_id": destination_barn_id, "destination_barn_name": barn.get("name"),
            "owner_approved": bool(owner) or not owner_account}
     if transfer_id:
@@ -177,7 +187,7 @@ async def start_trainer_move(db, user, *, horse_id: str, new_trainer_user_id: st
     barn_id = horse.get("barn_id")
     current = _current_trainer_id(horse)
     role = barn_scope.role_of(user)
-    owner = is_owner_of(user, horse)
+    owner = await may_write_as_owner(db, user, horse)
     management = barn_scope.is_barn_management(user) and user.get("barn_id") == barn_id
     is_current = role == "trainer" and user.get("id") == current and user.get("barn_id") == barn_id
     asking = role == "trainer" and user.get("id") == new_trainer_user_id and user.get("barn_id") == barn_id
@@ -185,17 +195,17 @@ async def start_trainer_move(db, user, *, horse_id: str, new_trainer_user_id: st
         raise HTTPException(404, "Horse not found")
     if new_trainer_user_id == current:
         raise HTTPException(422, "That trainer already has this horse")
-    new_trainer = await db.users.find_one({"id": new_trainer_user_id, "barn_id": barn_id, "role": "trainer"},
-                                          {"_id": 0, "id": 1, "full_name": 1, "email": 1})
-    if not new_trainer:
+    from core.barn_members import members  # call time: harnesses stub core modules
+    if new_trainer_user_id not in await members(db, barn_id, ("trainer",), only=[new_trainer_user_id]):
         raise HTTPException(404, "That trainer was not found at this horse's barn")
+    new_trainer = await db.users.find_one({"id": new_trainer_user_id}, {"_id": 0, "id": 1, "full_name": 1, "email": 1})
     await _no_open_move(db, horse_id)
     # The new trainer asking needs the current trainer (or management) to
     # release the horse. Anyone else naming a new trainer needs that trainer
     # to accept.
     status = "awaiting_release" if asking and not (owner or management) else "awaiting_new_trainer"
     old = await db.users.find_one({"id": current}, {"_id": 0, "full_name": 1, "email": 1}) if current else None
-    row = {**_base(user, horse, KIND_TRAINER, status, note),
+    row = {**_base(user, horse, KIND_TRAINER, status, note), **await _guardians_of(db, horse),
            "from_trainer_user_id": current, "from_trainer_name": _name(old),
            "to_trainer_user_id": new_trainer_user_id, "to_trainer_name": _name(new_trainer)}
     await te.reserve_creation(db, 'horse_open_move_claims', horse_id, row['id'], COLLECTION, {'completed','declined','cancelled'})
@@ -209,10 +219,11 @@ async def trainers_for_horse(db, user, horse_id: str) -> List[Dict[str, Any]]:
     """The trainers at this horse's barn, for whoever may start a trainer move."""
     horse = await _horse(db, horse_id)
     here = user.get("barn_id") == horse.get("barn_id")
-    if not (is_owner_of(user, horse) or (here and barn_scope.is_barn_lead(user))):
+    if not (await may_write_as_owner(db, user, horse) or (here and barn_scope.is_barn_lead(user))):
         raise HTTPException(404, "Horse not found")
-    rows = await db.users.find({"barn_id": horse.get("barn_id"), "role": "trainer"},
-                               {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(300)
+    from core.barn_members import member_ids  # call time: harnesses stub core modules
+    trainer_ids = await member_ids(db, horse.get("barn_id"), ("trainer",))
+    rows = await db.users.find({"id": {"$in": trainer_ids}}, {"_id": 0, "id": 1, "full_name": 1, "email": 1}).to_list(None)
     current = _current_trainer_id(horse)
     return [{"id": r["id"], "full_name": _name(r), "current": r["id"] == current} for r in rows if r.get("id")]
 
@@ -222,7 +233,7 @@ async def trainers_for_horse(db, user, horse_id: str) -> List[Dict[str, Any]]:
 def _may_answer(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     uid, status = user.get("id"), row.get("status")
     if status == "awaiting_owner":
-        return uid in (row.get("owner_user_ids") or [])
+        return uid in _owner_side(row)
     if status == "awaiting_destination":
         return barn_scope.is_barn_lead(user) and user.get("barn_id") == row.get("destination_barn_id")
     if status == "awaiting_new_trainer":
@@ -236,14 +247,24 @@ def _may_answer(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
 def _is_party(user: Dict[str, Any], row: Dict[str, Any]) -> bool:
     uid = user.get("id")
     if uid in ([row.get("initiated_by_user_id"), row.get("from_trainer_user_id"), row.get("to_trainer_user_id")]
-               + list(row.get("owner_user_ids") or [])):
+               + _owner_side(row)):
         return True
     return barn_scope.is_barn_lead(user) and user.get("barn_id") in (row.get("source_barn_id"), row.get("destination_barn_id"))
 
 
+async def _guardian_stands(db, user, row: Dict[str, Any]) -> bool:
+    """A move carries the guardians it started with, for sync reads. The link is read live, so one that has ended, or a
+    minor who has come of age, leaves their guardian seeing and doing nothing."""
+    uid = user.get("id")
+    if uid not in (row.get("owner_guardian_user_ids") or []) or uid in (row.get("owner_user_ids") or []) or barn_scope.is_barn_lead(user):
+        return True
+    horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+    return bool(horse) and await may_write_as_owner(db, user, horse)
+
+
 async def _load(db, user, move_id: str) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({"id": move_id}, {"_id": 0})
-    if not row or not _is_party(user, row):
+    if not row or not _is_party(user, row) or not await _guardian_stands(db, user, row):
         raise HTTPException(404, "Move not found")
     if row.get('editor_effect_request_id') and row['editor_effect_request_id'] != te.CURRENT.get():
         raise HTTPException(409, 'A previous move action needs a verified outcome.')
@@ -281,7 +302,7 @@ def view(user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
     out = {k: v for k, v in row.items() if k != "history"}
     out["can_answer"] = _may_answer(user, row)
     out["can_cancel"] = row.get("status") in OPEN_STATUSES and (
-        user.get("id") == row.get("initiated_by_user_id") or user.get("id") in (row.get("owner_user_ids") or []))
+        user.get("id") == row.get("initiated_by_user_id") or user.get("id") in _owner_side(row))
     out["can_delete_own_training"] = _may_delete_own_training(user, row)
     out["can_delete_retained"] = bool(
         row.get("kind") == KIND_FACILITY and row.get("status") == "completed" and not row.get("retained_deleted_at")
@@ -291,12 +312,12 @@ def view(user: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
 
 async def list_for(db, user) -> List[Dict[str, Any]]:
     uid = user.get("id")
-    clauses: List[Dict[str, Any]] = [{"initiated_by_user_id": uid}, {"owner_user_ids": uid},
+    clauses: List[Dict[str, Any]] = [{"initiated_by_user_id": uid}, {"owner_user_ids": uid}, {"owner_guardian_user_ids": uid},
                                      {"from_trainer_user_id": uid}, {"to_trainer_user_id": uid}]
     if barn_scope.is_barn_lead(user):
         clauses += [{"source_barn_id": user.get("barn_id")}, {"destination_barn_id": user.get("barn_id")}]
     rows = await db[COLLECTION].find({"$or": clauses}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return [view(user, r) for r in rows]
+    return [view(user, r) for r in rows if await _guardian_stands(db, user, r)]
 
 
 # ---- answering ---------------------------------------------------------------
@@ -305,22 +326,27 @@ async def cancel(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
     if not view(user, row)["can_cancel"]:
         raise HTTPException(403, "Only the person who started the move, or the owner, can cancel it")
+    if not barn_scope.is_barn_lead(user):
+        await refuse_a_minor(db, user, row.get("source_barn_id"))
     return view(user, await _save(db, row, user, "cancelled", {"status": "cancelled"}))
+
+
+async def _refuse_unless_it_can_answer(db, user, row: Dict[str, Any]) -> None:
+    if not _may_answer(user, row):
+        raise HTTPException(403, "This move is not waiting on you")
+    if row['status']=='awaiting_owner' and not await may_write_as_owner(db, user, await _horse(db,row['horse_id'])):
+        raise HTTPException(403, 'Only a current owner can answer this horse move.')
 
 
 async def decline(db, user, move_id: str, reason: Optional[str]) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
-    if not _may_answer(user, row):
-        raise HTTPException(403, "This move is not waiting on you")
+    await _refuse_unless_it_can_answer(db, user, row)
     return view(user, await _save(db, row, user, "declined", {"status": "declined", "decline_reason": (reason or "").strip()[:500] or None}))
 
 
 async def approve(db, user, move_id: str) -> Dict[str, Any]:
     row = await _load(db, user, move_id)
-    if not _may_answer(user, row):
-        raise HTTPException(403, "This move is not waiting on you")
-    if row['status']=='awaiting_owner' and not is_owner_of(user, await _horse(db,row['horse_id'])):
-        raise HTTPException(403, 'Only a current owner can approve this horse move.')
+    await _refuse_unless_it_can_answer(db, user, row)
     if row.get("kind") == KIND_FACILITY and row["status"] == "awaiting_destination":
         # Before the editor claim, so a held move is not left awaiting a verified outcome.
         await require_schedule_releasable(db, row["horse_id"], row.get("source_barn_id"))
@@ -383,6 +409,173 @@ async def _release_schedule(db, horse_id: str, barn_id: str, now: str) -> Dict[s
     return summary
 
 
+async def carry_health_history(db, horse_id: str, source: str, destination: str, *, now: str,
+                               stamp: Dict[str, Any]) -> Dict[str, int]:
+    """A cleaned copy of the horse's health records for the barn it arrives at, with only what travels
+    (``CARRIED_FIELDS``); the originals stay with the old barn. Shared by a facility move and a sale to another barn.
+    ``stamp`` names what carried them (the move or the transfer)."""
+    carried: Dict[str, int] = {}
+    for name, fields in CARRIED_FIELDS.items():
+        rows = await db[name].find({"horse_id": horse_id, "barn_id": source}, {"_id": 0}).to_list(5000)
+        copied = 0
+        for old in rows:
+            # Each copy remembers the record it began as, so a barn never
+            # receives a record it already holds: a horse that goes away and
+            # comes back does not arrive with its history twice.
+            origin = old.get("carried_origin_id") or old.get("id")
+            if origin and await db[name].find_one(
+                    {"horse_id": horse_id, "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
+                    {"_id": 0, "id": 1}):
+                continue
+            new = {k: old[k] for k in fields if k in old}
+            new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse_id, "barn_id": destination,
+                        "created_at": old.get("created_at") or now, **stamp, "carried_at": now, "carried_origin_id": origin})
+            # 14d: the copy goes without its author; the owner still reads who recorded it (core/authorship.py). Kept
+            # first, so a copy is never left without it: a repeat keeps the first.
+            await authorship.keep_for_the_owner(db, name, horse_id, origin, old, now=now)
+            await db[name].insert_one(new)
+            copied += 1
+        carried[name] = copied
+    return carried
+
+
+SALE_REQUESTS = "horse_transfer_requests"  # routes.horse_transfers.TRANSFER_REQUEST_COLLECTION
+ARRIVAL_CLAIM_MINUTES = 10
+
+
+async def arrive_after_sale(db, transfer_id: str, horse_id: str, source: str, destination: str, now: str) -> bool:
+    """A sale to another barn carries what a move carries: the health history's cleaned copies (the originals stay)
+    and the equipment. One pass at a time claims it, so overlapping passes don't copy twice; a failed pass hands its
+    claim back; a claim left by a pass that died is taken over after ten minutes. False when another pass holds it."""
+    claimed_at_dt = datetime.now(timezone.utc)   # the claim's own time, never a caller's: a long sweep's claims stay fresh
+    claimed_at = claimed_at_dt.isoformat()
+    stale = (claimed_at_dt - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
+    claimed = await db[SALE_REQUESTS].update_one(
+        {"id": transfer_id, "$or": [{"arrival": "due"}, {"arrival": "carrying", "arrival_claimed_at": {"$lt": stale}}]},
+        {"$set": {"arrival": "carrying", "arrival_claimed_at": claimed_at}})
+    if not claimed.modified_count:
+        return False
+    try:
+        await carry_health_history(db, horse_id, source, destination, now=now, stamp={"carried_from_transfer_id": transfer_id})
+        await db.horse_equipment.update_many({"horse_id": horse_id, "barn_id": source, "status": {"$ne": "retired"}},
+                                             {"$set": {"barn_id": destination, "updated_at": now}})
+    except Exception:
+        await db[SALE_REQUESTS].update_one(
+            {"id": transfer_id, "arrival": "carrying", "arrival_claimed_at": claimed_at}, {"$set": {"arrival": "due"}})
+        raise
+    await db[SALE_REQUESTS].update_one({"id": transfer_id}, {"$set": {"arrival": "done", "arrival_done_at": now}})
+    return True
+
+
+async def sweep_sale_arrivals(db, *, limit: int = 50, settle_minutes: int = 2) -> Dict[str, int]:
+    """Finishes the arrivals a failure cut short, with nobody watching (the buyer can't retry: an accepted transfer
+    has no Accept button). The history and equipment go from the barn the horse was sold from to the barn it is in
+    now, so a horse moved or sold on meanwhile still gets them (a copy is never made twice: carry_health_history
+    skips what that barn already holds); a horse back at that barn needs nothing. An acceptance that never rewrote
+    its horse (no later owner change of any kind) is held as stalled and reported, never closed quietly. A just-accepted transfer
+    is left a moment, so the sweep never reads a horse the acceptance hasn't rewritten yet."""
+    now_dt = datetime.now(timezone.utc)
+    stale = (now_dt - timedelta(minutes=ARRIVAL_CLAIM_MINUTES)).isoformat()
+    settled = (now_dt - timedelta(minutes=settle_minutes)).isoformat()
+    counts = {"arrived": 0, "closed": 0, "stalled": 0, "failed": 0}
+    rows = await db[SALE_REQUESTS].find(
+        {"status": "accepted", "accepted_at": {"$lt": settled},
+         "$or": [{"arrival": "due"}, {"arrival": "carrying", "arrival_claimed_at": {"$lt": stale}}]},
+        {"_id": 0, "id": 1, "horse_id": 1, "arrived_from_barn_id": 1, "destination_barn_id": 1, "accepted_at": 1}
+    ).sort("accepted_at", 1).to_list(limit)
+    for row in rows:
+        now = datetime.now(timezone.utc).isoformat()
+        source = row.get("arrived_from_barn_id")
+        horse = await db.horses.find_one({"id": row.get("horse_id")},
+                                         {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1, "ownership_transfer_last_at": 1})
+        if not horse or not source:
+            logger.warning("Sale %s: no horse or source barn to carry from; arrival closed", row["id"])
+            await _close_arrival(db, row["id"], "closed", now)
+            counts["closed"] += 1
+            continue
+        # The acceptance stamps the horse with this sale's id and time; a later ownership change of any kind (another
+        # sale, a management transfer) stamps a later time. Neither means the acceptance never rewrote the horse.
+        if horse.get("ownership_transfer_last_id") != row["id"] and (horse.get("ownership_transfer_last_at") or "") < (row.get("accepted_at") or ""):
+            logger.warning("Sale %s: accepted but its horse was never rewritten; arrival held for review", row["id"])
+            await _close_arrival(db, row["id"], "stalled", now)
+            counts["stalled"] += 1
+            continue
+        here = horse.get("barn_id")
+        if not here or here == source:
+            await _close_arrival(db, row["id"], "closed", now)   # back where its history is: nothing to carry
+            counts["closed"] += 1
+            continue
+        try:
+            if await arrive_after_sale(db, row["id"], row["horse_id"], source, here, now):
+                counts["arrived"] += 1
+                logger.info("Sale %s: carried the horse's history from %s to %s", row["id"], source, here)
+        except Exception:
+            logger.exception("Sale %s: carrying the horse's history to its new barn failed; the next sweep retries", row["id"])
+            counts["failed"] += 1
+    return counts
+
+
+async def _close_arrival(db, transfer_id: str, state: str, now: str) -> None:
+    await db[SALE_REQUESTS].update_one({"id": transfer_id, "arrival": {"$in": ["due", "carrying"]}},
+                                       {"$set": {"arrival": state, "arrival_done_at": now}})
+
+
+LEGACY_SALE_CARRY_ENV = "HLC_LEGACY_SALE_CARRY"
+
+
+def legacy_sale_carry_on(env: Optional[Dict[str, str]] = None) -> bool:
+    return (os.environ if env is None else env).get(LEGACY_SALE_CARRY_ENV, "").strip().lower() in ("1", "true", "yes")
+
+
+async def mark_legacy_sale_arrivals(db, *, mark: bool, limit: int = 5000) -> Dict[str, Any]:
+    """Sales to another barn accepted before #1219 moved only the equipment: the history stayed with the old barn,
+    which the new barn no longer reads. With ``mark`` (HLC_LEGACY_SALE_CARRY on) each such sale is marked due once,
+    and the sale-arrival sweep carries its history over; without it, a read-only count. A sale qualifies while it's
+    accepted, wasn't staged (a staged sale's move carries), has a different source and destination, and its horse is
+    still at the destination with this as its latest transfer. A sale already marked or arrived is never touched."""
+    rows = await db[SALE_REQUESTS].find(
+        {"status": "accepted", "arrival": {"$exists": False}, "continuity": {"$exists": False},
+         "source_barn_id": {"$nin": [None, ""]}, "destination_barn_id": {"$nin": [None, ""]},
+         "$expr": {"$ne": ["$source_barn_id", "$destination_barn_id"]}},
+        {"_id": 0, "id": 1, "horse_id": 1, "source_barn_id": 1, "destination_barn_id": 1, "created_at": 1, "accepted_at": 1}
+    ).sort("accepted_at", 1).to_list(limit)
+    eligible, moved_during_sale = [], []
+    for row in rows:
+        horse = await db.horses.find_one({"id": row.get("horse_id")},
+                                         {"_id": 0, "barn_id": 1, "ownership_transfer_last_id": 1, "ownership_transfer_last_at": 1})
+        # Still at the barn it was sold to. A later owner change there (a resale, a management transfer) stamps a
+        # later time and leaves the history this sale should have carried, as in the sweep.
+        rewrote = horse and (horse.get("ownership_transfer_last_id") == row.get("id")
+                             or (horse.get("ownership_transfer_last_at") or "") >= (row.get("accepted_at") or "~"))
+        if not (rewrote and horse.get("barn_id") == row["destination_barn_id"]):
+            continue
+        # A facility move while the sale was open changed the barn the horse left from, which this old row can't tell:
+        # reported for a person, never carried from the wrong barn.
+        if row.get("created_at") and row.get("accepted_at") and await db[COLLECTION].find_one(
+                {"horse_id": row["horse_id"], "kind": KIND_FACILITY, "status": "completed",
+                 "completed_at": {"$gte": row["created_at"], "$lte": row["accepted_at"]}}, {"_id": 0, "id": 1}):
+            moved_during_sale.append(row["id"])
+            continue
+        eligible.append(row)
+    marked: List[str] = []
+    if mark:
+        now = datetime.now(timezone.utc).isoformat()
+        for row in eligible:
+            done = await db[SALE_REQUESTS].update_one(
+                {"id": row["id"], "arrival": {"$exists": False}},
+                {"$set": {"arrival": "due", "arrived_from_barn_id": row["source_barn_id"], "legacy_carry_marked_at": now}})
+            if done.modified_count:
+                marked.append(row["id"])
+        logger.info("Legacy sale carry: %d sale(s) marked for the arrival sweep: %s", len(marked), ", ".join(marked) or "none")
+    else:
+        logger.info("Legacy sale carry is off (%s): %d sale(s) would be marked; nothing changed",
+                    LEGACY_SALE_CARRY_ENV, len(eligible))
+    if moved_during_sale:
+        logger.warning("Legacy sale carry: %d sale(s) left for a person (the horse moved barns while the sale was open): %s",
+                       len(moved_during_sale), ", ".join(moved_during_sale))
+    return {"eligible": len(eligible), "marked": marked, "moved_during_sale": moved_during_sale}
+
+
 async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     horse = await _horse(db, row["horse_id"])
     source, destination = row["source_barn_id"], row["destination_barn_id"]
@@ -395,26 +588,7 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     if te.CURRENT.get():await te.update_one(db, 'horses', {'id':horse['id']}, {'$set': {'move_in_progress_id':row['id']}})
 
     # 1. Health history: a cleaned copy for the new barn; the originals stay.
-    carried: Dict[str, int] = {}
-    for name, fields in CARRIED_FIELDS.items():
-        rows = await db[name].find({"horse_id": horse["id"], "barn_id": source}, {"_id": 0}).to_list(5000)
-        copied = 0
-        for old in rows:
-            # Each copy remembers the record it began as, so a barn never
-            # receives a record it already holds: a horse that goes away and
-            # comes back does not arrive with its history twice.
-            origin = old.get("carried_origin_id") or old.get("id")
-            if origin and await db[name].find_one(
-                    {"horse_id": horse["id"], "barn_id": destination, "$or": [{"id": origin}, {"carried_origin_id": origin}]},
-                    {"_id": 0, "id": 1}):
-                continue
-            new = {k: old[k] for k in fields if k in old}
-            new.update({"id": f"{name[:3]}_{uuid.uuid4().hex[:24]}", "horse_id": horse["id"], "barn_id": destination,
-                        "created_at": old.get("created_at") or now, "carried_from_move_id": row["id"], "carried_at": now,
-                        "carried_origin_id": origin})
-            await db[name].insert_one(new)
-            copied += 1
-        carried[name] = copied
+    carried = await carry_health_history(db, horse["id"], source, destination, now=now, stamp={"carried_from_move_id": row["id"]})
 
     # 2. The horse, its passport and its equipment go; barn details are cleared.
     horse_update: Dict[str, Any] = {"barn_id": destination, "moved_from_barn_id": source, "moved_at": now, "move_id": row["id"]}
@@ -422,6 +596,8 @@ async def _complete_facility(db, user, row: Dict[str, Any]) -> Dict[str, Any]:
     if barn_scope.role_of(user) == "trainer":
         horse_update.update({"trainer_id": user.get("id"), "trainer_name": _name(user)})
     await te.update_one(db, "horses", {"id": horse["id"], **({"barn_id": source, "move_in_progress_id": row["id"]} if te.CURRENT.get() else {})}, {"$set": horse_update, "$unset": {"move_in_progress_id": ""}})
+    from core import care_ledger_turnout  # Care: the old barn's "Care Ledger had" notes stay behind
+    await care_ledger_turnout.horse_moved(db, horse["id"])
     schedule_release = await _release_schedule(db, horse["id"], source, now)
     await db.horse_passports.update_many({"horse_id": horse["id"], "barn_id": source}, {"$set": {"barn_id": destination}})
     await db.horse_equipment.update_many({"horse_id": horse["id"], "barn_id": source, "status": {"$ne": "retired"}},
@@ -490,7 +666,8 @@ def _owned_by_clause(user_id: str) -> Dict[str, Any]:
 def _in_barn(barn_id: str) -> Dict[str, Any]:
     """A membership row of this barn. account_id only counts when the row has
     no barn_id: a row whose barn_id was corrected (F-30-10) belongs to that barn."""
-    return {"$or": [{"barn_id": barn_id}, {"barn_id": None, "account_id": barn_id}]}
+    from core.barn_members import placed_at  # call time: harnesses stub core modules
+    return placed_at(barn_id)
 
 
 async def _is_staff_at(db, person: Dict[str, Any], barn_id: str) -> bool:
@@ -555,7 +732,8 @@ async def _notify_left_barn(db, user_id: str, row: Dict[str, Any], source: str, 
         title = f"You are no longer a member of {name}"
         summary = (f"Your last horse at {name} has moved, so your membership there has ended. "
                    f"{name} can invite you again if you need to rejoin.")
-    await db.notifications.insert_one({
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, {
         "id": str(uuid.uuid4()), "user_id": user_id, "event_id": row["id"], "event_type": "barn_membership_ended",
         "category": "horse_move", "title": title, "summary": summary,
         "task_id": None, "subject_horse_ids": [row.get("horse_id")] if row.get("horse_id") else [],

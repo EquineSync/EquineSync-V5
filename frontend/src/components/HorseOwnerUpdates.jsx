@@ -7,6 +7,7 @@ import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import useOwnerUpdateRecoveryContexts from "../hooks/useOwnerUpdateRecoveryContexts";
 import { OwnerUpdateEditor } from "./OwnerUpdateEditors";
+import CitedSummary, { useSummaryOffered } from "./CitedSummary";
 
 /**
  * Phase 7C-2 — staff composer for Owner Updates, scoped to one horse.
@@ -39,6 +40,9 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
   const retained = useOwnerUpdateRecoveryContexts("owner_update_edit", horseId);
   const [busyId, setBusyId] = useState(null);
   const [editing, setEditing] = useState({});
+  // FF-38-R011 T3: an owner update drafted from this week's shared training, for trainers.
+  const draftOffered = useSummaryOffered("owner-update", user?.role === "trainer");
+  const [seed, setSeed] = useState(null);
 
   const load = useCallback(() => {
     const version = generation.current;
@@ -76,22 +80,28 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
           </div>
           <div>
             <h3 className="font-display text-xl text-equine-ivory">New owner update</h3>
-            <div className="text-[12px] text-equine-platinum/60">
+            <div className="text-[12px] text-equine-inkMuted">
               A note for this horse&apos;s owner. Drafts stay private until published.
             </div>
           </div>
         </div>
-        <OwnerUpdateEditor horseId={horseId} onSuccess={() => { toast.success("Draft saved."); load(); }} />
+        {draftOffered && (
+          <div className="mb-4">
+            <CitedSummary kind="owner-update" subject={horseId} prepareLabel="Draft from this week's shared training"
+              useLabel="Use as the update text" onUse={(body) => setSeed({ body, at: Date.now() })} />
+          </div>
+        )}
+        <OwnerUpdateEditor horseId={horseId} seed={seed} onSuccess={() => { setSeed(null); toast.success("Draft saved."); load(); }} />
       </Card>
 
       {retained.error && <p role="alert" className="text-sm mb-3">{retained.error}</p>}
       {retained.items.map(u => <Card key={`retained:${u.id}:${u.updated_at}`} className="mb-3"><h3>Unfinished update confirmation</h3><OwnerUpdateEditor horseId={horseId} update={u} openInitially onSuccess={() => { retained.remove(u.id); load(); }} /></Card>)}
       {/* ───── List ───── */}
       {items === null && (
-        <div className="py-8 text-center text-equine-platinum/50 text-[13px]">Loading updates…</div>
+        <div className="py-8 text-center text-equine-inkMuted text-[13px]">Loading updates…</div>
       )}
       {items !== null && items.length === 0 && (
-        <div className="py-8 text-center text-equine-platinum/50 text-[13px]" data-testid="updates-empty">
+        <div className="py-8 text-center text-equine-inkMuted text-[13px]" data-testid="updates-empty">
           No updates yet for this horse.
         </div>
       )}
@@ -105,10 +115,10 @@ function HorseOwnerUpdatesWorkspace({ horseId, user }) {
                   <StatusPill tone={STATUS_TONE[u.status] || "neutral"}>
                     {u.status === "pending_review" ? "awaiting review" : u.status}
                   </StatusPill>
-                  <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-platinum/70 capitalize">{u.kind}</span>
-                  <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-platinum/70">{u.visibility.replace("_", " ")}</span>
+                  <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted capitalize">{u.kind}</span>
+                  <span className="text-[10px] uppercase tracking-[0.18em] px-2 py-0.5 rounded-full bg-equine-soft border border-equine-steel/30 text-equine-inkMuted">{u.visibility.replace("_", " ")}</span>
                   {u.sensitive && <span className="text-[10px] uppercase tracking-[0.18em] text-equine-lilac/80">sensitive</span>}
-                  <span className="ml-auto text-[11px] text-equine-platinum/40">{fmtDate(u.created_at)}</span>
+                  <span className="ml-auto text-[11px] text-equine-inkMuted">{fmtDate(u.created_at)}</span>
                 </div>
 
                 <p className="text-[13.5px] leading-relaxed whitespace-pre-line">{u.body}</p>
@@ -144,7 +154,7 @@ const RowBtn = ({ testid, onClick, icon: Icon, label, busy, primary }) => (
     className={`inline-flex items-center gap-1.5 !py-1.5 !px-3 text-[12.5px] rounded-lg transition-colors disabled:opacity-50 ${
       primary
         ? "btn-primary"
-        : "border border-equine-steel/40 text-equine-platinum/80 hover:text-equine-ivory hover:border-equine-lilac"
+        : "border border-equine-steel/40 text-equine-inkMuted hover:text-equine-ivory hover:border-equine-lilac"
     }`}
   >
     {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Icon className="w-3.5 h-3.5" />} {label}

@@ -21,9 +21,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
+from core import provider_visit_requests as vr
 from core import provider_visits as pv
 from core.horse_ledger_grants import is_removed_custodian
-from core.leasee_grants import is_owner_of
 from core.provider_lessee_reads import is_active_lessee
 from core.permissions import require_permission
 from core.provider_access import is_provider_user
@@ -104,6 +104,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await pv.reschedule(db, user, visit_id, timing=body.timing, reason=body.reason,
                                   expected_revision=body.expected_revision)
         await _audit("rescheduled", user, request, row, mode=row["timing"]["mode"])
+        await vr.visit_changed(db, row, "rescheduled")   # a barn's group visit: the owner side is told
         return await pv.view(db, row)
 
     @router.post("/service-provider/visits/{visit_id}/cancel", dependencies=gated)
@@ -111,6 +112,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await _provider(user, request, visit_id)
         row = await pv.cancel(db, user, visit_id, reason=body.reason, expected_revision=body.expected_revision)
         await _audit("cancelled", user, request, row)
+        await vr.visit_changed(db, row, "cancelled")
         return await pv.view(db, row)
 
     @router.post("/service-provider/visits/{visit_id}/results", dependencies=gated)
@@ -125,6 +127,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if created:
             await _audit("result_recorded", user, request, row, horse_id=body.horse_id, outcome=body.outcome,
                          correction=body.corrects_version is not None)
+        # FF-46-R008 (PROVIDER_FEATURES=service_closure): a completion goes into the care ledger; a replay
+        # repeats it safely, so a retried write heals a ledger write that did not happen.
+        from core import provider_service_closure
+        await provider_service_closure.sync_ledger(db, row, body.horse_id, user=user, request=request)
         return await pv.view(db, row)
 
     @router.get("/horses/{horse_id}/provider-visits", dependencies=gated)
@@ -132,7 +138,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if is_provider_user(user):
             raise HTTPException(403, "Providers read their visits through /service-provider/visits")
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
-        owner = bool(horse and is_owner_of(user, horse))
+        # The owner side reads as an owner (founder, 31 Oct 2026 15:21Z: everything about the care of an owner's
+        # horse is visible to the owner): a direct owner, an owner named through a linked owner record, or a
+        # minor owner's verified guardian, the same scope Care's reads use. Management access is unchanged.
+        from core.care_item_instructions import speaks_for_horse
+        owner = bool(horse) and await speaks_for_horse(db, user, horse, horse.get("barn_id") or "")
         # Founder decision 27 Oct 2026 ("All three"): an active leasee reads, read-only, the visits made in the
         # horse's current barn (barn-scoped like the FD-08 lessee reads; the owner sees every barn's).
         lessee = not owner and bool(horse) and not is_removed_custodian(user, horse) \
@@ -142,6 +152,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not horse or horse.get("barn_id") != resolve_barn_id(user) or is_removed_custodian(user, horse):
                 raise HTTPException(404, "Horse not found")
             require_permission(user, HEALTH_READ)
-        return {"items": await pv.for_horse(db, horse, owner=owner)}
+        # What the provider typed is for the owner side and an active leasee (founder Q2, 31 Oct 2026): barn
+        # management reads each result's structured rest, not the typed words (13:10Z; lead decision 31 Oct).
+        items = await pv.for_horse(db, horse, owner=owner, provider_words=owner or lessee)
+        if owner:
+            from core import provider_word_sharing as ws   # imports core.provider_visits
+            await ws.owner_choices(db, user, horse, items)
+        return {"items": items}
 
     return router

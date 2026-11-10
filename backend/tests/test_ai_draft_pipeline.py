@@ -32,6 +32,14 @@ class InsertResult:
         self.inserted_id = inserted_id
 
 
+def _field_matches(row, key, value):
+    if isinstance(value, dict) and set(value) == {"$exists"}:
+        return (key in row) == value["$exists"]
+    if isinstance(value, dict) and set(value) == {"$in"}:
+        return row.get(key) in value["$in"]
+    return row.get(key) == value
+
+
 class FakeCollection:
     def __init__(self):
         self.rows = []
@@ -44,7 +52,7 @@ class FakeCollection:
     async def find_one(self, query, projection=None, **kwargs):
         for row in self.rows:
             # Same {"$exists": bool} rule as find() below.
-            if all((k in row) == v["$exists"] if isinstance(v, dict) and set(v) == {"$exists"} else row.get(k) == v for k, v in query.items()):
+            if all(_field_matches(row, k, v) for k, v in query.items()):
                 out = dict(row)
                 if projection:
                     for key, include in projection.items():
@@ -70,7 +78,7 @@ class FakeCollection:
     def find(self, query, projection=None, **kwargs):
         matches = []
         for row in self.rows:
-            if all((k in row) == v["$exists"] if isinstance(v, dict) and set(v) == {"$exists"} else row.get(k) == v for k, v in query.items()):
+            if all(_field_matches(row, k, v) for k, v in query.items()):
                 out = dict(row)
                 if projection:
                     for key, include in projection.items():
@@ -78,6 +86,10 @@ class FakeCollection:
                             out.pop(key, None)
                 matches.append(out)
         return FakeCursor(matches)
+
+    async def count_documents(self, query, **kwargs):
+        # Young-rider name withholding counts the barn's riders before reading them.
+        return len(self.find(query).rows)
 
 
 class FakeCursor:
@@ -135,6 +147,13 @@ class FakeDb(dict):
         if name not in self:
             self[name] = FakeCollection()
         return dict.__getitem__(self, name)
+
+    def __getattr__(self, name):
+        # db.riders as well as db["riders"], as Motor allows (young-rider name withholding reads riders). Only
+        # riders: a wider rule would turn every getattr(db, x, None) probe into a collection.
+        if name != "riders":
+            raise AttributeError(name)
+        return self[name]
 
 
 class FakeStorage:

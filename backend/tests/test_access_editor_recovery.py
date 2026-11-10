@@ -10,7 +10,8 @@ from routes import barn_grants, delegations, student_guardians, minor_contact_re
 async def access_seed(db):
     await seed(db)
     for uid,role in [('manager','barn_manager'),('trainer','trainer'),('owner','horse_owner'),('parent','parent'),('teen','rider'),('vet','veterinarian'),('rider','rider')]:
-        await db.users.insert_one({'id':uid,'barn_id':'barn','role':role,'full_name':'Synthetic '+uid,'email':uid+'@example.test','account_status':'active'})
+        # 'rider' is an adult; an unknown-age rider is told only through guardians (FF-07-R008).
+        await db.users.insert_one({'id':uid,'barn_id':'barn','role':role,'full_name':'Synthetic '+uid,'email':uid+'@example.test','account_status':'active',**({'minor_status':'adult'} if uid=='rider' else {})})
     await db.student_profiles.insert_one({'id':'student','barn_id':'barn','birthdate':'2011-05-01','minor_status':'minor_13_17','status':'lesson_ready','user_id':'teen','full_name':'Synthetic teen'})
     await db.guardian_links.insert_one({'id':'guardian','barn_id':'barn','student_profile_id':'student','guardian_user_id':'parent','status':'active','relationship':'parent','version':1})
     await db.safeguarding_reports.insert_one({'id':'report','barn_id':'barn','about_user_id':'trainer','reported_by_user_id':'owner','details':'Synthetic protected concern','status':'open'})
@@ -24,6 +25,14 @@ def access_app(db,user):
     app.include_router(minor_contact_restrictions.build_router(db=db,get_current_user=get_user,new_id=lambda:uuid4().hex))
     app.include_router(student_guardians.build_router(db=db,get_current_user=get_user,mailer_send=mailer_send,base_url_from_request=lambda r:'http://test',new_id=lambda:uuid4().hex))
     return app
+
+
+async def _reviewed(client,prefix,name,action,subject,data):
+    """FF-07-R003: a ledger share is issued with a purpose and the version of its review."""
+    if name!='access_ledger' or action!='create':return data
+    data={'purpose':'Synthetic share purpose',**data}
+    r=await client.post(f'{prefix}/horses/{subject}/ledger-access/review',json=data)
+    return {**data,'projection_version':r.json().get('projection_version')} if r.status_code==200 else data
 
 
 CASES=[
@@ -75,7 +84,7 @@ def test_access_explicit_commands_safe_receipts_no_replay(_require_mongo,name,ac
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(db,user)),base_url='http://test') as client:
         adapter='care_editor_'+name
         source=await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject});assert source.status_code==200,source.text
-        body={'request_id':'access-explicit-command','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':data}
+        body={'request_id':'access-explicit-command','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':await _reviewed(client,prefix,name,action,subject,data)}
         path=prefix+'/editor-commands/'+adapter+'/'+action
         response=await client.post(path,json=body);assert response.status_code==200,response.text
         assert response.json()['state']=='completed',response.text
@@ -104,7 +113,7 @@ def test_access_grant_race_cannot_activate_a_stale_grant(_require_mongo):
         def __getattr__(self,key):return self[key]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(RaceDb(),user)),base_url='http://test') as client:
         source=(await client.get('/editor-sources/care_editor_access_ledger',params={'subject_id':'horse'})).json()['source_version']
-        body={'request_id':'access-source-race','context':{'subject_id':'horse','record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':{'category':'provider','user_id':'vet','redactions':[]}}
+        body={'request_id':'access-source-race','context':{'subject_id':'horse','record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':await _reviewed(client,'','access_ledger','create','horse',{'category':'provider','user_id':'vet','redactions':[]})}
         armed=True
         response=await client.post('/editor-commands/care_editor_access_ledger/create',json=body)
         assert response.status_code==409,response.text
@@ -176,7 +185,7 @@ def test_access_final_effect_recovers_lost_acknowledgement(_require_mongo,name,a
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(wrapped,user),raise_app_exceptions=False),base_url='http://test') as client:
         adapter='care_editor_'+name
         source=await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject});assert source.status_code==200,source.text
-        body={'request_id':'access-lost-final-ack','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':data}
+        body={'request_id':'access-lost-final-ack','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':await _reviewed(client,prefix,name,action,subject,data)}
         path=prefix+'/editor-commands/'+adapter+'/'+action
         response=await client.post(path,json=body);assert response.status_code==500,response.text
         assert (await db.registered_editor_command_receipts.find_one({}))['state']=='pending'
@@ -210,7 +219,7 @@ def test_access_revocation_final_notice_recovers_lost_ack(_require_mongo,name,gr
         adapter='care_editor_'+name;path='/editor-commands/'+adapter
         async def run(action,data,request_id):
             source=(await client.get('/editor-sources/'+adapter,params={'subject_id':'horse'})).json()['source_version']
-            return await client.post(path+'/'+action,json={'request_id':request_id,'context':{'subject_id':'horse','record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':data})
+            return await client.post(path+'/'+action,json={'request_id':request_id,'context':{'subject_id':'horse','record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':await _reviewed(client,'',name,action,'horse',data)})
         created=await run('create',{'user_id':grantee,**({'category':'provider','redactions':[]} if name=='access_ledger' else {})},'create-before-revoke')
         assert created.status_code==200,created.text
         grant_id=created.json()['result']['id'];wrapped.armed=True
@@ -268,7 +277,7 @@ def test_access_partial_effect_never_becomes_completed_from_first_write(_require
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(FailingDb(),user),raise_app_exceptions=False),base_url='http://test') as client:
         source=(await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject})).json()['source_version']
         path=prefix+'/editor-commands/'+adapter+'/'+action
-        body={'request_id':'access-partial-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':data}
+        body={'request_id':'access-partial-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source,'data':await _reviewed(client,prefix,name,action,subject,data)}
         before_contact=await contact_effects(db) if phase=='guardian_version' else None
         result=await client.post(path,json=body);assert result.status_code==500,result.text
         recovered=await client.get(path+'/access-partial-effect');assert recovered.status_code==200,recovered.text
@@ -373,7 +382,7 @@ def test_all_remaining_access_final_effects_recover_without_new_decisions(_requi
         adapter='care_editor_'+name
         source=await client.get(prefix+'/editor-sources/'+adapter,params={'subject_id':subject});assert source.status_code==200,source.text
         path=prefix+'/editor-commands/'+adapter+'/'+action
-        body={'request_id':'remaining-final-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':data}
+        body={'request_id':'remaining-final-effect','context':{'subject_id':subject,'record_id':None,'source_version':SOURCE_VERSION},'base_version':source.json()['source_version'],'data':await _reviewed(client,prefix,name,action,subject,data)}
         response=await client.post(path,json=body)
         assert response.status_code==500,response.text
         domain_before_recovery=await contact_effects(db) if name in {'access_guardian','access_contact'} else None
@@ -409,3 +418,41 @@ def test_access_report_without_recipients_has_final_canonical_proof(_require_mon
         assert (await client.get(path+'/no-report-recipients')).json()['state']=='completed'
         assert await db.notifications.count_documents({})==0
  run_db(check)
+
+
+@pytest.mark.requires_mongo
+def test_a_lead_restores_a_withheld_guardian_through_the_editor_command(_require_mongo, monkeypatch):
+    """C48: the restore through the access editor (access_report_close / restore),
+    end to end, with its ids-only audit row."""
+    from core import audit
+    captured = []
+
+    async def record(**kwargs):
+        captured.append(kwargs)
+    monkeypatch.setattr(audit, 'record', record)
+
+    async def check(db):
+        await access_seed(db)
+        await db.safeguarding_reports.update_one({'id': 'report'}, {'$set': {
+            'about_user_id': 'parent', 'student_profile_id': 'student', 'guardian_notice_exception': True,
+            'status': 'closed', 'outcome': 'substantiated', 'close_note': 'Synthetic private closing note'}})
+        from core.safeguarding import guardian_notice_exceptions
+        assert 'parent' in await guardian_notice_exceptions(db, 'student')
+        user = {'id': 'manager', 'barn_id': 'barn', 'role': 'barn_manager'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=access_app(db, user)), base_url='http://test') as client:
+            adapter = 'care_editor_access_report_close'
+            source = await client.get('/editor-sources/' + adapter, params={'subject_id': 'report'})
+            assert source.status_code == 200, source.text
+            body = {'request_id': 'access-restore-command', 'context': {'subject_id': 'report', 'record_id': None, 'source_version': SOURCE_VERSION},
+                    'base_version': source.json()['source_version'], 'data': {}}
+            response = await client.post('/editor-commands/' + adapter + '/restore', json=body)
+            assert response.status_code == 200 and response.json()['state'] == 'completed', response.text
+            assert 'Synthetic' not in str(response.json())
+        row = await db.safeguarding_reports.find_one({'id': 'report'})
+        assert row['guardian_restored_at'] and row['guardian_restored_by_user_id'] == 'manager'
+        assert 'parent' not in await guardian_notice_exceptions(db, 'student')
+        rows = [c for c in captured if c.get('action') == 'safeguarding.guardian_restored']
+        assert len(rows) == 1 and rows[0]['resource_id'] == 'report'
+        assert rows[0]['metadata'] == {}   # the report id is the resource; no guardian or student id
+        assert 'Synthetic' not in str(rows[0].get('metadata'))
+    run_db(check)

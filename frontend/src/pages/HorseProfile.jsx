@@ -9,20 +9,30 @@ import React, { useEffect, useState } from "react";
 import { useParams, useSearchParams, Link } from "react-router-dom";
 import { api, fmtDate, money, activeBarn } from "../lib/api";
 import { Card, StatusPill } from "../components/Primitives";
-import { ArrowLeft } from "lucide-react";
+import BackLink from "../components/BackLink";
+import UnavailableState from "../components/UnavailableState";
 import CuratedTimeline from "../components/CuratedTimeline";
 import HorseOwnerUpdates from "../components/HorseOwnerUpdates";
 import LeaseeGrantsPanel from "../components/LeaseeGrantsPanel";
+import PlannedRidesPanel from "../components/PlannedRidesPanel";
+import ShowApprovalsPanel from "../components/ShowApprovalsPanel";
 import HorseLedgerAccessPanel from "../components/HorseLedgerAccessPanel";
+import HorseRelationshipsPanel from "../components/HorseRelationshipsPanel";
 import StallRestPanel from "../components/StallRestPanel";
 import HorseFeedPanel from "../components/HorseFeedPanel";
 import HorseIdentityPanel from "../components/HorseIdentityPanel";
+import HorseIdentityEdit from "../components/HorseIdentityEdit";
 import CareLedgerTab from "./CareLedgerTab";
 import { useAuth } from "../context/AuthContext";
-import { ROLE_GROUPS } from "../lib/permissions";
+import { ownerNeeded, seesOwnerNeeded } from "../lib/ownerNeeded";
+import { ROLE_GROUPS, can } from "../lib/permissions";
 import ContextualAssistantAvailability from "../components/ContextualAssistantAvailability";
 import LifeEventsPanel from "../components/LifeEventsPanel";
+import HorseHelp from "../components/HorseHelp";
+import TurnoutRequestsPanel from "../components/TurnoutRequestsPanel";
 
+const TAB_SLUGS = { "Care Ledger": "care", "Leasee access": "leasee", "Ledger access": "ledger" };
+const tabSlug = (t) => TAB_SLUGS[t] || t.toLowerCase();
 const BASE_TABS = ["Overview", "Care Ledger", "Timeline", "Feed", "Training", "Health", "Injuries", "Medications", "Wellness", "Billing", "Owner"];
 
 export default function HorseProfile() {
@@ -32,44 +42,84 @@ export default function HorseProfile() {
   return <HorseProfileBody key={JSON.stringify([id, user?.id, barn, user?.role])} id={id} user={user} />;
 }
 function HorseProfileBody({id,user}) {
-  const [query] = useSearchParams();
+  const [query, setQuery] = useSearchParams();
   const scope = useOperationalContext(() => setHorse(null));
   const {capture,requestConfig}=scope;
   const canManage = ["admin", "barn_manager", "trainer"].includes(user?.role);
-  // G1 A13: identity records (passport, corrections, reconciliation) are managed by admins and barn managers.
-  const canManageIdentity = ["admin", "barn_manager"].includes(user?.role);
-  const TABS = canManage ? [...BASE_TABS, ...(canManageIdentity ? ["Identity"] : []), "Updates", "Leasee access", "Ledger access"] : BASE_TABS;
+  // G1 A13: identity records (passport, corrections, reconciliation) are managed by barn management (barn:manage).
+  const canManageIdentity = ["admin", "barn_owner", "barn_manager"].includes(user?.role);
+  // A trainer asks the owner (founder C83), and has the tab only while the server offers it (identity_authority).
+  const [trainerAsks, setTrainerAsks] = useState(false);
+  useEffect(() => {
+    if (user?.role !== "trainer") return undefined;
+    let live = true;
+    api.get(`/horses/${id}/identity/authority`, requestConfig).then(() => { if (live) setTrainerAsks(true); }).catch(() => {});
+    return () => { live = false; };
+  }, [id, user?.role, requestConfig]);
+  const canAskIdentity = canManageIdentity || trainerAsks;
+  const TABS = [...BASE_TABS, ...(canAskIdentity ? ["Identity"] : []), ...(canManage ? ["Updates", "Leasee access", "Ledger access", "Relationships"] : [])];
   const [horse, setHorse] = useState(null);
-  const [meds, setMeds] = useState([]);
-  const [vet, setVet] = useState([]);
-  const [injuries, setInjuries] = useState([]);
-  const [wellness, setWellness] = useState([]);
-  const [training, setTraining] = useState([]);
+  const [unavailable, setUnavailable] = useState(false);  // the horse itself is refused (403/404): say so safely
+  const [loadFailed, setLoadFailed] = useState(false);  // any other failure: say so, offer to try again
+  const [attempt, setAttempt] = useState(0);
+  // FF-01-R010: each record list is undefined while loading, [] only when the read found nothing,
+  // and flagged in failedLists when its read failed, so a failed read never reads as "No records yet".
+  const [meds, setMeds] = useState(undefined);
+  const [vet, setVet] = useState(undefined);
+  const [injuries, setInjuries] = useState(undefined);
+  const [wellness, setWellness] = useState(undefined);
+  const [training, setTraining] = useState(undefined);
+  const [failedLists, setFailedLists] = useState({});
+  const retry = () => setAttempt((n) => n + 1);  // reads only: a retry never repeats a write
   const [tab, setTab] = useState("Overview");
+  // FF-06-R009: the tab is part of the address, replaced in place so Back still returns to where the page was opened from.
+  // The address chooses the tab (the effect below), so a navigation the draft guard holds back changes nothing.
+  const chooseTab = (t) => {
+    const next = new URLSearchParams(query);
+    if (t === "Overview") next.delete("tab"); else next.set("tab", tabSlug(t));
+    setQuery(next, { replace: true });
+  };
 
   useEffect(() => {
-    const wanted = {care:"Care Ledger",identity:"Identity",leasee:"Leasee access",ledger:"Ledger access"}[query.get("tab")] || "Overview";
-    setTab(TABS.includes(wanted) ? wanted : "Overview");
+    setTab(TABS.find((t) => tabSlug(t) === query.get("tab")) || "Overview");
     // Tabs are resolved from the current role and the requested editor.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [query, user?.role]);
+  // A link to the trainer's Identity tab can arrive before the server has said it's there; a tab already chosen stays.
+  useEffect(() => { if (trainerAsks && query.get("tab") === "identity") setTab("Identity"); }, [trainerAsks, query]);
+  // The two identity panels hold the profile version they read: a save in one re-reads the other.
+  const [identityRead, setIdentityRead] = useState(0);
+  const identityChanged = () => { setIdentityRead((n) => n + 1); return reloadHorse(); };
   const reloadHorse = async () => {
     const current=capture();
-    try { const r=await api.get(`/horses/${id}`,requestConfig);if(current())setHorse(r.data); } catch { if(current())setHorse(null); }
+    try { const r=await api.get(`/horses/${id}`,requestConfig);if(current())setHorse(r.data); }
+    catch (err) {
+      // FF-01-R010: a failed re-read after a change says why; it never leaves the page on "Loading…".
+      if(!current())return; setHorse(null);
+      if([403,404].includes(err?.response?.status))setUnavailable(true); else setLoadFailed(true);
+    }
   };
   useEffect(() => {
     let mounted=true; const current=capture();
-    const entries = [[`/horses/${id}`,setHorse],[`/medications?horse_id=${id}`,setMeds],[`/vet-records?horse_id=${id}`,setVet],[`/injuries?horse_id=${id}`,setInjuries],[`/wellness?horse_id=${id}`,setWellness],[`/training?horse_id=${id}`,setTraining]];
-    entries.forEach(([url,assign]) => api.get(url,requestConfig).then(r=>{if(mounted&&current())assign(r.data);}).catch(()=>{}));
+    const entries = [["horse",`/horses/${id}`,setHorse],["meds",`/medications?horse_id=${id}`,setMeds],["vet",`/vet-records?horse_id=${id}`,setVet],["injuries",`/injuries?horse_id=${id}`,setInjuries],["wellness",`/wellness?horse_id=${id}`,setWellness],["training",`/training?horse_id=${id}`,setTraining]];
+    setUnavailable(false); setLoadFailed(false); setFailedLists({});
+    entries.forEach(([name,url,assign]) => api.get(url,requestConfig).then(r=>{if(mounted&&current())assign(r.data);}).catch((err)=>{
+      if(!mounted||!current())return;
+      if(name!=="horse"){setFailedLists((f)=>({...f,[name]:true}));return;}
+      if([403,404].includes(err?.response?.status))setUnavailable(true); else setLoadFailed(true);}));
     return ()=>{mounted=false;};
-  }, [id,capture,requestConfig]);
+  }, [id,capture,requestConfig,attempt]);
 
   if (scope.locked) return <div role="status">Sign in again to view this horse.</div>;
-  if (!horse) return <div className="text-equine-platinum/60">Loading…</div>;
+  if (unavailable) return <div data-testid="horse-profile-page"><BackLink /><UnavailableState title="This horse isn't available to you" featureHome={{ to: "/horses", label: "Go to Horses" }} /></div>;
+  if (!horse && loadFailed) return <div data-testid="horse-profile-page"><BackLink /><div role="status" className="mb-3">This horse could not be loaded.</div>
+    <button type="button" className="btn-secondary min-h-[44px]" onClick={retry} data-testid="horse-retry">Try again</button></div>;
+  if (!horse) return <div role="status" className="text-equine-inkMuted" data-testid="horse-loading">Loading…</div>;
 
   return (
     <div data-testid="horse-profile-page">
-      <Link to="/horses" className="inline-flex items-center gap-2 text-equine-platinum/70 hover:text-equine-ivory mb-6"><ArrowLeft className="w-4 h-4" /> Back to roster</Link>
+      {/* FF-08-R009: Back returns to where this horse was opened from (its filters kept), else the roster. */}
+      <BackLink />
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 mb-8">
         <Card className="lg:col-span-1 !p-0 overflow-hidden">
@@ -79,15 +129,19 @@ function HorseProfileBody({id,user}) {
           <div className="p-6">
             <div className="label-eyebrow">{horse.discipline}</div>
             <h1 className="font-display text-4xl text-equine-ivory mt-2"><FeatureHomeTitle>{horse.name}</FeatureHomeTitle></h1>
+            <HorseHelp horseId={id} className="mt-2" />
             <div className="text-equine-silver/70 mt-1">{horse.breed} · {horse.age} yrs · {horse.color} · {horse.height_hands}hh</div>
             <div className="mt-4 flex gap-2 flex-wrap">
               <StatusPill tone={horse.status === "active" ? "success" : horse.status === "stall_rest" ? "critical" : "warning"}>{horse.status.replace('_', ' ')}</StatusPill>
               {horse.lifecycle_state === "merged" && <StatusPill tone="neutral" data-testid="horse-merged-pill">merged into another profile</StatusPill>}
+              {/* Founder C66 (b): management sees that this horse still needs an owner. */}
+              {seesOwnerNeeded(user) && ownerNeeded(horse)
+                && <span data-testid="horse-owner-needed-pill"><StatusPill tone="warning">owner needed</StatusPill></span>}
               {/* FF-18-R009: where the horse is lives on the facility board. */}
               {ROLE_GROUPS.locationBoard.includes(user?.role)
                 ? <Link to="/barn-locations" data-testid="horse-location-link" title="Open the facility board"><StatusPill tone="neutral">{horse.stall || "Location"}</StatusPill></Link>
                 : <StatusPill tone="neutral">{horse.stall}</StatusPill>}
-              {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">{f}</StatusPill>)}
+              {horse.behavior_flags?.map((f) => <StatusPill key={f} tone="warning">Behavior: {String(f).replace(/_/g, " ")}</StatusPill>)}
             </div>
             <div className="mt-3"><ArrivalEntryLink horseId={horse.id || id} /></div>
           </div>
@@ -97,6 +151,7 @@ function HorseProfileBody({id,user}) {
           <div className="grid grid-cols-2 md:grid-cols-4 gap-5">
             <Mini label="Wellness" value={horse.wellness_score} accent="sage" />
             <Mini label="Turnout" value={horse.turnout_group || "—"} small />
+            <Mini label="Turnout schedule" value={horse.turnout_schedule === "night" ? "Night" : horse.turnout_schedule === "day" ? "Day" : "—"} small />
             <Mini label="Insurance" value={horse.insurance || "—"} small />
             <Mini label="Allergies" value={horse.allergies?.join(', ') || "None"} small />
           </div>
@@ -123,9 +178,9 @@ function HorseProfileBody({id,user}) {
             {TABS.map((t) => (
               <button
                 key={t}
-                onClick={() => setTab(t)}
+                onClick={() => chooseTab(t)}
                 data-testid={`tab-${t.toLowerCase()}`}
-                className={`px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-platinum/70 hover:bg-equine-soft hover:text-equine-ivory"}`}
+                className={`px-4 py-3 rounded-lg text-[13px] tracking-wide transition-all tap-44 whitespace-nowrap ${tab === t ? "bg-equine-steel/30 text-equine-ivory border border-equine-steel/40" : "text-equine-inkMuted hover:bg-equine-soft hover:text-equine-ivory"}`}
               >{t}</button>
             ))}
           </div>
@@ -135,6 +190,8 @@ function HorseProfileBody({id,user}) {
         <div aria-hidden className="pointer-events-none absolute inset-y-0 left-0 w-6 bg-gradient-to-r from-equine-black to-transparent rounded-l-lg md:hidden" />
       </div>
 
+      {/* C72: turnout change requests and the owner's standing care authority (renders nothing when switched off). */}
+      {tab === "Overview" && <TurnoutRequestsPanel key={id} horseId={horse.id || id} />}
       {tab === "Overview" && <TackSetupsCard horseId={horse.id || id} />}
       {tab === "Overview" && <EquipmentComparisonCard horseId={horse.id || id} />}
       {tab === "Overview" && <TrainerTackCard horseId={horse.id || id} />}
@@ -142,29 +199,37 @@ function HorseProfileBody({id,user}) {
       {tab === "Overview" && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
           {/* G1 WS-E (ES-FEAT-CARE-007): stall rest with reason, restrictions and review date */}
-          <StallRestPanel key={id} horseId={id} canManage={canManage} className="md:col-span-2" />
+          <StallRestPanel key={id} horseId={id} canManage={can(user, "stall_rest:manage")} className="md:col-span-2" />
           <Card><h3 className="font-display text-2xl mb-3">Feed Plan</h3><p className="text-equine-silver/80 text-[14px] leading-relaxed">{horse.feed_plan}</p></Card>
           <Card><h3 className="font-display text-2xl mb-3">Recent Wellness</h3>
-            {wellness.slice(0, 3).map((w) => (
-              <div key={w.id} className="py-2 hairline flex justify-between text-[14px]"><span>{fmtDate(w.created_at)}</span><StatusPill tone={w.status === "normal" ? "success" : w.status === "watch" ? "warning" : "critical"}>{w.status}</StatusPill></div>
-            ))}
+            <ListBody items={wellness?.slice(0, 3)} failed={failedLists.wellness} onRetry={retry} render={(w) => (
+              <div className="py-2 hairline flex justify-between text-[14px]"><span>{fmtDate(w.created_at)}</span><StatusPill tone={w.status === "normal" ? "success" : w.status === "watch" ? "warning" : "critical"}>{w.status}</StatusPill></div>
+            )} />
           </Card>
         </div>
       )}
-      {tab === "Medications" && <List items={meds} render={(m) => <Row title={m.name} sub={`${m.dosage} · ${m.frequency} · ${m.route}`} right={m.prescribing_vet} />} />}
+      {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={`${m.dosage} · ${m.frequency} · ${m.route}`} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
-      {tab === "Health" && <List items={vet} render={(v) => <Row title={v.title} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)} />} />}
-      {tab === "Injuries" && <List items={injuries} render={(i) => <Row title={i.title} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>} />} />}
-      {tab === "Wellness" && <List items={wellness} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
-      {tab === "Training" && <List items={training} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />}
+      {tab === "Health" && <List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => <Row title={v.title} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)} />} />}
+      {tab === "Injuries" && <List items={injuries} failed={failedLists.injuries} onRetry={retry} render={(i) => <Row title={i.title} sub={i.description} right={<StatusPill tone={i.status === "resolved" ? "success" : "warning"}>{i.status}</StatusPill>} />} />}
+      {tab === "Wellness" && <List items={wellness} failed={failedLists.wellness} onRetry={retry} render={(w) => <Row title={`Wellness check · ${fmtDate(w.created_at)}`} sub={`Appetite ${w.appetite}/5 · Energy ${w.energy}/5 · Coat ${w.coat_quality}/5`} right={<StatusPill tone={w.status === "normal" ? "success" : "warning"}>{w.status}</StatusPill>} />} />}
+      {tab === "Training" && <List items={training} failed={failedLists.training} onRetry={retry} render={(t) => <Row title={`${fmtDate(t.date)} · ${t.discipline}`} sub={t.exercises} right={`Rating ${t.rating}/10`} />} />}
       {tab === "Feed" && <HorseFeedPanel key={id} horseId={id} canManage={canManage} />}
-      {tab === "Billing" && <Card hover={false}><p className="text-equine-platinum/60">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
-      {tab === "Owner" && <Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p></Card>}
-      {tab === "Identity" && canManageIdentity && <HorseIdentityPanel key={id} horseId={id} onChanged={reloadHorse} />}
+      {tab === "Billing" && <Card hover={false}><p className="text-equine-inkMuted">See <Link to="/billing" className="text-equine-lilac">Billing</Link> for full invoice history.</p></Card>}
+      {tab === "Owner" && <><Card><div className="label-eyebrow mb-2">Owner ID</div><p className="text-equine-silver/80">{horse.owner_id}</p>
+        {["admin", "barn_manager"].includes(user?.role) && (
+          <Link to={`/horse-transfers?horse_id=${encodeURIComponent(id)}`} className="inline-block mt-3 text-equine-lilac underline min-h-[44px] py-2"
+            data-testid="horse-transfers-link">Transfers for this horse</Link>
+        )}</Card>
+        {!canAskIdentity && <HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
+      {tab === "Identity" && canAskIdentity && <><HorseIdentityEdit key={`edit-${id}`} horseId={id} refresh={identityRead} onChanged={identityChanged} />{canManageIdentity && <HorseIdentityPanel key={id} horseId={id} refresh={identityRead} onChanged={identityChanged} />}</>}
       {tab === "Updates" && canManage && <HorseOwnerUpdates key={id} horseId={id} />}
-      {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} /></Card>}
-      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} /></Card>}
+      {tab === "Leasee access" && canManage && <Card hover={false}><LeaseeGrantsPanel key={id} horseId={id} />
+        <PlannedRidesPanel key={`rides-${id}`} horseId={id} className="mt-4" />
+        <ShowApprovalsPanel key={`shows-${id}`} horseId={id} className="mt-4" /></Card>}
+      {tab === "Ledger access" && canManage && <Card hover={false}><HorseLedgerAccessPanel key={id} horseId={id} showUnavailable /></Card>}
+      {tab === "Relationships" && canManage && <Card hover={false}><HorseRelationshipsPanel key={id} horseId={id} showUnavailable /></Card>}
     </div>
   );
 }
@@ -180,15 +245,23 @@ const Row = ({ title, sub, right }) => (
   <div className="flex items-center justify-between py-4 hairline gap-4">
     <div className="flex-1 min-w-0">
       <div className="text-equine-ivory text-[14.5px]">{title}</div>
-      <div className="text-equine-platinum/60 text-[12.5px] mt-0.5 truncate">{sub}</div>
+      <div className="text-equine-inkMuted text-[12.5px] mt-0.5 truncate">{sub}</div>
     </div>
     <div className="text-equine-silver/80 text-[13px]">{right}</div>
   </div>
 );
 
-const List = ({ items, render }) => (
-  <Card>
-    {items.length === 0 && <div className="text-equine-platinum/60 text-sm">No records yet.</div>}
-    {items.map((it) => <div key={it.id}>{render(it)}</div>)}
-  </Card>
-);
+// FF-01-R010: loading, a failed read and an empty list each say so; only a successful empty read says "No records yet".
+const ListBody = ({ items, failed, onRetry, render }) => {
+  if (failed) return (
+    <div role="alert" className="text-equine-inkMuted text-sm flex items-center gap-3 flex-wrap" data-testid="horse-list-failed">
+      These records could not be loaded.
+      <button type="button" className="btn-secondary min-h-[44px]" onClick={onRetry} data-testid="horse-list-retry">Try again</button>
+    </div>
+  );
+  if (items === undefined) return <div role="status" className="text-equine-inkMuted text-sm" data-testid="horse-list-loading">Loading…</div>;
+  if (items.length === 0) return <div className="text-equine-inkMuted text-sm">No records yet.</div>;
+  return items.map((it) => <div key={it.id}>{render(it)}</div>);
+};
+
+const List = (props) => <Card><ListBody {...props} /></Card>;

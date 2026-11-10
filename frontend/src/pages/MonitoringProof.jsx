@@ -28,7 +28,7 @@ export default function MonitoringProof() {
           <p className="text-[11px] uppercase tracking-[0.28em] text-equinesync-graphite/55">
             <span className="normal-case">EquineSync</span> Monitoring
           </p>
-          <h1 className="font-display text-3xl font-light mt-2">Proof Event</h1>
+          <h1 className="font-display text-3xl font-medium mt-2">Proof Event</h1>
         </div>
         <dl className="grid gap-2 text-[13px]">
           <div className="flex justify-between gap-4">

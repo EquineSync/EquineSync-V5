@@ -5,6 +5,8 @@ import { api, fmtDateTime as fmtDateTimeShared } from "../lib/api";
 import { normalizeStaffDirectory, staffNameById, staffOptions } from "../lib/staffDirectory";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import StaffReviewsCard from "../components/StaffReviewsCard";
+import StaffOffboardingCard from "../components/StaffOffboardingCard";
 
 const fmtDateTime = (value) => fmtDateTimeShared(value, "TBD"); // G1 A17: shared, date-only safe
 
@@ -89,9 +91,12 @@ export default function StaffScheduling() {
         }
       />
 
+      <StaffReviewsCard />
+      <StaffOffboardingCard />
+
       <div className="grid grid-cols-3 gap-4 mb-6">
         {Object.entries(stats).map(([state, count]) => (
-          <div key={state} className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+          <div key={state} className="rounded-lg border border-equine-hairline bg-white/70 p-4">
             <div className="label-eyebrow-muted mb-2 capitalize">{state}</div>
             <div className="font-display text-4xl text-equine-ink leading-none">{count}</div>
           </div>
@@ -99,7 +104,7 @@ export default function StaffScheduling() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading staff schedule...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading staff schedule...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -112,7 +117,7 @@ export default function StaffScheduling() {
         <Empty>
           <CalendarClock strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No shifts scheduled</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add a staff shift with area coverage and handoff notes.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add a staff shift with area coverage and handoff notes.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="staff-scheduling-empty-add">
             <Plus className="w-4 h-4" /> Add first shift
           </button>

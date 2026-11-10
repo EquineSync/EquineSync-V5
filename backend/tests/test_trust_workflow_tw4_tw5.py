@@ -100,7 +100,7 @@ def test_operational_proof_source_declares_boundaries_and_readiness_statuses():
         "export const FACILITY_READINESS_AREAS = [",
         "export const readinessStatusFor",
         "No Unsafe Impersonation",
-        "Provider, payment, document, and messaging activation stay gated until their dependencies are verified.",
+        "Provider access and data export are not available yet. Card payments start once your barn connects its payment provider; signing documents in EquineSync is not switched on yet.",
         "provider_required",
         "gated",
         "planned",
@@ -114,12 +114,12 @@ def test_operational_proof_and_readiness_panels_render_contract_markers():
 
     assert "PROOF_SIGNALS" in proof_panel
     assert 'data-testid={testid || `operational-proof-${proofKey}`}' in proof_panel
-    assert "Proof Layer" in proof_panel
+    assert "About this view" in proof_panel
 
     assert "FACILITY_READINESS_AREAS" in readiness_panel
     assert "readinessStatusFor" in readiness_panel
     assert 'data-testid={`readiness-${area.id}`}' in readiness_panel
-    assert "Launch Readiness" in readiness_panel
+    assert "Setup progress" in readiness_panel
     assert "Facility Readiness" in readiness_panel
 
 

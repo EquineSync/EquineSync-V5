@@ -33,12 +33,12 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
 
 from core import audit
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
-from core import billing_access, rider_access
+from core import barn_clock, billing_access, rider_access
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core import privileged_session
@@ -66,7 +66,7 @@ from core.stripe_client import (
     stripe_key_mode,
     stripe_live_session_enabled,
 )
-from core.tenancy import barn_filter, stamp_barn
+from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core.trainer_billing_packages import (
     ACH_DISCOUNT_BPS,
     ACH_SETTLEMENT_BUSINESS_DAYS,
@@ -163,8 +163,11 @@ class TrainerPackageIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
     trainer_proceeds_cents: Optional[int] = Field(None, gt=0)
-    price: Optional[float] = Field(None, gt=0)
+    price: Optional[FiniteFloat] = Field(None, gt=0)
     lesson_credits: int = Field(..., gt=0)
+    # FF-14-R006 (founder, 31 Oct 2026): the trainer decides whether credits expire, and
+    # what happens at expiry. Checked by core.package_terms.clean; absent means never.
+    credit_expiry: Optional[Dict[str, Any]] = None
 
     def proceeds_cents(self) -> int:
         if self.trainer_proceeds_cents is not None:
@@ -187,12 +190,26 @@ class PurchaseIn(BaseModel):
     guardian_state_token: Optional[str] = None
 
 
+class RefundDueCreditIn(BaseModel):
+    """FF-14-R006: confirm the purchase's expired credits held as account credit."""
+    refund_due_entry_id: str = Field(..., min_length=1, max_length=64)
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class CreditSettingsIn(BaseModel):
+    spend_scope: str = Field(..., min_length=1, max_length=40)
+
+
 class PurchaseRefundIn(BaseModel):
     """Terms 4.1: the trainer's own cancellation policy decides whether and how
     much of their proceeds go back; Option C decides the fee. `lesson_credits`
     defaults to every remaining credit."""
     lesson_credits: Optional[int] = Field(None, gt=0)
     reason: str = Field(..., min_length=1, max_length=500)
+    # FF-14-R006: confirm the refund held at expiry (core.trainer_package_expiry) as cash,
+    # naming any one held cash entry; all of the purchase's held cash entries are refunded
+    # together, from refund_due_credits, never from `lesson_credits`.
+    refund_due_entry_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
 
 def _safe_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -345,6 +362,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 422,
                 f"The minimum you can receive for a package is ${MIN_TRAINER_PROCEEDS_CENTS / 100:.2f}.",
             )
+        from core import package_terms
+        credit_expiry = package_terms.clean(body.credit_expiry)
         pricing = package_pricing(proceeds)
         package_id = f"tpkg_{uuid.uuid4().hex[:24]}"
         doc = {
@@ -361,6 +380,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "package_price_cents": pricing["package_price_cents"],
             "pricing_version": "fd37-fee-inclusive",
             "lesson_credits": body.lesson_credits,
+            **({"credit_expiry": credit_expiry} if credit_expiry else {}),
             "active": True,
             "created_at": _iso(_now()),
         }
@@ -368,6 +388,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.finance_editor_commands import stamp_creation
         await db.trainer_packages.insert_one(stamp_creation(doc))
         return with_pricing(_safe_row(doc))
+
+    @router.get("/trainer/packages/terms-options")
+    async def package_terms_options(user=Depends(get_current_user)):
+        """What the package form may offer (FF-14-R006): expiring credits only while the
+        TRAINING_FEATURES switch allows them, so the form never offers terms the API refuses."""
+        _require_trainer(user)
+        from core import package_terms, training_features
+        return {"credit_expiry": {"available": training_features.enabled(training_features.PACKAGES),
+                                  "max_days": package_terms.MAX_DAYS, "at_expiry": list(package_terms.AT_EXPIRY),
+                                  "refund_forms": list(package_terms.REFUND_FORMS)}}
 
     @router.get("/trainer/packages")
     async def list_own_packages(user=Depends(get_current_user)):
@@ -422,7 +452,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             barn_filter(user, {"purchased_by_user_id": user["id"]}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
         from core.billing_projection import project_package_purchase
-        return [{**row, "financial_projection": project_package_purchase(row)} for row in rows]
+        # A package's expiry is a cutoff against lesson times, so a family reads it on the barn's clock.
+        zone = getattr(await barn_clock.barn_zone(db, resolve_barn_id(user)), "key", None)
+        return [{**row, "financial_projection": project_package_purchase(row), "barn_timezone": zone} for row in rows]
 
     # ---------------- Guardian/minor payment guard ----------------
     # Faithful copy of routes/billing.py's subject-resolution + gate closures,
@@ -533,30 +565,55 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
 
-    async def _own_refundable_purchase(user, purchase_id: str) -> Dict[str, Any]:
+    async def _own_refundable_purchase(user, purchase_id: str, refund_due_entry_id: Optional[str] = None) -> Dict[str, Any]:
         purchase = await db.trainer_package_purchases.find_one(
             {"id": purchase_id, "trainer_user_id": user["id"]}, {"_id": 0})
         if not purchase:
             raise HTTPException(404, "Purchase not found")
         if purchase.get("status") not in ("active", "depleted"):
             raise HTTPException(409, f"A {purchase.get('status')} purchase cannot be refunded.")
-        if int(purchase.get("lesson_credits_remaining") or 0) <= 0:
+        if refund_due_entry_id:
+            entry = _refund_due_entry(purchase, refund_due_entry_id)
+            if entry is None or entry.get("state") != "due":
+                raise HTTPException(409, "That expired-credit refund is not waiting for confirmation.")
+            if entry.get("refund_form") != "cash":
+                raise HTTPException(409, "Confirm an account-credit refund as account credit, not as cash.")
+            if any(type(e.get("credits")) is not int or e["credits"] < 1 or not isinstance(e.get("id"), str) or not e["id"]
+                   for e in _held_cash(purchase)):  # checked before Stripe is called
+                raise HTTPException(409, "This purchase's held refund needs review before it can be confirmed.")
+        elif int(purchase.get("lesson_credits_remaining") or 0) <= 0:
             raise HTTPException(409, "No unused lesson credits remain to refund.")
         if not purchase.get("stripe_payment_intent_id"):
             raise HTTPException(409, "This purchase has no recorded payment to refund.")
         return purchase
 
+    def _refund_due_entry(purchase: Dict[str, Any], entry_id: str) -> Optional[Dict[str, Any]]:
+        return next((e for e in purchase.get("refund_due") or [] if e.get("id") == entry_id), None)
+
+    def _held_cash(purchase: Dict[str, Any]) -> list:
+        """Every cash refund still held on the purchase. They are confirmed together, so
+        Option C sees the whole package (an expiry entry plus one from a later undo)."""
+        return [e for e in purchase.get("refund_due") or [] if e.get("state") == "due" and e.get("refund_form") == "cash"]
+
+    def _refund_request(purchase: Dict[str, Any], lesson_credits: Optional[int], refund_due_entry_id: Optional[str]):
+        """The credits and plan source for a refund: an expired-credit refund takes the
+        held entry's credits; an ordinary one takes the request or every remaining credit."""
+        if refund_due_entry_id:
+            return sum(e["credits"] for e in _held_cash(purchase)), "refund_due"
+        return lesson_credits or int(purchase.get("lesson_credits_remaining") or 0), "remaining"
+
     @router.get("/trainer/package-purchases/{purchase_id}/refund-preview")
     async def refund_preview(purchase_id: str, lesson_credits: Optional[int] = None,
+                             refund_due_entry_id: Optional[str] = None,
                              user=Depends(get_current_user)):
         """What a refund would do before the trainer commits: the buyer's
         refund, the fee refunded or retained, and the disclosure the buyer
         will read (terms 4.2, Option C)."""
         _require_trainer(user)
-        purchase = await _own_refundable_purchase(user, purchase_id)
-        credits = lesson_credits or int(purchase.get("lesson_credits_remaining") or 0)
+        purchase = await _own_refundable_purchase(user, purchase_id, refund_due_entry_id)
+        credits, source = _refund_request(purchase, lesson_credits, refund_due_entry_id)
         try:
-            plan = refund_plan(purchase, credits)
+            plan = refund_plan(purchase, credits, source=source)
         except ValueError as ex:
             raise HTTPException(422, str(ex))
         plan["disclosure"] = refund_disclosure(plan, purchase.get("package_name") or "the package")
@@ -566,10 +623,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def refund_purchase(purchase_id: str, body: PurchaseRefundIn, request: Request,
                               user=Depends(get_current_user)):
         _require_trainer(user)
-        purchase = await _own_refundable_purchase(user, purchase_id)
-        credits = body.lesson_credits or int(purchase.get("lesson_credits_remaining") or 0)
+        purchase = await _own_refundable_purchase(user, purchase_id, body.refund_due_entry_id)
+        credits, source = _refund_request(purchase, body.lesson_credits, body.refund_due_entry_id)
         try:
-            plan = refund_plan(purchase, credits)
+            plan = refund_plan(purchase, credits, source=source)
         except ValueError as ex:
             raise HTTPException(422, str(ex))
         if plan["refund_cents"] <= 0:
@@ -593,6 +650,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "fee_refunded_cents": plan["fee_refunded_cents"],
             "fee_retained_cents": plan["fee_retained_cents"],
             "full_unused_package": plan["full_unused_package"],
+            "refund_due_entry_id": body.refund_due_entry_id,
+            # Every held cash entry this confirmation settles, recorded before the refund.
+            "refund_due_entry_ids": sorted(e["id"] for e in _held_cash(purchase)) if body.refund_due_entry_id else None,
             "reverse_transfer": plan["full_unused_package"],
             "refund_application_fee": plan["full_unused_package"],
         }
@@ -685,13 +745,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "last_refund_disclosure": disclosure,
             "refunds": list(purchase.get("refunds") or []) + [entry],
         }
-        if remaining_after == 0:
+        if body.refund_due_entry_id:
+            # The held entry is settled; the claim pinned refund_due, so this read is current.
+            updates["refund_due_credits"] = int(purchase.get("refund_due_credits") or 0) - plan["credits_to_refund"]
+            settled = {e["id"] for e in _held_cash(purchase)}
+            updates["refund_due"] = [
+                {**e, "state": "refunded", "refunded_at": ts, "refund_entry_id": entry["id"],
+                 "stripe_refund_id": entry["stripe_refund_id"]} if e.get("id") in settled else e
+                for e in purchase.get("refund_due") or []]
+            entry["refund_due_entry_ids"] = sorted(settled)
+        if remaining_after == 0 and int(updates.get("refund_due_credits", purchase.get("refund_due_credits") or 0)) == 0:
             updates["status"] = "refunded"
             updates["refunded_at"] = ts
         await effects.complete(db.trainer_package_purchases, purchase, effect, updates, provider_id=refund_obj["id"])
 
         if purchase.get("purchased_by_user_id"):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["purchased_by_user_id"],
                 "event_id": entry["id"],
@@ -716,6 +786,144 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         return {"purchase": _safe_row(row or {}), "refund": entry, "disclosure": disclosure}
+
+    # ---------------- account credit (FF-14-R006, FINANCE_FEATURES=account_credit) ----------------
+
+    def _require_account_credit():
+        from core import trainer_credit_ledger
+        if not trainer_credit_ledger.enabled():
+            raise HTTPException(404, "Not found")
+        return trainer_credit_ledger
+
+    @router.post("/trainer/package-purchases/{purchase_id}/refund-due/credit")
+    async def credit_refund_due(purchase_id: str, body: RefundDueCreditIn, request: Request,
+                                user=Depends(get_current_user)):
+        """The trainer confirms expired credits held as account credit: the buyer's wallet
+        with this trainer is credited and the held entries are settled, in one
+        transaction. No money moves and no fee applies. Refused (409) until founder
+        question C14 decides what the credit is worth."""
+        credit = _require_account_credit()
+        _require_trainer(user)
+        purchase = await db.trainer_package_purchases.find_one(
+            {"id": purchase_id, "trainer_user_id": user["id"]}, {"_id": 0})
+        if not purchase:
+            raise HTTPException(404, "Purchase not found")
+        if purchase.get("status") not in ("active", "depleted"):
+            raise HTTPException(409, f"A {purchase.get('status')} purchase cannot be credited.")
+        if purchase.get("financial_effect"):
+            raise HTTPException(409, "A financial action needs confirmation. Check its saved receipt before another action.")
+        held = [e for e in purchase.get("refund_due") or []
+                if e.get("state") == "due" and e.get("refund_form") == "account_credit"]
+        if body.refund_due_entry_id not in {e.get("id") for e in held}:
+            raise HTTPException(409, "That expired-credit refund is not waiting for account credit.")
+        if any(type(e.get("credits")) is not int or e["credits"] < 1 or not isinstance(e.get("id"), str) or not e["id"]
+               for e in held):
+            raise HTTPException(409, "This purchase's held refund needs review before it can be credited.")
+        payer = purchase.get("purchased_by_user_id")
+        if not payer:
+            raise HTTPException(409, "This purchase has no recorded buyer to credit.")
+        credits = sum(e["credits"] for e in held)
+        try:
+            plan = refund_plan(purchase, credits, source="refund_due")
+        except ValueError as ex:
+            raise HTTPException(422, str(ex))
+        try:
+            value = credit.credit_value_cents(plan)
+        except credit.Undecided as ex:
+            raise HTTPException(409, str(ex))
+        if value <= 0:  # as the cash route refuses a refund of nothing
+            raise HTTPException(409, "These expired credits have no value left to credit; review the purchase.")
+        ids = sorted(e["id"] for e in held)
+        ts = _iso(_now())
+        barn_id = purchase.get("barn_id") or user.get("barn_id") or "primary"
+        scope = await credit.spend_scope(db, user["id"])
+        await credit.ensure_indexes(db)
+        remaining_due = int(purchase.get("refund_due_credits") or 0) - credits
+        settled = {
+            "refund_due": [{**e, "state": "credited", "credited_at": ts, "credit_cents": value}
+                           if e.get("id") in ids else e for e in purchase.get("refund_due") or []],
+            "refund_due_credits": remaining_due,
+            "last_credited_at": ts,
+        }
+        if int(purchase.get("lesson_credits_remaining") or 0) == 0 and remaining_due == 0:
+            settled.update({"status": "refunded", "refunded_at": ts})
+        # Every field this write was decided from must still read the same: a lesson
+        # undone, a failed payment or a cash refund since the read makes it a 409.
+        pinned = {k: purchase[k] if k in purchase else {"$exists": False}
+                  for k in ("refund_due", "refund_due_credits", "refunded_credits", "lesson_credits_remaining",
+                            "status", "settlement_status")}
+
+        async def apply(session):
+            changed = await db.trainer_package_purchases.update_one(
+                {"id": purchase_id, "trainer_user_id": user["id"], "financial_effect": None, **pinned},
+                {"$set": settled, "$inc": {"refunded_credits": credits}}, session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "The purchase changed; review it before crediting again.")
+            try:
+                issued = await credit.issue(
+                    db, session, barn_id=barn_id, trainer_user_id=user["id"], payer_user_id=payer,
+                    amount_cents=value, source_ref=f"trainer-package-refund-due:{purchase_id}:{','.join(ids)}",
+                    reason=body.reason, at=ts, actor_id=user["id"], spend_scope=scope, require_new=True)
+            except credit.DuplicateSource:
+                raise HTTPException(409, "This credit was already issued; review the purchase.")
+            # The buyer's notice is owed from the moment the credit exists (FU-FIN-01): recorded in
+            # the same transaction, pulled once written, resent by the expiry sweep if lost.
+            owed = credit.owed_notice(purchase_id=purchase_id, entry=issued, credits=credits,
+                                      package_name=purchase.get("package_name"))
+            await db.trainer_package_purchases.update_one(
+                {"id": purchase_id}, {"$push": {credit.NOTICES_OWED: owed}}, session=session)
+            return issued, owed
+        entry, owed = await credit.in_transaction(db, apply)
+        await audit.record(
+            action="trainer_package.account_credit", user=user, request=request,
+            resource_type="trainer_package_purchase", resource_id=purchase_id,
+            metadata={"credit_cents": value, "lesson_credits": credits, "refund_due_entry_ids": ids,
+                      "ledger_entry_id": entry["id"], "wallet_id": entry["wallet_id"]},
+            _db=db,
+        )
+        # The credit is committed; a lost notice must not turn it into an error the trainer
+        # retries into a 409. It stays owed on the purchase and the expiry sweep resends it.
+        await credit.send_notice(db, owed, at=ts)
+        return {"ok": True, "credit_cents": value, "credits": credits, "entry_id": entry["id"],
+                "wallet_id": entry["wallet_id"], "refund_due_entry_ids": ids}
+
+    async def _named(wallets, key, name_key):
+        """Each wallet with the other party's display name, for the balance lists."""
+        ids = sorted({w[key] for w in wallets if w.get(key)})
+        rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(length=len(ids) or 1) if ids else []
+        names = {r["id"]: r.get("full_name") for r in rows}
+        return [{**w, name_key: names.get(w.get(key))} for w in wallets]
+
+    @router.get("/trainer/credit-wallets")
+    async def trainer_credit_wallets(user=Depends(get_current_user)):
+        """What this trainer's clients hold as account credit with them."""
+        credit = _require_account_credit()
+        _require_trainer(user)
+        wallets = await credit.wallets(db, trainer_user_id=user["id"])
+        return {"wallets": await _named(wallets, "payer_user_id", "payer_name"),
+                "spend_scope": await credit.spend_scope(db, user["id"])}
+
+    @router.get("/trainer-credit-wallets")
+    async def payer_credit_wallets(user=Depends(get_current_user)):
+        """The account credit this person holds with each trainer."""
+        credit = _require_account_credit()
+        billing_access.require_not_minor(user)
+        wallets = await credit.wallets(db, payer_user_id=user["id"])
+        return {"wallets": await _named(wallets, "trainer_user_id", "trainer_name")}
+
+    @router.put("/trainer/credit-settings")
+    async def set_credit_settings(body: CreditSettingsIn, user=Depends(get_current_user)):
+        """The trainer chooses what account credit with them may be spent on (founder).
+        Refused (409) until C14 decides the choices."""
+        credit = _require_account_credit()
+        _require_trainer(user)
+        try:
+            scope = await credit.set_spend_scope(db, user["id"], body.spend_scope, _iso(_now()))
+        except credit.Undecided as ex:
+            raise HTTPException(409, str(ex))
+        except ValueError as ex:
+            raise HTTPException(422, str(ex))
+        return {"spend_scope": scope}
 
     @router.get("/trainer-packages/payment-options")
     async def payment_options(user=Depends(get_current_user)):
@@ -807,6 +1015,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "settlement_status": "awaiting_authorization" if body.payment_rail == RAIL_BANK_TRANSFER else None,
             "lesson_credits_total": package["lesson_credits"],
             "lesson_credits_remaining": 0,
+            # The expiry terms the buyer was shown, kept as they were (FF-14-R006).
+            **({"credit_expiry": package["credit_expiry"]} if package.get("credit_expiry") else {}),
             "status": "pending",
             "created_at": _iso(_now()),
             "guardian_guard_scope_reference": gate.get("scope_reference"),
@@ -873,6 +1083,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "activated_at": ts,
             "stripe_payment_intent_id": obj.get("payment_intent") or purchase.get("stripe_payment_intent_id"),
         }
+        if purchase.get("credit_expiry"):
+            # FF-14-R006: credits expire a set time after they are first issued; a
+            # replayed activation keeps the first expiry.
+            from core import package_terms
+            try:
+                update["credit_expires_at"] = purchase.get("credit_expires_at") or package_terms.expires_at(
+                    purchase["credit_expiry"], purchase.get("activated_at") or ts)
+            except ValueError:
+                # The credits are still issued; with no readable expiry they cover no
+                # lesson (package_terms.usable_for fails closed) until the terms are fixed.
+                update["credit_expiry_unreadable"] = True
+                logger.warning("trainer package purchase %s: expiry terms unreadable", purchase_id)
         if purchase.get("payment_rail") == RAIL_BANK_TRANSFER or settled:
             update["settlement_status"] = "settled"
             update["settled_at"] = ts
@@ -882,7 +1104,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if purchase.get("trainer_user_id"):
             rider = await db.riders.find_one({"id": purchase.get("rider_id")}, {"_id": 0, "full_name": 1}) or {}
             rider_name = rider.get("full_name") or "a rider"
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["trainer_user_id"],
                 "event_id": purchase_id,
@@ -926,7 +1149,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }},
         )
         if purchase.get("purchased_by_user_id"):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["purchased_by_user_id"],
                 "event_id": purchase_id,

@@ -52,7 +52,16 @@ test("selected original file stays private until explicit attach and reload",asy
   fireEvent.change(screen.getByTestId("horse-documents-issuer"),{target:{value:"State Lab"}});
   fireEvent.click(screen.getByTestId("horse-documents-upload"));
   await waitFor(()=>expect(api.post).toHaveBeenCalledWith("/editor-commands/document_editor_upload/attach",expect.objectContaining({data:expect.objectContaining({kind:"coggins_eia",issuer:"State Lab",private_draft_id:"private-draft",private_attachment_id:"private-file"})}),expect.objectContaining({_expectedUser:"author",_expectedBarn:"barn"})));
-  await waitFor(()=>expect(api.get).toHaveBeenCalledTimes(2));
+  await waitFor(()=>expect(api.get.mock.calls.filter(([url])=>url.includes("/documents"))).toHaveLength(2));
+});
+
+test("a minor named on the horse opens a document and is offered no write and no share link", async () => {
+  api.get.mockResolvedValueOnce(listing({ viewer: "minor_owner", can_upload: false, can_archive: false, can_revoke: false,
+    can_correct: false, requests: [{ id: "req1", status: "open", kind: "cvi" }] }));
+  render(<HorseDocumentsSection horseId="h1" />);
+  expect(await screen.findByTestId("horse-documents-open-hdoc_1")).toBeInTheDocument();
+  expect(screen.queryByTestId("horse-documents-share-hdoc_1")).toBeNull();
+  expect(screen.getByText("The barn asked for")).toBeInTheDocument();
 });
 
 test("a 404 from the API renders nothing (the viewer may not see this horse)", async () => {
@@ -60,4 +69,20 @@ test("a 404 from the API renders nothing (the viewer may not see this horse)", a
   const { container } = render(<HorseDocumentsSection horseId="h1" />);
   await waitFor(() => expect(api.get).toHaveBeenCalled());
   expect(container.querySelector('[data-testid="horse-documents"]')).toBeNull();
+});
+
+test("the form says which file Add will use, since the file picker clears itself", async () => {
+  api.get.mockResolvedValue(listing());
+  render(<HorseDocumentsSection horseId="h1" />);
+  fireEvent.change(await screen.findByTestId("horse-documents-file"),{target:{files:[new File(["%PDF"],"coggins.pdf",{type:"application/pdf"})]}});
+  expect(await screen.findByTestId("horse-documents-file-to-add")).toHaveTextContent("Add will use this file");
+  expect(screen.getByTestId("horse-documents-held-files")).toHaveTextContent("coggins.pdf");
+  expect(screen.queryByRole("button",{name:"Use this file"})).toBeNull();
+});
+
+test("a typed issuer says so on the row", async () => {
+  api.get.mockReset();
+  api.get.mockResolvedValue(listing({ items: [{ ...doc, issuer: "Dr. Pell", issuer_entry: "typed" }] }));
+  render(<HorseDocumentsSection horseId="h1" />);
+  expect(await screen.findByTestId("horse-documents-row-hdoc_1")).toHaveTextContent("Dr. Pell (as typed)");
 });

@@ -12,6 +12,8 @@ import { isNativeShell } from "../lib/nativeShell";
 import { attachEdgeSwipe } from "../lib/edgeSwipe";
 import LoginRedirect from "./LoginRedirect";
 import ConnectionBanner from "./ConnectionBanner";
+import RiderBirthdatePrompt from "./RiderBirthdatePrompt";
+import MissingAgesPrompt from "./MissingAgesPrompt";
 import { Sheet, SheetClose, SheetContent, SheetTitle, SheetTrigger } from "./ui/sheet";
 
 const MIN_SEARCH_LENGTH = 2;
@@ -261,9 +263,9 @@ export default function AppShell() {
     <div className="flex h-screen bg-equine-black text-equine-ivory">
       {desktop ? <Sidebar /> : (
         <SheetContent side="left" showCloseButton={false} aria-describedby={undefined}
-          className="flex flex-col gap-0 w-[290px] max-w-[calc(100vw-1rem)] p-0 bg-equine-navy text-equine-platinum">
+          className="flex flex-col gap-0 w-[290px] max-w-[calc(100vw-1rem)] p-0 bg-equine-navy text-equine-lavender">
           <div className="flex shrink-0 items-center justify-between gap-2 px-3 pt-2">
-            <SheetTitle className="text-equine-platinum">Navigation</SheetTitle>
+            <SheetTitle className="text-equine-lavender">Navigation</SheetTitle>
             <SheetClose asChild>
               <button type="button" aria-label="Close menu"
                 className="size-11 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/[0.04] focus-visible:outline focus-visible:outline-2 focus-visible:outline-equine-lavender">
@@ -286,7 +288,7 @@ export default function AppShell() {
             <Menu strokeWidth={1.5} />
           </button></SheetTrigger>}
           <div className="relative flex items-center gap-3 flex-1 min-w-0 max-w-xl" ref={searchBoxRef}>
-            <Search strokeWidth={1.5} className="w-4 h-4 text-equine-platinum/60" />
+            <Search strokeWidth={1.5} className="w-4 h-4 text-equine-inkMuted" />
             <input
               value={searchValue}
               onChange={(event) => {
@@ -300,7 +302,7 @@ export default function AppShell() {
               role="combobox"
               aria-expanded={showSearchPanel}
               aria-controls="global-search-results"
-              className="bg-transparent border-none outline-none text-[14px] text-equine-ivory placeholder:text-equine-platinum/40 flex-1 min-w-0 py-1"
+              className="bg-transparent border-none outline-none text-[14px] text-equine-ivory placeholder:text-equine-inkMuted flex-1 min-w-0 px-0 py-1"
             />
             {showSearchPanel && (
               <div
@@ -315,12 +317,12 @@ export default function AppShell() {
                   </div>
                 )}
                 {currentSearchState.loading && combinedResults.length === 0 ? (
-                  <div data-testid="global-search-loading" className="flex items-center gap-2 px-4 py-3 text-[13px] text-equine-platinum/70">
+                  <div data-testid="global-search-loading" className="flex items-center gap-2 px-4 py-3 text-[13px] text-equine-inkMuted">
                     <Loader2 className="w-3.5 h-3.5 animate-spin" />
                     Searching…
                   </div>
                 ) : combinedResults.length === 0 ? (!currentSearchState.error && (
-                  <div data-testid="global-search-empty" className="px-4 py-3 text-[13px] text-equine-platinum/65">
+                  <div data-testid="global-search-empty" className="px-4 py-3 text-[13px] text-equine-inkMuted">
                     No matches for “{searchQuery}”.
                   </div>
                 )) : (
@@ -337,9 +339,9 @@ export default function AppShell() {
                         <div className="flex items-start justify-between gap-3">
                           <div className="min-w-0">
                             <div className="text-[14px] text-equine-ivory truncate">{result.title}</div>
-                            <div className="text-[12px] text-equine-platinum/55 truncate">{result.subtitle}</div>
+                            <div className="text-[12px] text-equine-inkMuted truncate">{result.subtitle}</div>
                           </div>
-                          <span className="pill bg-equine-soft text-equine-platinum/75 border-equine-graphite/50 shrink-0">
+                          <span className="pill bg-equine-soft text-equine-inkMuted border-equine-graphite/50 shrink-0">
                             {result.label}
                           </span>
                         </div>
@@ -355,6 +357,8 @@ export default function AppShell() {
         </header>
 
         <MembershipBanners user={user} />
+        <RiderBirthdatePrompt />
+        <MissingAgesPrompt />
         <ConnectionBanner />
 
         <main className="flex-1 overflow-y-auto scrollbar-luxe px-5 lg:px-10 py-8 animate-fade-in">
@@ -459,7 +463,23 @@ function MembershipBanners({ user }) {
         body: "Horse owners on this account keep full access to their own horses' records throughout. Everyone else regains full access once the balance is paid.",
       },
     };
-    const copy = DUNNING_COPY[dunningStage];
+    // FF-35-R006: `read_only` is present only while the read-only switch is on, and then a barn is
+    // read-only from day 14 instead of being blocked at day 60, so the copy speaks of read-only access.
+    const readOnlyMode = typeof user?.dunning_status?.read_only === "boolean";
+    const feeAssessed = dunningStage === "suspended" || dunningStage === "restricted";
+    const fee = feeAssessed
+      ? "A $50 reinstatement fee has been assessed. "
+      : "Paying before 45 days past due avoids a $50 reinstatement fee. ";
+    const READ_ONLY_COPY = user?.dunning_status?.read_only
+      ? {
+        title: "This barn is read-only until the subscription payment is made.",
+        body: `${fee}You can still view and export records; adding or changing them resumes once the balance is paid. Horse owners keep full access to their own horses' records.`,
+      }
+      : {
+        title: "Your subscription payment is past due.",
+        body: `${fee}At 14 days past due the barn becomes read-only: records can still be viewed and exported, but not added or changed.`,
+      };
+    const copy = readOnlyMode ? READ_ONLY_COPY : DUNNING_COPY[dunningStage];
     if (copy) {
       banners.push({
         key: "dunning",
@@ -483,13 +503,13 @@ function MembershipBanners({ user }) {
       {banners.map((b) => (
         <div
           key={b.key}
-          className="bg-brand-slate border-l-4 border-brand-lilac p-4 flex items-start gap-3 text-brand-disabled text-sm tracking-wide rounded-r-md"
+          className="bg-brand-slate border-l-4 border-brand-lilac p-4 flex items-start gap-3 text-equine-lavender text-sm tracking-wide rounded-r-md"
           data-testid={b.testId}
         >
           <span className="inline-block mt-0.5 w-2 h-2 rounded-full bg-brand-lilac" />
           <div>
             <div className="font-medium text-white mb-0.5">{b.title}</div>
-            <div className="text-equine-platinum/85 text-[13px]">{b.body}</div>
+            <div className="text-equine-lavender text-[13px]">{b.body}</div>
           </div>
         </div>
       ))}

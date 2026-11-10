@@ -11,7 +11,8 @@ from typing import Any, Dict, Iterable, List
 
 from fastapi import APIRouter, Depends, HTTPException
 
-from core.tenancy import barn_filter
+from core.horse_scope import NOT_MERGED
+from core.tenancy import barn_filter, resolve_barn_id
 
 
 TRAINER_PLAN_STATUSES = {"planned", "active"}
@@ -49,11 +50,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def trainer_directory(user=Depends(get_current_user)):
         if (user.get("role") or "").strip().lower() not in {"admin", "barn_manager", "trainer"}:
             raise HTTPException(status_code=403, detail="Trainer directory access required")
+        from core.barn_members import members
+        here = await members(db, resolve_barn_id(user), {"trainer"})  # the people the training plan check accepts
         rows = await db.users.find(
-            barn_filter(user, {"role": "trainer"}),
-            {"_id": 0, "id": 1, "full_name": 1, "email": 1, "role": 1},
-        ).sort("full_name", 1).to_list(200)
-        return {"items": rows}
+            {"id": {"$in": sorted(here)}},
+            {"_id": 0, "id": 1, "full_name": 1, "email": 1},
+        ).sort("full_name", 1).to_list(None)
+        return {"items": [{**row, "role": "trainer"} for row in rows]}
 
     @router.get("/operating-center")
     async def trainer_operating_center(user=Depends(get_current_user)):
@@ -68,7 +71,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             + [(row.get("data") or {}).get("horse_id") for row in plans]
         )
         assigned_horses = await db.horses.find(
-            barn_filter(user, {"$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}, {"id": {"$in": horse_ids}}]}),
+            barn_filter(user, {"$or": [{"trainer_id": user.get("id")}, {"trainer_user_id": user.get("id")}, {"id": {"$in": horse_ids}}], **NOT_MERGED}),
             {"_id": 0, "id": 1, "name": 1, "status": 1, "discipline": 1, "training_goals": 1},
         ).sort("name", 1).to_list(100)
 

@@ -3,6 +3,8 @@ import { api } from "../lib/api";
 import { Card } from "./Primitives";
 import { Mail, Send, Loader2, Calendar } from "lucide-react";
 import { toast } from "sonner";
+import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 
 /**
  * Lightweight, owner-facing card that previews tomorrow morning's digest
@@ -10,6 +12,7 @@ import { toast } from "sonner";
  * One toggle governs both surfaces (digest_enabled).
  */
 export default function OwnerDigestCard() {
+  const { user } = useAuth();
   const [preview, setPreview] = useState(null);
   const [weekly, setWeekly] = useState(null);
   const [tab, setTab] = useState("daily");
@@ -53,6 +56,8 @@ export default function OwnerDigestCard() {
           : "This week's recap is on its way.");
       } else if (r.data?.reason === "no_updates") {
         toast.message("Nothing new to share yet.");
+      } else if (String(r.data?.reason || "").startsWith("held_")) {
+        toast.message("This can't be sent right now.");   // nothing's on its way: a guardian may have turned theirs off
       } else {
         toast.message("Queued.");
       }
@@ -70,7 +75,7 @@ export default function OwnerDigestCard() {
       await api.put("/notifications/preferences", { digest_enabled: v });
       toast.success(v
         ? "Daily digest & weekly recap enabled."
-        : "Digest & recap paused.");
+        : isMinorAccount(user) ? "Paused on this account. This doesn't change what a guardian receives." : "Digest & recap paused.");
       if (v) load();
     } catch {
       setEnabled(!v);
@@ -143,23 +148,23 @@ export default function OwnerDigestCard() {
 
       <div className="bg-equine-soft/60 border border-equine-hairline rounded-xl px-5 py-4" data-testid="digest-preview-body">
         {loading ? (
-          <div className="text-[13px] text-equine-inkSoft inline-flex items-center gap-2">
+          <div className="text-[13px] text-equine-inkMuted inline-flex items-center gap-2">
             <Loader2 className="w-3.5 h-3.5 animate-spin" /> Composing preview…
           </div>
         ) : !active || active.empty ? (
-          <div className="text-[13px] text-equine-inkSoft">
+          <div className="text-[13px] text-equine-inkMuted">
             {tab === "daily"
               ? "All quiet today — nothing meaningful to share yet. We'll write again when there's real news."
               : "A quiet week — no recap needed. We'll be back when there's something to share."}
           </div>
         ) : (
           <div className="space-y-3">
-            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkSoft">
+            <div className="uppercase tracking-[0.22em] text-[10.5px] text-equine-inkMuted">
               Preview · {active.payload?.updates_count} update{active.payload?.updates_count === 1 ? "" : "s"}
             </div>
             {(active.payload?.sections || []).map((sec) => (
               <div key={sec.horse_id} className="border-t border-equine-hairline pt-2.5 first:border-0 first:pt-0">
-                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkSoft mb-1">
+                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkMuted mb-1">
                   {sec.horse_name}
                 </div>
                 {sec.lines.map((ln, i) => (
@@ -169,7 +174,7 @@ export default function OwnerDigestCard() {
             ))}
             {tab === "weekly" && active.payload?.upcoming_count > 0 && (
               <div className="border-t border-equine-hairline pt-2.5">
-                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkSoft mb-1">
+                <div className="text-[11px] uppercase tracking-[0.18em] text-equine-inkMuted mb-1">
                   Looking ahead
                 </div>
                 <p className="text-[14px] text-equine-ink leading-snug">

@@ -71,13 +71,14 @@ async def deliver(db,plan):
         key='access-notice:'+version([plan['_id'],index])
         row={'_id':key,'id':key,**notice}
         if index==len(plan['notices'])-1:row[PROOF_FIELD]={plan['_id']:{'result':plan['result']}}
-        await db.notifications.update_one({'_id':key},{'$setOnInsert':row},upsert=True)
+        from core import in_app_notices  # C47: the one in-app notice writer (call time); already routed: hlc_notices.notify_grant/notify_final_batch (also safeguarding report notices to leads, never copied to a guardian)
+        await in_app_notices.update_one(db, {'_id':key},{'$setOnInsert':row},upsert=True, already_routed=True)
 
 
 def register(router,db,get_current_user,name,action):
     adapter='care_editor_'+name
     if name not in {'access_lease','access_ledger','access_report'}:return
-    if action not in {'create','revoke','request_removal','approve_removal'}:return
+    if action not in {'create','revoke','terms','request_removal','approve_removal','cancel_removal','undo_removal'}:return
     async def load(user,request_id):
         from core.recovery_access_editors import authorize
         claim=await db.registered_editor_command_receipts.find_one(identity(user,adapter,action,request_id))

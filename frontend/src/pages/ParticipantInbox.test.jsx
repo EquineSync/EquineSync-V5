@@ -132,7 +132,7 @@ test("no acknowledgment/read mutation or external control is offered on opening"
 test("bounded saved-reply pagination reaches original-context draft before offering fresh reply", async () => {
  const call = jest.fn(); getDrafts = config => { call(config.params); return Promise.resolve({ data: config.params.after ? { drafts: [{ draft_id: "old", subject_id: "root", record_id: "root", source_version: V }], has_more: false, next_after: null } : { drafts: [], has_more: true, next_after: "page-next" } }); };
  mockRestore = { form: { body: "Original pending", attachment_ids: [] }, pendingCreate: { request_id: "saved-request-1", state: "unknown" } };mount(); await screen.findByRole("button", { name: "Check original reply" });
- expect(call).toHaveBeenCalledWith({ adapter: "participant_reply", subject_id: "root", after: "page-next" }); expect(api.post).not.toHaveBeenCalled();
+ expect(call).toHaveBeenCalledWith({ adapter: "participant_reply", subject_id: "root", device_check: true, after: "page-next" }); expect(api.post).not.toHaveBeenCalled();
 });
 
 test("separate explicit actions use distinct UUIDs and preserve each original identity before POST", async () => {
@@ -253,4 +253,11 @@ test("FF-28-R011: a corrected message names the correction in text and keeps eve
 });
 test("FF-28-R011: an uncorrected message shows no correction label", async () => {
  mount(); await screen.findByText("Authorized private content"); expect(screen.queryByTestId("participant-lineage-root")).toBeNull(); expect(screen.queryByText(/Corrected/)).toBeNull();
+});
+
+test.each([["horse_owner", 1], ["parent", 0], ["rider", 0]])("%s: the box to start a conversation is asked for %i time(s)", async (role, reads) => {
+  mockActor = { ...mockActor, role };
+  mount("/messaging");
+  await screen.findByRole("heading", { name: "Conversations" });
+  expect(api.get.mock.calls.filter(([path]) => path === "/messages/owner-conversations/horses")).toHaveLength(reads);
 });

@@ -5,15 +5,14 @@ import React, { useEffect, useRef, useState } from "react";
 import { MoonStar } from "lucide-react";
 import { api } from "../lib/api";
 import { Card } from "./Primitives";
+import { browserZone, zoneOptions } from "../lib/barnZones";
 
 const input = "w-full bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2.5 text-equine-ivory focus:border-equine-lilac outline-none text-[14px] min-h-[44px]";
-const ZONES = ["America/New_York", "America/Chicago", "America/Denver", "America/Phoenix", "America/Los_Angeles", "America/Anchorage", "Pacific/Honolulu", "America/Toronto", "America/Vancouver", "Europe/London", "Europe/Dublin", "Australia/Sydney", "UTC"];
 const ADJUSTED = { moved_forward_spring: "moved forward: clocks spring forward that night", first_of_repeated_fall: "first of the repeated hour: clocks fall back that night" };
-const guessZone = () => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC"; } catch { return "UTC"; } };
 
 function toForm(choice) {
   return { source: choice?.source === "own" ? "own" : "barn", enabled: !!choice?.enabled,
-    start: choice?.start || "21:00", end: choice?.end || "06:30", timezone: choice?.timezone || guessZone() };
+    start: choice?.start || "21:00", end: choice?.end || "06:30", timezone: choice?.timezone || browserZone() || "UTC" };
 }
 
 export default function MyQuietHoursCard({ className = "" }) {
@@ -50,7 +49,7 @@ export default function MyQuietHoursCard({ className = "" }) {
       if (live.current) setError(typeof detail === "string" ? detail : "Your quiet hours were not saved.");
     } finally { if (live.current) setBusy(false); }
   };
-  const zones = ZONES.includes(form.timezone) ? ZONES : [form.timezone, ...ZONES];
+  const zones = zoneOptions(form.timezone);
   const preview = view.preview || {};
   return (
     <Card className={`mt-6 ${className}`} data-testid="my-quiet-hours-card">

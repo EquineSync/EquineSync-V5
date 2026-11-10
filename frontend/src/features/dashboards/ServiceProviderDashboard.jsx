@@ -7,6 +7,9 @@ import { Card, PageHeader, SectionEyebrow, Stat, StatusPill } from "../../compon
 import LastSyncedBadge from "../../components/today/LastSyncedBadge";
 import TrustWorkflowPanel from "../../components/TrustWorkflowPanel";
 import ProviderAccessPanel from "../../components/ProviderAccessPanel";
+import ProviderSuccessionPanel from "../../components/ProviderSuccessionPanel";
+import ProviderCredentialsCard from "./ProviderCredentialsCard";
+import ProviderVisitsPointer from "./ProviderVisitsPointer";
 import ConnectStatusPanel from "../../components/ConnectStatusPanel";
 import {useInputRecovery} from "../../context/InputRecoveryContext";
 import {useAuth} from "../../context/AuthContext";
@@ -92,6 +95,11 @@ function ProviderWorkspace() {
         action={
           <div className="flex items-center gap-2 flex-wrap justify-end">
             <LastSyncedBadge at={lastSyncedAt} onRefresh={load} refreshing={refreshing} verb="Updated" tone="secondary" />
+            {data?.handovers_enabled && (
+              <Link to="/service-provider/horses" className="btn-secondary inline-flex items-center gap-2" data-testid="provider-horses-link">
+                Horse records
+              </Link>
+            )}
             <Link to="/service-provider/invoices" className="btn-primary inline-flex items-center gap-2" data-testid="provider-invoices-link">
               Invoices
             </Link>
@@ -101,22 +109,26 @@ function ProviderWorkspace() {
       />
 
       {!data ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading provider work...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading provider work...</div></Card>
       ) : (
         <>
           <TrustWorkflowPanel roleKey="serviceProvider" testid="provider-north-star" />
 
           <ProviderAccessPanel />
 
+          {data?.handovers_enabled && <ProviderSuccessionPanel />}
+
           <ConnectStatusPanel surface="provider" testid="provider-connect-status" />
 
           <div className="grid grid-cols-2 lg:grid-cols-5 gap-5 mb-10">
             <Stat label="Active Grants" value={counts.active_grants || 0} caption="Explicit horse access" icon={Stethoscope} testid="provider-stat-grants" />
-            <Stat label="Shared Horses" value={counts.shared_horses || 0} caption="Grant-scoped only" accent="ice" icon={HeartPulse} testid="provider-stat-horses" />
-            <Stat label="Vet Records" value={counts.recent_vet_records || 0} caption="Provider-safe context" accent="sage" icon={Stethoscope} testid="provider-stat-vet" />
-            <Stat label="Farrier Records" value={counts.recent_farrier_records || 0} caption="Provider-safe context" accent="lilac" icon={CalendarDays} testid="provider-stat-farrier" />
-            <Stat label="Visit Notes" value={counts.visit_notes || 0} caption="Provider-authored" accent="amber" icon={FileText} testid="provider-stat-notes" />
+            <Stat label="Shared Horses" value={counts.shared_horses || 0} caption="Grant-scoped only" icon={HeartPulse} testid="provider-stat-horses" />
+            <Stat label="Vet Records" value={counts.recent_vet_records || 0} caption="Provider-safe context" icon={Stethoscope} testid="provider-stat-vet" />
+            <Stat label="Farrier Records" value={counts.recent_farrier_records || 0} caption="Provider-safe context" icon={CalendarDays} testid="provider-stat-farrier" />
+            <Stat label="Visit Notes" value={counts.visit_notes || 0} caption="Provider-authored" icon={FileText} testid="provider-stat-notes" />
           </div>
+
+          <ProviderVisitsPointer />
 
           <SectionEyebrow>Shared Context</SectionEyebrow>
           <div className="grid grid-cols-1 xl:grid-cols-3 gap-6 mb-10">
@@ -131,7 +143,7 @@ function ProviderWorkspace() {
                   <div className="text-[12.5px] text-equine-inkMuted mt-1">
                     {[horse.status, horse.discipline, horse.breed].filter(Boolean).map(labelFor).join(" - ") || "Horse context"}
                   </div>
-                  {horse.allergies?.length > 0 && <div className="text-[12.5px] text-equine-lilac mt-2">Allergies: {horse.allergies.join(", ")}</div>}
+                  {horse.allergies?.length > 0 && <div className="text-[12.5px] text-equine-clay mt-2">Allergies: {horse.allergies.join(", ")}</div>}
                 </div>
               )}
             />
@@ -171,7 +183,7 @@ function ProviderWorkspace() {
           </div>
           {!notesGranted && (
             <div
-              className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 mb-4 text-[13px] text-equine-inkMuted"
+              className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 mb-4 text-[13px] text-equine-inkMuted"
               data-testid="provider-notes-locked"
             >
               Visit notes and client notes are part of the Provider plan. Upgrade from Billing to author notes on the horses you hold grants for; existing notes stay visible to the facility.
@@ -181,6 +193,7 @@ function ProviderWorkspace() {
 
           <ProviderDocumentsCard state={documentsState} horses={data.shared_horses || []} />
           <HorseCertificatesCard horses={data.shared_horses || []} />
+          <ProviderCredentialsCard />
           <ProviderClientsCard state={clientInvitesState} />
           <ProviderCareRemindersCard state={careRemindersState} horses={data.shared_horses || []} />
           <Card hover={false} className="mb-10" data-testid="provider-recurring-invoices-pointer" data-recurring-invoices-state={recurringInvoicesState}>
@@ -303,7 +316,7 @@ export const ProviderReportsCard = ({ state }) => {
       </div>}
       {!granted && (
         <div
-          className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
+          className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
           data-testid="provider-reports-locked"
         >
           {REPORTING_COPY[state] || REPORTING_COPY.locked}
@@ -325,7 +338,7 @@ export const ProviderReportsCard = ({ state }) => {
               </div>
             </div>
           ))}
-          {families.length === 0 && <div className="text-[13px] text-equine-inkSoft">Loading report families...</div>}
+          {families.length === 0 && <div className="text-[13px] text-equine-inkMuted">Loading report families...</div>}
         </div>
       )}
     </Card>
@@ -403,7 +416,7 @@ const ProviderClientsCard = ({ state }) => {
         </StatusPill>
       </div>
       {!granted && (
-        <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-clients-locked">
+        <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-clients-locked">
           {CLIENTS_COPY[state] || CLIENTS_COPY.locked}
         </div>
       )}
@@ -487,7 +500,7 @@ const ProviderCareRemindersCard = ({ state, horses }) => {
         </StatusPill>
       </div>
       {!granted && (
-        <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-care-reminders-locked">
+        <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-care-reminders-locked">
           {REMINDER_COPY[state] || REMINDER_COPY.locked}
         </div>
       )}
@@ -558,7 +571,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
         </StatusPill>
       </div>
       {!granted && (
-        <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-messages-locked">
+        <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted" data-testid="provider-messages-locked">
           {MESSAGING_COPY[state] || MESSAGING_COPY.locked}
         </div>
       )}
@@ -582,7 +595,7 @@ const ProviderMessagesCard = ({ state, horses }) => {
           ) : (
             <ul className="space-y-2" data-testid="provider-messages-list">
               {items.map((m) => (
-                <li key={m.id} data-testid={`provider-message-${m.id}`} className="rounded border border-equine-cloud px-3 py-2 text-[13px]">
+                <li key={m.id} data-testid={`provider-message-${m.id}`} className="rounded border border-equine-hairline px-3 py-2 text-[13px]">
                   <div className="flex items-center justify-between gap-3"><span className="text-equine-ink font-medium">{m.subject}</span><span className="text-[11px] text-equine-inkMuted">{fmtDate(m.created_at)}</span></div>
                   <div className="text-[11.5px] text-equine-inkMuted">{m.from_name || "You"}{m.horse_name ? ` · ${m.horse_name}` : ""}</div>
                   <div className="mt-1 text-equine-inkMuted whitespace-pre-wrap">{m.body}</div>
@@ -659,7 +672,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
       </div>
       {!granted && (
         <div
-          className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
+          className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 px-5 py-4 text-[13px] text-equine-inkMuted"
           data-testid="provider-documents-locked"
         >
           {DOCUMENTS_COPY[state] || DOCUMENTS_COPY.locked}
@@ -684,7 +697,7 @@ const ProviderDocumentsCard = ({ state, horses }) => {
             </div>
           </form></fieldset>{files.files.map(retained=><div key={retained.attachment_id} className="text-sm">{retained.name} · {retained.state}<button type="button" className="underline ml-2" disabled={editor.disabled} onClick={()=>setFile(retained)}>Use this file</button><button type="button" className="underline ml-2" disabled={editor.disabled||files.busy} onClick={async()=>{const current=scope.capture();try{await files.remove(retained.attachment_id);if(current()&&file?.attachment_id===retained.attachment_id)setFile(null);}catch(error){if(current())toast.error(error.message);}}}>Discard private file</button></div>)}
           {items.length === 0 ? (
-            <div className="text-[13px] text-equine-inkSoft">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
+            <div className="text-[13px] text-equine-inkMuted">No documents yet. PDF, JPEG, or PNG up to 20 MB, on the horses you hold grants for.</div>
           ) : (
             <div className="space-y-2">
               {items.map((doc) => (
@@ -720,7 +733,7 @@ const Panel = ({ title, icon: Icon, rows, empty, render, wide = false }) => (
       <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
     </div>
     {rows.length === 0 ? (
-      <div className="rounded-lg border border-dashed border-equine-cloud bg-equine-soft/45 py-8 px-5 text-center">
+      <div className="rounded-lg border border-dashed border-equine-hairline bg-equine-soft/45 py-8 px-5 text-center">
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-equine-ice" />
         <div className="text-[13px] leading-relaxed text-equine-inkMuted">{empty}</div>
       </div>

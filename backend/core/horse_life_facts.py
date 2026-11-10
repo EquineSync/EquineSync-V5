@@ -72,9 +72,10 @@ def asserted_date_of(value: Any) -> str:
     return value
 
 
-def may_record(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
-    return is_owner_of(user, horse) or (
-        barn_scope.is_barn_management(user) and user.get("barn_id") == horse.get("barn_id"))
+async def may_record(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    """Founder C103 and C104: never a minor alone, and their guardian for them."""
+    from core.leasee_grants import may_write_as_owner
+    return (barn_scope.is_barn_management(user) and user.get("barn_id") == horse.get("barn_id")) or await may_write_as_owner(db, user, horse)
 
 
 def bounds(asserted: str):
@@ -111,7 +112,7 @@ def may_read(user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
 async def _horse_for(db, user, horse_id: str) -> Dict[str, Any]:
     # horse_read_filter keeps people removed from the horse (FD-27) out.
     horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
-    if not horse or not may_read(user, horse):
+    if not horse or not (may_read(user, horse) or await may_record(db, user, horse)):
         raise HTTPException(404, "Horse not found")
     return horse
 
@@ -193,10 +194,10 @@ def _fact(user, horse, *, request_id, op, event, source, asserted_date, source_d
 async def record(db, user, horse_id: str, *, request_id: str, event: str, source: str, asserted_date: str,
                  source_detail: str, note: Optional[str] = None) -> Dict[str, Any]:
     horse = await _horse_for(db, user, horse_id)
+    if not await may_record(db, user, horse):   # before the replay check, so nothing waits between that and the write
+        raise HTTPException(403, "Only the horse's owner or its barn's management records life events.")
     if await _replayed(db, user, request_id, "record", horse_id):
         return await view(db, user, horse_id)
-    if not may_record(user, horse):
-        raise HTTPException(403, "Only the horse's owner or its barn's management records life events.")
     fact = _fact(user, horse, request_id=request_id, op="record", event=event, source=source,
                  asserted_date=asserted_date, source_detail=source_detail, note=note)
     await ensure_indexes(db)
@@ -220,10 +221,10 @@ async def correct(db, user, horse_id: str, fact_id: str, *, request_id: str, rea
                   source_detail: Optional[str] = None, note: Optional[str] = None) -> Dict[str, Any]:
     """A successor fact with a reason. The original stays, marked superseded."""
     horse = await _horse_for(db, user, horse_id)
+    if not await may_record(db, user, horse):   # before the replay check, so nothing waits between that and the write
+        raise HTTPException(403, "Only the horse's owner or its barn's management corrects life events.")
     if await _replayed(db, user, request_id, "correct", horse_id):
         return await view(db, user, horse_id)
-    if not may_record(user, horse):
-        raise HTTPException(403, "Only the horse's owner or its barn's management corrects life events.")
     if not (reason or "").strip():
         raise HTTPException(422, "Give the reason for the correction.")
     old = await db[COLLECTION].find_one({"id": fact_id, "horse_id": horse_id}, {"_id": 0})
@@ -263,5 +264,5 @@ async def view(db, user, horse_id: str) -> Dict[str, Any]:
                                     "recorded_by_name", "recorded_at", "supersedes", "superseded_by",
                                     "correction_reason")} for f in facts]
     return {"horse_id": horse_id, "facts": shown, "effective": effective(facts),
-            "can_record": may_record(user, horse), "events": list(EVENTS), "sources": list(SOURCES),
+            "can_record": await may_record(db, user, horse), "events": list(EVENTS), "sources": list(SOURCES),
             "unavailable": list(UNAVAILABLE)}

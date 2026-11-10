@@ -41,11 +41,11 @@ const SetupConciergeCard = ({ progress, steps }) => {
                 style={{ width: `${progress.percent}%` }}
               />
             </div>
-            <span className="text-equine-platinum/70 text-[12.5px]">
+            <span className="text-equine-inkMuted text-[12.5px]">
               {progress.percent}% complete
             </span>
           </div>
-          <p className="mt-2 text-equine-platinum/60 text-[12.5px]" data-testid="setup-self-service-note">
+          <p className="mt-2 text-equine-inkMuted text-[12.5px]" data-testid="setup-self-service-note">
             You set this up yourself, at your own pace. For help, <Link to="/support" className="underline underline-offset-4">contact support</Link>.
           </p>
         </div>
@@ -58,8 +58,8 @@ const SetupConciergeCard = ({ progress, steps }) => {
           const isDone = status === "complete";
           const isSkipped = status === "skipped";
           const isInProgress = status === "in_progress";
-          const tone = isDone ? "border-equine-sage/40 bg-equine-sage/8"
-            : isInProgress ? "border-equine-lilac/40 bg-equine-lilac/8"
+          const tone = isDone ? "border-equine-sage/40 bg-equine-sage/10"
+            : isInProgress ? "border-equine-lilac/40 bg-equine-lilac/10"
             : isSkipped ? "border-equine-graphite/40 bg-equine-soft"
             : "border-equine-graphite/30 bg-equine-soft/60";
           return (
@@ -72,14 +72,14 @@ const SetupConciergeCard = ({ progress, steps }) => {
               {isDone
                 ? <Check strokeWidth={2} className="w-4 h-4 text-equine-sage flex-shrink-0" />
                 : isSkipped
-                  ? <Circle strokeWidth={1.5} className="w-4 h-4 text-equine-platinum/40 flex-shrink-0" />
-                  : <Ic strokeWidth={1.5} className={`w-4 h-4 flex-shrink-0 ${isInProgress ? "text-equine-lavender" : "text-equine-platinum/70"}`} />
+                  ? <Circle strokeWidth={1.5} className="w-4 h-4 text-equine-inkMuted flex-shrink-0" />
+                  : <Ic strokeWidth={1.5} className={`w-4 h-4 flex-shrink-0 ${isInProgress ? "text-equine-lavender" : "text-equine-inkMuted"}`} />
               }
               <div className="min-w-0 flex-1">
                 <div className="text-[12.5px] text-equine-ivory truncate">
                   {STEP_META[s.id]?.label || s.label}
                 </div>
-                <div className="text-[9.5px] uppercase tracking-[0.18em] text-equine-lilac/65">
+                <div className="text-[9.5px] uppercase tracking-[0.18em] text-equine-inkMuted">
                   {status.replace("_", " ")}
                 </div>
               </div>
@@ -91,7 +91,7 @@ const SetupConciergeCard = ({ progress, steps }) => {
       {/* Reassuring, non-pressuring guidance. Avoid checklist guilt. */}
       <div
         data-testid="setup-guidance"
-        className="mt-5 pt-4 border-t border-equine-hairline/60 text-[12px] text-equine-platinum/65 leading-relaxed"
+        className="mt-5 pt-4 border-t border-equine-hairline/60 text-[12px] text-equine-inkMuted leading-relaxed"
       >
         Many barns begin with <span className="text-equine-ivory">Horses</span> and{" "}
         <span className="text-equine-ivory">Feed Templates</span>, then expand from there.

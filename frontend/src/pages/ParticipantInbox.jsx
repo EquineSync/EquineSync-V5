@@ -3,10 +3,12 @@ import { Link, useLocation } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { api, activeBarn, SESSION_INVALIDATED_EVENT } from "../lib/api";
 import { sealRecovery } from "../lib/recoveryLifecycle";
+import { createDraftJournal } from "../lib/protectedDraftJournal";
 import { Card, PageHeader } from "../components/Primitives";
 import { RecoveryStatus } from "../context/InputRecoveryContext";
 import useParticipantReply from "../hooks/useParticipantReply";
 import { CorrectionLineage } from "../components/MessageCorrection";
+import OwnerConversationStart from "../components/OwnerConversationStart";
 import { conversationHref, conversationTarget, currentConversation, currentInbox, inboxError, messageTime, replyDrafts } from "../lib/participantInbox";
 
 export default function ParticipantInbox() {
@@ -45,6 +47,7 @@ function InboxWorkspace({ user, barn }) {
     <PageHeader eyebrow="Communication" title="Messages" subtitle="Conversations available to your account in this facility." />
     {target.invalid ? <Card><p role="alert">This conversation link is unavailable. Return to Messages to choose a current conversation.</p><Link className="btn-secondary inline-flex min-h-11 items-center" to="/messaging">Return to Messages</Link></Card> : <div className="grid gap-6 lg:grid-cols-[minmax(220px,1fr)_minmax(0,2fr)]">
       <Card className={target.root ? "hidden lg:block" : ""}>
+        {user?.role === "horse_owner" && <OwnerConversationStart request={request} onStarted={() => load()} />}
         <h2 className="font-display text-2xl">Conversations</h2>
         {list.state === "loading" && <p role="status">Loading Messages…</p>}
         {list.state === "error" && <><p role="alert">{list.error}</p><button className="btn-secondary min-h-11 mt-3" onClick={() => load()}>Retry Messages</button></>}
@@ -62,23 +65,114 @@ function InboxWorkspace({ user, barn }) {
     </div>}
   </div>;
 }
+// The server can't see words kept only on this device: typed after a correction, or while offline. A saved reply it can't
+// vouch for counts as held if this device has anything for it, or if the device can't say.
+async function heldOnThisDevice(draftIds) {
+  if (!draftIds.length) return { held: false, listed: [] };
+  try {
+    const journal = createDraftJournal(), listed = [];
+    for (const id of draftIds) if ((await journal.list(id)).length) listed.push(id);
+    return { held: listed.length > 0, listed };
+  } catch { return { held: true, listed: [] }; }
+}
 async function contextualDrafts(root, request) {
-  let after, found = [], held = false, cursors = new Set();
+  let after, found = [], held = false, cursors = new Set(), unconfirmed = [], stuck = [], otherHold = false;
   for (let page = 0; page < 20; page += 1) {
-    const { data } = await api.get("/recovery-drafts", { ...request, params: { adapter: "participant_reply", subject_id: root, ...(after ? { after } : {}) } });
+    const { data } = await api.get("/recovery-drafts", { ...request, params: { adapter: "participant_reply", subject_id: root, device_check: true, ...(after ? { after } : {}) } });
     found.push(...replyDrafts(data, root)); held = held || data.held_drafts === true;
-    if (!data.has_more) return { drafts: found, held };
+    unconfirmed.push(...(data.unconfirmed_draft_ids || []));
+    stuck.push(...(data.stuck_drafts || [])); otherHold = otherHold || data.other_hold === true;
+    if (!data.has_more) {
+      const here = await heldOnThisDevice(unconfirmed), hold = held || here.held;
+      // Only where discarding can free the box: nothing else holds it.
+      const offered = hold && !otherHold ? stuck.filter(row => row.on_server || here.listed.includes(row.draft_id)) : [];
+      return { drafts: found, held: hold, stuck: offered };
+    }
     if (cursors.has(data.next_after)) throw new Error("Saved reply continuation could not be verified.");
     after = data.next_after; cursors.add(after);
   }
   throw new Error("More saved replies need review before starting another reply.");
 }
+// FF-28-R011: a reader tells the sender they have read the corrected wording. The request names the version on screen, so
+// the server refuses it if a newer correction arrived, and a retry of the same version changes nothing.
+function AcknowledgeCorrection({ message, request, onAcknowledged, onRefused }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState("");
+  const done = useRef(null), justDone = useRef(false), acknowledgedNow = message.correction.acknowledged === true;
+  useEffect(() => { if (acknowledgedNow && justDone.current) done.current?.focus(); }, [acknowledgedNow]);
+  if (acknowledgedNow) return <p ref={done} tabIndex={-1} role="status" className="text-sm mt-3" data-testid={`participant-acknowledged-${message.id}`}>You acknowledged this version.</p>;
+  const acknowledge = async () => {
+    if (busy) return;
+    setBusy(true); setError("");
+    try {
+      await api.post(`/messages/${encodeURIComponent(message.id)}/read`, { expected_version: message.correction.version }, request);
+      justDone.current = true;
+      onAcknowledged(message.id);
+    } catch (e) {
+      const status = e?.response?.status;
+      // A refusal re-reads the conversation, which shows the new wording or, with access gone, seals private text.
+      if (status === 409) onRefused("This message changed. Read the current wording, then acknowledge it.");
+      else if ([403, 404].includes(status)) onRefused(inboxError(e));
+      // A fault or a lost answer can follow a saved write. Only a 4xx says for certain that it wasn't.
+      else setError(status >= 400 && status < 500 ? "Your acknowledgment was not saved. Try again." : "We could not confirm your acknowledgment. Try again.");
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <div className="mt-3" data-testid={`participant-acknowledge-${message.id}`}>
+    <p className="text-sm">The sender will see that you acknowledged this version.</p>
+    <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={acknowledge}>{busy ? "Saving" : "Acknowledge this version"}</button>
+    {error && <p role="alert" className="text-sm mt-2">{error}</p>}
+  </div>;
+}
+// Founder, 4 Nov 2026: a saved reply its author can't open any more needn't hold the box for ever. Discarding is the
+// server's restorable tombstone. Words only this device has stay encrypted here, and with the record discarded they hold nothing.
+// The server refuses while a send from it is unresolved. A notice outlives the read that follows, so it goes to the page.
+function DiscardStuckReply({ copies, onScreen, saved, request, onDiscarded, onRefused }) {
+  const [asking, setAsking] = useState(false), [busy, setBusy] = useState(false);
+  const name = copies.length > 1 ? "these copies" : "this copy";
+  const discard = async () => {
+    if (busy) return;
+    setBusy(true);
+    let done = 0;
+    try {
+      for (const copy of copies) {
+        const { data } = await api.delete(`/recovery-drafts/${encodeURIComponent(copy.draft_id)}`, { ...request, params: { expected_revision: copy.revision } });
+        if (data?.draft_id !== copy.draft_id || data?.discarded !== true) throw new Error("Discard was not confirmed.");
+        done += 1;
+      }
+      onDiscarded();
+    } catch (e) {
+      const code = e?.response?.data?.detail?.code, status = e?.response?.status;
+      const rest = done ? " Some were discarded; the others are still held." : "";
+      setBusy(false);
+      onRefused(code === "recovery_submission_unresolved" ? `A send from this saved reply hasn't been confirmed, so it can't be discarded.${rest}`
+        : code === "recovery_conflict" ? `This saved reply changed. Check it again before discarding.${rest}`
+        : status >= 400 && status < 500 ? `It couldn't be discarded.${rest}`
+        : `We couldn't confirm that it was discarded. Try again.${rest}`);
+    }
+  };
+  return <div className="mt-3" data-testid="participant-discard-stuck">
+    {!asking && <button type="button" className="btn-secondary min-h-11" onClick={() => setAsking(true)}>Discard {name}</button>}
+    {asking && <>
+      <p className="text-sm">{onScreen ? "Copy anything you want to keep from the box below first. Discarding clears it, and you may not be able to get it back."
+        : "It can't be opened here, so you won't see it first, and you may not be able to get it back."} {saved ? "You can then review your saved replies and write a new one." : "You can then write a new reply."}</p>
+      <div className="flex flex-wrap gap-2 mt-2">
+        <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={discard}>{busy ? "Discarding" : `Yes, discard ${name}`}</button>
+        <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => setAsking(false)}>Keep it</button>
+      </div>
+    </>}
+  </div>;
+}
 function Conversation({ root, barn, request }) {
   const [view, setView] = useState({ phase: "loading", data: null, error: "" });
   const [reviewed, setReviewed] = useState([]);
-  const markReviewed = useCallback(identity => setReviewed(old => old.includes(identity) ? old : [...old, identity]), []);
+  // Every read clears `reviewed`. This remembers what was reviewed on this page, so a read can't undo it.
+  const reviewedHere = useRef(new Set());
+  const markReviewed = useCallback(identity => { reviewedHere.current.add(identity); setReviewed(old => old.includes(identity) ? old : [...old, identity]); }, []);
   const [drafts, setDrafts] = useState([]), [draftError, setDraftError] = useState(""), [binding, setBinding] = useState(null), [epoch, setEpoch] = useState(0);
-  const requestEpoch = useRef(0), heading = useRef(null);
+  const [ackNotice, setAckNotice] = useState("");
+  const [stuck, setStuck] = useState([]), [wordsInBox, setWordsInBox] = useState(false);
+  const requestEpoch = useRef(0), heading = useRef(null), keepAckNotice = useRef(false);
   const load = useCallback(async () => {
     const generation = ++requestEpoch.current;
     setReviewed([]);
@@ -86,20 +180,24 @@ function Conversation({ root, barn, request }) {
     try {
       // Locate exact original reply bindings before requesting the final current
       // body. A committed-but-lost reply must not become a fresh-version send.
-      let retained = [], held = false, recoveryUnavailable = false;
-      try { const saved = await contextualDrafts(root, request); retained = saved.drafts; held = saved.held; } catch { recoveryUnavailable = true; }
+      let retained = [], held = false, recoveryUnavailable = false, stuckCopies = [];
+      try { const saved = await contextualDrafts(root, request); retained = saved.drafts; held = saved.held; stuckCopies = saved.stuck; } catch { recoveryUnavailable = true; }
       const { data } = await api.get("/messages/conversation", { ...request, params: { conversation_id: root } });
       const dto = currentConversation(data, barn, root);
       if (generation !== requestEpoch.current) return;
       const parents = new Set(dto.messages.map(m => m.id));
       if (retained.some(row => !parents.has(row.record_id))) throw new Error("A saved reply belongs to unavailable conversation history.");
-      setDrafts(retained); setDraftError(held ? "A retained reply needs current access or source review. It remains private and has not been moved or deleted. A new reply is held." : recoveryUnavailable ? "Saved replies could not be checked. You can read this conversation, but a new reply is held until private recovery is available." : ""); setView({ phase: "loaded", data: dto, error: "" });
+      // A refusal's reason stays for the read it caused, and no longer.
+      if (!keepAckNotice.current) setAckNotice("");
+      keepAckNotice.current = false;
+      setStuck(stuckCopies); setDrafts(retained); setDraftError(held ? "A retained reply needs current access or source review. It remains private and has not been moved or deleted. A new reply is held." : recoveryUnavailable ? "Saved replies could not be checked. You can read this conversation, but a new reply is held until private recovery is available." : ""); setView({ phase: "loaded", data: dto, error: "" });
       setBinding(old => old || (!recoveryUnavailable && retained.length === 1 ? retained[0] : !held && !recoveryUnavailable && !retained.length && dto.capabilities.reply ? {
         subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version,
       } : null));
     } catch (e) {
       if (generation !== requestEpoch.current) return;
       if ([403, 404].includes(e?.response?.status)) { sealRecovery(); setBinding(null); }
+      keepAckNotice.current = false;
       setView({ phase: "error", data: null, error: inboxError(e) });
     }
   }, [root, request, barn]);
@@ -112,7 +210,15 @@ function Conversation({ root, barn, request }) {
   }, [load]);
   useEffect(() => { if (view.phase === "loaded") heading.current?.focus(); }, [view.phase]);
   const completed = () => { setBinding(null); setEpoch(n => n + 1); load(); };
+  // Shown in place: a full read would move focus and briefly take a reply in progress off the screen.
+  const acknowledged = id => { setAckNotice(""); setView(old => old.data ? { ...old, data: { ...old.data, messages: old.data.messages.map(m => m.id === id ? { ...m, correction: { ...m.correction, acknowledged: true } } : m) } } : old); };
+  const discarded = () => { setBinding(null); setEpoch(n => n + 1); load(); };
+  const acknowledgmentRefused = text => { keepAckNotice.current = true; setAckNotice(text); load(); };
   const current = view.phase === "loaded", dto = view.data;
+  const mayDiscard = stuck.length > 0 && dto?.capabilities.reply === true;
+  // The conversation changed under an empty reply box. Nothing is kept by staying on the old version, so it moves on.
+  const latestMessage = dto?.messages[dto.messages.length - 1]?.id, latestVersion = dto?.context_version;
+  const rebind = useCallback(() => setBinding({ subject_id: root, record_id: latestMessage, source_version: latestVersion }), [root, latestMessage, latestVersion]);
   const allCompletedReviewed = drafts.length > 0 && drafts.every(row => row.completed_reply === true && reviewed.includes(savedIdentity(row)));
   return <Card className="min-w-0" data-testid="participant-conversation">
     <Link to="/messaging" className="inline-flex min-h-11 items-center underline">Back to Messages</Link>
@@ -121,26 +227,33 @@ function Conversation({ root, barn, request }) {
     {current && <>
       <h2 ref={heading} tabIndex={-1} className="font-display text-2xl">{dto.messages[0].subject || "Conversation"}</h2>
       <p className="text-sm mt-2">{dto.context.label} · {dto.participants.map(p => p.is_self ? "You" : p.name).join(", ")}</p>
+      {ackNotice && <p role="status" className="text-sm mt-3">{ackNotice}</p>}
       <ol className="space-y-4 my-5">{dto.messages.map(m => <li key={m.id} className="border rounded-lg p-4 break-words">
         <div className="font-semibold">{m.author.is_self ? "You" : m.author.name}</div><div className="text-xs">{messageTime(m.created_at)} · Saved in this conversation</div>
         <p className="whitespace-pre-wrap mt-3 text-[color:var(--es-text)]">{m.body}</p>
         {m.correction && <CorrectionLineage versions={m.correction.versions} correctedAt={m.correction.corrected_at} formatTime={messageTime} testId={`participant-lineage-${m.id}`} />}
+        {m.correction && !m.author.is_self && (dto.capabilities.acknowledge === true || m.correction.acknowledged === true) && <AcknowledgeCorrection message={m} request={request} onAcknowledged={acknowledged} onRefused={acknowledgmentRefused} />}
         {m.attachments.length > 0 && <div className="text-sm mt-3">Attachments: {m.attachments.map(a => a.filename).join(", ")}. Downloads are not available in this view.</div>}
       </li>)}</ol>
-      {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button></>}
+      {draftError && <><p role="alert">{draftError}</p><button className="btn-secondary min-h-11" onClick={load}>Retry saved reply check</button>{mayDiscard && <DiscardStuckReply key={stuck.map(copy => `${copy.draft_id}:${copy.revision}`).join()} copies={stuck} onScreen={wordsInBox} saved={drafts.length > 0} request={request} onDiscarded={discarded} onRefused={acknowledgmentRefused} />}</>}
       {!binding && drafts.length > 1 && <div><p>Choose the saved reply you want to review. No new reply will be sent.</p>{drafts.map((row, i) => <button key={row.draft_id} className="btn-secondary min-h-11 mr-2 mt-2" onClick={() => setBinding(row)}>Continue saved reply {i + 1}</button>)}</div>}
       {!binding && !drafts.length && !dto.capabilities.reply && <p>Replies are not available for this conversation. Reading it does not acknowledge or approve anything.</p>}
     </>}
-    {binding && <ReplyEditor key={`${binding.record_id}:${binding.source_version}:${epoch}`} root={root} binding={binding} readCurrent={current}
+    {binding && <ReplyEditor key={`${binding.record_id}:${binding.source_version}:${epoch}`} root={root} binding={binding} readCurrent={current} copyable={mayDiscard} onWords={setWordsInBox} onEmptyAndStale={rebind}
+      stale={current && !draftError && drafts.every(row => (row.completed_reply === true && reviewedHere.current.has(savedIdentity(row))) || (row.record_id === latestMessage && row.source_version === latestVersion))
+        && dto.capabilities.reply === true && dto.context_version !== binding.source_version}
       canReply={current && !draftError && dto.capabilities.reply === true && dto.context_version === binding.source_version && dto.messages[dto.messages.length - 1].id === binding.record_id} onCompleted={completed} onReviewed={markReviewed} onChooseOther={drafts.length > 1 ? () => setBinding(null) : null} completedReply={binding.completed_reply === true} onNextReply={allCompletedReviewed && current && !draftError && dto.capabilities.reply ? () => { setBinding({ subject_id: root, record_id: dto.messages[dto.messages.length - 1].id, source_version: dto.context_version }); setEpoch(n => n + 1); } : null} />}
   </Card>;
 }
 const savedIdentity = row => JSON.stringify([row.draft_id, row.record_id, row.source_version]);
-function ReplyEditor({ root, binding, readCurrent, canReply, onCompleted, completedReply, onNextReply, onReviewed, onChooseOther }) {
+function ReplyEditor({ root, binding, readCurrent, stale, copyable, onWords, onEmptyAndStale, canReply, onCompleted, completedReply, onNextReply, onReviewed, onChooseOther }) {
   const draft = useParticipantReply({ root, parent: binding.record_id, sourceVersion: binding.source_version, readCurrent, canReply, onCompleted });
   const identity = savedIdentity(binding);
+  useEffect(() => { onWords(Boolean(draft.form.body)); return () => onWords(false); }, [draft.form.body, onWords]);
   const completedCopyReviewed = completedReply && draft.recovery.ready && draft.recovery.completionReviewed && !draft.recovery.retainedCopies && !draft.pending && !draft.form.body && !draft.form.attachment_ids.length;
   useEffect(() => { if (readCurrent && completedCopyReviewed) onReviewed(identity); }, [readCurrent, completedCopyReviewed, onReviewed, identity]);
+  const nothingToKeep = draft.recovery.ready && !draft.recovery.retainedCopies && !draft.pending && !draft.busy && !draft.form.body && !draft.form.attachment_ids.length && !completedReply;
+  useEffect(() => { if (readCurrent && stale && nothingToKeep) onEmptyAndStale(); }, [readCurrent, stale, nothingToKeep, onEmptyAndStale]);
   // Keep the editor instance/private pending identity during a same-root read,
   // but render no old private text until the fresh read has succeeded.
   if (!readCurrent) return null;
@@ -155,7 +268,7 @@ function ReplyEditor({ root, binding, readCurrent, canReply, onCompleted, comple
       : "This saved reply needs current conversation review. It remains private; it has not been sent or moved to another message."}</p>}
     {draft.form.attachment_ids.length > 0 && <p role="status">This saved reply includes retained files. Keep this draft; file review is not available in this form yet.</p>}
     <label className="block">Your reply<textarea className="block w-full rounded-lg border p-3 mt-2 text-[color:var(--es-text)] bg-white" rows={5} maxLength={4000} value={draft.form.body}
-      disabled={draft.busy || draft.pending || !canReply || !draft.recovery.ready} onChange={e => draft.setForm(old => ({ ...old, body: e.target.value }))} /></label>
+      readOnly={!canReply || !draft.recovery.ready} disabled={draft.busy || draft.pending || ((!canReply || !draft.recovery.ready) && !copyable)} onChange={e => draft.setForm(old => ({ ...old, body: e.target.value }))} /></label>
     {draft.pending ? <>
       {draft.preparation === "prepared" ? <><p role="status">No dispatch recorded in this verified journal. Your original prepared reply is retained.</p><button type="button" className="btn-primary min-h-11" disabled={draft.busy || !canReply || !draft.recovery.ready} onClick={draft.submit}>Send prepared reply</button></> : <p role="status">The original action needs confirmation. Checking it will not send another reply.</p>}
       <button type="button" className="btn-secondary min-h-11" disabled={draft.busy} onClick={draft.check}>Check original reply</button></> : canReply && <button className="btn-primary min-h-11" disabled={draft.busy || !draft.recovery.ready || !draft.form.body.trim() || draft.form.attachment_ids.length > 0 || draft.recorded}>{draft.busy ? "Saving reply…" : "Send reply"}</button>}

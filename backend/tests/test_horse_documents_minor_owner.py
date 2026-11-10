@@ -1,0 +1,331 @@
+"""Founder C103: a minor is never an owner independently. A minor named on a horse reads its documents as an owner does and
+writes nothing. The real app over a real MongoDB."""
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+from motor.motor_asyncio import AsyncIOMotorClient
+
+TESTS = Path(__file__).resolve().parent
+if str(TESTS) not in sys.path:
+    sys.path.insert(0, str(TESTS))
+from test_horse_documents_a9 import PDF, _place, _signup, _upload, world  # noqa: E402,F401,F811
+
+from core import document_editor_effects as effects  # noqa: E402
+from core import recovery_documents  # noqa: E402
+
+WRITES = ("can_upload", "can_archive", "can_revoke", "can_correct")
+
+
+def minor(world, status="minor_13_to_17"):
+    world["db"].users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": status}})
+
+
+def intent(client, headers, hid, **body):
+    return client.post(f"/api/horses/{hid}/documents/upload-intent", json={**PDF, "kind": "coggins_eia", **body}, headers=headers)
+
+
+def test_a_minor_reads_the_documents_and_is_offered_no_write(client, world):
+    hid, owner = world["hid"], world["owner"]
+    doc = _upload(client, owner, hid)
+    minor(world)
+    listed = client.get(f"/api/horses/{hid}/documents", headers=owner)
+    assert listed.status_code == 200 and [d["id"] for d in listed.json()["items"]] == [doc["id"]]
+    assert listed.json()["viewer"] == "minor_owner"
+    assert not any(listed.json()[k] for k in WRITES)
+    assert client.get(f"/api/horses/{hid}/documents/{doc['id']}/download", headers=owner).status_code == 200
+
+
+def test_a_minor_writes_nothing(client, world, monkeypatch):
+    db, hid, owner = world["db"], world["hid"], world["owner"]
+    doc = _upload(client, owner, hid)
+    pending = client.post(f"/api/horses/{hid}/documents/upload-intent", json={**PDF, "kind": "cvi"}, headers=owner).json()["document"]
+    minor(world)
+    monkeypatch.setattr("core.media_export.enabled", lambda: True)
+    assert "can_export" not in client.get(f"/api/horses/{hid}/documents", headers=owner).json()
+    base = f"/api/horses/{hid}"
+    for method, path, body in (("post", f"{base}/documents/upload-intent", {**PDF, "kind": "cvi"}),
+                               ("post", f"{base}/documents/upload-intent",
+                                {**PDF, "kind": "coggins_eia", "supersedes_document_id": doc["id"], "correction_reason": "Wrong"}),
+                               ("post", f"{base}/documents/{pending['id']}/confirm", {"byte_size": PDF["byte_size"]}),
+                               ("post", f"{base}/documents/{doc['id']}/revoke", {"reason": "No longer valid"}),
+                               ("post", f"{base}/documents/{doc['id']}/share", {}),
+                               ("get", f"{base}/documents/export-manifest", None),
+                               ("delete", f"{base}/documents/{doc['id']}", None),
+                               ("put", f"{base}/emergency-authorization", {"authorized": True, "max_amount": 100})):
+        got = getattr(client, method)(path, headers=owner, **({} if body is None else {"json": body}))
+        assert got.status_code == 403, (path, got.status_code, got.text)
+    row = db.horse_documents.find_one({"id": doc["id"]})
+    assert row["status"] == "uploaded" and "archived_at" not in row
+
+
+@pytest.mark.parametrize("status", ["under_13", "minor_13_to_17", "unknown", "something_else"])
+def test_an_unknown_or_unreadable_age_fails_closed_as_billing_does(client, world, status):
+    minor(world, status)
+    assert intent(client, world["owner"], world["hid"]).status_code == 403
+
+
+def test_a_conflicting_birthdate_fails_closed(client, world):
+    world["db"].users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "adult", "birthdate": "2015-06-01"}})
+    assert intent(client, world["owner"], world["hid"]).status_code == 403
+
+
+def test_a_minor_by_another_age_record_is_a_minor(client, world):
+    world["db"].riders.insert_one({"id": "r_minor", "barn_id": world["bid"], "user_id": world["owner_id"],
+                                   "minor_status": "minor_13_to_17"})
+    assert intent(client, world["owner"], world["hid"]).status_code == 403
+
+
+@pytest.mark.parametrize("status", [None, "", "adult"], ids=["no_age_recorded", "blank", "adult"])
+def test_an_adult_and_an_account_with_no_age_still_act(client, world, status):
+    if status is not None:
+        minor(world, status)
+    assert intent(client, world["owner"], world["hid"]).status_code == 201
+
+
+def test_a_share_link_made_before_the_age_was_known_stops(client, world):
+    hid, owner = world["hid"], world["owner"]
+    doc = _upload(client, owner, hid)
+    world["db"].horse_documents.update_one({"id": doc["id"]}, {"$set": {"storage_provider": "protected_recovery"}})
+    made = client.post(f"/api/horses/{hid}/documents/{doc['id']}/share", headers=owner)
+    assert made.status_code == 200
+    minor(world)
+    token = made.json()["url"].rsplit("/", 1)[-1]
+    assert client.get(f"/api/shared-horse-document/{token}", headers=world["mgr"]).status_code == 404
+
+
+def test_the_editor_commands_refuse_a_minor_too(client, world):
+    db, hid = world["db"], world["hid"]
+    doc = _upload(client, world["owner"], hid)
+    minor(world)
+    who = {"id": world["owner_id"], "role": "horse_owner", "barn_id": world["bid"], "full_name": "Minor"}
+
+    async def go():
+        from core import horse_documents as docs
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        store = mongo[db.name]
+        out = []
+        try:
+            for adapter in ("document_editor_upload", "document_editor_reason"):
+                with pytest.raises(HTTPException) as refused:
+                    await recovery_documents.authorize(store, who, {"adapter": adapter, "subject_id": hid, "source_version": "everyday-editor:v1"})
+                out.append(refused.value.status_code)
+            horse, viewer = await docs.resolve_horse_for_reader(store, who, hid)
+            with pytest.raises(HTTPException) as refused:
+                await effects.reason_source(store, who, horse, viewer, SimpleNamespace(reason="No", document_id=doc["id"]), "revoke")
+            out.append(refused.value.status_code)
+        finally:
+            mongo.close()
+        return out
+    assert asyncio.run(go()) == [403, 403, 403]
+
+
+def guardian(client, world, role="parent", status="active"):
+    """Someone with this role and a real guardian link to the horse's minor owner."""
+    db, bid = world["db"], world["bid"]
+    account = _signup(client)
+    _place(db, account["user"]["id"], bid, role)
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17", "student_profile_id": "s_minor"}})
+    db.student_profiles.insert_one({"id": "s_minor", "barn_id": bid, "minor_status": "minor_13_to_17", "user_id": world["owner_id"]})
+    db.guardian_links.insert_one({"id": "gl_minor", "barn_id": bid, "guardian_user_id": account["user"]["id"],
+                                  "student_profile_id": "s_minor", "status": status, "authority_scopes": ["CARE"]})
+    return {"Authorization": f"Bearer {account['token']}"}, account["user"]["id"]
+
+
+def test_the_guardian_acts_as_the_owner(client, world, monkeypatch):
+    hid = world["hid"]
+    doc = _upload(client, world["owner"], hid)
+    headers, _ = guardian(client, world)
+    listed = client.get(f"/api/horses/{hid}/documents", headers=headers).json()
+    assert listed["viewer"] == "owner" and all(listed[k] for k in WRITES)
+    made = _upload(client, headers, hid, kind="cvi")
+    assert made["uploaded_by_role"] == "owner"
+    assert client.get(f"/api/horses/{hid}/documents/{doc['id']}/download", headers=headers).status_code == 200
+    assert client.post(f"/api/horses/{hid}/documents/{doc['id']}/share", headers=headers).status_code == 200
+    assert client.post(f"/api/horses/{hid}/documents/{doc['id']}/revoke", json={"reason": "No longer valid"},
+                       headers=headers).status_code == 200
+    assert client.delete(f"/api/horses/{hid}/documents/{made['id']}", headers=headers).status_code == 200
+    monkeypatch.setattr("core.media_export.enabled", lambda: True)
+    assert client.get(f"/api/horses/{hid}/documents/export-manifest", headers=headers).status_code == 200
+    assert client.put(f"/api/horses/{hid}/emergency-authorization", json={"authorized": True, "max_amount": 100},
+                      headers=headers).status_code == 200
+
+
+def test_the_minor_stays_read_only_beside_their_guardian(client, world):
+    hid = world["hid"]
+    guardian(client, world)
+    assert intent(client, world["owner"], hid).status_code == 403
+    assert client.get(f"/api/horses/{hid}/documents", headers=world["owner"]).json()["viewer"] == "minor_owner"
+
+
+@pytest.mark.parametrize("role", ["barn_manager", "trainer", "groom"])
+def test_a_guardian_who_is_barn_staff_still_acts_as_the_owner(client, world, role):
+    headers, _ = guardian(client, world, role=role)
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).json()["viewer"] == "owner"
+    assert intent(client, headers, world["hid"]).status_code == 201
+
+
+def test_a_guardian_who_is_a_provider_still_acts_as_the_owner(client, world):
+    headers, _ = guardian(client, world, role="veterinarian")
+    assert intent(client, headers, world["hid"]).status_code == 201
+
+
+@pytest.mark.parametrize("status", ["revoked", "suspended"])
+def test_a_guardian_link_that_no_longer_stands_opens_nothing(client, world, status):
+    headers, _ = guardian(client, world, status=status)
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_a_guardian_the_owner_side_removed_gets_the_answer_of_any_other_horse(client, world):
+    headers, uid = guardian(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"removed_custodian_user_ids": [uid]}})
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_a_guardian_of_someone_who_owns_nothing_here_opens_nothing(client, world):
+    headers, _ = guardian(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"owner_id": "another-owner"}})
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_a_guardian_of_someone_of_unknown_age_does_not_act_for_them(client, world):
+    headers, _ = guardian(client, world)
+    db = world["db"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "unknown"}})
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_a_guardian_who_is_a_minor_does_not_act(client, world):
+    headers, uid = guardian(client, world)
+    world["db"].users.update_one({"id": uid}, {"$set": {"minor_status": "minor_13_to_17"}})
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).status_code == 404
+
+
+def test_an_unknown_age_record_never_hides_another_that_says_minor(client, world):
+    """Each age record is read alone: the guardian still acts and the horse is not left with nobody."""
+    headers, _ = guardian(client, world)
+    world["db"].student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    assert client.get(f"/api/horses/{world['hid']}/documents", headers=headers).json()["viewer"] == "owner"
+
+
+def test_the_guardian_reads_the_rest_of_the_page_as_the_owner(client, world):
+    headers, _ = guardian(client, world)
+    hid = world["hid"]
+    assert client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers).status_code == 200
+    assert client.get(f"/api/horses/{hid}/stall-rest", headers=headers).status_code == 200
+    assert client.get(f"/api/horses/{hid}/provider-documents", headers=headers).status_code == 200
+
+
+def test_the_portal_list_marks_a_wards_horse_and_only_that(client, world):
+    headers, _ = guardian(client, world)
+    db = world["db"]
+    db.horses.insert_one({"id": "h_other", "barn_id": world["bid"], "name": "Other", "status": "active", "owner_id": "someone"})
+    items = client.get("/api/owner-portal/horses", headers=headers).json()["items"]
+    assert {h["id"]: h.get("guarded") for h in items} == {world["hid"]: True}
+    assert client.get("/api/owner-portal/horses", headers=world["owner"]).json()["items"][0].get("guarded") is None
+
+
+def test_a_guardian_of_any_role_reads_the_care_plan_changes(client, world):
+    headers, _ = guardian(client, world, role="horse_owner")
+    assert client.get(f"/api/horse-ledger/{world['hid']}/care-plan-changes", headers=headers).status_code == 200
+
+
+def test_a_ward_of_unknown_age_is_not_marked_and_reads_nothing_new(client, world):
+    headers, _ = guardian(client, world)
+    db, hid = world["db"], world["hid"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "unknown"}})
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    assert [h.get("guarded") for h in client.get("/api/owner-portal/horses", headers=headers).json()["items"]] in ([], [None])
+    assert client.get(f"/api/horses/{hid}/stall-rest", headers=headers).status_code == 404
+    assert client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers).status_code == 404
+
+
+def test_a_removed_guardian_is_not_marked(client, world):
+    headers, uid = guardian(client, world)
+    world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"removed_custodian_user_ids": [uid]}})
+    assert not any(h.get("guarded") for h in client.get("/api/owner-portal/horses", headers=headers).json()["items"])
+
+
+def test_the_audit_names_a_guardian_as_the_owner_side(client, world):
+    headers, _ = guardian(client, world)
+    db, hid = world["db"], world["hid"]
+    db.provider_documents.insert_one({"id": "pd1", "horse_id": hid, "barn_id": world["bid"], "status": "shared", "title": "Report"})
+    listed = client.get(f"/api/horses/{hid}/provider-documents", headers=headers)
+    assert listed.status_code == 200 and listed.json().get("viewer") == "owner"
+
+
+def test_the_transfer_draft_opens_for_a_guardian_and_not_for_the_minor(client, world):
+    from core import recovery_care_editors as editors
+    db, hid, bid = world["db"], world["hid"], world["bid"]
+    _, uid = guardian(client, world)
+
+    async def opens(who):
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        context = {"adapter": "care_editor_transfer", "subject_id": hid, "source_version": editors.SOURCE_VERSION}
+        try:
+            await editors.authorize(mongo[db.name], who, context)
+            return True
+        except HTTPException as refused:
+            assert refused.status_code == 403
+            return False
+        finally:
+            mongo.close()
+    assert asyncio.run(opens({"id": uid, "role": "parent", "barn_id": bid})) is True
+    assert asyncio.run(opens({"id": world["owner_id"], "role": "horse_owner", "barn_id": bid})) is False
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "rider"])
+def test_a_guardian_of_another_role_reaches_the_page_on_the_link_not_the_role(client, world, role):
+    headers, _ = guardian(client, world, role=role)
+    hid = world["hid"]
+    listed = client.get("/api/owner/horses", headers=headers).json()["items"]
+    assert [(h["id"], h.get("guarded")) for h in listed] == [(hid, True)]
+    assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 200
+    assert client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers).status_code == 200
+    assert client.get(f"/api/horses/{hid}/documents", headers=headers).json()["viewer"] == "owner"
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "rider"])
+def test_a_guardian_of_another_role_gets_nothing_for_someone_of_unknown_age(client, world, role):
+    headers, _ = guardian(client, world, role=role)
+    db, hid = world["db"], world["hid"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "unknown"}})
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    assert client.get("/api/owner/horses", headers=headers).json()["items"] == []
+    assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 404
+
+
+def test_a_rider_who_leases_the_horse_gains_nothing_from_a_link_to_someone_of_unknown_age(client, world):
+    headers, uid = guardian(client, world, role="rider")
+    db, hid = world["db"], world["hid"]
+    db.users.update_one({"id": world["owner_id"]}, {"$set": {"minor_status": "unknown"}})
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"minor_status": "unknown"}})
+    db.horses.update_one({"id": hid}, {"$set": {"lessee_user_ids": [uid]}})
+    db.horse_access_grants.insert_one({"id": "g1", "horse_id": hid, "barn_id": world["bid"], "grant_type": "lessee",
+                                       "grantee_user_id": uid, "status": "active"})
+    assert client.get(f"/api/horse-ledger/{hid}/care-plan-changes", headers=headers).status_code == 404
+
+
+@pytest.mark.parametrize("role", ["horse_owner", "rider"])
+def test_the_same_roles_with_no_link_reach_nothing(client, world, role):
+    db, bid = world["db"], world["bid"]
+    account = _signup(client)
+    _place(db, account["user"]["id"], bid, role)
+    headers = {"Authorization": f"Bearer {account['token']}"}
+    hid = world["hid"]
+    assert client.get("/api/owner/horses", headers=headers).json()["items"] == []
+    assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 404
+
+
+def test_a_link_that_no_longer_stands_takes_the_page_with_it(client, world):
+    headers, _ = guardian(client, world, role="horse_owner", status="suspended")
+    hid = world["hid"]
+    assert not any(h.get("guarded") for h in client.get("/api/owner/horses", headers=headers).json()["items"])
+    assert client.get(f"/api/horse-ledger/{hid}/owner-summary", headers=headers).status_code == 404

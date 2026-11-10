@@ -184,27 +184,37 @@ def _client(user: Dict[str, Any]):
 
 
 def test_guardian_required_document_request_requires_guardian_user_ids():
+    """The subject's age is the server's reading (lead, 3 Nov 2026): the client's minor_status is ignored, a minor
+    subject account needs its student profile named (so each guardian can be checked), and a guardian-required
+    request names its guardians."""
     client, db = _client({"id": "admin-1", "barn_id": "barn-1", "role": "admin"})
+    for name in ("users", "guardian_links", "guardian_workflow_consents", "safeguarding_reports"):
+        setattr(db, name, _Collection([]))
+    db.users.rows.append({"id": "student-1", "role": "rider", "barn_id": "barn-1",
+                          "minor_status": "minor_13_to_17", "birthdate": "2011-05-01"})
 
+    no_profile = client.post("/api/document-signatures/requests", json={
+        "template_id": "tmpl-minor", "subject_user_id": "student-1", "minor_status": "adult",
+        "guardian_user_ids": ["guardian-1"],
+    })
+    assert no_profile.status_code == 422, no_profile.text
+    assert no_profile.json()["detail"]["code"] == "student_profile_required"
+
+    db.student_profiles.rows.append({"id": "sp-1", "barn_id": "barn-1", "user_id": "student-1",
+                                     "minor_status": "minor_13_to_17", "birthdate": "2011-05-01"})
     missing_guardian = client.post("/api/document-signatures/requests", json={
-        "template_id": "tmpl-minor",
-        "subject_user_id": "student-1",
-        "minor_status": "minor_13_to_17",
+        "template_id": "tmpl-minor", "subject_user_id": "student-1", "subject_student_profile_id": "sp-1",
     })
     assert missing_guardian.status_code == 422
     assert "guardian_user_ids is required" in missing_guardian.json()["detail"]
     assert db.document_requests.rows == []
 
-    created = client.post("/api/document-signatures/requests", json={
-        "template_id": "tmpl-minor",
-        "subject_user_id": "student-1",
-        "minor_status": "minor_13_to_17",
-        "guardian_user_ids": ["guardian-1"],
+    adult = client.post("/api/document-signatures/requests", json={
+        "template_id": "tmpl-minor", "subject_user_id": "adult-1", "minor_status": "minor_13_to_17",
     })
-    assert created.status_code == 200
-    body = created.json()
-    assert body["signer_roles"] == ["guardian", "subject"]
-    assert body["required_signer_count"] == 2
+    assert adult.status_code == 200, adult.text
+    body = adult.json()
+    assert body["signer_roles"] == ["subject"] and body["required_signer_count"] == 1
     assert "required_signer_user_ids" not in body
     assert "provider_envelope_id" not in body
     assert len(db.document_requests.rows) == 1

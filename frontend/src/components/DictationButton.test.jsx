@@ -88,6 +88,26 @@ test("leaving the screen stops it and keeps what was heard as a draft", async ()
   expect(await screen.findByTestId("dictation-message")).toHaveTextContent("nothing has been sent");
 });
 
+// FF-48-R003: the card says what actually stopped the capture, and that it never listens in the background.
+test.each([
+  ["left_screen", "the phone locked or EquineSync left the screen. It never listens in the background."],
+  ["audio_interrupted", "a call or another app took the audio"],
+  ["audio_route_changed", "the microphone or headphones changed"],
+  ["time_limit", "after 5 minutes"],
+  ["analyzer_error", "speech recognition stopped working"],
+  ["something_new", "Dictation stopped. What it heard"],
+  ["constructor", "Dictation stopped. What it heard"],
+])("a stop for %s says why", async (reason, words) => {
+  render(<DictationButton onText={jest.fn()} />);
+  fireEvent.click(await screen.findByTestId("dictation-start"));
+  await screen.findByTestId("dictation-active");
+  const captureId = plugin.start.mock.calls[0][0].captureId;
+  act(() => emit({ type: "interrupted", captureId, text: "", reason }));
+  const message = await screen.findByTestId("dictation-message");
+  expect(message).toHaveTextContent(words);
+  expect(message).toHaveTextContent("nothing has been sent");
+});
+
 test("a refused microphone says how to turn it on", async () => {
   plugin.start.mockRejectedValue(Object.assign(new Error("denied"), { code: "microphone_denied" }));
   render(<DictationButton onText={jest.fn()} />);

@@ -9,6 +9,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 import useFinanceEditor from "../hooks/useFinanceEditor";
 import FinanceRecovery from "../components/FinanceRecovery";
 import SoftWarning from "../components/SoftWarning";
+import TrainingLogDraft from "../components/TrainingLogDraft";
 import { normalizeStaffDirectory, staffOptions } from "../lib/staffDirectory";
 
 function todayISO() {
@@ -113,7 +114,7 @@ function TrainingWorkspace() {
         <Empty>
           <Dumbbell strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No training sessions logged</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Log the work — exercises, ratings, homework — to build each horse's development arc.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Log the work — exercises, ratings, homework — to build each horse's development arc.</div>
           {!horsesEmpty && (
             <button onClick={() => setAddOpen(true)} data-testid="training-empty-add" className="btn-primary inline-flex items-center gap-2">
               <Plus className="w-4 h-4" /> Log first session
@@ -135,13 +136,13 @@ function TrainingWorkspace() {
                   {t.owner_visible && <StatusPill tone="success">shared with owner</StatusPill>}
                 </div>
               </div>
-              <div className="text-[12.5px] text-equine-platinum/60 mb-2">
+              <div className="text-[12.5px] text-equine-inkMuted mb-2">
                 {fmtDate(t.date)}{t.trainer_name ? ` · ${t.trainer_name}` : ""}
                 {t.rating ? ` · ${t.rating}/10` : ""}
               </div>
-              {t.exercises && <div className="text-equine-silver/80 text-[14px]">{t.exercises}</div>}
-              {t.notes && <div className="text-[13px] text-equine-platinum/80 mt-1.5">Notes: {t.notes}</div>}
-              {t.homework && <div className="text-[12.5px] text-equine-lilac mt-1.5">Homework: {t.homework}</div>}
+              {t.exercises && <div className="text-equine-ink text-[14px]">{t.exercises}</div>}
+              {t.notes && <div className="text-[13px] text-equine-inkMuted mt-1.5">Notes: {t.notes}</div>}
+              {t.homework && <div className="text-[12.5px] text-equine-navy mt-1.5">Homework: {t.homework}</div>}
               {!inactive && (
                 <div className="mt-3 flex items-center gap-2">
                   <button
@@ -189,6 +190,7 @@ function TrainingWorkspace() {
         initialValues={{ date: todayISO() }}
         transform={(form) => ({ ...form, date: form.date || todayISO() })}
         renderWarnings={renderWarnings}
+        renderTop={(form, { fill }) => <TrainingLogDraft horseId={form.horse_id} fill={fill} />}
         submitLabel="Save session"
         testidPrefix="training-add"
         onCreated={load}
@@ -259,7 +261,7 @@ const TrainingActionSheet = ({ action, horses, staff, onClose, onSubmit }) => {
             <div className="label-eyebrow mb-1">Training workflow</div>
             <h2 className="font-display text-2xl text-equine-ivory">{isCancel ? "Cancel session" : "Record substitution"}</h2>
           </div>
-          <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-platinum/60 hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
+          <button type="button" onClick={() => editor.guardLeave(onClose)} className="text-equine-inkMuted hover:text-equine-ivory p-1.5 rounded-md hover:bg-white/[0.05]" aria-label="Close">×</button>
         </div>
 
         {!isCancel && (

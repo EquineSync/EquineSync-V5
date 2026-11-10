@@ -132,10 +132,15 @@ def test_owner_timeline_visibility(H, owner_token):
     r = requests.get(f"{API}/horses/{hid}/timeline",
                       headers={"Authorization": f"Bearer {owner_token}"}, timeout=30)
     assert r.status_code == 200
+    # Founder, 31 Oct 2026 15:21Z: the owner sees every task category, with nothing typed on events owners
+    # did not see before (task_engine.owner_timeline_view).
     visible = {"medication", "farrier", "vet", "rehab", "feed"}
+    task_categories = visible | {"turnout_out", "turnout_in", "stall_clean", "custom"}
     for ev in r.json()["items"]:
         if ev.get("category"):
-            assert ev["category"] in visible
+            assert ev["category"] in task_categories
+        if ev.get("category") not in visible or ev.get("event_type") != "task.completed":
+            assert "notes" not in (ev.get("payload_snapshot") or {})
 
 
 def test_template_crud_lifecycle(H):

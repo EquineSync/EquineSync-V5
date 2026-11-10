@@ -12,6 +12,10 @@ becomes effective only when a current owner of the horse, who is a current
 adult, accepts those exact terms. Enrollment is not ownership, and owning a
 horse does not enroll it. Ending an enrollment keeps its history.
 
+With ``TRAINING_FEATURES=enrollment_handover`` a running enrollment can be
+handed over to another program (founder items 11a and 11c): see
+``handover_enrollment``.
+
 Nothing here charges, invoices or changes a fee: prices stay with Finance.
 """
 from __future__ import annotations
@@ -56,11 +60,11 @@ async def _delegated_trainers(db, user) -> set:
     the trainer, because they commit the trainer to terms. A trainer or manager
     keeps their own authority, so a delegation to them adds nothing here.
 
-    This mirrors core/delegation.active_delegated_capabilities (status, window,
-    current delegator) and fails closed; an Identity helper naming the active
+    This reads as core/delegation.active_delegated_capabilities does (status,
+    window) and fails closed, and also asks that the delegator is a trainer here
+    now, which the session's read doesn't: an Identity helper naming the active
     delegators for a capability would replace it.
     """
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     from core.permissions import CAPABILITIES
     if _manages(user) or user.get("role") in CAPABILITIES.get("training:write", ()) or \
             "training:write" not in (user.get("delegated_capabilities") or ()):
@@ -71,11 +75,10 @@ async def _delegated_trainers(db, user) -> set:
                                           "capabilities": "training:write", "starts_at": {"$lte": now}, "ends_at": {"$gt": now}},
                                          {"_id": 0, "from_user_id": 1}).to_list(50)
         ids = sorted({r["from_user_id"] for r in rows if r.get("from_user_id")})
-        trainers = await db.users.find({"id": {"$in": ids}, "barn_id": user.get("barn_id"), "role": "trainer"},
-                                       {**PRINCIPAL_STATUS_PROJECTION, "id": 1}).to_list(len(ids) or 1)
+        from core.barn_members import members  # call time: harnesses stub core modules
+        return set(await members(db, user.get("barn_id"), {"trainer"}, only=ids))
     except Exception:  # a store that cannot answer grants nothing
         return set()
-    return {t["id"] for t in trainers if principal_is_current(t)}
 
 
 async def _access(db, user, program: Optional[Dict[str, Any]] = None) -> str:
@@ -143,10 +146,9 @@ async def _trainer(db, user, value: Any) -> str:
 
 
 async def _trainer_current(db, user, trainer_id: str) -> bool:
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
+    from core.barn_members import members  # call time: harnesses stub core modules
     from core.tenancy import resolve_barn_id
-    row = await db.users.find_one({"id": trainer_id, "barn_id": resolve_barn_id(user)}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1})
-    return bool(row) and principal_is_current(row) and row.get("role") in TRAINER_ROLES
+    return trainer_id in await members(db, resolve_barn_id(user), TRAINER_ROLES, only=[trainer_id])
 
 
 def owner_ids_of(horse: Dict[str, Any]) -> List[str]:
@@ -230,7 +232,8 @@ async def create_program(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     return program_view(row)
 
 
-async def _versioned(db, collection: str, row: Dict[str, Any], body: Dict[str, Any], op: str, user, changes) -> bool:
+async def _versioned(db, collection: str, row: Dict[str, Any], body: Dict[str, Any], op: str, user, changes,
+                     session=None) -> bool:
     """Apply ``changes`` once at ``row``'s version; False when this exact request already applied."""
     te = _te()
     request_id = te.request_id_of(body.get("request_id"))
@@ -244,7 +247,8 @@ async def _versioned(db, collection: str, row: Dict[str, Any], body: Dict[str, A
     update.setdefault("$set", {}).update({"updated_at": te._now(), "updated_by_user_id": user.get("id")})
     update["$inc"] = {**update.get("$inc", {}), "version": 1}
     update["$push"] = {**update.get("$push", {}), **te._push_log(te._log_entry(request_id, op, user, body_hash))}
-    result = await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update)
+    result = await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"]}, update,
+                                             session=session)
     if result.modified_count != 1:
         raise te._changed("changed", "This record changed. Review it again.")
     return True
@@ -345,9 +349,12 @@ async def _enrollment(db, user, enrollment_id: str) -> Dict[str, Any]:
 
 def enrollment_view(row: Dict[str, Any], *, staff: bool, trainer_names: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     keys = ["id", "version", "horse_id", "program_id", "terms_version", "terms", "state",
-            "effective_from", "effective_to", "proposed_at", "decided_at", "ended_at", "end_reason"]
+            "effective_from", "effective_to", "proposed_at", "decided_at", "ended_at", "end_reason",
+            "handover_from_enrollment_id", "handed_over_to_enrollment_id", "handover_reason",
+            "owner_accepted_at", "trainer_accepted_at"]
     if staff:
-        keys += ["trainer_user_id", "proposed_by_user_id", "decided_by_user_id", "ended_by_user_id"]
+        keys += ["trainer_user_id", "proposed_by_user_id", "decided_by_user_id", "ended_by_user_id",
+                 "owner_accepted_by_user_id", "trainer_accepted_by_user_id"]
     view = {k: row.get(k) for k in keys}
     view["trainer_name"] = (trainer_names or {}).get(row.get("trainer_user_id"))
     return view
@@ -388,6 +395,33 @@ def _terms_version(body: Dict[str, Any]) -> int:
     return value
 
 
+def _period(body: Dict[str, Any]) -> tuple:
+    effective_from = _date(body.get("effective_from"), "effective_from", required=True)
+    effective_to = _date(body.get("effective_to"), "effective_to")
+    if effective_to and effective_to < effective_from:
+        raise HTTPException(422, "effective_to cannot be before effective_from.")
+    return effective_from, effective_to
+
+
+async def _refuse_overlap(db, horse: Dict[str, Any], program_id: str, effective_from: str, effective_to: Optional[str]) -> None:
+    """A horse's enrollments in one program never overlap; an ended one still runs to its end date."""
+    overlapping = await db[ENROLLMENTS].find_one({
+        "barn_id": horse["barn_id"], "horse_id": horse["id"], "program_id": program_id,
+        # A proposal withdrawn before acceptance never ran, so it blocks nothing.
+        "$and": [{"$or": [{"state": {"$in": [ACCEPTED, PROPOSED]}}, {"state": ENDED, "ended_from_state": ACCEPTED}]}],
+        "effective_from": {"$lte": effective_to or "9999-12-31"},
+        "$or": [{"effective_to": None}, {"effective_to": {"$gte": effective_from}}]}, {"_id": 0, "id": 1})
+    if overlapping:
+        raise _te()._changed("already_enrolled", "This horse already has an enrollment in this program for those dates.")
+
+
+async def _enrollment_indexes(db) -> None:
+    # One live enrollment of a horse in a program: the program is chosen, never duplicated.
+    await db[ENROLLMENTS].create_index([("barn_id", 1), ("horse_id", 1), ("program_id", 1), ("live_key", 1)], unique=True,
+                                       name="training_enrollments_one_live", partialFilterExpression={"live_key": "live"})
+    await db[ENROLLMENTS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="training_enrollments_create_once")
+
+
 async def propose_enrollment(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     te = _te()
     request_id = te.request_id_of(body.get("request_id"))
@@ -406,23 +440,9 @@ async def propose_enrollment(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     horse = await _horse(db, user, body.get("horse_id"))
     if _terms_version(body) != program["terms_version"]:
         raise te._changed("terms_changed", "The program's terms changed. Review them again.", program_view(program))
-    effective_from = _date(body.get("effective_from"), "effective_from", required=True)
-    effective_to = _date(body.get("effective_to"), "effective_to")
-    if effective_to and effective_to < effective_from:
-        raise HTTPException(422, "effective_to cannot be before effective_from.")
-    # A horse's enrollments in one program never overlap; an ended one still runs to its end date.
-    overlapping = await db[ENROLLMENTS].find_one({
-        "barn_id": horse["barn_id"], "horse_id": horse["id"], "program_id": program["id"],
-        # A proposal withdrawn before acceptance never ran, so it blocks nothing.
-        "$and": [{"$or": [{"state": {"$in": [ACCEPTED, PROPOSED]}}, {"state": ENDED, "ended_from_state": ACCEPTED}]}],
-        "effective_from": {"$lte": effective_to or "9999-12-31"},
-        "$or": [{"effective_to": None}, {"effective_to": {"$gte": effective_from}}]}, {"_id": 0, "id": 1})
-    if overlapping:
-        raise te._changed("already_enrolled", "This horse already has an enrollment in this program for those dates.")
-    # One live enrollment of a horse in a program: the program is chosen, never duplicated.
-    await db[ENROLLMENTS].create_index([("barn_id", 1), ("horse_id", 1), ("program_id", 1), ("live_key", 1)], unique=True,
-                                       name="training_enrollments_one_live", partialFilterExpression={"live_key": "live"})
-    await db[ENROLLMENTS].create_index([("barn_id", 1), ("create_request_id", 1)], unique=True, name="training_enrollments_create_once")
+    effective_from, effective_to = _period(body)
+    await _refuse_overlap(db, horse, program["id"], effective_from, effective_to)
+    await _enrollment_indexes(db)
     now = te._now()
     row = {"id": te._new("ten"), "barn_id": horse["barn_id"], "version": 1, "horse_id": horse["id"], "program_id": program["id"],
            "terms_version": program["terms_version"], "terms": program["terms"], "trainer_user_id": program["trainer_user_id"],
@@ -448,12 +468,18 @@ async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) 
     te = _te()
     row = await _enrollment(db, user, enrollment_id)
     horse = await _horse(db, user, row["horse_id"])
-    if not _is_owner(user, horse):
+    handover = bool(row.get("handover_from_enrollment_id"))
+    if handover:
+        # A hand-over's owner side is decided by whoever may send one as owner (``_owner_agrees``), so a hand-over
+        # sent for a guardian's or an owner record's horse can finish. The rule for other proposals moves with D1.
+        if not await _owner_agrees(db, user, horse):
+            raise HTTPException(403, "Only the horse's owner accepts or declines its training program.")
+    elif not _is_owner(user, horse):
         raise HTTPException(403, "Only the horse's owner accepts or declines its training program.")
     decision = body.get("decision")
     if decision not in ("accept", "decline"):
         raise HTTPException(422, "decision must be accept or decline.")
-    if not await billing_age.eligible(db, user):
+    if not handover and not await billing_age.eligible(db, user):
         raise HTTPException(403, "Accepting or declining a training commitment needs a current adult account.")
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["decide", body])):
         return await _respond(db, user, enrollment_id)
@@ -470,18 +496,47 @@ async def decide_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) 
         if row.get("effective_to") and row["effective_to"] < date.today().isoformat():
             raise te._changed("period_over", "This enrollment's period has already ended.")
     state = ACCEPTED if decision == "accept" else DECLINED
-    await _versioned(db, ENROLLMENTS, row, body, "decide", user, {
-        "$set": {"state": state, "decided_at": te._now(), "decided_by_user_id": user.get("id"),
-                 **({"live_key": "closed"} if state == DECLINED else {})}})
+    changes = {"$set": {"state": state, "decided_at": te._now(), "decided_by_user_id": user.get("id"),
+                        **({"live_key": "closed"} if state == DECLINED else {})}}
+    if state == ACCEPTED and handover:
+        # The owner's half of a hand-over (``_handover_accept``). Read from the row, not the switch, so a hand-over
+        # sent while the switch was on can still finish, and never leaves two trainers.
+        await _handover_accept(db, user, row, body, "owner", "decide")
+    else:
+        await _versioned(db, ENROLLMENTS, row, body, "decide", user, changes)
     return await _respond(db, user, enrollment_id)
 
 
-async def end_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
-    """Staff or the horse's owner end an enrollment from a date; its history stays."""
+END_REFUSED = "Only the horse's owner or its current trainer can end this training."
+# A named owner who is a known minor (the only one acts_as_owner refuses among those named on the horse).
+END_MINOR = ("A minor can't end this as an owner. Ask your guardian, or ask the barn to correct the age on file if "
+             "it's wrong.")
+
+
+async def _may_end_owner_or_trainer(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    """Founder item 11a (lead session, 8 Nov 2026 ~22:29Z): "only an owner or trainer currently assigned".
+
+    The enrollment's own trainer while they are a current trainer here (TRAINER_ROLES, so a manager who is the
+    program's trainer counts). Or whoever acts as the horse's owner (leasee_grants.acts_as_owner: named
+    on it, a person on its owner record, or a minor owner's guardian through a link that stands). That check refuses
+    known minors only (founder C26, 2 Nov 2026), so an adult whose age isn't on file acts. Billing's self-declared age
+    (billing_age.eligible) is not asked here: signup records no age for staff roles and only owners and parents can
+    declare one, so it would refuse a barn owner or manager ending training on a horse they own. Barn owners,
+    managers and admins are refused otherwise."""
+    from core import leasee_grants
+    from core.barn_members import person_is_current  # call time: harnesses stub core modules
+    if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
+        return
+    # As the trainer above: a suspended role or a closed account isn't current, whatever the owner standing says.
+    current = person_is_current(user)
+    if current and await leasee_grants.acts_as_owner(db, user, horse):
+        return
+    raise HTTPException(403, END_MINOR if current and _is_owner(user, horse) else END_REFUSED)
+
+
+async def _may_end_staff_or_owner(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    """The rule with the switch off: management, the program's trainer, or the horse's owner as a current adult."""
     from core import billing_age
-    te = _te()
-    row = await _enrollment(db, user, enrollment_id)
-    horse = await _horse(db, user, row["horse_id"])
     try:
         _require_program_actor(user, {"trainer_user_id": row["trainer_user_id"]})
     except HTTPException:
@@ -490,6 +545,19 @@ async def end_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> 
             raise
         if not await billing_age.eligible(db, user):
             raise HTTPException(403, "Ending a training commitment needs a current adult account.") from None
+
+
+async def end_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """An enrollment ends from a date; its history stays. Who may end it: see ``_may_end_owner_or_trainer`` with
+    TRAINING_FEATURES=enrollment_handover on; otherwise staff or the horse's owner."""
+    from core import training_features
+    te = _te()
+    row = await _enrollment(db, user, enrollment_id)
+    horse = await _horse(db, user, row["horse_id"])
+    if training_features.enabled(training_features.ENROLLMENT_HANDOVER):
+        await _may_end_owner_or_trainer(db, user, row, horse)
+    else:
+        await _may_end_staff_or_owner(db, user, row, horse)
     reason = te._text(body.get("reason"), "reason", 500, required=True)
     ended_on = _date(body.get("effective_to"), "effective_to", required=True)
     if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["end", body])):
@@ -503,4 +571,251 @@ async def end_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> 
     await _versioned(db, ENROLLMENTS, row, body, "end", user, {
         "$set": {"state": ENDED, "ended_from_state": row["state"], "live_key": "closed", "effective_to": ended_on, "end_reason": reason,
                  "ended_at": te._now(), "ended_by_user_id": user.get("id")}})
+    if row["state"] == ACCEPTED:
+        await _close_pending_handovers(db, row)
     return await _respond(db, user, enrollment_id)
+
+
+# ---------------------------------------------------------------- hand-over (founder items 11a and 11c)
+
+HANDOVER_REFUSED = "Only the horse's owner or its current trainer can hand over this training."
+HANDOVER_MINOR = ("A minor can't hand over this training as an owner. Ask your guardian, or ask the barn to correct the age "
+                  "on file if it's wrong.")
+
+
+async def _owner_agrees(db, user, horse: Dict[str, Any]) -> bool:
+    """May agree to a hand-over as the horse's owner now: current here, and acting as its owner (named, owner record,
+    or a minor owner's guardian; known minors only, founder C26), as ending asks (``_may_end_owner_or_trainer``)."""
+    from core import leasee_grants
+    from core.barn_members import person_is_current  # call time: harnesses stub core modules
+    return bool(user) and person_is_current(user) and await leasee_grants.acts_as_owner(db, user, horse)
+
+
+async def _handover_sender(db, user, row: Dict[str, Any], horse: Dict[str, Any]) -> str:
+    """``owner`` or ``trainer``: the same two people who may end it (``_may_end_owner_or_trainer``).
+
+    The owner side is asked first: a trainer who also owns the horse chooses the new terms as its owner, so their
+    hand-over needs no further owner acceptance (founder 11c: the owner accepts "unless originally the granted access
+    was sent from owner")."""
+    from core.barn_members import person_is_current  # call time: harnesses stub core modules
+    current = person_is_current(user)
+    if await _owner_agrees(db, user, horse):
+        return "owner"
+    if user.get("id") and user["id"] == row.get("trainer_user_id") and await _trainer_current(db, user, user["id"]):
+        return "trainer"
+    raise HTTPException(403, HANDOVER_MINOR if current and _is_owner(user, horse) else HANDOVER_REFUSED)
+
+
+def _handover_end(source: Dict[str, Any], effective_from: str) -> str:
+    """The day the replaced training ends: the day before the new one starts, inside the old one's own dates."""
+    from datetime import timedelta
+    ends = (date.fromisoformat(effective_from) - timedelta(days=1)).isoformat()
+    if ends < source["effective_from"]:
+        raise HTTPException(422, "A hand-over starts at least a day after the current training began.")
+    if source.get("effective_to") and ends > source["effective_to"]:
+        raise HTTPException(422, "A hand-over starts no later than the day after the current training ends.")
+    return ends
+
+
+async def _end_handed_over(db, source: Dict[str, Any], to_id: str, ends: str, reason: Optional[str], user,
+                           request_id: str, body_hash: str, session) -> None:
+    """End ``source`` at ``ends`` as handed over to ``to_id``, only if it is still running at the version read."""
+    te = _te()
+    now = te._now()
+    result = await db[ENROLLMENTS].update_one(
+        {"id": source["id"], "barn_id": source["barn_id"], "version": source["version"], "state": ACCEPTED},
+        {"$set": {"state": ENDED, "ended_from_state": ACCEPTED, "live_key": "closed", "effective_to": ends, "end_reason": reason,
+                  "ended_at": now, "ended_by_user_id": user.get("id"), "handed_over_to_enrollment_id": to_id,
+                  "updated_at": now, "updated_by_user_id": user.get("id")},
+         "$inc": {"version": 1}, "$push": te._push_log(te._log_entry(request_id, "handover", user, body_hash))},
+        session=session)
+    if result.modified_count != 1:
+        raise te._changed("changed", "The training being handed over changed. Review it again.")
+    await _close_pending_handovers(db, source, session=session)   # the finished one is accepted already, so it stays
+
+
+HANDOVER_STALE = "The training it would hand over from has ended."
+
+
+async def _close_pending_handovers(db, source: Dict[str, Any], session=None) -> None:
+    """Close the hand-overs still waiting on ``source``, which has just stopped running: none can finish now, and
+    each would otherwise keep the horse's live place in its program."""
+    query = {"barn_id": source["barn_id"], "handover_from_enrollment_id": source["id"], "state": PROPOSED}
+    await db[ENROLLMENTS].update_many(query, _stale_update(), session=session)
+
+
+def _stale_update() -> Dict[str, Any]:
+    now = _te()._now()
+    return {"$set": {"state": ENDED, "ended_from_state": PROPOSED, "live_key": "closed", "end_reason": HANDOVER_STALE,
+                     "ended_at": now, "updated_at": now}, "$inc": {"version": 1}}
+
+
+async def _handover_accept(db, user, row: Dict[str, Any], body: Dict[str, Any], side: str, op: str) -> None:
+    """One side's acceptance of a hand-over (lead ruling 9 Nov 2026): ``owner`` (11c) or ``trainer`` (the trainer of
+    the program it moves to). The second acceptance finishes it: the new enrollment is accepted and the old one ends
+    the day before, in one transaction. Callers have checked who, the decision, the terms and the dates."""
+    te = _te()
+    source = await db[ENROLLMENTS].find_one({"barn_id": row["barn_id"], "id": row["handover_from_enrollment_id"]}, {"_id": 0})
+    if not source or source["state"] != ACCEPTED:
+        # It can never finish now; close it so it stops holding the horse's live place in its program. Asked before
+        # "already accepted", so a side that agreed earlier closes it too.
+        await db[ENROLLMENTS].update_one({"id": row["id"], "barn_id": row["barn_id"], "version": row["version"], "state": PROPOSED},
+                                         _stale_update())
+        raise te._changed("handover_source_ended", "The training this hands over from has already ended.")
+    if row.get(f"{side}_accepted_at"):
+        raise te._changed("already_accepted", "This side has already accepted the hand-over. It waits for the other side.")
+    ends = _handover_end(source, row["effective_from"])
+    now = te._now()
+    sets = {f"{side}_accepted_at": now, f"{side}_accepted_by_user_id": user.get("id")}
+    finishes = bool(row.get(("trainer" if side == "owner" else "owner") + "_accepted_at"))
+    if finishes and side == "trainer":
+        # The owner's agreement stands only while whoever gave it still may: the horse may have been sold, their
+        # account closed or a guardian link lapsed. If not, the trainer's agreement is kept and it waits for the owner.
+        # (The other way round, the owner's acceptance asks that the receiving trainer is still current.) The users row
+        # shows their home barn only, so membership here is asked too: someone who reached this barn by a facility
+        # membership that has since been suspended or ended can't make a request here, so their agreement lapses.
+        from core.barn_members import ANY_ROLE, members  # call time: harnesses stub core modules
+        agreed_id = row.get("owner_accepted_by_user_id")
+        agreed_by = await db.users.find_one({"id": agreed_id}, {"_id": 0}) if agreed_id else None
+        horse = await db.horses.find_one({"id": row["horse_id"], "barn_id": row["barn_id"]}, {"_id": 0})
+        here = bool(agreed_by) and agreed_id in await members(db, row["barn_id"], ANY_ROLE, only=[agreed_id])
+        if not (here and horse and await _owner_agrees(db, agreed_by, horse)):
+            sets.update({"owner_accepted_at": None, "owner_accepted_by_user_id": None})
+            finishes = False
+    if not finishes:
+        await _versioned(db, ENROLLMENTS, row, body, op, user, {"$set": sets})
+        return
+    sets.update({"state": ACCEPTED, "decided_at": now, "decided_by_user_id": user.get("id")})
+
+    async def apply(session):
+        await _versioned(db, ENROLLMENTS, row, body, op, user, {"$set": sets}, session=session)
+        await _end_handed_over(db, source, row["id"], ends, row.get("handover_reason"), user,
+                               te.request_id_of(body.get("request_id")), te._digest([op, "handover", body]), session)
+    await _transaction(db, apply)
+
+
+HANDOVER_TRAINER_ONLY = "Only the trainer of the program it moves to accepts or declines this hand-over."
+
+
+async def trainer_decide_handover(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """The receiving program's trainer accepts or declines a hand-over into their program (lead ruling 9 Nov 2026:
+    no trainer is handed a horse without agreeing). Read from the row, not the switch, as the owner's half is."""
+    te = _te()
+    row = await _enrollment(db, user, enrollment_id)
+    if not (row.get("handover_from_enrollment_id") and user.get("id") and user["id"] == row.get("trainer_user_id")
+            and await _trainer_current(db, user, user["id"])):
+        raise HTTPException(403, HANDOVER_TRAINER_ONLY)
+    decision = body.get("decision")
+    if decision not in ("accept", "decline"):
+        raise HTTPException(422, "decision must be accept or decline.")
+    if te._logged(row, te.request_id_of(body.get("request_id")), te._digest(["handover_decide", body])):
+        return await _respond(db, user, enrollment_id)
+    if row["state"] != PROPOSED:
+        raise te._changed("not_proposed", "This hand-over was already decided.")
+    if decision == "decline":
+        await _versioned(db, ENROLLMENTS, row, body, "handover_decide", user, {"$set": {
+            "state": DECLINED, "live_key": "closed", "decided_at": te._now(), "decided_by_user_id": user.get("id")}})
+        return await _respond(db, user, enrollment_id)
+    if _terms_version(body) != row["terms_version"]:
+        raise te._changed("terms_changed", "These are not the terms you were shown. Review them again.")
+    program = await _program(db, user, row["program_id"])
+    if program["status"] != "active":
+        raise te._changed("program_archived", "This program was archived.")
+    if row.get("effective_to") and row["effective_to"] < date.today().isoformat():
+        raise te._changed("period_over", "This enrollment's period has already ended.")
+    await _handover_accept(db, user, row, body, "trainer", "handover_decide")
+    return await _respond(db, user, enrollment_id)
+
+
+async def _transaction(db, callback):
+    """Run ``callback(session)`` in one transaction; refusals pass through."""
+    from pymongo.errors import DuplicateKeyError, PyMongoError
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    try:
+        async with await db.client.start_session() as session:
+            return await session.with_transaction(callback, read_concern=ReadConcern("snapshot"),
+                                                  write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+    except (HTTPException, DuplicateKeyError):
+        raise
+    except PyMongoError:
+        raise HTTPException(503, {"code": "handover_unavailable", "message": (
+            "The hand-over needs checking. Reload the horse's training, then retry with the same request id.")}) from None
+
+
+async def _handover_response(db, user, from_id: str, to_id: str) -> Dict[str, Any]:
+    return {"from": await _respond(db, user, from_id), "to": await _respond(db, user, to_id)}
+
+
+async def handover_enrollment(db, user, enrollment_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
+    """Hand a running enrollment over to another published program (founder item 11c; lead ruling 9 Nov 2026).
+
+    Two sides must agree: the owner (11c) and the trainer of the program it moves to. The sender's own side counts
+    as agreed: the owner side when it sends, the receiving trainer when they send (a trainer moving the horse to
+    another of their own programs). The new enrollment is a proposal naming the old one until both have agreed, in
+    either order (``decide_enrollment`` for the owner, ``trainer_decide_handover`` for the trainer). Then it is
+    accepted and the old one ends the day before, in one transaction. A decline by either side changes nothing.
+    Until then the old one runs untouched; like any enrollment proposal, a hand-over has no expiry."""
+    te = _te()
+    row = await _enrollment(db, user, enrollment_id)
+    horse = await _horse(db, user, row["horse_id"])
+    sender = await _handover_sender(db, user, row, horse)
+    request_id = te.request_id_of(body.get("request_id"))
+    body_hash = te._digest(["handover", row["id"], body])
+    prior = await db[ENROLLMENTS].find_one({"barn_id": row["barn_id"], "create_request_id": request_id}, {"_id": 0})
+    if prior:  # an exact replay returns what the first call made, whatever changed since
+        if prior.get("create_body_hash") != body_hash:
+            raise te._changed("request_id_reused", "This request id was already used for a different change.")
+        return await _handover_response(db, user, row["id"], prior["id"])
+    version = te._version(body)
+    reason = te._text(body.get("reason"), "reason", 500, required=True)
+    program = await _program(db, user, body.get("program_id"))
+    if row["state"] != ACCEPTED:
+        raise te._changed("not_running", "Only training that is running can be handed over.")
+    if version != row["version"]:
+        raise te._changed("changed", "This record changed. Review it again.")
+    if program["id"] == row["program_id"]:
+        raise HTTPException(422, "Choose another program to hand over to.")
+    if program["status"] != "active":
+        raise te._changed("program_not_active", "This program is a draft or archived. Choose a published program.")
+    if not await _trainer_current(db, user, program["trainer_user_id"]):
+        raise te._changed("trainer_not_current", "This program's trainer is no longer a current trainer here.")
+    if _terms_version(body) != program["terms_version"]:
+        raise te._changed("terms_changed", "The program's terms changed. Review them again.", program_view(program))
+    effective_from, effective_to = _period(body)
+    if effective_to and effective_to < date.today().isoformat():
+        raise te._changed("period_over", "This period has already ended.")
+    ends = _handover_end(row, effective_from)
+    await _refuse_overlap(db, horse, program["id"], effective_from, effective_to)
+    await _enrollment_indexes(db)
+    now = te._now()
+    # The sender's own agreement counts: the owner side's (11c), or the receiving trainer's when they send it.
+    accepted = {side: {f"{side}_accepted_at": now, f"{side}_accepted_by_user_id": user.get("id")}
+                for side, agrees in (("owner", sender == "owner"), ("trainer", user.get("id") == program["trainer_user_id"]))
+                if agrees}
+    both = len(accepted) == 2
+    new = {"id": te._new("ten"), "barn_id": row["barn_id"], "version": 1, "horse_id": horse["id"], "program_id": program["id"],
+           "terms_version": program["terms_version"], "terms": program["terms"], "trainer_user_id": program["trainer_user_id"],
+           "state": ACCEPTED if both else PROPOSED, "live_key": "live",
+           "effective_from": effective_from, "effective_to": effective_to, "proposed_at": now, "proposed_by_user_id": user.get("id"),
+           "handover_from_enrollment_id": row["id"], "handover_reason": reason,
+           "create_request_id": request_id, "create_body_hash": body_hash, "request_log": [],
+           **accepted.get("owner", {}), **accepted.get("trainer", {}),
+           **({"decided_at": now, "decided_by_user_id": user.get("id")} if both else {})}
+    from pymongo.errors import DuplicateKeyError
+    try:
+        if both:
+            async def apply(session):
+                await db[ENROLLMENTS].insert_one(dict(new), session=session)
+                await _end_handed_over(db, row, new["id"], ends, reason, user, request_id, body_hash, session)
+            await _transaction(db, apply)
+        else:
+            await db[ENROLLMENTS].insert_one(dict(new))
+    except DuplicateKeyError:
+        again = await db[ENROLLMENTS].find_one({"barn_id": row["barn_id"], "create_request_id": request_id}, {"_id": 0})
+        if again and again.get("create_body_hash") == body_hash:
+            return await _handover_response(db, user, row["id"], again["id"])
+        if again:
+            raise te._changed("request_id_reused", "This request id was already used for a different change.") from None
+        raise te._changed("already_enrolled", "This horse already has a proposed or accepted enrollment in that program.") from None
+    return await _handover_response(db, user, row["id"], new["id"])

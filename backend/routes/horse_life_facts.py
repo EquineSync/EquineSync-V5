@@ -15,7 +15,7 @@ from pydantic import BaseModel, Field
 from core import audit, hlc_features
 from core import horse_life_facts as life
 from core.horse_scope import horse_read_filter
-from core.leasee_grants import is_owner_of
+from core.leasee_grants import may_write_as_owner
 from core.permissions import has_capability
 
 
@@ -44,21 +44,25 @@ def _row(action: str, route: Optional[str], who: str, available: bool, yours: bo
             "available_to_you": available and yours, "reason": None if available else reason}
 
 
-def capability_table(user: Dict[str, Any], horse: Dict[str, Any]) -> list:
+def capability_table(user: Dict[str, Any], horse: Dict[str, Any], *, owner: bool, may_record: bool) -> list:
     # Each row uses the same test as the route it describes.
     manage = has_capability(user, "barn:manage") and user.get("barn_id") == horse.get("barn_id")
-    owner = is_owner_of(user, horse)
     staged = hlc_features.enabled(hlc_features.STAGED_TRANSFERS)
     facts = hlc_features.enabled(life.FEATURE)
+    from core.horse_identity_authority import no_owner_on_file
+    identity_owner_decides = hlc_features.enabled(hlc_features.IDENTITY_AUTHORITY)
     rows = [
-        _row("identity_correction", "POST /horses/{id}/corrections", "barn management", True, manage, None),
+        # FF-06-R007: with the owner deciding identity, management corrects it only while no owner is on file.
+        _row("identity_correction", "POST /horses/{id}/corrections",
+             "barn management, while no owner is on file" if identity_owner_decides else "barn management", True,
+             manage and (not identity_owner_decides or no_owner_on_file(horse)), None),
         _row("passport", "POST /horses/{id}/passport", "barn management", True, manage, None),
         _row("duplicate_merge", "POST /horses/{id}/merge", "barn management", True, manage, None),
         _row("ownership_transfer", "POST /horse-transfers", "current owner", True, owner, None),
         _row("ownership_recorded_by_management", "POST /horses/{id}/transfer (completed)", "barn management",
              not staged, manage,
              "Ownership changes only when the new owner accepts a transfer started by the current owner."),
-        _row("life_events", "POST /horses/{id}/life-facts", "owner or barn management", facts, life.may_record(user, horse),
+        _row("life_events", "POST /horses/{id}/life-facts", "owner or barn management", facts, may_record,
              "Recording birth, retirement, disappearance, return and death is not switched on in this environment."),
     ]
     rows += [_row(item["action"], None, "nobody yet", False, False, item["reason"]) for item in life.UNAVAILABLE]
@@ -81,9 +85,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/identity-capabilities")
     async def identity_capabilities(horse_id: str, user=Depends(get_current_user)):
         horse = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0})
-        if not horse or not life.may_read(user, horse):
+        if not horse or not (life.may_read(user, horse) or await life.may_record(db, user, horse)):
             raise HTTPException(404, "Horse not found")
-        return {"horse_id": horse_id, "actions": capability_table(user, horse)}
+        return {"horse_id": horse_id, "actions": capability_table(user, horse, owner=await may_write_as_owner(db, user, horse),
+                                                                 may_record=await life.may_record(db, user, horse))}
 
     @router.get("/horses/{horse_id}/life-facts")
     async def list_facts(horse_id: str, user=Depends(get_current_user)):

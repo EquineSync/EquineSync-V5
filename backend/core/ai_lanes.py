@@ -25,6 +25,16 @@ RESERVED_DECISIONS = (
     "payment_or_debt_decision", "message_send", "access_control_change",
     "schedule_change", "health_score",
 )
+# The only lanes that may reach a reserved decision, and how. Each lane declares what it
+# reaches in "reaches_reserved"; tests pin this table exactly, so widening it is a reviewed
+# change here, never a new effect name that happens not to match.
+RESERVED_EXCEPTIONS = {
+    "lesson_schedule_proposal": {
+        "schedule_change": ("Only through the lesson's own teaching trainer's one confirmation (confirm_apply) after the full "
+                            "guardian, arena and participant recheck, with no override; the move is the scheduling route's "
+                            "own write, recorded as AI-proposed and trainer-applied (founder A23, 27 Oct 2026; FF-38-R007)."),
+    },
+}
 
 PROVIDER = "openai"
 SHARED_DAILY_BUDGET = "ai_usage_daily (per barn): jobs, estimated tokens, source bytes"
@@ -36,10 +46,11 @@ def _admitted() -> List[Dict[str, Any]]:
     from core import billing_responsibility as br
     from core.recovery_care_editors import MANAGERS
     from core.permissions import CAPABILITIES
-    from core import ai_day_plan, ai_horse_week, ai_lesson_prep
-    from core import ai_equipment_comparison
+    from core import ai_day_plan, ai_horse_week, ai_lesson_prep, ai_owner_update_draft, ai_shift_changes
+    from core import ai_barn_walk, ai_equipment_comparison, ai_incident_draft, ai_owner_message, ai_practice_checklist, ai_training_log
 
-    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"})
+    draft_types = sorted(AI_SOURCE_TYPES - {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}
+                         - (set() if ai_barn_walk.enabled() else {ai_barn_walk.SOURCE_TYPE}))  # B2 walk notes only while switched on
     return [
         {"id": "draft_extraction", "label": "Draft extraction",
          "task": "Read one pasted text or uploaded source and propose draft fields with review questions.",
@@ -86,6 +97,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the reader, privately", "roles": sorted(ai_day_plan.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_day_plan.FEATURE,
          "manual_path": "/today", "entry": "/today"},
+        # FF-38-R011, Barn Operations package B4 (founder B20, 27 Oct 2026).
+        {"id": "shift_changes_summary", "label": "Feed and turnout changes since yesterday",
+         "task": "Summarize the recorded feed, hay and turnout changes since the start of yesterday (care-plan versions, profile edits, meal switches, turnout and stall plan changes) into short points, each citing its record. No feeding advice.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the reader, privately", "roles": sorted(ai_shift_changes.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_shift_changes.FEATURE,
+         "manual_path": "/today", "entry": "/today"},
         # FF-38-R011, Trainer package T1 (founder B20/B21, 27 Oct 2026).
         {"id": "lesson_prep_summary", "label": "Lesson prep note",
          "task": "Summarize one lesson's records (the lesson, the horse's care flags and recent work, the rider's goals and earlier lessons) into short points, each citing its records. A minor rider's name is withheld.",
@@ -93,6 +111,41 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the trainer who asked, privately", "roles": sorted(ai_lesson_prep.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_lesson_prep.FEATURE,
          "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-16-R003 (founder C88, 4 Nov 2026).
+        {"id": "lesson_checklist_draft", "label": "Practice checklist draft",
+         "task": "Draft up to eight practice checklist items for one lesson's rider from the recorded lesson and the notes or goals the trainer picks, each citing its records. A young rider's name is withheld. No safety, suitability, readiness or workload judgement.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the trainer, who edits and confirms each item", "roles": sorted(ai_practice_checklist.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_practice_checklist.FEATURE,
+         "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R011, Trainer package T2 (founder B20, 27 Oct 2026).
+        {"id": "training_log_draft", "label": "Training log from your words",
+         "task": "Turn the trainer's typed or dictated words about one session into the training form's text fields (date, discipline, exercises, notes, homework). A young rider's name is withheld. Never a rating, safety stop, suitability or owner sharing.",
+         "source_types": ["training_log"], "tools": [], "output_schema": "training form text fields",
+         "reviewer": "the trainer, who saves the form", "roles": sorted(ai_training_log.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_training_log.FEATURE,
+         "manual_path": "/training", "entry": "/training"},
+        # FF-38-R011, Trainer package T3 (founder B20, 27 Oct 2026).
+        {"id": "owner_update_draft", "label": "Owner update draft",
+         "task": "Draft a plain-language owner update from the trainer's owner-visible training this week for one horse, each point citing its logs, using only what the owner already sees. A young rider's name is withheld.",
+         "source_types": ["cited_summary"], "tools": [], "output_schema": "summary points with source IDs",
+         "reviewer": "the trainer, who saves a draft in the owner update composer", "roles": sorted(ai_owner_update_draft.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_owner_update_draft.FEATURE,
+         "manual_path": "/horses", "entry": "/horses"},
+        # FF-38-R007, Trainer package T4 (founder A23, lead 31 Oct 2026): the AI proposes, the lesson's own trainer applies.
+        {"id": "lesson_schedule_proposal", "label": "Lesson schedule proposal",
+         "task": "Turn a schedule note into a proposed new time for one lesson, offer up to three other clear times from the trainer's own openings, and let the lesson's own trainer apply one after a full guardian, arena and participant recheck. Nothing is sent.",
+         "source_types": ["lesson_schedule"], "tools": [], "output_schema": "schedule candidates; options as reviewed selections",
+         "reviewer": "the lesson's own trainer, who applies with one confirmation", "roles": ["trainer"],
+         "effect": "proposal_applied_by_trainer_after_recheck", "reaches_reserved": ["schedule_change"], "release_stage": "staging",
+         "activation": "AI_FEATURES=assistant_lesson_schedule", "manual_path": "/lessons", "entry": "/lessons"},
+        # FF-38-R011, Barn Operations package B3 (founder B20, 27 Oct 2026).
+        {"id": "incident_report_draft", "label": "Incident report from your description",
+         "task": "Turn the person's description of an incident into the incident form (type, title, when, and what happened, where and who). A young rider's name is withheld. Never severity, blame, follow-up or escalation.",
+         "source_types": ["incident_report"], "tools": [], "output_schema": "incident form fields",
+         "reviewer": "the person filing, who submits the form", "roles": sorted(policy.AI_OFFICIAL_SAVE_ALLOWED_ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_incident_draft.FEATURE,
+         "manual_path": "/incidents", "entry": "/incidents"},
         # FF-38-R011, Owner package O1 (founder B20/B25/B26c, 27 Oct 2026).
         {"id": "horse_week_summary", "label": "Your horse's week",
          "task": "Summarize the last seven days of what the owner already sees about their horse (shared training, published updates, owner-safe health sections, document titles) into short points, each citing its records, with a not-medical-advice notice.",
@@ -100,6 +153,13 @@ def _admitted() -> List[Dict[str, Any]]:
          "reviewer": "the owner who asked, privately", "roles": sorted(ai_horse_week.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
          "effect": "private_review_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_horse_week.FEATURE,
          "manual_path": "/owner", "entry": "owner horse care ledger"},
+        # FF-38-R011, Owner package O2 (founder B20, 27 Oct 2026); coverage = O1's (founder, 31 Oct 2026 13:40Z).
+        {"id": "owner_message_draft", "label": "Message draft from your words",
+         "task": "Turn the owner's own words into a message draft (subject and body) to their trainer or barn, in their voice. A young rider's name is withheld. Never recipients, a send, a payment promise or consent.",
+         "source_types": ["owner_message"], "tools": [], "output_schema": "message subject and body",
+         "reviewer": "the owner, who edits and sends from the compose box", "roles": sorted(ai_owner_message.ROLES & policy.AI_DRAFT_ALLOWED_ROLES),
+         "effect": "form_prefill_only", "release_stage": "staging", "activation": "AI_FEATURES=" + ai_owner_message.FEATURE,
+         "manual_path": "/messaging", "entry": "/messaging"},
         {"id": "agreement_explanation", "label": "Agreement explanation (a review aid, not legal advice)",
          "task": "Explain one stored agreement text version in plain language; every point cites its paragraphs and the version's id and hash.",
          "source_types": ["agreement_explanation"], "tools": [], "output_schema": "explanation points with paragraph IDs",
@@ -123,7 +183,6 @@ def _family(id_, label, missing, *, scope="historical_assistant_family"):
 
 
 _NO_PACKAGE = "named use-case package: task, data, tools, output, reviewer and effect contract"
-_APPROVED = "package approved 27 Oct 2026; use cases not yet built: "
 
 # FF-38-R007/R008/R009/R011: retained design, not lanes. Nothing here has a
 # route, a tool or an effect; a provider key or a shared chat surface enables
@@ -138,14 +197,14 @@ NOT_ADMITTED = (
     # FF-38-R011: the Trainer, Barn Operations and Owner packages are approved
     # (founder B20, 27 Oct 2026, docs/AI_ASSISTANT_PACKAGES.md). Each use case
     # becomes its own lane above as it is built; the family itself never does.
-    _family("trainer_assistant", "Trainer Assistant", _APPROVED + "T2 to T4 (T1 is lesson_prep_summary)"),
-    _family("barn_operations_assistant", "Barn Operations Assistant", _APPROVED + "B2 to B4 (B1 is day_plan_summary)"),
+    _family("trainer_assistant", "Trainer Assistant", "every approved use case is built (T1 is lesson_prep_summary, T2 is training_log_draft, T3 is owner_update_draft, T4 is lesson_schedule_proposal)"),
+    _family("barn_operations_assistant", "Barn Operations Assistant", "every approved use case is built (B1 is day_plan_summary, B2 is barn_walk notes on draft_extraction, B3 is incident_report_draft, B4 is shift_changes_summary)"),
     _family("staff_barn_walk_assistant", "Staff Barn Walk Assistant",
-            "replaced by Barn Operations B2 (founder B24, 27 Oct 2026), not yet built; native voice capture (FF-48-R002)"),
+            "replaced by Barn Operations B2 (founder B24, 27 Oct 2026): barn_walk notes on draft_extraction, work_task_repair and inventory_supply, with care observations proposed to a care editor (core/ai_barn_walk.py); native voice capture (FF-48-R002)"),
     _family("rider_assistant", "Rider Assistant", _NO_PACKAGE),
     _family("document_intelligence_assistant", "Document Intelligence Assistant", _NO_PACKAGE),
     _family("horse_intelligence", "Horse Intelligence", _NO_PACKAGE),
-    _family("owner_assistant", "Owner Assistant", _APPROVED + "O2 (O1 is horse_week_summary); O3 stays out (G9)"),
+    _family("owner_assistant", "Owner Assistant", "every approved use case is built (O1 is horse_week_summary, O2 is owner_message_draft); O3 stays out (G9)"),
     _family("provider_assistant", "Provider Assistant", _NO_PACKAGE),
     _family("guardian_assistant", "Guardian Assistant", _NO_PACKAGE),
     _family("business_assistant", "Business Assistant", _NO_PACKAGE),
@@ -186,10 +245,17 @@ DEVICE_CAPABILITIES = (
             "but not yet built or run on a device; dormant behind AI_FEATURES=voice_capture; "
             "always-listening and wake words stay rejected",
             state="built_unverified"),
+    # FF-48-R003: the boundaries are enforced, so nothing protected continues or shows while the phone is locked.
     _device("background_capture_continuation", "FF-48-R003",
-            "native capture lifecycle per platform with truthful paused/stopped state; depends on foreground capture"),
+            "not admitted on any platform: iOS dictation has no background audio mode and stops when the phone "
+            "locks or EquineSync leaves the screen, returning what it heard and saying why; web and Android have "
+            "no native capture; continuing in the background would need its own decision",
+            state="boundary_enforced"),
     _device("lock_screen_projection", "FF-48-R003",
-            "non-sensitive notification/widget projection with unlock and current-authority checks"),
+            "generic previews only (core/lock_screen): every push carries one fixed text and no record content, "
+            "refused before sending otherwise; no lock-screen widget, Live Activity or notification extension "
+            "exists; details are read after unlock, sign-in and the current authority check",
+            state="boundary_enforced"),
     _device("headset_interaction", "FF-48-R001", "headset control binding; depends on foreground capture"),
     # Founder decision 26 Oct 2026: Apple Watch and iOS HealthKit are the
     # initial-launch focus; other smartwatches and health sensors are deferred.
@@ -199,7 +265,7 @@ DEVICE_CAPABILITIES = (
             "watchOS target EquineSyncWatch (GlanceView, PhoneLink) asks the iPhone (Voice/WatchBridge.swift), which calls "
             "GET /api/watch/glance and POST /api/watch/acknowledgements behind AI_FEATURES=watch; an acknowledgement records "
             "'seen on the watch', never completion, approval, signing, consent or a message; written but not yet built or "
-            "run on a device, and not embedded in the iPhone app until the watch app id com.equinesync.app.watchkitapp is registered",
+            "run on a device; embedded in the iPhone app since the watch app id com.equinesync.app.watchkitapp was registered (2 Nov 2026)",
             state="built_unverified"),
     _device("watch_drafts", "FF-48-R004", "Apple Watch app target and private draft capture"),
     _device("other_smartwatch", "FF-48-R004",
@@ -253,8 +319,11 @@ def role_experiences() -> Dict[str, List[str]]:
 
 
 def registry() -> Dict[str, Any]:
-    return {"lanes": _admitted(), "not_admitted": [dict(row) for row in NOT_ADMITTED],
-            "reserved_decisions": list(RESERVED_DECISIONS), "role_experiences": role_experiences(),
+    lanes = [{"reaches_reserved": [], **lane} for lane in _admitted()]
+    return {"lanes": lanes, "not_admitted": [dict(row) for row in NOT_ADMITTED],
+            "reserved_decisions": list(RESERVED_DECISIONS),
+            "reserved_exceptions": {lane: dict(rules) for lane, rules in RESERVED_EXCEPTIONS.items()},
+            "role_experiences": role_experiences(),
             "device_capabilities": [dict(row) for row in DEVICE_CAPABILITIES]}
 
 
@@ -288,6 +357,34 @@ async def availability(db, user, *, provider_configured: bool, model: str | None
             from core import ai_features, ai_lesson_prep
             if not ai_features.enabled(ai_lesson_prep.FEATURE):
                 state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
+        if lane["id"] == "lesson_checklist_draft":
+            from core import ai_features, ai_practice_checklist, training_features
+            if not (ai_features.enabled(ai_practice_checklist.FEATURE) and training_features.enabled(training_features.PRACTICE)):
+                state, reason = "not_activated", "This optional lane is off here. The lesson list remains available."
+        if lane["id"] == "training_log_draft":
+            from core import ai_training_log
+            if not ai_training_log.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The training form remains available."
+        if lane["id"] == "owner_update_draft":
+            from core import ai_features, ai_owner_update_draft
+            if not ai_features.enabled(ai_owner_update_draft.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. The owner update composer remains available."
+        if lane["id"] == "lesson_schedule_proposal":
+            from core import schedule_change_proposals
+            if not schedule_change_proposals.apply_enabled():
+                state, reason = "not_activated", "This optional lane is off here. Rescheduling from the lesson list remains available."
+        if lane["id"] == "shift_changes_summary":
+            from core import ai_features, ai_shift_changes
+            if not ai_features.enabled(ai_shift_changes.FEATURE):
+                state, reason = "not_activated", "This optional lane is off here. The horse care pages remain available."
+        if lane["id"] == "incident_report_draft":
+            from core import ai_incident_draft
+            if not ai_incident_draft.enabled():
+                state, reason = "not_activated", "This optional lane is off here. The incident form remains available."
+        if lane["id"] == "owner_message_draft":
+            from core import ai_owner_message
+            if not ai_owner_message.enabled():
+                state, reason = "not_activated", "This optional lane is off here. Messaging remains available."
         if lane["id"] == "day_plan_summary":
             from core import ai_day_plan, ai_features
             if not ai_features.enabled(ai_day_plan.FEATURE):

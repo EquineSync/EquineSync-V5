@@ -17,6 +17,7 @@ export default function AcceptInvite() {
   const [fullName, setFullName] = useState("");
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
+  const [birthdate, setBirthdate] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const { setSession } = useAuth();
 
@@ -27,13 +28,17 @@ export default function AcceptInvite() {
       .catch((e) => setError(e?.response?.data?.detail || "This invitation link is no longer valid."));
   }, [token]);
 
+  const isRider = invite?.role === "rider";
+
   const submit = async (e) => {
     e.preventDefault();
     if (password.length < 8) return toast.error("Password must be at least 8 characters");
     if (password !== confirm) return toast.error("Passwords don't match");
     setSubmitting(true);
     try {
-      const r = await api.post("/invites/accept", { token, password, full_name: fullName });
+      // FF-04-R008: a rider invitation records the rider's date of birth.
+      const body = { token, password, full_name: fullName, ...(isRider && birthdate ? { birthdate } : {}) };
+      const r = await api.post("/invites/accept", body);
       tokens.set({ token: r.data.token, refresh_token: r.data.refresh_token });
       if (setSession) setSession(r.data.user);
       toast.success("Welcome to the barn");
@@ -43,7 +48,8 @@ export default function AcceptInvite() {
         navigate("/", { replace: true });
       }
     } catch (e) {
-      toast.error(e?.response?.data?.detail || "Could not accept invitation");
+      const detail = e?.response?.data?.detail;
+      toast.error(detail?.message || (typeof detail === "string" ? detail : "") || "Could not accept invitation");
     } finally { setSubmitting(false); }
   };
 
@@ -64,11 +70,11 @@ export default function AcceptInvite() {
             <h2 className="font-display text-5xl xl:text-6xl leading-[1.05] text-white">
               A seat at the barn awaits.
             </h2>
-            <p className="mt-6 text-equine-silver/85 text-[15px] leading-relaxed">
+            <p className="mt-6 text-equine-lavender text-[15px] leading-relaxed">
               Set your password to join the team. A short guided setup follows so you can get started.
             </p>
           </div>
-          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-icyLight/55">© <span className="normal-case">EquineSync</span> · Crafted for elite equestrian operations</div>
+          <div className="text-[11px] tracking-[0.22em] uppercase text-equine-lavender">© <span className="normal-case">EquineSync</span> · Crafted for elite equestrian operations</div>
         </div>
       </div>
 
@@ -84,14 +90,14 @@ export default function AcceptInvite() {
             </div>
           )}
 
-          {!error && !invite && <div className="text-equine-platinum/60">Verifying your invitation…</div>}
+          {!error && !invite && <div className="text-equine-inkMuted">Verifying your invitation…</div>}
 
           {!error && invite && (
             <>
               <div className="label-eyebrow mb-4">Welcome to {invite.barn?.name || <span className="normal-case">EquineSync</span>}</div>
               <h1 className="font-display text-4xl text-equine-ivory leading-none">Set your password</h1>
-              <p className="mt-3 text-equine-silver/70">
-                You've been invited as <span className="text-equine-lilac capitalize">{invite.role.replace('_', ' ')}</span> by <span className="text-equine-ivory">{invite.invited_by_name}</span>.
+              <p className="mt-3 text-equine-inkMuted">
+                You've been invited as <span className="text-equine-ink capitalize">{invite.role.replace('_', ' ')}</span> by <span className="text-equine-ivory">{invite.invited_by_name}</span>.
               </p>
 
               <form onSubmit={submit} className="mt-8 space-y-5" data-testid="accept-form">
@@ -104,6 +110,14 @@ export default function AcceptInvite() {
                   <input value={fullName} onChange={(e) => setFullName(e.target.value)} required data-testid="accept-name"
                     className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
                 </div>
+                {isRider && (
+                  <div>
+                    <label className="label-eyebrow block mb-2">Date of birth</label>
+                    <input type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} required data-testid="accept-birthdate"
+                      className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
+                    <div className="mt-1 text-[11px] text-equine-inkMuted">Riders under 18 join through a parent or guardian.</div>
+                  </div>
+                )}
                 <div>
                   <label className="label-eyebrow block mb-2">New password</label>
                   <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} required minLength={8} data-testid="accept-password"
@@ -117,7 +131,7 @@ export default function AcceptInvite() {
                 <button disabled={submitting} data-testid="accept-submit" className="btn-primary w-full disabled:opacity-60 inline-flex items-center justify-center gap-2">
                   <ShieldCheck className="w-4 h-4" /> {submitting ? "Setting up…" : "Accept & enter the barn"}
                 </button>
-                <div className="text-[11px] text-equine-platinum/60 text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
+                <div className="text-[11px] text-equine-inkMuted text-center">This invitation expires on {fmtDate(invite.expires_at)}.</div>
               </form>
             </>
           )}
