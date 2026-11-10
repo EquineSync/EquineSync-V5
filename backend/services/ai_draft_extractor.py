@@ -266,19 +266,40 @@ def private_ai_storage_key(*, barn_id: str, source_id: str, filename: str) -> st
     return f"{barn_id}/ai-draft-sources/{source_id}/source{extension}"
 
 
-def image_request_text(source_type: str, prompt: str) -> str:
-    """Shared with admission accounting so task/schema text cannot be omitted."""
-    rules = f"{PHOTO_INVENTORY_RULES}\n" if source_type == "photo_inventory" else ""
+def draft_request_text(source_type: str, prompt: str, *, image: bool = False) -> str:
+    """The text block every extraction path sends: the rules, the caller's task, any rules this source type always
+    carries, and the JSON shape. The task is the caller's words (or "draft_extraction" when it sent none), so a rule a
+    source type depends on belongs here, not in a client's default prompt."""
+    rules = [PHOTO_INVENTORY_RULES] if image and source_type == "photo_inventory" else []
+    if source_type == "care_evidence":
+        rules.append(CERTIFICATE_RULES)
+    rules_text = "".join(f"{rule}\n" for rule in rules)
     return (
-        f"{draft_system_instruction()}\nTask: {prompt}\n{rules}"
+        f"{draft_system_instruction()}\nTask: {prompt}\n{rules_text}"
         f"Required JSON shape: {output_schema_hint(source_type)}"
     )
+
+
+def image_request_text(source_type: str, prompt: str) -> str:
+    """Shared with admission accounting so task/schema text cannot be omitted."""
+    return draft_request_text(source_type, prompt, image=True)
 
 
 # Founder, 6 Nov: AI reads vet names poorly on these, so tell the user and ask. A model that reads the name clearly is
 # not asked about, so a good read isn't a chore; anything less, or a certificate only the text gives away, is.
 VET_NAME_QUESTION = ("AI has trouble reading vet names on Coggins and health certificates. "
                      "What is the veterinarian's name on this one?")
+# Without this the model is asked for the name only by the JSON shape, under a system rule not to identify private
+# people, and on staging (7 Nov) it left a plainly printed health-certificate vet name null. The certifying vet is the
+# document's signatory, so naming them is reading the record; the rider rule still holds for everyone else.
+CERTIFICATE_RULES = (
+    "Certificate rules: if this is a Coggins (EIA test) or a health certificate (certificate of veterinary "
+    "inspection), copy the certifying veterinarian's name into certificate.veterinarian_name exactly as the "
+    "document shows it. That veterinarian signs the record as a professional, so the rule against identifying "
+    "private people does not cover their name; it still covers everyone else. Set veterinarian_name_clear to "
+    "true only if every letter is plainly legible. If part of the name is hard to read, give what you can read "
+    "and set veterinarian_name_clear to false; use null only if no name is shown or none of it can be read."
+)
 # What a model may call one. Whole values only: read loosely, "Not a Coggins" or the example text would count as one.
 _CERTIFICATE_TYPES = {"coggins": "coggins", "coggins test": "coggins", "coggin test": "coggins", "eia": "coggins",
                       "health certificate": "health_certificate", "health cert": "health_certificate", "cvi": "health_certificate",
@@ -1331,11 +1352,7 @@ class OpenAIDraftExtractor:
     async def _extract_text(self, *, source_type: str, prompt: str, text: str) -> Dict[str, Any]:
         response = await self._responses(self._request(source_type, [{
             "type": "input_text",
-            "text": (
-                f"{draft_system_instruction()}\nTask: {prompt}\n"
-                f"Required JSON shape: {output_schema_hint(source_type)}\n"
-                f"Source text:\n{text}"
-            ),
+            "text": f"{draft_request_text(source_type, prompt)}\nSource text:\n{text}",
         }]))
         return self._parse_output(response, source_type=source_type)
 
@@ -1464,13 +1481,7 @@ class OpenAIDraftExtractor:
                     headers={"Authorization": f"Bearer {self.api_key}"},
                     json=self._request(source_type, [
                         {"type": "input_file", "file_id": file_id},
-                        {
-                            "type": "input_text",
-                            "text": (
-                                f"{draft_system_instruction()}\nTask: {prompt}\n"
-                                f"Required JSON shape: {output_schema_hint(source_type)}"
-                            ),
-                        },
+                        {"type": "input_text", "text": draft_request_text(source_type, prompt)},
                     ]),
                 )
                 body = _provider_response_json(response)
@@ -1534,13 +1545,7 @@ class OpenAIDraftExtractor:
         prompt: str,
         page_image_urls: list[str],
     ) -> Dict[str, Any]:
-        content = [{
-            "type": "input_text",
-            "text": (
-                f"{draft_system_instruction()}\nTask: {prompt}\n"
-                f"Required JSON shape: {output_schema_hint(source_type)}"
-            ),
-        }]
+        content = [{"type": "input_text", "text": draft_request_text(source_type, prompt)}]
         content.extend(
             {"type": "input_image", "image_url": url, "detail": self.shape.image_detail}
             for url in page_image_urls

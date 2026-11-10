@@ -370,3 +370,42 @@ def test_a_long_name_is_kept_to_a_sensible_length():
 
 def test_another_source_type_is_left_alone():
     assert json.dumps(normalize_draft_payload({"draft_tasks": []}, source_type="voice_transcript")).count("certificate") == 0
+
+
+# 7 Nov staging: a health certificate printing "Dr. Ama Okafor, DVM" came back with no vet name on gpt-6-luna. The app
+# asked for the name only through the JSON shape, under the rule not to identify private people, with a task that was
+# the screen's generic prompt or, from the API, "draft_extraction". The rule now rides with care_evidence on every path.
+@pytest.mark.parametrize("path", ["text", "image", "pages", "pdf"])
+@pytest.mark.parametrize("model", ["gpt-4.1-mini", "gpt-6-luna"])
+def test_every_care_evidence_request_asks_for_the_certifying_vets_name(monkeypatch, model, path):
+    content = sent_by_every_path(monkeypatch, model)[path]["input"][0]["content"]
+    text = next(part["text"] for part in content if part["type"] == "input_text")
+    assert text.count(extractors.CERTIFICATE_RULES) == 1
+    assert text.index("\nTask: Task\n") < text.index(extractors.CERTIFICATE_RULES) < text.index("Required JSON shape:")
+
+
+def test_the_rule_names_the_field_and_keeps_the_rider_rule_for_everyone_else():
+    rule = extractors.CERTIFICATE_RULES
+    assert "certificate.veterinarian_name" in rule and "veterinarian_name_clear" in rule
+    assert "does not cover their name; it still covers everyone else" in rule
+    # The rider rule is untouched and still comes first.
+    text = extractors.draft_request_text("care_evidence", "draft_extraction")
+    assert text.startswith(extractors.draft_system_instruction()) and 'write "the rider" instead' in text
+
+
+def _as_it_was(source_type, prompt, *, image):
+    rules = f"{extractors.PHOTO_INVENTORY_RULES}\n" if image and source_type == "photo_inventory" else ""
+    return (f"{extractors.draft_system_instruction()}\nTask: {prompt}\n{rules}"
+            f"Required JSON shape: {output_schema_hint(source_type)}")
+
+
+@pytest.mark.parametrize("source_type", sorted(set(AI_SOURCE_TYPES) - {"care_evidence"}))
+def test_every_other_source_type_is_asked_exactly_as_before(source_type):
+    assert extractors.draft_request_text(source_type, "Read it.") == _as_it_was(source_type, "Read it.", image=False)
+    assert extractors.image_request_text(source_type, "Read it.") == _as_it_was(source_type, "Read it.", image=True)
+    assert "Certificate rules" not in extractors.image_request_text(source_type, "Read it.")
+
+
+def test_the_image_estimate_counts_the_rule():
+    # Admission accounting prices image_request_text, so the added words are budgeted, not slipped past the cap.
+    assert extractors.CERTIFICATE_RULES in extractors.image_request_text("care_evidence", "draft_extraction")
