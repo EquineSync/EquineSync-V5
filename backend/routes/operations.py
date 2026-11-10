@@ -1801,11 +1801,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         """The cancelled session's grant session back, in its own transaction. If that can't be confirmed the cancel
         has still landed; cancelling again finishes it."""
         from pymongo.errors import PyMongoError
+        unfinished = HTTPException(503, "The session is cancelled, but its specialty or clinic permission wasn't updated. "
+                                        "Cancel it again to finish.")
         try:
             await grants.release_session(db, existing)
         except PyMongoError:
-            raise HTTPException(503, "The session is cancelled, but its specialty or clinic permission wasn't updated. "
-                                     "Cancel it again to finish.") from None
+            raise unfinished from None
+        except HTTPException as error:  # the barn's date couldn't be read: the same answer, the cancel has landed
+            if error.status_code != 503:
+                raise
+            raise unfinished from None
 
     @router.post("/training/{training_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def cancel_training(training_id: str, body: TrainingCancelIn, user=Depends(get_current_user)):

@@ -365,11 +365,14 @@ def test_a_cancel_that_cant_read_the_barns_date_gives_nothing_back_until_cancell
         from fastapi import HTTPException
         raise HTTPException(503, {"code": "barn_date_unavailable", "message": "later"})
     monkeypatch.setattr(tp, "_today", unread)
-    assert _cancel(client, session).status_code == 503
+    first = _cancel(client, session)
+    assert first.status_code == 503 and "Cancel it again" in first.json()["detail"]
+    assert db.training.find_one({"id": session["id"]})["status"] == "cancelled"
     assert (_marked(db, session), _grant(db, made["id"])["sessions_used"]) == (made["id"], 1)
     _barn_today(monkeypatch, TODAY)
     assert _cancel(client, session).status_code == 409
     assert (_marked(db, session), _grant(db, made["id"])["sessions_used"]) == (None, 0)
+    assert db.lesson_training_events.count_documents({"record_id": session["id"], "event_type": "training.cancelled"}) == 1
 
 
 def test_a_grant_ended_by_its_count_runs_again_through_a_substitution(client, db, lead):
