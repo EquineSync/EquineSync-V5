@@ -111,6 +111,11 @@ def build_router(*, db, get_current_user, require_active_facility=None) -> APIRo
         message = (f"Link removed. {name + ' no longer decides' if name else 'They no longer decide'} as this horse's "
                    f"owner, but {'stays' if name else 'stay'} a member of the barn. {who} can remove them from the "
                    "barn's members.")
+        try:   # who decides waiting requests now (the profile's manager, or management) is told
+            await links.renotify_waiting_requests(db, record, every_pending=True)
+        except Exception:  # noqa: BLE001 - the unlink stands; a requester can still retry the notice
+            import logging
+            logging.getLogger(__name__).exception("owner record unlink: re-notifying waiting requests failed")
         return {"owner_record_id": owner_id, "linked_user_id": None, "message": message}
 
     @router.post("/owner-invitations/accept")

@@ -488,3 +488,47 @@ def test_a_childs_login_a_guardian_manages_is_refused(client, isolated_app_datab
     [blocked] = list(db.audit_log.find({"action": "owner_invitation.accept_blocked"}, {"_id": 0}))
     assert blocked["metadata"]["reason_code"] == "guardian_managed"
     assert db.owners.find_one({"id": "own_rec"}).get("linked_user_id") is None
+
+
+def _maker(db):
+    from core import horse_profile_creators as creators
+    db.users.insert_one({"id": "r002_maker", "email": "maker@example.com", "full_name": "Mae Maker", "role": "trainer",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    db[creators.COLLECTION].insert_one({"horse_id": "h_comet", "barn_id": BARN, "created_by_user_id": "r002_maker",
+                                        "created_by_role": "trainer", "created_at": "2026-11-01T00:00:00+00:00"})
+
+
+def _told(db, uid, rid):
+    return db.notifications.find_one({"user_id": uid, "event_type": "horse_identity.requested", "event_id": {"$regex": rid}})
+
+
+def test_a_request_the_profile_manager_held_goes_to_the_owner_once_linked(client, isolated_app_database):
+    """Founder answer 18 (#1331): with the owner unreachable, the profile's manager is told and decides. Once the record
+    is linked the owner decides, so they are told; the manager isn't told again, and the request says it reached them."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    _maker(db)
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    held = db.horse_identity_requests.find_one({"id": rid})
+    assert held["notification"].get("via") == "profile_manager" and _told(db, "r002_maker", rid)
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    assert _told(db, PAT, rid), "the newly linked owner is told"
+    after = db.horse_identity_requests.find_one({"id": rid})
+    assert after["notification"]["state"] == "notified" and "via" not in after["notification"]
+    assert db.notifications.count_documents({"user_id": "r002_maker", "event_type": "horse_identity.requested"}) == 1
+
+
+def test_undoing_the_link_hands_waiting_requests_back_to_who_decides_now(client, isolated_app_database):
+    """After an unlink the owner can't decide; the profile's manager does again, and is told."""
+    db = isolated_app_database
+    _world(db)
+    _private(db)
+    _maker(db)
+    assert _accept(client, _token(_invite(client))).status_code == 200
+    rid = _rid(_ask(client, _trainer(), {"breed": "Arabian"}))
+    assert _told(db, PAT, rid) and not _told(db, "r002_maker", rid)
+    assert client.post("/api/owners/own_rec/unlink", headers=_admin()).status_code == 200
+    assert _told(db, "r002_maker", rid), "the profile's manager decides again, and is told"
+    assert db.horse_identity_requests.find_one({"id": rid})["notification"].get("via") == "profile_manager"
