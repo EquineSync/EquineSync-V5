@@ -214,7 +214,7 @@ export default function BarnLocations() {
               <p className="text-[12.5px] text-equine-inkMuted mb-5">Stall assignments and turnout plans as recorded. A planned turnout is a plan, not where the horse is now.</p>
               <div className="space-y-3">
                 {(board.horse_locations || []).map((row) => (
-                  <div key={`${row.horse_name}-${row.location_type}`} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
+                  <div key={`${row.horse_id || row.horse_name}-${row.location_type}`} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
                     <div className="flex items-start justify-between gap-3">
                       <div>
                         <div className="font-display text-2xl text-equine-ink">{row.horse_name}</div>
@@ -231,6 +231,7 @@ export default function BarnLocations() {
                         {row.planned ? "Planned: " : ""}{row.start_time || "—"} to {row.end_time || "—"}
                       </div>
                     )}
+                    {row.name_shared && <NameShared name={row.horse_name} testId="barn-location-name-shared" />}
                     {row.planned_turnout && (
                       <div className="text-[12px] text-equine-inkMuted mt-2" data-testid={`barn-location-planned-${row.horse_name}`}>
                         Planned turnout: {row.planned_turnout.pasture || "Pasture"} · {row.planned_turnout.start_time || "—"} to {row.planned_turnout.end_time || "—"} ({labelFor(row.planned_turnout.status)})
@@ -256,6 +257,7 @@ export default function BarnLocations() {
                       <StatusPill tone={toneFor[row.status] || "neutral"}>{labelFor(row.status)}</StatusPill>
                     </div>
                     <div className="text-[12px] text-equine-inkMuted mt-2">Grid R{row.row || "—"} C{row.column || "—"}</div>
+                    {row.name_shared && <NameShared name={row.horse_name} testId="barn-location-stall-name-shared" />}
                   </div>
                 ))}
                 {(board.stalls || []).length === 0 && <SoftEmpty text="No stalls shared yet." />}
@@ -312,5 +314,14 @@ const Metric = ({ label, value, tone }) => (
 const SoftEmpty = ({ text }) => (
   <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
     {text}
+  </div>
+);
+
+// FF-18-R003 (FACILITY_FEATURES=location_ids): staff only. A row whose name more than one horse goes by is matched to
+// neither, and no owner sees it.
+const NameShared = ({ name, testId }) => (
+  <div className="text-[12px] text-equine-clay mt-2" data-testid={testId}>
+    More than one horse in this barn is named {name}, so this row isn't linked to either one and their owners don't see it.
+    Use a barn name only one of them goes by.
   </div>
 );

@@ -1246,18 +1246,40 @@ def _share_payload(share: Dict[str, Any], *, owner_view: bool) -> Dict[str, Any]
 
 
 def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any]], pastures: List[Dict[str, Any]], owner_view: bool = False,
-                            visible_horse_names: Optional[Set[str]] = None) -> Dict[str, Any]:
+                            visible_horse_names: Optional[Set[str]] = None, ids: Any = None,
+                            visible_horse_ids: Optional[Set[str]] = None) -> Dict[str, Any]:
     """visible_horse_names: for an owner view, the normalized names of the
     reader's own horses (FD-2026-09-09-24: owners see what they are granted,
-    not the whole barn). None leaves every horse visible (staff)."""
-    def visible(name: Any) -> bool:
+    not the whole barn). None leaves every horse visible (staff).
+
+    ids (FF-18-R003, FACILITY_FEATURES=location_ids): a core.location_ids.Index.
+    Each row's horse is then matched by id, an owner sees the rows whose horse
+    is in visible_horse_ids (never a name another horse of the barn shares),
+    and staff see two horses of the same name apart."""
+    from core import location_ids
+
+    def visible(name: Any, hid: Optional[str] = None) -> bool:
+        if ids is not None and visible_horse_ids is not None:
+            return hid is not None and hid in visible_horse_ids
         return visible_horse_names is None or str(name or "").strip().lower() in visible_horse_names
+
+    def place_key(name: Any, hid: Optional[str]) -> str:
+        return f"id:{hid}" if hid else str(name).strip().lower()
+
+    def matched(row: Dict[str, Any], name: Any, hid: Optional[str]) -> Dict[str, Any]:
+        if ids is None:
+            return row
+        row["horse_id"] = hid
+        if not owner_view and hid is None and ids.shared(name):
+            row["name_shared"] = True  # more than one horse of the barn goes by this name: not matched to either
+        return row
 
     stall_rows = []
     horse_locations: Dict[str, Dict[str, Any]] = {}
     for record in stalls:
         data = record.get("data") or {}
-        if not visible(data.get("horse_name")):
+        hid = location_ids.stall_horse(record, ids) if ids is not None else None
+        if not visible(data.get("horse_name"), hid):
             continue
         row = {
             "id": record.get("id"),
@@ -1271,15 +1293,18 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
         }
         if not owner_view:
             row["notes"] = data.get("notes") or ""
-        stall_rows.append(row)
+        stall_rows.append(matched(row, row["horse_name"], hid))
         if row["horse_name"]:
-            horse_locations[str(row["horse_name"]).strip().lower()] = row
+            horse_locations[place_key(row["horse_name"], hid)] = row
 
     pasture_rows = []
     for record in pastures:
         data = record.get("data") or {}
-        horses = [name for name in _split_horse_names(data.get("horse_names")) if visible(name)]
-        if visible_horse_names is not None and not horses:
+        names = _split_horse_names(data.get("horse_names"))
+        named = list(zip(names, location_ids.pasture_horses(record, names, ids) if ids is not None else [None] * len(names)))
+        named = [(name, hid) for name, hid in named if visible(name, hid)]
+        horses = [name for name, _ in named]
+        if (visible_horse_names is not None or visible_horse_ids is not None) and not horses:
             continue
         row = {
             "id": record.get("id"),
@@ -1293,8 +1318,10 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
         }
         if not owner_view:
             row["weather_rule"] = data.get("weather_rule") or ""
+        if ids is not None:
+            row["horse_ids"] = [hid for _, hid in named]
         pasture_rows.append(row)
-        for horse_name in horses:
+        for horse_name, hid in named:
             if row["status"] not in ("active", "planned", "weather_hold"):
                 continue
             turnout = {
@@ -1306,10 +1333,11 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
                 "end_time": row["end_time"],
                 "status": row["status"],
             }
+            matched(turnout, horse_name, hid)
             # FF-18-R003: only a turnout marked active says where the horse is
             # now. A planned or weather-held one is a plan, shown beside the
             # stall assignment rather than replacing it.
-            key = str(horse_name).strip().lower()
+            key = place_key(horse_name, hid)
             current = horse_locations.get(key)
             if row["status"] == "active" or current is None:
                 kept = ({"planned_turnout": current["planned_turnout"]} if current and current.get("planned_turnout")
@@ -2035,6 +2063,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             horse_ids = await turnout_plans.resolve_horse_ids(db, doc["barn_id"], data.get("horse_names"))
             doc["horse_ids"] = horse_ids
             doc["move_history"] = [turnout_plans.move_entry(None, data, user, horse_ids)]
+        if module_key == "stall-map":
+            from core import location_ids
+            if location_ids.enabled():
+                # FF-18-R003: the horse this row names, by id (None when no one current horse goes by the name).
+                # Server-derived, outside data, so it holds when the barn later gets another horse of that name.
+                doc["horse_id"] = await location_ids.stamp_stall(db, doc["barn_id"], data)
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
@@ -2110,6 +2144,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         elif module_key == "pasture-schedule" and "horse_ids" in existing and \
                 data.get("horse_names") != (existing.get("data") or {}).get("horse_names"):
             fields["horse_ids"] = None  # the switch is off: ids kept earlier can no longer be kept current
+        if module_key == "stall-map":
+            from core import location_ids
+            renamed = location_ids.key(data.get("horse_name")) != location_ids.key((existing.get("data") or {}).get("horse_name"))
+            if location_ids.enabled() and (renamed or not existing.get("horse_id")):
+                # FF-18-R003: matched again only when the row names another horse or had none yet, so a notes
+                # edit never drops a horse whose name the barn has since given to a second horse.
+                fields["horse_id"] = await location_ids.stamp_stall(db, existing["barn_id"], data)
+            elif renamed and existing.get("horse_id"):
+                fields["horse_id"] = None  # the switch is off: the id kept earlier can no longer be kept current
         if module_key == "training-plans":
             from core.training_plan_notes import reassignment_reset
             fields.update(reassignment_reset(existing, data, user))
@@ -2278,6 +2321,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             # Staff often type the barn nickname on stall and turnout records.
             # Two horses sharing a name share board rows until records carry ids.
             visible_names = {str(value).strip().lower() for h in own for value in (h.get("name"), h.get("barn_name")) if value}
+        from core import location_ids
+        if location_ids.enabled():
+            # FF-18-R003: rows are matched to horses by id, so an owner sees their own horses' rows and never
+            # a row whose name another horse of the barn shares.
+            ids = await location_ids.index(db, barn_id)
+            return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
+                                           ids=ids, visible_horse_ids=(set(own_ids) & ids.ids) if owner_view else None)
         return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
                                        visible_horse_names=visible_names)
 
