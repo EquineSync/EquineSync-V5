@@ -692,7 +692,7 @@ LINE_ITEMS: Tuple[LineItem, ...] = (
     ),
     LineItem(
         "retention_and_deletion_job", A_DOCS,
-        "The three retention windows run as a bounded, audited job with legal holds; dry run by default, the "
+        "The four retention windows run as a bounded, audited job with legal holds; dry run by default, the "
         "loop on in dry run at cutover.",
         STATUS_GATED,
         (T("backend/tests/test_retention_job.py::test_dry_run_reports_every_window_and_removes_nothing"),

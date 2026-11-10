@@ -1137,7 +1137,7 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_tack_loan_overdue_loop())
 
         # Retention and deletion job (core/retention.py, FD-2026-09-09-20).
-        # One bounded pass a day over the three retention windows in
+        # One bounded pass a day over the four retention windows in
         # docs/SERVICE_PROVIDER_REGISTER.md §2, the same run_retention_job
         # pass POST /admin/retention/run runs on demand. Dry run unless
         # RETENTION_JOB_APPLY is true, so the loop can be on from cutover

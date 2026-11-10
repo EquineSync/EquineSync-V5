@@ -434,7 +434,7 @@ def test_a_dry_run_reports_the_same_counts_an_apply_then_carries_out(monkeypatch
 
     def counts(run):
         out = {}
-        for phase in ("soft_delete_recovery_expired", "legal_records_expired"):
+        for phase in ("soft_delete_recovery_expired", "legal_records_expired", "clinical_records_expired"):
             for name, stats in run["phases"][phase]["collections"].items():
                 out[name] = {k: stats[k] for k in ("candidates", "held", "purged", "objects_deleted")}
         accounts = run["phases"]["deleted_accounts"]
@@ -553,8 +553,8 @@ def test_the_policy_names_the_clinical_class_and_its_period():
     assert "medication_administration_logs" in retention.SOFT_DELETE_COLLECTIONS  # plans still go after 30 days
 
 
-def test_the_dose_record_test_matches_the_routes_own_rule():
-    """retention.DOSE_RECORD_QUERY and routes/backlog.py _was_dose_record must agree."""
+def test_the_dose_record_test_keeps_every_row_the_route_calls_a_dose():
+    """retention.DOSE_RECORD_QUERY covers routes/backlog.py _was_dose_record, and equals it on written shapes."""
     from test_community_help import _matches
     from routes.backlog import MEDICATION_LOG_MODULE, _was_dose_record
 
@@ -566,12 +566,21 @@ def test_the_dose_record_test_matches_the_routes_own_rule():
         {"data": {"status": "scheduled"}, "corrections": [{"reason": "x"}]},
         {"data": {"status": "scheduled"}, "corrections": []},
         {"data": {"status": "scheduled"}, "corrections": None},
+        # Python's strip() removes Unicode whitespace, so these are doses to the route too.
+        {"data": {"status": "\xa0held"}}, {"data": {"status": "missed\u3000"}}, {"data": {"status": "\x85held"}},
         {"data": {"status": "scheduled"}, "recorded_by": None, "recorded_at": None},
         {"data": {"status": "scheduled"}, "recorded_by": ""},
         {"data": {}},
         {},
     ]
     for row in cases:
+        dose = _was_dose_record(MEDICATION_LOG_MODULE, row)
+        if dose:  # never purge a dose at thirty days, whatever the stamp's shape
+            assert _matches(row, retention.DOSE_RECORD_QUERY), row
+    # The shapes the server writes agree exactly: a plan carries none of the stamps.
+    for row in ({"data": {"status": "scheduled"}}, {"data": {"status": "administered"}},
+                {"data": {"status": "scheduled"}, "recorded_by": "u-1", "recorded_at": "2026-11-01T00:00:00+00:00"},
+                {"data": {"status": "scheduled"}, "corrections": [{"reason": "x"}]}):
         assert _matches(row, retention.DOSE_RECORD_QUERY) == _was_dose_record(MEDICATION_LOG_MODULE, row), row
 
 
@@ -706,3 +715,13 @@ def test_register_cutover_plan_and_rf14_point_to_the_built_job():
 def _p01e_audit_store(monkeypatch):
     from audit_test_support import fake_audit_store
     fake_audit_store(monkeypatch)
+
+
+def test_the_dose_status_pattern_strips_exactly_what_python_strips():
+    """Mongo's PCRE \\s is ASCII-only; the pattern names every character str.strip() removes."""
+    import re as _re
+    for code in range(0x110000):
+        ch = chr(code)
+        if ch.isspace():
+            assert _re.fullmatch(retention._STRIP_WHITESPACE, ch * 2), hex(code)
+    assert "\\s" not in retention.DOSE_STATUS_PATTERN
