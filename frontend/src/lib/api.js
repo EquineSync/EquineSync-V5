@@ -206,6 +206,12 @@ api.interceptors.response.use(
       if (typeof window !== "undefined") window.location.reload();
       return Promise.reject(error);
     }
+    // Founder, 10 Nov 2026: the server refuses a self-serve owner with no paid plan in force (core/paywall_gate.py).
+    if (status === 402 && error?.response?.data?.detail?.code === "payment_required" && typeof window !== "undefined"
+        && !window.location.pathname.startsWith("/billing/subscription")) {
+      window.location.assign("/billing/subscription");
+      return Promise.reject(error);
+    }
     const isAuthEndpoint =
       original.url && (original.url.includes("/auth/login") ||
                        original.url.includes("/auth/refresh") ||
