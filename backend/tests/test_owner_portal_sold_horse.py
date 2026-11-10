@@ -50,6 +50,10 @@ def sold(app_database):
     _record(db, "owner_media_updates", "m-mixed-list", {**media, "horse_id": ["hay", "oat"], "owner_user_id": seller})
     _record(db, "owner_media_updates", "m-plural-only", {**media, "horse_ids": ["hay"], "owner_user_id": seller})
     _record(db, "owner_media_updates", "m-oat-top-level", {**media, "owner_user_id": seller}, horse_id="oat")
+    _record(db, "owner_media_updates", "m-hay-top-level-seller", {**media, "owner_user_id": seller}, horse_id="hay")
+    _record(db, "owner_media_updates", "m-oat-empty-plural", {**media, "horse_id": "oat", "horse_ids": None,
+                                                              "owner_user_id": seller})
+    _record(db, "owner_media_updates", "m-buyer-plural-hay", {**media, "horse_ids": ["hay"], "owner_user_id": "sold_buyer"})
     _record(db, "health_documents", "hd-hay-stamped-seller", {"horse_id": "hay", "owner_user_id": seller})
     _record(db, "health_documents", "hd-oat", {"horse_id": "oat", "owner_user_id": seller})
     _record(db, "emergency_contacts", "ec-hay-stamped-seller", {"horse_id": "hay", "owner_user_id": seller})
@@ -65,10 +69,12 @@ def test_the_seller_stops_reading_media_updates_about_the_sold_horse(client, sol
     seller = client.get("/api/owner-portal/media-updates", headers=sold["seller"])
     buyer = client.get("/api/owner-portal/media-updates", headers=sold["buyer"])
     assert seller.status_code == buyer.status_code == 200, (seller.text, buyer.text)
-    # Addressed to the seller with no horse, or about the horse they still own: still theirs.
-    assert _ids(seller.json()) == {"m-addressed-no-horse", "m-oat-top-level"}
-    # The buyer reads the sold horse's update; a row also naming the seller's other horse stays closed to both.
-    assert _ids(buyer.json()) == {"m-hay-stamped-seller"}
+    # Addressed to the seller with no horse, or about the horse they still own (an empty horse field names nothing):
+    # still theirs. Hay's rows, through any horse field, top-level or in data, are not.
+    assert _ids(seller.json()) == {"m-addressed-no-horse", "m-oat-top-level", "m-oat-empty-plural"}
+    # The buyer reads the sold horse's updates, and one addressed to them that names Hay only in the plural field; a
+    # row also naming the seller's other horse stays closed to both.
+    assert _ids(buyer.json()) == {"m-hay-stamped-seller", "m-hay-top-level-seller", "m-buyer-plural-hay"}
 
 
 def test_the_seller_stops_reading_health_documents_and_emergency_records_about_the_sold_horse(client, sold):

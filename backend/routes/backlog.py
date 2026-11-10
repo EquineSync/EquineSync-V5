@@ -1662,14 +1662,15 @@ def _owner_horse_context_clauses(owner_ids: List[str], horse_ids: List[str], use
 
     FF-31-R006: a record that names a horse is read only while every horse it names is the reader's, so the seller
     of a horse, or anyone named on it, stops reading it once the horse is no longer theirs. The person fields (who a
-    record was addressed to) open only records that name no horse. As in core.health_module_fence, a horse field a
-    client sent can hide a row but never keep one open."""
+    record was addressed to, or shared with) open a record that names no horse or only the reader's own horses. As
+    in core.health_module_fence, a horse field a client sent can close a row; as before, horse_id and data.horse_id
+    also open one to the horse's owners."""
     clauses: List[Dict[str, Any]] = []
+    allowed = list(horse_ids) + _NO_HORSE
     person = _owner_account_clauses(owner_ids, user_id)
     if person:
-        clauses.append({"$and": [{"$or": person}, *(_names_only(f, _NO_HORSE) for f in _NAMING_HORSE_FIELDS)]})
+        clauses.append({"$and": [{"$or": person}, *(_names_only(f, allowed) for f in _NAMING_HORSE_FIELDS)]})
     if horse_ids:
-        allowed = list(horse_ids) + _NO_HORSE
         clauses.append({"$and": [{"$or": [{f: {"$in": horse_ids}} for f in _OPENING_HORSE_FIELDS]},
                                  *(_names_only(f, allowed) for f in _NAMING_HORSE_FIELDS)]})
     return clauses
