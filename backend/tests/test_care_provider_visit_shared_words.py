@@ -293,3 +293,13 @@ def test_a_previous_owners_guardian_release_never_says_a_minor_was_involved():
     words = _history_words(db)
     assert words["shared_by"] == "previous_owner" and words["acting_for_minor"] is False
     assert "guardian-1" not in str(words) and "owner-1" not in str(words)
+
+
+def test_an_owner_behind_an_owner_record_is_the_current_owner():
+    """Review finding 5: the horse names an owner record; the person behind it released the words, and still owns."""
+    db = _seeded_db()
+    db.owners.rows.append({"id": "orec-1", "barn_id": "barn-1", "user_id": "owner-1"})
+    _sell_bella(db, to="orec-1")                         # the same person, now through their owner record
+    _record(db)
+    _share(db)
+    assert _history_words(db)["shared_by"] == "owner"

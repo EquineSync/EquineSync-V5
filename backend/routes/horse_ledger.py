@@ -2592,8 +2592,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         visits = await db.horse_provider_visit_entries.find(visit_q, {"_id": 0}) \
             .sort("completed_at", -1).to_list(cap)
         from core.care_provider_visits import public_facts as _visit_facts, shared_words as _visit_words
-        from core.horse_documents import current_owner_ids as _owner_ids
-        _current_owners = _owner_ids(horse)   # FD11: who counts as the horse's owner now
+        from core.horse_documents import owner_side_people as _owner_people
+        _current_owners = await _owner_people(db, horse)   # FD11: the horse's owners now, and the people behind a record
         # Merge + sort desc by ts (per-entry timestamp field varies).
         def _ts(entry, key):
             return entry.get(key) or ""

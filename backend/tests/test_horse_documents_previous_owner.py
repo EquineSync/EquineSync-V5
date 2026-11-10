@@ -96,3 +96,102 @@ def test_an_adult_previous_owners_revocation_keeps_their_name(client, sale):
     _sell(db, hid, sale["buyer_id"])
     gone = next(d for d in _listed(client, sale["buyer"], hid).json()["history"] if d["id"] == revoked["id"])
     assert gone["revoked_by_previous_owner"] is True and gone["revoked_by_name"] == SELLER_NAME
+
+
+def _doc(client, headers, hid, doc_id, key="items"):
+    return next(d for d in _listed(client, headers, hid).json()[key] if d["id"] == doc_id)
+
+
+def test_the_buyers_own_revocation_of_the_sellers_document_is_theirs(client, sale):
+    """Review finding 3: who revoked is judged by who revoked and when, not by whose filing it was."""
+    db, hid = sale["db"], sale["hid"]
+    db.users.update_one({"id": sale["buyer_id"]}, {"$set": {"full_name": "Bea Buyer"}})
+    filed = _upload(client, sale["owner"], hid)
+    _sell(db, hid, sale["buyer_id"])
+    revoke = client.post(f"/api/horses/{hid}/documents/{filed['id']}/revoke", json={"reason": "Out of date"},
+                         headers=sale["buyer"])
+    assert revoke.status_code == 200, revoke.text
+    gone = _doc(client, sale["buyer"], hid, filed["id"], "history")
+    assert gone["revoked_by_previous_owner"] is False and gone["revoked_by_name"] == "Bea Buyer"
+    assert gone["filed_by_previous_owner"] is True and gone["uploaded_by_name"] == SELLER_NAME
+
+
+def test_a_co_owners_own_filing_stays_theirs_when_the_other_owner_leaves(client, sale):
+    """Review finding 4: a filing is a previous owner's only if its filer is no longer an owner."""
+    db, hid = sale["db"], sale["hid"]
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": [sale["buyer_id"]]}})
+    own = _upload(client, sale["buyer"], hid)
+    _sell(db, hid, sale["buyer_id"])                                  # the primary owner leaves; the co-owner stays
+    assert _doc(client, sale["buyer"], hid, own["id"])["filed_by_previous_owner"] is False
+
+
+def test_a_minor_co_owners_guardian_keeps_their_name_from_the_buyer(client, sale):
+    """Review finding 1: a guardian acting for a minor named in any owner field, not only owner_id."""
+    db, hid = sale["db"], sale["hid"]
+    minor = _signup(client)
+    _place(db, minor["user"]["id"], sale["bid"], "horse_owner", minor_status="minor_13_to_17")
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": [minor["user"]["id"]]}})
+    gail = _signup(client, "parent")
+    _place(db, gail["user"]["id"], sale["bid"], "parent", full_name="Gail Guardian")
+    db.student_profiles.insert_one({"id": "s_co_minor", "barn_id": sale["bid"], "minor_status": "minor_13_to_17",
+                                    "user_id": minor["user"]["id"]})
+    db.guardian_links.insert_one({"id": "gl_co_minor", "barn_id": sale["bid"], "guardian_user_id": gail["user"]["id"],
+                                  "student_profile_id": "s_co_minor", "status": "active", "authority_scopes": ["CARE"]})
+    filed = _upload(client, {"Authorization": f"Bearer {gail['token']}"}, hid)
+    assert db.horse_documents.find_one({"id": filed["id"]})["uploaded_by_user_id"] == gail["user"]["id"]
+    _sell(db, hid, sale["buyer_id"])
+    listed = _listed(client, sale["buyer"], hid)
+    doc = next(d for d in listed.json()["items"] if d["id"] == filed["id"])
+    assert doc["filed_by_previous_owner"] is True and doc["uploaded_by_name"] is None
+    assert "Gail Guardian" not in listed.text
+
+
+def test_the_name_stays_withheld_after_the_sellers_age_record_ends(client, sale):
+    """Review finding 2: the guard is what was true when the document was filed; an ended record never un-hides it."""
+    db, hid = sale["db"], sale["hid"]
+    headers, guardian_id = guardian(client, sale)
+    db.users.update_one({"id": guardian_id}, {"$set": {"full_name": "Gail Guardian"}})
+    filed = _upload(client, headers, hid)
+    _sell(db, hid, sale["buyer_id"])
+    db.users.update_one({"id": sale["owner_id"]}, {"$unset": {"minor_status": ""}})          # no age on the account
+    db.student_profiles.update_one({"id": "s_minor"}, {"$set": {"archived_at": "2026-11-10T00:00:00+00:00"}})
+    listed = _listed(client, sale["buyer"], hid)
+    assert next(d for d in listed.json()["items"] if d["id"] == filed["id"])["uploaded_by_name"] is None
+    assert "Gail Guardian" not in listed.text
+
+
+def test_an_older_row_with_no_owner_stamp_is_still_judged(client, sale):
+    """Review finding 6: a row filed before owner_user_id or the stamp existed is judged by who filed it."""
+    db, hid = sale["db"], sale["hid"]
+    filed = _upload(client, sale["owner"], hid)
+    db.horse_documents.update_one({"id": filed["id"]}, {"$unset": {"owner_user_id": "", "filed_owner_side_ids": "",
+                                                                  "filed_name_withheld_later": ""}})
+    db.users.update_one({"id": sale["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17"}})
+    _sell(db, hid, sale["buyer_id"])
+    doc = _doc(client, sale["buyer"], hid, filed["id"])
+    assert doc["filed_by_previous_owner"] is True and doc["uploaded_by_name"] is None
+
+
+def test_every_document_response_withholds_a_minor_sellers_name(client, sale):
+    """Review finding 8: the share and revoke responses as well as the reads."""
+    db, hid = sale["db"], sale["hid"]
+    filed = _upload(client, sale["owner"], hid)
+    other = _upload(client, sale["owner"], hid, kind="cvi")
+    db.users.update_one({"id": sale["owner_id"]}, {"$set": {"minor_status": "minor_13_to_17"}})
+    _sell(db, hid, sale["buyer_id"])
+    share = client.post(f"/api/horses/{hid}/documents/{filed['id']}/share", headers=sale["buyer"])
+    revoke = client.post(f"/api/horses/{hid}/documents/{other['id']}/revoke", json={"reason": "Out of date"},
+                         headers=sale["buyer"])
+    for response in (share, revoke):
+        assert response.status_code == 200, response.text
+        assert SELLER_NAME not in response.text, response.request.url.path
+
+
+def test_an_older_co_owner_filing_with_no_stamp_stays_theirs(client, sale):
+    """A row filed before the stamp existed, by a co-owner who still owns: judged by its filer, not the primary."""
+    db, hid = sale["db"], sale["hid"]
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": [sale["buyer_id"]]}})
+    own = _upload(client, sale["buyer"], hid)
+    db.horse_documents.update_one({"id": own["id"]}, {"$unset": {"filed_owner_side_ids": "", "filed_name_withheld_later": ""}})
+    _sell(db, hid, sale["buyer_id"])
+    assert _doc(client, sale["buyer"], hid, own["id"])["filed_by_previous_owner"] is False
