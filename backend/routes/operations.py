@@ -1797,6 +1797,16 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
                                   unconfirmed="Training session not confirmed. Refresh before adding it again.")
         return doc
 
+    async def _release_grant_session(grants, existing: Dict[str, Any]) -> None:
+        """The cancelled session's grant session back, in its own transaction. If that can't be confirmed the cancel
+        has still landed; cancelling again finishes it."""
+        from pymongo.errors import PyMongoError
+        try:
+            await grants.release_session(db, existing)
+        except PyMongoError:
+            raise HTTPException(503, "The session is cancelled, but its specialty or clinic permission wasn't updated. "
+                                     "Cancel it again to finish.") from None
+
     @router.post("/training/{training_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def cancel_training(training_id: str, body: TrainingCancelIn, user=Depends(get_current_user)):
         scope = await _session_scope(user, training_id)
@@ -1805,7 +1815,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Training session not found")
         from core.finance_editor_commands import assert_source_record
         assert_source_record("training", existing)
+        from core import training_secondary_grants  # PR B: a cancelled session gives its grant session back
         if existing.get("cancelled") or existing.get("status") == "cancelled":
+            await _release_grant_session(training_secondary_grants, existing)  # finishes a cancel stopped after landing
             raise HTTPException(409, "Training session is already cancelled")
         now = _iso(_now_utc())
         cancelled_at = body.cancelled_at or now
@@ -1820,8 +1832,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
-        from core import training_secondary_grants  # PR B: a cancelled session gives its grant session back
-        await training_secondary_grants.release_session(db, existing)
+        await _release_grant_session(training_secondary_grants, existing)
         await _record_lesson_training_event(
             "training",
             training_id,

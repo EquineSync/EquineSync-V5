@@ -113,12 +113,21 @@ def _spent(row: Dict[str, Any], today: str) -> Optional[str]:
     return None
 
 
-async def _retire(db, row: Dict[str, Any], reason: str) -> None:
-    """Ended on the row and on the dict passed in. Safe to repeat: only an active row changes."""
+async def _retire(db, row: Dict[str, Any], reason: str, guard: Optional[Dict[str, Any]] = None) -> None:
+    """Ended on the row (while ``guard`` still holds there) and on the dict passed in. Safe to repeat: only an active row
+    changes."""
     te = _te()
     ended = {"state": ENDED, "ended_reason": reason, "ended_at": te._now(), "ended_by_user_id": None}
-    await db[GRANTS].update_one({"id": row["id"], "state": ACTIVE}, {"$set": ended})
-    row.update(ended)
+    done = await db[GRANTS].update_one({"id": row["id"], "state": ACTIVE, **(guard or {})}, {"$set": ended})
+    if done.modified_count == 1 or guard is None:
+        row.update(ended)
+
+
+def _still_spent(reason: str, today: str) -> Dict[str, Any]:
+    """The reason checked again on the row itself: a session given back meanwhile keeps the grant running."""
+    if reason == SESSIONS_USED:
+        return {"$expr": {"$gte": ["$sessions_used", "$session_limit"]}, "session_limit": {"$ne": None}}
+    return {"date_to": {"$lt": today}}
 
 
 async def _in_force(db, row: Dict[str, Any], horse: Dict[str, Any], today: str) -> bool:
@@ -126,7 +135,7 @@ async def _in_force(db, row: Dict[str, Any], horse: Dict[str, Any], today: str) 
         return False
     spent = _spent(row, today)
     if spent:
-        await _retire(db, row, spent)
+        await _retire(db, row, spent, _still_spent(spent, today))
         return False
     return (await _current_trainer(db, horse["barn_id"], row.get("trainer_user_id"))
             and await _granter_stands(db, row, horse, today))
@@ -307,9 +316,9 @@ def _session_day(value: Any, zone) -> Optional[str]:
         if len(value) == 10:
             return date.fromisoformat(value).isoformat()
         moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
-    except ValueError:
+        return (moment.astimezone(zone) if moment.tzinfo else moment).date().isoformat()
+    except (ValueError, OverflowError):  # not a date, or one the barn's zone can't reach: unmarked
         return None
-    return (moment.astimezone(zone) if moment.tzinfo else moment).date().isoformat()
 
 
 async def session_grant(db, user: Dict[str, Any], doc: Dict[str, Any]) -> Optional[str]:
@@ -321,7 +330,6 @@ async def session_grant(db, user: Dict[str, Any], doc: Dict[str, Any]) -> Option
     uid = user.get("id")
     if not uid or doc.get("trainer_id") != uid or not doc.get("barn_id") or not doc.get("horse_id"):
         return None
-    from pymongo.errors import PyMongoError
     try:
         row = await db[GRANTS].find_one({"barn_id": doc["barn_id"], "horse_id": doc["horse_id"], "trainer_user_id": uid,
                                          "state": ACTIVE}, {"_id": 0})
@@ -337,8 +345,8 @@ async def session_grant(db, user: Dict[str, Any], doc: Dict[str, Any]) -> Option
         if not day or day < row["date_from"] or (row.get("date_to") and day > row["date_to"]):
             return None
         return row["id"] if await _in_force(db, row, horse, today) else None
-    except (HTTPException, PyMongoError):  # e.g. the barn's date can't be read: the session is logged, unmarked
-        logger.warning("session %s: its specialty or clinic grant couldn't be read; logged unmarked", doc.get("id"))
+    except Exception:  # e.g. the barn's date can't be read: logging never waits on this, the session goes in unmarked
+        logger.exception("session %s: its specialty or clinic grant couldn't be read; logged unmarked", doc.get("id"))
         return None
 
 
@@ -358,14 +366,34 @@ async def mark_session(db, doc: Dict[str, Any], grant_id: Optional[str], session
 
 async def release_session(db, existing: Dict[str, Any], session=None) -> None:
     """A marked session was cancelled, or substituted to another trainer or horse: it no longer took place under the
-    grant, so its mark goes and the grant gets the session back. The mark goes first, and only once: a retry or a second
-    call gives nothing back twice, and a stop between the two writes leaves the grant counting one too many, never too
-    few. A grant that had ended because its sessions were used runs again if it still can (one active grant per trainer
-    and horse)."""
+    grant, so its mark goes and the grant gets the session back, together and once (the mark goes only once). Inside the
+    caller's transaction when given one (substitution); otherwise in its own, so a stop gives back all or nothing.
+
+    A grant that had ended only because its sessions were used runs again, unless its window has passed or a newer
+    grant to the same trainer on the horse exists, whatever that one's state: an owner's later grant, or their ending
+    it early, is never undone."""
     grant_id = existing.get("secondary_grant_id")
     if not grant_id:
         return
-    unmarked = await db.training.update_one({"id": existing["id"], "secondary_grant_id": grant_id},
+    try:
+        today = await _tp()._today(db, existing.get("barn_id"))
+    except HTTPException:  # the barn's date can't be read: the session is given back, the grant isn't revived
+        today = None
+    if session is not None:
+        await _release(db, grant_id, existing["id"], today, session)
+        return
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+
+    async def apply(own):
+        await _release(db, grant_id, existing["id"], today, own)
+    async with await db.client.start_session() as own_session:
+        await own_session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
+                                           write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
+
+
+async def _release(db, grant_id: str, session_id: str, today: Optional[str], session) -> None:
+    unmarked = await db.training.update_one({"id": session_id, "secondary_grant_id": grant_id},
                                             {"$unset": {"secondary_grant_id": ""}}, session=session)
     if unmarked.modified_count != 1:
         return
@@ -373,18 +401,17 @@ async def release_session(db, existing: Dict[str, Any], session=None) -> None:
                                 session=session)
     row = await db[GRANTS].find_one({"id": grant_id, "state": ENDED, "ended_reason": SESSIONS_USED}, {"_id": 0},
                                     session=session)
-    if not row or await db[GRANTS].find_one({"barn_id": row["barn_id"], "horse_id": row["horse_id"],
-                                             "trainer_user_id": row["trainer_user_id"], "state": ACTIVE},
-                                            {"_id": 0, "id": 1}, session=session):
-        return  # not ended by its count, or a new grant to the same trainer replaced it: it stays ended
-    from pymongo.errors import DuplicateKeyError
-    try:
-        await db[GRANTS].update_one(
-            {"id": grant_id, "state": ENDED, "ended_reason": SESSIONS_USED},
-            {"$set": {"state": ACTIVE, "ended_reason": None, "ended_at": None, "ended_by_user_id": None}}, session=session)
-    except DuplicateKeyError:  # outside a transaction only: a new grant landed between the read and this write
-        if session is not None:
-            raise
+    if not row or today is None or (row.get("date_to") and row["date_to"] < today):
+        return
+    newer = await db[GRANTS].find_one(
+        {"barn_id": row["barn_id"], "horse_id": row["horse_id"], "trainer_user_id": row["trainer_user_id"],
+         "id": {"$ne": row["id"]}, "$or": [{"state": ACTIVE}, {"granted_at": {"$gt": row["granted_at"]}}]},
+        {"_id": 0, "id": 1}, session=session)
+    if newer:
+        return
+    await db[GRANTS].update_one(
+        {"id": grant_id, "state": ENDED, "ended_reason": SESSIONS_USED},
+        {"$set": {"state": ACTIVE, "ended_reason": None, "ended_at": None, "ended_by_user_id": None}}, session=session)
 
 
 def still_under_grant(existing: Dict[str, Any], updates: Dict[str, Any]) -> bool:

@@ -148,7 +148,8 @@ def test_a_minor_owners_guardian_gives_it(client, db, lead, person):
     assert linked.status_code in (200, 201), linked.text
     db.horses.insert_one({"id": "h4", "barn_id": "barn_tp", "name": "Dapple", "owner_id": "kid_tp"})
     assert ok(_give(client, "parent_tp", horse="h4"))["granted_as"] == "owner"
-    assert _give(client, "kid_tp", horse="h4", rid="sg-kid").status_code == 403
+    kid = _give(client, "kid_tp", horse="h4", rid="sg-kid")
+    assert kid.status_code == 403 and kid.json()["detail"] == GRANT_REFUSED
 
 
 # ---------------------------------------------------------------- what it holds
@@ -320,6 +321,73 @@ def test_a_cancelled_session_doesnt_bring_back_a_grant_already_replaced(client, 
     ok(_cancel(client, session))
     assert (_grant(db, first["id"])["sessions_used"], _grant(db, first["id"])["state"]) == (0, "ended")
     assert _grant(db, second["id"])["state"] == "active"
+
+
+def test_cancelling_again_gives_nothing_back_twice(client, db, lead):
+    made = ok(_give(client, session_limit=2))
+    session = ok(_log(client))
+    ok(_log(client, day="2099-01-11"))
+    ok(_cancel(client, session))
+    assert _cancel(client, session).status_code == 409
+    assert _grant(db, made["id"])["sessions_used"] == 1
+
+
+def test_a_cancel_whose_give_back_failed_is_finished_by_cancelling_again(client, db, lead, monkeypatch):
+    from pymongo.errors import AutoReconnect
+    made = ok(_give(client, session_limit=1))
+    session = ok(_log(client))
+    real = secondary.release_session
+    calls = []
+
+    async def fails_once(db_, existing, session=None):
+        calls.append(existing["id"])
+        if len(calls) == 1:
+            raise AutoReconnect("lost")
+        return await real(db_, existing, session)
+    monkeypatch.setattr(secondary, "release_session", fails_once)
+    first = _cancel(client, session)
+    assert first.status_code == 503 and "Cancel it again" in first.json()["detail"]
+    assert db.training.find_one({"id": session["id"]})["status"] == "cancelled"
+    assert (_marked(db, session), _grant(db, made["id"])["sessions_used"]) == (made["id"], 1)
+    assert _cancel(client, session).status_code == 409   # still answered as already cancelled, and finished
+    assert (_marked(db, session), _grant(db, made["id"])["sessions_used"]) == (None, 0)
+
+
+def test_a_grant_ended_by_its_count_runs_again_through_a_substitution(client, db, lead):
+    made = ok(_give(client, session_limit=1))
+    session = ok(_log(client))
+    assert ok(_list(client))["items"][0]["state"] == "ended"
+    ok(_substitute(client, session, substitute_trainer_id="trainer_3"))
+    row = _grant(db, made["id"])
+    assert (row["state"], row["sessions_used"]) == ("active", 0)
+
+
+def test_a_grant_ended_by_its_count_doesnt_run_again_once_its_window_passed(client, db, lead, monkeypatch):
+    made = ok(_give(client, session_limit=1, date_to="2099-01-12"))
+    session = ok(_log(client))
+    assert ok(_list(client))["items"][0]["ended_reason"] == "sessions_used"
+    _barn_today(monkeypatch, "2099-01-13")
+    ok(_cancel(client, session))
+    row = _grant(db, made["id"])
+    assert (row["state"], row["ended_reason"], row["sessions_used"]) == ("ended", "sessions_used", 0)
+
+
+def test_an_owners_later_grant_ended_early_isnt_undone_by_reviving_an_older_one(client, db, lead):
+    first = ok(_give(client, session_limit=1))
+    session = ok(_log(client))
+    assert ok(_list(client))["items"][0]["state"] == "ended"
+    second = ok(_give(client, rid="sg-second"))
+    ok(_end(client, second["id"]))
+    ok(_cancel(client, session))
+    assert _grant(db, first["id"])["state"] == "ended"
+    assert ok(_list(client, "trainer_2"))["items"][0]["in_force"] is False   # nothing in force for trainer_2
+    assert _marked(db, ok(_log(client, day="2099-01-11"))) is None
+
+
+def test_a_time_beyond_the_barns_zone_still_logs_the_session(client, db, lead):
+    made = ok(_give(client))
+    session = ok(_log(client, day="9999-12-31T23:00:00-05:00"))
+    assert _marked(db, session) is None and _grant(db, made["id"])["sessions_used"] == 0
 
 
 @pytest.mark.parametrize("change", [{"substitute_trainer_id": "trainer_3"}, {"substitute_horse_id": "h2"}],
