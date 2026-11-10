@@ -652,10 +652,14 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # Founder answer 18: while the owner on file can't be reached, the profile's manager decides others' requests.
         # Who may decide depends on who asked (nobody decides their own), so each request says so for this reader.
         decides = not acting and await requests.decides_for_unreachable_owner(db, user, horse)
-        pending = await requests.pending_for(db, horse, user_id=None if sees_all or decides else user.get("id"))
+        # Answer 18 part A: whoever manages the profile also sees the requests waiting for a reachable owner, to remind.
+        sees_all = sees_all or decides or (not acting and await requests.manages_profile(db, user, horse))
+        pending = await requests.pending_for(db, horse, user_id=None if sees_all else user.get("id"))
         for row in pending:
             row["can_decide"] = bool(acting) or (not acting and row.get("requester_user_id") != user.get("id")
                                                  and await requests.decides_for_unreachable_owner(db, user, horse, row))
+            # Answer 18 part A: with an owner who can be reached, the profile's manager may remind them.
+            row["can_remind"] = not row["can_decide"] and await requests.may_remind(db, user, horse, row)
         view["requests"] = pending
         view["decides_for_owner"] = not acting and (decides or any(r["can_decide"] for r in pending))
         # Founder 14b: Identity/Passport > Change requests keeps the decided ones too, for the same readers.
@@ -866,6 +870,31 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if (row.get("notification") or {}).get("state") == requests.NOTIFIED:
             return {"id": request_id, "notification": row["notification"]}
         return {"id": request_id, "notification": await requests.notify_decider(db, row, horse, now=_iso(_now_utc()))}
+
+    @router.post("/horses/{horse_id}/identity/requests/{request_id}/remind")
+    async def remind_identity_request(horse_id: str, request_id: str, request: Request, user=Depends(get_current_user),
+                                      _active=Depends(enforce_active_facility)):
+        """Founder answer 18, part A: the profile's manager reminds an owner who can be reached of a request waiting for
+        them. They don't decide it. At most once a day per request."""
+        from core import horse_identity_requests as requests
+        limited_trial.require_write_allowed(user)
+        horse, _ = await _identity_reader(user, horse_id)
+        row = await _pending_request(horse, request_id)
+        if not await requests.may_remind(db, user, horse, row):
+            raise HTTPException(403, {"code": "identity_request_remind_not_allowed",
+                                      "message": "Only whoever manages the horse's profile reminds its owner, and only "
+                                                 "while the owner can be reached."})
+        try:
+            done = await requests.remind_owner(db, row, horse, by=user, now=_iso(_now_utc()))
+        except requests.RemindedRecently as recent:
+            raise HTTPException(409, {"code": "identity_request_reminded_recently",
+                                      "message": f"The owner was reminded recently. You can remind them again after "
+                                                 f"{recent.again_at[:16].replace('T', ' ')} UTC.",
+                                      "again_at": recent.again_at})
+        await audit.record(action="horse_identity.request_reminded", user=user, request=request,
+                           resource_type="horse_identity_request", resource_id=request_id,
+                           metadata={"horse_id": horse_id, "told": done["told"]}, _db=db)
+        return {"id": request_id, "reminded_at": done["reminded_at"], "told": len(done["told"])}
 
     @router.post("/horses/{horse_id}/identity/requests/{request_id}/withdraw")
     async def withdraw_identity_request(horse_id: str, request_id: str, user=Depends(get_current_user),
