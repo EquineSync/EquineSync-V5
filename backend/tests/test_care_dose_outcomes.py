@@ -4,9 +4,13 @@ a grant, and never suggests a treatment (core/care_dose_outcomes.py, CARE_DOSE_O
 Medications screen is a Task Engine completion. Real app and MongoDB."""
 from __future__ import annotations
 
+import asyncio
+import os
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from fastapi import HTTPException
+from motor.motor_asyncio import AsyncIOMotorClient
 
 import notifications
 from core import care_dose_outcomes as doses
@@ -39,7 +43,9 @@ def world(client, app_database, monkeypatch):   # after the client, which clears
         ("groom", "dw_groom", "groom"), ("manager", "dw_manager", "barn_manager"),
         ("barn_owner", "dw_barn_owner", "barn_owner"), ("owner", "dw_owner", "horse_owner"),
         ("vet", "dw_vet", "veterinarian"), ("farrier", "dw_farrier", "farrier"),
-        ("old_vet", "dw_old_vet", "veterinarian"), ("removed", "dw_removed", "barn_manager"))}
+        ("old_vet", "dw_old_vet", "veterinarian"), ("removed", "dw_removed", "barn_manager"),
+        ("ended_vet", "dw_ended_vet", "veterinarian"), ("suspended", "dw_suspended", "barn_manager"))}
+    db.users.update_one({"id": "dw_suspended"}, {"$set": {"account_status": "suspended"}})
     _person(db, "dw_elsewhere", "barn_manager", barn="barn_other")
     db.horses.insert_one({"id": "h_dw", "barn_id": BARN, "name": "Comet", "status": "active", "created_at": _iso(),
                           "owner_id": "dw_owner", "removed_custodian_user_ids": ["dw_removed"]})
@@ -47,6 +53,9 @@ def world(client, app_database, monkeypatch):   # after the client, which clears
         db.horse_access_grants.insert_one({"id": f"g_{grantee}", "horse_id": "h_dw", "barn_id": BARN,
                                            "grant_type": "ledger_view", "category": "provider",
                                            "grantee_user_id": grantee, "status": status})
+    db.horse_access_grants.insert_one({"id": "g_ended", "horse_id": "h_dw", "barn_id": BARN, "grant_type": "ledger_view",
+                                       "category": "provider", "grantee_user_id": "dw_ended_vet", "status": "active",
+                                       "ends_at": _iso(days=2)})   # still marked active, but its end has passed
     return db, people
 
 
@@ -163,7 +172,7 @@ def test_an_error_tells_management_the_owner_and_a_vet_with_a_grant(client, worl
     assert made.status_code == 200, made.text
     told = {n["user_id"]: n for n in _notices(db)}
     assert sorted(told) == ["dw_barn_owner", "dw_manager", "dw_owner", "dw_vet"]
-    # not the recorder, not a removed custodian, not a farrier, not a revoked vet, not another barn's manager
+    # not the recorder, a removed custodian, a farrier, a revoked or ended grant, a suspended account, another barn
     assert told["dw_manager"]["link"] == "/medications" and told["dw_owner"]["link"] == "/owner/horses/h_dw"
     assert told["dw_vet"]["link"] is None
     for notice in told.values():
@@ -202,6 +211,57 @@ def test_a_notice_that_fails_never_undoes_the_dose(client, world, monkeypatch):
     made = _complete(client, people["groom"], outcome="issue", payload_actual={"amount": "4 g"}, notes="twice")
     assert made.status_code == 200, made.text
     assert _live(db)[0]["outcome"] == "issue"
+
+
+def test_when_finding_who_to_tell_fails_the_dose_stands_and_a_replay_tells_them(client, world, monkeypatch):
+    db, people = world
+    _task(db)
+    real = doses._vets_with_a_grant
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("grants unreadable")
+    monkeypatch.setattr(doses, "_vets_with_a_grant", broken)
+    body = {"outcome": "issue", "payload_actual": {"amount": "4 g"}, "notes": "twice"}
+    first = _complete(client, people["groom"], **body)
+    assert first.status_code == 200, first.text   # never a 500 after the dose is committed
+    assert _live(db)[0]["outcome"] == "issue" and _notices(db) == []
+    monkeypatch.setattr(doses, "_vets_with_a_grant", real)
+    again = _complete(client, people["groom"], **body)   # the device retries the same record
+    assert again.status_code == 200 and again.json()["deduped"] is True
+    assert sorted(n["user_id"] for n in _notices(db)) == ["dw_barn_owner", "dw_manager", "dw_owner", "dw_vet"]
+
+
+def test_an_error_recorded_on_top_of_a_dose_already_given_still_tells_them(client, world):
+    db, people = world
+    _task(db)
+    assert _complete(client, people["manager"], outcome="done", payload_actual={"amount": "2 g"}).status_code == 200
+    second = _complete(client, people["groom"], outcome="issue", key="dw-device-2", payload_actual={"amount": "2 g"},
+                       notes="gave it again, not knowing")
+    assert second.status_code == 200, second.text
+    duplicate = db.task_completions.find_one({"client_completion_id": "dw-device-2"}, {"_id": 0})
+    assert duplicate["voided"] is True and duplicate["outcome"] == "issue"
+    told = _notices(db)
+    assert sorted(n["user_id"] for n in told) == ["dw_barn_owner", "dw_manager", "dw_owner", "dw_vet"]
+    assert {n["event_id"] for n in told} == {duplicate["id"]}
+
+
+def test_a_dose_is_changed_by_void_and_record_again_not_by_a_correction(world):
+    db, _ = world
+    _task(db)
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            body = outcomes.CorrectionIn(client_correction_id="fix-dose-1", completion_id="c1", outcome="issue",
+                                         reason="it was a double dose")
+            await outcomes.correct(mongo[db.name], None, user={"id": "dw_manager", "role": "barn_manager"},
+                                   barn_id=BARN, task_id="dose", body=body, is_lead=True)
+        finally:
+            mongo.close()
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(go())
+    assert refused.value.status_code == 409 and refused.value.detail["code"] == "care_dose_correction_by_void"
+    assert db[outcomes.CORRECTIONS].count_documents({}) == 0
 
 
 # ---------------- the inbox never calls a problem done ----------------

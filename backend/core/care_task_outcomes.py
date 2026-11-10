@@ -234,6 +234,13 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         raise HTTPException(409, {"code": "care_correction_not_supported",
                                   "message": "This kind of task keeps its own record. Void the outcome and "
                                              "record it again instead."})
+    from core import care_dose_outcomes
+    if care_dose_outcomes.enabled() and care_dose_outcomes.is_dose(task):
+        # C58: a dose says the amount actually given and why, which a correction can't carry; and an error must tell
+        # the people C58 names. So a dose is changed by voiding it and recording it again.
+        raise HTTPException(409, {"code": "care_dose_correction_by_void",
+                                  "message": "Void this dose record and record it again, so what was given and "
+                                             "why are recorded too."})
     key = correction_key(task_id, barn_id, user["id"], body.client_correction_id)
     row = await db[CORRECTIONS].find_one({"_id": key})
     if row is None:

@@ -126,11 +126,26 @@ async def _notify(db, uid: str, *, event_id: str, barn_id: str, title: str, summ
         "created_at": stamp}}, upsert=True)
 
 
+DUPLICATE_REASON = "duplicate_concurrent_completion"
+
+
 async def after_record(db, task: Mapping[str, Any], completion: Mapping[str, Any], user: Mapping[str, Any]) -> List[str]:
     """After a medication error is committed: one notice for each person C58 names. The dose record stands whatever
-    happens here; a notice that can't be written is logged, never raised. Returns who was told."""
-    if not (enabled() and is_dose(task) and completion.get("outcome") == "issue" and not completion.get("voided")):
+    happens here: nothing is raised, and a retry of the same record (a replay) tells whoever was missed and no one
+    twice. An error recorded on top of a dose already given (a concurrent duplicate) is still an error, so it tells
+    them too. Returns who was told."""
+    if not (enabled() and is_dose(task) and completion.get("outcome") == "issue"):
         return []
+    if completion.get("voided") and completion.get("voided_reason") != DUPLICATE_REASON:
+        return []   # withdrawn: nothing to tell
+    try:
+        return await _tell(db, task, completion, user)
+    except Exception:  # noqa: BLE001 - the dose is recorded; the next replay of it tries again
+        _log.exception("care: medication error notices not sent for completion %s", completion.get("id"))
+        return []
+
+
+async def _tell(db, task: Mapping[str, Any], completion: Mapping[str, Any], user: Mapping[str, Any]) -> List[str]:
     from core.barn_scope import BARN_MANAGEMENT_ROLES
     from core import care_instruction_reviews as cir
     from core.turnout_approvals import owner_side_recipients
@@ -155,6 +170,9 @@ async def after_record(db, task: Mapping[str, Any], completion: Mapping[str, Any
     told.pop(user.get("id"), None)   # the person who recorded it knows
     for uid in removed:
         told.pop(uid, None)
+    from core.account_memberships import without_terminated_principals   # an ended or suspended account hears nothing
+    current = set(await without_terminated_principals(db, list(told)))
+    told = {uid: link for uid, link in told.items() if uid in current}
     summary = f"{recorder} recorded an error with this dose. The barn is following it up."
     written: List[str] = []
     for uid, link in sorted(told.items()):

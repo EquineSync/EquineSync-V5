@@ -890,6 +890,8 @@ class TaskEngine:
             if not server_minted_key:
                 from core.field_reliability import require_replay_author
                 require_replay_author(existing, "completed_by_user_id", user)
+            from core import care_dose_outcomes  # C58: a replay tells whoever its first attempt missed
+            await care_dose_outcomes.after_record(self.db, task, existing, user)
             return {"task": task, "completion": existing, "deduped": True}
 
         self._require_finite_cost(task, body)
@@ -941,6 +943,7 @@ class TaskEngine:
                 return replay
             completion.pop("_id", None)
             await self._append_duplicate_note(canonical_row, body, user)
+            await care_dose_outcomes.after_record(self.db, task, completion, user)   # a second dose is still an error
             return {"task": task, "completion": canonical_row, "deduped": False,
                     "duplicate_note_appended": True}
 
