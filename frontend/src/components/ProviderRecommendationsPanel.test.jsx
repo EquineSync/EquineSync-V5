@@ -73,7 +73,7 @@ test("accepting sends this side's decision and reloads", async () => {
   fireEvent.click(await screen.findByTestId(`recommendation-accept-${turnout.id}`));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith(`/provider-recommendations/${turnout.id}/decide`,
     { side: "owner", decision: "accept" }, expect.anything()));
-  expect(toast.success).toHaveBeenCalledWith("Accepted.");
+  expect(toast.success).toHaveBeenCalledWith("Accepted for your side. It still needs the other side.");   // the fixture row is still open
   await waitFor(() => expect(api.get).toHaveBeenCalledTimes(2));
 });
 

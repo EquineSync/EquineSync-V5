@@ -73,7 +73,7 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onClear })
         <div className="mt-2 space-y-2" data-testid={`recommendation-decline-form-${item.id}`}>
           <label className="block text-[13px] text-equine-ivory" htmlFor={`recommendation-why-${item.id}`}>Why are you declining? (optional)</label>
           <p id={`recommendation-why-hint-${item.id}`} className="text-[12px] text-equine-inkMuted" data-testid={`recommendation-why-hint-${item.id}`}>The provider will read exactly what you write here. It won't show who declined, so leave out your name and anything else you don't want them to see.</p>
-          <textarea id={`recommendation-why-${item.id}`} aria-describedby={`recommendation-why-hint-${item.id}`} className="input block w-full" rows={3} maxLength={1000} value={why} onChange={(e) => setWhy(e.target.value)} />
+          <textarea id={`recommendation-why-${item.id}`} aria-describedby={`recommendation-why-hint-${item.id}`} autoFocus className="input block w-full" rows={3} maxLength={1000} value={why} onChange={(e) => setWhy(e.target.value)} />
           <div className="flex gap-2 flex-wrap">
             <button type="button" className="btn-secondary" disabled={busy} onClick={async () => { if (await onDecide(item, "decline", why)) { setDeclining(false); setWhy(""); } }} data-testid={`recommendation-decline-yes-${item.id}`}>{saving ? "Saving..." : "Decline it"}</button>
             <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDeclining(false); onClear(); }}>Not now</button>
@@ -116,9 +116,11 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
     setActing(item.id); setNotice(null);
     try {
       const body = { side, decision, ...(decision === "decline" && explanation?.trim() ? { explanation: explanation.trim() } : {}) };
-      await api.post(`/provider-recommendations/${encodeURIComponent(item.id)}/decide`, body, requestConfig);
+      const { data } = await api.post(`/provider-recommendations/${encodeURIComponent(item.id)}/decide`, body, requestConfig);
       if (!current()) return false;
-      toast.success(decision === "accept" ? "Accepted." : "Declined. The provider is told.");
+      // Accepting one side of barn work leaves it open until the other side decides: say so, not "Accepted."
+      toast.success(decision === "decline" ? "Declined. The provider is told."
+        : data?.status === "accepted" ? "Accepted. The provider is told." : "Accepted for your side. It still needs the other side.");
       window.dispatchEvent(new Event(CHANGED));   // this panel and any other on the page
       return true;
     } catch (error) {

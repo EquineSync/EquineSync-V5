@@ -222,6 +222,10 @@ def test_after_a_decline_the_provider_asks_again_only_after_a_completed_visit(cl
                                    "results": [{"horse_id": "pvs-h1", "version": 1, "outcome": "completed", "recorded_at": "2020-01-01T00:00:00+00:00"},
                                                {"horse_id": "pvs-h1", "version": 2, "outcome": "completed", "recorded_at": after}]})
     assert _recommend(client, "feed").status_code == 409
+    db.provider_visits.insert_one({"id": "v-cancelled", "barn_id": BARN, "provider_user_id": VET, "horse_ids": ["pvs-h1"],
+                                   "status": "cancelled", "category": "vet", "created_at": after,
+                                   "results": [{"horse_id": "pvs-h1", "version": 1, "outcome": "completed", "recorded_at": after}]})
+    assert _recommend(client, "feed").status_code == 409   # a cancelled visit is no visit
     _visit(db, "v-after", "2999-01-01T00:00:00+00:00", ["completed"])
     assert _recommend(client, "feed").status_code == 201
 
@@ -319,3 +323,36 @@ def test_a_co_owner_on_an_owner_record_decides_as_an_owner(client, isolated_app_
     decided = _decide(client, made.json()["id"], "owner", "accept", STRANGER)
     assert decided.status_code == 200, decided.text
     assert decided.json()["owner_decision"]["as_role"] == "owner" and decided.json()["status"] == "accepted"
+
+
+def test_after_a_move_the_new_barn_decides_and_the_old_barns_trail_stays_behind(client, isolated_app_database):
+    """Management is the barn the horse is at now. A move keeps the horse's id and changes its barn
+    (core/horse_moves), so the old barn's acceptance of an open recommendation no longer counts, and the new barn's
+    management doesn't read the old barn's decided ones (their staff names and decline words)."""
+    db = isolated_app_database
+    _world(db)
+    medication, feed = _made(client, "medication"), _made(client, "feed")
+    assert _decide(client, medication, "management", "accept", MANAGER).status_code == 200
+    _decide(client, feed, "management", "decline", MANAGER, "Not on our hay plan.")
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"barn_id": "pdr-barn-2", "moved_from_barn_id": BARN}})   # as a move does
+
+    after = _decide(client, medication, "owner", "accept", OWNER).json()
+    assert after["status"] == "open" and after["management_decision"] is None   # the old barn's accept isn't this barn's
+    listed = client.get("/api/horses/pvs-h1/provider-recommendations?side=management", headers=h(ELSEWHERE))
+    assert listed.status_code == 200, listed.text
+    assert [i["id"] for i in listed.json()["items"]] == [medication]   # the old barn's declined feed stays behind
+    assert listed.json()["items"][0]["can_decide"] is True and "Pvs-Manager" not in str(listed.json())
+    assert _list(client, "management", MANAGER).status_code == 404   # the old barn no longer reads the horse
+    done = _decide(client, medication, "management", "accept", ELSEWHERE).json()
+    assert done["status"] == "accepted" and done["management_decision"]["by_name"] == "Pdr-Other-Manager"
+    assert db.provider_recommendations.find_one({"id": medication})["management_decision"]["barn_id"] == "pdr-barn-2"
+
+
+def test_a_provider_who_owns_the_horse_cant_decide_their_own(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    db.horses.update_one({"id": "pvs-h2"}, {"$set": {"owner_id": VET}})
+    made = _recommend(client, "exercise", horse_id="pvs-h2")
+    assert made.status_code == 201, made.text
+    refused = _decide(client, made.json()["id"], "owner", "accept", VET)
+    assert refused.status_code == 403 and "your own" in refused.json()["detail"]

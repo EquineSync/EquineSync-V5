@@ -224,10 +224,21 @@ def needs(row: Dict[str, Any]) -> tuple:
     return SIDES if row.get("kind") in BARN_WORK else (OWNER_SIDE,)
 
 
-def decider_view(row: Dict[str, Any], side: str, viewer_id: Optional[str] = None) -> Dict[str, Any]:
+def as_of_barn(row: Dict[str, Any], barn_id: Any) -> Dict[str, Any]:
+    """Management is the horse's barn now (the barn that would carry it out). While it is open, a management decision
+    made at a barn the horse has since left (a move keeps the horse's id and changes its barn) is not this barn's and
+    counts as not made; decided ones keep their history."""
+    made = row.get("management_decision") or {}
+    if row.get("status") == OPEN and made and made.get("barn_id") != barn_id:
+        return {**row, "management_decision": None}
+    return row
+
+
+def decider_view(row: Dict[str, Any], side: str, viewer_id: Optional[str] = None, barn_id: Any = None) -> Dict[str, Any]:
     """Each side sees the other's decision (20a), and whether it may decide now. Someone who holds both roles decides
     each side as its own, explicit decision (lead, 9 Nov 2026): ``also_decided_other_side`` lets the second screen say
-    so, and one click never counts for both."""
+    so, and one click never counts for both. ``barn_id`` is the horse's barn now."""
+    row = as_of_barn(row, barn_id)
     other = next((s for s in needs(row) if s != side), None)
     can = row.get("status") == OPEN and side in needs(row) and not row.get(f"{side}_decision")
     return {**{k: row.get(k) for k in DECIDER_FIELDS},
@@ -271,9 +282,13 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str, side: str) -> List[
     horse = await _side_horse(db, user, side, horse_id)
     query: Dict[str, Any] = {"horse_id": horse["id"], "status": {"$ne": MERGED}}
     if side == MANAGEMENT_SIDE:
-        query["kind"] = {"$in": sorted(BARN_WORK)}
+        # Open ones to decide, and decided ones made or decided here. A barn the horse has left keeps its own trail
+        # (its staff names and decline words), as a move leaves staff names behind (core/horse_moves).
+        here = horse.get("barn_id")
+        query |= {"kind": {"$in": sorted(BARN_WORK)},
+                  "$or": [{"status": OPEN}, {"barn_id": here}, {"management_decision.barn_id": here}]}
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
-    return [decider_view(r, side, user.get("id")) for r in rows]
+    return [decider_view(r, side, user.get("id"), horse.get("barn_id")) for r in rows]
 
 
 async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, decision: str,
@@ -308,12 +323,16 @@ async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, de
         as_role = "owner" if await hlg.owns_in_own_right(db, user, horse) else "guardian"
     else:
         as_role = role_of(user)
+    here = horse.get("barn_id")
     stamp = {"decision": "accepted" if decision == "accept" else "declined", "at": now, "by_user_id": user.get("id"),
-             "by_name": user.get("full_name") or user.get("name") or None, "as_role": as_role}
+             "by_name": user.get("full_name") or user.get("name") or None, "as_role": as_role, "barn_id": here}
     change: Dict[str, Any] = {f"{side}_decision": stamp, "updated_at": now}
     if decision == "decline":
         change |= {"status": DECLINED, "decided_at": now, "decline_explanation": words, "open_key": None}
-    done = await db[COLLECTION].update_one({"id": recommendation_id, "status": OPEN, f"{side}_decision": None},
+    undecided: Dict[str, Any] = {f"{side}_decision": None}
+    if side == MANAGEMENT_SIDE:   # a decision from a barn the horse has left isn't this barn's (as_of_barn)
+        undecided = {"$or": [{"management_decision": None}, {"management_decision.barn_id": {"$ne": here}}]}
+    done = await db[COLLECTION].update_one({"id": recommendation_id, "status": OPEN, **undecided},
                                            {"$set": change, "$inc": {"version": 1}})
     if not done.modified_count:
         raise HTTPException(409, "This recommendation has already been decided, withdrawn or combined with another.")
@@ -321,6 +340,8 @@ async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, de
         # Whichever side accepts last finds every acceptance here, in either order.
         complete = {"id": recommendation_id, "status": OPEN,
                     **{f"{s}_decision.decision": "accepted" for s in needs(row)}}
+        if MANAGEMENT_SIDE in needs(row):   # accepted by the barn the horse is at now
+            complete["management_decision.barn_id"] = here
         await db[COLLECTION].update_one(complete, {"$set": {"status": ACCEPTED, "decided_at": now, "open_key": None,
                                                             "updated_at": now}, "$inc": {"version": 1}})
     return {**(await db[COLLECTION].find_one({"id": recommendation_id}, {"_id": 0}) or {}), "_horse": horse}
@@ -475,6 +496,8 @@ async def tell_decided(db, row: Dict[str, Any], side: str, user: Dict[str, Any],
         else:
             why = row.get("decline_explanation")
             summary = f"It was declined. Their reason: {why}" if why else "It was declined. No reason was given."
+            if len(summary) > 300:   # the full reason is on the provider's page
+                summary = summary[:297].rstrip() + "…"
         try:
             await in_app_notices.insert_one(db, {
                 "_id": notice_id, "id": notice_id, "user_id": row.get("provider_user_id"), "barn_id": horse.get("barn_id"),
