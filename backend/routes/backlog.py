@@ -3492,7 +3492,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         "/reports/export",
         dependencies=[Depends(require_capability("reporting:read", get_current_user))],
     )
-    async def export_report(body: ReportExportIn, user=Depends(get_current_user)):
+    async def export_report(body: ReportExportIn, response: Response, user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "no-store, private"  # FF-31-R006: an export is never cached
         require_permission(user, "reporting:read")
         export_format = (body.format or "xlsx").lower()
         if export_format not in ("xlsx", "pdf"):

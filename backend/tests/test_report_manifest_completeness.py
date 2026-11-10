@@ -118,3 +118,13 @@ def test_an_unfiltered_small_export_is_unchanged_and_ready(on_mongo):
         assert set(body["rows"][0]) == {"module_key", "module_label", "collection", "id", "created_at",
                                        "updated_at", "created_by", "updated_by", "data"}
     on_mongo(scenario)
+
+
+def test_the_legacy_manifest_is_never_cached(on_mongo):
+    """FF-31-R006: the manifest carries the rows, so it is never kept by a browser, proxy or shared cache."""
+    async def scenario(db, api):
+        await db.stall_assignments.insert_one(stall(1, status="hold"))
+        r = await export(api, {})
+        assert r.status_code == 200, r.text
+        assert r.headers["cache-control"] == "no-store, private"
+    on_mongo(scenario)
