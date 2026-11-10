@@ -2596,8 +2596,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
         from core.provider_dormancy import _deciders
         # FD11: whoever decides for the horse now (its owners, a record's people and adult account holder, a minor's
         # guardians and the minor they act for), so only a release by someone who no longer does reads as a previous owner's
-        _decide = await _deciders(db, horse)
-        _current_owners = await _owner_people(db, horse) | set(_decide) | {v for v in _decide.values() if v}
+        _current_owners: set = set()
+        if any(v.get("approved_words") for v in visits):   # worked out only when a visit has released words
+            _decide = await _deciders(db, horse)
+            _current_owners = await _owner_people(db, horse) | set(_decide) | {v for v in _decide.values() if v}
         # Merge + sort desc by ts (per-entry timestamp field varies).
         def _ts(entry, key):
             return entry.get(key) or ""
