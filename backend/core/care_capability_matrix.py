@@ -283,7 +283,8 @@ ACTIONS: Tuple[Action, ...] = (
            _r("POST /api/medication-logs", "PATCH /api/medication-logs/{log_id}",
               "POST /api/medication-logs/{log_id}/void"),
            "care._reject_provider_care_write (barn staff); amend or void: dose_corrections.require_corrector (C59: the "
-           "recorder within 24 hours or barn management, reason always; the Health Care Logs store follows the same rule)",
+           "recorder within 24 hours or barn management, reason always; the Health Care Logs store and medication task "
+           "corrections and voids follow the same rule)",
            ("medication_logs",)),
     Action("clinical_records", "FF-10", ("FF-10-R003", "FF-10-R007"), "Record vet visits, injuries and wellness",
            CURRENT,
