@@ -1498,8 +1498,9 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         """The founder's push proof through Firebase Cloud Messaging (FD-2026-09-11-02).
         Same generic body, same record shape, no token in the record."""
         if not fcm_push.fcm_configured():
+            await _settle_push_proof(claim, "failed")
             raise HTTPException(503, "fcm_not_configured")
-        _require_generic_push(PUSH_PROOF_TITLE, PUSH_PROOF_BODY, PUSH_PROOF_DATA)
+        await _refuse_unless_generic(claim)
         now = _iso(_now())
         record = {
             "id": _new_id(),
@@ -1531,9 +1532,10 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "token_hash": token_doc.get("token_hash_short"),
             "message": PUSH_PROOF_BODY,
         }
-        if result.get("provider_ok"):
-            # Delivered: settle the claim before any bookkeeping can fail, so a retry replays.
-            await _settle_push_proof(claim, "sent", answer)
+        # Settle before any bookkeeping can fail: accepted replays on retry; a refusal
+        # (Google answered, nothing delivered) may be sent again.
+        await _settle_push_proof(claim, "sent" if result.get("provider_ok") else "failed",
+                                 answer if result.get("provider_ok") else None)
         record.update({k: v for k, v in result.items() if k != "provider"})
         await db[PUSH_SEND_COLLECTION].insert_one(record)
         await _audit_push_proof(user, record, outcome="success" if result.get("provider_ok") else "failure",
@@ -1639,10 +1641,11 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         try:
             result = await _send_proof(user, token_doc, claim)
         except BaseException:
-            # Only a claim still "sending" is marked failed: nothing reached the provider.
-            # A sender that saw the provider accept (sent) or lost the answer (unknown)
-            # has already settled it, and this matches nothing.
-            await _settle_push_proof(claim, "failed")
+            # The senders settle every outcome they know (sent, failed, unknown). A claim
+            # still "sending" here means one they could not record, for example the settle
+            # write itself failed after the provider accepted, so it is unknown, never
+            # failed: a retry then answers 409 and sends nothing.
+            await _settle_push_proof(claim, "unknown")
             raise
         await _settle_push_proof(claim, "sent", result)
         return result
@@ -1660,6 +1663,13 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         claim_index["ready"] = True
         return True
 
+    async def _refuse_unless_generic(claim: Optional[tuple]) -> None:
+        try:
+            _require_generic_push(PUSH_PROOF_TITLE, PUSH_PROOF_BODY, PUSH_PROOF_DATA)
+        except BaseException:
+            await _settle_push_proof(claim, "failed")  # refused before any provider call
+            raise
+
     async def _settle_push_proof(claim: Optional[tuple], state: str, result: Optional[dict] = None) -> None:
         if not claim:
             return
@@ -1676,7 +1686,8 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         Sent: the earlier result comes back with ``replayed`` and nothing is sent.
         Unknown (the provider call failed mid-request, so the phone may have it):
         409 PUSH_PROOF_UNKNOWN_DETAIL and nothing is sent; the card starts a new id.
-        Failed (refused before or by the provider), or a send left mid-way longer
+        Failed (refused before any provider call, or refused by the provider; the
+        senders mark it), or a send left mid-way longer
         than PUSH_PROOF_STALE_CLAIM (the worker died): this request takes the
         claim and sends again. Still being sent: 409, and the card keeps the id."""
         claims = db[PUSH_PROOF_REQUEST_COLLECTION]
@@ -1711,7 +1722,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "body": PUSH_PROOF_BODY,
             "data": PUSH_PROOF_DATA,
         }
-        _require_generic_push(payload["title"], payload["body"], payload["data"])
+        await _refuse_unless_generic(claim)
         now = _iso(_now())
         record = {
             "id": _new_id(),
@@ -1750,9 +1761,9 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "token_hash": token_doc.get("token_hash_short") or _redact_token_hash(token_doc["expo_push_token"]),
             "message": PUSH_PROOF_BODY,
         }
-        if provider_ok:
-            # Accepted: settle the claim before any bookkeeping can fail, so a retry replays.
-            await _settle_push_proof(claim, "sent", answer)
+        # Settle before any bookkeeping can fail: accepted replays on retry; a refusal
+        # (Expo answered, nothing accepted) may be sent again.
+        await _settle_push_proof(claim, "sent" if provider_ok else "failed", answer if provider_ok else None)
         record.update(
             {
                 "http_status": response.status_code,

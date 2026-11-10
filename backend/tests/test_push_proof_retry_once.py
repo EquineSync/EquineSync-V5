@@ -335,3 +335,56 @@ def test_a_claim_index_failure_never_stops_the_other_notification_indexes():
 def test_the_card_names_the_unknown_outcome_answer_exactly():
     card = (ROOT / "frontend" / "src" / "components" / "PushProofCard.jsx").read_text(encoding="utf-8")
     assert f'const UNKNOWN_OUTCOME_DETAIL = "{PUSH_PROOF_UNKNOWN_DETAIL}";' in card
+
+
+# Review of 13891245: a claim the sender could not record is unknown, never failed.
+
+class _BlipOnSettle(_Claims):
+    """The claim write fails once when it would set ``fail_state`` (a Mongo blip)."""
+
+    def __init__(self, fail_state):
+        super().__init__()
+        self.fail_state = fail_state
+
+    async def update_one(self, query, update, upsert=False):
+        if update.get("$set", {}).get("state") == self.fail_state:
+            self.fail_state = None
+            raise RuntimeError("NotWritablePrimary")
+        return await super().update_one(query, update, upsert)
+
+
+def test_when_recording_the_accepted_send_fails_a_retry_still_sends_nothing(world):
+    db, _, sends, _ = world
+    db._colls[PUSH_PROOF_REQUEST_COLLECTION] = _BlipOnSettle("sent")
+    client = _lenient(db)
+    assert client.post(SEND, json={"request_id": "req-0401-abcd"}).status_code == 500
+    assert _claims(db)[0]["state"] == "unknown"
+    retry = client.post(SEND, json={"request_id": "req-0401-abcd"})
+    assert retry.status_code == 409 and retry.json()["detail"] == PUSH_PROOF_UNKNOWN_DETAIL
+    assert len(sends) == 1
+
+
+def test_when_recording_an_unknown_outcome_fails_it_is_still_unknown(world, monkeypatch):
+    db, _, sends, _ = world
+    db._colls[PUSH_PROOF_REQUEST_COLLECTION] = _BlipOnSettle("unknown")
+
+    async def broken(token, **kwargs):
+        sends.append(token)
+        raise httpx_timeout()
+
+    monkeypatch.setattr(fcm_push, "send_message", broken)
+    client = _lenient(db)
+    assert client.post(SEND, json={"request_id": "req-0402-abcd"}).status_code == 500
+    assert _claims(db)[0]["state"] == "unknown"  # the route's catch-all recorded it
+    assert client.post(SEND, json={"request_id": "req-0402-abcd"}).status_code == 409
+    assert len(sends) == 1
+
+
+def test_a_refusal_before_any_provider_call_is_failed_and_may_be_sent_once_fixed(world, monkeypatch):
+    db, client, sends, _ = world
+    monkeypatch.delenv("FCM_PROJECT_ID", raising=False)
+    assert client.post(SEND, json={"request_id": "req-0403-abcd"}).status_code == 503
+    assert _claims(db)[0]["state"] == "failed" and sends == []
+    monkeypatch.setenv("FCM_PROJECT_ID", "equinesync-pilot")
+    assert client.post(SEND, json={"request_id": "req-0403-abcd"}).status_code == 200
+    assert len(sends) == 1
