@@ -13,15 +13,21 @@ from __future__ import annotations
 
 import asyncio
 from datetime import timedelta
+from pathlib import Path
 from typing import Any, Dict, List
 
 import pytest
 from pymongo.errors import DuplicateKeyError
 
-from test_fcm_push_notifications import FCM_TOKEN, MANAGER, _client, _Coll, _DB, _matches
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+
+from test_fcm_push_notifications import EXPO_TOKEN, FCM_TOKEN, MANAGER, _client, _Coll, _DB, _matches
 import notifications
 from core import fcm_push
-from notifications import PUSH_PROOF_REQUEST_COLLECTION, PUSH_SEND_COLLECTION
+from notifications import PUSH_PROOF_REQUEST_COLLECTION, PUSH_PROOF_UNKNOWN_DETAIL, PUSH_SEND_COLLECTION, build_router
+
+ROOT = Path(__file__).resolve().parents[2]
 
 SEND = "/api/notifications/push-proof/send-me"
 
@@ -174,3 +180,158 @@ def test_the_claim_index_is_unique_per_person_and_claims_expire():
     asyncio.run(notifications.ensure_indexes(db))
     assert ([("user_id", 1), ("request_id", 1)], {"unique": True}) in built
     assert ("claimed_at_dt", {"expireAfterSeconds": 86400}) in built
+
+
+# Review of d15d56ef: settle the claim where the outcome is known.
+
+class _FlakyAttempts(_Coll):
+    """push_send_attempts whose next insert fails once (a Mongo blip after the provider accepted)."""
+
+    def __init__(self):
+        super().__init__()
+        self.fail_next = False
+
+    async def insert_one(self, doc):
+        if self.fail_next:
+            self.fail_next = False
+            raise RuntimeError("AutoReconnect: primary stepped down")
+        await super().insert_one(doc)
+
+
+def _lenient(db, user=MANAGER):
+    async def get_current_user():
+        return dict(user)
+    app = FastAPI()
+    app.include_router(build_router(db, get_current_user, include_sms_webhooks=False), prefix="/api")
+    return TestClient(app, raise_server_exceptions=False)
+
+
+def test_a_push_the_provider_accepted_is_never_sent_again_even_if_bookkeeping_then_fails(world):
+    db, _, sends, _ = world
+    attempts = _FlakyAttempts()
+    db._colls[PUSH_SEND_COLLECTION] = attempts
+    client = _lenient(db)
+    attempts.fail_next = True
+    first = client.post(SEND, json={"request_id": "req-0101-abcd"})
+    assert first.status_code == 500  # the answer is lost; the card keeps its id
+    assert _claims(db)[0]["state"] == "sent"
+    retry = client.post(SEND, json={"request_id": "req-0101-abcd"})
+    assert retry.status_code == 200 and retry.json()["replayed"] is True
+    assert len(sends) == 1
+
+
+def test_a_send_that_failed_mid_request_is_unknown_and_a_retry_does_not_resend(world, monkeypatch):
+    db, client, sends, _ = world
+
+    async def broken(token, **kwargs):
+        sends.append(token)
+        raise httpx_timeout()
+
+    monkeypatch.setattr(fcm_push, "send_message", broken)
+    first = client.post(SEND, json={"request_id": "req-0102-abcd"})
+    assert first.status_code == 502
+    assert _claims(db)[0]["state"] == "unknown"
+    retry = client.post(SEND, json={"request_id": "req-0102-abcd"})
+    assert retry.status_code == 409 and retry.json()["detail"] == PUSH_PROOF_UNKNOWN_DETAIL
+    assert len(sends) == 1
+
+
+def httpx_timeout():
+    import httpx
+    return httpx.ReadTimeout("read timed out")
+
+
+def test_a_provider_refusal_is_failed_and_may_be_retried_but_an_accepted_one_replays(world):
+    db, client, sends, answers = world
+    answers.append({"provider": "fcm", "http_status": 404, "provider_ok": False, "provider_response_shape": "json"})
+    assert client.post(SEND, json={"request_id": "req-0103-abcd"}).status_code == 502
+    assert _claims(db)[0]["state"] == "failed"
+    assert client.post(SEND, json={"request_id": "req-0103-abcd"}).status_code == 200
+    assert client.post(SEND, json={"request_id": "req-0103-abcd"}).json()["replayed"] is True
+    assert len(sends) == 2
+
+
+class _FakeExpoResponse:
+    def __init__(self, status_code=200, payload=None):
+        self.status_code = status_code
+        self.headers = {"content-type": "application/json"}
+        self._payload = payload if payload is not None else {"data": {"status": "ok", "id": "ticket-1"}}
+
+    def json(self):
+        return self._payload
+
+
+def _expo_world(monkeypatch, behaviour):
+    sends: List[Any] = []
+
+    class _Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def post(self, url, json=None):
+            sends.append(json)
+            return behaviour()
+
+    monkeypatch.setattr(notifications.httpx, "AsyncClient", _Client)
+    db = _DB()
+    db._colls[PUSH_PROOF_REQUEST_COLLECTION] = _Claims()
+    db._colls[PUSH_SEND_COLLECTION] = _FlakyAttempts()
+    client = _lenient(db)
+    assert client.post("/api/notifications/push-token",
+                       json={"expo_push_token": EXPO_TOKEN, "platform": "ios"}).status_code == 200
+    return db, client, sends
+
+
+def test_expo_accepted_then_bookkeeping_fails_replays(monkeypatch):
+    db, client, sends = _expo_world(monkeypatch, lambda: _FakeExpoResponse())
+    db[PUSH_SEND_COLLECTION].fail_next = True
+    assert client.post(SEND, json={"request_id": "req-0201-abcd"}).status_code == 500
+    assert _claims(db)[0]["state"] == "sent"
+    retry = client.post(SEND, json={"request_id": "req-0201-abcd"})
+    assert retry.status_code == 200 and retry.json()["replayed"] is True and len(sends) == 1
+
+
+def test_expo_timeout_is_unknown_and_its_ticket_error_is_failed(monkeypatch):
+    def timeout():
+        raise httpx_timeout()
+
+    db, client, sends = _expo_world(monkeypatch, timeout)
+    assert client.post(SEND, json={"request_id": "req-0202-abcd"}).status_code == 502
+    assert _claims(db)[0]["state"] == "unknown"
+    assert client.post(SEND, json={"request_id": "req-0202-abcd"}).status_code == 409 and len(sends) == 1
+
+    refused, client2, sends2 = _expo_world(
+        monkeypatch, lambda: _FakeExpoResponse(payload={"data": {"status": "error", "message": "DeviceNotRegistered"}}))
+    assert client2.post(SEND, json={"request_id": "req-0203-abcd"}).status_code == 502
+    assert _claims(refused)[0]["state"] == "failed"
+
+
+class _NoIndexClaims(_Claims):
+    async def create_index(self, keys, **kwargs):
+        raise RuntimeError("index build failed")
+
+
+def test_without_the_claim_index_the_proof_sends_as_before_and_writes_no_claim(world):
+    db, client, sends, _ = world
+    db._colls[PUSH_PROOF_REQUEST_COLLECTION] = _NoIndexClaims()
+    assert client.post(SEND, json={"request_id": "req-0301-abcd"}).status_code == 200
+    assert client.post(SEND, json={"request_id": "req-0301-abcd"}).status_code == 200
+    assert len(sends) == 2 and db[PUSH_PROOF_REQUEST_COLLECTION].rows == []
+
+
+def test_a_claim_index_failure_never_stops_the_other_notification_indexes():
+    db = _DB()
+    db._colls[PUSH_PROOF_REQUEST_COLLECTION] = _NoIndexClaims()
+    asyncio.run(notifications.ensure_indexes(db))
+    assert [("phone_hash", 1), ("created_at", -1)] in db["sms_delivery_events"].indexes
+
+
+def test_the_card_names_the_unknown_outcome_answer_exactly():
+    card = (ROOT / "frontend" / "src" / "components" / "PushProofCard.jsx").read_text(encoding="utf-8")
+    assert f'const UNKNOWN_OUTCOME_DETAIL = "{PUSH_PROOF_UNKNOWN_DETAIL}";' in card

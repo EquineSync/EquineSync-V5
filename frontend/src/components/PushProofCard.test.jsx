@@ -72,3 +72,21 @@ test("after a success or a definite refusal the next click is a new request", as
   const ids = sentIds();
   expect(new Set(ids).size).toBe(3);
 });
+
+test("when the server says the earlier send may have arrived, the next click is a deliberate new send", async () => {
+  const unknown = "The earlier proof notification may already have reached your phone. Press Send again to send a new one.";
+  api.post
+    .mockRejectedValueOnce({ response: { status: 502, data: { detail: "FCM push proof failed" } } })
+    .mockRejectedValueOnce({ response: { status: 409, data: { detail: unknown } } })
+    .mockResolvedValueOnce({ data: { ok: true, provider: "fcm", token_hash: "abcdef123456" } });
+  render(<PushProofCard />);
+  for (let i = 0; i < 3; i += 1) {
+    await userEvent.click(screen.getByTestId("push-proof-send"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(i + 1));
+    await waitFor(() => expect(screen.getByTestId("push-proof-send")).not.toBeDisabled());
+  }
+  const ids = sentIds();
+  expect(ids[0]).toBe(ids[1]);
+  expect(ids[2]).not.toBe(ids[1]);
+  expect(toast.error).toHaveBeenCalledWith(unknown);
+});

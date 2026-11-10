@@ -15,6 +15,9 @@ import { Card, StatusPill } from "./Primitives";
 
 const newRequestId = () => (globalThis.crypto?.randomUUID?.() || `pp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
 
+// backend/notifications.py PUSH_PROOF_UNKNOWN_DETAIL
+const UNKNOWN_OUTCOME_DETAIL = "The earlier proof notification may already have reached your phone. Press Send again to send a new one.";
+
 export default function PushProofCard() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
@@ -31,8 +34,10 @@ export default function PushProofCard() {
     } catch (err) {
       const status = err?.response?.status;
       const detail = err?.response?.data?.detail;
-      // Nothing was sent on these, so the next click is a new intent.
-      if ([400, 401, 403, 404, 422, 503].includes(status)) requestId.current = null;
+      // Nothing was sent on these, so the next click is a new intent. On the
+      // server's "may already have reached your phone" answer the earlier send's
+      // outcome is unknown and stays so: pressing again is a deliberate new send.
+      if ([400, 401, 403, 404, 422, 503].includes(status) || detail === UNKNOWN_OUTCOME_DETAIL) requestId.current = null;
       if (status === 404) {
         toast.error("No phone is registered yet. Sign in on the EquineSync app on your phone first, then try again.");
       } else {
