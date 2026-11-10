@@ -36,7 +36,7 @@ from __future__ import annotations
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
 from fastapi import HTTPException
 
@@ -185,6 +185,49 @@ async def _is_minor(db, user: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     from core.leasee_grants import _known_minor
     account = await db.users.find_one({"id": user.get("id")}, {"_id": 0, "minor_status": 1, "birthdate": 1}) or user
     return is_minor_account(account) or await _known_minor(db, user.get("id"), horse.get("barn_id") or "")
+
+
+# FD11 (founder, 10 Nov 2026: "Yes health docs follow the horse"): a horse's documents follow it to its next owner,
+# keeping who filed each one and when (D-V11). A filing or revocation made on the owner's side under an earlier
+# ownership is flagged as a previous owner's. Their name stays unless they were a minor or acted for one (the
+# document was filed for a minor owner), so a child's name never reaches the buyer.
+def current_owner_ids(horse: Dict[str, Any]) -> Set[str]:
+    ids = {horse.get(field) for field in ("owner_id", "owner_user_id", "primary_owner_id")}
+    for field in ("owner_user_ids", "secondary_owner_ids"):
+        ids |= set(horse.get(field) or [])
+    return {i for i in ids if isinstance(i, str) and i}
+
+
+async def _previous_side_minor(db, horse: Dict[str, Any], row: Dict[str, Any], actor_id: Any) -> bool:
+    """The actor, or the minor owner a filing was made for, is a known minor in the horse's barn now or the barn the
+    document was filed in (fail closed on an explicit unknown age, as _is_minor does)."""
+    barns = {b for b in (horse.get("barn_id"), row.get("barn_id")) if b} or {""}
+    for user_id in {actor_id, row.get("owner_user_id")}:
+        if isinstance(user_id, str) and user_id:
+            for barn in barns:
+                if await _is_minor(db, {"id": user_id}, {"barn_id": barn}):
+                    return True
+    return False
+
+
+async def view(db, horse: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+    """``safe_document`` for a reader of this horse, with the previous-owner provenance (FD11)."""
+    out = safe_document(row)
+    filed_under = row.get("owner_user_id")
+    earlier = isinstance(filed_under, str) and bool(filed_under) and filed_under not in current_owner_ids(horse)
+    out["filed_by_previous_owner"] = earlier and row.get("uploaded_by_role") == VIEWER_OWNER
+    out["revoked_by_previous_owner"] = earlier and row.get("revoked_by_role") == VIEWER_OWNER
+    if out["filed_by_previous_owner"] and await _previous_side_minor(db, horse, row, row.get("uploaded_by_user_id")):
+        out["uploaded_by_name"] = None
+    if out["revoked_by_previous_owner"] and await _previous_side_minor(db, horse, row, row.get("revoked_by_user_id")):
+        out["revoked_by_name"] = None
+    return out
+
+
+async def read_url_view(db, horse: Dict[str, Any], row: Dict[str, Any]) -> Dict[str, Any]:
+    """``read_url`` with the document as ``view`` gives it."""
+    result = read_url(row)
+    return {**result, "document": await view(db, horse, row)}
 
 
 async def resolve_horse_for_reader(db, user: Dict[str, Any], horse_id: str, *, for_review: bool = False) -> Tuple[Dict[str, Any], str]:
@@ -358,7 +401,7 @@ async def create_upload_intent(
     }
     await _coll(db).insert_one(dict(row))
     return {
-        "document": safe_document(row),
+        "document": await view(db, horse, row),
         "upload": {
             "upload_url": intent.upload_url,
             "upload_method": intent.upload_method,
@@ -387,7 +430,7 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
             # An earlier confirmation stopped part way: finish what it left undone.
             await _after_upload(db, user, horse, row)
             row = await _document_on_horse(db, horse, document_id)
-        return safe_document(row)
+        return await view(db, horse, row)
     if row.get("status") != STATUS_PENDING:
         raise HTTPException(409, "This upload is no longer pending")
     if row.get("uploaded_by_role") == VIEWER_FACILITY:
@@ -419,11 +462,11 @@ async def confirm_upload(db, user: Dict[str, Any], horse: Dict[str, Any], docume
             if current.get("side_effects_pending"):
                 await _after_upload(db, user, horse, current)
                 current = await _document_on_horse(db, horse, document_id)
-            return safe_document(current)
+            return await view(db, horse, current)
         raise HTTPException(409, "This upload is no longer pending")
     row.update(update)
     await _after_upload(db, user, horse, row)
-    return safe_document(await _document_on_horse(db, horse, row["id"]))
+    return await view(db, horse, await _document_on_horse(db, horse, row["id"]))
 
 
 async def _after_upload(db, user: Dict[str, Any], horse: Dict[str, Any], row: Dict[str, Any]) -> None:
@@ -489,7 +532,7 @@ async def decline_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
                        title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was declined",
                        summary=update["decline_reason"][:240], barn_id=horse.get("barn_id"), resource_id=document_id, horse_ids=[horse.get("id")])
     row.update(update)
-    return safe_document(row)
+    return await view(db, horse, row)
 
 
 async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, document_id: str, *, reason: str) -> Dict[str, Any]:
@@ -518,7 +561,7 @@ async def revoke_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewe
                        title=f"{row.get('title') or KIND_LABELS.get(row.get('kind'), 'Document')} for {horse.get('name')} was revoked",
                        summary=update["revoke_reason"][:240], barn_id=horse.get("barn_id"), resource_id=document_id, horse_ids=[horse.get("id")])
     row.update(update)
-    return safe_document(row)
+    return await view(db, horse, row)
 
 
 async def request_document(db, user: Dict[str, Any], horse: Dict[str, Any], viewer: str, *, kind: str, note: Optional[str], due_date: Optional[str]) -> Dict[str, Any]:
@@ -613,7 +656,7 @@ async def archive_document(db, user: Dict[str, Any], horse: Dict[str, Any], view
     stamp = _now_iso()
     await _coll(db).update_one({"id": document_id}, {"$set": {"archived_at": stamp, "archived_by": user.get("id")}})
     row["archived_at"] = stamp
-    return safe_document(row)
+    return await view(db, horse, row)
 
 
 async def list_for_horse(db, horse: Dict[str, Any], *, include_pending_for: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -625,12 +668,12 @@ async def list_for_horse(db, horse: Dict[str, Any], *, include_pending_for: Opti
     else:
         query["status"] = {"$in": list(LISTED_STATUSES)}
     rows = await _coll(db).find(query, {"_id": 0}).sort("created_at", -1).to_list(500)
-    return [safe_document(r) for r in rows]
+    return [await view(db, horse, r) for r in rows]
 
 
 async def list_history_for_horse(db, horse: Dict[str, Any]) -> List[Dict[str, Any]]:
     rows = await _coll(db).find({"horse_id": horse.get("id"), "archived_at": {"$exists": False}, "status": {"$in": list(HISTORY_STATUSES)}}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return [safe_document(r) for r in rows]
+    return [await view(db, horse, r) for r in rows]
 
 
 def read_url(row: Dict[str, Any]) -> Dict[str, Any]:

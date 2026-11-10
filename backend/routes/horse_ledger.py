@@ -2592,6 +2592,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         visits = await db.horse_provider_visit_entries.find(visit_q, {"_id": 0}) \
             .sort("completed_at", -1).to_list(cap)
         from core.care_provider_visits import public_facts as _visit_facts, shared_words as _visit_words
+        from core.horse_documents import current_owner_ids as _owner_ids
+        _current_owners = _owner_ids(horse)   # FD11: who counts as the horse's owner now
         # Merge + sort desc by ts (per-entry timestamp field varies).
         def _ts(entry, key):
             return entry.get(key) or ""
@@ -2620,7 +2622,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "visit_id": v.get("visit_id"), **_visit_facts(v),
                            "provider_name": v.get("provider_name"),
                            **({"attribution": _pv.attribution(v)} if named else {}),
-                           "shared_words": _visit_words(v)})  # only what the owner approved for this version
+                           # only what an owner approved for this version; one approved by a previous owner says so
+                           "shared_words": _visit_words(v, current_owner_ids=_current_owners)})
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]
         # Stripe-scrub the merged response.

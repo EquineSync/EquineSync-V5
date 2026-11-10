@@ -261,3 +261,35 @@ def test_a_withdrawal_landing_while_a_share_is_written_wins():
     coll.update_one = real_update
     row = coll.rows[0]
     assert row["approved_words"] is None and WORDS["notes"] not in str({k: v for k, v in row.items()})
+
+
+def _sell_bella(db, to="owner-9"):
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["owner_id"] = to
+
+
+def _history_words(db, who=MANAGER):
+    items = _client(db, who).get("/api/horse-ledger/horse-2/history").json()["items"]
+    return next(i for i in items if i["entry_type"] == "provider_visit")["shared_words"]
+
+
+def test_words_a_previous_owner_released_follow_the_horse_and_say_so():
+    """FD11 (founder, 10 Nov 2026): released words follow the horse, labelled as a previous owner's, by role only."""
+    db = _seeded_db()
+    _record(db)
+    _share(db)
+    assert _history_words(db)["shared_by"] == "owner"              # still the owner's horse
+    _sell_bella(db)
+    words = _history_words(db)
+    assert words["notes"] == WORDS["notes"] and words["shared_by"] == "previous_owner"
+    assert "owner-1" not in str(words) and words["approved_at"] == APPROVAL["approved_at"]
+
+
+def test_a_previous_owners_guardian_release_never_says_a_minor_was_involved():
+    db = _seeded_db()
+    _record(db)
+    _share(db, approval={**APPROVAL, "approved_by": "guardian-1", "acting_for": "owner-1"})
+    assert _history_words(db)["acting_for_minor"] is True             # the current owner's guardian, said as such
+    _sell_bella(db)
+    words = _history_words(db)
+    assert words["shared_by"] == "previous_owner" and words["acting_for_minor"] is False
+    assert "guardian-1" not in str(words) and "owner-1" not in str(words)
