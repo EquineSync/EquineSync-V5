@@ -214,7 +214,7 @@ function HorseProfileBody({id,user}) {
           </Card>
         </div>
       )}
-      {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={`${m.dosage} · ${m.frequency} · ${m.route}`} right={m.prescribing_vet} />} />}
+      {tab === "Medications" && <List items={meds} failed={failedLists.meds} onRetry={retry} render={(m) => <Row title={m.name} sub={[m.dosage, m.frequency, m.route].filter(Boolean).join(" · ")} right={m.prescribing_vet} />} />}
       {tab === "Care Ledger" && <Card><CareLedgerTab key={id} horseId={id} /></Card>}
       {tab === "Timeline" && <Card><CuratedTimeline key={id} horseId={id} limit={60} ownerView={false} /></Card>}
       {tab === "Health" && <List items={vet} failed={failedLists.vet} onRetry={retry} render={(v) => <Row title={v.title} sub={`${fmtDate(v.date)} · ${v.vet_name}`} right={money(v.cost)} />} />}

@@ -36,7 +36,7 @@ class MedicationIn(BaseModel):
     horse_id: str
     name: str
     dosage: str
-    route: Optional[str] = "oral"
+    route: Optional[str] = None   # founder C54 (3 Nov 2026): optional, and never filled in for the person
     frequency: str
     start_date: Optional[str] = None
     end_date: Optional[str] = None
@@ -129,6 +129,7 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
         raise HTTPException(404, "Horse not found")
     doc = _order_body(horse_id, fields).model_dump()
     doc["dosage"] = validate_dosage(doc.get("dosage"))
+    doc["route"] = (doc.get("route") or "").strip() or None   # a blank route is no route, not an empty word
     if checked_source:
         await ensure_source_index(db)
         existing = await _existing_for(db, checked_source, horse_id, resolve_barn_id(actor))
