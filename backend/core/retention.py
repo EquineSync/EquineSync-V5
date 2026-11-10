@@ -41,7 +41,7 @@ from __future__ import annotations
 import os
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core import audit
 
@@ -50,6 +50,10 @@ RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
 SOFT_DELETE_RECOVERY_DAYS = 30
 DELETED_ACCOUNT_PURGE_DAYS = 90
 LEGAL_RECORD_RETENTION_DAYS = 7 * 365 + 2  # seven years, leap days included
+# Clinical records: the founder's seven-year default for clinical records
+# (FD-2026-09-20-01 D-V6). Counted from archive, so a record archived long after it
+# was made keeps the longer period. The founder may set a longer override.
+CLINICAL_RECORD_RETENTION_DAYS = 7 * 365 + 2
 
 LEGAL_HOLDS_COLLECTION = "legal_holds"
 RUNS_COLLECTION = "retention_runs"
@@ -127,6 +131,26 @@ LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     # readings remain. A grant still in force, or whose data is still stored, has no retention_from, so the $lte
     # window never selects it. The ledger outlives the account.
     "rider_health_consent_events": "retention_from",
+}
+
+# Clinical records inside a soft-delete collection: collection -> (timestamp
+# field the seven-year window runs from, query naming the clinical rows). The
+# soft-delete pass leaves these rows alone; only this window removes them.
+#
+# medication_administration_logs: a dose record (C59, #1345) is kept with its
+# corrections, archive reason included, because "the original is kept". It is
+# the same test as routes/backlog.py _was_dose_record: an outcome status
+# (administered, missed, held; any case or spacing, so rows from before #1345
+# count), or a recorder, record time or correction stamped on the row. An
+# archived plan that never became a dose still goes after thirty days.
+DOSE_RECORD_QUERY: Dict[str, Any] = {"$or": [
+    {"data.status": {"$regex": r"^\s*(administered|missed|held)\s*$", "$options": "i"}},
+    {"recorded_by": {"$nin": [None, ""]}},
+    {"recorded_at": {"$nin": [None, ""]}},
+    {"corrections.0": {"$exists": True}},  # a non-empty corrections list
+]}
+CLINICAL_RECORD_COLLECTIONS: Dict[str, Tuple[str, Dict[str, Any]]] = {
+    "medication_administration_logs": ("archived_at", DOSE_RECORD_QUERY),
 }
 
 # Safeguarding evidence: never purged by this job and never deleted by any
@@ -214,8 +238,10 @@ def policy() -> Dict[str, Any]:
         "soft_delete_recovery_days": SOFT_DELETE_RECOVERY_DAYS,
         "deleted_account_purge_days": DELETED_ACCOUNT_PURGE_DAYS,
         "legal_record_retention_days": LEGAL_RECORD_RETENTION_DAYS,
+        "clinical_record_retention_days": CLINICAL_RECORD_RETENTION_DAYS,
         "soft_delete_collections": list(SOFT_DELETE_COLLECTIONS),
         "legal_record_collections": dict(LEGAL_RECORD_COLLECTIONS),
+        "clinical_record_collections": {name: field for name, (field, _) in CLINICAL_RECORD_COLLECTIONS.items()},
         "deleted_account_collections": list(DELETED_ACCOUNT_COLLECTIONS),
         "automation_enabled": automation_enabled(),
         "apply_mode_enabled": apply_mode_enabled(),
@@ -503,7 +529,7 @@ async def run_retention_job(
     trigger: str = "admin", actor: Optional[Dict[str, Any]] = None,
     limit: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """One bounded pass over the three retention windows.
+    """One bounded pass over the four retention windows.
 
     ``apply=False`` (the default) reports and writes nothing except the run
     record. ``apply=True`` removes what the report names. Shared by the
@@ -518,11 +544,16 @@ async def run_retention_job(
     soft_cutoff = iso(current - timedelta(days=SOFT_DELETE_RECOVERY_DAYS))
     account_cutoff = iso(current - timedelta(days=DELETED_ACCOUNT_PURGE_DAYS))
     legal_cutoff = iso(current - timedelta(days=LEGAL_RECORD_RETENTION_DAYS))
+    clinical_cutoff = iso(current - timedelta(days=CLINICAL_RECORD_RETENTION_DAYS))
 
     soft: Dict[str, Any] = {"cutoff": soft_cutoff, "collections": {}}
     for name in SOFT_DELETE_COLLECTIONS:
+        query: Dict[str, Any] = {"archived_at": {"$lte": soft_cutoff}}
+        if name in CLINICAL_RECORD_COLLECTIONS:
+            # Clinical rows wait for their own seven-year window below.
+            query = {"$and": [query, {"$nor": [CLINICAL_RECORD_COLLECTIONS[name][1]]}]}
         soft["collections"][name] = await _purge_collection(
-            db, name, {"archived_at": {"$lte": soft_cutoff}},
+            db, name, query,
             holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
         )
 
@@ -538,8 +569,15 @@ async def run_retention_job(
             holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
         )
 
+    clinical: Dict[str, Any] = {"cutoff": clinical_cutoff, "collections": {}}
+    for name, (field, rows) in CLINICAL_RECORD_COLLECTIONS.items():
+        clinical["collections"][name] = await _purge_collection(
+            db, name, {"$and": [{field: {"$lte": clinical_cutoff}}, rows]},
+            holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+        )
+
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
-    for block in (soft, legal):
+    for block in (soft, legal, clinical):
         for stats in block["collections"].values():
             for key in totals:
                 totals[key] += stats.get(key, 0)
@@ -560,6 +598,7 @@ async def run_retention_job(
             "soft_delete_recovery_expired": soft,
             "deleted_accounts": accounts,
             "legal_records_expired": legal,
+            "clinical_records_expired": clinical,
         },
         "totals": totals,
     }
