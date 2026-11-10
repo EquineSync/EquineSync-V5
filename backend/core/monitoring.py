@@ -137,6 +137,9 @@ def _scrub_request(event: dict[str, Any]) -> None:
         for key in list(headers):
             if any(marker in str(key).lower() for marker in _SENSITIVE_KEYS):
                 headers[key] = "[Filtered]"
+            elif isinstance(headers[key], str):
+                # a later request's Referer can carry a share link (FF-31-R006)
+                headers[key] = mask_token_paths(headers[key])
     if _ASSIST_PATH in str(request.get("url") or "") and request.get("query_string"):
         request["query_string"] = "[Filtered]"
 
@@ -162,8 +165,9 @@ def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] 
 
 
 def _before_send_log(log: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
-    """Sentry Logs (enable_logs): a share-link token never leaves in a log's body or attributes (FF-31-R006). The
-    request lines are masked where they are written; this covers any other line that carries a path."""
+    """Sentry Logs (enable_logs): a share-link token never leaves in a log's body or attributes (FF-31-R006). Only
+    ``sentry_sdk.logger`` calls reach Sentry Logs today: stdlib logging does not (LoggingIntegration's
+    capture_sentry_logs is off), so this covers those calls and any future capture_sentry_logs=True."""
     if isinstance(log.get("body"), str):
         log["body"] = mask_token_paths(log["body"])
     attributes = log.get("attributes")

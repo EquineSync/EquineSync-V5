@@ -32,7 +32,11 @@ def test_the_helper_masks_paths_urls_and_lines_and_nothing_else():
     assert lc.mask_token_paths(SHARE_PATH) == MASKED
     assert lc.mask_token_paths(f"https://api.example.test{SHARE_PATH}?a=1") == f"https://api.example.test{MASKED}?a=1"
     assert lc.mask_token_paths(f'GET {SHARE_PATH} HTTP/1.1') == f"GET {MASKED} HTTP/1.1"
-    for untouched in ("/api/horses/h1/documents/d1/share", "/api/shared-horse-document/", "", None):
+    # the route matches neither another case nor a doubled slash, but the request log and Sentry still record them
+    assert lc.mask_token_paths(f"/API/Shared-Horse-Document/{TOKEN}") == "/API/Shared-Horse-Document/[token]"
+    assert lc.mask_token_paths(f"/api//shared-horse-document/{TOKEN}") == "/api//shared-horse-document/[token]"
+    for untouched in ("/api/horses/h1/documents/d1/share", "/api/shared-horse-document/", "/api/shared-horse-documents/x",
+                      "", None):
         assert lc.mask_token_paths(untouched) == untouched
 
 
@@ -133,24 +137,25 @@ def test_sentry_receives_no_token_from_a_failed_share_read(monkeypatch):
         @app.get("/api/shared-horse-document/{token}")
         async def shared(token: str):
             logging.getLogger("equinesync.test").warning("reading %s", f"/api/shared-horse-document/{token}")
+            sentry_sdk.logger.warning("reading {path}", path=f"/api/shared-horse-document/{token}")   # Sentry Logs
             raise RuntimeError("storage unavailable")
 
         app.add_middleware(RequestContextMiddleware)
         with TestClient(app, raise_server_exceptions=False) as client:
-            assert client.get(SHARE_PATH).status_code == 500
+            assert client.get(SHARE_PATH, headers={"Referer": f"https://api.example.test{SHARE_PATH}"}).status_code == 500
         sentry_sdk.flush()
     finally:
         sentry_sdk.get_client().close()
     kinds = {kind for kind, _ in capture.items}
-    assert "event" in kinds and "transaction" in kinds, kinds        # something was sent, and checked below
+    assert {"event", "transaction", "log"} <= kinds, kinds        # each kind was sent, and checked below
     sent = "\n".join(text for _, text in capture.items)
     assert MASKED in sent
     assert TOKEN not in sent
 
 
 def test_sentry_logs_and_transaction_names_are_masked_too():
-    """Sentry Logs items and a transaction named by its real path (rather than its route template) carry no token.
-    The request above sends no log item through the test transport, so these hooks are checked directly."""
+    """Each hook on its own: a Sentry Logs item, a transaction named by its real path (FastAPI names it by the route
+    template), and a Referer header carry no token."""
     from core import monitoring
 
     log = monitoring._before_send_log(
@@ -160,3 +165,19 @@ def test_sentry_logs_and_transaction_names_are_masked_too():
     tx = monitoring._before_send_transaction(
         {"transaction": SHARE_PATH, "request": {"url": f"https://api.example.test{SHARE_PATH}"}}, {})
     assert tx["transaction"] == MASKED and TOKEN not in str(tx)
+    referred = monitoring._before_send_transaction(
+        {"request": {"url": "https://api.example.test/api/horses", "headers": {"Referer": f"https://app.test{SHARE_PATH}"}}}, {})
+    assert referred["request"]["headers"]["Referer"] == f"https://app.test{MASKED}"
+
+
+def test_each_breadcrumb_site_masks_on_its_own():
+    """before_breadcrumb masks a crumb as it is recorded, and before_send masks the crumbs an event carries; neither
+    relies on the other."""
+    from core import monitoring
+
+    crumb = monitoring._before_breadcrumb(
+        {"message": f"GET {SHARE_PATH}", "data": {"url": f"https://api.example.test{SHARE_PATH}", "status_code": 200}}, {})
+    assert TOKEN not in str(crumb) and crumb["data"]["status_code"] == 200
+    event = monitoring._before_send(
+        {"breadcrumbs": {"values": [{"message": f"reading {SHARE_PATH}", "data": {"path": SHARE_PATH}}]}}, {})
+    assert TOKEN not in str(event) and MASKED in str(event)

@@ -42,7 +42,10 @@ _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 # URL masks it through mask_token_paths; a new token-in-path route is added here and is covered everywhere.
 TOKEN_PATH_PREFIXES = ("/api/shared-horse-document/",)
 TOKEN_MASK = "[token]"
-_TOKEN_PATH_RE = re.compile("(" + "|".join(re.escape(p) for p in TOKEN_PATH_PREFIXES) + r")[^\s\"'?#&]+")
+# Any case and repeated slashes too: the route matches neither, but the request log and Sentry still record the path.
+_TOKEN_PATH_RE = re.compile(
+    "(" + "|".join("/+".join(re.escape(part) for part in p.split("/")) for p in TOKEN_PATH_PREFIXES) + r")[^\s\"'?#&]+",
+    re.IGNORECASE)
 
 
 def mask_token_paths(text):
