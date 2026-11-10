@@ -304,3 +304,17 @@ def test_a_second_barn_bills_only_as_the_read_path_places_the_person():
         assert await billing_workspace.billing_barn_for(db, "barn_old", "u_trainer") == \
             billing_workspace.personal_workspace_id(trainer)
     _scenario(check)
+
+
+def test_at_their_home_barn_the_stored_home_role_decides():
+    """#1351 review 2: at a person's home barn the read path uses their home role, not a membership row there; a
+    primary-barn person with no stored barn_id is at home in the primary barn."""
+    async def check(c, db, people, actor):
+        owner = people["owner"]  # home FACILITY, home role horse_owner
+        await db.account_memberships.insert_one({"user_id": "u_owner", "barn_id": FACILITY, "role": "barn_manager",
+                                                 "account_type": "facility", "membership_status": "active"})
+        assert not await billing_workspace.may_bill_barn(db, {**owner, "barn_id": "elsewhere"}, FACILITY)
+        primary = {"id": "u_primary_mgr", "role": "barn_manager", "minor_status": "adult"}
+        await db.users.insert_one(dict(primary))  # no barn_id stored: the primary barn is home
+        assert await billing_workspace.may_bill_barn(db, {**primary, "barn_id": "elsewhere"}, "primary")
+    _scenario(check)
