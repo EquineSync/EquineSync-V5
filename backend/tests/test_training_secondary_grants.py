@@ -76,9 +76,11 @@ def test_switch_off_hides_the_routes_and_marks_nothing(client, db, lead, monkeyp
     assert _marked(db, ok(_log(client))) is None and _grant(db, made["id"])["sessions_used"] == 0
 
 
-def test_programs_off_hides_them_too(client, db, lead, monkeypatch):
+def test_programs_off_hides_them_too_and_marks_nothing(client, db, lead, monkeypatch):
+    made = ok(_give(client))
     monkeypatch.setenv("TRAINING_FEATURES", "secondary_trainers")
     assert _list(client).status_code == 404
+    assert _marked(db, ok(_log(client))) is None and _grant(db, made["id"])["sessions_used"] == 0
 
 
 # ---------------------------------------------------------------- who gives
@@ -117,9 +119,36 @@ def test_a_trainer_whose_training_ended_before_today_no_longer_leads(client, db,
     ok(_give(client, "trainer_tp"))
 
 
-def test_a_suspended_lead_trainer_no_longer_leads(client, db, lead):
-    db.users.update_one({"id": "trainer_tp"}, {"$set": {"role_status": "suspended"}})
-    assert _give(client, "trainer_tp").status_code in (401, 403)
+def _no_longer_trains_here(db, user_id):
+    # Still signs in, but holds no trainer role here: the enrollment stays, its trainer is no longer current.
+    db.users.update_one({"id": user_id}, {"$set": {"role": "groom"}})
+
+
+def test_a_lead_trainer_who_no_longer_trains_here_no_longer_leads(client, db, lead):
+    _no_longer_trains_here(db, "trainer_tp")
+    refused = _give(client, "trainer_tp")
+    assert refused.status_code == 403 and refused.json()["detail"] == GRANT_REFUSED
+
+
+def test_a_lead_trainers_grant_stops_counting_when_they_no_longer_train_here(client, db, lead):
+    made = ok(_give(client, "trainer_tp"))
+    _no_longer_trains_here(db, "trainer_tp")
+    assert ok(_list(client))["items"][0]["in_force"] is False
+    assert _marked(db, ok(_log(client))) is None and _grant(db, made["id"])["sessions_used"] == 0
+
+
+def test_a_minor_owners_guardian_gives_it(client, db, lead, person):
+    person("kid_tp", "horse_owner", minor_status="minor_13_to_17")
+    person("parent_tp", "parent")
+    db.student_profiles.insert_one({"id": "stu_kid", "barn_id": "barn_tp", "full_name": "Kid", "birthdate": "2011-05-01",
+                                    "minor_status": "minor_13_17", "user_id": "kid_tp", "status": "lesson_ready",
+                                    "created_at": "2026-09-01T00:00:00+00:00"})
+    linked = client.post("/api/student-profiles/stu_kid/guardian-links", headers=h("manager_tp"),
+                         json={"guardian_user_id": "parent_tp", "relationship": "parent", "is_primary": True})
+    assert linked.status_code in (200, 201), linked.text
+    db.horses.insert_one({"id": "h4", "barn_id": "barn_tp", "name": "Dapple", "owner_id": "kid_tp"})
+    assert ok(_give(client, "parent_tp", horse="h4"))["granted_as"] == "owner"
+    assert _give(client, "kid_tp", horse="h4", rid="sg-kid").status_code == 403
 
 
 # ---------------------------------------------------------------- what it holds
@@ -148,6 +177,24 @@ def test_a_trainer_doesnt_give_it_to_themselves(client, db, lead):
     assert _give(client, "trainer_tp", trainer="trainer_tp").status_code == 422
 
 
+def test_the_horses_lead_trainer_isnt_given_one(client, db, lead):
+    # Their own sessions would be marked as a specialist's.
+    refused = _give(client, trainer="trainer_tp")
+    assert refused.status_code == 422 and refused.json()["detail"] == "This trainer already trains this horse."
+
+
+def test_a_guest_trainer_here_is_given_one(client, db, lead):
+    db.users.insert_one({"id": "guest_tr", "email": "guest_tr@example.test", "full_name": "guest_tr", "role": "trainer",
+                         "barn_id": "barn_tp_other", "email_verified": True, "account_status": "active",
+                         "role_status": "active", "minor_status": "adult"})
+    db.account_memberships.insert_one({"user_id": "guest_tr", "barn_id": "barn_tp", "role": "trainer",
+                                       "membership_status": "active", "account_type": "facility", "role_status": "active"})
+    assert ok(_give(client, trainer="guest_tr"))["trainer_user_id"] == "guest_tr"
+    db.account_memberships.update_one({"user_id": "guest_tr"}, {"$set": {"membership_status": "ended"}})
+    gone = _give(client, trainer="guest_tr", rid="sg-guest-gone")
+    assert gone.status_code == 422 and gone.json()["detail"] == "Choose a current trainer at this barn."
+
+
 def test_a_trainer_who_left_isnt_given_one(client, db, lead):
     db.users.update_one({"id": "trainer_2"}, {"$set": {"role_status": "suspended"}})
     assert _give(client).status_code == 422
@@ -155,10 +202,15 @@ def test_a_trainer_who_left_isnt_given_one(client, db, lead):
 
 def test_a_replay_returns_the_first_and_a_reused_id_is_refused(client, db, lead):
     made = ok(_give(client))
-    assert ok(_give(client))["id"] == made["id"]
+    assert made["replayed"] is False
+    again = ok(_give(client))
+    assert (again["id"], again["replayed"]) == (made["id"], True)
     reused = _give(client, label="Long-reining")
     assert reused.status_code == 409 and reused.json()["detail"]["code"] == "request_id_reused"
+    by_another = _give(client, "trainer_tp")   # the same request id and body, from someone else who may give it
+    assert by_another.status_code == 409 and by_another.json()["detail"]["code"] == "request_id_reused"
     assert db.training_secondary_grants.count_documents({}) == 1
+    assert db.audit_log.count_documents({"resource_id": made["id"], "action": "training_secondary_grant.granted"}) == 1
 
 
 def test_one_grant_in_force_per_trainer_and_horse(client, db, lead):
@@ -231,6 +283,61 @@ def test_the_last_session_goes_once_even_when_it_was_read_as_left(client, db, le
     assert _marked(db, session) is None and _grant(db, made["id"])["sessions_used"] == 1
 
 
+@pytest.mark.parametrize("moment, marked", [("2099-01-16T02:00:00Z", True), ("2099-01-16T12:00:00Z", False),
+                                            ("2099-01-15T23:30:00", True)], ids=["evening-before-utc", "next-day", "naive"])
+def test_a_sessions_time_counts_on_the_barns_day(client, db, lead, moment, marked):
+    # The barn has no time zone set, so it reads America/New_York: 02:00Z on the 16th is the evening of the 15th.
+    made = ok(_give(client, session_limit=None, date_to="2099-01-15"))
+    assert (_marked(db, ok(_log(client, day=moment))) == made["id"]) is marked
+
+
+# ---------------------------------------------------------------- a session cancelled or moved
+
+def _cancel(client, session, user="trainer_2"):
+    return client.post(f"/api/training/{session['id']}/cancel", headers=h(user), json={"reason": "Lame"})
+
+
+def _substitute(client, session, user="manager_tp", **change):
+    return client.post(f"/api/training/{session['id']}/substitute", headers=h(user), json={"reason": "Cover", **change})
+
+
+def test_a_cancelled_session_gives_its_session_back(client, db, lead):
+    made = ok(_give(client, session_limit=1))
+    session = ok(_log(client))
+    assert _grant(db, made["id"])["state"] == "active" and ok(_list(client))["items"][0]["state"] == "ended"
+    ok(_cancel(client, session))
+    assert _marked(db, session) is None
+    row = _grant(db, made["id"])
+    assert (row["sessions_used"], row["state"], row["ended_reason"]) == (0, "active", None)
+    assert _marked(db, ok(_log(client, day="2099-01-11"))) == made["id"]
+
+
+def test_a_cancelled_session_doesnt_bring_back_a_grant_already_replaced(client, db, lead):
+    first = ok(_give(client, session_limit=1))
+    session = ok(_log(client))
+    assert ok(_list(client))["items"][0]["state"] == "ended"
+    second = ok(_give(client, rid="sg-second"))
+    ok(_cancel(client, session))
+    assert (_grant(db, first["id"])["sessions_used"], _grant(db, first["id"])["state"]) == (0, "ended")
+    assert _grant(db, second["id"])["state"] == "active"
+
+
+@pytest.mark.parametrize("change", [{"substitute_trainer_id": "trainer_3"}, {"substitute_horse_id": "h2"}],
+                         ids=["another-trainer", "another-horse"])
+def test_a_session_moved_to_another_trainer_or_horse_gives_its_session_back(client, db, lead, change):
+    made = ok(_give(client))
+    session = ok(_log(client))
+    ok(_substitute(client, session, **change))
+    assert _marked(db, session) is None and _grant(db, made["id"])["sessions_used"] == 0
+
+
+def test_a_session_substituted_on_the_same_trainer_and_horse_stays_marked(client, db, lead):
+    made = ok(_give(client))
+    session = ok(_log(client))
+    ok(_substitute(client, session, substitute_horse_id="h1"))
+    assert _marked(db, session) == made["id"] and _grant(db, made["id"])["sessions_used"] == 1
+
+
 def test_a_window_that_passed_ends_it(client, db, lead, monkeypatch):
     made = ok(_give(client, session_limit=None, date_to="2099-01-12"))
     _barn_today(monkeypatch, "2099-01-13")
@@ -294,6 +401,15 @@ def test_the_end_flag_follows_the_route(client, db, lead):
                         ("manager_tp", [False])):
         items = ok(_list(client, user))["items"]
         assert [i["can"]["end"] for i in items if i["id"] == made["id"]] == flags, user
+
+
+@pytest.mark.parametrize("user", ["trainer_3", "groom_tp"])
+def test_an_ended_grant_is_answered_only_to_someone_who_may_read_it(client, db, lead, user):
+    made = ok(_give(client))
+    ok(_end(client, made["id"]))
+    refused = _end(client, made["id"], user)
+    assert refused.status_code == 403 and refused.json()["detail"] == READ_REFUSED
+    assert ok(_end(client, made["id"], "trainer_2"))["replayed"] is True   # its own trainer may
 
 
 def test_an_unknown_or_other_barns_grant_isnt_found(client, db, lead):

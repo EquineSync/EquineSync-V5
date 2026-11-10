@@ -22,10 +22,13 @@ inside the grant, is marked with ``secondary_grant_id`` and uses one of the gran
 """
 from __future__ import annotations
 
-from datetime import date
+import logging
+from datetime import date, datetime
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import HTTPException
+
+logger = logging.getLogger("equinesync.training_secondary_grants")
 
 GRANTS = "training_secondary_grants"
 KINDS = ("specialty", "clinic")
@@ -224,10 +227,10 @@ async def grant(db, user: Dict[str, Any], horse_id: Any, body: Dict[str, Any]) -
         raise HTTPException(403, GRANT_REFUSED)
     body_hash = te._digest(["secondary_grant", horse["id"], body])
     prior = await db[GRANTS].find_one({"barn_id": horse["barn_id"], "create_request_id": request_id}, {"_id": 0})
-    if prior:  # an exact replay returns what the first call created
-        if prior.get("create_body_hash") != body_hash:
+    if prior:  # an exact replay by the same person returns what the first call created
+        if prior.get("create_body_hash") != body_hash or prior.get("granted_by_user_id") != user.get("id"):
             raise te._changed("request_id_reused", "This request id was already used for a different permission.")
-        return await _respond(db, user, horse, prior["id"], today)
+        return {**await _respond(db, user, horse, prior["id"], today), "replayed": True}
     kind = body.get("kind")
     if kind not in KINDS:
         raise te._bad("kind must be specialty or clinic.")
@@ -238,6 +241,8 @@ async def grant(db, user: Dict[str, Any], horse_id: Any, body: Dict[str, Any]) -
         raise te._bad("Choose another trainer.")
     if not await _current_trainer(db, horse["barn_id"], trainer_id):
         raise te._bad("Choose a current trainer at this barn.")
+    if trainer_id in await lead_trainers(db, horse, today):  # their own sessions would be marked as a specialist's
+        raise te._bad("This trainer already trains this horse.")
     await ensure_indexes(db)
     live = await db[GRANTS].find_one({"barn_id": horse["barn_id"], "horse_id": horse["id"], "trainer_user_id": trainer_id,
                                       "state": ACTIVE}, {"_id": 0})
@@ -256,12 +261,12 @@ async def grant(db, user: Dict[str, Any], horse_id: Any, body: Dict[str, Any]) -
         await db[GRANTS].insert_one(dict(row))
     except DuplicateKeyError:
         again = await db[GRANTS].find_one({"barn_id": horse["barn_id"], "create_request_id": request_id}, {"_id": 0})
-        if again and again.get("create_body_hash") == body_hash:
-            return await _respond(db, user, horse, again["id"], today)
+        if again and again.get("create_body_hash") == body_hash and again.get("granted_by_user_id") == user.get("id"):
+            return {**await _respond(db, user, horse, again["id"], today), "replayed": True}
         if again:
             raise te._changed("request_id_reused", "This request id was already used for a different permission.") from None
         raise te._changed("already_granted", "This trainer already has a permission for this horse. End it first.") from None
-    return await _respond(db, user, horse, row["id"], today)
+    return {**await _respond(db, user, horse, row["id"], today), "replayed": False}
 
 
 async def _respond(db, user: Dict[str, Any], horse: Dict[str, Any], grant_id: str, today: str) -> Dict[str, Any]:
@@ -280,7 +285,9 @@ async def end_grant(db, user: Dict[str, Any], grant_id: Any, body: Dict[str, Any
     horse = await tp._horse(db, user, row["horse_id"])
     today = await tp._today(db, horse["barn_id"])
     reason = te._text(body.get("reason"), "reason", REASON_LIMIT)
-    if row.get("state") != ACTIVE:
+    if row.get("state") != ACTIVE:  # answered only to someone who may read it
+        if await _reader(db, user, horse, today) == "own" and row.get("trainer_user_id") != user.get("id"):
+            raise HTTPException(403, READ_REFUSED)
         return {**await _respond(db, user, horse, row["id"], today), "replayed": True}
     if not await _may_end(db, user, row, horse, today):
         raise HTTPException(403, END_REFUSED)
@@ -292,35 +299,47 @@ async def end_grant(db, user: Dict[str, Any], grant_id: Any, body: Dict[str, Any
 
 # ---------------------------------------------------------------- the session log
 
-def _session_day(value: Any) -> Optional[str]:
+def _session_day(value: Any, zone) -> Optional[str]:
+    """The barn-local day of a session's ``date``: a plain day as given, a time with an offset in the barn's zone."""
     if not isinstance(value, str) or len(value) < 10:
         return None
     try:
-        return date.fromisoformat(value[:10]).isoformat()
+        if len(value) == 10:
+            return date.fromisoformat(value).isoformat()
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
         return None
+    return (moment.astimezone(zone) if moment.tzinfo else moment).date().isoformat()
 
 
 async def session_grant(db, user: Dict[str, Any], doc: Dict[str, Any]) -> Optional[str]:
     """Before the session log's transaction: the grant a session ``user`` logs as its own trainer would use, if any. Read
-    here because the standing checks read other collections; ``mark_session`` then uses it atomically."""
+    here because the standing checks read other collections; ``mark_session`` then uses it atomically. Logging never
+    waits on this: anything that can't be read leaves the session unmarked."""
     if not enabled():
         return None
-    uid, day = user.get("id"), _session_day(doc.get("date"))
-    if not uid or doc.get("trainer_id") != uid or not day or not doc.get("barn_id") or not doc.get("horse_id"):
+    uid = user.get("id")
+    if not uid or doc.get("trainer_id") != uid or not doc.get("barn_id") or not doc.get("horse_id"):
         return None
-    row = await db[GRANTS].find_one({"barn_id": doc["barn_id"], "horse_id": doc["horse_id"], "trainer_user_id": uid,
-                                     "state": ACTIVE}, {"_id": 0})
-    if not row or day < row["date_from"] or (row.get("date_to") and day > row["date_to"]):
-        return None
-    horse = await db.horses.find_one({"id": doc["horse_id"], "barn_id": doc["barn_id"]}, {"_id": 0})
-    if not horse:
-        return None
+    from pymongo.errors import PyMongoError
     try:
-        today = await _tp()._today(db, horse["barn_id"])
-    except HTTPException:  # the barn's date can't be read: the session is logged, unmarked
+        row = await db[GRANTS].find_one({"barn_id": doc["barn_id"], "horse_id": doc["horse_id"], "trainer_user_id": uid,
+                                         "state": ACTIVE}, {"_id": 0})
+        if not row:
+            return None
+        horse = await db.horses.find_one({"id": doc["horse_id"], "barn_id": doc["barn_id"]}, {"_id": 0})
+        if not horse:
+            return None
+        from core import barn_clock
+        tp = _tp()
+        today = await tp._today(db, horse["barn_id"])
+        day = _session_day(doc.get("date"), barn_clock.zone_for(((await tp._barn_doc(db, horse["barn_id"])) or {}).get("timezone")))
+        if not day or day < row["date_from"] or (row.get("date_to") and day > row["date_to"]):
+            return None
+        return row["id"] if await _in_force(db, row, horse, today) else None
+    except (HTTPException, PyMongoError):  # e.g. the barn's date can't be read: the session is logged, unmarked
+        logger.warning("session %s: its specialty or clinic grant couldn't be read; logged unmarked", doc.get("id"))
         return None
-    return row["id"] if await _in_force(db, row, horse, today) else None
 
 
 async def mark_session(db, doc: Dict[str, Any], grant_id: Optional[str], session) -> None:
@@ -335,3 +354,41 @@ async def mark_session(db, doc: Dict[str, Any], grant_id: Optional[str], session
         {"$inc": {"sessions_used": 1}}, session=session)
     if done.modified_count == 1:
         doc["secondary_grant_id"] = grant_id
+
+
+async def release_session(db, existing: Dict[str, Any], session=None) -> None:
+    """A marked session was cancelled, or substituted to another trainer or horse: it no longer took place under the
+    grant, so its mark goes and the grant gets the session back. The mark goes first, and only once: a retry or a second
+    call gives nothing back twice, and a stop between the two writes leaves the grant counting one too many, never too
+    few. A grant that had ended because its sessions were used runs again if it still can (one active grant per trainer
+    and horse)."""
+    grant_id = existing.get("secondary_grant_id")
+    if not grant_id:
+        return
+    unmarked = await db.training.update_one({"id": existing["id"], "secondary_grant_id": grant_id},
+                                            {"$unset": {"secondary_grant_id": ""}}, session=session)
+    if unmarked.modified_count != 1:
+        return
+    await db[GRANTS].update_one({"id": grant_id, "sessions_used": {"$gt": 0}}, {"$inc": {"sessions_used": -1}},
+                                session=session)
+    row = await db[GRANTS].find_one({"id": grant_id, "state": ENDED, "ended_reason": SESSIONS_USED}, {"_id": 0},
+                                    session=session)
+    if not row or await db[GRANTS].find_one({"barn_id": row["barn_id"], "horse_id": row["horse_id"],
+                                             "trainer_user_id": row["trainer_user_id"], "state": ACTIVE},
+                                            {"_id": 0, "id": 1}, session=session):
+        return  # not ended by its count, or a new grant to the same trainer replaced it: it stays ended
+    from pymongo.errors import DuplicateKeyError
+    try:
+        await db[GRANTS].update_one(
+            {"id": grant_id, "state": ENDED, "ended_reason": SESSIONS_USED},
+            {"$set": {"state": ACTIVE, "ended_reason": None, "ended_at": None, "ended_by_user_id": None}}, session=session)
+    except DuplicateKeyError:  # outside a transaction only: a new grant landed between the read and this write
+        if session is not None:
+            raise
+
+
+def still_under_grant(existing: Dict[str, Any], updates: Dict[str, Any]) -> bool:
+    """After a substitution, the session is still the grant's: the same trainer on the same horse."""
+    trainer = updates.get("substitute_trainer_id") or existing.get("trainer_id")
+    horse = updates.get("substitute_horse_id") or existing.get("horse_id")
+    return trainer == existing.get("trainer_id") and horse == existing.get("horse_id")

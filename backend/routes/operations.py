@@ -1820,6 +1820,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
+        from core import training_secondary_grants  # PR B: a cancelled session gives its grant session back
+        await training_secondary_grants.release_session(db, existing)
         await _record_lesson_training_event(
             "training",
             training_id,
@@ -1896,7 +1898,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if substitute_horse:
             updates["substitute_horse_id"] = substitute_horse["id"]
             updates["substitute_horse_name"] = substitute_horse.get("name")
-        from core import schedule_fences
+        from core import schedule_fences, training_secondary_grants
         effective = {**existing, **updates}
         subjects = schedule_fences.lesson_subjects(effective)
         horse_id = effective.get("substitute_horse_id") or effective.get("horse_id")
@@ -1907,6 +1909,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}), session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
+            # PR B: a session moved to another trainer or horse is no longer the grant's, so it gives its session back.
+            if not training_secondary_grants.still_under_grant(existing, updates):
+                await training_secondary_grants.release_session(db, existing, session)
 
         await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Substitution not confirmed. Refresh the session before trying again.")

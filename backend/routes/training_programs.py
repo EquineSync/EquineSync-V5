@@ -246,9 +246,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                       user=Depends(get_current_user)):
         _secondary_on()
         view = await secondary.grant(db, user, horse_id, body)
-        await _audit("training_secondary_grant.granted", user, request, "training_secondary_grant", view["id"],
-                     {"horse_id": view["horse_id"], "trainer_user_id": view["trainer_user_id"], "kind": view["kind"],
-                      "granted_as": view["granted_as"]})
+        if not view.get("replayed"):
+            await _audit("training_secondary_grant.granted", user, request, "training_secondary_grant", view["id"],
+                         {"horse_id": view["horse_id"], "trainer_user_id": view["trainer_user_id"], "kind": view["kind"],
+                          "granted_as": view["granted_as"]})
         return view
 
     @router.post("/secondary-trainers/{grant_id}/end")
