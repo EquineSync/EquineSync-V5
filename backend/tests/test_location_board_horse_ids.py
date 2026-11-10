@@ -186,7 +186,7 @@ def test_turnout_ids_stored_while_a_name_was_unique_are_kept(client, db, monkeyp
     assert seen == {"own_a": [], "own_c": [["Comet"]]}  # matched by name again: the shared "Star" goes to no one
 
 
-def test_with_facility_locations_on_a_different_horse_is_a_new_assignment_and_a_wrong_id_is_dropped(client, db, monkeypatch):
+def test_with_facility_locations_on_another_horse_in_an_occupied_stall_is_refused_and_a_wrong_id_is_dropped(client, db, monkeypatch):
     monkeypatch.setenv("FACILITY_FEATURES", "locations,location_ids")  # the R006 fence path
     made = stall(client, "A1", "Star")
     assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] == "star_a"
@@ -197,12 +197,15 @@ def test_with_facility_locations_on_a_different_horse_is_a_new_assignment_and_a_
         version = next(r for r in rows if r["id"] == made["id"])["record_version"]
         return client.patch(f"{STALLS}/records/{made['id']}", headers={**h(), "If-Match": version}, json={"data": data})
 
+    same = patch({"horse_id": "star_a"})  # the row's own horse, named by id: not a different horse
+    assert same.status_code == 200, same.text
+    assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] == "star_a"
     moved = patch({"horse_id": "star_b"})  # another horse in an occupied stall: end this one and start a new one (R006)
     assert moved.status_code == 409 and moved.json()["detail"]["code"] == "assignment_is_history"
     wrong = patch({"horse_id": "comet", "notes": "Window"})  # Comet isn't "Star": the id is dropped, the edit kept
     assert wrong.status_code == 200, wrong.text
     saved = db.stall_assignments.find_one({"id": made["id"]})
-    assert saved["data"]["notes"] == "Window" and "horse_id" not in saved["data"] and saved["horse_id"] == "star_a"
+    assert saved["data"]["notes"] == "Window" and saved["data"]["horse_id"] == "star_a" and saved["horse_id"] == "star_a"  # comet not kept
     assert stalls_seen(client, "own_a") == ["A1"] and stalls_seen(client, "own_b") == []
 
 
@@ -220,3 +223,10 @@ def test_with_facility_locations_on_two_horses_of_one_name_are_housed_and_keep_t
     saved = db.stall_assignments.find_one({"id": second["id"]})
     assert saved["data"]["horse_id"] == "star_b" and saved["horse_id"] == "star_b" and saved["data"]["notes"] == "Window"
     assert stalls_seen(client, "own_a") == ["A1"] and stalls_seen(client, "own_b") == ["B1"]
+
+
+def test_with_the_switch_off_the_one_place_check_reads_names_as_before(client, db, monkeypatch, on):
+    stall(client, "A1", "Star")  # stamped Star A while the switch was on
+    monkeypatch.setenv("FACILITY_FEATURES", "locations")
+    r = client.post(f"{STALLS}/records", headers=h(), json={"data": {"stall_id": "B1", "horse_name": "Star", "horse_id": "x", "status": "occupied"}})
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "horse_already_housed"  # by name, as without location_ids
