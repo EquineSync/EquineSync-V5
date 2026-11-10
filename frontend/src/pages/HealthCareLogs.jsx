@@ -57,7 +57,10 @@ const labelFor = (value) => String(value || "").replace(/_/g, " ");
 // FF-10-R003 / founder C59: an entry with an outcome is a dose record. Changing or archiving it needs a reason; the
 // server decides who may (whoever recorded it, within 24 hours, or barn management) and keeps every earlier version.
 const DOSE_OUTCOMES = ["administered", "missed", "held"];
-const isDoseRecord = (record) => DOSE_OUTCOMES.includes((record.data || {}).status);
+// As the server reads it: a status in any case or spacing, or a record that was a dose record before (recorder or
+// corrections kept), even if it has since been set back to a plan.
+const isDoseRecord = (record) => DOSE_OUTCOMES.includes(String((record.data || {}).status || "").trim().toLowerCase())
+  || Boolean(record.recorded_by || record.recorded_at || (record.corrections || []).length);
 const refusalText = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;

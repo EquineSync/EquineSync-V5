@@ -19,6 +19,7 @@ from core import barn_scope
 from core.helpers import new_id
 
 CORRECTION_WINDOW = timedelta(hours=24)
+CLOCK_SKEW = timedelta(minutes=5)   # a recording time later than this ahead of now is not trusted
 REASON_LIMIT = 500
 
 REASON_REQUIRED = "Say why this medication record is being corrected."
@@ -50,7 +51,10 @@ def _refusal(user, *, recorded_by, recorded_at, now) -> Optional[str]:
     moment = _instant(recorded_at)
     if moment is None:
         return NOT_YOURS
-    if (now or datetime.now(timezone.utc)) - moment > CORRECTION_WINDOW:
+    current = now or datetime.now(timezone.utc)
+    if moment > current + CLOCK_SKEW:   # a future time would never run out, so it proves nothing
+        return NOT_YOURS
+    if current - moment > CORRECTION_WINDOW:
         return WINDOW_PASSED
     return None
 

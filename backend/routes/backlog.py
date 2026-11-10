@@ -1010,6 +1010,19 @@ def _is_dose_record(module_key: str, data: Any) -> bool:
             and str(data.get("status") or "").strip().lower() in MEDICATION_LOG_OUTCOMES)
 
 
+def _was_dose_record(module_key: str, existing: Dict[str, Any]) -> bool:
+    """A record stays a dose record once it was one: setting it back to a plan never frees it from C59."""
+    return module_key == MEDICATION_LOG_MODULE and (
+        _is_dose_record(module_key, existing.get("data"))
+        or any(existing.get(key) for key in ("recorded_by", "recorded_at", "corrections")))
+
+
+def _changed_keys(previous: Dict[str, Any], data: Dict[str, Any]) -> List[str]:
+    """Keys whose value or presence differs: a key added as null is a change."""
+    return sorted(key for key in set(previous) | set(data)
+                  if (key in previous) != (key in data) or previous.get(key) != data.get(key))
+
+
 def _dose_correction(module_key: str, existing: Dict[str, Any], data: Dict[str, Any], user: Dict[str, Any],
                      reason: Optional[str], *, now: str) -> Optional[Dict[str, Any]]:
     """The fields a Health Care Logs change adds (C59). A dose record changes only by its recorder within 24 hours, or
@@ -1019,16 +1032,16 @@ def _dose_correction(module_key: str, existing: Dict[str, Any], data: Dict[str, 
         return None
     from core import dose_corrections
     previous = existing.get("data") or {}
-    changed = sorted(key for key in set(previous) | set(data) if previous.get(key) != data.get(key))
+    changed = _changed_keys(previous, data)
     if not changed:
         return {}   # the route writes nothing
-    if _is_dose_record(module_key, previous):
+    if _was_dose_record(module_key, existing):
         dose_corrections.require_corrector(user, recorded_by=existing.get("recorded_by"),
                                            recorded_at=existing.get("recorded_at"))
         why = dose_corrections.require_reason(reason)
         entry = dose_corrections.entry(previous, data, user, action="corrected", reason=why, at=now, keys=changed)
         return {"corrections": [*(existing.get("corrections") or []), entry]}
-    if _is_dose_record(module_key, data):
+    if _is_dose_record(module_key, data):   # first recorded now; a recorder once stamped is never replaced
         return {"recorded_by": user["id"], "recorded_at": now}
     return {}
 
@@ -2137,7 +2150,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
         now = _now_iso()
         dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
-        if module_key == MEDICATION_LOG_MODULE and data == (existing.get("data") or {}):
+        if module_key == MEDICATION_LOG_MODULE and not _changed_keys(existing.get("data") or {}, data):
             return existing  # nothing changed: nothing written, nothing to explain
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
@@ -2221,7 +2234,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             from core.training_plan_notes import check_archive
             await check_archive(db, user, existing)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
-        if _is_dose_record(module_key, existing.get("data")):
+        if _was_dose_record(module_key, existing):
             # C59: archiving a dose record takes it off the log, so it is a correction: same people, a reason, kept.
             from core import dose_corrections
             dose_corrections.require_corrector(user, recorded_by=existing.get("recorded_by"),

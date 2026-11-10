@@ -29,7 +29,7 @@ def _person(db, uid: str, role: str):
 
 
 @pytest.fixture
-def barn(app_database):
+def barn(client, app_database):   # after the client, which clears the database: seeds made here stay
     db = app_database
     db.barns.insert_one({"id": BARN, "name": "Dose Corrections Barn", "status": "active"})
     db.horses.insert_one({"id": "comet", "barn_id": BARN, "name": "Comet", "status": "active", "created_at": _iso()})
@@ -187,6 +187,40 @@ def test_a_correction_made_against_a_stale_read_is_refused(client, barn, monkeyp
     assert row["data"]["dosage"] == "1 g" and "corrections" not in row
 
 
+def test_setting_a_dose_record_back_to_a_plan_never_frees_it(client, barn):
+    db, people = barn
+    record_id = _seed(db, hours_ago=23)
+    first_recorded = _stored(db, record_id)["recorded_at"]
+    back = _patch(client, people["groom"], record_id, {"status": "scheduled"}, reason="not given yet")
+    assert back.status_code == 200, back.text
+    refused = _patch(client, people["other_groom"], record_id, {"dosage": "5 g"})
+    assert (refused.status_code, refused.json()["detail"]) == (403, dose_corrections.NOT_YOURS)
+    no_reason = _patch(client, people["groom"], record_id, {"dosage": "5 g"})
+    assert (no_reason.status_code, no_reason.json()["detail"]) == (422, dose_corrections.REASON_REQUIRED)
+    assert _archive(client, people["other_groom"], record_id).status_code == 403
+    again = _patch(client, people["manager"], record_id, {"status": "administered"}, reason="given after all")
+    assert again.status_code == 200, again.text
+    row = _stored(db, record_id)
+    assert row["recorded_by"] == "dose_groom" and row["recorded_at"] == first_recorded   # no fresh 24 hours
+    assert [c["after"] for c in row["corrections"]] == [{"status": "scheduled"}, {"status": "administered"}]
+
+
+def test_a_null_added_to_someone_elses_dose_record_is_a_change(client, barn):
+    db, people = barn
+    record_id = _seed(db)
+    refused = _patch(client, people["other_groom"], record_id, {"notes": None})
+    assert (refused.status_code, refused.json()["detail"]) == (403, dose_corrections.NOT_YOURS)
+    assert "notes" not in _stored(db, record_id)["data"]
+    assert db.backlog_audit_events.count_documents({"record_id": record_id}) == 0
+
+
+def test_a_status_in_another_case_is_still_a_dose_record(client, barn):
+    db, people = barn
+    record_id = _seed(db, status="Administered ")   # older data; archive reads it as the server does
+    refused = _archive(client, people["other_groom"], record_id, reason="x")
+    assert (refused.status_code, refused.json()["detail"]) == (403, dose_corrections.NOT_YOURS)
+
+
 # ---------------- archiving a dose record ----------------
 
 def test_archiving_a_dose_record_needs_a_reason_and_keeps_it(client, barn):
@@ -211,6 +245,13 @@ def test_archiving_someone_elses_dose_record_is_refused(client, barn):
     refused = _archive(client, people["other_groom"], record_id, reason="not mine")
     assert (refused.status_code, refused.json()["detail"]) == (403, dose_corrections.NOT_YOURS)
     assert "archived_at" not in _stored(db, record_id)
+
+
+def test_management_archives_an_old_dose_record_with_a_reason(client, barn):
+    db, people = barn
+    record_id = _seed(db, hours_ago=24 * 30)
+    assert _archive(client, people["manager"], record_id, reason="duplicate").status_code == 200
+    assert _stored(db, record_id)["corrections"][0]["by_user_id"] == "dose_manager"
 
 
 def test_a_plan_is_archived_without_a_reason(client, barn):
@@ -257,6 +298,16 @@ def test_a_recorded_time_without_a_zone_or_unreadable_is_managements_only():
     for when in ("2026-11-10T08:00:00", "yesterday", None, 12):
         assert not dose_corrections.may_correct(groom, recorded_by="g", recorded_at=when)
     assert dose_corrections.may_correct({"id": "m", "role": "barn_manager"}, recorded_by="g", recorded_at=None)
+
+
+def test_a_recording_time_in_the_future_proves_nothing():
+    groom = {"id": "g", "role": "groom"}
+    at = datetime(2026, 11, 1, 8, tzinfo=timezone.utc)
+    assert dose_corrections.may_correct(groom, recorded_by="g", recorded_at=(at + timedelta(minutes=4)).isoformat(),
+                                        now=at)   # a few minutes of clock difference is fine
+    assert not dose_corrections.may_correct(groom, recorded_by="g", recorded_at="2099-01-01T00:00:00+00:00", now=at)
+    assert dose_corrections.may_correct({"id": "m", "role": "barn_manager"}, recorded_by="g",
+                                        recorded_at="2099-01-01T00:00:00+00:00", now=at)
 
 
 def test_the_window_is_24_hours_from_the_recording():

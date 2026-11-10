@@ -91,3 +91,13 @@ test("every correction stays readable on the card, oldest first", async () => {
   expect(items[0]).toHaveTextContent("Reason: wrong amount");
   expect(items[1]).toHaveTextContent("status: administered to held");
 });
+
+test("a dose record set back to a plan, or with a status in another case, still asks why", async () => {
+  await show([dose("back", "scheduled", { recorded_by: "u1", recorded_at: "2026-11-09T08:00:00Z" }), dose("upper", "Administered")]);
+  const [backArchive, upperArchive] = screen.getAllByRole("button", { name: "Archive" });
+  fireEvent.click(backArchive);
+  expect(screen.getByTestId("dose-correction-form-back")).toBeInTheDocument();
+  fireEvent.click(upperArchive);
+  expect(screen.getByTestId("dose-correction-form-upper")).toBeInTheDocument();
+  expect(api.delete).not.toHaveBeenCalled();
+});
