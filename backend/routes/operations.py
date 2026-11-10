@@ -1780,13 +1780,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if doc.get("owner_visible"):
             doc["owner_shared_at"] = doc["created_at"]
             doc["owner_shared_by_user_id"] = user["id"]
-        from core import schedule_fences
+        from core import schedule_fences, training_secondary_grants
         subjects = schedule_fences.lesson_subjects(doc)
+        # Training plan PR B: a session its trainer logs under a temporary specialty or clinic grant is marked and uses
+        # one of the grant's sessions in the same transaction. It refuses no one (lead ruling L-B1).
+        secondary_grant = await training_secondary_grants.session_grant(db, user, doc)
 
         async def apply(session):
             # As a lesson booking: the horse's and trainer's fences, then the stop check and the insert in one snapshot
             # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
             await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
+            await training_secondary_grants.mark_session(db, doc, secondary_grant, session)
             await db.training.insert_one(doc, session=session)
 
         await _lesson_transaction(user, subjects, apply,
