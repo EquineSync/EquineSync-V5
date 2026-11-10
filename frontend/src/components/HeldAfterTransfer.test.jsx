@@ -61,3 +61,13 @@ test("barn management sees held ledger access and why it waits", async () => {
   render(<MemoryRouter><HorseLedgerAccessPanel horseId="h1" /></MemoryRouter>);
   expect(await screen.findByTestId("held-grant-g1")).toHaveTextContent("waiting for the new owner to join");
 });
+
+test("the owner portal's lease card shows a held lease as on hold, not as current access", async () => {
+  const { MyLeaseeAccessCard } = require("./LeaseeGrantsPanel");
+  api.get.mockResolvedValue({ data: { items: [{ id: "g3", horse_id: "h1", horse: { name: "Bella" },
+    status: "held_for_new_owner_review", ends_at: null, held_note: NOTE }] } });
+  render(<MyLeaseeAccessCard />);
+  expect(await screen.findByTestId("my-leasee-held-g3")).toHaveTextContent(NOTE);
+  expect(screen.getByTestId("my-leasee-grant-g3")).toHaveTextContent("on hold");
+  expect(screen.getByTestId("my-leasee-grant-g3")).not.toHaveTextContent("open-ended");
+});

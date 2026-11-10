@@ -132,3 +132,26 @@ def test_a_transfer_to_an_account_is_reviewed_by_that_account(client, isolated_a
     [lease] = client.get("/api/me/leasee-grants", headers=_headers(LESSEE, "rider")).json()["items"]
     assert lease["held_note"].startswith("On hold since the horse changed owners. The horse's new owner decides "
                                          "whether it continues.")
+
+
+def test_the_linked_buyers_own_grant_is_left_alone_and_they_are_told(client, isolated_app_database):
+    """As on the accept paths, the hold is given the new owner's account: a linked record's account keeps its own
+    grant (a prospective buyer's view) and is told what waits for review."""
+    db = isolated_app_database
+    _world(db)
+    db.users.insert_one({"id": "x_nell", "email": "nell@example.com", "full_name": "Nell New", "role": "horse_owner",
+                         "barn_id": BARN, "email_verified": True, "account_status": "active", "role_status": "active",
+                         "minor_status": "adult"})
+    db.owners.update_one({"id": "rec_new"}, {"$set": {"linked_user_id": "x_nell", "linked_via_invitation_id": "ori_t"}})
+    db.horse_access_grants.update_one({"id": "g_view"}, {"$set": {"grantee_user_id": "x_nell"}})
+    assert _complete(client).status_code == 200
+    assert _grant(db, "g_view")["status"] == "active"
+    assert _grant(db, "g_lease")["status"] == tgr.STATUS_HELD
+    assert db.notifications.find_one({"user_id": "x_nell", "event_type": "horse_access.review_needed"})
+
+
+def test_completing_to_the_current_owner_holds_nothing(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    assert _complete(client, to=OWNER).status_code == 200
+    assert _grant(db, "g_lease")["status"] == "active" and _grant(db, "g_view")["status"] == "active"

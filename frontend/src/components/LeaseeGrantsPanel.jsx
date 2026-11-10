@@ -491,12 +491,15 @@ export function MyLeaseeAccessCard({ className = "" }) {
           <li key={g.id} className="rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-leasee-grant-${g.id}`}>
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
               <span className="text-equine-ink">{g.horse?.name || g.horse_id}</span>
-              <span className="text-equine-inkMuted">{g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
+              <span className="text-equine-inkMuted">{g.held_note ? "on hold" : g.ends_at ? `until ${fmtDate(g.ends_at)}` : "open-ended"}</span>
             </div>
             {g.awaiting_agreement && (
               <div className="text-[12px] text-equine-inkMuted mt-1" data-testid={`my-leasee-awaiting-${g.id}`}>
                 Starts when the lease agreement is signed.
               </div>
+            )}
+            {g.held_note && (   // the lead, 10 Nov 2026: held after the horse changed owners; gives nothing until decided
+              <div className="text-[12px] text-equine-inkMuted mt-1" role="status" data-testid={`my-leasee-held-${g.id}`}>{g.held_note}</div>
             )}
             {/* The lease's own rights and requirements: what the lessee accepts by signing (a draft says so). */}
             <LeaseTermsV2Summary terms={g.lease_terms_v2} className="text-[12px] text-equine-inkMuted mt-1 break-words" />

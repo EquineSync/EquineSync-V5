@@ -1135,9 +1135,13 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             archive_id=archive_id, transfer_id=transfer["id"], horse_id=transfer["horse_id"], created_at=now,
             snapshot=snapshot)})
         await db.horse_transfers.update_one({"id": transfer["id"]}, {"$set": {"archive_id": archive_id}})
-        if before:
-            await transfer_grant_review.hold_prior_owner_grants(
-                db, horse=before, transfer_id=transfer["id"], new_owner_id=new_owner_id, issued_before=now)
+        if not before or before.get("owner_id") == new_owner_id:
+            return   # no change of owner: nothing of an earlier owner's to hold
+        # As the accept paths pass the new owner's account: an owner record's linked account, so their own grant is
+        # left alone and they are told what to review. An unlinked record keeps its id, which reaches no one.
+        reviewer = (await transfer_grant_review.new_owner_for(db, transfer["id"]))["user_id"] or new_owner_id
+        await transfer_grant_review.hold_prior_owner_grants(
+            db, horse=before, transfer_id=transfer["id"], new_owner_id=reviewer, issued_before=now)
 
     @router.post(
         "/horses/{horse_id}/transfer",
