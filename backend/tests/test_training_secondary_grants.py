@@ -336,20 +336,39 @@ def test_a_cancel_whose_give_back_failed_is_finished_by_cancelling_again(client,
     from pymongo.errors import AutoReconnect
     made = ok(_give(client, session_limit=1))
     session = ok(_log(client))
-    real = secondary.release_session
+    assert ok(_list(client))["items"][0]["state"] == "ended"
+    real = secondary._release
     calls = []
 
-    async def fails_once(db_, existing, session=None):
-        calls.append(existing["id"])
+    async def fails_once_after_its_writes(db_, grant_id, session_id, today, txn):
+        await real(db_, grant_id, session_id, today, txn)   # unmarked, given back and revived, then the commit fails
+        calls.append(session_id)
         if len(calls) == 1:
             raise AutoReconnect("lost")
-        return await real(db_, existing, session)
-    monkeypatch.setattr(secondary, "release_session", fails_once)
+    monkeypatch.setattr(secondary, "_release", fails_once_after_its_writes)
     first = _cancel(client, session)
     assert first.status_code == 503 and "Cancel it again" in first.json()["detail"]
     assert db.training.find_one({"id": session["id"]})["status"] == "cancelled"
-    assert (_marked(db, session), _grant(db, made["id"])["sessions_used"]) == (made["id"], 1)
+    row = _grant(db, made["id"])   # all or nothing: none of it stayed
+    assert (_marked(db, session), row["sessions_used"], row["state"]) == (made["id"], 1, "ended")
+    assert db.lesson_training_events.count_documents({"record_id": session["id"], "event_type": "training.cancelled"}) == 1
     assert _cancel(client, session).status_code == 409   # still answered as already cancelled, and finished
+    row = _grant(db, made["id"])
+    assert (_marked(db, session), row["sessions_used"], row["state"]) == (None, 0, "active")
+
+
+def test_a_cancel_that_cant_read_the_barns_date_gives_nothing_back_until_cancelled_again(client, db, lead, monkeypatch):
+    made = ok(_give(client))
+    session = ok(_log(client))
+
+    async def unread(db_, barn_id):
+        from fastapi import HTTPException
+        raise HTTPException(503, {"code": "barn_date_unavailable", "message": "later"})
+    monkeypatch.setattr(tp, "_today", unread)
+    assert _cancel(client, session).status_code == 503
+    assert (_marked(db, session), _grant(db, made["id"])["sessions_used"]) == (made["id"], 1)
+    _barn_today(monkeypatch, TODAY)
+    assert _cancel(client, session).status_code == 409
     assert (_marked(db, session), _grant(db, made["id"])["sessions_used"]) == (None, 0)
 
 
@@ -384,10 +403,12 @@ def test_an_owners_later_grant_ended_early_isnt_undone_by_reviving_an_older_one(
     assert _marked(db, ok(_log(client, day="2099-01-11"))) is None
 
 
-def test_a_time_beyond_the_barns_zone_still_logs_the_session(client, db, lead):
-    made = ok(_give(client))
+def test_a_time_beyond_the_barns_zone_still_logs_the_session(client, db, lead, caplog):
+    made = ok(_give(client, date_to="9999-12-31"))
     session = ok(_log(client, day="9999-12-31T23:00:00-05:00"))
     assert _marked(db, session) is None and _grant(db, made["id"])["sessions_used"] == 0
+    # Unmarked by reading the day, not by the catch-all hiding a failure.
+    assert not [r for r in caplog.records if "couldn't be read" in r.getMessage()]
 
 
 @pytest.mark.parametrize("change", [{"substitute_trainer_id": "trainer_3"}, {"substitute_horse_id": "h2"}],

@@ -1832,7 +1832,6 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}))
         if changed.matched_count != 1:
             raise HTTPException(409, "This session changed. Review the current record before another action.")
-        await _release_grant_session(training_secondary_grants, existing)
         await _record_lesson_training_event(
             "training",
             training_id,
@@ -1840,6 +1839,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             user,
             {"reason": body.reason[:500], "cancelled_at": cancelled_at},
         )
+        await _release_grant_session(training_secondary_grants, existing)  # after the event: a 503 here loses neither
         return clean(await db.training.find_one(scope, {"_id": 0}))
 
     @router.post("/training/{training_id}/share", dependencies=[Depends(require_capability("training:write", get_current_user))])

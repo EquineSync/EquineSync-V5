@@ -121,6 +121,8 @@ async def _retire(db, row: Dict[str, Any], reason: str, guard: Optional[Dict[str
     done = await db[GRANTS].update_one({"id": row["id"], "state": ACTIVE, **(guard or {})}, {"$set": ended})
     if done.modified_count == 1 or guard is None:
         row.update(ended)
+    else:  # ended by someone else meanwhile, or given a session back: the dict takes what the row says now
+        row.update(await db[GRANTS].find_one({"id": row["id"]}, {"_id": 0}) or {})
 
 
 def _still_spent(reason: str, today: str) -> Dict[str, Any]:
@@ -136,7 +138,8 @@ async def _in_force(db, row: Dict[str, Any], horse: Dict[str, Any], today: str) 
     spent = _spent(row, today)
     if spent:
         await _retire(db, row, spent, _still_spent(spent, today))
-        return False
+        if row.get("state") != ACTIVE or _spent(row, today):
+            return False
     return (await _current_trainer(db, horse["barn_id"], row.get("trainer_user_id"))
             and await _granter_stands(db, row, horse, today))
 
@@ -375,13 +378,15 @@ async def release_session(db, existing: Dict[str, Any], session=None) -> None:
     grant_id = existing.get("secondary_grant_id")
     if not grant_id:
         return
-    try:
-        today = await _tp()._today(db, existing.get("barn_id"))
-    except HTTPException:  # the barn's date can't be read: the session is given back, the grant isn't revived
-        today = None
-    if session is not None:
+    if session is not None:  # a substitution, which this mustn't refuse: unread, the barn's date revives nothing
+        try:
+            today = await _tp()._today(db, existing.get("barn_id"))
+        except HTTPException:
+            today = None
         await _release(db, grant_id, existing["id"], today, session)
         return
+    # A cancel: an unread barn date answers 503 before anything is given back, so cancelling again finishes it.
+    today = await _tp()._today(db, existing.get("barn_id"))
     from pymongo.read_concern import ReadConcern
     from pymongo.write_concern import WriteConcern
 
