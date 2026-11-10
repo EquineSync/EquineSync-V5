@@ -107,7 +107,8 @@ def test_staff_see_two_horses_of_one_name_apart(client, db, on):
 
 def test_an_id_sent_for_another_horse_is_not_taken(client, db, on):
     made = stall(client, "C1", "Comet", horse_id="star_a")  # Star A does not go by "Comet"
-    assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] == "comet"
+    saved = db.stall_assignments.find_one({"id": made["id"]})
+    assert saved["horse_id"] == "comet" and "horse_id" not in saved["data"]  # the sent id is not kept to be read later
     assert stalls_seen(client, "own_a") == [] and stalls_seen(client, "own_c") == ["C1"]
 
 
@@ -156,8 +157,11 @@ def test_an_edit_that_names_the_horse_by_id_relinks_the_row(client, db, on):
     assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] == "star_b"
     assert stalls_seen(client, "own_a") == [] and stalls_seen(client, "own_b") == ["A1"]
     wrong = client.patch(f"{STALLS}/records/{made['id']}", headers=h(), json={"data": {"horse_id": "comet"}})  # Comet isn't "Star"
-    assert wrong.status_code == 200 and db.stall_assignments.find_one({"id": made["id"]})["horse_id"] is None
+    saved = db.stall_assignments.find_one({"id": made["id"]})
+    assert wrong.status_code == 200 and saved["horse_id"] is None and "horse_id" not in saved["data"]
     assert stalls_seen(client, "own_b") == [] and stalls_seen(client, "own_c") == []
+    db.horses.update_one({"id": "comet"}, {"$set": {"name": "Star"}})  # Comet later goes by "Star" too
+    assert stalls_seen(client, "own_c") == []  # the id once sent for it is gone, so the row doesn't drift to Comet
 
 
 def test_with_the_switch_on_a_rename_matches_the_row_again(client, db, on):

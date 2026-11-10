@@ -2070,6 +2070,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 # FF-18-R003: the horse this row names, by id (None when no one current horse goes by the name).
                 # Server-derived, outside data, so it holds when the barn later gets another horse of that name.
                 doc["horse_id"] = await location_ids.stamp_stall(db, doc["barn_id"], data)
+                if doc["data"].get("horse_id") and doc["data"]["horse_id"] != doc["horse_id"]:
+                    doc["data"].pop("horse_id")  # an id that isn't this row's horse is not kept to be read later
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
@@ -2155,6 +2157,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 # or it had none yet, so a notes edit never drops a horse whose name the barn has since given to a
                 # second horse.
                 fields["horse_id"] = await location_ids.stamp_stall(db, existing["barn_id"], data)
+                if data.get("horse_id") and data["horse_id"] != fields["horse_id"]:
+                    data.pop("horse_id")  # an id that isn't this row's horse is not kept to be read later
             elif renamed and existing.get("horse_id"):
                 fields["horse_id"] = None  # the switch is off: the id kept earlier can no longer be kept current
         if module_key == "training-plans":
