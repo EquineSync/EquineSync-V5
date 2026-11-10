@@ -2156,9 +2156,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 # FF-18-R003: matched again only when the row names another horse, the edit names the horse by id,
                 # or it had none yet, so a notes edit never drops a horse whose name the barn has since given to a
                 # second horse.
-                fields["horse_id"] = await location_ids.stamp_stall(db, existing["barn_id"], data)
-                if data.get("horse_id") and data["horse_id"] != fields["horse_id"]:
+                stamped = await location_ids.stamp_stall(db, existing["barn_id"], data)
+                if data.get("horse_id") and data["horse_id"] != stamped:
                     data.pop("horse_id")  # an id that isn't this row's horse is not kept to be read later
+                    if relinked and not renamed and existing.get("horse_id"):
+                        stamped = existing["horse_id"]  # nor does it unlink a row that has its horse
+                fields["horse_id"] = stamped
             elif renamed and existing.get("horse_id"):
                 fields["horse_id"] = None  # the switch is off: the id kept earlier can no longer be kept current
         if module_key == "training-plans":

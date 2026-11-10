@@ -158,8 +158,9 @@ def test_an_edit_that_names_the_horse_by_id_relinks_the_row(client, db, on):
     assert stalls_seen(client, "own_a") == [] and stalls_seen(client, "own_b") == ["A1"]
     wrong = client.patch(f"{STALLS}/records/{made['id']}", headers=h(), json={"data": {"horse_id": "comet"}})  # Comet isn't "Star"
     saved = db.stall_assignments.find_one({"id": made["id"]})
-    assert wrong.status_code == 200 and saved["horse_id"] is None and "horse_id" not in saved["data"]
-    assert stalls_seen(client, "own_b") == [] and stalls_seen(client, "own_c") == []
+    assert wrong.status_code == 200 and saved["horse_id"] == "star_b" and "horse_id" not in saved["data"]  # ignored, not unlinking
+    assert stalls_seen(client, "own_b") == ["A1"] and stalls_seen(client, "own_c") == []
+    db.stall_assignments.update_one({"id": made["id"]}, {"$unset": {"horse_id": ""}})  # as if saved before the switch
     db.horses.update_one({"id": "comet"}, {"$set": {"name": "Star"}})  # Comet later goes by "Star" too
     assert stalls_seen(client, "own_c") == []  # the id once sent for it is gone, so the row doesn't drift to Comet
 
@@ -183,3 +184,23 @@ def test_turnout_ids_stored_while_a_name_was_unique_are_kept(client, db, monkeyp
     db.pasture_schedules.update_one({"id": made.json()["id"]}, {"$set": {"horse_ids": ["star_a"]}})  # no longer one per name
     seen = {o: [p["horse_names"] for p in board(client, o, "horse_owner")["pastures"]] for o in ("own_a", "own_c")}
     assert seen == {"own_a": [], "own_c": [["Comet"]]}  # matched by name again: the shared "Star" goes to no one
+
+
+def test_with_facility_locations_on_a_different_horse_is_a_new_assignment_and_a_wrong_id_is_dropped(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "locations,location_ids")  # the R006 fence path
+    made = stall(client, "A1", "Star")
+    assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] == "star_a"
+    horse(db, "star_b", "Star", "own_b")
+
+    def patch(data):
+        rows = client.get(STALLS, headers=h()).json()["records"]
+        version = next(r for r in rows if r["id"] == made["id"])["record_version"]
+        return client.patch(f"{STALLS}/records/{made['id']}", headers={**h(), "If-Match": version}, json={"data": data})
+
+    moved = patch({"horse_id": "star_b"})  # another horse in an occupied stall: end this one and start a new one (R006)
+    assert moved.status_code == 409 and moved.json()["detail"]["code"] == "assignment_is_history"
+    wrong = patch({"horse_id": "comet", "notes": "Window"})  # Comet isn't "Star": the id is dropped, the edit kept
+    assert wrong.status_code == 200, wrong.text
+    saved = db.stall_assignments.find_one({"id": made["id"]})
+    assert saved["data"]["notes"] == "Window" and "horse_id" not in saved["data"] and saved["horse_id"] == "star_a"
+    assert stalls_seen(client, "own_a") == ["A1"] and stalls_seen(client, "own_b") == []
