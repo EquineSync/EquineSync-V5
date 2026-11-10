@@ -1036,8 +1036,11 @@ class TaskEngine:
         category_row = await self.db.tasks.find_one({"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"category": 1})
         if (category_row or {}).get("category") in {"turnout_out", "turnout_in"}:
             from core.turnout_recording import void
-            return await void(self, task_id, reason, user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
+            return await void(self, task_id, reason or "voided", user, tenant_id, client_void_id=client_void_id, expected_completion_id=expected_completion_id)
         from core import care_task_outcomes  # a partial progress record is not what closed the task
+        dose = (category_row or {}).get("category") == care_task_outcomes.MEDICATION_CATEGORY
+        if not dose:
+            reason = reason or "voided"   # other care keeps its rule: a void needs no reason
         live = {"task_id": task_id, "voided": {"$ne": True}, "tenant_id": tenant_id, "barn_id": barn_id}
         canonical = await self.db.task_completions.find_one(
             {**live, **care_task_outcomes.canonical_filter()}, {"_id": 0},
@@ -1049,14 +1052,30 @@ class TaskEngine:
             )
         if not canonical:
             raise HTTPException(404, "No active completion to void")
-        await self.db.task_completions.update_one(
-            {"id": canonical["id"], "tenant_id": tenant_id, "barn_id": barn_id},
+        if dose and expected_completion_id and expected_completion_id != canonical["id"]:
+            # The record this void was written about is no longer the live one: never void another dose instead.
+            raise HTTPException(409, {"code": "care_dose_record_changed",
+                                      "message": "This dose record just changed. Reload it and try again."})
+        if dose:
+            # Founder C59: voiding a dose is a correction. Whoever recorded it, within 24 hours, or barn management;
+            # a reason always. The record stays, marked void with who, when and why.
+            from core import dose_corrections
+            dose_corrections.require_corrector(user, recorded_by=canonical.get("completed_by_user_id"),
+                                               recorded_at=canonical.get("server_received_at"))
+            reason = dose_corrections.require_reason(reason)
+        voided = await self.db.task_completions.update_one(
+            {"id": canonical["id"], "tenant_id": tenant_id, "barn_id": barn_id,
+             **({"voided": {"$ne": True}} if dose else {})},
             {"$set": {
                 "voided": True,
                 "voided_by_user_id": user["id"],
                 "voided_reason": reason or "voided",
+                **({"voided_at": iso(now_utc())} if dose else {}),
             }, "$unset": {care_task_outcomes.CLAIM_FIELD: ""}},  # a void releases the task's closing claim
         )
+        if dose and not voided.matched_count:   # someone voided it between this read and this write
+            raise HTTPException(409, {"code": "care_dose_record_changed",
+                                      "message": "This dose record just changed. Reload it and try again."})
         # revert task status to overdue/due based on time
         task = await self.db.tasks.find_one(
             {"id": task_id, "tenant_id": tenant_id, "barn_id": barn_id}, {"_id": 0})
@@ -1585,7 +1604,7 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
                    _active=Depends(enforce_active_facility)):
         barn_scope.require_barn_staff(user)  # audit batch 3: the task board is the staff's
         reason = (body or {}).get("reason") if isinstance(body, dict) else None
-        return await engine.void_completion(task_id, reason or "voided", user, client_void_id=(body or {}).get("client_void_id"), expected_completion_id=(body or {}).get("expected_completion_id"))
+        return await engine.void_completion(task_id, reason, user, client_void_id=(body or {}).get("client_void_id"), expected_completion_id=(body or {}).get("expected_completion_id"))
 
     @router.post("/tasks/{task_id}/reassign")
     async def reassign(task_id: str, body: ReassignBody, user=Depends(get_current_user),
