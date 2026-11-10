@@ -1,18 +1,20 @@
 """Which horse a location-board row is about, by id (FF-18-R003, the id part).
 
-Behind ``FACILITY_FEATURES=location_ids``. Off, the board matches horses by the
-name typed on the stall or turnout row, as before.
+Always on: the stall-row id, the owners' rule and the staff mark below. Behind
+``FACILITY_FEATURES=location_ids``: staff also see two horses of the same name
+apart on the board, rows carry their horse ids in the board payload, and the
+R006 fence (facility_locations) compares stored ids.
 
 Stall-map and pasture rows record the horse as a typed name. Two horses of a
 barn can share a name, and the board then had no way to tell them apart: an
 owner reading the board saw the other horse's stall as well as their own, and
 staff saw the two horses collapse into one location.
 
-* **A row's horse.** A stall row saved with the switch on carries the id of the
-  horse it names (``horse_id``, server-derived, never taken from the request
-  unless it names that same horse). A pasture row carries one id per name when
-  ``turnout_plans`` resolved them (``horse_ids``). A row without a stored id
-  (saved before, or with the switch off) is matched at read time. Either way a
+* **A row's horse.** A stall row carries the id of the horse it names
+  (``horse_id``, server-derived when the row is saved, never taken from the
+  request unless it names that same horse). A pasture row carries one id per
+  name when ``turnout_plans`` resolved them (``horse_ids``). A row without a
+  stored id (saved before this) is matched at read time. Either way a
   name resolves only when exactly one current horse of the barn has it, as name
   or barn name; a shared or unknown name is never guessed.
 * **Merges.** Stall rows stay on a merged duplicate (horse_merge_registry
@@ -20,9 +22,10 @@ staff saw the two horses collapse into one location.
   merged into.
 * **Owners** see a row only when its horse is one of theirs, by id. A row that
   resolves to no one horse (a shared or unknown name, no stored id) is shown to
-  no owner.
-* **Staff** see every row; horses are told apart by id, and a name more than one
-  horse shares is marked so the screen can say the row is not matched.
+  no owner: until staff retype it with a name only one horse has, its owner
+  doesn't see it either.
+* **Staff** see every row, and a row whose name more than one horse goes by is
+  marked so the screen can say it is not matched and owners don't see it.
 """
 from __future__ import annotations
 
