@@ -338,16 +338,18 @@ async def _recently_added(db, record: Dict[str, Any], invitation: Dict[str, Any]
 
 
 async def renotify_waiting_requests(db, record: Dict[str, Any]) -> None:
-    """The owner can now be told: every identity request waiting on a horse this record owns, which nobody who could
-    decide was told about, is tried again. A failure never undoes the link."""
+    """The owner can now be told: every identity request waiting on a horse this record owns is tried again if nobody
+    who could decide was told, or if it went to the profile's manager because the owner couldn't be reached (founder
+    answer 18; core/horse_identity_requests.notify_decider marks it via "profile_manager"). Linked, the owner is
+    reachable and decides, so they are told; each notice is written once per person, so no one hears twice. A failure
+    never undoes the link."""
     from core import horse_identity_requests as requests
-    from core import leasee_grants as owners
-    clauses = [{f: record["id"]} for f in owners.OWNER_FIELDS] + [{f: record["id"]} for f in owners.OWNER_LIST_FIELDS]
-    horses = await db.horses.find({"barn_id": record.get("barn_id"), "$or": clauses}, {"_id": 0}).to_list(200)
+    horses = await _record_horses(db, record)
     now = _now().isoformat()
     for horse in horses:
         waiting = await db[requests.COLLECTION].find(
             {"horse_id": horse["id"], "barn_id": horse.get("barn_id"), "status": requests.PENDING,
-             "notification.state": {"$ne": requests.NOTIFIED}}, {"_id": 0}).to_list(100)
+             "$or": [{"notification.state": {"$ne": requests.NOTIFIED}}, {"notification.via": "profile_manager"}]},
+            {"_id": 0}).to_list(100)
         for row in waiting:
             await requests.notify_decider(db, row, horse, now=now)

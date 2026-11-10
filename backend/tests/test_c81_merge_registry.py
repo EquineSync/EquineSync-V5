@@ -47,6 +47,7 @@ NOT_HORSE_RECORDS = {
     "service_openings", "training_event_costs", "training_event_itinerary_acks", "training_event_ride_time_imports",
     "training_event_templates", "training_events", "training_programs", "turnout_plan_designees", "watch_acknowledgements",
     "notification_deliveries", "training_event_location_consents",
+    "owner_record_invitations",   # core/owner_record_links: keyed by the owner record, never by a horse
 }
 
 
