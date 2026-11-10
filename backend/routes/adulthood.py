@@ -44,6 +44,12 @@ def rider_age_missing(user: Dict[str, Any]) -> bool:
             and not user.get("minor_status") and not user.get("birthdate"))
 
 
+# With IDENTITY_FEATURES=birthdate_required any account records its own date here, and no route rewrites a recorded
+# one, so the words promise no correction a barn cannot make.
+ALREADY_ON_RECORD = ("Your date of birth is already on record and can't be changed here. If it is wrong, contact "
+                     "EquineSync support (support@equine-sync.com).")
+
+
 def _require_enabled() -> None:
     if not adulthood.enabled():
         raise HTTPException(404, "Not found")
@@ -153,8 +159,15 @@ def build_me_router(*, db, get_current_user) -> APIRouter:
         guardian-only. Only an account with no age of its own may use this,
         and only once: a recorded age is never replaced here."""
         from core.minor_communication import barn_records_age_for
-        if not rider_age_missing(user) or await barn_records_age_for(db, user):
-            raise HTTPException(409, "Your age is already on record. Ask your barn to correct it if it is wrong.")
+        from core import signup_birthdate
+        # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every account with no age records it here once,
+        # not only a rider's.
+        missing = (not signup_birthdate.has_age(user)) if signup_birthdate.enabled() else rider_age_missing(user)
+        barn_held = missing and await barn_records_age_for(db, user)
+        if not missing or barn_held:
+            # Support corrects an account's own date (core/birthdate_corrections.py); a barn record's age is the barn's.
+            raise HTTPException(409, ALREADY_ON_RECORD if signup_birthdate.enabled() and not barn_held
+                                else "Your age is already on record. Ask your barn to correct it if it is wrong.")
         status = minor_status_from_birthdate(body.birthdate)
         if status == MINOR_STATUS_UNKNOWN:
             raise HTTPException(422, "Enter a valid date of birth")
@@ -162,10 +175,11 @@ def build_me_router(*, db, get_current_user) -> APIRouter:
         # exists, and recording the age only makes it guardian-only (it is
         # never loosened here). account_creation_decision governs new accounts.
         result = await db.users.update_one(
-            {"id": user["id"], "minor_status": {"$in": [None, ""]}, "birthdate": {"$in": [None, ""]}},
+            {"id": user["id"], "minor_status": {"$in": [None, "", MINOR_STATUS_UNKNOWN]}, "birthdate": {"$in": [None, ""]}},
             {"$set": {"birthdate": body.birthdate, "minor_status": status}})
         if result.matched_count != 1:
-            raise HTTPException(409, "Your age is already on record. Ask your barn to correct it if it is wrong.")
+            raise HTTPException(409, ALREADY_ON_RECORD if signup_birthdate.enabled()
+                                else "Your age is already on record. Ask your barn to correct it if it is wrong.")
         await audit.record(action="account.birthdate_recorded", user=user, request=request,
                            resource_type="user", resource_id=user["id"],
                            metadata={"minor_status": status, "source": "rider_self_entry"})

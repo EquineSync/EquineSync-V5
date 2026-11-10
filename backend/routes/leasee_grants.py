@@ -402,9 +402,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The lessee keeps their own signed lease, whatever else this person was removed from.
         if row.get("grantee_user_id") != user.get("id") and await hlg.removed_from_horse(db, user, horse):
             raise HTTPException(403, "You were removed from this horse.")
-        if not lease_agreements.may_read(user, horse, row, owner=await grants.acts_as_owner(db, user, horse)):
-            raise HTTPException(403, "Only the horse's owner, the lessee, or barn management reads the signed lease.")
-        return await lease_agreements.read_url(db, row)
+        copy = await lease_agreements.linked_copy(db, row)
+        if not lease_agreements.may_read(user, horse, row, copy, owner=await grants.acts_as_owner(db, user, horse)):
+            raise HTTPException(403, "Only the horse's owner, the lessee, or management of the barn that filed it "
+                                     "reads the signed lease.")
+        return await lease_agreements.read_url(db, row, copy)
 
     @router.get("/me/leasee-grants")
     async def my_leasee_grants(user=Depends(get_current_user)):

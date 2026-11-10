@@ -186,6 +186,7 @@ from routes.temporary_requests import build_router as build_temporary_requests_r
 from routes.provider_credentials import build_router as build_provider_credentials_router
 from routes.identity_duplicates import build_router as build_identity_duplicates_router
 from routes.break_glass import build_router as build_break_glass_router
+from routes.birthdate_corrections import build_router as build_birthdate_corrections_router
 from routes.provider_visits import build_router as build_provider_visits_router
 from routes.provider_recommendations import build_router as build_provider_recommendations_router
 from routes.trainer_billing_packages import build_router as build_trainer_billing_packages_router
@@ -1222,6 +1223,13 @@ api_router.include_router(build_identity_duplicates_router(
 # FF-42-R006 — emergency (break-glass) access grants (core/break_glass.py),
 # behind IDENTITY_FEATURES=break_glass (every route is 404 while it is off).
 api_router.include_router(build_break_glass_router(
+    db=db,
+    get_current_user=get_current_user,
+))
+
+# Correcting a recorded date of birth (core/birthdate_corrections.py, lead 9 Nov 2026),
+# behind IDENTITY_FEATURES=birthdate_required (the route is 404 while it is off).
+api_router.include_router(build_birthdate_corrections_router(
     db=db,
     get_current_user=get_current_user,
 ))

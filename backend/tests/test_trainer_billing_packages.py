@@ -208,8 +208,8 @@ class _FakeStripeClient:
         self.calls.append({"kind": "account_link", "params": params})
         return _FakeStripeObj({"url": "https://connect.stripe.com/setup/trainer_test"})
 
-    def _checkout_create(self, params):
-        self.calls.append({"kind": "checkout_session", "params": params})
+    def _checkout_create(self, params, options=None):
+        self.calls.append({"kind": "checkout_session", "params": params, "options": options})
         return _FakeStripeObj({"id": "cs_test_trainer_1", "url": "https://checkout.stripe.com/c/test_trainer"})
 
     # Refunds (FD-2026-09-27-37 slice three): refunds.create, the PaymentIntent

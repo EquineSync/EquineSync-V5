@@ -357,7 +357,7 @@ export default function AppShell() {
         </header>
 
         <MembershipBanners user={user} />
-        <RiderBirthdatePrompt />
+        {!user?.birthdate_required && <RiderBirthdatePrompt />}
         <MissingAgesPrompt />
         <ConnectionBanner />
 

@@ -371,6 +371,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         answer = turnout_approvals.authority_choice(choice) if turnout_approvals.enabled() else None
         if answer is not None:
             await turnout_approvals.record_new_horse_authority(db, doc["barn_id"], doc["id"], user, answer)
+        # Founder answer 18: who made the profile decides a change its unreachable owner can't. Kept off the horse.
+        from core import horse_profile_creators
+        await horse_profile_creators.record(db, horse_id=doc["id"], barn_id=doc["barn_id"], user=user, now=doc["created_at"])
         from core.quick_add_commands import insert_record as insert_quick_record
         await insert_quick_record(db,"horses",doc)
         return clean(doc)
@@ -646,9 +649,17 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         from core import horse_identity_requests as requests
         # The decider and management see every open request; a trainer sees their own.
         sees_all = acting or barn_scope.is_barn_management(user)
-        view["requests"] = await requests.pending_for(db, horse, user_id=None if sees_all else user.get("id"))
+        # Founder answer 18: while the owner on file can't be reached, the profile's manager decides others' requests.
+        # Who may decide depends on who asked (nobody decides their own), so each request says so for this reader.
+        decides = not acting and await requests.decides_for_unreachable_owner(db, user, horse)
+        pending = await requests.pending_for(db, horse, user_id=None if sees_all or decides else user.get("id"))
+        for row in pending:
+            row["can_decide"] = bool(acting) or (not acting and row.get("requester_user_id") != user.get("id")
+                                                 and await requests.decides_for_unreachable_owner(db, user, horse, row))
+        view["requests"] = pending
+        view["decides_for_owner"] = not acting and (decides or any(r["can_decide"] for r in pending))
         # Founder 14b: Identity/Passport > Change requests keeps the decided ones too, for the same readers.
-        view["closed_requests"] = await requests.history_for(db, horse, user_id=None if sees_all else user.get("id"))
+        view["closed_requests"] = await requests.history_for(db, horse, user_id=None if sees_all or decides else user.get("id"))
         return view
 
     @router.get("/me/identity-requests")
@@ -751,6 +762,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
             raise HTTPException(409, {"code": "identity_request_closed", "message": f"This request is {row.get('status')}."})
         return row
 
+    async def _decides_for_unreachable_owner(user, horse: Dict[str, Any], request_id: str) -> str:
+        """Founder answer 18: with the owner on file unreachable, the profile's manager decides, never their own request."""
+        from core import horse_identity_requests as requests
+        row = await db[requests.COLLECTION].find_one({"id": request_id, "horse_id": horse["id"], "barn_id": horse.get("barn_id")},
+                                                     {"_id": 0, "requester_user_id": 1})
+        if row and await requests.decides_for_unreachable_owner(db, user, horse, row):
+            return requests.FOR_UNREACHABLE_OWNER
+        raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
+
     async def _close_request(request_id: str, status: str, user, *, note: Optional[str] = None, session=None) -> None:
         from core import horse_identity_requests as requests
         closed = await db[requests.COLLECTION].update_one(
@@ -769,7 +789,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         limited_trial.require_write_allowed(user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
-            raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
+            acting = await _decides_for_unreachable_owner(user, horse, request_id)
         row = await _pending_request(horse, request_id)
         note = authority.clean_note(body.note) or row.get("reason") or ""
 
@@ -807,7 +827,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         limited_trial.require_write_allowed(user)
         horse, acting = await _identity_reader(user, horse_id)
         if not acting:
-            raise HTTPException(403, {"code": "identity_owner_only", "message": "Only the horse's owner decides this."})
+            acting = await _decides_for_unreachable_owner(user, horse, request_id)
         row = await _pending_request(horse, request_id)
         note = authority.clean_note(body.note) or None
 
