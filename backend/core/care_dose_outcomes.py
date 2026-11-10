@@ -94,6 +94,18 @@ def check(task: Mapping[str, Any], *, outcome: str, payload_actual: Dict[str, An
     _check_time(completed_at, now or datetime.now(timezone.utc))
 
 
+def check_correction(task: Mapping[str, Any], before: Optional[str], after: str) -> None:
+    """A correction carries a reason but no new amount, so with the switch on it may move a dose only between words
+    whose amount rule is the same: administered, partial and error keep the amount recorded; not given and refused
+    have none. Anything else is voided (founder C59) and recorded again with its amount."""
+    if not (enabled() and is_dose(task)):
+        return
+    if ((before or "done") in WITH_AMOUNT) != (after in WITH_AMOUNT):
+        raise HTTPException(409, {"code": "care_dose_correction_by_void",
+                                  "message": "Void this dose record and record it again, so the amount given is "
+                                             "recorded too."})
+
+
 # ---------------- an error tells the people C58 names ----------------
 
 async def _vets_with_a_grant(db, horse: Mapping[str, Any]) -> List[str]:

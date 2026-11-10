@@ -235,12 +235,6 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                   "message": "This kind of task keeps its own record. Void the outcome and "
                                              "record it again instead."})
     from core import care_dose_outcomes
-    if care_dose_outcomes.enabled() and care_dose_outcomes.is_dose(task):
-        # C58: a dose says the amount actually given and why, which a correction can't carry; and an error must tell
-        # the people C58 names. So a dose is changed by voiding it and recording it again.
-        raise HTTPException(409, {"code": "care_dose_correction_by_void",
-                                  "message": "Void this dose record and record it again, so what was given and "
-                                             "why are recorded too."})
     key = correction_key(task_id, barn_id, user["id"], body.client_correction_id)
     row = await db[CORRECTIONS].find_one({"_id": key})
     if row is None:
@@ -254,6 +248,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         if body.outcome == before:
             raise HTTPException(409, {"code": "care_correction_no_change",
                                       "message": f"It is already recorded as {before}."})
+        care_dose_outcomes.check_correction(task, before, body.outcome)   # C58: only what the record can still say
         was_progress = bool(completion.get(PROGRESS_FIELD))
         becomes_progress = leaves_open(body.outcome)
         if was_progress and not becomes_progress and await db.task_completions.find_one(
@@ -337,6 +332,10 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
     await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},
                                      {"$set": {"state": "applied", "task_status": status}})
     row = {**row, "state": "applied", "task_status": status}
+    if row["after"]["outcome"] == "issue":   # C58: a dose corrected to an error tells the people it names
+        corrected = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id}, {"_id": 0})
+        if corrected:
+            await care_dose_outcomes.after_record(db, task, corrected, user)
     return {"correction": _public(row), "replayed": replayed, "task_status": status}
 
 

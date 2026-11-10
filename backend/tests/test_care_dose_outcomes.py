@@ -44,12 +44,14 @@ def world(client, app_database, monkeypatch):   # after the client, which clears
         ("barn_owner", "dw_barn_owner", "barn_owner"), ("owner", "dw_owner", "horse_owner"),
         ("vet", "dw_vet", "veterinarian"), ("farrier", "dw_farrier", "farrier"),
         ("old_vet", "dw_old_vet", "veterinarian"), ("removed", "dw_removed", "barn_manager"),
-        ("ended_vet", "dw_ended_vet", "veterinarian"), ("suspended", "dw_suspended", "barn_manager"))}
-    db.users.update_one({"id": "dw_suspended"}, {"$set": {"account_status": "suspended"}})
+        ("ended_vet", "dw_ended_vet", "veterinarian"), ("suspended", "dw_suspended", "barn_manager"),
+        ("suspended_vet", "dw_suspended_vet", "veterinarian"))}
+    db.users.update_many({"id": {"$in": ["dw_suspended", "dw_suspended_vet"]}}, {"$set": {"account_status": "suspended"}})
     _person(db, "dw_elsewhere", "barn_manager", barn="barn_other")
     db.horses.insert_one({"id": "h_dw", "barn_id": BARN, "name": "Comet", "status": "active", "created_at": _iso(),
                           "owner_id": "dw_owner", "removed_custodian_user_ids": ["dw_removed"]})
-    for grantee, status in (("dw_vet", "active"), ("dw_farrier", "active"), ("dw_old_vet", "revoked")):
+    for grantee, status in (("dw_vet", "active"), ("dw_farrier", "active"), ("dw_old_vet", "revoked"),
+                            ("dw_suspended_vet", "active")):   # an active grant, but the account is suspended
         db.horse_access_grants.insert_one({"id": f"g_{grantee}", "horse_id": "h_dw", "barn_id": BARN,
                                            "grant_type": "ledger_view", "category": "provider",
                                            "grantee_user_id": grantee, "status": status})
@@ -245,23 +247,54 @@ def test_an_error_recorded_on_top_of_a_dose_already_given_still_tells_them(clien
     assert {n["event_id"] for n in told} == {duplicate["id"]}
 
 
-def test_a_dose_is_changed_by_void_and_record_again_not_by_a_correction(world):
-    db, _ = world
-    _task(db)
-
+def _correct(db, completion_id, outcome, *, who="dw_manager", role="barn_manager", key="fix-dose-1"):
     async def go():
+        from task_engine import TaskEngine
         mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
         try:
-            body = outcomes.CorrectionIn(client_correction_id="fix-dose-1", completion_id="c1", outcome="issue",
-                                         reason="it was a double dose")
-            await outcomes.correct(mongo[db.name], None, user={"id": "dw_manager", "role": "barn_manager"},
-                                   barn_id=BARN, task_id="dose", body=body, is_lead=True)
+            body = outcomes.CorrectionIn(client_correction_id=key, completion_id=completion_id, outcome=outcome,
+                                         reason="looked again at what happened")
+            return await outcomes.correct(mongo[db.name], TaskEngine(mongo[db.name]),
+                                          user={"id": who, "role": role, "barn_id": BARN, "full_name": "Dw Manager"},
+                                          barn_id=BARN, task_id="dose", body=body, is_lead=True)
         finally:
             mongo.close()
+    return asyncio.run(go())
+
+
+@pytest.mark.parametrize("before,payload,after", [("done", {"amount": "2 g"}, "refused"),
+                                                  ("done", {"amount": "2 g"}, "skipped"),
+                                                  ("refused", {"reason": "spat out"}, "done"),
+                                                  ("skipped", {"reason": "not given"}, "partial")])
+def test_a_correction_never_adds_or_strands_an_amount(client, world, before, payload, after):
+    db, people = world
+    _task(db)
+    made = _complete(client, people["groom"], outcome=before, payload_actual=payload)
     with pytest.raises(HTTPException) as refused:
-        asyncio.run(go())
+        _correct(db, made.json()["completion"]["id"], after)
     assert refused.value.status_code == 409 and refused.value.detail["code"] == "care_dose_correction_by_void"
-    assert db[outcomes.CORRECTIONS].count_documents({}) == 0
+    assert db[outcomes.CORRECTIONS].count_documents({}) == 0 and _live(db)[0]["outcome"] == before
+
+
+@pytest.mark.parametrize("before,payload,after", [("done", {"amount": "2 g"}, "partial"),
+                                                  ("refused", {"reason": "spat out"}, "skipped")])
+def test_a_correction_within_the_same_amount_rule_stands(client, world, before, payload, after):
+    db, people = world
+    _task(db)
+    made = _complete(client, people["groom"], outcome=before, payload_actual=payload)
+    _correct(db, made.json()["completion"]["id"], after)
+    assert _live(db)[0]["outcome"] == after and _notices(db) == []
+
+
+def test_a_dose_corrected_to_an_error_tells_the_people_c58_names(client, world):
+    db, people = world
+    _task(db)
+    made = _complete(client, people["groom"], outcome="done", payload_actual={"amount": "4 g"})
+    _correct(db, made.json()["completion"]["id"], "issue")
+    told = _notices(db)
+    # the manager who corrected it knows; the groom who first recorded it is not someone C58 names
+    assert sorted(n["user_id"] for n in told) == ["dw_barn_owner", "dw_owner", "dw_vet"]
+    assert {n["event_id"] for n in told} == {made.json()["completion"]["id"]}
 
 
 # ---------------- the inbox never calls a problem done ----------------
