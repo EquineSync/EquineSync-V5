@@ -58,6 +58,9 @@ class _DB(dict):
         self[name] = _Coll([])
         return self[name]
 
+    def list_collection_names(self):
+        return list(self.keys())
+
 
 SPEC = {"fixtures": [
     {"id": "F2", "title": "Expired grant",
@@ -85,15 +88,18 @@ def _db():
 def _both(db_before, db_after, spec=SPEC):
     fixtures = ri.validate_spec(spec)
     before = ri.run(db_before, fixtures, stage="before")
-    return ri.run(db_after, fixtures, stage="after", before=ri.before_index(before))
+    return ri.run(db_after, fixtures, stage="after", before=ri.before_index(before),
+                  existing=set(db_after.list_collection_names()))
 
 
 def test_an_intact_restore_passes_and_app_checks_are_never_counted_as_passes():
     after = _both(_db(), _db())
     assert after["passed"] is True
     results = {f["id"]: f["result"] for f in after["fixtures"]}
-    assert results == {"F2": "pass", "F1": "pass", "F6": "not checked here"}
+    # A fixture with an app half never reads "pass": its app half is still to do.
+    assert results == {"F2": "stored pass; app not checked", "F1": "pass", "F6": "not checked here"}
     assert after["fixtures"][0]["app_check"]["result"] == "not checked here"
+    assert (after["stored_checks"], after["app_checks_pending"]) == (3, 2)
 
 
 def test_a_changed_field_a_sent_notice_and_an_outbox_row_each_fail():
@@ -167,14 +173,34 @@ def test_a_malformed_spec_is_refused(bad):
     "http://127.0.0.1:27017",
 ])
 def test_a_non_local_target_or_a_uri_with_credentials_is_refused(uri):
-    with pytest.raises(SystemExit):
+    with pytest.raises(ri.Refused):
         ri.check_target(uri, None)
 
 
-def test_a_named_host_and_local_hosts_are_accepted():
-    ri.check_target("mongodb://127.0.0.1:27017", None)
-    ri.check_target("mongodb://localhost:27018", None)
-    ri.check_target("mongodb+srv://rr-run2.example.mongodb.net", "rr-run2.example.mongodb.net")
+@pytest.mark.parametrize("uri", [
+    "mongodb://127.0.0.1#,evil.example.com:27017/",       # urlsplit would see only 127.0.0.1
+    "mongodb://127.0.0.1?,evil.example.com:27017/db",
+    "mongodb://127.0.0.1#u:pw@evil.example.com:27017/",   # pymongo connects to evil, as user 127.0.0.1#u
+    "mongodb://localhost.evil.example.com:27017",
+    "mongodb+srv://u:pw@rr-run2.example.mongodb.net",
+    "mongodb+srv://rr-run2.example.mongodb.net#,evil.example.com",
+])
+def test_a_uri_that_pymongo_reads_as_remote_or_credentialed_is_refused(uri):
+    with pytest.raises(ri.Refused):
+        ri.check_target(uri, "rr-run2.example.mongodb.net")
+
+
+def test_credentials_in_a_local_uri_are_refused_for_themselves():
+    with pytest.raises(ri.Refused, match="user or password"):
+        ri.check_target("mongodb://user:pw@127.0.0.1:27017", None)
+
+
+def test_a_named_host_and_local_hosts_are_accepted_and_a_single_local_host_is_reached_directly():
+    assert ri.check_target("mongodb://127.0.0.1:27017", None) == {"directConnection": True}
+    assert ri.check_target("mongodb://localhost:27018", None) == {"directConnection": True}
+    assert ri.check_target("mongodb://[::1]:27017/db?authSource=admin", None) == {"directConnection": True}
+    assert ri.check_target("mongodb://127.0.0.1:27017,127.0.0.1:27018", None) == {}
+    assert ri.check_target("mongodb+srv://rr-run2.example.mongodb.net", "rr-run2.example.mongodb.net") == {}
 
 
 class _Admin:
@@ -193,7 +219,7 @@ def test_only_read_roles_may_run_it(roles, ok):
     if ok:
         ri.check_read_only(client)
     else:
-        with pytest.raises(SystemExit):
+        with pytest.raises(ri.Refused):
             ri.check_read_only(client)
 
 
@@ -205,7 +231,7 @@ def test_main_runs_both_stages_end_to_end(tmp_path, monkeypatch, capsys):
 
     class _Client:
         def __init__(self, uri, **kwargs):
-            assert "password" not in kwargs
+            assert "password" not in kwargs and kwargs.get("directConnection") is True
             self.admin = _Admin([])
             self.port = uri.rsplit(":", 1)[1]
 
@@ -223,7 +249,8 @@ def test_main_runs_both_stages_end_to_end(tmp_path, monkeypatch, capsys):
     report = json.loads(after.read_text())
     assert report["passed"] is False and len(report["spec_sha256"]) == 64
     out = capsys.readouterr().out
-    assert "F1: fail" in out and "F2: pass" in out and "F6: not checked here" in out
+    assert "F1: fail" in out and "F2: stored pass; app not checked" in out and "F6: not checked here" in out
+    assert "app checks still to do: 2" in out
 
 
 def test_main_refuses_an_after_stage_without_its_before_record(tmp_path):
@@ -231,3 +258,89 @@ def test_main_refuses_an_after_stage_without_its_before_record(tmp_path):
     spec.write_text(json.dumps(SPEC), encoding="utf-8")
     assert ri.main(["--uri", "mongodb://127.0.0.1:27017", "--db", "rr", "--spec", str(spec),
                     "--stage", "after", "--out", str(tmp_path / "a.json")]) == 2
+
+
+# Review of cd1dd854.
+
+def test_a_spec_of_app_checks_alone_is_refused():
+    with pytest.raises(ri.SpecError, match="no stored checks"):
+        ri.validate_spec({"fixtures": [{"id": "F6", "app_check": "jobs off"}]})
+
+
+@pytest.mark.parametrize("expect", [
+    {"_id": {"unchanged": True}},
+    {"_id.x": {"exists": True}},
+    {"$where": {"exists": True}},
+    {"a.$": {"exists": True}},
+    {"a": {"exists": True}, "a.b": {"exists": True}},   # overlapping paths collide in a projection
+])
+def test_an_expectation_that_cannot_be_read_faithfully_is_refused(expect):
+    with pytest.raises(ri.SpecError):
+        ri.validate_spec({"fixtures": [{"id": "F1", "checks": [
+            {"collection": "c", "match": {"id": "rr-1"}, "expect": expect}]}]})
+
+
+def test_a_restore_that_changes_a_type_fails_even_when_the_text_looks_the_same():
+    from datetime import datetime as _dt
+    spec = {"fixtures": [{"id": "F3", "checks": [{"collection": "receipts", "match": {"id": "rr-r-1"},
+            "expect": {"until": {"unchanged": True}, "n": {"unchanged": True}, "flag": {"unchanged": True}}}]}]}
+    source, restored = _DB(), _DB()
+    source["receipts"] = _Coll([{"id": "rr-r-1", "until": _dt(2026, 1, 1), "n": 5, "flag": True}])
+    restored["receipts"] = _Coll([{"id": "rr-r-1", "until": "2026-01-01 00:00:00", "n": 5.0, "flag": 1}])
+    after = _both(source, restored, spec)
+    problems = after["fixtures"][0]["checks"][0]["problems"]
+    assert after["passed"] is False and len(problems) == 3
+    assert any("(datetime) -> '2026-01-01 00:00:00' (str)" in p for p in problems)
+
+
+@pytest.mark.parametrize("stored,want,ok", [(True, True, True), (1, True, False), (True, 1, False),
+                                            (5, 5, True), (5.0, 5, False), ("5", 5, False)])
+def test_equals_compares_type_as_well_as_value(stored, want, ok):
+    spec = {"fixtures": [{"id": "F1", "checks": [{"collection": "c", "match": {"id": "rr-1"},
+            "expect": {"v": {"equals": want}}}]}]}
+    db = _DB()
+    db["c"] = _Coll([{"id": "rr-1", "v": stored}])
+    assert _both(db, db, spec)["passed"] is ok
+
+
+def test_a_check_on_a_collection_the_target_lacks_fails_instead_of_counting_zero():
+    spec = {"fixtures": [{"id": "F1", "checks": [{"collection": "emial_outbox", "count": {"ref_id": "rr-invoice-1"},
+                                                  "expect_count": 0}]}]}
+    after = _both(_db(), _db(), spec)
+    assert after["passed"] is False
+    assert "no collection 'emial_outbox'" in after["fixtures"][0]["checks"][0]["problems"][0]
+
+
+def test_a_before_record_from_another_spec_or_stage_is_refused(tmp_path):
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(SPEC), encoding="utf-8")
+    digest = ri.spec_digest(spec.read_bytes())
+    with pytest.raises(ri.Refused, match="different spec"):
+        ri.check_before_record({"stage": "before", "spec_sha256": "0" * 64}, digest)
+    with pytest.raises(ri.Refused, match="not a before-stage"):
+        ri.check_before_record({"stage": "after", "spec_sha256": digest}, digest)
+    ri.check_before_record({"stage": "before", "spec_sha256": digest}, digest)
+    other = tmp_path / "before.json"
+    other.write_text(json.dumps({"stage": "before", "spec_sha256": "0" * 64, "fixtures": []}), encoding="utf-8")
+    assert ri.main(["--uri", "mongodb://127.0.0.1:27017", "--db", "rr", "--spec", str(spec), "--stage", "after",
+                    "--before", str(other), "--out", str(tmp_path / "a.json")]) == 2
+
+
+def test_a_target_that_cannot_be_read_exits_2_not_1(tmp_path, monkeypatch):
+    from pymongo.errors import ServerSelectionTimeoutError
+    spec = tmp_path / "spec.json"
+    spec.write_text(json.dumps(SPEC), encoding="utf-8")
+
+    class _Down:
+        def __init__(self, *a, **k):
+            self.admin = self
+
+        def command(self, name):
+            raise ServerSelectionTimeoutError("no server")
+
+    import pymongo
+    monkeypatch.setattr(pymongo, "MongoClient", _Down)
+    assert ri.main(["--uri", "mongodb://127.0.0.1:27017", "--db", "rr", "--spec", str(spec), "--stage", "before",
+                    "--out", str(tmp_path / "b.json")]) == 2
+    assert ri.main(["--uri", "mongodb://127.0.0.1:27017", "--db", "rr", "--spec", str(tmp_path / "missing.json"),
+                    "--stage", "before", "--out", str(tmp_path / "b.json")]) == 2
