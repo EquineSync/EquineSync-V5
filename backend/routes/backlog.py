@@ -1309,16 +1309,18 @@ def _share_payload(share: Dict[str, Any], *, owner_view: bool) -> Dict[str, Any]
 
 def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any]], pastures: List[Dict[str, Any]], owner_view: bool = False,
                             visible_horse_names: Optional[Set[str]] = None, ids: Any = None,
-                            visible_horse_ids: Optional[Set[str]] = None) -> Dict[str, Any]:
+                            visible_horse_ids: Optional[Set[str]] = None, apart: bool = True) -> Dict[str, Any]:
     """visible_horse_names: for an owner view, the normalized names of the
     reader's own horses (FD-2026-09-09-24: owners see what they are granted,
     not the whole barn). None leaves every horse visible (staff).
 
-    ids (FF-18-R003, FACILITY_FEATURES=location_ids): a core.location_ids.Index.
-    Each row's horse is then matched by id (core.location_ids: a stored id, else
-    a name exactly one current horse goes by), an owner sees the rows whose horse
-    is in visible_horse_ids, a row tied to no one horse is shown to no owner, and
-    staff see two horses of the same name apart."""
+    ids (FF-18-R003): a core.location_ids.Index. Each row's horse is then matched
+    by id (core.location_ids: a stored id, else a name exactly one current horse
+    goes by), an owner sees the rows whose horse is in visible_horse_ids, a row
+    tied to no one horse is shown to no owner, and staff see such a row marked
+    name_shared when more than one horse goes by its name. apart
+    (FACILITY_FEATURES=location_ids): staff also see two horses of the same name
+    apart, and rows carry their horse ids."""
     from core import location_ids
 
     def visible(name: Any, hid: Optional[str] = None) -> bool:
@@ -1327,12 +1329,13 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
         return visible_horse_names is None or str(name or "").strip().lower() in visible_horse_names
 
     def place_key(name: Any, hid: Optional[str]) -> str:
-        return f"id:{hid}" if hid else str(name).strip().lower()
+        return f"id:{hid}" if hid and ids is not None and apart else str(name).strip().lower()
 
     def matched(row: Dict[str, Any], name: Any, hid: Optional[str]) -> Dict[str, Any]:
         if ids is None:
             return row
-        row["horse_id"] = hid
+        if apart:
+            row["horse_id"] = hid
         if not owner_view and hid is None and ids.shared(name):
             row["name_shared"] = True  # more than one horse of the barn goes by this name: not matched to either
         return row
@@ -1381,7 +1384,7 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
         }
         if not owner_view:
             row["weather_rule"] = data.get("weather_rule") or ""
-        if ids is not None:
+        if ids is not None and apart:
             row["horse_ids"] = [hid for _, hid in named]
         pasture_rows.append(row)
         for horse_name, hid in named:
@@ -1410,6 +1413,13 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             else:
                 horse_locations[key] = {**current, "planned_turnout": turnout}
 
+    if ids is not None and not owner_view:
+        # A name with an unlinked row is marked on its horse entry whichever row the entry shows; a copy, so the
+        # linked stall row it may be keeps its own (unmarked) state in the stall list.
+        unlinked = {place_key(r.get("horse_name"), None) for r in stall_rows if r.get("name_shared")}
+        for key, entry in list(horse_locations.items()):
+            if key in unlinked and not entry.get("name_shared"):
+                horse_locations[key] = {**entry, "name_shared": True}
     return {
         "share": _share_payload(share, owner_view=owner_view),
         "share_state": _share_state(share, owner_view=owner_view),
@@ -2131,12 +2141,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             doc["move_history"] = [turnout_plans.move_entry(None, data, user, horse_ids)]
         if module_key == "stall-map":
             from core import location_ids
-            if location_ids.enabled():
-                # FF-18-R003: the horse this row names, by id (None when no one current horse goes by the name).
-                # Server-derived, outside data, so it holds when the barn later gets another horse of that name.
-                doc["horse_id"] = await location_ids.stamp_stall(db, doc["barn_id"], data)
-                if doc["data"].get("horse_id") and doc["data"]["horse_id"] != doc["horse_id"]:
-                    doc["data"].pop("horse_id")  # an id that isn't this row's horse is not kept to be read later
+            # FF-18-R003: the horse this row names, by id (None when no one current horse goes by the name).
+            # Server-derived, outside data, so it holds when the barn later gets another horse of that name.
+            doc["horse_id"] = await location_ids.stamp_stall(db, doc["barn_id"], data)
+            if doc["data"].get("horse_id") and doc["data"]["horse_id"] != doc["horse_id"]:
+                doc["data"].pop("horse_id")  # an id that isn't this row's horse is not kept to be read later
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
@@ -2222,7 +2231,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             before = existing.get("data") or {}
             renamed = location_ids.key(data.get("horse_name")) != location_ids.key(before.get("horse_name"))
             relinked = bool(data.get("horse_id")) and data.get("horse_id") != before.get("horse_id")
-            if location_ids.enabled() and (renamed or relinked or not existing.get("horse_id")):
+            if renamed or relinked or not existing.get("horse_id"):
                 # FF-18-R003: matched again only when the row names another horse, the edit names the horse by id,
                 # or it had none yet, so a notes edit never drops a horse whose name the barn has since given to a
                 # second horse.
@@ -2237,8 +2246,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     if relinked and not renamed:
                         stamped = existing.get("horse_id") or await location_ids.stamp_stall(db, existing["barn_id"], data)
                 fields["horse_id"] = stamped
-            elif renamed and existing.get("horse_id"):
-                fields["horse_id"] = None  # the switch is off: the id kept earlier can no longer be kept current
         if module_key == "training-plans":
             from core.training_plan_notes import reassignment_reset
             fields.update(reassignment_reset(existing, data, user))
@@ -2405,29 +2412,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         stalls = await db.stall_assignments.find(q, {"_id": 0}).sort("data.stall_id", 1).to_list(500)
         pastures = await db.pasture_schedules.find(q, {"_id": 0}).sort("data.start_time", 1).to_list(500)
         owner_view = role in ("horse_owner", "parent")
-        visible_names = None
-        if owner_view:
-            # FD-2026-09-09-24: an owner or guardian sees their own horses on
-            # the board, not every horse in the barn. The board records name
-            # horses by name, so the reader's horses are matched by name.
-            own_ids = await _owned_horse_ids_for_user(db, user, barn_id)
-            # Same rule as the owner portal: horses linked to the reader as owner,
-            # guardian, rider or lessee. A guardian known only through a
-            # guardian-student link is not resolved here (nor in the portal).
-            own = await db.horses.find({"barn_id": barn_id, "id": {"$in": own_ids}, "archived_at": {"$exists": False}},
-                                       {"_id": 0, "name": 1, "barn_name": 1}).to_list(500) if own_ids else []
-            # Staff often type the barn nickname on stall and turnout records.
-            # Two horses sharing a name share board rows until records carry ids.
-            visible_names = {str(value).strip().lower() for h in own for value in (h.get("name"), h.get("barn_name")) if value}
+        # FD-2026-09-09-24 and FF-18-R003: an owner or guardian sees their own horses on the board, not every
+        # horse in the barn. Rows are matched to horses by id (core.location_ids: a stored id, else a typed name or
+        # barn nickname exactly one current horse goes by), so a row that can't be tied to one horse goes to no
+        # owner rather than to two. Same rule as the owner portal for "their own": horses linked to the reader as
+        # owner, guardian, rider or lessee. A guardian known only through a guardian-student link is not resolved
+        # here (nor in the portal). Staff see every row; location_ids also shows them same-named horses apart.
         from core import location_ids
-        if location_ids.enabled():
-            # FF-18-R003: rows are matched to horses by id, so an owner sees their own horses' rows and never
-            # a row that can't be tied to one horse (a shared or unknown name with no stored id).
-            ids = await location_ids.index(db, barn_id)
-            return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
-                                           ids=ids, visible_horse_ids=(set(own_ids) & ids.ids) if owner_view else None)
+        ids = await location_ids.index(db, barn_id)
+        visible_ids = (set(await _owned_horse_ids_for_user(db, user, barn_id)) & ids.ids) if owner_view else None
         return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
-                                       visible_horse_names=visible_names)
+                                       ids=ids, apart=location_ids.enabled(), visible_horse_ids=visible_ids)
 
     @router.post("/arena-schedule-share")
     async def update_arena_schedule_share(body: ArenaScheduleShareIn, user=Depends(get_current_user)):

@@ -1,8 +1,9 @@
-"""FF-18-R003, the id part (FACILITY_FEATURES=location_ids): the barn location
-board matches each stall and turnout row to a horse by id, so an owner sees
-their own horses' rows and never a row that can't be tied to one horse (a
-shared or unknown name with no stored id), and staff see two horses of the
-same name apart. Real app and MongoDB."""
+"""FF-18-R003, the id part: the barn location board matches each stall and
+turnout row to a horse by id, so an owner sees their own horses' rows and never
+a row that can't be tied to one horse (a shared or unknown name with no stored
+id), and staff see such a row marked. Always on. Behind
+FACILITY_FEATURES=location_ids, staff also see two horses of the same name apart
+and rows carry their horse ids. Real app and MongoDB."""
 from __future__ import annotations
 
 import pytest
@@ -58,16 +59,39 @@ def stalls_seen(client, owner):
     return sorted(row["stall_id"] for row in board(client, owner, "horse_owner")["stalls"])
 
 
-def test_without_the_switch_an_owner_is_shown_a_same_named_horse_as_before(client, db):
+def test_without_the_switch_an_owner_never_sees_a_same_named_horse(client, db):
+    stall(client, "A1", "Star")  # stamped Star A while the name was unique
     horse(db, "star_b", "Star", "own_b")
+    stall(client, "B1", "Star")  # two horses go by "Star" now: tied to neither
+    db.stall_assignments.insert_one({"id": "row_old", "barn_id": BARN, "data": {"stall_id": "C1", "horse_name": "Star", "status": "occupied"}})
+    stall(client, "D1", "Comet")
+    assert stalls_seen(client, "own_a") == ["A1"]  # before: A1, B1 and C1, matched by name
+    assert stalls_seen(client, "own_b") == []  # before: all three; B1 and C1 may be Star B's, but nothing says so
+    assert stalls_seen(client, "own_c") == ["D1"]
+    assert db.stall_assignments.find_one({"data.stall_id": "A1"})["horse_id"] == "star_a"
+    assert db.stall_assignments.find_one({"data.stall_id": "B1"})["horse_id"] is None
+    client.post(f"{PASTURES}/records", headers=h(), json={"data": {"pasture": "North", "horse_names": "Star, Comet", "status": "active"}})
+    seen = {o: [p["horse_names"] for p in board(client, o, "horse_owner")["pastures"]] for o in ("own_a", "own_b", "own_c")}
+    assert seen == {"own_a": [], "own_b": [], "own_c": [["Comet"]]}
+
+
+def test_without_the_switch_staff_see_unlinked_rows_marked_and_the_board_as_before(client, db):
     stall(client, "A1", "Star")
+    horse(db, "star_b", "Star", "own_b")
     stall(client, "B1", "Star")
-    assert stalls_seen(client, "own_a") == ["A1", "B1"]  # unchanged with the switch off: matched by name
-    assert "horse_id" not in db.stall_assignments.find_one({"data.stall_id": "A1"})
     client.post(f"{PASTURES}/records", headers=h(), json={"data": {"pasture": "North", "horse_names": "Star", "status": "active"}})
     staff = board(client)
-    assert "horse_id" not in staff["stalls"][0] and "horse_ids" not in staff["pastures"][0]
-    assert "horse_id" not in staff["horse_locations"][0] and "name_shared" not in staff["stalls"][0]
+    by_stall = {r["stall_id"]: r for r in staff["stalls"]}
+    assert "name_shared" not in by_stall["A1"] and by_stall["B1"]["name_shared"] is True  # A1 is Star A's, by its stored id
+    assert all("horse_id" not in r for r in staff["stalls"]) and "horse_ids" not in staff["pastures"][0]
+    assert [r["horse_name"] for r in staff["horse_locations"]] == ["Star"]  # same-named horses apart: behind the switch
+    assert all("horse_id" not in r for r in staff["horse_locations"])
+    db.pasture_schedules.delete_many({})  # stalls only: the entry is whichever stall row came last
+    assert board(client)["horse_locations"][0]["name_shared"] is True  # the unlinked B1 came last
+    db.stall_assignments.update_one({"data.stall_id": "B1"}, {"$set": {"data.stall_id": "A0"}})  # now it sorts first
+    staff = board(client)
+    assert staff["horse_locations"][0]["stall_id"] == "A1" and staff["horse_locations"][0]["name_shared"] is True
+    assert {r["stall_id"]: r.get("name_shared") for r in staff["stalls"]} == {"A0": True, "A1": None}
 
 
 def test_an_owner_never_sees_an_unlinked_row_whose_name_another_horse_shares(client, db, on):
@@ -139,13 +163,11 @@ def test_a_merged_duplicate_reads_as_the_horse_it_was_merged_into(client, db, on
     assert stalls_seen(client, "own_a") == []  # a merge target since archived is no one's current horse
 
 
-def test_with_the_switch_off_a_renamed_row_drops_the_id_it_can_no_longer_keep(client, db, monkeypatch, on):
+def test_without_the_switch_a_renamed_row_is_matched_again(client, db):
     made = stall(client, "A1", "Star")
-    monkeypatch.setenv("FACILITY_FEATURES", "")
     renamed = client.patch(f"{STALLS}/records/{made['id']}", headers=h(), json={"data": {"horse_name": "Comet"}})
     assert renamed.status_code == 200, renamed.text
-    assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] is None
-    monkeypatch.setenv("FACILITY_FEATURES", "location_ids")
+    assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] == "comet"
     assert stalls_seen(client, "own_a") == [] and stalls_seen(client, "own_c") == ["A1"]
 
 
@@ -225,8 +247,17 @@ def test_with_facility_locations_on_two_horses_of_one_name_are_housed_and_keep_t
     assert stalls_seen(client, "own_a") == ["A1"] and stalls_seen(client, "own_b") == ["B1"]
 
 
-def test_with_the_switch_off_the_one_place_check_reads_names_as_before(client, db, monkeypatch, on):
-    stall(client, "A1", "Star")  # stamped Star A while the switch was on
+def test_with_the_switch_off_the_one_place_check_reads_names_as_before(client, db, monkeypatch):
     monkeypatch.setenv("FACILITY_FEATURES", "locations")
-    r = client.post(f"{STALLS}/records", headers=h(), json={"data": {"stall_id": "B1", "horse_name": "Star", "horse_id": "x", "status": "occupied"}})
-    assert r.status_code == 409 and r.json()["detail"]["code"] == "horse_already_housed"  # by name, as without location_ids
+    stall(client, "A1", "Star")  # stamped Star A; its data carries no id
+    horse(db, "star_b", "Star", "own_b")
+    r = client.post(f"{STALLS}/records", headers=h(), json={"data": {"stall_id": "B1", "horse_name": "Star", "horse_id": "star_b", "status": "occupied"}})
+    # By name, as on main: the stored id on A1 is read by the fence only with location_ids (then this is allowed).
+    assert r.status_code == 409 and r.json()["detail"]["code"] == "horse_already_housed"
+
+
+def test_a_stamped_stall_row_does_not_open_the_stall_module_to_its_owner(client, db):
+    # The board is the owner's way to see a stall; the module list (with staff notes) stays as it was.
+    stall(client, "A1", "Star", notes="Kicks the door")
+    assert db.stall_assignments.find_one({"data.stall_id": "A1"})["horse_id"] == "star_a"
+    assert client.get(STALLS, headers=h("own_a", "horse_owner")).status_code == 403

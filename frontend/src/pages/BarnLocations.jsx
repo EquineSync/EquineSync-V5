@@ -231,7 +231,7 @@ export default function BarnLocations() {
                         {row.planned ? "Planned: " : ""}{row.start_time || "—"} to {row.end_time || "—"}
                       </div>
                     )}
-                    {row.name_shared && <NameShared name={row.horse_name} testId="barn-location-name-shared" />}
+                    {row.name_shared && <NameShared name={row.horse_name} testId="barn-location-name-shared" entry />}
                     {row.planned_turnout && (
                       <div className="text-[12px] text-equine-inkMuted mt-2" data-testid={`barn-location-planned-${row.horse_name}`}>
                         Planned turnout: {row.planned_turnout.pasture || "Pasture"} · {row.planned_turnout.start_time || "—"} to {row.planned_turnout.end_time || "—"} ({labelFor(row.planned_turnout.status)})
@@ -317,11 +317,13 @@ const SoftEmpty = ({ text }) => (
   </div>
 );
 
-// FF-18-R003 (FACILITY_FEATURES=location_ids): staff only. A row whose name more than one horse goes by is matched to
-// neither, and no owner sees it.
-const NameShared = ({ name, testId }) => (
+// FF-18-R003: staff only. A row whose name more than one horse goes by is matched to none of them, and no owner sees
+// it. A horse-list entry gathers a name's rows (the one it shows may be linked), so it speaks of "a row".
+const NameShared = ({ name, testId, entry = false }) => (
   <div className="text-[12px] text-equine-clay mt-2" data-testid={testId}>
-    More than one horse in this barn is named {name}, so this row isn't linked to any of them and their owners don't see it.
-    Use a barn name only one of them goes by.
+    {entry
+      ? `More than one horse in this barn is named ${name}, and a row for ${name} isn't linked to any of them, so their owners don't see it.`
+      : `More than one horse in this barn is named ${name}, so this row isn't linked to any of them and their owners don't see it.`}
+    {" "}Use a barn name only one of them goes by.
   </div>
 );

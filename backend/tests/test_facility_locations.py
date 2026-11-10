@@ -162,6 +162,9 @@ def test_a_retired_place_is_refused_and_parents_keep_their_children(client, db, 
 
 
 def test_one_place_per_horse_matches_ids_and_names(client, db, on):
+    # The ids name real horses of the barn: an id that names none is not kept on the row (FF-18-R003).
+    for hid in ("horse_comet", "horse_other_comet"):
+        db.horses.insert_one({"id": hid, "barn_id": BARN, "name": "Comet"})
     assert assign(client, "J1", "Comet", horse_id="horse_comet").status_code == 200
     assert assign(client, "J2", "comet").json()["detail"]["code"] == "horse_already_housed"
     assert assign(client, "J3", "Comet", horse_id="horse_other_comet").status_code == 200
