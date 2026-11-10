@@ -1121,6 +1121,24 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 return owner_id
         raise refused
 
+    async def _archive_and_hold(transfer: Dict[str, Any], before: Dict[str, Any], new_owner_id: str, now: str) -> None:
+        """What every accepted transfer does when the owner changes (routes/horse_transfers.py), through the same
+        helpers (the lead, 10 Nov 2026): the archive row, and the earlier owner's grants held for the new owner's
+        review (core/transfer_grant_review, which follows HLC_FEATURES=transfer_grant_review as the accept paths do).
+        A management transfer carries no categories, so its archive is the ids alone. The review reads this transfer
+        from horse_transfers; an owner record's linked account reviews, and until it is linked the grants wait held."""
+        from core import transfer_grant_review
+        from routes.horse_transfers import TRANSFER_ARCHIVE_COLLECTION, archive_document, build_export_snapshot
+        archive_id = f"hta_{transfer['id']}"
+        snapshot = await build_export_snapshot(db, {**transfer, "categories": []}, before)
+        await db[TRANSFER_ARCHIVE_COLLECTION].insert_one({"_id": archive_id, **archive_document(
+            archive_id=archive_id, transfer_id=transfer["id"], horse_id=transfer["horse_id"], created_at=now,
+            snapshot=snapshot)})
+        await db.horse_transfers.update_one({"id": transfer["id"]}, {"$set": {"archive_id": archive_id}})
+        if before:
+            await transfer_grant_review.hold_prior_owner_grants(
+                db, horse=before, transfer_id=transfer["id"], new_owner_id=new_owner_id, issued_before=now)
+
     @router.post(
         "/horses/{horse_id}/transfer",
         dependencies=[Depends(require_capability("barn:manage", get_current_user))],
@@ -1144,6 +1162,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         to_owner_id = await _require_transfer_owner(body.to_owner_id, status, user)
         await refuse_naming_a_minor(db, to_owner_id, user.get("barn_id"))
         now = _iso(_now_utc())
+        # The horse as it was, for the hold of its earlier owner's grants (a completed transfer, below).
+        before = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0}) or {}
         transfer = {
             "id": new_id(),
             "horse_id": horse_id,
@@ -1173,6 +1193,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if status == "completed":
             from core.horse_scope import take_off_the_list
             await take_off_the_list(db, horse_id, to_owner_id)
+            await _archive_and_hold(transfer, before, to_owner_id, now)
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
             "event_type": f"horse.transfer_{status}",

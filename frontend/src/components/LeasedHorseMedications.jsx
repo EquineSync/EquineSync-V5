@@ -14,7 +14,7 @@ const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 function leasedHorses(items, barnId) {
   const seen = new Map();
   for (const grant of Array.isArray(items) ? items : []) {
-    if (!grant || grant.awaiting_agreement) continue;  // a lease not yet in effect reads nothing
+    if (!grant || grant.awaiting_agreement || grant.held_note) continue;  // not in effect, or held: reads nothing
     if (!barnId || grant.barn_id !== barnId || grant.horse?.barn_id !== barnId) continue;  // another barn's, or moved
     const id = text(grant.horse?.id) || text(grant.horse_id);
     if (id && !seen.has(id)) seen.set(id, text(grant.horse?.name));
@@ -75,15 +75,32 @@ export default function LeasedHorseMedications() {
   const { user } = useAuth();
   const barnId = activeBarn.get() || user?.barn_id || null;
   const [horses, setHorses] = useState(null);
+  const [held, setHeld] = useState([]);
   useEffect(() => {
     let live = true;
     api.get("/me/leasee-grants")
-      .then(({ data }) => { if (live) setHorses(leasedHorses(data?.items, barnId)); })
+      .then(({ data }) => {
+        if (!live) return;
+        setHorses(leasedHorses(data?.items, barnId));
+        // The lead, 10 Nov 2026: a lease held after the horse changed owners, with who can act.
+        setHeld((Array.isArray(data?.items) ? data.items : []).filter((g) => g && g.held_note));
+      })
       .catch(() => { if (live) setHorses([]); });  // no lease read: nothing to show
     return () => { live = false; };
   }, [barnId]);
-  if (!horses || !horses.length) return null;
+  const heldNotice = held.length > 0 && (
+    <section className="space-y-2 mb-6" aria-label="Leases on hold" data-testid="held-leases">
+      {held.map((g) => (
+        <p key={g.id} className="text-sm" role="status" data-testid={`held-lease-${g.id}`}>
+          <span className="font-medium">{g.horse?.name || "A horse you lease"}:</span> {g.held_note}
+        </p>
+      ))}
+    </section>
+  );
+  if (!horses || !horses.length) return heldNotice || null;
   return (
+    <>
+    {heldNotice}
     <section className="space-y-4 mb-8" aria-label="Medication for horses you lease" data-testid="leased-horse-medications">
       <h2 className="font-display text-2xl">Medication for horses you lease</h2>
       {horses.map((horse) => (
@@ -95,5 +112,6 @@ export default function LeasedHorseMedications() {
         </section>
       ))}
     </section>
+    </>
   );
 }

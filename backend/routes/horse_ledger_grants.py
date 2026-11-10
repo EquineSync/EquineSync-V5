@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 
 from core import horse_ledger_grants as hlg
 from core import provider_kyc as kyc
+from core import transfer_grant_review as tgr
 
 
 def _now() -> datetime:
@@ -160,6 +161,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             else:
                 item = {k: item.get(k) for k in LIMITED_GRANT_KEYS}
                 item["grantee_withheld"] = True
+            if row.get("status") == tgr.STATUS_HELD:   # the lead, 10 Nov: why it waits
+                item["held_waiting"] = (await tgr.new_owner_for(db, row.get("held_by_transfer_id")))["waiting"]
             items.append(item)
         removals = []
         for row in await _removals_for_horse(horse_id):
@@ -363,6 +366,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 continue
             horse.pop(hlg.LISTING_FIELD, None)
             items.append({**hlg.view(row), "horse": horse})
+        # The lead, 10 Nov: a grant held after the horse changed owners is shown to its grantee, with who can act.
+        for row in await db[hlg.COLLECTION].find({"grantee_user_id": user.get("id"), "grant_type": hlg.GRANT_TYPE,
+                                                  "status": tgr.STATUS_HELD}, {"_id": 0}).to_list(200):
+            horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
+            items.append({**hlg.view(row), "horse": horse, "held_note": await tgr.held_note(db, row)})
         return {"items": items, "count": len(items)}
 
     # ---- grants held after a transfer (FF-07-R004 gap 3) ---------------------------------------
@@ -380,8 +388,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for row in rows:
             tid = row.get("held_by_transfer_id")
             if tid not in transfers:
-                found = await db.horse_transfer_requests.find_one({"id": tid}, {"_id": 0, "to_owner_user_id": 1})
-                transfers[tid] = (found or {}).get("to_owner_user_id")
+                # A staged transfer's request, or a management transfer; an owner record's linked account (the lead).
+                transfers[tid] = (await tgr.new_owner_for(db, tid))["user_id"]
             if transfers[tid] == user.get("id"):
                 mine.append(row)
         if grant_id is None:
