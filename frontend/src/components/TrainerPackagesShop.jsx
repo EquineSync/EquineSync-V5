@@ -155,7 +155,7 @@ export default function TrainerPackagesShop({ className = "" }) {
 }
 
 export function purchaseLabel(s) {
-  if (s.status === "pending" && s.payment_rail === "bank_transfer") return "awaiting bank transfer";
+  if (s.status === "pending" && s.payment_rail === "bank_transfer") return "Transfer in progress";   // founder, 9 Nov
   if (s.status === "failed") return "payment returned";
   return s.status;
 }

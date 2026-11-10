@@ -1,4 +1,4 @@
-import { isPastDue, pastDueTone, pastDueWord, paymentSettling } from "./invoices";
+import { isPastDue, pastDueTone, pastDueWord, paymentSettling, paymentInFlightWord, disputeWord, invoiceAttentionTone, showsOverdue } from "./invoices";
 import { invoiceAgingText } from "./invoiceAging";
 
 const row = state => ({status:"open",due_date:"2026-10-16",aging_projection:{version:"facility-invoice-aging-v1",basis:"issuance_snapshot",issuer_timezone:"America/Chicago",due_date:"2026-10-16",as_of_date:"2026-10-16",state}});
@@ -45,8 +45,10 @@ test.each([
 });
 test.each([
   ["owes money", "overdue", {}],
-  ["is wholly in dispute", "in dispute", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000 } }],
-  ["is only partly in dispute", "overdue", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000 } }],
+  ["is wholly disputed after its due date", "overdue · disputed", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: false } }],
+  ["is partly disputed after its due date", "overdue · disputed", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: false } }],
+  ["was disputed before its due date", "disputed", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true } }],
+  ["is disputed but the server can't tell when", "overdue · disputed", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: null } }],
   ["has a zero balance", null, { financial_projection: { state: "zero_balance", remaining_service_amount_cents: 0 } }],
 ])("a past-due invoice that %s reads %p", (_, word, extra) => {
   expect(pastDueWord({ ...row("past_due"), ...extra })).toBe(word);
@@ -54,8 +56,46 @@ test.each([
 test("an invoice that isn't past due has no past-due word", () => {
   expect(pastDueWord(row("current"))).toBe(null);
 });
-test("a dispute on a held row, which has no remaining amount, reads in dispute and stays critical", () => {
+test("a dispute on a held row, which has no remaining amount, reads disputed and stays critical", () => {
   const held = { ...row("past_due"), financial_projection: { state: "review_required", remaining_service_amount_cents: null, collection_hold: "Issuer reconciliation is needed.", in_dispute: true, disputed_amount_cents: 4000 } };
-  expect(pastDueWord(held)).toBe("in dispute");
+  expect(pastDueWord(held)).toBe("overdue · disputed");
   expect(pastDueTone(held)).toBe("critical");
+});
+
+// Founder, 9 Nov: a payment made and still settling never reads overdue; a dispute raised in time never does either.
+const projection = (extra) => ({ financial_projection: { state: "payable", remaining_service_amount_cents: 5000, ...extra } });
+test.each([
+  ["a bank transfer processing", { payment_rail: "bank_transfer", settlement_status: "processing" }, "Transfer in progress"],
+  ["a card payment the server holds as pending settlement", { payment_rail: "card", ...projection({ state: "pending_settlement" }) }, "Pending"],
+  ["a checkout still being confirmed", projection({ state: "pending_confirmation" }), null],
+  ["a paid invoice", { status: "paid", payment_rail: "bank_transfer", settlement_status: "processing" }, null],
+])("%s reads %p", (_, extra, word) => {
+  const inv = { ...row("past_due"), ...extra };
+  expect(paymentInFlightWord(inv)).toBe(word);
+  if (word) {
+    expect(invoiceAttentionTone(inv)).toBe("info");
+    expect(showsOverdue(inv)).toBe(false);
+  }
+});
+test("a dispute raised before the due date is disputed, waits on the issuer, and marks nothing overdue", () => {
+  const inv = { ...row("past_due"), ...projection({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }) };
+  expect(disputeWord(inv)).toBe("disputed");
+  expect(invoiceAttentionTone(inv)).toBe("warning");
+  expect(showsOverdue(inv)).toBe(false);
+});
+test("a dispute raised after the due date keeps overdue beside it, and the remainder still owed stays urgent", () => {
+  const inv = { ...row("past_due"), ...projection({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: false }) };
+  expect(disputeWord(inv)).toBe("overdue · disputed");
+  expect(invoiceAttentionTone(inv)).toBe("urgent");
+  expect(showsOverdue(inv)).toBe(true);
+});
+test("a dispute on an invoice that isn't due yet reads disputed", () => {
+  const inv = { ...row("current"), ...projection({ in_dispute: true, disputed_amount_cents: 2000 }) };
+  expect(disputeWord(inv)).toBe("disputed");
+  expect(invoiceAttentionTone(inv)).toBe("warning");
+});
+test("an invoice with nothing to say has no attention tone, so the screen keeps its own", () => {
+  expect(invoiceAttentionTone(row("current"))).toBe(null);
+  expect(showsOverdue(row("current"))).toBe(false);
+  expect(showsOverdue(row("past_due"))).toBe(true);
 });

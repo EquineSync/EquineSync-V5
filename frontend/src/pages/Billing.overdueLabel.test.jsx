@@ -16,9 +16,11 @@ test.each([
   expect(deliveryTone(pastDue(extra))).toBe("urgent");
 });
 
-test("a past-due invoice whose bank transfer is settling stays critical", () => {
-  expect(deliveryTone(pastDue({ payment_rail: "bank_transfer", settlement_status: "processing",
-    financial_projection: { state: "pending_settlement", collection_hold: "Payment confirmation is pending; do not pay again." } }))).toBe("critical");
+test("a past-due invoice whose bank transfer is settling reads Transfer in progress, not overdue", () => {
+  const settling = pastDue({ delivery_state: "viewed", payment_rail: "bank_transfer", settlement_status: "processing",
+    financial_projection: { state: "pending_settlement", collection_hold: "Payment confirmation is pending; do not pay again." } });
+  expect(deliveryLabel(settling)).toBe("Transfer in progress");
+  expect(deliveryTone(settling)).toBe("info");
 });
 
 test("an invoice that isn't past due keeps its delivery words and tone", () => {
@@ -38,10 +40,16 @@ test("a past-due invoice whose payment is still being confirmed stays critical",
   expect(deliveryTone(pastDue({ financial_projection: { state: "pending_confirmation" } }))).toBe("critical");
 });
 
-test("a wholly disputed past-due invoice says In dispute and stays critical", () => {
-  const disputed = pastDue({ delivery_state: "viewed", financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000 } });
-  expect(deliveryLabel(disputed)).toBe("In dispute · sent and viewed");
+test("a past-due invoice wholly disputed after its due date says Overdue · disputed and stays critical", () => {
+  const disputed = pastDue({ delivery_state: "viewed", financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: false } });
+  expect(deliveryLabel(disputed)).toBe("Overdue · disputed");
   expect(deliveryTone(disputed)).toBe("critical");
+});
+
+test("a past-due invoice disputed before its due date says Disputed and carries no overdue", () => {
+  const disputed = pastDue({ delivery_state: "viewed", financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true } });
+  expect(deliveryLabel(disputed)).toBe("Disputed");
+  expect(deliveryTone(disputed)).toBe("warning");
 });
 
 test("a zero-balance invoice stored as overdue owes nothing, so it reads Open, not Overdue", () => {

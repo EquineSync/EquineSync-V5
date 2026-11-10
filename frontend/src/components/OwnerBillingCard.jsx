@@ -5,7 +5,7 @@ import { Card, StatusPill } from "./Primitives";
 import { Wallet, ChevronDown, CreditCard } from "lucide-react";
 import { InvoiceLineItems } from "./InvoiceLineItems";
 import { InvoiceBreakdown } from "./InvoiceBreakdown";
-import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone, pastDueWord } from "../lib/invoices";
+import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueWord, paymentInFlightWord, disputeWord, invoiceAttentionTone, showsOverdue } from "../lib/invoices";
 import { useAuth } from "../context/AuthContext";
 import { invoiceFinancialProjection, invoiceMoney } from "../lib/invoiceFinancialProjection";
 import PaymentRailChooser, { availablePaymentRails } from "./PaymentRailChooser";
@@ -37,7 +37,6 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState(null);
   const d = normalizeInvoiceForDisplay(inv);
-  const pastDue = isPastDue(inv);
   const financial = invoiceFinancialProjection(inv);
   const reference = readableText(inv.invoice_number);
   const issued = invoiceIssueDate(inv.issue_date);
@@ -107,11 +106,11 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
           {riderName && riderName !== inv.rider_id && <div className="text-[12px] text-equine-inkMuted break-words">Rider: {riderName}</div>}
           <div className="text-[13.5px] text-equine-ink">{financial?.state === "payable" ? `${invoiceMoney(financial.quote.buyer_price_cents)} due` : `${money(d.total)} issued`}</div>
           {financial?.state === "payable" && <div className="text-xs text-equine-inkMuted">Includes {invoiceMoney(financial.quote.platform_service_fee_cents)} service fee</div>}
-          <div className={`text-[12px] ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
-            Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
+          <div className={`text-[12px] ${showsOverdue(inv) ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
+            Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) && (!isPastDue(inv) || showsOverdue(inv)) ? ` · ${invoiceAgingText(inv)}` : ""}
           </div>
         </div>
-        <StatusPill tone={pastDue ? pastDueTone(inv, Boolean(hold)) : statusTone(inv.status === "overdue" ? "open" : inv.status)}>{awaitingSettlement ? "awaiting bank transfer" : hold ? "Needs review" : pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status)}</StatusPill>
+        <StatusPill tone={invoiceAttentionTone(inv, Boolean(hold)) || statusTone(inv.status === "overdue" ? "open" : inv.status)}>{paymentInFlightWord(inv) || disputeWord(inv) || (hold ? "Needs review" : pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status))}</StatusPill>
       </button>
       {hold && <p className="pb-2 pl-7 text-[12.5px] text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
       {payable && !awaitingSettlement && !paying && (

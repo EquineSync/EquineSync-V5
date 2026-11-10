@@ -14,7 +14,7 @@ import PaymentRailChooser from "./PaymentRailChooser";
 const TONE = { open: "warning", paid: "success", refunded: "neutral", void: "neutral", draft: "neutral" };
 
 function label(inv) {
-  if (inv.status === "open" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing") return "awaiting bank transfer";
+  if (inv.status === "open" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing") return "Transfer in progress";   // founder, 9 Nov
   if (inv.status === "open" && inv.settlement_status === "returned") return "payment returned";
   return inv.status;
 }

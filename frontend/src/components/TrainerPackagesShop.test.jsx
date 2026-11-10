@@ -103,7 +103,7 @@ test("a pending bank-transfer purchase is labelled as awaiting the transfer", as
     return Promise.resolve({ data: [] });
   });
   render(<TrainerPackagesShop />);
-  expect(await screen.findByTestId("shop-purchase-tpp_1")).toHaveTextContent("awaiting bank transfer");
+  expect(await screen.findByTestId("shop-purchase-tpp_1")).toHaveTextContent("Transfer in progress");
   expect(screen.getByTestId("shop-purchase-tpp_2")).toHaveTextContent("payment returned");
 });
 

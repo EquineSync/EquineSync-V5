@@ -141,5 +141,5 @@ test("a paid invoice and one awaiting a bank transfer have no Pay control", asyn
   await screen.findByTestId("owner-invoice-inv-paid");
   expect(screen.queryByTestId("owner-invoice-pay-inv-paid")).toBeNull();
   expect(screen.queryByTestId("owner-invoice-pay-inv-ach")).toBeNull();
-  expect(screen.getByTestId("owner-invoice-inv-ach")).toHaveTextContent("awaiting bank transfer");
+  expect(screen.getByTestId("owner-invoice-inv-ach")).toHaveTextContent("Transfer in progress");
 });

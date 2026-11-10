@@ -59,6 +59,7 @@ def test_a_payer_disputes_a_line_the_amount_is_set_aside_and_paying_is_not_block
         # The hold: both sides see it; the invoice stays as payable as before.
         after = (await enrich_invoices(db, [await db.invoices.find_one({"id": "invoice"}, {"_id": 0})]))[0]["financial_projection"]
         assert (after["in_dispute"], after["disputed_amount_cents"]) == (True, 4000)
+        assert after["dispute_opened_at"] == row["created_at"] and "dispute_before_due" in after
         assert (after["state"], after.get("collectable")) == (before["state"], before.get("collectable"))
         assert [d["id"] for d in (await c.get(PAYER)).json()] == [case["id"]]
         holder["actor"] = actors["facility"]
@@ -434,3 +435,16 @@ def test_a_trainer_program_invoice_goes_through_its_own_payer_and_issuer_checks(
         refused = await c.post(f"{BASE}/disputes/{case.json()['id']}/respond", json={"message": "Checking"})
         assert refused.status_code == 403
     asyncio.run(scenario(run, monkeypatch))
+
+
+def test_a_dispute_is_before_the_due_date_on_the_issuers_own_day():
+    """Founder, 9 Nov: a dispute raised on or before the due date never reads overdue. The day is the issuer's,
+    as overdue aging judges it, so 11pm in Chicago on the due date is still before it."""
+    assert D.opened_before_due("2026-10-17T04:30:00+00:00", "2026-10-16", "America/Chicago") is True    # 23:30 on the 16th there
+    assert D.opened_before_due("2026-10-17T06:00:00+00:00", "2026-10-16", "America/Chicago") is False   # 01:00 on the 17th
+    assert D.opened_before_due("2026-10-10T12:00:00Z", "2026-10-16", "America/Chicago") is True
+    assert D.opened_before_due("2026-10-16T12:00:00", "2026-10-16", "UTC") is True                       # a naive time is UTC
+    for opened, due, zone in [(None, "2026-10-16", "UTC"), ("2026-10-10T12:00:00Z", None, "UTC"),
+                              ("2026-10-10T12:00:00Z", "2026-10-16", None), ("2026-10-10T12:00:00Z", "2026-10-16", "Not/AZone"),
+                              ("not a time", "2026-10-16", "UTC"), ("2026-10-10T12:00:00Z", "16 Oct", "UTC")]:
+        assert D.opened_before_due(opened, due, zone) is None

@@ -60,14 +60,42 @@ const whollyDisputed = (inv) => {
 };
 const zeroBalance = (inv) => inv?.financial_projection?.state === "zero_balance";
 
-// The word a past-due invoice shows: "in dispute" for a wholly disputed balance, nothing for a zero balance (it owes
+// Founder, 9 Nov: a payment that has been made and is still settling never reads overdue. A bank transfer reads
+// "Transfer in progress"; any other payment the server holds as pending settlement reads "Pending".
+export const paymentInFlightWord = (inv) => {
+  if (inv?.status === "paid") return null;
+  if (inv?.payment_rail === "bank_transfer" && inv?.settlement_status === "processing") return "Transfer in progress";
+  return inv?.financial_projection?.state === "pending_settlement" ? "Pending" : null;
+};
+
+// Founder, 9 Nov: a disputed invoice reads disputed. Raised on or before the due date (the server judges this on the
+// issuer's own day) it never carries overdue; raised after it, or when the server can't tell, overdue stays beside it.
+export const disputeWord = (inv) => {
+  const p = inv?.financial_projection || {};
+  if (p.in_dispute !== true) return null;
+  return isPastDue(inv) && p.dispute_before_due !== true ? "overdue · disputed" : "disputed";
+};
+
+// The word a past-due invoice shows: its dispute words when it is disputed, nothing for a zero balance (it owes
 // nothing), otherwise "overdue". Null when the server's aging doesn't say past due.
-export const pastDueWord = (inv) => (!isPastDue(inv) || zeroBalance(inv) ? null : whollyDisputed(inv) ? "in dispute" : "overdue");
+export const pastDueWord = (inv) => (!isPastDue(inv) || zeroBalance(inv) ? null : disputeWord(inv) || "overdue");
 
 // The solid urgent label (founder, 7 Nov) is for a past-due invoice that still needs someone. Callers gate on
 // isPastDue first, which follows the server's aging rather than the stored status; this then keeps the quieter
 // critical while a payment settles, nothing is left to collect, or the screen's own hold applies.
 export const pastDueTone = (inv, held = false) => (paymentSettling(inv) || zeroBalance(inv) || whollyDisputed(inv) || held ? "critical" : "urgent");
+
+// Whether a screen should mark an invoice overdue at all (its red due line and "Past due"): not while a payment is in
+// flight or a dispute raised in time is open (founder, 9 Nov).
+export const showsOverdue = (inv) => isPastDue(inv) && !paymentInFlightWord(inv) && disputeWord(inv) !== "disputed";
+
+// The tone beside those words, one rule for every screen: a payment in flight is calm (info), a dispute raised in time
+// waits on the issuer (warning), and a past-due invoice follows pastDueTone. Null leaves the screen's own tone.
+export const invoiceAttentionTone = (inv, held = false) => {
+  if (paymentInFlightWord(inv)) return "info";
+  if (disputeWord(inv) === "disputed") return "warning";
+  return isPastDue(inv) ? pastDueTone(inv, held) : null;
+};
 
 export const statusTone = (s) =>
   s === "paid" ? "success" : s === "overdue" ? "critical" : "info";

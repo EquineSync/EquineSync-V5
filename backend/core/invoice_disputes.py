@@ -388,6 +388,42 @@ async def disputed_amounts(db, invoice_ids: List[str]) -> Dict[str, int]:
     return totals
 
 
+async def dispute_holds(db, invoice_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+    """Open holds per invoice: the disputed cents, as disputed_amounts gives them, and when the earliest open case was
+    raised, so a screen can tell a dispute raised before the due date from one raised after it (founder, 9 Nov)."""
+    if not invoice_ids or not enabled():
+        return {}
+    from core import dispute_cases
+    holds: Dict[str, Dict[str, Any]] = {}
+    async for row in db[dispute_cases.COLLECTION].find(
+            {"source": SOURCE, "barn_invoice_hold": True, "barn_invoice_id": {"$in": sorted(set(invoice_ids))}},
+            {"_id": 0, "barn_invoice_id": 1, "claimed_amount_cents": 1, "created_at": 1}):
+        hold = holds.setdefault(row["barn_invoice_id"], {"cents": 0, "opened_at": None})
+        hold["cents"] += int(row.get("claimed_amount_cents") or 0)
+        opened = row.get("created_at")
+        if isinstance(opened, str) and (hold["opened_at"] is None or opened < hold["opened_at"]):
+            hold["opened_at"] = opened
+    return holds
+
+
+def opened_before_due(opened_at: Any, due_date: Any, issuer_timezone: Any) -> Optional[bool]:
+    """Whether a dispute was raised on or before the invoice's due date, judged on the issuer's own calendar day,
+    the same basis overdue aging uses (core/invoice_aging). None when that can't be known: no due date, no
+    timestamp, or no valid issuer timezone."""
+    from zoneinfo import ZoneInfo
+    from core.invoice_aging import valid_zone
+    if not isinstance(opened_at, str) or not isinstance(due_date, str) or not valid_zone(issuer_timezone):
+        return None
+    try:
+        opened = datetime.fromisoformat(opened_at.replace("Z", "+00:00"))
+        due = datetime.strptime(due_date[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    if opened.tzinfo is None:
+        opened = opened.replace(tzinfo=timezone.utc)
+    return opened.astimezone(ZoneInfo(issuer_timezone)).date() <= due
+
+
 async def cases_for_invoice(db, invoice_id: str, *, payer_user_id: Optional[str] = None) -> List[Dict[str, Any]]:
     from core import dispute_cases
     query = {"source": SOURCE, "barn_invoice_id": invoice_id, **({"payer_user_id": payer_user_id} if payer_user_id else {})}

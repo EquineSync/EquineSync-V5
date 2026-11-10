@@ -14,7 +14,7 @@ import { ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { InvoiceLineItems } from "../components/InvoiceLineItems";
 import { InvoiceBreakdown } from "../components/InvoiceBreakdown";
-import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone, pastDueWord } from "../lib/invoices";
+import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueWord, paymentInFlightWord, disputeWord, invoiceAttentionTone, showsOverdue } from "../lib/invoices";
 import ConnectStatusPanel from "../components/ConnectStatusPanel";
 import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
@@ -89,31 +89,34 @@ const showInvoiceSendOutcome = (invoice, ownerName) => {
 export const deliveryLabel = (inv) => {
   const state = inv.delivery_state || inv.status;
   const label = deliveryStateLabel(inv, state);
-  // A past-due invoice says so first ("Overdue", or "In dispute" when the whole balance is disputed), whatever its
-  // delivery state, so the label's words carry its meaning.
+  const capital = (word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+  // Founder, 9 Nov: a payment in flight or a dispute says so, and stands alone: neither carries the delivery words.
+  const settled = paymentInFlightWord(inv) || disputeWord(inv);
+  if (settled) return capital(settled);
+  // A past-due invoice says Overdue first, whatever its delivery state, so the label's words carry its meaning.
   const word = pastDueWord(inv);
   if (!word) return label;
-  const head = `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
-  return state === "overdue" ? head : `${head} · ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+  return state === "overdue" ? capital(word) : `${capital(word)} · ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
 };
 const deliveryStateLabel = (inv, state) => {
   if (state === "draft") return "Draft";
   if (state === "sent") return "Sent, not viewed";
   if (state === "viewed") return "Sent and viewed";
   if (state === "paid") return "Paid";
-  if (state === "overdue") return "Open";   // a past-due one says Overdue or In dispute in deliveryLabel; a zero balance owes nothing
+  if (state === "overdue") return "Open";   // a past-due one says Overdue in deliveryLabel; a zero balance owes nothing
   if (state === "open") return "Open, not sent";
   if (state === "notification_pending") return "Issued; notices pending confirmation";
   if (state === "notification_failed") return "Issued; notices failed";
   if (state === "notification_unknown") return "Issued; notice status unknown";
   return state || "—";
 };
-// Staff act on a held balance, so here a hold doesn't keep a past-due invoice from urgent; a payment in flight, a zero
-// balance or a wholly disputed one still does (pastDueTone).
+// Staff act on a held balance, so here a hold doesn't keep a past-due invoice from urgent; a zero balance or a wholly
+// disputed one still does (pastDueTone), and a payment in flight or a dispute raised in time has its own tone.
 export const deliveryTone = (inv) => {
   const state = inv.delivery_state || inv.status;
   if (state === "draft") return "brass";
-  if (isPastDue(inv)) return pastDueTone(inv);
+  const attention = invoiceAttentionTone(inv);
+  if (attention) return attention;
   if (state === "viewed") return "info";
   return statusTone(inv.status === "overdue" ? "open" : inv.status);
 };
@@ -147,7 +150,6 @@ function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }
     } finally { repairing.current = false; setRepairBusy(false); }
   };
   const d = normalizeInvoiceForDisplay(inv);
-  const pastDue = isPastDue(inv);
   const labels = d.lines.map((l) => l.label).join(", ");
   const who = inv.owner_name || inv.owner_id || "—";
   const horse = inv.horse_name || inv.horse_id;
@@ -155,21 +157,22 @@ function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }
 
   return (
     <div ref={rowRef} tabIndex={-1} className="hairline" data-testid={`invoice-row-${inv.id}`}>
-      <div className="py-4 flex items-center gap-4">
-        <button onClick={() => setOpen((v) => !v)} data-testid={`invoice-expand-${inv.id}`} aria-expanded={open} className="flex-1 flex items-start gap-3 text-left min-w-0">
+      {/* Below sm the row wraps: the invoice takes the first line in full, and the amount, label and actions sit under it. */}
+      <div className="py-4 flex flex-wrap sm:flex-nowrap items-center gap-x-4 gap-y-2">
+        <button onClick={() => setOpen((v) => !v)} data-testid={`invoice-expand-${inv.id}`} aria-expanded={open} className="basis-full sm:basis-auto flex-1 flex items-start gap-3 text-left min-w-0">
           <ChevronDown strokeWidth={1.5} className={`w-4 h-4 mt-1 shrink-0 text-equine-inkMuted transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
           <div className="flex-1 min-w-0">
             <div className="text-equine-ink truncate">
               <span className="text-equine-inkMuted text-[12.5px] mr-2" data-testid={`invoice-number-${inv.id}`}>{inv.invoice_number || "—"}</span>
               {labels || "Invoice"} to {who}{horse ? ` (${horse})` : ""}
             </div>
-            <div className={`text-[11.5px] mt-0.5 ${pastDue ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
+            <div className={`text-[11.5px] mt-0.5 ${showsOverdue(inv) ? "text-equine-clay font-medium" : "text-equine-inkMuted"}`}>
               <span>{isInvoiceDate(inv.issue_date) ? `Invoice date ${fmtDate(inv.issue_date)}` : "Invoice date unavailable"}</span>
-              {inv.sent_at && <> · <span>Send requested {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{invoiceAgingText(inv) ? ` · ${invoiceAgingText(inv)}` : ""}
+              {inv.sent_at && <> · <span>Send requested {fmtDate(inv.sent_at)}</span></>} · Due {fmtDate(inv.due_date)}{invoiceAgingText(inv) && (!isPastDue(inv) || showsOverdue(inv)) ? ` · ${invoiceAgingText(inv)}` : ""}
             </div>
           </div>
         </button>
-        <div className="font-display text-2xl text-equine-ink w-36 text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
+        <div className="font-display text-2xl text-equine-ink ml-7 sm:ml-0 sm:w-36 sm:text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
         <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
         {sendable && (
           <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">

@@ -229,12 +229,17 @@ async def enrich_invoices(db, rows, *, now=None, report_day=None):
     from core.invoice_aging import enrich
     enriched = await enrich(db, project_rows(rows, linked_credit_ids=linked), now=now, report_day=report_day)
     # FF-34-R005 C2: an open dispute's amount is set aside from overdue (BPF-REQ-053); both sides see it.
-    from core.invoice_disputes import disputed_amounts
-    disputed = await disputed_amounts(db, [row["id"] for row in enriched if row.get("id")])
+    # Founder, 9 Nov: a dispute raised on or before the due date never reads overdue, so screens also get when it
+    # was raised and whether that was before the due date, on the issuer's own day.
+    from core.invoice_disputes import dispute_holds, opened_before_due
+    holds = await dispute_holds(db, [row["id"] for row in enriched if row.get("id")])
     for row in enriched:
-        if disputed.get(row.get("id")):
+        hold = holds.get(row.get("id"))
+        if hold and hold["cents"]:
+            zone = (row.get("aging_projection") or {}).get("issuer_timezone")
             row["financial_projection"] = {**row["financial_projection"], "in_dispute": True,
-                                           "disputed_amount_cents": disputed[row["id"]]}
+                                           "disputed_amount_cents": hold["cents"], "dispute_opened_at": hold["opened_at"],
+                                           "dispute_before_due": opened_before_due(hold["opened_at"], row.get("due_date"), zone)}
     return enriched
 
 
