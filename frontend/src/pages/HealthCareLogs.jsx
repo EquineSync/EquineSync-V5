@@ -79,7 +79,7 @@ export default function HealthCareLogs() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [sheet, setSheet] = useState(null);
-  const [pending, setPending] = useState(null); // { id, action: "administered" | "archive" } waiting for its reason
+  const [pending, setPending] = useState(null); // the id of a dose record whose archive waits for its reason
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -108,9 +108,9 @@ export default function HealthCareLogs() {
     injuryOpen: injuries.filter((record) => !["resolved"].includes((record.data || {}).status || "open")).length,
   }), [farrier, meds, injuries]);
 
-  const updateStatus = async (moduleKey, record, status, reason) => {
+  const updateStatus = async (moduleKey, record, status) => {
     try {
-      await api.patch(`/feature-modules/${moduleKey}/records/${record.id}`, { data: { status }, ...(reason ? { reason } : {}) });
+      await api.patch(`/feature-modules/${moduleKey}/records/${record.id}`, { data: { status } });
       toast.success("Health log updated");
       setPending(null);
       load();
@@ -225,7 +225,7 @@ export default function HealthCareLogs() {
               const data = record.data || {};
               const status = data.status || "scheduled";
               const doseRecord = isDoseRecord(record);
-              const asking = pending?.id === record.id ? pending.action : null;
+              const asking = pending === record.id;
               return (
                 <LogCard
                   key={record.id}
@@ -234,12 +234,12 @@ export default function HealthCareLogs() {
                   meta={`${data.administered_by || "Staff TBD"} - ${fmt(data.administered_at)}`}
                   status={status}
                   notes={data.notes}
-                  onPrimary={status === "administered" ? null : () => (doseRecord
-                    ? setPending({ id: record.id, action: "administered" })
-                    : updateStatus("medication-logs", record, "administered"))}
+                  // Only a plan is marked administered here. A dose record isn't rewritten into another dose: a dose
+                  // given later is a new entry (Add), and a wrong record is archived with its reason.
+                  onPrimary={doseRecord ? null : () => updateStatus("medication-logs", record, "administered")}
                   primaryLabel="Administered"
                   onArchive={() => (doseRecord
-                    ? setPending({ id: record.id, action: "archive" })
+                    ? setPending(record.id)
                     : archiveRecord("medication-logs", record))}
                   extra={(
                     <>
@@ -247,11 +247,8 @@ export default function HealthCareLogs() {
                       {asking && (
                         <CorrectionReason
                           recordId={record.id}
-                          action={asking}
                           onCancel={() => setPending(null)}
-                          onSubmit={(reason) => (asking === "archive"
-                            ? archiveRecord("medication-logs", record, reason)
-                            : updateStatus("medication-logs", record, "administered", reason))}
+                          onSubmit={(reason) => archiveRecord("medication-logs", record, reason)}
                         />
                       )}
                     </>
@@ -392,7 +389,7 @@ const DoseCorrections = ({ record }) => {
   );
 };
 
-const CorrectionReason = ({ recordId, action, onSubmit, onCancel }) => {
+const CorrectionReason = ({ recordId, onSubmit, onCancel }) => {
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
   const submit = async (event) => {
@@ -404,16 +401,16 @@ const CorrectionReason = ({ recordId, action, onSubmit, onCancel }) => {
   return (
     <form onSubmit={submit} className="mt-3 space-y-2" data-testid={`dose-correction-form-${recordId}`}>
       <label className="block text-[12px] text-equine-ink">
-        {action === "archive" ? "Why is this dose record being archived?" : "Why is this dose record being changed?"}
+        Why is this dose record being archived?
         <input value={reason} maxLength={500} disabled={busy} onChange={(e) => setReason(e.target.value)}
           className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
       </label>
       <p className="text-[12px] text-equine-inkMuted">
-        The record keeps what it said before. The person who recorded it may change it within 24 hours; barn management may change it any time.
+        The record is kept with your reason. The person who recorded it may archive it within 24 hours; barn management may any time. A dose given later is a new entry.
       </p>
       <div className="flex gap-2">
         <button className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-50" disabled={busy || !reason.trim()}>
-          {action === "archive" ? "Archive record" : "Save change"}
+          Archive record
         </button>
         <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy} onClick={onCancel}>Cancel</button>
       </div>

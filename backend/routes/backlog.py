@@ -1005,6 +1005,15 @@ MEDICATION_LOG_MODULE = "medication-logs"
 MEDICATION_LOG_OUTCOMES = frozenset({"administered", "missed", "held"})
 
 
+MEDICATION_LOG_STATUSES = frozenset({"scheduled"}) | MEDICATION_LOG_OUTCOMES
+
+
+def _check_medication_log_status(module_key: str, sent: Dict[str, Any]) -> None:
+    """A status a request sends must be one of the four, exactly: another word would never count as a dose record."""
+    if module_key == MEDICATION_LOG_MODULE and "status" in sent and sent["status"] not in MEDICATION_LOG_STATUSES:
+        raise HTTPException(422, "Medication log status must be scheduled, administered, missed or held")
+
+
 def _is_dose_record(module_key: str, data: Any) -> bool:
     return (module_key == MEDICATION_LOG_MODULE and isinstance(data, dict)
             and str(data.get("status") or "").strip().lower() in MEDICATION_LOG_OUTCOMES)
@@ -2073,6 +2082,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == "handoff-reports":
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
+        _check_medication_log_status(module_key, body.data)
         async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
             _require_finite_numbers(mod, data)
             await health_fence.check_new(db, user, mod["collection"], barn_id, data)
@@ -2144,6 +2154,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data),
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
+        _check_medication_log_status(module_key, body.data)
         _require_finite_numbers(mod, body.data)
         if fence:
             fence.check_change(existing.get("data") or {}, data)

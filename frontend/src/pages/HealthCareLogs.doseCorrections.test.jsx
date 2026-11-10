@@ -1,5 +1,5 @@
-// FF-10-R003 / founder C59: a medication entry with an outcome is a dose record. Changing or archiving it asks for a
-// reason and sends it; a plan changes as before; every earlier version stays readable on the card.
+// FF-10-R003 / founder C59: a medication entry with an outcome is a dose record. Archiving it asks for a reason and
+// sends it; only a plan is marked administered; every earlier version stays readable on the card.
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import HealthCareLogs from "./HealthCareLogs";
@@ -38,22 +38,17 @@ test("an administered dose offers no second Administered", async () => {
   expect(screen.queryByRole("button", { name: "Administered" })).toBeNull();
 });
 
-test("changing a held dose to administered asks why and sends the reason", async () => {
-  await show([dose("held", "held")]);
-  fireEvent.click(screen.getByRole("button", { name: "Administered" }));
-  expect(api.patch).not.toHaveBeenCalled();
-  const save = screen.getByRole("button", { name: "Save change" });
-  expect(save).toBeDisabled();
-  fireEvent.change(screen.getByLabelText("Why is this dose record being changed?"), { target: { value: "given late" } });
-  fireEvent.click(save);
-  await waitFor(() => expect(api.patch).toHaveBeenCalledWith("/feature-modules/medication-logs/records/held",
-    { data: { status: "administered" }, reason: "given late" }));
+test("a held, missed or set-back dose record is never rewritten into a dose: a later dose is a new entry", async () => {
+  await show([dose("held", "held"), dose("missed", "missed"),
+    dose("back", "scheduled", { recorded_by: "u1", recorded_at: "2026-11-09T08:00:00Z" }), dose("upper", " Administered")]);
+  expect(screen.queryByRole("button", { name: "Administered" })).toBeNull();
 });
 
 test("archiving a dose record asks why and sends the reason in the body", async () => {
   await show([dose("given", "administered")]);
   fireEvent.click(screen.getByRole("button", { name: "Archive" }));
   expect(api.delete).not.toHaveBeenCalled();
+  expect(screen.getByRole("button", { name: "Archive record" })).toBeDisabled();
   fireEvent.change(screen.getByLabelText("Why is this dose record being archived?"), { target: { value: "entered twice" } });
   fireEvent.click(screen.getByRole("button", { name: "Archive record" }));
   await waitFor(() => expect(api.delete).toHaveBeenCalledWith("/feature-modules/medication-logs/records/given",
