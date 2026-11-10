@@ -37,7 +37,10 @@ export default function PushProofCard() {
       // Nothing was sent on these, so the next click is a new intent. On the
       // server's "may already have reached your phone" answer the earlier send's
       // outcome is unknown and stays so: pressing again is a deliberate new send.
-      if ([400, 401, 403, 404, 422, 503].includes(status) || detail === UNKNOWN_OUTCOME_DETAIL) requestId.current = null;
+      // A 503 counts only when it is the server's own "push not configured" (an edge
+      // 503 during a restart could follow a delivery).
+      const refused = [400, 401, 403, 404, 422].includes(status) || (status === 503 && detail === "fcm_not_configured");
+      if (refused || detail === UNKNOWN_OUTCOME_DETAIL) requestId.current = null;
       if (status === 404) {
         toast.error("No phone is registered yet. Sign in on the EquineSync app on your phone first, then try again.");
       } else {

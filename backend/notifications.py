@@ -1532,10 +1532,13 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "token_hash": token_doc.get("token_hash_short"),
             "message": PUSH_PROOF_BODY,
         }
-        # Settle before any bookkeeping can fail: accepted replays on retry; a refusal
-        # (Google answered, nothing delivered) may be sent again.
-        await _settle_push_proof(claim, "sent" if result.get("provider_ok") else "failed",
-                                 answer if result.get("provider_ok") else None)
+        # Settle before any bookkeeping can fail: accepted replays on retry; a 4xx
+        # refusal (nothing delivered) may be sent again; a 5xx may follow a delivery
+        # behind Google's front end, so it is unknown.
+        if result.get("provider_ok"):
+            await _settle_push_proof(claim, "sent", answer)
+        else:
+            await _settle_push_proof(claim, "unknown" if (result.get("http_status") or 500) >= 500 else "failed")
         record.update({k: v for k, v in result.items() if k != "provider"})
         await db[PUSH_SEND_COLLECTION].insert_one(record)
         await _audit_push_proof(user, record, outcome="success" if result.get("provider_ok") else "failure",
@@ -1634,10 +1637,10 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         if not request_id or not await _claim_index_ready():
             # No id, or no unique index to make a claim safe: send as before, write no claim.
             return await _send_proof(user, token_doc)
-        replay = await _claim_push_proof(user["id"], request_id)
+        replay, lease = await _claim_push_proof(user["id"], request_id)
         if replay is not None:
             return replay
-        claim = (user["id"], request_id)
+        claim = (user["id"], request_id, lease)
         try:
             result = await _send_proof(user, token_doc, claim)
         except BaseException:
@@ -1676,40 +1679,54 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         change = {"state": state, "updated_at": _iso(_now())}
         if result is not None:
             change["result"] = result
+        # Only this request's own claim (its lease), and only while still "sending".
         await db[PUSH_PROOF_REQUEST_COLLECTION].update_one(
-            {"user_id": claim[0], "request_id": claim[1], "state": "sending"}, {"$set": change},
+            {"user_id": claim[0], "request_id": claim[1], "lease": claim[2], "state": "sending"}, {"$set": change},
         )
 
-    async def _claim_push_proof(user_id: str, request_id: str) -> Optional[dict]:
+    async def _claim_push_proof(user_id: str, request_id: str) -> tuple:
         """Claim this request id for one send, or answer from the earlier one.
 
+        Returns (replay, lease): the earlier result to hand back, or the lease of
+        a fresh claim this request now holds.
+
         Sent: the earlier result comes back with ``replayed`` and nothing is sent.
-        Unknown (the provider call failed mid-request, so the phone may have it):
-        409 PUSH_PROOF_UNKNOWN_DETAIL and nothing is sent; the card starts a new id.
-        Failed (refused before any provider call, or refused by the provider; the
-        senders mark it), or a send left mid-way longer
-        than PUSH_PROOF_STALE_CLAIM (the worker died): this request takes the
-        claim and sends again. Still being sent: 409, and the card keeps the id."""
+        Unknown (the provider call failed mid-request, answered 5xx, or a claim
+        was left "sending" longer than PUSH_PROOF_STALE_CLAIM, so the phone may
+        have it): 409 PUSH_PROOF_UNKNOWN_DETAIL and nothing is sent; the card
+        starts a new id. Failed (refused before any provider call, or a provider
+        4xx or ticket error; the senders mark it): this request retakes the claim
+        and sends again. Still being sent: 409, and the card keeps the id."""
         claims = db[PUSH_PROOF_REQUEST_COLLECTION]
         now = _now()
+        lease = _new_id()
         try:
             await claims.insert_one({"user_id": user_id, "request_id": request_id, "state": "sending",
-                                     "claimed_at": _iso(now), "claimed_at_dt": now})
-            return None
+                                     "lease": lease, "claimed_at": _iso(now), "claimed_at_dt": now})
+            return None, lease
         except DuplicateKeyError:
             pass
         claim = await claims.find_one({"user_id": user_id, "request_id": request_id}) or {}
         if claim.get("state") == "sent" and isinstance(claim.get("result"), dict):
-            return {**claim["result"], "replayed": True}
+            return {**claim["result"], "replayed": True}, None
         if claim.get("state") == "unknown":
             raise HTTPException(409, PUSH_PROOF_UNKNOWN_DETAIL)
-        retake = {"user_id": user_id, "request_id": request_id,
-                  "$or": [{"state": "failed"},
-                          {"state": "sending", "claimed_at_dt": {"$lt": now - PUSH_PROOF_STALE_CLAIM}}]}
-        taken = await claims.update_one(retake, {"$set": {"state": "sending", "claimed_at": _iso(now), "claimed_at_dt": now}})
+        # A send left mid-way past the window (worker killed, a stalled call) may
+        # have reached the phone: record it unknown rather than send again.
+        stale = await claims.update_one(
+            {"user_id": user_id, "request_id": request_id, "state": "sending",
+             "claimed_at_dt": {"$lt": now - PUSH_PROOF_STALE_CLAIM}},
+            {"$set": {"state": "unknown", "updated_at": _iso(now)}},
+        )
+        if getattr(stale, "modified_count", 0):
+            raise HTTPException(409, PUSH_PROOF_UNKNOWN_DETAIL)
+        taken = await claims.update_one(
+            {"user_id": user_id, "request_id": request_id, "state": "failed"},
+            {"$set": {"state": "sending", "lease": lease, "claimed_at": _iso(now), "claimed_at_dt": now}},
+        )
         if not getattr(taken, "modified_count", 0):
             raise HTTPException(409, "This proof notification is already being sent. Try again in a moment.")
-        return None
+        return None, lease
 
     async def _send_proof(user: dict, token_doc: dict, claim: Optional[tuple] = None) -> dict:
         if token_doc.get("provider") == fcm_push.PROVIDER:
@@ -1761,9 +1778,13 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "token_hash": token_doc.get("token_hash_short") or _redact_token_hash(token_doc["expo_push_token"]),
             "message": PUSH_PROOF_BODY,
         }
-        # Settle before any bookkeeping can fail: accepted replays on retry; a refusal
-        # (Expo answered, nothing accepted) may be sent again.
-        await _settle_push_proof(claim, "sent" if provider_ok else "failed", answer if provider_ok else None)
+        # Settle before any bookkeeping can fail: accepted replays on retry; a 4xx or a
+        # ticket error (nothing accepted) may be sent again; a 5xx may follow an
+        # acceptance behind Expo's front end, so it is unknown.
+        if provider_ok:
+            await _settle_push_proof(claim, "sent", answer)
+        else:
+            await _settle_push_proof(claim, "unknown" if response.status_code >= 500 else "failed")
         record.update(
             {
                 "http_status": response.status_code,

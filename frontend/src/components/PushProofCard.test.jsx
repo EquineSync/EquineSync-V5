@@ -90,3 +90,17 @@ test("when the server says the earlier send may have arrived, the next click is 
   expect(ids[2]).not.toBe(ids[1]);
   expect(toast.error).toHaveBeenCalledWith(unknown);
 });
+
+test("a 503 that is not the server's own 'push not configured' keeps the request id", async () => {
+  api.post
+    .mockRejectedValueOnce({ response: { status: 503, data: "Service Unavailable" } })
+    .mockResolvedValueOnce({ data: { ok: true, provider: "fcm", token_hash: "abcdef123456", replayed: true } });
+  render(<PushProofCard />);
+  for (let i = 0; i < 2; i += 1) {
+    await userEvent.click(screen.getByTestId("push-proof-send"));
+    await waitFor(() => expect(api.post).toHaveBeenCalledTimes(i + 1));
+    await waitFor(() => expect(screen.getByTestId("push-proof-send")).not.toBeDisabled());
+  }
+  const ids = sentIds();
+  expect(ids[0]).toBe(ids[1]);
+});

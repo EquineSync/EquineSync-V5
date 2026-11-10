@@ -120,7 +120,7 @@ def test_a_new_request_id_is_a_new_send(world):
 
 def test_a_failed_send_may_be_retried_with_its_id(world):
     db, client, sends, answers = world
-    answers.append({"provider": "fcm", "http_status": 500, "provider_ok": False, "provider_response_shape": "json"})
+    answers.append({"provider": "fcm", "http_status": 400, "provider_ok": False, "provider_response_shape": "json"})
     failed = client.post(SEND, json={"request_id": "req-0003-abcd"})
     assert failed.status_code == 502
     assert _claims(db)[0]["state"] == "failed"
@@ -140,14 +140,16 @@ def test_an_id_still_being_sent_answers_409_and_sends_nothing(world):
     assert sends == [] and _claims(db)[0]["state"] == "sending"
 
 
-def test_a_send_left_mid_way_by_a_dead_worker_is_retaken_after_the_stale_window(world):
+def test_a_send_left_mid_way_past_the_stale_window_is_unknown_and_is_not_sent_again(world):
+    """A worker killed after the provider accepted, or a call stalled for minutes:
+    the phone may have it, so a retry is told so and nothing is sent (round 3 review)."""
     db, client, sends, _ = world
     then = notifications._now() - notifications.PUSH_PROOF_STALE_CLAIM - timedelta(seconds=5)
     _claims(db).append({"user_id": MANAGER["id"], "request_id": "req-0005-abcd", "state": "sending",
-                        "claimed_at": then.isoformat(), "claimed_at_dt": then})
+                        "lease": "old-lease", "claimed_at": then.isoformat(), "claimed_at_dt": then})
     r = client.post(SEND, json={"request_id": "req-0005-abcd"})
-    assert r.status_code == 200, r.text
-    assert len(sends) == 1 and _claims(db)[0]["state"] == "sent"
+    assert r.status_code == 409 and r.json()["detail"] == PUSH_PROOF_UNKNOWN_DETAIL
+    assert sends == [] and _claims(db)[0]["state"] == "unknown"
 
 
 def test_request_ids_belong_to_one_person(world):
@@ -388,3 +390,46 @@ def test_a_refusal_before_any_provider_call_is_failed_and_may_be_sent_once_fixed
     monkeypatch.setenv("FCM_PROJECT_ID", "equinesync-pilot")
     assert client.post(SEND, json={"request_id": "req-0403-abcd"}).status_code == 200
     assert len(sends) == 1
+
+
+# Round 3 review: a provider 5xx may follow a delivery; claims carry a lease.
+
+def test_an_fcm_5xx_is_unknown_and_a_retry_sends_nothing(world):
+    db, client, sends, answers = world
+    answers.append({"provider": "fcm", "http_status": 503, "provider_ok": False, "provider_response_shape": "json"})
+    assert client.post(SEND, json={"request_id": "req-0501-abcd"}).status_code == 502
+    assert _claims(db)[0]["state"] == "unknown"
+    retry = client.post(SEND, json={"request_id": "req-0501-abcd"})
+    assert retry.status_code == 409 and retry.json()["detail"] == PUSH_PROOF_UNKNOWN_DETAIL
+    assert len(sends) == 1
+
+
+def test_an_expo_5xx_is_unknown_but_its_4xx_is_failed(monkeypatch):
+    db, client, sends = _expo_world(monkeypatch, lambda: _FakeExpoResponse(status_code=504, payload={}))
+    assert client.post(SEND, json={"request_id": "req-0502-abcd"}).status_code == 502
+    assert _claims(db)[0]["state"] == "unknown"
+    assert client.post(SEND, json={"request_id": "req-0502-abcd"}).status_code == 409 and len(sends) == 1
+
+    refused, client2, _ = _expo_world(monkeypatch, lambda: _FakeExpoResponse(status_code=400, payload={}))
+    assert client2.post(SEND, json={"request_id": "req-0503-abcd"}).status_code == 502
+    assert _claims(refused)[0]["state"] == "failed"
+
+
+class _RetakenMidway(_Claims):
+    """Another request retakes the claim the moment this one marks it failed."""
+
+    async def update_one(self, query, update, upsert=False):
+        result = await super().update_one(query, update, upsert)
+        if update.get("$set", {}).get("state") == "failed" and result.modified_count:
+            self.rows[0].update({"state": "sending", "lease": "other-request"})
+        return result
+
+
+def test_a_request_never_settles_a_claim_another_request_has_retaken(world):
+    db, _, sends, answers = world
+    db._colls[PUSH_PROOF_REQUEST_COLLECTION] = _RetakenMidway()
+    answers.append({"provider": "fcm", "http_status": 400, "provider_ok": False, "provider_response_shape": "json"})
+    client = _lenient(db)
+    assert client.post(SEND, json={"request_id": "req-0504-abcd"}).status_code == 502
+    # This request's catch-all ran after the retake; it must not touch the other request's claim.
+    assert _claims(db)[0]["state"] == "sending" and _claims(db)[0]["lease"] == "other-request"
