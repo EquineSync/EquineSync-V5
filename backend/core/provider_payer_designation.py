@@ -169,7 +169,8 @@ async def decided_horses(db, user, barn_id: Optional[str]) -> List[Dict[str, Any
     """With C98 on, the barn's horses this person may designate a payer for (``decides_for_horse``); off, none.
     Candidates come from the owner side's own paths, read as widely as the rule (named on the horse; on an owner
     record the horse names, in any barn; a minor owner's guardian), and each candidate is then decided by the rule
-    itself, so the search costs the person's own horses, not the barn's."""
+    itself, so the search costs the person's own horses, not the barn's. A horse whose owner_id is this person is
+    left out: both callers already read those by owner_id, and deciding it again only costs queries."""
     uid = user.get('id')
     if not co_owners_decide() or not uid or not barn_id:
         return []
@@ -183,16 +184,20 @@ async def decided_horses(db, user, barn_id: Optional[str]) -> List[Dict[str, Any
     if guarded:
         clauses.append({'id': {'$in': guarded}})
     horses = await db.horses.find({'barn_id': barn_id, '$or': clauses}, {'_id': 0}).to_list(length=None)
-    return [h for h in horses if h.get('owner_id') and await decides_for_horse(db, user, h)]
+    return [h for h in horses if h.get('owner_id') and h['owner_id'] != uid and await decides_for_horse(db, user, h)]
 
 
-async def _owner_side_of_invoice(db, user, invoice: Dict[str, Any]) -> bool:
+async def _owner_side_of_invoice(db, user, invoice: Dict[str, Any], decided: Optional[set] = None) -> bool:
     """The invoice's owner; with C98 on, also anyone who decides for its horse while the horse is still that
-    owner's (an invoice issued before a sale, or before owner_id moved, stays with the owner it was issued to)."""
+    owner's (an invoice issued before a sale, or before owner_id moved, stays with the owner it was issued to).
+    ``decided``: the (horse id, owner id) pairs a list already decided for this person (``decided_horses``), so a
+    list decides each horse once, not once per invoice."""
     if user.get('id') and user.get('id') == invoice.get('owner_id'):
         return True
     if not co_owners_decide() or not invoice.get('horse_id') or not invoice.get('owner_id'):
         return False
+    if decided is not None:
+        return (invoice['horse_id'], invoice['owner_id']) in decided
     horse = await db.horses.find_one({'id': invoice['horse_id'], 'barn_id': invoice.get('barn_id')}, {'_id': 0})
     return bool(horse) and horse.get('owner_id') == invoice['owner_id'] and await decides_for_horse(db, user, horse)
 
@@ -226,7 +231,8 @@ async def _is_payer(db, user, basis: Dict[str, Any]) -> bool:
     return await acts_for_payer(db, user, basis['payer_kind'], basis['payer_id'])
 
 
-async def provider_invoice_access(db, user, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def provider_invoice_access(db, user, invoice: Dict[str, Any], *,
+                                  decided: Optional[set] = None) -> Optional[Dict[str, Any]]:
     """What this person may do with a provider invoice now; None is no access.
     The issuing provider's own access is decided by the provider routes."""
     if (not invoice or invoice.get('status') == 'draft' or invoice.get('barn_id') != resolve_barn_id(user)
@@ -236,7 +242,7 @@ async def provider_invoice_access(db, user, invoice: Dict[str, Any]) -> Optional
     view = {**{k: basis[k] for k in ('basis', 'payer_kind', 'payer_id', 'payer_name')}, 'basis_ref': basis_ref(basis)}
     if await _is_payer(db, user, basis):
         return {**view, 'access': 'payer', 'can_pay': True}
-    if await _owner_side_of_invoice(db, user, invoice) and await owner_may_act(db, user):
+    if await _owner_side_of_invoice(db, user, invoice, decided) and await owner_may_act(db, user):
         # The owner keeps the welfare view and sees who pays, without checkout; with C98 on, so does each owner
         # who may choose that payer (a co-owner, an owner record's people, a minor owner's guardian).
         return {**view, 'access': 'owner_view', 'can_pay': False}
@@ -262,17 +268,20 @@ async def visible_provider_invoices(db, user, extra_query: Optional[Dict[str, An
         return []
     barn_id = resolve_barn_id(user)
     who = [{'owner_id': user.get('id')}]
+    decided: Optional[set] = None
     if enabled():
         who.append({'payer_kind': 'user', 'payer_id': user.get('id')})
         if user.get('role') in FACILITY_PAYER_ROLES:
             who.append({'payer_kind': 'facility', 'payer_id': barn_id})
-        # C98: the horses this person decides for, each pinned to its current owner (never a previous owner's).
-        who += [{'horse_id': h['id'], 'owner_id': h['owner_id']} for h in await decided_horses(db, user, barn_id)]
+        # C98: the horses this person decides for, each pinned to its current owner (never a previous owner's),
+        # decided once here and handed to each row's access check.
+        decided = {(h['id'], h['owner_id']) for h in await decided_horses(db, user, barn_id)}
+        who += [{'horse_id': hid, 'owner_id': oid} for hid, oid in sorted(decided)]
     query = {'$and': [extra_query or {}, {'barn_id': barn_id, 'status': {'$ne': 'draft'}, '$or': who}]}
     rows = await db.provider_invoices.find(query, {'_id': 0}).sort('created_at', -1).to_list(length=None)
     visible = []
     for row in rows:
-        access = await provider_invoice_access(db, user, row)
+        access = await provider_invoice_access(db, user, row, decided=decided)
         if access:
             visible.append({**row, 'payer_access': access})
     return visible

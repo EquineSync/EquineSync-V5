@@ -449,3 +449,44 @@ def test_owner_record_in_another_barn_counts_and_an_account_link_does_not(monkey
         assert (await c.post(BASE, json=terms())).status_code == 200  # and designates from that record
         assert [r['horse_id'] for r in (await c.get(BASE)).json()] == ['horse']
     asyncio.run(scenario(check, monkeypatch))
+
+
+def test_other_owner_record_links_and_a_guardian_through_a_minors_record(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        # The record linked by linked_user_id and named as the primary owner; the minor owns through their own record.
+        await db.owners.update_one({'id': 'owner-record'}, {'$unset': {'user_ids': ''}, '$set': {'linked_user_id': 'recowner'}})
+        await db.owners.insert_one({'id': 'kid-record', 'barn_id': 'barn', 'user_ids': ['kid']})
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'primary_owner_id': 'owner-record',
+                                                              'secondary_owner_ids': ['coowner', 'kid-record']}})
+        _, inv = await issue(db, actors)
+        for who in ('recowner', 'guardian'):
+            assert (await access(db, actors, who, inv))['access'] == 'owner_view', who
+            assert await _mine(c, actor, actors[who]) == ['pinv_1'], who
+            actor['value'] = actors[who]
+            assert [r['horse_id'] for r in (await c.get(BASE)).json()] == [], who  # nothing designated yet
+        actor['value'] = actors['guardian']
+        made = await c.post(BASE, json=terms())
+        assert made.status_code == 200, made.text
+        actor['value'] = actors['recowner']
+        assert [r['id'] for r in (await c.get(BASE)).json()] == [made.json()['id']]
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_list_decides_each_horse_once_and_never_the_owners_own(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        for n in range(3):
+            await issue(db, actors, f'pinv_{n}')
+        real, calls = ppd.decides_for_horse, []
+
+        async def counted(db_, user, horse):
+            calls.append((user['id'], horse['id']))
+            return await real(db_, user, horse)
+        monkeypatch.setattr(ppd, 'decides_for_horse', counted)
+        assert sorted(await _mine(c, actor, actors['coowner'])) == ['pinv_0', 'pinv_1', 'pinv_2']
+        assert calls == [('coowner', 'horse')]  # once for the horse, not once per invoice
+        calls.clear()
+        assert sorted(await _mine(c, actor, actors['owner'])) == ['pinv_0', 'pinv_1', 'pinv_2']
+        assert calls == []  # the owner reads by owner_id; their own horse isn't decided again
+    asyncio.run(scenario(check, monkeypatch))
