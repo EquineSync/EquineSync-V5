@@ -267,7 +267,10 @@ def _correct(db, completion_id, outcome, *, who="dw_manager", role="barn_manager
                                                   ("refused", {"reason": "spat out"}, "done"),
                                                   ("skipped", {"reason": "not given"}, "partial"),
                                                   ("done", {"amount": "2 g"}, "partial"),
-                                                  ("partial", {"amount": "1 g", "reason": "spat some"}, "done")])
+                                                  ("partial", {"amount": "1 g", "reason": "spat some"}, "done"),
+                                                  ("issue", {"amount": "4 g", "reason": "twice"}, "done"),
+                                                  ("issue", {"amount": "4 g", "reason": "twice"}, "partial"),
+                                                  ("refused", {"reason": "spat out"}, "issue")])
 def test_a_correction_never_adds_or_strands_an_amount(client, world, before, payload, after):
     db, people = world
     _task(db)
@@ -279,7 +282,7 @@ def test_a_correction_never_adds_or_strands_an_amount(client, world, before, pay
 
 
 @pytest.mark.parametrize("before,payload,after", [("refused", {"reason": "spat out"}, "skipped"),
-                                                  ("issue", {"amount": "4 g", "reason": "twice"}, "done")])
+                                                  ("skipped", {"reason": "not given"}, "refused")])
 def test_a_correction_within_the_same_amount_rule_stands(client, world, before, payload, after):
     db, people = world
     _task(db)
@@ -287,6 +290,14 @@ def test_a_correction_within_the_same_amount_rule_stands(client, world, before, 
     told_before = _notices(db)   # an error recorded at first has told them already
     _correct(db, made.json()["completion"]["id"], after)
     assert _live(db)[0]["outcome"] == after and _notices(db) == told_before   # the correction tells no one more
+
+
+def test_a_partial_dose_found_to_be_an_error_is_corrected_and_tells_them(client, world):
+    db, people = world
+    _task(db)
+    made = _complete(client, people["groom"], outcome="partial", payload_actual={"amount": "1 g"}, notes="spat some")
+    _correct(db, made.json()["completion"]["id"], "issue")
+    assert _live(db)[0]["outcome"] == "issue" and len(_notices(db)) == 3
 
 
 def test_a_dose_corrected_to_an_error_tells_the_people_c58_names(client, world):
