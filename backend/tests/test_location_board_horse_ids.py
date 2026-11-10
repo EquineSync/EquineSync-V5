@@ -65,11 +65,11 @@ def test_without_the_switch_an_owner_never_sees_a_same_named_horse(client, db):
     stall(client, "B1", "Star")  # two horses go by "Star" now: tied to neither
     db.stall_assignments.insert_one({"id": "row_old", "barn_id": BARN, "data": {"stall_id": "C1", "horse_name": "Star", "status": "occupied"}})
     stall(client, "D1", "Comet")
-    assert db.stall_assignments.find_one({"data.stall_id": "A1"})["horse_id"] == "star_a"
-    assert db.stall_assignments.find_one({"data.stall_id": "B1"})["horse_id"] is None
     assert stalls_seen(client, "own_a") == ["A1"]  # before: A1, B1 and C1, matched by name
     assert stalls_seen(client, "own_b") == []  # before: all three; B1 and C1 may be Star B's, but nothing says so
     assert stalls_seen(client, "own_c") == ["D1"]
+    assert db.stall_assignments.find_one({"data.stall_id": "A1"})["horse_id"] == "star_a"
+    assert db.stall_assignments.find_one({"data.stall_id": "B1"})["horse_id"] is None
     client.post(f"{PASTURES}/records", headers=h(), json={"data": {"pasture": "North", "horse_names": "Star, Comet", "status": "active"}})
     seen = {o: [p["horse_names"] for p in board(client, o, "horse_owner")["pastures"]] for o in ("own_a", "own_b", "own_c")}
     assert seen == {"own_a": [], "own_b": [], "own_c": [["Comet"]]}
