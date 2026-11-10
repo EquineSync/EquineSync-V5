@@ -222,13 +222,24 @@ async def owner_side_stamp(db, user: Dict[str, Any], horse: Dict[str, Any], view
 
 async def view_context(db, horse: Dict[str, Any]) -> Dict[str, Any]:
     """What ``view`` needs, worked out once per request: the horse's owners now, and a cache of minor checks."""
-    return {"people": await owner_side_people(db, horse), "minor": {}}
+    return {"people": await owner_side_people(db, horse), "minor": {}, "deciders": None}
 
 
-def _earlier(row: Dict[str, Any], people: Set[str], act: str, actor_field: str) -> bool:
+async def _current_deciders(db, horse: Dict[str, Any], ctx: Dict[str, Any]) -> Set[str]:
+    """Who decides for the horse now: its owners, and a minor owner's verified guardians with the minor they act for
+    (provider_dormancy.deciders, as the ledger reads it). Worked out once, and only when a row needs it."""
+    if ctx["deciders"] is None:
+        from core.provider_dormancy import deciders
+        decide = await deciders(db, horse)
+        ctx["deciders"] = ctx["people"] | set(decide) | {v for v in decide.values() if v}
+    return ctx["deciders"]
+
+
+async def _earlier(db, horse: Dict[str, Any], row: Dict[str, Any], ctx: Dict[str, Any], act: str, actor_field: str) -> bool:
+    people = ctx["people"]
     actor = row.get(actor_field)
-    if isinstance(actor, str) and actor in people:
-        return False
+    if isinstance(actor, str) and (actor in people or actor in await _current_deciders(db, horse, ctx)):
+        return False   # the actor still decides for the horse: an owner, or a current minor owner's guardian
     stamped = row.get(f"{act}_owner_side_ids")
     if isinstance(stamped, list):
         return not (set(stamped) & people)
@@ -256,9 +267,9 @@ async def view(db, horse: Dict[str, Any], row: Dict[str, Any], ctx: Optional[Dic
     ctx = ctx or await view_context(db, horse)
     out = safe_document(row)
     out["filed_by_previous_owner"] = (row.get("uploaded_by_role") == VIEWER_OWNER
-                                      and _earlier(row, ctx["people"], "filed", "uploaded_by_user_id"))
+                                      and await _earlier(db, horse, row, ctx, "filed", "uploaded_by_user_id"))
     out["revoked_by_previous_owner"] = (row.get("revoked_by_role") == VIEWER_OWNER
-                                        and _earlier(row, ctx["people"], "revoked", "revoked_by_user_id"))
+                                        and await _earlier(db, horse, row, ctx, "revoked", "revoked_by_user_id"))
     if out["filed_by_previous_owner"] and await _name_withheld(db, horse, row, "filed", "uploaded_by_user_id", ctx):
         out["uploaded_by_name"] = None
     if out["revoked_by_previous_owner"] and await _name_withheld(db, horse, row, "revoked", "revoked_by_user_id", ctx):

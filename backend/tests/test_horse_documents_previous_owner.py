@@ -230,3 +230,27 @@ def test_an_older_guardian_filing_for_a_minor_co_owner_keeps_the_name_from_the_b
     listed = _listed(client, sale["buyer"], hid)
     assert next(d for d in listed.json()["items"] if d["id"] == filed["id"])["uploaded_by_name"] is None
     assert "Gail Guardian" not in listed.text
+
+
+def test_a_current_guardians_older_revocation_is_theirs(client, sale):
+    """Third-look finding: the horse is sold to a minor; the minor's guardian, who decides for the horse now, revoked
+    the seller's document before the stamp existed. It is the guardian's own act, with their name."""
+    db, hid = sale["db"], sale["hid"]
+    filed = _upload(client, sale["owner"], hid)
+    minor = _signup(client)
+    _place(db, minor["user"]["id"], sale["bid"], "horse_owner", minor_status="minor_13_to_17")
+    gail = _signup(client, "parent")
+    _place(db, gail["user"]["id"], sale["bid"], "parent", full_name="Gail Guardian")
+    db.student_profiles.insert_one({"id": "s_buyer_minor", "barn_id": sale["bid"], "minor_status": "minor_13_to_17",
+                                    "user_id": minor["user"]["id"]})
+    db.guardian_links.insert_one({"id": "gl_buyer_minor", "barn_id": sale["bid"], "guardian_user_id": gail["user"]["id"],
+                                  "student_profile_id": "s_buyer_minor", "status": "active", "authority_scopes": ["CARE"]})
+    _sell(db, hid, minor["user"]["id"])
+    gail_headers = {"Authorization": f"Bearer {gail['token']}"}
+    revoke = client.post(f"/api/horses/{hid}/documents/{filed['id']}/revoke", json={"reason": "Out of date"},
+                         headers=gail_headers)
+    assert revoke.status_code == 200, revoke.text
+    db.horse_documents.update_one({"id": filed["id"]}, {"$unset": {"revoked_owner_side_ids": "",
+                                                                  "revoked_name_withheld_later": ""}})
+    gone = _doc(client, gail_headers, hid, filed["id"], "history")
+    assert gone["revoked_by_previous_owner"] is False and gone["revoked_by_name"] == "Gail Guardian"

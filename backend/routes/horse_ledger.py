@@ -2593,7 +2593,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             .sort("completed_at", -1).to_list(cap)
         from core.care_provider_visits import public_facts as _visit_facts, shared_words as _visit_words
         from core.horse_documents import owner_side_people as _owner_people
-        from core.provider_dormancy import _deciders
+        from core.provider_dormancy import deciders as _deciders
         # FD11: whoever decides for the horse now (its owners, a record's people and adult account holder, a minor's
         # guardians and the minor they act for), so only a release by someone who no longer does reads as a previous owner's
         _current_owners: set = set()
