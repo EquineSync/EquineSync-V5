@@ -46,10 +46,11 @@ async def may_bill_barn(db, user: Optional[Dict[str, Any]], barn_id: Optional[st
         return barn.get("owner_user_id") == user.get("id")
     if role_of(user) in BARN_MANAGEMENT_ROLES and user.get("barn_id") == barn_id:
         return True
-    membership = await db.account_memberships.find_one(
-        {"user_id": user.get("id"), "membership_status": "active", "role": {"$in": sorted(BARN_MANAGEMENT_ROLES)},
-         "$or": [{"barn_id": barn_id}, {"account_id": barn_id}]}, {"_id": 1})
-    return bool(membership)
+    # Otherwise as the read path places them (core/barn_members): at their home barn their home role decides, at
+    # another barn their first active row there, so a corrected row doesn't count at its old barn and a person
+    # acting there by a groom row doesn't pass on a later manager row.
+    from core.barn_members import members
+    return bool(user.get("id")) and user["id"] in await members(db, barn_id, BARN_MANAGEMENT_ROLES, only=[user["id"]])
 
 
 async def billing_barn_for(db, barn_id: Optional[str], owner_user_id: Optional[str]) -> Optional[str]:

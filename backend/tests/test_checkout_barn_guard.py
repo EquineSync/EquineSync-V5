@@ -97,7 +97,7 @@ def test_paid_personal_plans_bill_the_buyers_own_workspace():
         assert not await billing_workspace.may_bill_barn(db, trainer, FACILITY)
         assert await billing_workspace.may_bill_barn(db, manager, FACILITY)
         await db.account_memberships.insert_one({"user_id": "u_trainer", "barn_id": "barn_other", "role": "barn_manager",
-                                                 "membership_status": "active"})
+                                                 "account_type": "facility", "membership_status": "active"})
         assert await billing_workspace.may_bill_barn(db, trainer, "barn_other")  # manages a second barn
     _scenario(check)
 
@@ -275,4 +275,31 @@ def test_second_review_holes_are_closed(monkeypatch):
         report = await inv.inventory(db)
         quiet = [f for f in report["findings"] if f["barn_id"] == "barn_quiet"]
         assert quiet and quiet[0]["stripe_customer_from_non_manager"]["owner_user_id"] == "u_trainer"
+    _scenario(check)
+
+
+def test_a_second_barn_bills_only_as_the_read_path_places_the_person():
+    """Facilities' 4 Nov assessment: a corrected row (barn_id NEW, stale account_id OLD) made may_bill_barn true at
+    OLD, and a person acting at a barn by a groom row passed on a later manager row. core/barn_members decides now."""
+    async def check(c, db, people, actor):
+        trainer = people["trainer"]
+        await db.account_memberships.insert_many([
+            {"user_id": "u_trainer", "barn_id": "barn_new", "account_id": "barn_old", "role": "barn_manager",
+             "account_type": "facility", "membership_status": "active"},
+            {"user_id": "u_trainer", "barn_id": "barn_two", "role": "groom",
+             "account_type": "facility", "membership_status": "active"},
+            {"user_id": "u_trainer", "barn_id": "barn_two", "role": "barn_manager",
+             "account_type": "facility", "membership_status": "active"},
+            {"user_id": "u_trainer", "barn_id": "barn_paused", "role": "barn_manager", "role_status": "suspended",
+             "account_type": "facility", "membership_status": "active"},
+        ])
+        assert await billing_workspace.may_bill_barn(db, trainer, "barn_new")
+        assert not await billing_workspace.may_bill_barn(db, trainer, "barn_old")  # the corrected row's old barn
+        assert not await billing_workspace.may_bill_barn(db, trainer, "barn_two")  # acts there as groom (first row)
+        assert not await billing_workspace.may_bill_barn(db, trainer, "barn_paused")
+        await db.users.update_one({"id": "u_trainer"}, {"$set": {"account_status": "closed"}})
+        assert not await billing_workspace.may_bill_barn(db, trainer, "barn_new")  # a closed account bills nothing
+        # Webhooks resolve the barn the same way: a session opened at OLD bills the buyer's own workspace now.
+        assert await billing_workspace.billing_barn_for(db, "barn_old", "u_trainer") == \
+            billing_workspace.personal_workspace_id(trainer)
     _scenario(check)
