@@ -148,6 +148,7 @@ async def _in_force(db, row: Dict[str, Any], horse: Dict[str, Any], today: str) 
         if row.get("state") != ACTIVE or _spent(row, today):
             return False
     return (await _grantee_here(db, horse["barn_id"], row.get("trainer_user_id"))
+            and row.get("trainer_user_id") not in await lead_trainers(db, horse, today)   # now leads it: their own
             and await _granter_stands(db, row, horse, today))
 
 

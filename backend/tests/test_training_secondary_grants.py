@@ -286,6 +286,23 @@ def test_a_grant_ending_today_still_marks_todays_session(client, db, lead):
     assert _marked(db, ok(_log(client))) == made["id"]
 
 
+def test_a_grantee_who_becomes_a_manager_stops_counting(client, db, lead):
+    made = ok(_give(client))
+    db.users.update_one({"id": "trainer_2"}, {"$set": {"role": "barn_manager"}})
+    assert ok(_list(client))["items"][0]["in_force"] is False
+    assert _grant(db, made["id"])["state"] == "active"   # not ended: a trainer again, it counts again
+
+
+def test_a_grantee_who_comes_to_lead_the_horse_stops_counting(client, db, lead):
+    # Their sessions are now the lead's own, not a specialist's: the case giving one refuses.
+    made = ok(_give(client))
+    db.training_enrollments.insert_one({"id": "ten_t2", "barn_id": "barn_tp", "horse_id": "h1", "program_id": "prog_t2",
+                                        "trainer_user_id": "trainer_2", "state": "accepted", "live_key": "live",
+                                        "effective_from": "2026-11-02", "effective_to": None, "version": 1})
+    assert ok(_list(client))["items"][0]["in_force"] is False
+    assert _marked(db, ok(_log(client))) is None and _grant(db, made["id"])["sessions_used"] == 0
+
+
 def test_a_manager_isnt_given_one(client, db, lead):
     # The session log never records a manager's own session as theirs, so their grant could mark nothing.
     refused = _give(client, trainer="manager_tp")
