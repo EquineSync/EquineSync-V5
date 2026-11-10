@@ -203,10 +203,14 @@ def test_document_attach_is_byte_bound_reconciles_lost_receipt_and_sharing_revok
         used=[call.kwargs for call in routes.audit.record.await_args_list if call.kwargs.get('action')=='horse.document.shared_read']
         assert len(used)==1 and used[0]['user'] is None and used[0]['resource_id']==docid and used[0]['barn_id']=='barn'
         assert used[0]['metadata']['shared_by']==actor['id'] and len(used[0]['metadata']['link_id'])==16
-        assert url.rsplit('/',1)[1] not in str(used[0]['metadata'])
+        from core import audit as audit_core
+        token=url.rsplit('/',1)[1]
+        assert token.lower() not in str(audit_core.build_entry(**used[0])).lower()   # the whole stored row (emails are lowercased)
         assert url.rsplit('/',1)[1] not in str(await db.private_document_share_links.find().to_list(10))
         await db.horse_documents.update_one({'id':docid},{'$set':{'status':'revoked'}})
         assert (await c.get(url)).status_code in {404,409}
+        # a refused read is not recorded as a use: the row is written only after every check passes
+        assert sum(call.kwargs.get('action')=='horse.document.shared_read' for call in routes.audit.record.await_args_list)==1
         actor['id']='other';assert (await c.get(f'/api/horses/horse/documents/{docid}/download')).status_code==404
     scenario(run)
 
