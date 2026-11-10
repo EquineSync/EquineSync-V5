@@ -115,6 +115,28 @@ test("one person deciding the second side is told it is a separate decision, and
   expect(screen.getByTestId(`recommendation-accept-${med.id}`)).toBeInTheDocument();   // still its own click
 });
 
+test("a decision in one panel reloads every panel on the page (both sides on the staff horse page)", async () => {
+  const med = byKind(routes.management_after.items, "medication");
+  api.get.mockImplementation((url, config) => Promise.resolve({ data: config?.params?.side === "management"
+    ? routes.management_after : routes.owner_after }));
+  api.post.mockResolvedValue({ data: routes.decided_by_owner });
+  render(<><ProviderRecommendationsPanel horseId={HORSE} side="management" /><ProviderRecommendationsPanel horseId={HORSE} side="owner" /></>);
+  await screen.findByTestId("provider-recommendations-owner");
+  const reads = (side) => api.get.mock.calls.filter(([, config]) => config?.params?.side === side).length;
+  expect([reads("management"), reads("owner")]).toEqual([1, 1]);
+  fireEvent.click(await screen.findByTestId(`recommendation-accept-${med.id}`));
+  await waitFor(() => expect([reads("management"), reads("owner")]).toEqual([2, 2]));
+  expect(document.querySelectorAll("#provider-recommendations-owner, #provider-recommendations-management")).toHaveLength(2);
+});
+
+test("each button says which recommendation it decides", async () => {
+  serve(routes.owner_after);
+  show("owner");
+  const turnout = byKind(owner, "turnout");
+  expect(await screen.findByRole("button", { name: "Accept the Turnout recommendation from Pvs-Vet, Cedar Equine Vets" })).toBe(
+    screen.getByTestId(`recommendation-accept-${turnout.id}`));
+});
+
 test("a refusal says why in the server's words and reloads what is out of date", async () => {
   serve(routes.owner_after);
   api.post.mockRejectedValue(refused(409, "This recommendation has already been decided, withdrawn or combined with another."));

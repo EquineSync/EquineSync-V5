@@ -305,3 +305,17 @@ def test_two_people_accepting_never_reads_as_one(client, isolated_app_database):
     _decide(client, rid, "management", "accept", MANAGER)
     [told] = _notices(db, VET, "provider.recommendation.accepted")
     assert "one person" not in told["summary"]
+
+
+def test_a_co_owner_on_an_owner_record_decides_as_an_owner(client, isolated_app_database):
+    """Someone on an owner record the horse names owns it in their own right: their decision says "owner", never
+    "guardian" (the split decides_as_owner makes)."""
+    db = isolated_app_database
+    _world(db)
+    db.owners.insert_one({"id": "pdr-owner-record", "barn_id": BARN, "name": "Stranger Syndicate", "user_ids": [STRANGER]})
+    db.horses.update_one({"id": "pvs-h2"}, {"$set": {"owner_id": "pdr-owner-record"}})
+    made = _recommend(client, "exercise", horse_id="pvs-h2")
+    assert made.status_code == 201, made.text
+    decided = _decide(client, made.json()["id"], "owner", "accept", STRANGER)
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["owner_decision"]["as_role"] == "owner" and decided.json()["status"] == "accepted"

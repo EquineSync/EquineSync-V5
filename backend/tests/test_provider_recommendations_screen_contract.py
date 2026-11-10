@@ -80,4 +80,6 @@ def test_the_panels_fixture_is_what_the_routes_return(client, isolated_app_datab
 def test_the_panel_is_mounted_for_each_side():
     root = Path(__file__).resolve().parents[2] / "frontend" / "src" / "pages"
     assert 'side="owner"' in (root / "OwnerCareLedger.jsx").read_text()
-    assert 'side="management"' in (root / "HorseProfile.jsx").read_text()
+    staff = (root / "HorseProfile.jsx").read_text()
+    assert 'side="management"' in staff
+    assert 'side="owner"' in staff   # a barn owner or trainer who owns the horse decides as the owner side here

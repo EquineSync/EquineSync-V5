@@ -299,11 +299,15 @@ async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, de
     if side not in needs(row):
         raise HTTPException(404, "Recommendation not found")   # management doesn't read the owner side's kinds
     now = _now()
+    from core import horse_ledger_grants as hlg
     from core.barn_scope import role_of
-    from core.leasee_grants import is_owner_of
-    # The side it was made for (its field) and the role it relied on: an owner or a minor owner's guardian on the owner
-    # side, the barn role on management's (lead, 9 Nov 2026).
-    as_role = ("owner" if is_owner_of(user, horse) else "guardian") if side == OWNER_SIDE else role_of(user)
+    # The side it was made for (its field) and the role it relied on (lead, 9 Nov 2026): on the owner side an owner in
+    # their own right (named on the horse, or on an owner record it names) or else a minor owner's guardian, the same
+    # split decides_as_owner makes; on management's, the barn role.
+    if side == OWNER_SIDE:
+        as_role = "owner" if await hlg.owns_in_own_right(db, user, horse) else "guardian"
+    else:
+        as_role = role_of(user)
     stamp = {"decision": "accepted" if decision == "accept" else "declined", "at": now, "by_user_id": user.get("id"),
              "by_name": user.get("full_name") or user.get("name") or None, "as_role": as_role}
     change: Dict[str, Any] = {f"{side}_decision": stamp, "updated_at": now}

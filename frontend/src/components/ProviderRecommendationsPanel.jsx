@@ -15,6 +15,9 @@ const STATUS = {
 };
 const SIDE_NAME = { owner: "Owner side", management: "Barn management" };
 const MED_FIELDS = ["name", "dosage", "frequency", "route"];
+// One decision changes what both panels on the staff horse page offer (someone on both sides, or the other side now
+// decided), so every panel on the page reloads after any decision.
+export const CHANGED = "provider-recommendations-changed";
 
 // The role each decision relied on, so one person deciding both sides reads as two decisions, never two people.
 const AS_ROLE = { owner: "owner", guardian: "guardian", admin: "barn admin", barn_owner: "barn owner", barn_manager: "barn manager" };
@@ -62,8 +65,8 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onClear })
       )}
       {item.can_decide && !declining && (
         <div className="mt-2 flex gap-2 flex-wrap">
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => onDecide(item, "accept")} data-testid={`recommendation-accept-${item.id}`}>{saving ? "Saving..." : "Accept"}</button>
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDeclining(true); onClear(); }} data-testid={`recommendation-decline-${item.id}`}>Decline</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => onDecide(item, "accept")} aria-label={`Accept the ${item.kind_label} recommendation${by ? ` from ${by}` : ""}`} data-testid={`recommendation-accept-${item.id}`}>{saving ? "Saving..." : "Accept"}</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDeclining(true); onClear(); }} aria-label={`Decline the ${item.kind_label} recommendation${by ? ` from ${by}` : ""}`} data-testid={`recommendation-decline-${item.id}`}>Decline</button>
         </div>
       )}
       {item.can_decide && declining && (
@@ -101,6 +104,11 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
     }
   }, [horseId, side, capture, requestConfig]);
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const again = () => load();
+    window.addEventListener(CHANGED, again);
+    return () => window.removeEventListener(CHANGED, again);
+  }, [load]);
 
   const decide = async (item, decision, explanation) => {
     if (acting) return false;
@@ -111,12 +119,12 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
       await api.post(`/provider-recommendations/${encodeURIComponent(item.id)}/decide`, body, requestConfig);
       if (!current()) return false;
       toast.success(decision === "accept" ? "Accepted." : "Declined. The provider is told.");
-      await load();
+      window.dispatchEvent(new Event(CHANGED));   // this panel and any other on the page
       return true;
     } catch (error) {
       if (!current()) return false;
       setNotice({ id: item.id, text: refusal(error, "That could not be saved. Try again.") });
-      if ([404, 409].includes(error?.response?.status)) await load();   // what the page offered is out of date
+      if ([404, 409].includes(error?.response?.status)) window.dispatchEvent(new Event(CHANGED));   // the page is out of date
       return false;
     } finally {
       if (current()) setActing(null);
@@ -125,7 +133,7 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
 
   if (!items?.length) return null;
   return (
-    <section id="provider-recommendations" data-testid={`provider-recommendations-${side}`} className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20 ${className}`}>
+    <section id={`provider-recommendations-${side}`} data-testid={`provider-recommendations-${side}`} className={`rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 scroll-mt-20 ${className}`}>
       <div className="label-eyebrow mb-2">Recommendations from providers</div>
       {failed && (
         <p className="mb-2 text-[13px] text-equine-clay" data-testid="provider-recommendations-stale">
