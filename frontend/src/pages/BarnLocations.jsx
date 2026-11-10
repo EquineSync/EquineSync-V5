@@ -321,7 +321,7 @@ const SoftEmpty = ({ text }) => (
 // neither, and no owner sees it.
 const NameShared = ({ name, testId }) => (
   <div className="text-[12px] text-equine-clay mt-2" data-testid={testId}>
-    More than one horse in this barn is named {name}, so this row isn't linked to either one and their owners don't see it.
+    More than one horse in this barn is named {name}, so this row isn't linked to any of them and their owners don't see it.
     Use a barn name only one of them goes by.
   </div>
 );

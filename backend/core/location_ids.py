@@ -18,7 +18,9 @@ staff saw the two horses collapse into one location.
 * **Merges.** Stall rows stay on a merged duplicate (horse_merge_registry
   STAYS), so a stored id that names a merged horse is read as the horse it was
   merged into.
-* **Owners** see a row only when its horse is one of theirs, by id.
+* **Owners** see a row only when its horse is one of theirs, by id. A row that
+  resolves to no one horse (a shared or unknown name, no stored id) is shown to
+  no owner.
 * **Staff** see every row; horses are told apart by id, and a name more than one
   horse shares is marked so the screen can say the row is not matched.
 """
@@ -75,8 +77,9 @@ class Index:
         return self.by_typed_name(name)
 
     def stored(self, horse_id: Any, name: Any) -> Optional[str]:
-        """An id the server stored when the row was saved (kept current with the name on every write) is the
-        row's horse, followed through a merge; a row without one is matched by its name."""
+        """An id the server stored when the row was saved (set again when a record edit renames the row or names
+        the horse by id) is the row's horse, followed through a merge; it outranks the name, so a row keeps its
+        horse when the barn later gets a second horse of that name. A row without one is matched by its name."""
         return self.current(horse_id) if horse_id else self.by_typed_name(name)
 
 

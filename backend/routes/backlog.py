@@ -1253,9 +1253,10 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
     not the whole barn). None leaves every horse visible (staff).
 
     ids (FF-18-R003, FACILITY_FEATURES=location_ids): a core.location_ids.Index.
-    Each row's horse is then matched by id, an owner sees the rows whose horse
-    is in visible_horse_ids (never a name another horse of the barn shares),
-    and staff see two horses of the same name apart."""
+    Each row's horse is then matched by id (core.location_ids: a stored id, else
+    a name exactly one current horse goes by), an owner sees the rows whose horse
+    is in visible_horse_ids, a row tied to no one horse is shown to no owner, and
+    staff see two horses of the same name apart."""
     from core import location_ids
 
     def visible(name: Any, hid: Optional[str] = None) -> bool:
@@ -2146,10 +2147,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             fields["horse_ids"] = None  # the switch is off: ids kept earlier can no longer be kept current
         if module_key == "stall-map":
             from core import location_ids
-            renamed = location_ids.key(data.get("horse_name")) != location_ids.key((existing.get("data") or {}).get("horse_name"))
-            if location_ids.enabled() and (renamed or not existing.get("horse_id")):
-                # FF-18-R003: matched again only when the row names another horse or had none yet, so a notes
-                # edit never drops a horse whose name the barn has since given to a second horse.
+            before = existing.get("data") or {}
+            renamed = location_ids.key(data.get("horse_name")) != location_ids.key(before.get("horse_name"))
+            relinked = bool(data.get("horse_id")) and data.get("horse_id") != before.get("horse_id")
+            if location_ids.enabled() and (renamed or relinked or not existing.get("horse_id")):
+                # FF-18-R003: matched again only when the row names another horse, the edit names the horse by id,
+                # or it had none yet, so a notes edit never drops a horse whose name the barn has since given to a
+                # second horse.
                 fields["horse_id"] = await location_ids.stamp_stall(db, existing["barn_id"], data)
             elif renamed and existing.get("horse_id"):
                 fields["horse_id"] = None  # the switch is off: the id kept earlier can no longer be kept current
@@ -2324,7 +2328,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         from core import location_ids
         if location_ids.enabled():
             # FF-18-R003: rows are matched to horses by id, so an owner sees their own horses' rows and never
-            # a row whose name another horse of the barn shares.
+            # a row that can't be tied to one horse (a shared or unknown name with no stored id).
             ids = await location_ids.index(db, barn_id)
             return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
                                            ids=ids, visible_horse_ids=(set(own_ids) & ids.ids) if owner_view else None)

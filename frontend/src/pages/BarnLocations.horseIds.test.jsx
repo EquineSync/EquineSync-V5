@@ -30,7 +30,7 @@ test("two horses of one name are two rows, and an unlinked row says why owners d
   expect(screen.queryByTestId("barn-location-name-shared")).toBeNull();
   const notes = screen.getAllByTestId("barn-location-stall-name-shared");
   expect(notes).toHaveLength(1);
-  expect(notes[0]).toHaveTextContent("More than one horse in this barn is named Star, so this row isn't linked to either one and their owners don't see it.");
+  expect(notes[0]).toHaveTextContent("More than one horse in this barn is named Star, so this row isn't linked to any of them and their owners don't see it.");
   expect(errors.mock.calls.filter(([msg]) => String(msg).includes("same key"))).toEqual([]);
   errors.mockRestore();
 });

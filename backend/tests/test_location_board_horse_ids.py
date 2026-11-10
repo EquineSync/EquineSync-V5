@@ -1,7 +1,8 @@
 """FF-18-R003, the id part (FACILITY_FEATURES=location_ids): the barn location
 board matches each stall and turnout row to a horse by id, so an owner sees
-their own horses' rows and never a row whose name another horse of the barn
-shares, and staff see two horses of the same name apart. Real app and MongoDB."""
+their own horses' rows and never a row that can't be tied to one horse (a
+shared or unknown name with no stored id), and staff see two horses of the
+same name apart. Real app and MongoDB."""
 from __future__ import annotations
 
 import pytest
@@ -63,10 +64,13 @@ def test_without_the_switch_an_owner_is_shown_a_same_named_horse_as_before(clien
     stall(client, "B1", "Star")
     assert stalls_seen(client, "own_a") == ["A1", "B1"]  # unchanged with the switch off: matched by name
     assert "horse_id" not in db.stall_assignments.find_one({"data.stall_id": "A1"})
-    assert "horse_id" not in board(client)["stalls"][0]
+    client.post(f"{PASTURES}/records", headers=h(), json={"data": {"pasture": "North", "horse_names": "Star", "status": "active"}})
+    staff = board(client)
+    assert "horse_id" not in staff["stalls"][0] and "horse_ids" not in staff["pastures"][0]
+    assert "horse_id" not in staff["horse_locations"][0] and "name_shared" not in staff["stalls"][0]
 
 
-def test_an_owner_never_sees_a_row_whose_name_another_horse_shares(client, db, on):
+def test_an_owner_never_sees_an_unlinked_row_whose_name_another_horse_shares(client, db, on):
     horse(db, "star_b", "Star", "own_b")
     for sid in ("A1", "B1"):  # rows saved before the switch, without ids
         db.stall_assignments.insert_one({"id": f"row_{sid}", "barn_id": BARN, "data": {"stall_id": sid, "horse_name": "Star", "status": "occupied"}})
@@ -74,6 +78,10 @@ def test_an_owner_never_sees_a_row_whose_name_another_horse_shares(client, db, o
     staff = board(client)
     assert [(r["stall_id"], r["horse_id"], r.get("name_shared")) for r in staff["stalls"]] == [("A1", None, True), ("B1", None, True)]
     assert [r.get("name_shared") for r in staff["horse_locations"]] == [True]
+    horse(db, "solo", "Solo", "own_a")
+    stall(client, "S1", "Solo")
+    owner_rows = board(client, "own_a", "horse_owner")["stalls"]
+    assert [r["stall_id"] for r in owner_rows] == ["S1"] and "name_shared" not in owner_rows[0]
 
 
 def test_a_row_saved_while_the_name_was_unique_keeps_its_horse(client, db, on):
@@ -103,7 +111,7 @@ def test_an_id_sent_for_another_horse_is_not_taken(client, db, on):
     assert stalls_seen(client, "own_a") == [] and stalls_seen(client, "own_c") == ["C1"]
 
 
-def test_a_barn_name_only_one_horse_has_tells_them_apart_on_turnout_too(client, db, on):
+def test_on_turnout_a_shared_name_is_shown_to_no_owner_and_a_barn_name_is_matched(client, db, on):
     horse(db, "star_b", "Star", "own_b", barn_name="Starry")
     stall(client, "B1", "Starry")
     made = client.post(f"{PASTURES}/records", headers=h(), json={"data": {
@@ -120,9 +128,14 @@ def test_a_merged_duplicate_reads_as_the_horse_it_was_merged_into(client, db, on
     horse(db, "star_dup", "Star Duplicate", "own_b")
     made = stall(client, "D1", "Star Duplicate")
     assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] == "star_dup"
+    horse(db, "star_dup2", "Star Copy", "own_b")
+    stall(client, "D2", "Star Copy")
     db.horses.update_one({"id": "star_dup"}, {"$set": {"lifecycle_state": "merged", "merged_into_horse_id": "star_a"}})
-    assert stalls_seen(client, "own_a") == ["D1"]  # stall rows stay on the duplicate (merge registry STAYS)
+    db.horses.update_one({"id": "star_dup2"}, {"$set": {"lifecycle_state": "merged", "merged_into_horse_id": "star_dup"}})
+    assert stalls_seen(client, "own_a") == ["D1", "D2"]  # stall rows stay on the duplicate (merge registry STAYS), two hops too
     assert stalls_seen(client, "own_b") == []
+    db.horses.update_one({"id": "star_a"}, {"$set": {"archived_at": "2026-11-01T00:00:00Z"}})
+    assert stalls_seen(client, "own_a") == []  # a merge target since archived is no one's current horse
 
 
 def test_with_the_switch_off_a_renamed_row_drops_the_id_it_can_no_longer_keep(client, db, monkeypatch, on):
@@ -133,3 +146,36 @@ def test_with_the_switch_off_a_renamed_row_drops_the_id_it_can_no_longer_keep(cl
     assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] is None
     monkeypatch.setenv("FACILITY_FEATURES", "location_ids")
     assert stalls_seen(client, "own_a") == [] and stalls_seen(client, "own_c") == ["A1"]
+
+
+def test_an_edit_that_names_the_horse_by_id_relinks_the_row(client, db, on):
+    made = stall(client, "A1", "Star")  # Star A, while the name was unique
+    horse(db, "star_b", "Star", "own_b")
+    relinked = client.patch(f"{STALLS}/records/{made['id']}", headers=h(), json={"data": {"horse_id": "star_b"}})
+    assert relinked.status_code == 200, relinked.text
+    assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] == "star_b"
+    assert stalls_seen(client, "own_a") == [] and stalls_seen(client, "own_b") == ["A1"]
+    wrong = client.patch(f"{STALLS}/records/{made['id']}", headers=h(), json={"data": {"horse_id": "comet"}})  # Comet isn't "Star"
+    assert wrong.status_code == 200 and db.stall_assignments.find_one({"id": made["id"]})["horse_id"] is None
+    assert stalls_seen(client, "own_b") == [] and stalls_seen(client, "own_c") == []
+
+
+def test_with_the_switch_on_a_rename_matches_the_row_again(client, db, on):
+    made = stall(client, "A1", "Star")
+    renamed = client.patch(f"{STALLS}/records/{made['id']}", headers=h(), json={"data": {"horse_name": "Comet"}})
+    assert renamed.status_code == 200, renamed.text
+    assert db.stall_assignments.find_one({"id": made["id"]})["horse_id"] == "comet"
+    assert stalls_seen(client, "own_a") == [] and stalls_seen(client, "own_c") == ["A1"]
+
+
+def test_turnout_ids_stored_while_a_name_was_unique_are_kept(client, db, monkeypatch):
+    monkeypatch.setenv("FACILITY_FEATURES", "location_ids,turnout_plans")
+    made = client.post(f"{PASTURES}/records", headers=h(), json={"data": {"pasture": "North", "horse_names": "Star, Comet", "status": "active"}})
+    assert made.status_code == 200, made.text
+    assert db.pasture_schedules.find_one({"id": made.json()["id"]})["horse_ids"] == ["star_a", "comet"]
+    horse(db, "star_b", "Star", "own_b")  # a second Star arrives
+    seen = {o: [p["horse_names"] for p in board(client, o, "horse_owner")["pastures"]] for o in ("own_a", "own_b", "own_c")}
+    assert seen == {"own_a": [["Star"]], "own_b": [], "own_c": [["Comet"]]}
+    db.pasture_schedules.update_one({"id": made.json()["id"]}, {"$set": {"horse_ids": ["star_a"]}})  # no longer one per name
+    seen = {o: [p["horse_names"] for p in board(client, o, "horse_owner")["pastures"]] for o in ("own_a", "own_c")}
+    assert seen == {"own_a": [], "own_c": [["Comet"]]}  # matched by name again: the shared "Star" goes to no one
