@@ -360,3 +360,19 @@ def _native_report_cursor_protocol(monkeypatch):
     from report_cursor_fixture import install
     from test_provider_kyc_eligibility import _Cursor
     install(monkeypatch, _Cursor)
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "pdf", "manifest"])
+def test_a_family_export_is_never_cached(_quiet_audit, fmt):
+    """FF-31-R006: an export carries barn records, so no browser, proxy or shared cache keeps a copy."""
+    r = _client(_db(), ADMIN).post("/api/reports/families/horse/export", json={"format": fmt})
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store, private"
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "pdf"])
+def test_a_custom_file_export_is_never_cached(_quiet_audit, fmt):
+    r = _client(_db(), ADMIN).post("/api/reports/export/file",
+                                   json={"name": "Hay", "module_keys": ["expenses"], "format": fmt})
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store, private"

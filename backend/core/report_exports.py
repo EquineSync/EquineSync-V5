@@ -44,6 +44,10 @@ FORMAT_PDF = "pdf"
 FORMAT_MANIFEST = "manifest"
 FORMATS = (FORMAT_XLSX, FORMAT_PDF, FORMAT_MANIFEST)
 
+# FF-31-R006: an export carries barn or provider records (health, finance), so no browser, proxy or shared cache
+# may store it. Every export response sends this, the barn's and the provider's alike.
+NO_STORE = {"Cache-Control": "no-store, private"}
+
 CONTENT_TYPES = {
     FORMAT_XLSX: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     FORMAT_PDF: "application/pdf",
