@@ -366,6 +366,12 @@ def _same_horse(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
     return bool(name_key(a.get("horse_name"))) and name_key(a.get("horse_name")) == name_key(b.get("horse_name"))
 
 
+def _with_stored_id(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A row's data, with the horse id the server stored on it (FF-18-R003, location_ids) when the data has none."""
+    data = row.get("data") or {}
+    return {**data, "horse_id": row["horse_id"]} if row.get("horse_id") and not data.get("horse_id") else data
+
+
 async def _live_assignments(db, barn_id: str, session=None) -> List[Dict[str, Any]]:
     rows = await db[ASSIGNMENTS].find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0},
                                       session=session).to_list(5001)
@@ -423,7 +429,7 @@ async def check_assignment(db, barn_id: str, data: Dict[str, Any], *, existing: 
         if len(here) + 1 > location["capacity"]:
             raise HTTPException(409, {"code": "location_full", "message": f"{location['name']} holds {location['capacity']}."})
     if _horse_key(data):
-        elsewhere = next((r for r in rows if _occupying(r) and _same_horse(r.get("data") or {}, data)), None)
+        elsewhere = next((r for r in rows if _occupying(r) and _same_horse(_with_stored_id(r), data)), None)
         if elsewhere:
             raise HTTPException(409, {"code": "horse_already_housed",
                                       "message": f"This horse is already in {(elsewhere.get('data') or {}).get('stall_id') or 'another place'}. "

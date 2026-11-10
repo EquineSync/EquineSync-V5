@@ -2158,9 +2158,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 # second horse.
                 stamped = await location_ids.stamp_stall(db, existing["barn_id"], data)
                 if data.get("horse_id") and data["horse_id"] != stamped:
-                    data.pop("horse_id")  # an id that isn't this row's horse is not kept to be read later
-                    if relinked and not renamed and existing.get("horse_id"):
-                        stamped = existing["horse_id"]  # nor does it unlink a row that has its horse
+                    # An id that isn't this row's horse is not kept to be read later, and an edit that sends one
+                    # neither unlinks the row nor drops the id the row already had.
+                    if relinked and not renamed and before.get("horse_id"):
+                        data["horse_id"] = before["horse_id"]
+                    else:
+                        data.pop("horse_id")
+                    if relinked and not renamed:
+                        stamped = existing.get("horse_id") or await location_ids.stamp_stall(db, existing["barn_id"], data)
                 fields["horse_id"] = stamped
             elif renamed and existing.get("horse_id"):
                 fields["horse_id"] = None  # the switch is off: the id kept earlier can no longer be kept current
