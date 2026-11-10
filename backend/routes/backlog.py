@@ -123,6 +123,11 @@ def _now_iso() -> str:
 
 class FeatureRecordIn(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
+    reason: Optional[str] = Field(None, max_length=500)   # a dose record's correction says why (C59); others ignore it
+
+
+class FeatureArchiveIn(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500)
 
 
 class CustomReportIn(BaseModel):
@@ -993,6 +998,39 @@ def _versions_required(module_key: str) -> bool:
 # update_record and archive_record before that mark returns early or reads for these modules. A refusal there releases
 # the person's held action (core/editor_commands.ModuleActionNotApplied). Check those steps before adding a module.
 SAVES_THAT_MARK_THEIR_WRITE = frozenset({"arena-schedule", "equipment"})
+
+
+MEDICATION_LOG_MODULE = "medication-logs"
+# FF-10-R003 / C59: a Health Care Logs entry is a dose record once it carries an outcome; before that it is a plan.
+MEDICATION_LOG_OUTCOMES = frozenset({"administered", "missed", "held"})
+
+
+def _is_dose_record(module_key: str, data: Any) -> bool:
+    return (module_key == MEDICATION_LOG_MODULE and isinstance(data, dict)
+            and str(data.get("status") or "").strip().lower() in MEDICATION_LOG_OUTCOMES)
+
+
+def _dose_correction(module_key: str, existing: Dict[str, Any], data: Dict[str, Any], user: Dict[str, Any],
+                     reason: Optional[str], *, now: str) -> Optional[Dict[str, Any]]:
+    """The fields a Health Care Logs change adds (C59). A dose record changes only by its recorder within 24 hours, or
+    by barn management, with a reason, and keeps what it held before; a plan becoming a dose record says who recorded
+    it and when. ``None`` for any other module."""
+    if module_key != MEDICATION_LOG_MODULE:
+        return None
+    from core import dose_corrections
+    previous = existing.get("data") or {}
+    changed = sorted(key for key in set(previous) | set(data) if previous.get(key) != data.get(key))
+    if not changed:
+        return {}   # the route writes nothing
+    if _is_dose_record(module_key, previous):
+        dose_corrections.require_corrector(user, recorded_by=existing.get("recorded_by"),
+                                           recorded_at=existing.get("recorded_at"))
+        why = dose_corrections.require_reason(reason)
+        entry = dose_corrections.entry(previous, data, user, action="corrected", reason=why, at=now, keys=changed)
+        return {"corrections": [*(existing.get("corrections") or []), entry]}
+    if _is_dose_record(module_key, data):
+        return {"recorded_by": user["id"], "recorded_at": now}
+    return {}
 
 
 def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
@@ -2029,6 +2067,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
+        if _is_dose_record(module_key, data):  # C59: who recorded the dose, and when, for its 24 hours to correct it
+            doc.update({"recorded_by": user["id"], "recorded_at": doc["created_at"]})
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             # The names stay the record; the resolved ids (None when any name is unknown or
             # shared) let others count by horse (FF-37-R007). Server-derived, never in data.
@@ -2095,11 +2135,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if fence:
             fence.check_change(existing.get("data") or {}, data)
         await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
+        now = _now_iso()
+        dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
+        if module_key == MEDICATION_LOG_MODULE and data == (existing.get("data") or {}):
+            return existing  # nothing changed: nothing written, nothing to explain
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
-        fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
+        fields = {"data": data, "updated_at": now, "updated_by": user["id"], **(dose_fields or {}),
                   **({"financial_context": True} if financial_automation else {})}
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
@@ -2142,12 +2186,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             metadata={
                 "updated_fields": sorted(body.data.keys()),
                 **({"conflict_state": conflict["state"]} if conflict else {}),
+                **({"correction_reason": dose_fields["corrections"][-1]["reason"]}
+                   if dose_fields and dose_fields.get("corrections") else {}),
             },
         )
         return updated
 
     @router.delete("/feature-modules/{module_key}/records/{record_id}")
-    async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user)):
+    async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user),
+                             body: Optional[FeatureArchiveIn] = None):
         mod = _module_for(module_key)
         _require_module_permission(user, mod, "write")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
@@ -2174,6 +2221,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             from core.training_plan_notes import check_archive
             await check_archive(db, user, existing)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
+        if _is_dose_record(module_key, existing.get("data")):
+            # C59: archiving a dose record takes it off the log, so it is a correction: same people, a reason, kept.
+            from core import dose_corrections
+            dose_corrections.require_corrector(user, recorded_by=existing.get("recorded_by"),
+                                               recorded_at=existing.get("recorded_at"))
+            why = dose_corrections.require_reason(body.reason if body else None)
+            fields["archive_reason"] = why
+            fields["corrections"] = [*(existing.get("corrections") or []), dose_corrections.entry(
+                existing, fields, user, action="archived", reason=why, at=fields["archived_at"], keys=["archived_at"])]
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
             fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)
