@@ -324,15 +324,15 @@ def test_a_correction_to_an_error_that_could_not_tell_anyone_tells_them_on_resen
     db, people = world
     _task(db)
     made = _complete(client, people["groom"], outcome="done", payload_actual={"amount": "4 g"})
-    from core import care_instruction_reviews as cir
-    real = cir._role_holders
+    from core import barn_members
+    real = barn_members.member_ids
 
     async def broken(*_args, **_kwargs):
         raise RuntimeError("members unreadable")
-    monkeypatch.setattr(cir, "_role_holders", broken)
+    monkeypatch.setattr(barn_members, "member_ids", broken)
     _correct(db, made.json()["completion"]["id"], "issue")   # applied; nobody could be told
     assert _live(db)[0]["outcome"] == "issue" and _notices(db) == []
-    monkeypatch.setattr(cir, "_role_holders", real)
+    monkeypatch.setattr(barn_members, "member_ids", real)
     _correct(db, made.json()["completion"]["id"], "issue")   # the same correction, sent again
     assert sorted(n["user_id"] for n in _notices(db)) == ["dw_barn_owner", "dw_owner", "dw_vet"]
 

@@ -165,7 +165,7 @@ async def after_record(db, task: Mapping[str, Any], completion: Mapping[str, Any
 
 async def _tell(db, task: Mapping[str, Any], completion: Mapping[str, Any], user: Mapping[str, Any]) -> List[str]:
     from core.barn_scope import BARN_MANAGEMENT_ROLES
-    from core import care_instruction_reviews as cir
+    from core.barn_members import member_ids   # current members by home barn or an active second-barn membership
     from core.turnout_approvals import owner_side_recipients
     barn_id = completion.get("barn_id") or task.get("barn_id")
     horse_ids = [h for h in (task.get("linked_horse_ids") or []) if isinstance(h, str)]
@@ -178,7 +178,7 @@ async def _tell(db, task: Mapping[str, Any], completion: Mapping[str, Any], user
     recorder = str(user.get("full_name") or "Barn staff")
     stamp = completion.get("server_received_at") or datetime.now(timezone.utc).isoformat()
     told: Dict[str, Optional[str]] = {}
-    for uid in await cir._role_holders(db, barn_id, sorted(BARN_MANAGEMENT_ROLES)):
+    for uid in await member_ids(db, barn_id, BARN_MANAGEMENT_ROLES):
         told.setdefault(uid, "/medications")
     for horse in horses:
         for uid in await owner_side_recipients(db, barn_id, horse):
