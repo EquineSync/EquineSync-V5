@@ -408,6 +408,18 @@ async def _may_ask_again(db, user: Dict[str, Any], horse: Dict[str, Any], kind: 
 
 # ---- 4b notices (in_app_notices only; a lost notice is logged, never a failed decision) --------------------------------
 
+def _trainer_summary(who: str, words: str) -> str:
+    """The provider's words for the horse's trainer, who has no screen with them: whole, or plainly shortened and saying
+    where the rest is (the owner side's panel shows it in full), never cut mid-sentence as if it were all."""
+    if not words:
+        return f"From {who}."
+    whole = f"{who} recommended: {words}"
+    if len(whole) <= 300:
+        return whole
+    tail = "… The owner has the full recommendation."
+    return whole[:300 - len(tail)].rstrip() + tail
+
+
 def _who(row: Dict[str, Any]) -> str:
     name = row.get("created_by_name") or "A provider"
     return f"{name} ({row['created_by_org']})" if row.get("created_by_org") else name
@@ -561,7 +573,7 @@ async def tell_decided(db, row: Dict[str, Any], side: str, user: Dict[str, Any],
                 await _write(db, uid=trainer, key=f"prec_trainer:{rid}", barn_id=horse.get("barn_id"),
                              event="provider.recommendation.trainer_told",
                              title=f"An accepted {kind} recommendation for {name}",
-                             summary=f"{_who(row)} recommended: {words}" if words else f"From {_who(row)}.",
+                             summary=_trainer_summary(_who(row), words),
                              link=f"/horses/{horse['id']}", horse_id=horse["id"], now=now)
         except Exception:  # noqa: BLE001
             log.exception("Recommendation trainer notice failed for %s", rid)

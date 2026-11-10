@@ -436,3 +436,15 @@ def test_new_owners_dont_read_the_old_owners_decided_history(client, isolated_ap
     assert [i["id"] for i in items] == [turnout] and "Private reason" not in str(items) and "Pvs-Owner" not in str(items)
     _decide(client, turnout, "owner", "decline", STRANGER, "Not now.")
     assert {i["id"] for i in _list(client, "owner", STRANGER).json()["items"]} == {turnout}   # their own decisions stay
+
+
+def test_a_long_recommendation_reaches_the_trainer_plainly_shortened(client, isolated_app_database):
+    """The trainer has no screen with the provider's words, so a long one is never cut mid-sentence as if it were all."""
+    db = isolated_app_database
+    _world(db)
+    long_text = "Hand walk twenty minutes twice daily for two weeks, then five minutes of trot. " * 8
+    made = _recommend(client, "exercise", text=long_text.strip())
+    assert made.status_code == 201, made.text
+    _decide(client, made.json()["id"], "owner", "accept", OWNER)
+    [trainer] = _notices(db, TRAINER)
+    assert len(trainer["summary"]) <= 300 and trainer["summary"].endswith("… The owner has the full recommendation.")
