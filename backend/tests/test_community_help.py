@@ -108,6 +108,10 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
             if not all(_matches(doc, clause) for clause in expected):
                 return False
             continue
+        if key == "$nor":
+            if any(_matches(doc, clause) for clause in expected):
+                return False
+            continue
         if not _match_value(_get(doc, key), expected):
             return False
     return True

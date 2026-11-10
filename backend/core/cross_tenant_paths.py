@@ -66,7 +66,8 @@ PATHS: Tuple[Dict[str, object], ...] = (
     {"id": "provider_horse_reads", "modules": ("routes/horses.py",),
      "recipient": "a provider user in any barn",
      "authority": "horse_provider_assignments or FD-27 provider grants",
-     "fields": "whole horse minus FD-27 redactions and the barn's access bookkeeping (BARN_ACCESS_FIELDS)",
+     "fields": "whole horse minus FD-27 redactions, the barn's access and command bookkeeping (BARN_ACCESS_FIELDS), "
+               "and every account id (HORSE_ACCOUNT_FIELDS, and user_id(s) / *_user_id(s) keys at any depth)",
      "purpose_recorded": "assignment category (filters which grants count)",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_care_lists", "modules": ("routes/care.py", "routes/service_provider_center.py"),
@@ -98,8 +99,11 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "recipient": "a provider user in any barn",
      "authority": "as provider_horse_reads, checked per horse when made (Providers Phase 4a; founder 14b, 20a-20c; "
                   "PROVIDER_FEATURES=provider_recommendations)",
-     "fields": "the provider's own recommendations: kind, their text, medication fields, status and the horse's name "
-               "(never who on the owner or barn side decided)",
+     "fields": "the provider's own recommendations: kind, their text, medication fields, status (including combined "
+               "into their open one by a horse merge, with a notice), the horse's name, and a decline's explanation "
+               "in the decliner's own words (never who on the owner or barn side decided). Back the other way (4b): "
+               "the owner side and the horse's barn management read the provider's name, practice, kind, text and "
+               "medication fields on that horse, never the provider's account id",
      "purpose_recorded": "recommendation kind",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_visit_prep", "modules": ("core/provider_visit_prep.py",),
@@ -183,6 +187,12 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "authority": "transfer acceptance with barn approval; an accepted invite",
      "fields": "transfer snapshot by category (SAFE_TRANSFER_CATEGORIES); horse re-tenanted whole; a membership",
      "purpose_recorded": "transfer categories and policy_version",
+     "standing": APPROVED_MANAGED_SHARING},
+    {"id": "owner_record_link", "modules": ("core/owner_record_links.py",),
+     "recipient": "the owner an owner record names, whose verified inbox accepted the barn's invitation",
+     "authority": "an accepted owner-record invitation sent by barn management (HLC_FEATURES=owner_invitations)",
+     "fields": "a horse_owner membership in the record's barn, as an accepted owner invite gives",
+     "purpose_recorded": "owner_record.linked audit with the invitation and the membership",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "platform_assist", "modules": ("core/platform_assist.py",),
      "recipient": "an EquineSync platform employee",

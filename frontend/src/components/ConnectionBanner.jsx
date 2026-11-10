@@ -25,7 +25,7 @@ export default function ConnectionBanner() {
     <div role="status" data-testid="connection-status">
       {!connected && (
         <div data-testid="connection-banner"
-             className="flex items-start gap-2 px-5 lg:px-10 py-2 text-[12.5px] border-b border-equine-amber/40 bg-equine-amber/10 text-equine-amber">
+             className="flex items-start gap-2 px-5 lg:px-10 py-2 text-[12.5px] border-b border-equine-amber/40 bg-equine-amber/10 text-equine-clay">
           <WifiOff className="w-4 h-4 mt-0.5 shrink-0" aria-hidden="true" />
           <span>
             You are offline. Field work you save here waits on this device

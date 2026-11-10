@@ -120,6 +120,13 @@ LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     "payment_profiles": "created_at",
     "recurring_billing_rules": "created_at",
     "time_clock_entries": "created_at",
+    # Rider-health consent ledger (FF-48-R005): grants, revokes and deletion records, ids and text versions only,
+    # no readings. A consent record in the register's legal class (lead, 9 Nov 2026; consent draft 7.4), kept seven
+    # years from when it stopped being relied on: core/rider_health stamps retention_from on a revoke or a deletion
+    # record when it is made, and on a grant only once a later event has replaced it and none of that type's
+    # readings remain. A grant still in force, or whose data is still stored, has no retention_from, so the $lte
+    # window never selects it. The ledger outlives the account.
+    "rider_health_consent_events": "retention_from",
 }
 
 # Safeguarding evidence: never purged by this job and never deleted by any
@@ -143,14 +150,27 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
     "inbox_imports",
 )
 
-# Row fields a legal hold's ``user_id`` scope is matched against.
-_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id")
+# Row fields a legal hold's ``user_id`` scope is matched against. ``subject_user_id`` names the person a
+# rider-health consent ledger row is about; adding a field only ever holds more rows, never fewer.
+_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id")
+
+# Audit rows name their person differently: ``actor_user_id`` is who acted,
+# and a ``resource_type`` of "user" with ``resource_id`` is who was acted on.
+# Without these a user hold never covered that person's audit trail. Rows
+# written with no barn (and, since #1299, every rider-health audit row)
+# sit under the platform barn, so a barn hold does not cover them
+# either. Rows that name a person only by
+# ``actor_email`` (failed and locked logins) are not matched: see
+# docs/DATA_RETENTION_JOB.md section 3.
+_AUDIT_USER_FIELDS = ("actor_user_id",)
 
 # The only fields the job reads from a candidate row. Content never leaves
 # the collection through this module.
 _CANDIDATE_PROJECTION = {
     "_id": 1, "id": 1, "barn_id": 1, "storage_key": 1,
     **{field: 1 for field in _USER_FIELDS},
+    **{field: 1 for field in _AUDIT_USER_FIELDS},
+    "resource_type": 1, "resource_id": 1,
 }
 
 
@@ -295,6 +315,10 @@ def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any
     user_ids = {row.get(field) for field in _USER_FIELDS if row.get(field)}
     if collection == "users" and row_id:
         user_ids.add(row_id)
+    if collection == "audit_log":
+        user_ids.update(row.get(field) for field in _AUDIT_USER_FIELDS if row.get(field))
+        if row.get("resource_type") == "user" and row.get("resource_id"):
+            user_ids.add(row["resource_id"])
     barn_id = row.get("barn_id")
     for hold in holds:
         if hold.get("status") != HOLD_ACTIVE:
@@ -313,6 +337,46 @@ def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any
         if scope.get("barn_id") and barn_id and scope["barn_id"] == barn_id:
             return hold
     return None
+
+
+def hold_clauses(collection: str, holds: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Query clauses matching the rows ``hold_for`` holds in ``collection``.
+
+    The same rule as ``hold_for``, written as a query, so the candidate query
+    can leave held rows out (``$nor``) and the report can count them (``$or``)
+    in the database. Without it, held rows came back first in every batch and
+    one hold covering a full batch stopped the collection from ever purging.
+    """
+    clauses: List[Dict[str, Any]] = []
+    for hold in holds:
+        if hold.get("status") != HOLD_ACTIVE:
+            continue
+        scope = hold.get("scope") or {}
+        if scope.get("collection") and scope["collection"] != collection:
+            continue
+        if scope.get("record_id"):
+            clauses.append({"id": scope["record_id"]})
+            continue
+        if scope.get("user_id"):
+            user_id = scope["user_id"]
+            fields = list(_USER_FIELDS)
+            if collection == "users":
+                fields.append("id")
+            if collection == "audit_log":
+                fields.extend(_AUDIT_USER_FIELDS)
+                clauses.append({"resource_type": "user", "resource_id": user_id})
+            clauses.extend({field: user_id} for field in fields)
+            continue
+        if scope.get("barn_id"):
+            clauses.append({"barn_id": scope["barn_id"]})
+    return clauses
+
+
+def _split_by_holds(query: Dict[str, Any], clauses: List[Dict[str, Any]]) -> tuple:
+    """(query for rows no hold covers, query for held rows or None)."""
+    if not clauses:
+        return query, None
+    return {"$and": [query, {"$nor": clauses}]}, {"$and": [query, {"$or": clauses}]}
 
 
 # ---------------------------------------------------------------------------
@@ -344,18 +408,22 @@ async def _purge_collection(
     db, collection: str, query: Dict[str, Any], *, holds: List[Dict[str, Any]],
     apply: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    rows = await db[collection].find(query, _CANDIDATE_PROJECTION).to_list(limit)
+    # Held rows are left out of the batch, so a hold over more rows than the
+    # batch size never stops the rest of the collection from purging. They
+    # are counted, not listed.
+    open_query, held_query = _split_by_holds(query, hold_clauses(collection, holds))
+    rows = await db[collection].find(open_query, _CANDIDATE_PROJECTION).to_list(limit)
+    held = await db[collection].count_documents(held_query) if held_query else 0
     stats = {
-        "candidates": len(rows), "held": 0, "purged": 0,
+        "candidates": len(rows), "held": held, "purged": 0,
         "objects_deleted": 0, "object_failures": 0,
     }
-    held_refs: List[str] = []
     purged_refs: List[str] = []
     for row in rows:
-        hold = hold_for(row, collection, holds)
-        if hold:
+        if hold_for(row, collection, holds):
+            # Second check: the query and hold_for state one rule, so this
+            # should never fire; if it does the row is still kept.
             stats["held"] += 1
-            held_refs.append(_row_ref(row))
             continue
         if not apply:
             stats["purged"] += 1
@@ -380,7 +448,6 @@ async def _purge_collection(
                 "objects_deleted": stats["objects_deleted"],
             },
         )
-    stats["held_record_ids"] = held_refs
     return stats
 
 
@@ -393,16 +460,18 @@ async def _purge_deleted_accounts(
         "deleted_at": {"$lte": cutoff},
         "retention_purged_at": {"$exists": False},
     }
-    users = await db.users.find(query, {"_id": 0, "id": 1, "barn_id": 1, "deleted_at": 1}).to_list(limit)
+    open_query, held_query = _split_by_holds(query, hold_clauses("users", holds))
+    users = await db.users.find(open_query, {"_id": 0, "id": 1, "barn_id": 1, "deleted_at": 1}).to_list(limit)
     stats: Dict[str, Any] = {
-        "candidates": len(users), "held": 0, "purged": 0,
+        "candidates": len(users),
+        "held": await db.users.count_documents(held_query) if held_query else 0,
+        "purged": 0,
         "rows_removed": {name: 0 for name in DELETED_ACCOUNT_COLLECTIONS},
-        "held_user_ids": [], "purged_user_ids": [],
+        "purged_user_ids": [],
     }
     for user in users:
         if hold_for(user, "users", holds):
-            stats["held"] += 1
-            stats["held_user_ids"].append(user["id"])
+            stats["held"] += 1  # second check, as in _purge_collection
             continue
         removed: Dict[str, int] = {}
         for name in DELETED_ACCOUNT_COLLECTIONS:

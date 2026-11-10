@@ -29,6 +29,8 @@ export default function AcceptInvite() {
   }, [token]);
 
   const isRider = invite?.role === "rider";
+  // IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every new account gives a date of birth.
+  const asksBirthdate = isRider || invite?.birthdate_required === true;
 
   const submit = async (e) => {
     e.preventDefault();
@@ -37,7 +39,7 @@ export default function AcceptInvite() {
     setSubmitting(true);
     try {
       // FF-04-R008: a rider invitation records the rider's date of birth.
-      const body = { token, password, full_name: fullName, ...(isRider && birthdate ? { birthdate } : {}) };
+      const body = { token, password, full_name: fullName, ...(asksBirthdate && birthdate ? { birthdate } : {}) };
       const r = await api.post("/invites/accept", body);
       tokens.set({ token: r.data.token, refresh_token: r.data.refresh_token });
       if (setSession) setSession(r.data.user);
@@ -110,12 +112,14 @@ export default function AcceptInvite() {
                   <input value={fullName} onChange={(e) => setFullName(e.target.value)} required data-testid="accept-name"
                     className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
                 </div>
-                {isRider && (
+                {asksBirthdate && (
                   <div>
                     <label className="label-eyebrow block mb-2">Date of birth</label>
                     <input type="date" value={birthdate} onChange={(e) => setBirthdate(e.target.value)} required data-testid="accept-birthdate"
                       className="w-full bg-equine-soft border border-equine-graphite/60 rounded-xl px-4 py-3 text-equine-ivory focus:outline-none focus:border-equine-lilac" />
-                    <div className="mt-1 text-[11px] text-equine-inkMuted">Riders under 18 join through a parent or guardian.</div>
+                    <div className="mt-1 text-[11px] text-equine-inkMuted" data-testid="accept-birthdate-hint">
+                      {invite?.birthdate_required ? "Every account gives a date of birth. Anyone under 18 joins through a parent or guardian." : "Riders under 18 join through a parent or guardian."}
+                    </div>
                   </div>
                 )}
                 <div>

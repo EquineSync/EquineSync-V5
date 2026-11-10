@@ -249,3 +249,55 @@ def test_a_cancelled_lease_no_longer_reads_as_awaiting_and_a_lost_race_sends_no_
     started = [n for n in db.notifications.rows if n.get("user_id") == "lessee-1"
                and "has started" in (n.get("title") or "")]
     assert len(started) == 1
+
+
+
+def _move_bella(db, barn_id):
+    for horse in db.horses.rows:
+        if horse["id"] == "h-bella":
+            horse["barn_id"] = barn_id
+
+
+NEW_MANAGER = {**MANAGER, "id": "mgr-2", "barn_id": "barn-2"}
+
+
+def _copy_url(gid):
+    return f"/api/horses/h-bella/leasee-grants/{gid}/signed-copy"
+
+
+def test_after_the_horse_moves_the_new_barns_management_does_not_read_the_old_lease(agreement_on, storage):
+    """FF-31-R006: a signed copy filed by the old barn stays closed to the new barn; the owner and lessee keep it."""
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    assert _signed_copy(db, MANAGER, gid).status_code == 200
+    assert fd08t._client(db, MANAGER).get(_copy_url(gid)).status_code == 200   # its own barn, before the move
+    _move_bella(db, "barn-2")
+    refused = fd08t._client(db, NEW_MANAGER).get(_copy_url(gid))
+    assert refused.status_code == 403 and "barn that filed it" in refused.json()["detail"]
+    # the owner and the lessee moved with the horse (the horse is loaded through the reader's barn)
+    assert fd08t._client(db, {**OWNER, "barn_id": "barn-2"}).get(_copy_url(gid)).status_code == 200
+    assert fd08t._client(db, {**LESSEE, "barn_id": "barn-2"}).get(_copy_url(gid)).status_code == 200
+
+
+def test_after_the_horse_moves_the_new_barn_reads_a_copy_it_filed_itself(agreement_on, storage):
+    """A lease still awaiting its agreement at the move: the new barn's management files and confirms the copy, so
+    it reads it (the grant itself still names the old barn)."""
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    _move_bella(db, "barn-2")
+    assert fd08t._grant_row(db, gid)["barn_id"] == "barn-1"
+    assert _signed_copy(db, NEW_MANAGER, gid).status_code == 200
+    assert fd08t._client(db, NEW_MANAGER).get(_copy_url(gid)).status_code == 200
+
+
+def test_a_copy_and_grant_with_no_barn_are_read_as_the_horses_barn(agreement_on, storage):
+    """Rows written before barns were stamped fall back to the horse's barn, as before."""
+    db = fd08t._db()
+    gid = fd08t._grant(db, OWNER, user_id="lessee-1").json()["grant"]["id"]
+    assert _signed_copy(db, MANAGER, gid).status_code == 200
+    fd08t._grant_row(db, gid).pop("barn_id", None)
+    for row in db["lease_agreement_copies"].rows:
+        row.pop("barn_id", None)
+    assert fd08t._client(db, MANAGER).get(_copy_url(gid)).status_code == 200
+    _move_bella(db, "barn-2")
+    assert fd08t._client(db, NEW_MANAGER).get(_copy_url(gid)).status_code == 200

@@ -10,6 +10,8 @@ import os
 from typing import Any, Mapping
 from urllib.parse import urlsplit
 
+from core.logging_config import mask_token_paths
+
 _SENSITIVE_KEYS = (
     "authorization",
     "cookie",
@@ -61,7 +63,9 @@ _NO_LOCALS_MODULES = ("core.inbox_gmail", "routes.inbox_gmail", "core.attio_lead
                       "httpx", "httpcore", "core.rider_health", "routes.rider_health")
 # Requests whose body or working data can carry rider-health readings: no request body and no frame variables are
 # sent for them, from any module. The account export carries the person's readings in its working data.
-_NO_DATA_PATHS = ("/api/rider-health", "/api/account/export")
+# A share link's token is a working bearer token (FF-31-R006): the route's frames hold it as a variable, so they
+# send none, like the paths above.
+_NO_DATA_PATHS = ("/api/rider-health", "/api/account/export", "/api/shared-horse-document")
 
 
 def _is_no_data_request(event: dict[str, Any]) -> bool:
@@ -104,18 +108,38 @@ def _scrub_google_http(data: Any) -> None:
             data[key] = "[Filtered]"
 
 
+def _mask_crumb(crumb: dict[str, Any]) -> None:
+    """A share-link token never leaves in a breadcrumb: its message, or any text in its data (FF-31-R006)."""
+    if isinstance(crumb.get("message"), str):
+        crumb["message"] = mask_token_paths(crumb["message"])
+    data = crumb.get("data")
+    if isinstance(data, dict):
+        for key, value in data.items():
+            if isinstance(value, str):
+                data[key] = mask_token_paths(value)
+
+
 def _before_breadcrumb(crumb: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
     _scrub_google_http(crumb.get("data"))
+    _mask_crumb(crumb)
     return crumb
 
 
 def _scrub_request(event: dict[str, Any]) -> None:
     request = event.get("request") or {}
+    # FF-31-R006: a share link's token never leaves in the request URL or the transaction name.
+    if isinstance(request.get("url"), str):
+        request["url"] = mask_token_paths(request["url"])
+    if isinstance(event.get("transaction"), str):
+        event["transaction"] = mask_token_paths(event["transaction"])
     headers = request.get("headers") or {}
     if isinstance(headers, dict):
         for key in list(headers):
             if any(marker in str(key).lower() for marker in _SENSITIVE_KEYS):
                 headers[key] = "[Filtered]"
+            elif isinstance(headers[key], str):
+                # a later request's Referer can carry a share link (FF-31-R006)
+                headers[key] = mask_token_paths(headers[key])
     if _ASSIST_PATH in str(request.get("url") or "") and request.get("query_string"):
         request["query_string"] = "[Filtered]"
 
@@ -133,10 +157,25 @@ def _before_send(event: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] 
     _drop_request_body(event)
     for crumb in (event.get("breadcrumbs") or {}).get("values") or []:
         _scrub_google_http(crumb.get("data"))
+        _mask_crumb(crumb)
     _scrub_request(event)
     event["extra"] = _redact_mapping(event.get("extra") or {})
     event["contexts"] = _redact_mapping(event.get("contexts") or {})
     return event
+
+
+def _before_send_log(log: dict[str, Any], hint: dict[str, Any]) -> dict[str, Any] | None:
+    """Sentry Logs (enable_logs): a share-link token never leaves in a log's body or attributes (FF-31-R006). Only
+    ``sentry_sdk.logger`` calls reach Sentry Logs today: stdlib logging does not (LoggingIntegration's
+    capture_sentry_logs is off), so this covers those calls and any future capture_sentry_logs=True."""
+    if isinstance(log.get("body"), str):
+        log["body"] = mask_token_paths(log["body"])
+    attributes = log.get("attributes")
+    if isinstance(attributes, dict):
+        for key, value in attributes.items():
+            if isinstance(value, str):
+                attributes[key] = mask_token_paths(value)
+    return log
 
 
 def _traces_sampler(sampling_context: dict[str, Any]) -> float:
@@ -165,6 +204,7 @@ def init_sentry() -> bool:
         before_send=_before_send,
         before_breadcrumb=_before_breadcrumb,
         before_send_transaction=_before_send_transaction,
+        before_send_log=_before_send_log,
         enable_logs=True,
     )
     sentry_sdk.set_tag("service", "equinesync-api")

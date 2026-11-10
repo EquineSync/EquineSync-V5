@@ -78,6 +78,7 @@ class _FakeDB:
         self.sms_delivery_events = _Collection()
         self.audit_log = _Collection()
         self.message_recipient_outcomes = _Collection()   # FF-28-R009: indexed by notifications.ensure_indexes
+        self.push_proof_requests = _Collection()   # FF-01-R010 item 6: indexed by notifications.ensure_indexes
 
     def __getitem__(self, name):
         return getattr(self, name)

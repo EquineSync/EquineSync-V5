@@ -80,3 +80,10 @@ test("a refusal says why in the server's words", async () => {
   fireEvent.click(screen.getByTestId("recommendation-send"));
   expect(await screen.findByTestId("recommendation-notice")).toHaveTextContent("already have an open exercise");
 });
+
+test("one closed by a horse merge says it was combined, in words, with nothing to withdraw", async () => {
+  serve([row({ id: "prec_3", status: "merged", merged_at: "2026-11-09T12:00:00+00:00" })]);
+  show();
+  expect(await screen.findByTestId("recommendation-prec_3")).toHaveTextContent("Combined with your other one after a horse merge");
+  expect(screen.queryByTestId("recommendation-withdraw-prec_3")).toBeNull();
+});

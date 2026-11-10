@@ -3,6 +3,9 @@ import { Plus, Search } from "lucide-react";
 import { api } from "../lib/api";
 import { Card, PageHeader, Empty } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
+import OwnerAccountLink from "../components/OwnerAccountLink";
+import { useAuth } from "../context/AuthContext";
+import { ADMIN_ROLES } from "../lib/permissions";
 
 const ADD_FIELDS = [
   { key: "full_name", label: "Full name", required: true, placeholder: "Owner name", full: true },
@@ -14,6 +17,8 @@ export default function Owners() {
   const [owners, setOwners] = useState([]);
   const [q, setQ] = useState("");
   const [addOpen, setAddOpen] = useState(false);
+  const { user } = useAuth() || {};
+  const manages = ADMIN_ROLES.includes(user?.role);   // barn management edits owner records (routes/care.py)
 
   const load = useCallback(() => api.get("/owners").then((r) => setOwners(r.data)), []);
   useEffect(() => { load(); }, [load]);
@@ -67,6 +72,7 @@ export default function Owners() {
               <div className="font-display text-2xl text-equine-ivory">{o.full_name}</div>
               <div className="text-[13px] text-equine-silver/80 mt-1">{o.email}</div>
               <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{o.phone}</div>
+              {manages && <OwnerAccountLink ownerId={o.id} />}
             </Card>
           ))}
         </div>
