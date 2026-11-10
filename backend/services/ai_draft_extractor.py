@@ -294,7 +294,7 @@ VET_NAME_QUESTION = ("AI has trouble reading vet names on Coggins and health cer
 # document's signatory, so naming them is reading the record; the rider rule still holds for everyone else.
 CERTIFICATE_RULES = (
     "Certificate rules: if this is a Coggins (EIA test) or a health certificate (certificate of veterinary "
-    "inspection), copy the certifying veterinarian's name into certificate.veterinarian_name exactly as the "
+    "inspection), copy the certifying veterinarian's name into care_evidence.certificate.veterinarian_name exactly as the "
     "document shows it. That veterinarian signs the record as a professional, so the rule against identifying "
     "private people does not cover their name; it still covers everyone else. Set veterinarian_name_clear to "
     "true only if every letter is plainly legible. If part of the name is hard to read, give what you can read "
