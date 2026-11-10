@@ -172,16 +172,18 @@ function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }
             </div>
           </div>
         </button>
-        <div className="font-display text-2xl text-equine-ink ml-7 sm:ml-0 sm:w-36 sm:text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
-        <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
-        {sendable && (
-          <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">
-            {sending ? "Working…" : inv.sent_at ? "Send again" : "Send"}
-          </button>
-        )}
-        {!inv.financial_ledger && inv.status !== "paid" && inv.status !== "draft" && (
-          <button onClick={() => { setOpen(true); setReviewRequest(value => value + 1); }} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0">Record payment</button>
-        )}
+        <div className="font-display text-2xl text-equine-ink basis-full sm:basis-auto pl-7 sm:pl-0 sm:w-36 sm:text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
+        <div className="basis-full sm:basis-auto pl-7 sm:pl-0 flex flex-wrap sm:flex-nowrap items-center gap-x-4 gap-y-2 sm:shrink-0">
+          <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
+          {sendable && (
+            <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">
+              {sending ? "Working…" : inv.sent_at ? "Send again" : "Send"}
+            </button>
+          )}
+          {!inv.financial_ledger && inv.status !== "paid" && inv.status !== "draft" && (
+            <button onClick={() => { setOpen(true); setReviewRequest(value => value + 1); }} data-testid={`pay-${inv.id}`} className="btn-secondary !py-1.5 !px-4 text-[12.5px] shrink-0">Record payment</button>
+          )}
+        </div>
       </div>
       {open && (
         <div className="pb-4 pl-7 pr-2" data-testid={`invoice-detail-${inv.id}`}>
