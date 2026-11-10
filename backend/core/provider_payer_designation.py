@@ -160,6 +160,43 @@ async def decides_for_horse(db, user, horse: Optional[Dict[str, Any]]) -> bool:
     return await hlg.decides_as_owner(db, user, horse)
 
 
+# Owner-record links a candidate search reads: RECORD_PEOPLE_FIELDS plus the paying-account link, wider than the
+# rule on purpose (decides_for_horse then refuses an account link), so the search never hides a horse from an owner.
+_RECORD_LINK_FIELDS = ('user_id', 'owner_user_id', 'account_user_id', 'linked_user_id', 'user_ids')
+
+
+async def decided_horses(db, user, barn_id: Optional[str]) -> List[Dict[str, Any]]:
+    """With C98 on, the barn's horses this person may designate a payer for (``decides_for_horse``); off, none.
+    Candidates come from the owner side's own paths, read as widely as the rule (named on the horse; on an owner
+    record the horse names, in any barn; a minor owner's guardian), and each candidate is then decided by the rule
+    itself, so the search costs the person's own horses, not the barn's."""
+    uid = user.get('id')
+    if not co_owners_decide() or not uid or not barn_id:
+        return []
+    from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+    from core import leasee_grants as owners
+    records = [r['id'] for r in await db.owners.find({'$or': [{f: uid} for f in _RECORD_LINK_FIELDS]},
+                                                     {'_id': 0, 'id': 1}).to_list(length=None) if r.get('id')]
+    names = [uid, *records]
+    clauses: List[Dict[str, Any]] = [{f: {'$in': names}} for f in (*owners.OWNER_FIELDS, *owners.OWNER_LIST_FIELDS)]
+    guarded = await cii.guardian_horse_ids(db, user, barn_id)
+    if guarded:
+        clauses.append({'id': {'$in': guarded}})
+    horses = await db.horses.find({'barn_id': barn_id, '$or': clauses}, {'_id': 0}).to_list(length=None)
+    return [h for h in horses if h.get('owner_id') and await decides_for_horse(db, user, h)]
+
+
+async def _owner_side_of_invoice(db, user, invoice: Dict[str, Any]) -> bool:
+    """The invoice's owner; with C98 on, also anyone who decides for its horse while the horse is still that
+    owner's (an invoice issued before a sale, or before owner_id moved, stays with the owner it was issued to)."""
+    if user.get('id') and user.get('id') == invoice.get('owner_id'):
+        return True
+    if not co_owners_decide() or not invoice.get('horse_id') or not invoice.get('owner_id'):
+        return False
+    horse = await db.horses.find_one({'id': invoice['horse_id'], 'barn_id': invoice.get('barn_id')}, {'_id': 0})
+    return bool(horse) and horse.get('owner_id') == invoice['owner_id'] and await decides_for_horse(db, user, horse)
+
+
 async def owner_may_act(db, user) -> bool:
     # The same bar /billing/my-provider-invoices has always applied.
     if billing_access.is_minor_account(user):
@@ -199,8 +236,9 @@ async def provider_invoice_access(db, user, invoice: Dict[str, Any]) -> Optional
     view = {**{k: basis[k] for k in ('basis', 'payer_kind', 'payer_id', 'payer_name')}, 'basis_ref': basis_ref(basis)}
     if await _is_payer(db, user, basis):
         return {**view, 'access': 'payer', 'can_pay': True}
-    if user.get('id') == invoice.get('owner_id') and await owner_may_act(db, user):
-        # The owner keeps the welfare view and sees who pays, without checkout.
+    if await _owner_side_of_invoice(db, user, invoice) and await owner_may_act(db, user):
+        # The owner keeps the welfare view and sees who pays, without checkout; with C98 on, so does each owner
+        # who may choose that payer (a co-owner, an owner record's people, a minor owner's guardian).
         return {**view, 'access': 'owner_view', 'can_pay': False}
     return None
 
@@ -228,6 +266,8 @@ async def visible_provider_invoices(db, user, extra_query: Optional[Dict[str, An
         who.append({'payer_kind': 'user', 'payer_id': user.get('id')})
         if user.get('role') in FACILITY_PAYER_ROLES:
             who.append({'payer_kind': 'facility', 'payer_id': barn_id})
+        # C98: the horses this person decides for, each pinned to its current owner (never a previous owner's).
+        who += [{'horse_id': h['id'], 'owner_id': h['owner_id']} for h in await decided_horses(db, user, barn_id)]
     query = {'$and': [extra_query or {}, {'barn_id': barn_id, 'status': {'$ne': 'draft'}, '$or': who}]}
     rows = await db.provider_invoices.find(query, {'_id': 0}).sort('created_at', -1).to_list(length=None)
     visible = []

@@ -61,14 +61,9 @@ def build_router(*, db, get_current_user):
         who = [{'owner_id': user['id']}, {'payer_kind': 'user', 'payer_id': user['id']}]
         if user.get('role') in ppd.FACILITY_PAYER_ROLES:
             who.append({'payer_kind': 'facility', 'payer_id': resolve_barn_id(user)})
-        if ppd.co_owners_decide():
-            # C98: every owner of a horse sees, and may end, the current owner's designations for it, whoever made
-            # them; not a previous owner's (owner_id pins each clause to the horse's owner now). The owner check runs
-            # only on horses that have ever had a designation, not on every horse in the barn.
-            designated = await db[ppd.COLLECTION].distinct('horse_id', barn_filter(user, {}))
-            for horse in await db.horses.find(barn_filter(user, {'id': {'$in': designated}}), {'_id': 0}).to_list(length=None):
-                if horse.get('owner_id') and await ppd.decides_for_horse(db, user, horse):
-                    who.append({'horse_id': horse['id'], 'owner_id': horse['owner_id']})
+        # C98: every owner of a horse sees, and may end, the current owner's designations for it, whoever made them;
+        # not a previous owner's (owner_id pins each clause to the horse's owner now). Off, decided_horses is empty.
+        who += [{'horse_id': h['id'], 'owner_id': h['owner_id']} for h in await ppd.decided_horses(db, user, resolve_barn_id(user))]
         return await db[ppd.COLLECTION].find(barn_filter(user, {'$or': who}), {'_id': 0, 'open_key': 0, 'create_request_hash': 0}
                                              ).sort('created_at', -1).to_list(length=None)
 
