@@ -433,3 +433,30 @@ def test_a_request_never_settles_a_claim_another_request_has_retaken(world):
     assert client.post(SEND, json={"request_id": "req-0504-abcd"}).status_code == 502
     # This request's catch-all ran after the retake; it must not touch the other request's claim.
     assert _claims(db)[0]["state"] == "sending" and _claims(db)[0]["lease"] == "other-request"
+
+
+# Round 4 review: only a 4xx is a definite FCM refusal.
+
+@pytest.mark.parametrize("answer", [
+    {"provider": "fcm", "http_status": 200, "provider_ok": False, "provider_response_shape": "non_json"},
+    {"provider": "fcm", "provider_ok": False, "error": "fcm_not_configured"},
+])
+def test_an_fcm_answer_that_is_not_a_clear_refusal_is_unknown(world, answer):
+    db, client, sends, answers = world
+    answers.append(answer)
+    assert client.post(SEND, json={"request_id": "req-0601-abcd"}).status_code == 502
+    assert _claims(db)[0]["state"] == "unknown"
+    assert client.post(SEND, json={"request_id": "req-0601-abcd"}).status_code == 409
+    assert len(sends) == 1
+
+
+def test_a_generic_content_refusal_with_a_claim_is_failed_and_sends_nothing(world, monkeypatch):
+    db, client, sends, _ = world
+    from fastapi import HTTPException
+
+    def refuse(*args, **kwargs):
+        raise HTTPException(500, "push_not_generic")
+
+    monkeypatch.setattr(notifications, "_require_generic_push", refuse)
+    assert client.post(SEND, json={"request_id": "req-0602-abcd"}).status_code == 500
+    assert _claims(db)[0]["state"] == "failed" and sends == []

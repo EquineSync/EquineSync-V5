@@ -1532,13 +1532,15 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "token_hash": token_doc.get("token_hash_short"),
             "message": PUSH_PROOF_BODY,
         }
-        # Settle before any bookkeeping can fail: accepted replays on retry; a 4xx
-        # refusal (nothing delivered) may be sent again; a 5xx may follow a delivery
-        # behind Google's front end, so it is unknown.
+        # Settle before any bookkeeping can fail: accepted replays on retry; only a 4xx
+        # is a definite refusal (nothing delivered) that may be sent again. Anything
+        # else not OK (a 5xx behind Google's front end, a 2xx without a message name,
+        # no status at all) may have been delivered, so it is unknown.
         if result.get("provider_ok"):
             await _settle_push_proof(claim, "sent", answer)
         else:
-            await _settle_push_proof(claim, "unknown" if (result.get("http_status") or 500) >= 500 else "failed")
+            refused = 400 <= (result.get("http_status") or 0) < 500
+            await _settle_push_proof(claim, "failed" if refused else "unknown")
         record.update({k: v for k, v in result.items() if k != "provider"})
         await db[PUSH_SEND_COLLECTION].insert_one(record)
         await _audit_push_proof(user, record, outcome="success" if result.get("provider_ok") else "failure",
