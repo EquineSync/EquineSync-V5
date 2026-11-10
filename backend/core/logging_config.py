@@ -37,6 +37,20 @@ request_path_var: contextvars.ContextVar = contextvars.ContextVar("request_path"
 
 _REQUEST_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
+# Routes whose path carries a working bearer token (FF-31-R006): a share link is usable by anyone holding it until it
+# expires, so its token is never written to a log line or sent to Sentry. Every place that records a request path or
+# URL masks it through mask_token_paths; a new token-in-path route is added here and is covered everywhere.
+TOKEN_PATH_PREFIXES = ("/api/shared-horse-document/",)
+TOKEN_MASK = "[token]"
+_TOKEN_PATH_RE = re.compile("(" + "|".join(re.escape(p) for p in TOKEN_PATH_PREFIXES) + r")[^\s\"'?#&]+")
+
+
+def mask_token_paths(text):
+    """Replace the token in any token-carrying path inside ``text`` (a path, a URL or a formatted line)."""
+    if not isinstance(text, str) or not text:
+        return text
+    return _TOKEN_PATH_RE.sub(lambda m: m.group(1) + TOKEN_MASK, text)
+
 
 def sanitize_request_id(raw) -> str:
     """Accept a caller-supplied id only if safely bounded; else generate one."""
@@ -181,8 +195,9 @@ ACCESS_LOGGER = "uvicorn.access"
 class AccessLogQueryFilter(logging.Filter):
     def filter(self, record: logging.LogRecord) -> bool:
         args = record.args
-        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str) and "?" in args[2]:
-            record.args = args[:2] + (args[2].split("?", 1)[0],) + args[3:]
+        if isinstance(args, tuple) and len(args) >= 3 and isinstance(args[2], str):
+            # the query string is dropped, and a share-link token in the path is masked (FF-31-R006)
+            record.args = args[:2] + (mask_token_paths(args[2].split("?", 1)[0]),) + args[3:]
         return True
 
 
