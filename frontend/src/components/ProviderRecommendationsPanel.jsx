@@ -65,7 +65,7 @@ function Recommendation({ item, side, busy, saving, notice, onDecide, onClear })
       )}
       {item.can_decide && !declining && (
         <div className="mt-2 flex gap-2 flex-wrap">
-          <button type="button" className="btn-secondary" disabled={busy} onClick={() => onDecide(item, "accept")} aria-label={`Accept the ${item.kind_label} recommendation${by ? ` from ${by}` : ""}`} data-testid={`recommendation-accept-${item.id}`}>{saving ? "Saving..." : "Accept"}</button>
+          <button type="button" className="btn-secondary" disabled={busy} onClick={() => onDecide(item, "accept")} aria-label={saving ? "Saving" : `Accept the ${item.kind_label} recommendation${by ? ` from ${by}` : ""}`} data-testid={`recommendation-accept-${item.id}`}>{saving ? "Saving..." : "Accept"}</button>
           <button type="button" className="btn-secondary" disabled={busy} onClick={() => { setDeclining(true); onClear(); }} aria-label={`Decline the ${item.kind_label} recommendation${by ? ` from ${by}` : ""}`} data-testid={`recommendation-decline-${item.id}`}>Decline</button>
         </div>
       )}
@@ -120,7 +120,9 @@ export default function ProviderRecommendationsPanel({ horseId, side, className 
       if (!current()) return false;
       // Accepting one side of barn work leaves it open until the other side decides: say so, not "Accepted."
       toast.success(decision === "decline" ? "Declined. The provider is told."
-        : data?.status === "accepted" ? "Accepted. The provider is told." : "Accepted for your side. It still needs the other side.");
+        : data?.status === "accepted" ? "Accepted. The provider is told."
+        : data?.status === "declined" ? "Your acceptance is saved, but the other side declined it meanwhile."
+        : "Accepted for your side. It still needs the other side.");
       window.dispatchEvent(new Event(CHANGED));   // this panel and any other on the page
       return true;
     } catch (error) {

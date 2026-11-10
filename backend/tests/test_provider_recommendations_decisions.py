@@ -356,3 +356,53 @@ def test_a_provider_who_owns_the_horse_cant_decide_their_own(client, isolated_ap
     assert made.status_code == 201, made.text
     refused = _decide(client, made.json()["id"], "owner", "accept", VET)
     assert refused.status_code == 403 and "your own" in refused.json()["detail"]
+
+
+def _stamp():
+    from datetime import timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+def test_an_ownership_change_lapses_the_old_owners_decision(client, isolated_app_database):
+    """The owner side is the owners the horse has now. A transfer stamps ownership_transfer_last_at (routes/horses.py,
+    core/horse_ownership_transfers), so a decision the old owner made before it no longer counts: the new owner decides,
+    and management's accept alone never completes it."""
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "medication")
+    assert _decide(client, rid, "owner", "accept", OWNER).json()["status"] == "open"
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"owner_id": STRANGER, "ownership_transfer_last_at": _stamp()}})
+    assert _list(client, "owner", OWNER).status_code == 404   # no longer the owner
+    theirs = next(i for i in _list(client, "owner", STRANGER).json()["items"] if i["id"] == rid)
+    assert theirs["owner_decision"] is None and theirs["can_decide"] is True and "Pvs-Owner" not in str(theirs)
+    assert _decide(client, rid, "management", "accept", MANAGER).json()["status"] == "open"   # the old owner's accept doesn't count
+    done = _decide(client, rid, "owner", "accept", STRANGER).json()
+    assert done["status"] == "accepted" and done["owner_decision"]["by_name"] == "Pdr-Stranger"
+
+
+def test_a_horse_moved_away_and_back_brings_no_old_acceptance_back(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "medication")
+    _decide(client, rid, "management", "accept", MANAGER)
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"barn_id": "pdr-barn-2", "moved_at": _stamp()}})   # to B
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"barn_id": BARN, "moved_at": _stamp()}})           # and back to A
+    mine = next(i for i in _list(client, "management", MANAGER).json()["items"] if i["id"] == rid)
+    assert mine["management_decision"] is None and mine["can_decide"] is True
+    assert _decide(client, rid, "owner", "accept", OWNER).json()["status"] == "open"
+    assert _decide(client, rid, "management", "accept", MANAGER).json()["status"] == "accepted"
+
+
+def test_a_manager_or_trainer_the_owner_removed_is_never_told(client, isolated_app_database):
+    """FD-27: someone the owner removed from the horse can't read it, and isn't told about it either (as
+    core/care_owner_requests)."""
+    db = isolated_app_database
+    _world(db)
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"removed_custodian_user_ids": [MANAGER, TRAINER]}})
+    rid = _made(client, "medication")
+    assert _notices(db, MANAGER) == []
+    exercise = _made(client, "exercise")
+    _decide(client, exercise, "owner", "accept", OWNER)
+    assert _notices(db, TRAINER) == []
+    assert _notices(db, OWNER, "provider.recommendation.created")   # the owner side is still told
+    assert db.provider_recommendations.find_one({"id": rid})["status"] == "open"

@@ -72,6 +72,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            metadata={"horse_id": row.get("horse_id"), "kind": row.get("kind"), "side": body.side,
                                      "decision": body.decision, "status": row.get("status")})
         await pr.tell_decided(db, row, body.side, user, body.decision)
-        return pr.decider_view(row, body.side, user.get("id"), (row.get("_horse") or {}).get("barn_id"))
+        return pr.decider_view(row, body.side, user.get("id"), row.get("_horse"))
 
     return router

@@ -224,21 +224,45 @@ def needs(row: Dict[str, Any]) -> tuple:
     return SIDES if row.get("kind") in BARN_WORK else (OWNER_SIDE,)
 
 
-def as_of_barn(row: Dict[str, Any], barn_id: Any) -> Dict[str, Any]:
-    """Management is the horse's barn now (the barn that would carry it out). While it is open, a management decision
-    made at a barn the horse has since left (a move keeps the horse's id and changes its barn) is not this barn's and
-    counts as not made; decided ones keep their history."""
-    made = row.get("management_decision") or {}
-    if row.get("status") == OPEN and made and made.get("barn_id") != barn_id:
-        return {**row, "management_decision": None}
-    return row
+def _when(value: Any) -> Optional[datetime]:
+    try:
+        moment = datetime.fromisoformat(str(value).replace("Z", "+00:00")) if value else None
+    except ValueError:
+        return None
+    return moment.replace(tzinfo=moment.tzinfo or timezone.utc) if moment else None
 
 
-def decider_view(row: Dict[str, Any], side: str, viewer_id: Optional[str] = None, barn_id: Any = None) -> Dict[str, Any]:
+def current_decision(row: Dict[str, Any], horse: Dict[str, Any], side: str) -> Optional[Dict[str, Any]]:
+    """A side's decision while it still stands for the horse as it is now (the stamps
+    core/care_health_review_grant.changed_since reads). Management's is the barn the horse is at now: made at another
+    barn, or before the horse's latest move (A to B and back to A brings nothing back), it isn't this barn's. The owner
+    side's is the owners the horse has now: made before an ownership change, it isn't theirs."""
+    made = row.get(f"{side}_decision")
+    if not made:
+        return None
+    at = _when(made.get("at"))
+    if side == MANAGEMENT_SIDE:
+        if made.get("barn_id") != horse.get("barn_id"):
+            return None
+        changed = _when(horse.get("moved_at"))
+    else:
+        changed = _when(horse.get("ownership_transfer_last_at"))
+    return None if changed and (at is None or at < changed) else made
+
+
+def as_of(row: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """While it is open, each side's decision as it stands for the horse now; decided ones keep their history."""
+    if row.get("status") != OPEN or not horse:
+        return row
+    return {**row, **{f"{s}_decision": current_decision(row, horse, s) for s in SIDES}}
+
+
+def decider_view(row: Dict[str, Any], side: str, viewer_id: Optional[str] = None,
+                 horse: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """Each side sees the other's decision (20a), and whether it may decide now. Someone who holds both roles decides
     each side as its own, explicit decision (lead, 9 Nov 2026): ``also_decided_other_side`` lets the second screen say
-    so, and one click never counts for both. ``barn_id`` is the horse's barn now."""
-    row = as_of_barn(row, barn_id)
+    so, and one click never counts for both. ``horse`` is the horse as it is now (as_of)."""
+    row = as_of(row, horse)
     other = next((s for s in needs(row) if s != side), None)
     can = row.get("status") == OPEN and side in needs(row) and not row.get(f"{side}_decision")
     return {**{k: row.get(k) for k in DECIDER_FIELDS},
@@ -288,7 +312,7 @@ async def for_horse(db, user: Dict[str, Any], horse_id: str, side: str) -> List[
         query |= {"kind": {"$in": sorted(BARN_WORK)},
                   "$or": [{"status": OPEN}, {"barn_id": here}, {"management_decision.barn_id": here}]}
     rows = await db[COLLECTION].find(query, {"_id": 0}).sort("created_at", -1).to_list(100)
-    return [decider_view(r, side, user.get("id"), horse.get("barn_id")) for r in rows]
+    return [decider_view(r, side, user.get("id"), horse) for r in rows]
 
 
 async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, decision: str,
@@ -313,6 +337,8 @@ async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, de
         raise HTTPException(403, "You can't decide your own recommendation.")
     if side not in needs(row):
         raise HTTPException(404, "Recommendation not found")   # management doesn't read the owner side's kinds
+    if row.get("status") == OPEN and current_decision(row, horse, side):
+        raise HTTPException(409, "This recommendation has already been decided, withdrawn or combined with another.")
     now = _now()
     from core import horse_ledger_grants as hlg
     from core.barn_scope import role_of
@@ -329,21 +355,25 @@ async def decide(db, user: Dict[str, Any], recommendation_id: str, side: str, de
     change: Dict[str, Any] = {f"{side}_decision": stamp, "updated_at": now}
     if decision == "decline":
         change |= {"status": DECLINED, "decided_at": now, "decline_explanation": words, "open_key": None}
-    undecided: Dict[str, Any] = {f"{side}_decision": None}
-    if side == MANAGEMENT_SIDE:   # a decision from a barn the horse has left isn't this barn's (as_of_barn)
-        undecided = {"$or": [{"management_decision": None}, {"management_decision.barn_id": {"$ne": here}}]}
+    # Undecided, or decided by a decision that no longer stands (current_decision): replace exactly that one, so a
+    # decision made meanwhile is never overwritten.
+    lapsed = row.get(f"{side}_decision")
+    undecided: Dict[str, Any] = {f"{side}_decision.at": lapsed.get("at")} if lapsed else {f"{side}_decision": None}
     done = await db[COLLECTION].update_one({"id": recommendation_id, "status": OPEN, **undecided},
                                            {"$set": change, "$inc": {"version": 1}})
     if not done.modified_count:
         raise HTTPException(409, "This recommendation has already been decided, withdrawn or combined with another.")
     if decision == "accept":
-        # Whichever side accepts last finds every acceptance here, in either order.
-        complete = {"id": recommendation_id, "status": OPEN,
-                    **{f"{s}_decision.decision": "accepted" for s in needs(row)}}
-        if MANAGEMENT_SIDE in needs(row):   # accepted by the barn the horse is at now
-            complete["management_decision.barn_id"] = here
-        await db[COLLECTION].update_one(complete, {"$set": {"status": ACCEPTED, "decided_at": now, "open_key": None,
-                                                            "updated_at": now}, "$inc": {"version": 1}})
+        # Whichever side accepts last finds every acceptance standing, in either order. It completes on exactly the
+        # decisions it judged, so a change to either meanwhile leaves it open.
+        fresh = await db[COLLECTION].find_one({"id": recommendation_id}, {"_id": 0}) or {}
+        standing = {s: current_decision(fresh, horse, s) for s in needs(fresh)}
+        if fresh.get("status") == OPEN and all(d and d.get("decision") == "accepted" for d in standing.values()):
+            complete = {"id": recommendation_id, "status": OPEN,
+                        **{f"{s}_decision.at": d["at"] for s, d in standing.items()},
+                        **{f"{s}_decision.by_user_id": d["by_user_id"] for s, d in standing.items()}}
+            await db[COLLECTION].update_one(complete, {"$set": {"status": ACCEPTED, "decided_at": now, "open_key": None,
+                                                                "updated_at": now}, "$inc": {"version": 1}})
     return {**(await db[COLLECTION].find_one({"id": recommendation_id}, {"_id": 0}) or {}), "_horse": horse}
 
 
@@ -425,8 +455,10 @@ async def _tell_management(db, horse: Dict[str, Any], *, key: str, event: str, t
                            exclude: List[Any], now: str) -> None:
     from core import barn_members
     from core.barn_scope import BARN_MANAGEMENT_ROLES
+    from core.horse_ledger_grants import is_removed_custodian
     for uid in await barn_members.member_ids(db, horse.get("barn_id"), BARN_MANAGEMENT_ROLES):
-        if uid not in exclude:
+        # FD-27: never a manager the owner removed (as core/care_owner_requests)
+        if uid not in exclude and not is_removed_custodian({"id": uid}, horse):
             await _write(db, uid=uid, key=key, barn_id=horse.get("barn_id"), event=event, title=title, summary=summary,
                          link=f"/horses/{horse['id']}", horse_id=horse["id"], now=now)
 
@@ -513,7 +545,9 @@ async def tell_decided(db, row: Dict[str, Any], side: str, user: Dict[str, Any],
         try:
             from core.community_help import assigned_trainer_id
             trainer = await assigned_trainer_id(db, horse.get("barn_id"), horse)
-            if trainer and trainer not in (user.get("id"), row.get("provider_user_id")):
+            from core.horse_ledger_grants import is_removed_custodian
+            if trainer and trainer not in (user.get("id"), row.get("provider_user_id")) \
+                    and not is_removed_custodian({"id": trainer}, horse):   # FD-27: never a removed trainer
                 words = (row.get("text") or "").strip()
                 await _write(db, uid=trainer, key=f"prec_trainer:{rid}", barn_id=horse.get("barn_id"),
                              event="provider.recommendation.trainer_told",
