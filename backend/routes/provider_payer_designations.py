@@ -63,8 +63,8 @@ def build_router(*, db, get_current_user):
             who.append({'payer_kind': 'facility', 'payer_id': resolve_barn_id(user)})
         if ppd.co_owners_decide():
             # C98: every owner of a horse sees, and may end, the current owner's designations for it, whoever made
-            # them; not a previous owner's (owner_id pins each clause to the horse's owner now). Only horses that
-            # have a designation are read, so the owner check runs on a handful, not the whole barn.
+            # them; not a previous owner's (owner_id pins each clause to the horse's owner now). The owner check runs
+            # only on horses that have ever had a designation, not on every horse in the barn.
             designated = await db[ppd.COLLECTION].distinct('horse_id', barn_filter(user, {}))
             for horse in await db.horses.find(barn_filter(user, {'id': {'$in': designated}}), {'_id': 0}).to_list(length=None):
                 if horse.get('owner_id') and await ppd.decides_for_horse(db, user, horse):
@@ -149,7 +149,8 @@ def build_router(*, db, get_current_user):
         billing_access.require_not_minor(user)
         scope = barn_filter(user, {'id': designation_id, 'version': body.version, 'status': {'$in': ['pending', 'active']}})
         row = await db[ppd.COLLECTION].find_one(scope, {'_id': 0})
-        # The owner who made it (any one of the horse's owners, C98), or the payer it names, may end it.
+        # The horse owner it belongs to (row.owner_id; with C98 on, any one of that horse's owners), or the payer it
+        # names, may end it. created_by and revoked_by name who acted.
         owner_side = bool(row) and row.get('owner_id') == user['id']
         if row and not owner_side and ppd.co_owners_decide():
             horse = await db.horses.find_one(barn_filter(user, {'id': row.get('horse_id')}), {'_id': 0})

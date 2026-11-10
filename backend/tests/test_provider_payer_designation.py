@@ -32,6 +32,7 @@ async def scenario(callback, monkeypatch, features=ON):
     if (parsed.scheme != 'mongodb' or parsed.hostname not in {'127.0.0.1', 'localhost'}
             or parsed.username is not None or parsed.password is not None or ',' in parsed.netloc):
         raise RuntimeError('Payer tests require isolated loopback Mongo')
+    monkeypatch.delenv('FINANCE_FEATURES', raising=False)  # C98 off unless a case turns it on (_co_owners)
     if features is None:
         monkeypatch.delenv('PROVIDER_FEATURES', raising=False)
     else:
@@ -348,4 +349,32 @@ def test_co_owner_payer_check_and_previous_owner(monkeypatch):
         assert (await c.post(f"{BASE}/{row['id']}/revoke", json={'version': 1, 'reason': 'Not ours any more'})).status_code == 404
         actor['value'] = actors['owner']  # the previous owner still ends their own
         assert (await c.post(f"{BASE}/{row['id']}/revoke", json={'version': 1, 'reason': 'Sold the horse'})).status_code == 200
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_co_owners_share_one_open_slot_and_replay_their_own(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        actor['value'] = actors['coowner']
+        body = terms()
+        first = await c.post(BASE, json=body)
+        assert first.status_code == 200, first.text
+        assert (await c.post(BASE, json=body)).json()['id'] == first.json()['id']  # a co-owner's replay returns the row
+        actor['value'] = actors['recowner']
+        clash = await c.post(BASE, json=body)  # same request id from another owner: not a replay of the first
+        assert clash.status_code == 409 and 'revoke it first' in clash.json()['detail']
+        assert await db[ppd.COLLECTION].count_documents({}) == 1
+        actor['value'] = actors['manager']  # staff are not owners, switch on or off
+        assert (await c.post(BASE, json=terms())).status_code == 404
+        assert (await c.post(f"{BASE}/{first.json()['id']}/revoke", json={'version': 1, 'reason': 'Staff override'})).status_code == 404
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_horse_without_an_owner_id_has_no_designations(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        await db.horses.update_one({'id': 'horse'}, {'$unset': {'owner_id': ''}, '$set': {'primary_owner_id': 'owner'}})
+        for who in ('owner', 'coowner'):  # no owner_id to hold a designation for: refused, not a server error
+            actor['value'] = actors[who]
+            assert (await c.post(BASE, json=terms())).status_code == 404, who
     asyncio.run(scenario(check, monkeypatch))
