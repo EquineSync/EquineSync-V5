@@ -25,6 +25,7 @@ import os
 import re
 from datetime import datetime, timezone, timedelta
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from typing import Optional
 
 import httpx
@@ -51,6 +52,10 @@ DISPATCH_WAIT_STEP_SECONDS = 0.05
 EXPO_PUSH_SEND_URL = "https://exp.host/--/api/v2/push/send"
 PUSH_TOKEN_COLLECTION = "push_device_tokens"
 PUSH_SEND_COLLECTION = "push_send_attempts"
+# FF-01-R010 item 6: one push proof per request id, so a retry after a lost
+# answer replays the result instead of buzzing the phone again.
+PUSH_PROOF_REQUEST_COLLECTION = "push_proof_requests"
+PUSH_PROOF_STALE_CLAIM = timedelta(minutes=2)
 PUSH_PROOF_TITLE = "EquineSync"
 PUSH_PROOF_BODY = "Urgent barn update. Please open EquineSync for details."
 PUSH_PROOF_DATA = {"type": "founder_push_proof", "privacy": "generic"}
@@ -144,6 +149,12 @@ class PushTokenDisableIn(BaseModel):
     device's token is disabled. With no body (the web, which registers no
     device) every enabled token of the account is disabled, as before."""
     device_id: Optional[str] = None
+
+
+class PushProofIn(BaseModel):
+    """Optional: the card's id for one send intent, kept across an unknown-outcome retry."""
+    model_config = ConfigDict(extra="forbid")
+    request_id: Optional[str] = Field(None, min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
 class PushTokenIn(BaseModel):
@@ -1072,6 +1083,9 @@ async def ensure_indexes(db):
     # A registration disables other people's enabled rows for the same device token.
     await db[PUSH_TOKEN_COLLECTION].create_index([("token_hash", 1), ("enabled", 1)])
     await db[PUSH_SEND_COLLECTION].create_index([("user_id", 1), ("created_at", -1)])
+    await db[PUSH_PROOF_REQUEST_COLLECTION].create_index([("user_id", 1), ("request_id", 1)], unique=True)
+    # A request id only has to outlive a retry: claims go after a day.
+    await db[PUSH_PROOF_REQUEST_COLLECTION].create_index("claimed_at_dt", expireAfterSeconds=86400)
     await db.sms_consent_records.create_index([("user_id", 1), ("created_at", -1)])
     await db.sms_consent_records.create_index([("phone_hash", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("message_sid", 1), ("created_at", -1)])
@@ -1574,7 +1588,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         return {"ok": True, "disabled_count": result.modified_count, "scope": "device" if device_id else "account"}
 
     @router.post("/notifications/push-proof/send-me")
-    async def send_push_proof_to_self(user=Depends(get_current_user)):
+    async def send_push_proof_to_self(body: Optional[PushProofIn] = None, user=Depends(get_current_user)):
         # A7 (12 Oct 2026): the founder's on-device proof. The founder's barn
         # role is horse_owner and their platform role is super_admin, so the
         # platform roles may fire it as well as a barn's admin or manager. It
@@ -1596,6 +1610,53 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         )
         if not token_doc:
             raise HTTPException(404, "No enabled push token registered")
+        request_id = body.request_id if body else None
+        if not request_id:
+            return await _send_proof(user, token_doc)
+        replay = await _claim_push_proof(user["id"], request_id)
+        if replay is not None:
+            return replay
+        try:
+            result = await _send_proof(user, token_doc)
+        except BaseException:
+            await db[PUSH_PROOF_REQUEST_COLLECTION].update_one(
+                {"user_id": user["id"], "request_id": request_id, "state": "sending"},
+                {"$set": {"state": "failed", "updated_at": _iso(_now())}},
+            )
+            raise
+        await db[PUSH_PROOF_REQUEST_COLLECTION].update_one(
+            {"user_id": user["id"], "request_id": request_id, "state": "sending"},
+            {"$set": {"state": "sent", "result": result, "updated_at": _iso(_now())}},
+        )
+        return result
+
+    async def _claim_push_proof(user_id: str, request_id: str) -> Optional[dict]:
+        """Claim this request id for one send, or answer from the earlier one.
+
+        Sent: the earlier result comes back with ``replayed`` and nothing is sent.
+        Failed, or a send left mid-way longer than PUSH_PROOF_STALE_CLAIM (the
+        worker died): this request takes the claim and sends again. Still being
+        sent: 409, and the card keeps the id so a later retry replays."""
+        claims = db[PUSH_PROOF_REQUEST_COLLECTION]
+        now = _now()
+        try:
+            await claims.insert_one({"user_id": user_id, "request_id": request_id, "state": "sending",
+                                     "claimed_at": _iso(now), "claimed_at_dt": now})
+            return None
+        except DuplicateKeyError:
+            pass
+        claim = await claims.find_one({"user_id": user_id, "request_id": request_id}) or {}
+        if claim.get("state") == "sent" and isinstance(claim.get("result"), dict):
+            return {**claim["result"], "replayed": True}
+        retake = {"user_id": user_id, "request_id": request_id,
+                  "$or": [{"state": "failed"},
+                          {"state": "sending", "claimed_at_dt": {"$lt": now - PUSH_PROOF_STALE_CLAIM}}]}
+        taken = await claims.update_one(retake, {"$set": {"state": "sending", "claimed_at": _iso(now), "claimed_at_dt": now}})
+        if not getattr(taken, "modified_count", 0):
+            raise HTTPException(409, "This proof notification is already being sent. Try again in a moment.")
+        return None
+
+    async def _send_proof(user: dict, token_doc: dict) -> dict:
         if token_doc.get("provider") == fcm_push.PROVIDER:
             return await _send_fcm_proof(user, token_doc)
 

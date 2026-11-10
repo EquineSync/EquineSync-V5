@@ -3,25 +3,36 @@
 // notification to the caller's own most recently registered device and
 // records only a token hash; so does this card. A device registers when the
 // native shell signs in, so the card says so when no token exists yet.
-import React, { useState } from "react";
+// FF-01-R010 item 6: each send intent carries a request id. A retry after an
+// unknown outcome (no answer, a 5xx, "already being sent") reuses it, so the
+// server replays the earlier result instead of buzzing the phone twice; a new
+// id starts only after a success or a definite refusal.
+import React, { useRef, useState } from "react";
 import { BellRing } from "lucide-react";
 import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 
+const newRequestId = () => (globalThis.crypto?.randomUUID?.() || `pp-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
+
 export default function PushProofCard() {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState(null);
+  const requestId = useRef(null);
 
   const send = async () => {
     setBusy(true);
+    if (!requestId.current) requestId.current = newRequestId();
     try {
-      const r = await api.post("/notifications/push-proof/send-me");
+      const r = await api.post("/notifications/push-proof/send-me", { request_id: requestId.current });
+      requestId.current = null;
       setResult(r.data);
       toast.success("Proof notification sent to your most recently signed-in phone.");
     } catch (err) {
       const status = err?.response?.status;
       const detail = err?.response?.data?.detail;
+      // Nothing was sent on these, so the next click is a new intent.
+      if ([400, 401, 403, 404, 422, 503].includes(status)) requestId.current = null;
       if (status === 404) {
         toast.error("No phone is registered yet. Sign in on the EquineSync app on your phone first, then try again.");
       } else {
