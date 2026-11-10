@@ -73,6 +73,13 @@ async def _current_trainer(db, barn_id: str, user_id: Any) -> bool:
     return isinstance(user_id, str) and bool(user_id) and user_id in await members(db, barn_id, tp.TRAINER_ROLES, only=[user_id])
 
 
+async def _grantee_here(db, barn_id: str, user_id: Any) -> bool:
+    """A current trainer here (guest trainers through their membership). Only a trainer: the session log records a
+    trainer's own sessions as theirs, never a manager's, so a manager's grant could mark nothing."""
+    from core.barn_members import members  # call time: harnesses stub core modules
+    return isinstance(user_id, str) and bool(user_id) and user_id in await members(db, barn_id, ("trainer",), only=[user_id])
+
+
 async def lead_trainers(db, horse: Dict[str, Any], today: str) -> Set[str]:
     """Trainers of an accepted enrollment of this horse covering ``today``, while current here."""
     tp = _tp()
@@ -140,7 +147,7 @@ async def _in_force(db, row: Dict[str, Any], horse: Dict[str, Any], today: str) 
         await _retire(db, row, spent, _still_spent(spent, today))
         if row.get("state") != ACTIVE or _spent(row, today):
             return False
-    return (await _current_trainer(db, horse["barn_id"], row.get("trainer_user_id"))
+    return (await _grantee_here(db, horse["barn_id"], row.get("trainer_user_id"))
             and await _granter_stands(db, row, horse, today))
 
 
@@ -251,7 +258,7 @@ async def grant(db, user: Dict[str, Any], horse_id: Any, body: Dict[str, Any]) -
     trainer_id = te._id(body.get("trainer_user_id"), "trainer_user_id")
     if trainer_id == user.get("id"):
         raise te._bad("Choose another trainer.")
-    if not await _current_trainer(db, horse["barn_id"], trainer_id):
+    if not await _grantee_here(db, horse["barn_id"], trainer_id):
         raise te._bad("Choose a current trainer at this barn.")
     if trainer_id in await lead_trainers(db, horse, today):  # their own sessions would be marked as a specialist's
         raise te._bad("This trainer already trains this horse.")

@@ -124,6 +124,18 @@ def _no_longer_trains_here(db, user_id):
     db.users.update_one({"id": user_id}, {"$set": {"role": "groom"}})
 
 
+def test_a_training_not_yet_begun_doesnt_make_its_trainer_lead(client, db, lead):
+    db.training_enrollments.update_one({"id": lead["id"]}, {"$set": {"effective_from": "2099-01-11"}})
+    assert _give(client, "trainer_tp").status_code == 403
+
+
+def test_a_training_ended_before_it_was_accepted_doesnt_make_its_trainer_lead(client, db, lead):
+    db.training_enrollments.update_one({"id": lead["id"]}, {"$set": {"state": "ended", "ended_from_state": "proposed"}})
+    assert _give(client, "trainer_tp").status_code == 403
+    db.training_enrollments.update_one({"id": lead["id"]}, {"$set": {"ended_from_state": "accepted"}})   # ended later
+    assert ok(_give(client, "trainer_tp"))["granted_as"] == "lead_trainer"
+
+
 def test_a_lead_trainer_who_no_longer_trains_here_no_longer_leads(client, db, lead):
     _no_longer_trains_here(db, "trainer_tp")
     refused = _give(client, "trainer_tp")
@@ -175,7 +187,10 @@ def test_a_date_window_alone_or_with_a_count_is_a_limit(client, db, lead):
 
 
 def test_a_trainer_doesnt_give_it_to_themselves(client, db, lead):
-    assert _give(client, "trainer_tp", trainer="trainer_tp").status_code == 422
+    # trainer_2 owns h2 (no training there), so it gives as the owner side, and isn't its lead.
+    db.horses.update_one({"id": "h2"}, {"$set": {"owner_user_ids": ["trainer_2"]}})
+    refused = _give(client, "trainer_2", trainer="trainer_2", horse="h2")
+    assert refused.status_code == 422 and refused.json()["detail"] == "Choose another trainer."
 
 
 def test_the_horses_lead_trainer_isnt_given_one(client, db, lead):
@@ -263,6 +278,18 @@ def test_a_session_outside_the_grant_is_logged_unmarked(client, db, lead, who, h
     made = ok(_give(client, session_limit=None, date_to="2099-01-15"))
     session = ok(_log(client, who, day=day, horse=horse))
     assert _marked(db, session) is None and _grant(db, made["id"])["sessions_used"] == 0
+
+
+def test_a_grant_ending_today_still_marks_todays_session(client, db, lead):
+    made = ok(_give(client, session_limit=None, date_to=TODAY))
+    assert ok(_list(client))["items"][0]["in_force"] is True
+    assert _marked(db, ok(_log(client))) == made["id"]
+
+
+def test_a_manager_isnt_given_one(client, db, lead):
+    # The session log never records a manager's own session as theirs, so their grant could mark nothing.
+    refused = _give(client, trainer="manager_tp")
+    assert refused.status_code == 422 and refused.json()["detail"] == "Choose a current trainer at this barn."
 
 
 def test_a_session_management_logs_for_the_trainer_is_unmarked(client, db, lead):
@@ -430,6 +457,68 @@ def test_a_session_substituted_on_the_same_trainer_and_horse_stays_marked(client
     assert _marked(db, session) == made["id"] and _grant(db, made["id"])["sessions_used"] == 1
 
 
+def test_a_grant_ended_between_the_read_and_the_mark_marks_nothing(client, db, lead, monkeypatch):
+    made = ok(_give(client, session_limit=None, date_to="2099-01-20"))
+    ok(_end(client, made["id"]))
+
+    async def read_before_it_ended(db_, user, doc):
+        return made["id"]
+    monkeypatch.setattr(secondary, "session_grant", read_before_it_ended)
+    assert _marked(db, ok(_log(client))) is None and _grant(db, made["id"])["sessions_used"] == 0
+
+
+def test_a_grant_read_as_spent_but_given_a_session_back_meanwhile_keeps_running(client, db, lead, monkeypatch):
+    # The read saw the count used up; a session came back before the end was written. The end is refused on the row,
+    # and the grant is judged on what the row says now.
+    made = ok(_give(client, session_limit=2))
+    real, seen = secondary._spent, []
+
+    def stale_once(row, today):
+        if not seen:
+            seen.append(row["id"])
+            row["sessions_used"] = row["session_limit"]   # what an earlier read would have shown
+            return secondary.SESSIONS_USED
+        return real(row, today)
+    monkeypatch.setattr(secondary, "_spent", stale_once)
+    item = ok(_list(client))["items"][0]
+    assert (item["in_force"], item["state"], item["sessions_used"]) == (True, "active", 0)
+    assert _grant(db, made["id"])["state"] == "active"
+
+
+def test_a_retried_mark_starts_clean():
+    # with_transaction may run the session's insert again: a mark left by an aborted attempt must not stay.
+    import asyncio
+    from types import SimpleNamespace
+
+    class NoneLeft:
+        async def update_one(self, *args, **kwargs):
+            return SimpleNamespace(modified_count=0)
+    doc = {"id": "trn_x", "secondary_grant_id": "tsg_x"}
+    asyncio.run(secondary.mark_session({secondary.GRANTS: NoneLeft()}, doc, "tsg_x", None))
+    assert "secondary_grant_id" not in doc
+
+
+def test_a_session_released_twice_gives_back_once(client, db, lead):
+    # Two give-backs of the same marked session (a stale read each): only the one that unmarks it counts.
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    made = ok(_give(client))
+    first, _ = ok(_log(client)), ok(_log(client, day="2099-01-11"))
+    stale = db.training.find_one({"id": first["id"]}, {"_id": 0})
+
+    async def twice():
+        connection = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=3000)
+        try:
+            app_db = connection[os.environ["DB_NAME"]]
+            await secondary.release_session(app_db, dict(stale))
+            await secondary.release_session(app_db, dict(stale))
+        finally:
+            connection.close()
+    asyncio.run(twice())
+    assert (_marked(db, first), _grant(db, made["id"])["sessions_used"]) == (None, 1)
+
+
 def test_a_window_that_passed_ends_it(client, db, lead, monkeypatch):
     made = ok(_give(client, session_limit=None, date_to="2099-01-12"))
     _barn_today(monkeypatch, "2099-01-13")
@@ -476,6 +565,12 @@ def test_either_side_ends_it_early(client, db, lead, granter, ender):
     assert _grant(db, made["id"])["end_note"] == "Clinic over"
     assert ok(_end(client, made["id"], ender))["replayed"] is True
     assert _marked(db, ok(_log(client))) is None
+
+
+def test_whoever_gave_it_ends_it_even_after_selling_the_horse(client, db, lead):
+    made = ok(_give(client))
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "owner_other"}})
+    assert ok(_end(client, made["id"], "owner_tp"))["ended_by_user_id"] == "owner_tp"
 
 
 @pytest.mark.parametrize("user", ["trainer_3", "manager_tp", "groom_tp"])
