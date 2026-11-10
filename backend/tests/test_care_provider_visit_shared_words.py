@@ -303,3 +303,14 @@ def test_an_owner_behind_an_owner_record_is_the_current_owner():
     _record(db)
     _share(db)
     assert _history_words(db)["shared_by"] == "owner"
+
+
+def test_an_owner_records_adult_account_holder_is_the_current_owner():
+    """Re-check finding 2: the adult account holder on the horse's owner record decides for it, so their release is
+    the owner's, not a previous owner's."""
+    db = _seeded_db()
+    db.owners.rows.append({"id": "orec-2", "barn_id": "barn-1", "account_user_id": "owner-1"})
+    _sell_bella(db, to="orec-2")
+    _record(db)
+    _share(db)
+    assert _history_words(db)["shared_by"] == "owner"

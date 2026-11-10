@@ -142,10 +142,11 @@ async def horse_manifest(db, user: Dict[str, Any], horse_id: str) -> Dict[str, A
     provider = get_provider()
     included: List[Dict[str, Any]] = []
     omitted: List[Dict[str, Any]] = []
+    view_ctx = await hdocs.view_context(db, horse)   # FD11: one owner list and minor cache for the whole manifest
     for row in rows:
         reason = await _omission(db, row)
         if not reason:
-            included.append(_entry(row, horse["id"], provider, await hdocs.view(db, horse, row)))
+            included.append(_entry(row, horse["id"], provider, await hdocs.view(db, horse, row, view_ctx)))
         elif _listable_omission(user, row):
             omitted.append({"class": CLASS_HORSE_DOCUMENT, "id": row["id"], "filename": row.get("filename"), "reason": reason})
     return {

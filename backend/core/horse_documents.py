@@ -238,7 +238,13 @@ def _earlier(row: Dict[str, Any], people: Set[str], act: str, actor_field: str) 
 
 async def _name_withheld(db, horse: Dict[str, Any], row: Dict[str, Any], act: str, actor_field: str,
                          ctx: Dict[str, Any]) -> bool:
-    if row.get(f"{act}_name_withheld_later") is True:
+    stamp = row.get(f"{act}_name_withheld_later")
+    if stamp is True:
+        return True
+    if stamp is None:
+        # A row from before the stamp: who was on the owner's side then (a minor co-owner, a minor behind an owner
+        # record) can no longer be known, so a previous owner's name is not sent (lead: a child's name never reaches
+        # the buyer).
         return True
     ids = {row.get(actor_field), row.get("owner_user_id"), *(row.get(f"{act}_owner_side_ids") or [])}
     barns = {b for b in (horse.get("barn_id"), row.get("barn_id")) if b} or {""}

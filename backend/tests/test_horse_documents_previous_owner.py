@@ -195,3 +195,38 @@ def test_an_older_co_owner_filing_with_no_stamp_stays_theirs(client, sale):
     db.horse_documents.update_one({"id": own["id"]}, {"$unset": {"filed_owner_side_ids": "", "filed_name_withheld_later": ""}})
     _sell(db, hid, sale["buyer_id"])
     assert _doc(client, sale["buyer"], hid, own["id"])["filed_by_previous_owner"] is False
+
+
+STAMP = {"filed_owner_side_ids": "", "filed_name_withheld_later": ""}
+
+
+def test_a_document_filed_before_the_stamp_sends_no_previous_owners_name(client, sale):
+    """Re-check finding 1: who was on the owner's side when an older document was filed can't be known, so a previous
+    owner's name on it is not sent, whoever they were."""
+    db, hid = sale["db"], sale["hid"]
+    filed = _upload(client, sale["owner"], hid)                      # an adult seller
+    db.horse_documents.update_one({"id": filed["id"]}, {"$unset": STAMP})
+    _sell(db, hid, sale["buyer_id"])
+    listed = _listed(client, sale["buyer"], hid)
+    doc = next(d for d in listed.json()["items"] if d["id"] == filed["id"])
+    assert doc["filed_by_previous_owner"] is True and doc["uploaded_by_name"] is None
+    assert SELLER_NAME not in listed.text
+
+
+def test_an_older_guardian_filing_for_a_minor_co_owner_keeps_the_name_from_the_buyer(client, sale):
+    db, hid = sale["db"], sale["hid"]
+    minor = _signup(client)
+    _place(db, minor["user"]["id"], sale["bid"], "horse_owner", minor_status="minor_13_to_17")
+    db.horses.update_one({"id": hid}, {"$set": {"secondary_owner_ids": [minor["user"]["id"]]}})
+    gail = _signup(client, "parent")
+    _place(db, gail["user"]["id"], sale["bid"], "parent", full_name="Gail Guardian")
+    db.student_profiles.insert_one({"id": "s_old_minor", "barn_id": sale["bid"], "minor_status": "minor_13_to_17",
+                                    "user_id": minor["user"]["id"]})
+    db.guardian_links.insert_one({"id": "gl_old_minor", "barn_id": sale["bid"], "guardian_user_id": gail["user"]["id"],
+                                  "student_profile_id": "s_old_minor", "status": "active", "authority_scopes": ["CARE"]})
+    filed = _upload(client, {"Authorization": f"Bearer {gail['token']}"}, hid)
+    db.horse_documents.update_one({"id": filed["id"]}, {"$unset": STAMP})
+    _sell(db, hid, sale["buyer_id"])
+    listed = _listed(client, sale["buyer"], hid)
+    assert next(d for d in listed.json()["items"] if d["id"] == filed["id"])["uploaded_by_name"] is None
+    assert "Gail Guardian" not in listed.text

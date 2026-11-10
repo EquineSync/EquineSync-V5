@@ -152,6 +152,16 @@ class _Coll:
     async def count_documents(self, query):
         return len([r for r in self.rows if _matches(r, query or {})])
 
+    async def distinct(self, key, query=None):   # flat keys, as Motor's distinct over top-level fields
+        out = []
+        for r in self.rows:
+            if _matches(r, query or {}):
+                value = r.get(key)
+                for item in (value if isinstance(value, list) else [value]):
+                    if item is not None and item not in out:
+                        out.append(item)
+        return out
+
     async def insert_one(self, doc):
         self.db.written.add(self.name)
         self.rows.append(copy.deepcopy(doc))
