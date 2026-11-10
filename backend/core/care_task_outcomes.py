@@ -59,6 +59,7 @@ PARTIAL_EVENT = "task.partial_recorded"
 CORRECTED_EVENT = "task.outcome_corrected"
 CORRECTIONS = "task_outcome_corrections"
 OUTCOMES = ("done", "partial", "skipped", "refused", "issue")
+MEDICATION_CATEGORY = "medication"   # a dose: corrected and voided under C59 (core/dose_corrections)
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -241,7 +242,14 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
             {"id": body.completion_id, "task_id": task_id, "barn_id": barn_id}, {"_id": 0})
         if not completion or completion.get("voided"):
             raise HTTPException(404, "Recorded outcome not found")
-        if not is_lead and completion.get("completed_by_user_id") != user["id"]:
+        if task.get("category") == MEDICATION_CATEGORY:
+            # Founder C59: a dose is corrected by whoever recorded it, within 24 hours of recording it (the server's
+            # time), or by barn management at any time, always with a reason. A trainer is not management here.
+            from core import dose_corrections
+            dose_corrections.require_corrector(user, recorded_by=completion.get("completed_by_user_id"),
+                                               recorded_at=completion.get("server_received_at"))
+            dose_corrections.require_reason(body.reason)
+        elif not is_lead and completion.get("completed_by_user_id") != user["id"]:
             raise HTTPException(403, "Only the person who recorded it, barn management or a trainer can correct it")
         before = completion.get("outcome")
         if body.outcome == before:
