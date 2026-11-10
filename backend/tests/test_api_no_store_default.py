@@ -78,3 +78,16 @@ def test_paths_outside_api_are_untouched(client, isolated_app_database):
     assert r.status_code == 404
     assert _cache_control(r) == []
     assert r.headers.get("x-content-type-options") == "nosniff"   # the middleware did run
+
+
+def test_the_api_boundary_and_error_replies(client, isolated_app_database):
+    """The default is for /api and paths under it, whatever the status; a path that only starts with the letters
+    "api" is outside it."""
+    for path, status in (("/api/no-such-route", 404), ("/api/account/export", 401)):   # unsigned
+        r = client.get(path)
+        assert r.status_code == status, (path, r.text)
+        assert _cache_control(r) == [NO_STORE], path
+    for path in ("/apiary", "/api-docs/x"):
+        r = client.get(path)
+        assert r.status_code == 404, path
+        assert _cache_control(r) == [], path
