@@ -86,10 +86,11 @@ def test_without_the_switch_staff_see_unlinked_rows_marked_and_the_board_as_befo
     assert all("horse_id" not in r for r in staff["stalls"]) and "horse_ids" not in staff["pastures"][0]
     assert [r["horse_name"] for r in staff["horse_locations"]] == ["Star"]  # same-named horses apart: behind the switch
     assert all("horse_id" not in r for r in staff["horse_locations"])
-    assert staff["horse_locations"][0]["name_shared"] is True  # an unlinked row is under this name, whichever row came last
+    db.pasture_schedules.delete_many({})  # stalls only: the entry is whichever stall row came last
+    assert board(client)["horse_locations"][0]["name_shared"] is True  # the unlinked B1 came last
     db.stall_assignments.update_one({"data.stall_id": "B1"}, {"$set": {"data.stall_id": "A0"}})  # now it sorts first
     staff = board(client)
-    assert staff["horse_locations"][0]["name_shared"] is True
+    assert staff["horse_locations"][0]["stall_id"] == "A1" and staff["horse_locations"][0]["name_shared"] is True
     assert {r["stall_id"]: r.get("name_shared") for r in staff["stalls"]} == {"A0": True, "A1": None}
 
 
