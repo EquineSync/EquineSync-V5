@@ -158,6 +158,11 @@ def validate_spec(spec: Any) -> List[Dict[str, Any]]:
                         raise SpecError(f"{fid}: {field}: one of {sorted(FIELD_OPS)}")
                     if "in" in rule and not isinstance(rule["in"], list):
                         raise SpecError(f"{fid}: {field}: 'in' takes a list")
+                    for value in ([rule["equals"]] if "equals" in rule else rule.get("in", [])):
+                        try:
+                            _spec_value(value)  # a typed value like {"$date": ...} must parse now, not after the restore
+                        except Exception as exc:
+                            raise SpecError(f"{fid}: {field}: {value!r} is not valid extended JSON ({exc})") from exc
             elif type(check.get("expect_count")) is not int or check["expect_count"] < 0:
                 raise SpecError(f"{fid}: a 'count' check needs a non-negative integer 'expect_count'")
             stored += 1
@@ -186,8 +191,8 @@ def _get(doc: Optional[Dict[str, Any]], path: str) -> Any:
 
 
 def _canonical(value: Any) -> str:
-    """Every BSON type at every depth: the key ``unchanged`` compares."""
-    return json_util.dumps(value, json_options=CANONICAL_JSON_OPTIONS, sort_keys=True)
+    """Every BSON type at every depth, in stored field order: the key ``unchanged`` compares."""
+    return json_util.dumps(value, json_options=CANONICAL_JSON_OPTIONS)
 
 
 def _relaxed(value: Any) -> str:
@@ -256,8 +261,6 @@ def evaluate(check: Dict[str, Any], observed: Dict[str, Any],
         elif op == "unchanged":
             if before is None or "present" not in before or field not in before.get("present", {}):
                 problems.append(f"{field}: no before record to compare with")
-            elif field in before.get("crosses_array", []):
-                problems.append(f"{field}: the path crossed an array in the before stage")
             else:
                 was_present, was = before["present"][field], before.get("canonical", {}).get(field)
                 if was_present != present or was != canonical:

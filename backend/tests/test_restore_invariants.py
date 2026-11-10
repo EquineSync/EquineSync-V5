@@ -381,3 +381,23 @@ def test_a_path_through_an_array_fails_instead_of_reading_as_missing():
 def test_a_before_record_that_is_not_an_object_is_refused():
     with pytest.raises(ri.Refused):
         ri.check_before_record(["not", "an", "object"], "0" * 64)
+
+
+# Re-review of 63b489e2: typed spec values must parse before anything runs.
+
+@pytest.mark.parametrize("rule", [{"equals": {"$date": "x"}}, {"equals": {"$date": "not-a-date"}},
+                                  {"in": [{"$oid": "zz"}]}, {"in": ["ok", {"$numberDecimal": "abc"}]}])
+def test_a_malformed_typed_value_is_refused_with_the_spec(rule):
+    with pytest.raises(ri.SpecError, match="not valid extended JSON"):
+        ri.validate_spec({"fixtures": [{"id": "F1", "checks": [
+            {"collection": "c", "match": {"id": "rr-1"}, "expect": {"at": rule}}]}]})
+
+
+def test_unchanged_sees_a_reordered_sub_document():
+    from bson import SON
+    spec = {"fixtures": [{"id": "F1", "checks": [{"collection": "c", "match": {"id": "rr-1"},
+            "expect": {"terms": {"unchanged": True}}}]}]}
+    source, restored = _DB(), _DB()
+    source["c"] = _Coll([{"id": "rr-1", "terms": SON([("a", 1), ("b", 2)])}])
+    restored["c"] = _Coll([{"id": "rr-1", "terms": SON([("b", 2), ("a", 1)])}])
+    assert _both(source, restored, spec)["passed"] is False
