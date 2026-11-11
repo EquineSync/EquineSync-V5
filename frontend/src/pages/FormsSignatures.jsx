@@ -41,9 +41,8 @@ export default function FormsSignatures() {
   // FF-30-R006: null while sending for signature is switched off here (the route answers 404).
   const [sendMode, setSendMode] = useState(null);
   const sendingOn = Boolean(sendMode && SENDABLE_MODES.includes(sendMode.mode));
-  // A request's send action starts afresh once a reload after its send has succeeded (so copies still missing can be
-  // sent again), never before: until then the action that just sent stays gone.
-  const [sendRounds, setSendRounds] = useState({});
+  // Counts successful loads of the request list: a send action that just sent stays gone until the next one.
+  const [listVersion, setListVersion] = useState(0);
 
   const loadDocumentWorkflow = useCallback(async () => {
     try {
@@ -55,11 +54,10 @@ export default function FormsSignatures() {
       setDocumentTypes(typesRes.data.document_types || {});
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
+      setListVersion((version) => version + 1);
       setListsFailed(false);
-      return true;
     } catch {
       setListsFailed(true);
-      return false;
     }
   }, []);
 
@@ -115,7 +113,7 @@ export default function FormsSignatures() {
   };
 
   const afterSend = async (requestId) => {
-    if (await loadDocumentWorkflow()) setSendRounds((rounds) => ({ ...rounds, [requestId]: (rounds[requestId] || 0) + 1 }));
+    await loadDocumentWorkflow();
     // The send's panel goes away, so focus is on the page, or still on (or inside) the request's row. Unless the
     // person has moved somewhere else meanwhile, bring it to the row.
     const row = document.getElementById(`document-request-${requestId}`);
@@ -245,7 +243,7 @@ export default function FormsSignatures() {
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
                   {canSend(request, sendMode) && (
-                    <DocuSignSendAction key={sendRounds[request.id] || 0} request={request} mode={sendMode.mode} onSent={afterSend} />
+                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion} />
                   )}
                   {copiesNotSent(request) > 0 && (
                     <div role="status" className="mt-2 text-[12.5px] text-equine-clay">

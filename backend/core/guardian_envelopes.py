@@ -135,8 +135,21 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         raise envelopes.SendRefused(409, "copies_ended",
                                     "Every guardian's copy has ended without a signature that counts. "
                                     "Create a new request to send it again.")
+    # Sending the rest never mixes test and live copies of one agreement (a test copy must never count as consent).
+    earlier_mode = (parent.get(FANOUT_FIELD) or {}).get("mode")
+    if earlier_mode and earlier_mode != send_mode:
+        raise envelopes.SendRefused(409, "send_mode_changed",
+                                    "This agreement's copies were sent in another mode (test or live), so the rest "
+                                    "can't be sent from it now.")
     rows, sent, refused, errors = [], [], {}, {}
     for gid in guardians:
+        # A guardian whose copy already went counts as sent, whatever their account says now: their copy is never
+        # sent again, so checking them again could only miscount it as not sent.
+        earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                {"_id": 0, "provider_envelope_id": 1})
+        if (earlier or {}).get("provider_envelope_id"):
+            sent.append(gid)
+            continue
         plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
         try:
             rows.append((gid, await envelopes.load_signers(db, plan, barn_id=parent["barn_id"])))
@@ -161,10 +174,12 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     if sent:
         await db[collection].update_one(
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
-            {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": guardians, f"{FANOUT_FIELD}.sent_user_ids": sent,
+            {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": guardians,
                       f"{FANOUT_FIELD}.mode": send_mode, f"{FANOUT_FIELD}.updated_at": now,
                       "status": "sent", "local_status": "sent", "provider_status": "sent", "updated_at": now,
-                      **extra_update}})
+                      **extra_update},
+             # Added to, never replaced: a concurrent send that saw a copy still being sent must not undo it.
+             "$addToSet": {f"{FANOUT_FIELD}.sent_user_ids": {"$each": sent}}})
         await _notify(db, user_ids=sent, parent=parent, event="guardian_copies_sent",
                       title=f"{title}: sent to each guardian",
                       summary="Each of the child's guardians has been sent this agreement to sign. "

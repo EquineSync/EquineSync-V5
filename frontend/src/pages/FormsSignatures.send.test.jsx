@@ -243,3 +243,38 @@ test("a send doesn't pull focus back from somewhere the person has moved to", as
   await act(async () => { reloaded(); });
   expect(refreshButton).toHaveFocus();
 });
+
+const changed = () => Promise.reject({ response: { status: 403, data: { detail: {
+  code: "AUTHORIZATION_CHANGED_RETRY", message: "Authorization changed. Refresh and try again." } } } });
+
+test("changed guardian details: the remaining copies can't go from this request, and a draft needs a new one", async () => {
+  wire({ mode: "live", requests: [
+    request("rest", { minor_status: "under_13", status: "sent", guardian_copies: { sent: 1, not_sent: 1 } }),
+    request("new", { minor_status: "under_13" }),
+  ] });
+  api.post.mockImplementation(changed);
+  await show();
+  fireEvent.click(screen.getByRole("button", { name: "Send the remaining copies: Agreement rest" }));
+  await sendNow();
+  expect(within(row("rest")).getByRole("alert")).toHaveTextContent("The guardians' details have changed since this agreement was sent, so its missing copies can't be sent from this request.");
+  fireEvent.click(within(row("rest")).getByRole("button", { name: "Cancel" }));
+  fireEvent.click(openButton("new"));
+  await sendNow();
+  expect(within(row("new")).getByRole("alert")).toHaveTextContent("The guardians' details have changed since this request was made, so it can't be sent. Create a new request.");
+  expect(screen.queryByText(/Refresh and try again/)).toBeNull();
+});
+
+test("after a send whose reload failed, the next good load offers the copies still missing", async () => {
+  const stillMissing = () => request("r1", { minor_status: "under_13", signer_roles: ["guardian"], status: "sent", guardian_copies: { sent: 1, not_sent: 1 } });
+  wire({ mode: "live", requests: [stillMissing()] });
+  api.post.mockResolvedValue({ data: { docusign_send: { state: "sent_to_guardians", mode: "live", guardian_copies_sent: 1, guardian_copies_not_sent: 1 } } });
+  await show();
+  const getOld = api.get.getMockImplementation();
+  api.get.mockImplementation(url => (url === "/document-signatures/requests" ? Promise.reject(new Error("Network Error")) : getOld(url)));
+  fireEvent.click(screen.getByRole("button", { name: "Send the remaining copies: Agreement r1" }));
+  await sendNow();
+  expect(within(row("r1")).queryByRole("button", { name: /send/i })).toBeNull();
+  api.get.mockImplementation(getOld);
+  await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
+  expect(within(row("r1")).getByRole("button", { name: "Send the remaining copies: Agreement r1" })).toBeInTheDocument();
+});

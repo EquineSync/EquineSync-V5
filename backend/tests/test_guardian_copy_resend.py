@@ -73,14 +73,89 @@ def test_a_retry_that_still_cannot_reach_a_guardian_keeps_the_count(on_mongo, ds
     on_mongo(scenario)
 
 
-def test_no_count_with_sending_switched_off_or_for_an_adults_agreement(on_mongo, ds, monkeypatch):
+def test_no_count_for_an_adults_agreement(on_mongo, ds):
+    async def scenario(db, api):
+        await db[REQUESTS].insert_one(request_row(rid="req-adult"))
+        assert (await send(api, rid="req-adult")).status_code == 200
+        assert "guardian_copies" not in await listed(db, "req-adult")
+    on_mongo(scenario)
+
+
+def test_no_count_with_sending_switched_off(on_mongo, ds, monkeypatch):
     async def scenario(db, api):
         await minor_setup(db)
         await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
         await send(api)
-        await db[REQUESTS].insert_one(request_row(rid="req-adult"))
-        await send(api, rid="req-adult")
-        assert "guardian_copies" not in await listed(db, "req-adult")
+        assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 1}
         monkeypatch.setenv("COMMS_FEATURES", "")
         assert "guardian_copies" not in await listed(db)
+    on_mongo(scenario)
+
+
+def test_a_guardian_who_already_has_a_copy_still_counts_once_their_account_changes(on_mongo, ds):
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await send(api)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        await db.users.update_one({"id": "mom"}, {"$set": {"email": ""}})   # mom's copy went before this
+        r = await send(api)
+        assert r.status_code == 200, r.text
+        assert r.json()["docusign_send"]["guardian_copies_sent"] == 2
+        assert r.json()["docusign_send"]["guardian_copies_not_sent"] == 0
+        assert len(ds.created) == 2
+        assert (await listed(db))["guardian_copies"] == {"sent": 2, "not_sent": 0}
+    on_mongo(scenario)
+
+
+def test_the_rest_is_never_sent_in_another_mode(on_mongo, ds, monkeypatch):
+    from test_docusign_sending import LIVE_HOSTS
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await send(api)                                                    # sandbox: mom's test copy
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        for key, value in {**LIVE_HOSTS, "DOCUSIGN_LIVE_ENVELOPES_ENABLED": "true"}.items():
+            monkeypatch.setenv(key, value)
+        r = await send(api)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "send_mode_changed"
+        assert len(ds.created) == 1
+        assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 1}
+    on_mongo(scenario)
+
+
+def test_changed_guardian_details_stop_the_rest_and_change_nothing(on_mongo, ds):
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await send(api)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        await db.guardian_links.update_one({"id": "gl-dad"}, {"$set": {"version": 2}})
+        r = await send(api)
+        assert r.status_code == 403 and r.json()["detail"]["code"] == "AUTHORIZATION_CHANGED_RETRY"
+        assert len(ds.created) == 1
+        assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 1}
+    on_mongo(scenario)
+
+
+def test_a_send_that_finds_a_copy_still_being_sent_never_takes_it_off_the_sent_list(on_mongo, ds):
+    from datetime import datetime, timezone
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await send(api)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        # Another send has claimed dad's copy and recorded it as sent; this one finds the claim still open.
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        row = fanout.child_row(parent, "dad", ["mgr", "dad"])
+        row[envelopes.SEND_FIELD] = {"state": envelopes.CLAIMED, "claimed_at": datetime.now(timezone.utc).isoformat()}
+        await db[REQUESTS].insert_one(row)
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$addToSet": {f"{fanout.FANOUT_FIELD}.sent_user_ids": "dad"}})
+        r = await send(api)
+        assert r.status_code == 200 and r.json()["docusign_send"]["guardian_copies_not_sent"] == 1
+        assert len(ds.created) == 1
+        assert (await listed(db))["guardian_copies"] == {"sent": 2, "not_sent": 0}
     on_mongo(scenario)

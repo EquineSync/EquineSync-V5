@@ -49,8 +49,15 @@ function confirmText(request) {
       + "each guardian is emailed once you've signed theirs." : "");
 }
 
-function refusalText(err) {
+function refusalText(err, request) {
   const detail = err?.response?.data?.detail;
+  // The guardian check found the guardians, links or consents changed since the request was made (its state token).
+  // Refreshing doesn't change that, whatever the guard's own words say.
+  if (detail?.code === "AUTHORIZATION_CHANGED_RETRY") {
+    return copiesNotSent(request) > 0
+      ? "The guardians' details have changed since this agreement was sent, so its missing copies can't be sent from this request."
+      : "The guardians' details have changed since this request was made, so it can't be sent. Create a new request.";
+  }
   if (typeof detail === "string") return detail;
   if (detail && typeof detail.message === "string") return detail.message;
   return "Could not send this agreement. Refresh to see whether it went before trying again.";
@@ -70,12 +77,15 @@ function outcome(data, testMode) {
   return testMode ? "Sent in test mode, to the test inbox" : "Sent for signature";
 }
 
-export default function DocuSignSendAction({ request, mode, onSent }) {
+export default function DocuSignSendAction({ request, mode, onSent, listVersion = 0 }) {
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(null);
-  // Sent: nothing more to offer here, even before (or if never) the reloaded list shows the request as sent.
-  const [sent, setSent] = useState(false);
+  // Sent: nothing more to offer here until the list has been loaded again since (the version the send finished at),
+  // so a stale row never offers it twice, and copies still missing can be sent once fresh counts are in.
+  const [sentAt, setSentAt] = useState(null);
+  const versionNow = useRef(listVersion);
+  versionNow.current = listVersion;
   const openButton = useRef(null);
   const panel = useRef(null);
   const cancelled = useRef(false);
@@ -97,17 +107,17 @@ export default function DocuSignSendAction({ request, mode, onSent }) {
     try {
       const { data } = await api.post(`/document-signatures/requests/${encodeURIComponent(request.id)}/docusign-send`, {});
       toast.success(outcome(data, testMode));
-      setSent(true);
+      setSentAt(versionNow.current);
       setConfirming(false);
       if (onSent) onSent(request.id);
     } catch (err) {
-      setError(refusalText(err));
+      setError(refusalText(err, request));
     } finally {
       setSending(false);
     }
   };
 
-  if (sent) return null;
+  if (sentAt !== null && sentAt === listVersion) return null;
 
   return (
     <div className="mt-3" data-testid={`docusign-send-${request.id}`}>
