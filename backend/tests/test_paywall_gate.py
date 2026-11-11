@@ -339,3 +339,27 @@ def test_paid_once_means_a_payment_whose_money_was_kept(client, isolated_app_dat
         _store_fact(isolated_app_database, workspace, kind)
     r = client.get(PRODUCT, headers=headers)
     assert (r.status_code != 402) is allowed, r.text
+
+
+def test_a_subscription_in_force_with_no_status_recorded_counts_as_paid(client, isolated_app_database, monkeypatch):
+    """As store_subscriptions.is_active reads it: never refused over a missing field."""
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    user, headers = _signup(client)
+    _paid(isolated_app_database, user)
+    isolated_app_database.subscriptions.update_one({"barn_id": personal_workspace_id(user)}, {"$unset": {"status": ""}})
+    assert client.get(PRODUCT, headers=headers).status_code != 402
+
+
+@pytest.mark.parametrize("state,allowed", [
+    ({"stripe_amount_refunded_cents": 1500}, False),
+    ({"stripe_dispute_status": "lost"}, False),
+    ({"stripe_dispute_status": "won"}, True),
+    ({"stripe_amount_refunded_cents": 500}, True),
+], ids=["full_refund", "lost_dispute", "won_dispute", "partial_refund"])
+def test_past_due_is_judged_by_the_same_kept_payments(client, isolated_app_database, monkeypatch, state, allowed):
+    """past_due with the pointer still set (Stripe's retry window) lets in only a workspace with a payment it kept."""
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    user, headers = _signup(client)
+    _paid(isolated_app_database, user, status="past_due")
+    _payment(isolated_app_database, personal_workspace_id(user), f"in_{uuid.uuid4().hex[:6]}", **state)
+    assert (client.get(PRODUCT, headers=headers).status_code != 402) is allowed

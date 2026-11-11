@@ -35,6 +35,7 @@ from typing import Any, Dict, Mapping, Optional
 from core.billing_provisioning import PLAN_CATALOG
 from core.billing_workspace import personal_workspace_id
 from core.limited_trial import is_limited_trial_account, is_limited_trial_path
+from core.entitlements import normalize_subscription_status
 from core.store_subscriptions import is_active
 
 DISABLE_ENV = "PAYWALL_GATE_DISABLED"
@@ -123,7 +124,7 @@ async def _in_force_status(db, workspace_id: str) -> Optional[str]:
     sub = await db.subscriptions.find_one({"id": sub_id}, {"_id": 0, "status": 1, "plan_tier_code": 1})
     if not is_active(sub) or (sub.get("plan_tier_code") or "").strip().lower() in FREE_PLANS:
         return None
-    return (sub.get("status") or "").strip().lower()
+    return normalize_subscription_status(sub.get("status"))   # a missing status reads "active", as is_active reads it
 
 
 def _kept(payment: Mapping[str, Any]) -> bool:
