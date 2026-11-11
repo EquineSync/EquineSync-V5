@@ -42,7 +42,9 @@ FENCED = {
                                    "failure_message", "stripe_amount_refunded_cents", "stripe_refunded_at",
                                    "refunded_amount_cents", "last_refunded_at", "stripe_dispute_status",
                                    "stripe_disputed_at")),
-    "expenses": ("finance", "expenses", ("vendor", "category", "amount", "spent_at", "receipt_url", "notes")),
+    "expenses": ("finance", "expenses", ("vendor", "category", "amount", "spent_at", "receipt_url", "notes",
+                                         # FF-36-R005 server fields, seeded on the record itself (seed_row)
+                                         "original", "corrections", "review_status", "entry_source")),
     "payment_profiles": (None, "payments", ("owner_name", "provider", "autopay_status", "customer_ref", "notes")),
     "recurring_billing_rules": (None, "recurring-billing", ("name", "owner_name", "horse_name", "amount",
                                                             "frequency", "next_run_date", "status")),
@@ -89,6 +91,18 @@ def seed_row(collection, barn_id=BARN, tag="v"):
     data = {**shown, "private_memo": LEAK, "owner_user_id": STAFF, "source": {"provider_user_id": VET}}
     row = {"id": rid, "barn_id": barn_id, "created_at": STAMP, "updated_at": STAMP, "created_by": STAFF,
            "updated_by": STAFF, "data": data}
+    if collection == "expenses":
+        # FF-36-R005: the kept original, the correction log and the review state are server fields beside data;
+        # the copies typed into data above never stand in for them. Account ids sit at every level they can.
+        for field in rx.SERVER_FIELDS["expenses"]:
+            data[field] = LEAK
+        row.update(entered_by=STAFF, reviewed_by=STAFF, review_status=value(collection, "review_status", tag),
+                   entry_source=value(collection, "entry_source", tag),
+                   original={"amount": value(collection, "original", tag), "basis": "as_entered", "recorded_by": STAFF,
+                             "recorded_at": STAMP, "owner_user_id": STAFF},
+                   corrections=[{"at": STAMP, "by": STAFF, "reason": value(collection, "corrections", tag),
+                                 "fields": ["amount"], "before": {"amount": f"{tag}-exp-before", "owner_user_id": STAFF},
+                                 "after": {"amount": f"{tag}-exp-after", "owner_user_id": None}}])
     if collection == "medication_administration_logs":
         row.update(recorded_by=STAFF, recorded_at=STAMP, corrections=[
             {"id": "c-1", "action": "corrected", "reason": "v-typo-fixed", "at": STAMP, "by_user_id": STAFF,
@@ -434,4 +448,20 @@ def test_a_filter_on_a_withheld_field_matches_nothing(on_mongo, hidden):
             r = await call(hidden)
             assert r.status_code == 200, (name, r.text)
             assert int(r.headers.get("x-equinesync-row-count") or r.json()["row_count"]) == 0, (name, hidden)
+    on_mongo(scenario)
+
+
+def test_an_expense_export_names_no_account_at_any_level(on_mongo):
+    """FF-36-R005: an expense's kept original and corrections leave on every path, with no account id: not at the
+    top level (entered_by, reviewed_by, created_by), not inside the original (recorded_by), not inside a correction
+    (by, or an account in its before/after)."""
+    async def scenario(db, api, state):
+        await seed(db)
+        for name, call in paths("expenses"):
+            text = text_of(await call(api))
+            for shown in ("v-expenses-original", "v-expenses-corrections", "v-exp-before", "v-exp-after",
+                          "v-expenses-review_status", "v-expenses-entry_source"):
+                assert shown in text, (name, shown)
+            assert STAFF not in text and LEAK not in text, name
+            assert "recorded_by" not in text and "entered_by" not in text and "reviewed_by" not in text, name
     on_mongo(scenario)

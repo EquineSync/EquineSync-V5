@@ -122,8 +122,10 @@ CORRECTION_FIELDS = ("at", "action", "reason", "before", "after")
 SERVER_FIELDS: Dict[str, Tuple[str, ...]] = {
     "expenses": ("original", "corrections", "review_status", "entry_source"),   # FF-36-R005
 }
-# Account ids kept inside an allowed field's value; they are not on any screen.
-NESTED_ACCOUNT_KEYS = ("recorded_by",)
+# An expense's kept original shows only these keys: its first-recorded values, which version it is and when that
+# version was saved (FF-36-R005). Anything else kept in it, such as the account that saved it, never leaves.
+ORIGINAL_SHOWN = ("vendor", "category", "amount", "currency", "spent_at", "receipt_url", "notes", "basis",
+                  "recorded_at")
 
 MAX_ROWS_PER_SOURCE = 2000
 MAX_CELL_CHARS = 2000
@@ -308,7 +310,7 @@ def fence_fields(collection: Optional[str], fields: Dict[str, Any]) -> Dict[str,
         return fields
     out = {key: fields[key] for key in allowed if key in fields}
     if isinstance(out.get("original"), dict):
-        out["original"] = {k: v for k, v in out["original"].items() if k not in NESTED_ACCOUNT_KEYS}
+        out["original"] = {k: out["original"][k] for k in ORIGINAL_SHOWN if k in out["original"]}
     if isinstance(out.get("corrections"), list):
         # A correction's before and after hold whichever record fields changed; only allowed ones are shown here.
         # A server-only field's name in them can only be a copy someone typed into data, so it is never shown
