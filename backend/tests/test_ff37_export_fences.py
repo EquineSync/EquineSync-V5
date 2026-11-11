@@ -40,7 +40,8 @@ STAMP = "2026-11-01T09:00:00+00:00"
 FENCED = {
     "payments": ("finance", None, ("subscription_id", "amount_cents", "currency", "status", "processed_at",
                                    "failure_message", "stripe_amount_refunded_cents", "stripe_refunded_at",
-                                   "stripe_dispute_status")),
+                                   "refunded_amount_cents", "last_refunded_at", "stripe_dispute_status",
+                                   "stripe_disputed_at")),
     "expenses": ("finance", "expenses", ("vendor", "category", "amount", "spent_at", "receipt_url", "notes")),
     "payment_profiles": (None, "payments", ("owner_name", "provider", "autopay_status", "customer_ref", "notes")),
     "recurring_billing_rules": (None, "recurring-billing", ("name", "owner_name", "horse_name", "amount",
@@ -115,6 +116,7 @@ async def seed(db, barn_id=BARN, tag="v"):
     await db.service_requests.insert_one({"id": "sr-1", "barn_id": barn_id, "horse_id": "h-1", "provider_id": "sp-1",
                                           "provider_user_id": VET, "type": "vet", "created_at": STAMP})
     await db.provider_invoices.insert_one({"id": "pinv-1", "barn_id": barn_id, "provider_user_id": VET,
+                                           "provider_id": "sp-1", "notes": LEAK,
                                            "provider_name": "Dr. Avery", "billed_by": "Willow Vet Group",
                                            "horse_name": "Bella", "status": "paid", "total": 100.0,
                                            "created_at": STAMP})
@@ -313,6 +315,48 @@ def test_the_legacy_manifest_stops_when_access_changes_while_it_reads(on_mongo, 
         r = await legacy(api, "health-reminders")
         assert r.status_code == 403, r.text
         assert "v-health_reminders" not in r.text
+    on_mongo(scenario)
+
+
+def test_the_legacy_manifest_stops_when_access_changes_after_its_first_check(on_mongo, monkeypatch):
+    """Access that changes after the first re-check (while the audit entry is written) is caught by the last one,
+    just before the rows leave."""
+    from core import report_selection as selection
+    real = selection.current_actor
+
+    async def scenario(db, api, state):
+        await seed(db)
+        calls = []
+
+        async def first_passes_then_demoted(*args, **kwargs):
+            fresh = await real(*args, **kwargs)
+            calls.append(1)
+            if len(calls) == 1:
+                state["user"] = {**MANAGER, "role": "horse_owner"}
+            return fresh
+        monkeypatch.setattr(selection, "current_actor", first_passes_then_demoted)
+        r = await legacy(api, "health-reminders")
+        assert r.status_code == 403, r.text
+        assert len(calls) == 1 and "v-health_reminders" not in r.text
+    on_mongo(scenario)
+
+
+def test_an_invoice_filter_sees_only_what_the_invoice_report_releases(on_mongo):
+    """Invoices are released through their own projection; a filter on a stored field it leaves out (who raised the
+    invoice) matches nothing, while a released field still filters."""
+    async def scenario(db, api, state):
+        await seed(db)
+        await db.invoices.insert_one({"id": "inv-1", "barn_id": BARN, "owner_id": "own-1", "status": "open",
+                                      "total": 50.0, "created_at": STAMP, "created_by_user_id": STAFF,
+                                      "notes": LEAK})
+        for filters, expected in (({"created_by_user_id": STAFF}, 0), ({"notes": LEAK}, 0),
+                                  ({"provider_id": "sp-1"}, 0), ({"owner_id": "own-1"}, 1)):
+            r = await api.post("/api/reports/families/finance/export", json={"format": "manifest", "filters": filters})
+            rows = {s["source_key"]: s["row_count"] for s in r.json()["sections"]}
+            assert rows["invoices"] == expected, (filters, rows)
+        r = await api.post("/api/reports/families/finance/export",
+                           json={"format": "manifest", "filters": {"provider_id": "sp-1"}})
+        assert {s["source_key"]: s["row_count"] for s in r.json()["sections"]}["provider_invoices"] == 0
     on_mongo(scenario)
 
 

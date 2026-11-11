@@ -38,7 +38,7 @@ from core import report_exports as rx
 from core import report_selection as selection
 from core.permissions import can, require_capability, require_permission
 from core.financial_report_projection import (
-    financial_read_allowed, require_financial_read,
+    INVOICE_FIELDS, PROVIDER_FIELDS, financial_read_allowed, require_financial_read,
     invoice_report_rows, provider_invoice_report_rows,
 )
 from routes.backlog import DEFAULT_BARN_ID, MODULES, _matches_report_filters, _module_for
@@ -103,6 +103,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 names[p.get("id")] = p.get("name")
         return [{**r, "provider_name": names.get(r.get("provider_id"))} for r in rows]
 
+    # Invoices are released through their own projection after selection, so a filter sees only the stored fields
+    # that projection releases; any other collection, its report view (rx.report_view).
+    _PROJECTED = {"invoices": frozenset(INVOICE_FIELDS + ("period_key",)), "provider_invoices": frozenset(PROVIDER_FIELDS)}
+
+    def _filter_view(collection, raw):
+        view = rx.report_view(collection, raw)
+        shown = _PROJECTED.get(collection)
+        return view if shown is None else {k: v for k, v in view.items() if k in shown}
+
     async def _records(collection, barn_id, filters, sort_field, user, until):
         query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         if collection == "document_requests":
@@ -121,7 +130,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return await _with_provider_names(barn_id, rows)
             return rows
         return await selection.select_records(db[collection], query, sort_field,
-            lambda raw: _matches_report_filters(rx.report_view(collection, raw), filters or {}), project, until=until)
+            lambda raw: _matches_report_filters(_filter_view(collection, raw), filters or {}), project, until=until)
 
     async def _release(body, request, user, specs, *, kind, fmt, name, description, family=None, skipped=None):
         until = selection.deadline(); started = selection.utc()

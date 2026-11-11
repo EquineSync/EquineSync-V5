@@ -78,11 +78,12 @@ _STAMPS = ("id", "created_at", "updated_at")
 # correction's ``by_user_id``) are not on those screens, so they are not here.
 ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
     # Finance. Owner and provider invoices have their own projection (core/financial_report_projection.py).
-    # A refund or dispute leaves ``status`` as it was (routes/subscriptions_webhook_handlers.py), so its own fields
-    # stay, or a refunded payment would read as paid in full.
+    # A refund or dispute can leave ``status`` as it was, so their own fields stay, or a refunded payment would read
+    # as paid in full: Stripe's webhooks (routes/subscriptions_webhook_handlers.py) and an admin refund
+    # (routes/admin_billing_actions.py) each record it under their own names.
     "payments": ("id", "subscription_id", "amount_cents", "currency", "status", "processed_at",
                  "stripe_payment_intent_id", "failure_message", "stripe_amount_refunded_cents", "stripe_refunded_at",
-                 "stripe_dispute_status", "stripe_disputed_at"),
+                 "refunded_amount_cents", "last_refunded_at", "stripe_dispute_status", "stripe_disputed_at"),
     "expenses": _STAMPS + ("vendor", "category", "amount", "currency", "spent_at", "expense_date", "receipt_url",
                            "notes", "status"),
     "payment_profiles": _STAMPS + ("owner_name", "provider", "autopay_status", "customer_ref", "notes"),
