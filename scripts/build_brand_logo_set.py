@@ -16,7 +16,9 @@ from Source Sans 3 at weight 500, shaped with HarfBuzz so kerning matches the br
 with the wordmark's -0.02em tracking. Lockup proportions follow the Logo component's CSS.
 
 Not run in CI. Needs, in a scratch virtualenv:
-  pip install pillow numpy potracer resvg-py fonttools brotli uharfbuzz svgelements
+  pip install pillow==13.0.0 numpy==2.4.6 potracer==0.0.4 resvg-py==0.5.0 fonttools==4.68.0 \
+      brotli==1.2.1 uharfbuzz==0.57.0 svgelements==1.9.6
+Other versions of resvg or HarfBuzz can change PNG bytes slightly.
 """
 from __future__ import annotations
 
@@ -40,11 +42,12 @@ GRAPHITE, NAVY, FROST, LILAC, SILVER, WHITE = "#232734", "#2E3550", "#F7F8FA", "
 INK, LILAC_DEEP, MUTED, CANVAS = "#2A2A32", "#6E5A99", "#667085", "#F7F5FA"
 CIRCUIT_OPACITY = 0.65  # the approved art draws its circuit lines at about 65% opacity
 TAGLINE = ["Every Horse.", "Every Task.", "In Sync."]
+MIN_HORSE_PX = 40  # smallest horse height, in device pixels, at which every ink holds 3:1
 
 # Colour versions. Keys: outline, circuits, circuits_opacity, equine, sync, tagline.
 VERSIONS = {
     # Founder, 11 Nov 2026 ("Darken yes"): on light backgrounds the circuit lines are the
-    # deep lilac #6E5A99, solid, instead of Smoky Lilac at 65% (1.59:1 on white).
+    # deep lilac #6E5A99, solid, instead of Smoky Lilac at 65% (1.58:1 on white).
     "on-light": dict(outline=GRAPHITE, circuits=LILAC_DEEP, circuits_opacity=1,
                      equine=INK, sync=LILAC_DEEP, tagline=MUTED),
     "on-dark": dict(outline=FROST, circuits=LILAC, circuits_opacity=CIRCUIT_OPACITY,
@@ -55,7 +58,8 @@ VERSIONS = {
                        equine=WHITE, sync=WHITE, tagline=WHITE),
 }
 # Backgrounds each version is measured on (contrast.json).
-INTENDED = {"on-light": [WHITE, FROST, CANVAS], "on-dark": [GRAPHITE, NAVY],
+# The app's sidebar is the navy token #2E3448, so on-dark is measured on it too.
+INTENDED = {"on-light": [WHITE, FROST, CANVAS], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
             "mono-dark": [WHITE, FROST], "mono-white": [GRAPHITE, NAVY]}
 
 
@@ -125,8 +129,8 @@ def trace(_args) -> int:
     MASTER.parent.mkdir(parents=True, exist_ok=True)
     MASTER.write_text(
         '<svg xmlns="http://www.w3.org/2000/svg" '
-        f'viewBox="{x0:.2f} {y0:.2f} {x1 - x0:.2f} {y1 - y0:.2f}" role="img" aria-labelledby="t">\n'
-        '<title id="t">EquineSync</title>\n'
+        f'viewBox="{x0:.2f} {y0:.2f} {x1 - x0:.2f} {y1 - y0:.2f}" role="img" aria-label="EquineSync">\n'
+        '<title>EquineSync</title>\n'
         f'<!-- Master of the horse mark: a smooth trace of {APPROVED_PNG.relative_to(ROOT)}. '
         'Two layers; build_brand_logo_set.py recolours them. -->\n'
         f'<path id="circuits" fill="{LILAC}" fill-opacity="{CIRCUIT_OPACITY}" d="{circuits}"/>\n'
@@ -277,7 +281,7 @@ def svg_doc(paths, box, *, pad=0.0, background=None, width=None, height=None, ro
             attrs += f' stroke="{fill}" stroke-width="{stroke:.3f}" stroke-linejoin="round"'
         body.append(f'<path transform="{tf}" {attrs} d="{d}"/>')
     return (f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="{x0:.3f} {y0:.3f} {w:.3f} {h:.3f}"{size} '
-            f'role="img" aria-labelledby="t"><title id="t">EquineSync</title>' + "".join(body) + "</svg>\n")
+            f'role="img" aria-label="EquineSync"><title>EquineSync</title>' + "".join(body) + "</svg>\n")
 
 
 def compose(kind, version, vb, layers, wordmark: Typeface, tagline: Typeface):
@@ -344,17 +348,18 @@ def compose(kind, version, vb, layers, wordmark: Typeface, tagline: Typeface):
     raise ValueError(kind)
 
 
-def medallion(vb, layers, size, *, ring_radius=0.4355, ring_width=0.0293, horse_width=0.70, corner=0.0):
+def medallion(vb, layers, size, *, ring_radius=0.4355, ring_width=0.0293, horse_width=0.737, corner=0.0):
     """The app-icon medallion (#1179): Graphite field, Smoky Lilac ring, frost horse.
-    Defaults are measured from the 1024px iOS icon."""
+    Defaults are measured from the 1024px iOS icon (#1179): ring centre radius 446px,
+    width 30px, horse 755px wide."""
     version = VERSIONS["on-dark"]
     k = horse_width * size / vb[2]
     h = vb[3] * k
     paths, _ = mark_paths(version, (size - horse_width * size) / 2, (size - h) / 2, h, vb, layers)
-    ring = (f'<defs><linearGradient id="ring" x1="0" y1="0" x2="0" y2="1">'
+    ring = (f'<defs><linearGradient id="es-medallion-ring" x1="0" y1="0" x2="0" y2="1">'
             f'<stop offset="0" stop-color="#C5BDD6"/><stop offset="1" stop-color="#9286B3"/></linearGradient></defs>'
             f'<circle cx="{size / 2}" cy="{size / 2}" r="{ring_radius * size:.3f}" fill="none" '
-            f'stroke="url(#ring)" stroke-width="{ring_width * size:.3f}"/>')
+            f'stroke="url(#es-medallion-ring)" stroke-width="{ring_width * size:.3f}"/>')
     return svg_doc(paths, (0, 0, size, size), background=GRAPHITE, width=size, height=size,
                    rounded=corner, extra=ring)
 
@@ -379,14 +384,17 @@ def build(_args) -> int:
         path.write_text(text)
         written.append(rel)
 
-    def save_png(rel, svg, backgrounds=(), label=""):
+    def save_png(rel, svg, backgrounds=(), below_minimum=False):
         path = BRAND / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         render(svg).save(path, optimize=True)
         written.append(rel)
         # Only transparent files go in contrast.json; opaque icons are computed from their colours.
         for bg in backgrounds:
-            manifest.append({"file": rel, "background": bg, "label": label} if label else {"file": rel, "background": bg})
+            row = {"file": rel, "background": bg}
+            if below_minimum:
+                row["below_minimum"] = True
+            manifest.append(row)
 
     pieces = ["mark", "lockup-horizontal", "lockup-stacked", "wordmark"]
     for name, version in VERSIONS.items():
@@ -401,10 +409,13 @@ def build(_args) -> int:
                     for mult in (1, 2, 3):
                         px = target * mult
                         suffix = "" if mult == 1 else f"@{mult}x"
+                        # Under 40 device pixels of horse, its lines are thinner than a pixel and
+                        # two-colour versions fade below 3:1 (README, "Minimum sizes").
+                        thin = px / 1.5 < MIN_HORSE_PX and name in ("on-light", "on-dark")
                         save_png(f"png/mark-{name}-{target}{suffix}.png",
-                                 svg_doc(paths, box, pad=pad, width=w * px / h, height=px),
-                                 INTENDED[name] if mult == 2 else ())
-                save_png(f"png/mark-{name}-512.png", svg_doc(paths, box, pad=pad, width=w * 512 / h, height=512))
+                                 svg_doc(paths, box, pad=pad, width=w * px / h, height=px), INTENDED[name], thin)
+                save_png(f"png/mark-{name}-512.png", svg_doc(paths, box, pad=pad, width=w * 512 / h, height=512),
+                         INTENDED[name])
             else:
                 save_png(f"png/{kind}-{name}-1200w.png",
                          svg_doc(paths, box, pad=pad, width=1200, height=h * 1200 / w), INTENDED[name])
@@ -434,12 +445,13 @@ def build(_args) -> int:
     for px in (1024, 512, 192, 180):
         name = {1024: "medallion-1024", 512: "icon-512", 192: "icon-192", 180: "apple-touch-icon-180"}[px]
         save_png(f"app-icons/{name}.png", medallion(vb, layers, px), ())
-    # Maskable: the whole medallion inside the 80% safe-zone circle (ring outer edge at 40%).
+    # Maskable: the whole medallion inside the 80% safe-zone circle, with a margin: the
+    # ring's outer edge at 39% of the size.
     for px in (192, 512):
-        scale = 0.40 / (0.4355 + 0.0293 / 2)
+        scale = 0.39 / (0.4355 + 0.0293 / 2)
         save_png(f"app-icons/icon-maskable-{px}.png",
                  medallion(vb, layers, px, ring_radius=0.4355 * scale, ring_width=0.0293 * scale,
-                           horse_width=0.70 * scale), ())
+                           horse_width=0.737 * scale), ())
     # Favicons: frost horse on a rounded Graphite tile. No circuits below 48px, and the
     # outline thickened so it holds at 16 and 32px.
     icons = {}
