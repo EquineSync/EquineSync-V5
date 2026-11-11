@@ -229,3 +229,39 @@ def test_a_dosage_care_does_not_take_leaves_it_waiting(client, isolated_app_data
     assert refused.status_code == 422 and "dosage" in refused.json()["detail"]
     assert db.medications.count_documents({}) == 0
     assert _mine(client, "management", MANAGER, rid)["can_order"] is True
+
+
+def test_away_and_back_this_barns_acceptance_has_lapsed_and_nothing_is_offered(client, isolated_app_database):
+    """A to B and back to A: A's acceptance was made before the latest move, so it isn't offered (and the route agrees)."""
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"barn_id": "pdr-barn-2", "moved_at": _stamp()}})
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"barn_id": "pvs-barn", "moved_at": _stamp()}})
+    listed = _mine(client, "management", MANAGER, rid)
+    assert listed["can_order"] is False
+    refused = _order(client, rid)
+    assert refused.status_code == 409 and "barn the horse was at before" in refused.json()["detail"]
+    assert db.medications.count_documents({}) == 0
+
+
+def test_a_second_press_that_loses_the_race_is_told_it_was_already_added(client, isolated_app_database, monkeypatch):
+    """Care's source key hands the second press the first press's order (with the first route), so it isn't told its own
+    route was saved, and it neither audits nor notifies a second time."""
+    from core import medication_orders
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    real = medication_orders.create_medication_order
+
+    async def first_press_records_meanwhile(mdb, actor, **kwargs):
+        made = await real(mdb, actor, **kwargs)
+        await mdb.provider_recommendations.update_one(
+            {"id": rid}, {"$set": {"order": {"id": made["id"], "at": _stamp(), "by_user_id": BARN_OWNER}}})
+        return made
+    monkeypatch.setattr(medication_orders, "create_medication_order", first_press_records_meanwhile)
+    second = _order(client, rid, body={"route": "IV"})
+    assert second.status_code == 409 and "already" in second.json()["detail"]
+    assert db.provider_recommendations.find_one({"id": rid})["order"]["by_user_id"] == BARN_OWNER
+    assert db.audit_log.count_documents({"action": "provider.recommendation.ordered"}) == 0
+    assert _notices(db, VET, "provider.recommendation.ordered") == []

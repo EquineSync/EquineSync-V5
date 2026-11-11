@@ -272,12 +272,13 @@ def decider_view(row: Dict[str, Any], side: str, viewer_id: Optional[str] = None
             "owner_decision": _decision_view(row.get("owner_decision")),
             "management_decision": _decision_view(row.get("management_decision")),
             "can_decide": can,
-            # 4c: an accepted medication becomes Care's order only by management's own action, and only while the owner
-            # side's acceptance still stands for the owners the horse has now (lead, 10 Nov 2026).
+            # 4c: an accepted medication becomes Care's order only by management's own action, and only while both
+            # acceptances still stand for the horse now: its owners (lead, 10 Nov 2026) and this barn (create_order).
             "order": ({k: (row.get("order") or {}).get(k) for k in ("id", "at")} if row.get("order") else None),
             "can_order": bool(side == MANAGEMENT_SIDE and row.get("kind") == "medication"
                               and row.get("status") == ACCEPTED and not row.get("order")
-                              and horse is not None and current_decision(row, horse, OWNER_SIDE)),
+                              and horse is not None and current_decision(row, horse, OWNER_SIDE) is not None
+                              and current_decision(row, horse, MANAGEMENT_SIDE) is not None),
             "also_decided_other_side": bool(can and other and viewer_id
                                             and (row.get(f"{other}_decision") or {}).get("by_user_id") == viewer_id)}
 
@@ -700,11 +701,14 @@ async def create_order(db, user: Dict[str, Any], recommendation_id: str, route: 
     order = await create_medication_order(
         db, user, horse={"id": horse["id"]}, fields=fields,
         source={"kind": "provider_recommendation", "id": row["id"], "provider_user_id": row["provider_user_id"]})
-    # Recorded once: a retry made the same order (the source key), so the first record stands.
+    # Recorded once. Care's source key gave a concurrent second press the first press's order (and its route), so
+    # whoever records second is told it was already added, not that their own choice was saved.
     now = _now()
-    await db[COLLECTION].update_one({"id": row["id"], "status": ACCEPTED, "order": None},
-                                    {"$set": {"order": {"id": order.get("id"), "at": now, "by_user_id": user.get("id")},
-                                              "updated_at": now}})
+    done = await db[COLLECTION].update_one({"id": row["id"], "status": ACCEPTED, "order": None},
+                                           {"$set": {"order": {"id": order.get("id"), "at": now, "by_user_id": user.get("id")},
+                                                     "updated_at": now}})
+    if not getattr(done, "matched_count", 0):
+        raise HTTPException(409, "This recommendation is already on the barn's medication list.")
     return {"recommendation": await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}), "horse": horse, "order": order}
 
 

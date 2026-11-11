@@ -33,7 +33,7 @@ test("management is offered the order once both sides accept, with an optional r
   expect(screen.getByTestId(`recommendation-order-yes-${item.id}`)).toHaveTextContent("Add to the medication list");
 });
 
-test("nothing is offered before it is accepted, or to the owner side", async () => {
+test("nothing is offered before both sides accept (the server decides who may: can_order)", async () => {
   show(routes.management_after);
   const item = med(routes.management_after);
   await screen.findByTestId(`recommendation-${item.id}`);

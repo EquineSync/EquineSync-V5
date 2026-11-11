@@ -88,7 +88,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            resource_type="provider_recommendation", resource_id=row["id"],
                            metadata={"horse_id": row.get("horse_id"), "medication_id": (made["order"] or {}).get("id")})
         await pr.tell_ordered(db, row, horse)
-        # Only the order's id: Care's row carries the provider's account id in its source, which a decider never reads.
+        # Only the order's id: the decider reads the order in Care's own list, not here.
         return {"recommendation": pr.decider_view(row, pr.MANAGEMENT_SIDE, user.get("id"), horse),
                 "order": {"id": (made["order"] or {}).get("id")}}
 
