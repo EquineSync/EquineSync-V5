@@ -148,10 +148,10 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
         </span>
       )}
       {done ? (
-        <StatusPill tone={recorded ? (recorded.outcome === "done" ? "success" : "warning")
-          : task.dose_word ? (task.dose_word === "administered" ? "success" : "warning")
+        <StatusPill tone={task.dose_word ? (task.dose_word === "administered" ? "success" : "warning")
+          : recorded ? (recorded.outcome === "done" ? "success" : "warning")
           : refusedBefore ? "warning" : "success"} dot>
-          {recorded?.word || task.dose_word || (refusedBefore ? "skipped" : "given")}
+          {task.dose_word || recorded?.word || (refusedBefore ? "skipped" : "given")}
         </StatusPill>
       ) : rules ? (
         !recording && (

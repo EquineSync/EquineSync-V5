@@ -302,3 +302,16 @@ test("a recorded dose says the word the server sends, on any visit", async () =>
   expect(screen.getByText("error")).toBeInTheDocument();
   expect(screen.queryByText("given")).toBeNull();
 });
+
+test("the server's word wins over the one this visit recorded, as someone may have corrected it since", async () => {
+  api.get.mockImplementation((path) => (path === "/care/dose-outcomes" ? Promise.resolve({ data: RULES })
+    : Promise.resolve({ data: { items: [] } })));
+  let view;
+  await act(async () => { view = render(<Medications />); });
+  await open();
+  await act(async () => { fireEvent.click(save()); });   // administered, this visit
+  mockTasks = [{ ...mockTasks[0], status: "completed", dose_word: "refused" }];   // corrected by someone else
+  await act(async () => { view.rerender(<Medications />); });
+  expect(screen.getByText("refused")).toBeInTheDocument();
+  expect(screen.queryByText("administered")).toBeNull();
+});
