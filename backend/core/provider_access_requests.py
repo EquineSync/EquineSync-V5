@@ -111,14 +111,26 @@ async def _grant(db, grant_id: Any) -> Optional[Dict[str, Any]]:
     return await db[hlg.COLLECTION].find_one({"id": grant_id, "grant_type": hlg.GRANT_TYPE}, {"_id": 0})
 
 
-async def _declined_since_visit(db, user: Dict[str, Any], horse_id: str) -> None:
+async def _holding_decline(db, user: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """When the latest decline that still holds the provider back was made: one by the horse's owners now. A decline
+    by the owners before a sale asked nothing of the new owners (as a request made of them lapses), so it holds
+    nothing back. None when no decline holds."""
+    rows = await db[COLLECTION].find({"provider_user_id": user.get("id"), "horse_id": horse.get("id"), "status": DECLINED},
+                                     {"_id": 0, "decided_at": 1}).sort("decided_at", -1).to_list(1)
+    if not rows or not rows[0].get("decided_at"):
+        return None
+    changed = hlg.parse_iso(horse.get("ownership_transfer_last_at"))
+    decided = hlg.parse_iso(rows[0]["decided_at"])
+    if changed and (decided is None or decided <= changed):
+        return None
+    return rows[0]["decided_at"]
+
+
+async def _declined_since_visit(db, user: Dict[str, Any], horse: Dict[str, Any]) -> None:
     """20f: after a decline, the provider asks again only once they have completed a visit with the horse since."""
     from core.provider_visits import completed_visit_since
-    declined = await db[COLLECTION].find({"provider_user_id": user.get("id"), "horse_id": horse_id, "status": DECLINED},
-                                         {"_id": 0, "decided_at": 1}).sort("decided_at", -1).to_list(1)
-    if not declined or not declined[0].get("decided_at"):
-        return
-    if await completed_visit_since(db, user.get("id"), horse_id, declined[0]["decided_at"]):
+    since = await _holding_decline(db, user, horse)
+    if not since or await completed_visit_since(db, user.get("id"), horse.get("id"), since):
         return
     raise HTTPException(409, "Your last request for more time with this horse was declined. You can ask again after "
                              "your next completed visit with this horse.")
@@ -139,7 +151,7 @@ async def ask(db, user: Dict[str, Any], *, grant_id: Any, ends_at: Any, note: An
     except hlg.ShareRefused as exc:
         raise HTTPException(exc.status, exc.detail) from None
     words = _text(note, "note", NOTE_LIMIT)
-    await _declined_since_visit(db, user, horse["id"])
+    await _declined_since_visit(db, user, horse)
     key = f"{user['id']}:{horse['id']}"
     held = await db[COLLECTION].find_one({"open_key": key}, {"_id": 0})
     if held:
@@ -180,11 +192,8 @@ async def mine(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List
         request = provider_view(latest[0], grant, current, horse) if latest else None
         held = await db[COLLECTION].find_one({"open_key": f"{user.get('id')}:{horse['id']}"}, {"_id": 0})
         waiting = bool(held and applies(held, await _grant(db, held.get("grant_id")), current, horse))
-        last_decline = await db[COLLECTION].find(
-            {"provider_user_id": user.get("id"), "horse_id": horse["id"], "status": DECLINED},
-            {"_id": 0, "decided_at": 1}).sort("decided_at", -1).to_list(1)
-        after_visit = bool(last_decline and last_decline[0].get("decided_at") and not await completed_visit_since(
-            db, user.get("id"), horse["id"], last_decline[0]["decided_at"]))
+        holding = await _holding_decline(db, user, horse)
+        after_visit = bool(holding and not await completed_visit_since(db, user.get("id"), horse["id"], holding))
         items.append({"grant_id": grant["id"], "horse_id": horse["id"], "horse_name": horse.get("name"),
                       "ends_at": grant.get("ends_at"), "request": request,
                       "can_ask": not waiting and not after_visit,

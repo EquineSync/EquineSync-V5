@@ -76,6 +76,8 @@ test("reviewing a request opens the owner's extension with the date asked for, c
 test("declining sends the owner's optional words, says the provider is told, and reloads", async () => {
   serveOwner();
   render(<HorseLedgerAccessPanel horseId="h1" />);
+  await screen.findByTestId("ledger-access-ask-pareq_1");
+  const readsBefore = api.get.mock.calls.filter(([url]) => url.endsWith("/access-requests")).length;
   await userEvent.click(await screen.findByTestId("ledger-access-ask-decline-pareq_1"));
   expect(screen.getByTestId("ledger-access-decline-form-pareq_1")).toHaveTextContent(
     "This is sent to the provider; it doesn't say who declined.");
@@ -83,6 +85,9 @@ test("declining sends the owner's optional words, says the provider is told, and
   await userEvent.click(screen.getByTestId("ledger-access-decline-confirm"));
   await waitFor(() => expect(api.post).toHaveBeenCalledWith("/access-requests/pareq_1/decline", { explanation: "The work-up is done." }, {}));
   expect(toast.success).toHaveBeenCalledWith("Declined. The provider is told, without your name.");
+  // the panel reloads, and with it the requests (the declined one goes)
+  await waitFor(() => expect(api.get.mock.calls.filter(([url]) => url.endsWith("/access-requests")).length)
+    .toBeGreaterThan(readsBefore));
 });
 
 test("declining with no words sends none", async () => {
@@ -152,11 +157,12 @@ test("an extension and a request that no longer applies each say so", async () =
   expect(await screen.findByTestId("my-ledger-ask-status-g1")).toHaveTextContent("no longer applies");
 });
 
-test("with the switch off the card is as it was, and the owner portal's card never asks", async () => {
+test("with the switch off the provider's page shows no card, and the owner portal's card never asks", async () => {
   serveProvider(Object.assign(new Error("404"), { response: { status: 404 } }));
   const { unmount } = render(<MyLedgerAccessCard askForTime />);
-  await screen.findByTestId("my-ledger-grant-g1");
-  expect(screen.queryByTestId("my-ledger-ask-g1")).toBeNull();
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/service-provider/access-requests"));
+  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/me/ledger-access"));
+  expect(screen.queryByTestId("my-ledger-access-card")).toBeNull();   // dormant: the page is as it was
   unmount();
   jest.clearAllMocks();
   serveProvider([offer()]);

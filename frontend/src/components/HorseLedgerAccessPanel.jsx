@@ -143,10 +143,12 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // Only where the server offers extending (the owner side, switch on): the requests route says 404 to anyone else.
   const mayExtend = Boolean(data?.items?.some((g) => g.can_extend));
   useEffect(() => {
-    if (!mayExtend) { setAsks([]); return; }
+    if (!mayExtend) { setAsks([]); return undefined; }
+    let active = true;   // a read that finishes after a newer one never overwrites it
     read(`/horses/${horseId}/access-requests`)
-      .then((r) => setAsks(r.data?.items || []))
-      .catch(() => setAsks([]));
+      .then((r) => { if (active) setAsks(r.data?.items || []); })
+      .catch(() => { if (active) setAsks([]); });
+    return () => { active = false; };
   }, [data, mayExtend, horseId, read]);
 
   if (failed && showUnavailable && !data) {
@@ -715,11 +717,14 @@ function AskForTime({ grantId, offer, onChanged }) {
 export function MyLedgerAccessCard({ className = "", askForTime = false }) {
   const [items, setItems] = useState(null);
   const [offers, setOffers] = useState({});
+  // With askForTime (the provider's horses page) the card shows only once asking is on: switched off, the page is as
+  // it was (Providers 5b is dormant until both of its switches are on).
+  const [asking, setAsking] = useState(null);
   const loadOffers = useCallback(() => {
     if (!askForTime) return;
     api.get("/service-provider/access-requests")
-      .then((r) => setOffers(Object.fromEntries((r.data?.items || []).map((o) => [o.grant_id, o]))))
-      .catch(() => setOffers({}));
+      .then((r) => { setOffers(Object.fromEntries((r.data?.items || []).map((o) => [o.grant_id, o]))); setAsking(true); })
+      .catch(() => { setOffers({}); setAsking(false); });
   }, [askForTime]);
   useEffect(() => {
     api.get("/me/ledger-access")
@@ -727,7 +732,7 @@ export function MyLedgerAccessCard({ className = "", askForTime = false }) {
       .catch(() => setItems([]));
     loadOffers();
   }, [loadOffers]);
-  if (!items || items.length === 0) return null;
+  if (!items || items.length === 0 || (askForTime && asking !== true)) return null;
   return (
     <div className={className} data-testid="my-ledger-access-card">
       <div className="label-eyebrow mb-2">Ledger access</div>

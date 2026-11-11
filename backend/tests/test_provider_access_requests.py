@@ -320,3 +320,50 @@ def test_a_request_made_of_the_owners_before_a_sale_lapses_even_if_the_new_owner
     again = _asked(client, grant["id"], ends_at=LATER + timedelta(days=10))   # asking the new owners closes it
     assert _stored(db, asked["id"])["status"] == "lapsed" and _stored(db, again["id"])["status"] == "open"
     assert [i["id"] for i in _waiting(client, STRANGER).json()["items"]] == [again["id"]]
+
+
+def test_a_decline_by_the_owners_before_a_sale_holds_nothing_back_from_the_new_owners(client, isolated_app_database):
+    """As a request made of the owners before a sale asks nothing of the new ones, their decline holds nothing back:
+    the provider may ask the new owners at once, with no visit first."""
+    db = isolated_app_database
+    _world(db)
+    grant = _grant(client)
+    asked = _asked(client, grant["id"])
+    assert _decline(client, asked["id"], explanation="Not this season.").status_code == 200
+    assert _ask(client, grant["id"]).status_code == 409   # the owners who declined: a visit first
+    sold = datetime.now(timezone.utc).isoformat()   # after the decline, before the new request
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"owner_id": STRANGER, "ownership_transfer_last_at": sold}})
+    [mine] = _mine(client)
+    assert mine["can_ask"] is True and mine["ask_after_visit"] is False
+    fresh = _asked(client, grant["id"])
+    assert [i["id"] for i in _waiting(client, STRANGER).json()["items"]] == [fresh["id"]]
+
+
+def test_the_decline_audit_keeps_the_owner_sides_words_out_and_only_the_deciders_are_told(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    grant = _grant(client)
+    asked = _asked(client, grant["id"])
+    for uid in (MANAGER, BARN_OWNER, TRAINER):
+        assert _notices(db, uid, "provider.access_request.created") == [], uid   # barn roles never decide this
+    assert _decline(client, asked["id"], explanation="Private reasons about the horse.").status_code == 200
+    audited = db.audit_log.find_one({"action": "provider.access_request.declined", "resource_id": asked["id"]})
+    assert audited and "explanation" not in audited["metadata"]
+    assert "Private reasons" not in str(audited)
+
+
+def test_an_extension_stands_when_answering_the_requests_fails(client, isolated_app_database, monkeypatch):
+    db = isolated_app_database
+    _world(db)
+    grant = _grant(client)
+    asked = _asked(client, grant["id"])
+
+    async def broken(*_args, **_kwargs):
+        raise RuntimeError("the requests store is down")
+
+    monkeypatch.setattr(par, "answer_with_extension", broken)
+    done = _extend(client, grant["id"], LATER)
+    assert done.status_code == 200, done.text   # saved and audited before the hook; the hook never fails it
+    assert hlg.parse_iso(db.horse_access_grants.find_one({"id": grant["id"]})["ends_at"]) == LATER
+    assert _stored(db, asked["id"])["status"] == "open"
+    assert _mine(client)[0]["request"]["status"] == "lapsed"   # it already lasts as long as asked
