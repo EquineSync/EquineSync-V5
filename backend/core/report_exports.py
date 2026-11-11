@@ -85,7 +85,12 @@ ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
                  "stripe_payment_intent_id", "failure_message", "stripe_amount_refunded_cents", "stripe_refunded_at",
                  "refunded_amount_cents", "last_refunded_at", "stripe_dispute_status", "stripe_disputed_at"),
     "expenses": _STAMPS + ("vendor", "category", "amount", "currency", "spent_at", "expense_date", "receipt_url",
-                           "notes", "status"),
+                           "notes", "status",
+                           # FF-36-R005 (Finance, 11 Nov): what the Expenses screen and the financial dashboard show
+                           # for a corrected expense: its original amount and currency and which version that is
+                           # (ORIGINAL_SHOWN), how many corrections, and whether it was reviewed. Server-written
+                           # fields only (see SERVER_FIELDS). The corrections themselves are not on a screen.
+                           "original", "correction_count", "review_status"),
     "payment_profiles": _STAMPS + ("owner_name", "provider", "autopay_status", "customer_ref", "notes"),
     "recurring_billing_rules": _STAMPS + ("name", "owner_name", "horse_name", "amount", "frequency",
                                           "next_run_date", "status"),
@@ -113,6 +118,14 @@ ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
 }
 # What a dose correction shows on screen: when, what, why, and the values before and after; not who (an account id).
 CORRECTION_FIELDS = ("at", "action", "reason", "before", "after")
+# Fields only the server writes, kept beside a record's ``data``. A same-named key a client typed into ``data`` never
+# stands in for them in a report: it is dropped, and the record's own field (when there is one) is used.
+SERVER_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "expenses": ("original", "correction_count", "review_status"),   # FF-36-R005
+}
+# An expense's kept original shows only what its screens show: the amount, its currency and which version it is
+# (FF-36-R005). Anything else kept in it, such as the account that saved it, never leaves.
+ORIGINAL_SHOWN = ("amount", "currency", "basis")
 
 MAX_ROWS_PER_SOURCE = 2000
 MAX_CELL_CHARS = 2000
@@ -296,6 +309,8 @@ def fence_fields(collection: Optional[str], fields: Dict[str, Any]) -> Dict[str,
     if allowed is None:
         return fields
     out = {key: fields[key] for key in allowed if key in fields}
+    if isinstance(out.get("original"), dict):
+        out["original"] = {k: out["original"][k] for k in ORIGINAL_SHOWN if k in out["original"]}
     if isinstance(out.get("corrections"), list):
         # A correction's before and after hold whichever record fields changed; only allowed ones are shown here.
         out["corrections"] = [{k: ({f: v for f, v in c[k].items() if f in allowed} if isinstance(c[k], dict) else c[k])
@@ -312,11 +327,21 @@ def _issuer_named_by_kind(fields: Dict[str, Any]) -> Dict[str, Any]:
     return fields
 
 
+def with_server_fields(collection: Optional[str], record: Dict[str, Any], fields: Dict[str, Any]) -> Dict[str, Any]:
+    """``fields`` with the collection's server-only fields taken from the record itself, never from typed data."""
+    names = SERVER_FIELDS.get(collection or "", ())
+    if not names:
+        return fields
+    out = {k: v for k, v in fields.items() if k not in names}
+    out.update({k: (record or {})[k] for k in names if k in (record or {})})
+    return out
+
+
 def report_view(collection: Optional[str], record: Dict[str, Any]) -> Dict[str, Any]:
     """One record as a report may show it: flattened (secrets, internals and provider account ids dropped), then
     held to the collection's allowed fields when it has them. Report filters match this view too, so a filter on a
     field the report withholds matches nothing rather than telling which rows hold a guessed value."""
-    return fence_fields(collection, _issuer_named_by_kind(flatten_record(record)))
+    return fence_fields(collection, _issuer_named_by_kind(with_server_fields(collection, record, flatten_record(record))))
 
 
 def fenced_records(collection: Optional[str], records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:

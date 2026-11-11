@@ -48,6 +48,7 @@ def _require_module_permission(user, mod, action="read"):
 
 def _expense_report_rows(records):
     """Legacy expense input is USD unless an explicit currency is recorded."""
+    from core.expense_corrections import report_fields
     rows = []
     identities = [record.get("id") for record in records]
     for record in records:
@@ -56,6 +57,7 @@ def _expense_report_rows(records):
                "spent_at": data.get("spent_at") or record.get("created_at"),
                "memo": data.get("notes") or "", "attachment_url": data.get("receipt_url") or "",
                "currency": str(data.get("currency") or "USD").upper(), "amount_cents": None, "collection_hold": None}
+        row.update(report_fields(record))  # FF-36-R005: a corrected expense keeps showing what was first recorded
         try:
             if not record.get("id") or identities.count(record["id"]) != 1: raise ValueError()
             raw = data.get("amount")
@@ -124,6 +126,10 @@ def _now_iso() -> str:
 class FeatureRecordIn(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
     reason: Optional[str] = Field(None, max_length=500)   # a dose record's correction says why (C59); others ignore it
+
+
+class ExpenseReviewIn(BaseModel):
+    seen_updated_at: Optional[str] = Field(None, max_length=64)   # FF-36-R005: the version the reviewer looked at
 
 
 class FeatureArchiveIn(BaseModel):
@@ -1013,6 +1019,11 @@ def _check_medication_log_status(module_key: str, sent: Dict[str, Any]) -> None:
     if module_key == MEDICATION_LOG_MODULE and "status" in sent and (
             not isinstance(status, str) or status not in MEDICATION_LOG_STATUSES):
         raise HTTPException(422, "Medication log status must be scheduled, administered, missed or held")
+
+
+def _expense_corrections_on() -> bool:
+    from core import finance_features
+    return finance_features.enabled(finance_features.EXPENSE_CORRECTIONS)
 
 
 def _is_dose_record(module_key: str, data: Any) -> bool:
@@ -2132,6 +2143,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         doc = _base_doc(user=user, new_id=new_id, data=data)
         if _is_dose_record(module_key, data):  # C59: who recorded the dose, and when, for its 24 hours to correct it
             doc.update({"recorded_by": user["id"], "recorded_at": doc["created_at"]})
+        if module_key == "expenses" and _expense_corrections_on():  # FF-36-R005: who entered it, how, and unreviewed
+            from core import expense_corrections
+            doc.update(expense_corrections.new_expense_fields(user))
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             # The names stay the record; the resolved ids (None when any name is unknown or
             # shared) let others count by horse (FF-37-R007). Server-derived, never in data.
@@ -2210,11 +2224,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
         if module_key == MEDICATION_LOG_MODULE and not _changed_keys(existing.get("data") or {}, data):
             return existing  # nothing changed: nothing written, nothing to explain
+        expense_fields = None
+        from core import expense_corrections
+        if module_key == "expenses" and (_expense_corrections_on() or expense_corrections.carries_state(existing)):
+            # FF-36-R005: a change needs a reason; the first-recorded values and every correction are kept.
+            # An expense that already carries that state keeps the rule with the switch off.
+            expense_fields = expense_corrections.correction_fields(existing, data, user, body.reason, now=now)
+            if not expense_fields:
+                return existing  # nothing changed: nothing written, nothing to explain
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
-        fields = {"data": data, "updated_at": now, "updated_by": user["id"], **(dose_fields or {}),
+        fields = {"data": data, "updated_at": now, "updated_by": user["id"], **(dose_fields or {}), **(expense_fields or {}),
                   **({"financial_context": True} if financial_automation else {})}
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
@@ -2279,8 +2301,35 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 **({"conflict_state": conflict["state"]} if conflict else {}),
                 **({"correction_reason": dose_fields["corrections"][-1]["reason"]}
                    if dose_fields and dose_fields.get("corrections") else {}),
+                **({"correction_reason": expense_fields["corrections"][-1]["reason"]}
+                   if expense_fields and expense_fields.get("corrections") else {}),
             },
         )
+        return updated
+
+    @router.post("/feature-modules/expenses/records/{record_id}/review")
+    async def review_expense(record_id: str, body: ExpenseReviewIn, request: Request, user=Depends(get_current_user)):
+        """FF-36-R005: mark the version of an expense the reviewer looked at reviewed. Behind expense_corrections,
+        or for an expense that already carries a review status."""
+        from core import expense_corrections
+        mod = _module_for("expenses")
+        _require_module_permission(user, mod, "write")
+        barn_scope.require_barn_staff(user, "Permission denied")
+        source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
+        existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        if not existing or existing.get("archived_at") or not (
+                _expense_corrections_on() or expense_corrections.carries_state(existing)):
+            raise HTTPException(404, "Current record not found")
+        expense_corrections.require_seen_version(existing, body.seen_updated_at)
+        expected = _expected_record_version("expenses", request, existing)
+        if expected and commands.version(existing) != expected:
+            raise HTTPException(409, "The record changed while this action was being submitted.")
+        fields = expense_corrections.review_fields(existing, user, now=_now_iso())
+        await commands.cas_fields(db[mod["collection"]], {"id": record_id, "barn_id": existing["barn_id"]}, existing, fields)
+        updated = await db[mod["collection"]].find_one(source_query, {"_id": 0})
+        await write_audit(action="expense_reviewed", user=user, collection=mod["collection"], module_key="expenses",
+                          record_id=record_id, before=existing, after=updated,
+                          metadata={"correction_count": fields["reviewed_correction_count"]})
         return updated
 
     @router.delete("/feature-modules/{module_key}/records/{record_id}")
@@ -2661,6 +2710,11 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "account": _accounting_label(record["category"]), "item": "", "currency": record["currency"],
                     "amount": _report_decimal(record["amount_cents"]), "_amount_cents": record["amount_cents"],
                     "status": "recorded", "memo": record["memo"], "attachment_url": record["attachment_url"],
+                    # FF-36-R005: a corrected expense also shows its original amount (reads are not switched).
+                    **({"original_amount": "" if record["original_amount_cents"] is None else _report_decimal(record["original_amount_cents"]),
+                        "original_currency": record["original_currency"], "original_basis": record["original_basis"],
+                        "correction_count": record["correction_count"]}
+                       if "correction_count" in record else {}),
                     # FF-36-R004: the row carries its own facts to stamp(), which removes these keys; off, never added.
                     **({"_created_at": raw_record.get("created_at"), "_category": record["category"]} if provenance_on else {})})
         if body.include_invoices:
@@ -2681,11 +2735,13 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "status": invoice.get("status"), "memo": "Original issued service amount; recorded adjustments and remaining balance are separate columns.", "attachment_url": "",
                     **({"_created_at": invoice.get("created_at")} if provenance_on else {})})
         rows.sort(key=lambda item: str(item.get("transaction_date") or ""), reverse=True)
+        corrected = any("correction_count" in row for row in rows)  # FF-36-R005: shown only when an expense was corrected
         filename = f"equinesync-quickbooks-export-{_now_iso()[:10]}.csv"
         manifest = {"status": "quickbooks_export_ready", "provider": "quickbooks", "filename": filename,
             "content_type": "text/csv", "generated_at": _now_iso(),
             "filters": {"include_expenses": body.include_expenses, "include_invoices": body.include_invoices},
-            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "service_from", "service_through", "billing_period", "service_periods", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url"],
+            "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "service_from", "service_through", "billing_period", "service_periods", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url",
+                        *(("original_amount", "original_currency", "original_basis", "correction_count") if corrected else ())],
             "row_count": len(rows), "rows": rows,
             "totals": [{"transaction_type": kind, "currency": currency, "amount_cents": cents} for (kind,currency),cents in sorted(totals.items())],
             "message": "Manual review export; Invoice amount is original issued service value. Payments, credits and remaining balances are separate evidence; no QuickBooks sync, profit or processor settlement is implied."}
@@ -3722,7 +3778,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "updated_at": record.get("updated_at"),
                     "created_by": None if fenced else record.get("created_by"),
                     "updated_by": None if fenced else record.get("updated_by"),
-                    "data": rx.fence_fields(mod["collection"], rx.sanitize_value(data)),
+                    # FF-36-R005: a fenced source's server-only fields (an expense's kept original and corrections)
+                    # are released through the same field list as the file exports, never from typed data.
+                    "data": rx.fence_fields(mod["collection"], rx.sanitize_value(
+                        rx.with_server_fields(mod["collection"], record, data))),
                 })
         complete = all(source["coverage"]["exhaustive"] for source in sources)
 
