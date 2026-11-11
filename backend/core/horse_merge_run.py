@@ -183,7 +183,9 @@ async def _training_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: 
     # The horse record's own flags, as the substitute route reads them (routes/operations._enforce_safety_stop): a
     # malformed one can't establish "no stop".
     horse = await db.horses.find_one({"id": target, "barn_id": run["barn_id"]},
-                                     {"_id": 0, "safety_stop_active": 1, "suitability_status": 1}, session=session) or {}
+                                     {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}, session=session)
+    if not horse:   # not where the run expects it: its safety can't be read, so nothing lands on it
+        return "the kept horse's safety status couldn't be read"
     flag, suitability = horse.get("safety_stop_active"), horse.get("suitability_status")
     if (flag is not None and type(flag) is not bool) or (suitability is not None and not isinstance(suitability, str)):
         return "the kept horse's safety status couldn't be read"

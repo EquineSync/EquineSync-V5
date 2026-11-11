@@ -136,8 +136,8 @@ def test_a_barn_whose_time_zone_cant_be_read_leaves_its_sessions_for_a_person(cl
     db.training.insert_one(_session("ahead", "2030-06-10"))
     run = _run(client)
     assert run["left"] == 1 and _where(db, "ahead") == "h_dup"
-    assert db.horse_merge_move_items.find_one({"collection": "training", "state": "left"})["reason"] in (
-        "its date couldn't be read", "the barn's time zone couldn't be read")
+    assert db.horse_merge_move_items.find_one({"collection": "training", "state": "left"})["reason"] == \
+        "the barn's time zone couldn't be read"
 
 
 def test_a_time_written_with_a_space_is_still_a_time(client, isolated_app_database, clock):
