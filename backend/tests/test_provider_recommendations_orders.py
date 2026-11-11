@@ -1,0 +1,231 @@
+"""Providers Phase 4c (founder 20b; lead, 9-10 Nov 2026): an accepted medication recommendation becomes the barn's
+medication order only by barn management's own action, through Care's own path (core/medication_orders), and only while
+both acceptances still stand for the horse as it is now: the owners it has now, and the barn it is at now. No dose is
+recorded. The provider's route is used as given; where they gave none, the manager may name one or leave it blank
+(founder C54). The order carries the recommendation as its source, so a retry never makes a second order.
+
+Real application, normal JWT, test DB; the 4b decisions world."""
+from datetime import datetime, timezone
+
+import pytest
+from fastapi import HTTPException
+
+from test_provider_recommendations_decisions import (BARN_OWNER, ELSEWHERE, MED, STRANGER, TRAINER, _decide, _list,
+                                                     _made, _notices, _recommend, _world, h)
+from test_provider_visits_screen_contract import FREE, MANAGER, OWNER, VET
+
+ON = "provider_recommendations"
+
+
+@pytest.fixture(autouse=True)
+def on(monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", ON)
+
+
+def _stamp():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _order(client, rid, uid=MANAGER, body=None):
+    return client.post(f"/api/provider-recommendations/{rid}/order", headers=h(uid), json=body or {})
+
+
+def _accepted(client, kind="medication"):
+    rid = _made(client, kind)
+    assert _decide(client, rid, "owner", "accept", OWNER).status_code == 200
+    if kind in ("medication", "feed", "turnout", "handling", "restriction"):
+        done = _decide(client, rid, "management", "accept", MANAGER)
+        assert done.status_code == 200 and done.json()["status"] == "accepted", done.text
+    return rid
+
+
+def _mine(client, side, uid, rid):
+    return next(i for i in _list(client, side, uid).json()["items"] if i["id"] == rid)
+
+
+def test_the_order_route_is_404_while_the_switch_is_off(client, isolated_app_database, monkeypatch):
+    monkeypatch.setenv("PROVIDER_FEATURES", "")
+    _world(isolated_app_database)
+    assert _order(client, "prec_x").status_code == 404
+
+
+def test_management_adds_an_accepted_medication_to_the_barns_list_once(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    offered = _mine(client, "management", MANAGER, rid)
+    assert offered["can_order"] is True and offered["order"] is None
+    assert _mine(client, "owner", OWNER, rid)["can_order"] is False   # management's action, not the owner side's
+    mine = client.get("/api/service-provider/recommendations", headers=h(VET)).json()["items"]
+    assert next(i for i in mine if i["id"] == rid)["on_medication_list"] is False
+    assert db.medications.count_documents({}) == 0   # accepting changed no care
+
+    made = _order(client, rid)
+    assert made.status_code == 200, made.text
+    order = made.json()["order"]
+    [stored] = list(db.medications.find({}, {"_id": 0}))
+    assert stored["id"] == order["id"] and stored["horse_id"] == "pvs-h1" and stored["barn_id"] == "pvs-barn"
+    assert (stored["name"], stored["dosage"], stored["frequency"]) == (MED["name"], MED["dosage"], MED["frequency"])
+    assert stored["route"] is None   # the provider named none and the manager chose none (C54: never filled in)
+    assert stored["notes"] == "Hand walk ten minutes before work."
+    assert stored["source"] == {"kind": "provider_recommendation", "id": rid, "provider_user_id": VET}
+    assert db.medication_logs.count_documents({}) == 0   # no dose
+    assert made.json()["order"] == {"id": stored["id"]} and VET not in str(made.json())   # never the provider's account id
+    view = made.json()["recommendation"]
+    assert view["order"]["id"] == order["id"] and view["can_order"] is False
+    assert db.provider_recommendations.find_one({"id": rid})["order"]["by_user_id"] == MANAGER
+    assert [a["action"] for a in db.audit_log.find({"action": {"$in": ["medication.order_created",
+                                                                         "provider.recommendation.ordered"]}})] \
+        == ["medication.order_created", "provider.recommendation.ordered"]
+
+    mine = client.get("/api/service-provider/recommendations", headers=h(VET)).json()["items"]
+    assert next(i for i in mine if i["id"] == rid)["on_medication_list"] is True   # the provider's own page says so
+    assert MANAGER not in str(mine) and "Pvs-Manager" not in str(mine)   # never which order, or who made it
+    [told] = _notices(db, VET, "provider.recommendation.ordered")
+    assert told["event_id"] == rid and "medication list" in told["title"] and "No dose" in told["summary"]
+    assert "Pvs-Manager" not in str(told)   # the provider hears what happened, not who did it
+    assert _notices(db, OWNER, "provider.recommendation.ordered") == []
+
+    again = _order(client, rid)
+    assert again.status_code == 409 and "already" in again.json()["detail"]
+    assert db.medications.count_documents({}) == 1 and len(_notices(db, VET, "provider.recommendation.ordered")) == 1
+    listed = _mine(client, "management", MANAGER, rid)
+    assert listed["order"]["id"] == order["id"] and listed["can_order"] is False
+
+
+def test_a_lost_record_on_the_recommendation_still_makes_one_order(client, isolated_app_database):
+    """Care's source key: if the recommendation's record of the order were lost, a retry returns the same order."""
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    first = _order(client, rid).json()["order"]["id"]
+    db.provider_recommendations.update_one({"id": rid}, {"$unset": {"order": ""}})
+    second = _order(client, rid)
+    assert second.status_code == 200 and second.json()["order"]["id"] == first
+    assert db.medications.count_documents({}) == 1
+
+
+@pytest.mark.parametrize("state", ["open", "declined", "withdrawn"])
+def test_only_an_accepted_one_becomes_an_order(client, isolated_app_database, state):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client)
+    assert _decide(client, rid, "owner", "accept", OWNER).status_code == 200
+    if state == "declined":
+        _decide(client, rid, "management", "decline", MANAGER)
+    elif state == "withdrawn":
+        assert client.post(f"/api/service-provider/recommendations/{rid}/withdraw", headers=h(VET)).status_code == 200
+    refused = _order(client, rid)
+    assert refused.status_code == 409 and refused.json()["detail"].startswith("Only an accepted")
+    assert _mine(client, "management", MANAGER, rid)["can_order"] is False
+    assert db.medications.count_documents({}) == 0
+
+
+def test_only_a_medication_becomes_a_medication_order(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client, "feed")
+    assert _mine(client, "management", MANAGER, rid)["can_order"] is False
+    refused = _order(client, rid)
+    assert refused.status_code == 409 and "medication" in refused.json()["detail"]
+    assert db.medications.count_documents({}) == 0
+
+
+@pytest.mark.parametrize("uid", [OWNER, VET, STRANGER, TRAINER, FREE, ELSEWHERE])
+def test_nobody_but_this_barns_management_makes_the_order(client, isolated_app_database, uid):
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    assert _order(client, rid, uid).status_code == 404
+    assert _order(client, "prec_missing").status_code == 404
+    assert db.medications.count_documents({}) == 0 and db.provider_recommendations.find_one({"id": rid}).get("order") is None
+
+
+def test_a_barn_owner_is_management_too(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    assert _order(client, rid, BARN_OWNER).status_code == 200
+    assert db.medications.count_documents({}) == 1
+
+
+def test_after_a_sale_the_new_owners_have_not_accepted_it(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"owner_id": STRANGER, "ownership_transfer_last_at": _stamp()}})
+    assert _mine(client, "management", MANAGER, rid)["can_order"] is False
+    refused = _order(client, rid)
+    assert refused.status_code == 409 and "owners have changed" in refused.json()["detail"]
+    assert "recommend it again" in refused.json()["detail"]
+    assert db.medications.count_documents({}) == 0
+    # and the provider can: an accepted one leaves nothing open and no 20f wait
+    assert _recommend(client).status_code == 201
+
+
+def test_after_a_move_the_new_barn_has_not_accepted_it(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"barn_id": "pdr-barn-2", "moved_at": _stamp()}})
+    refused = _order(client, rid, ELSEWHERE)
+    assert refused.status_code == 409 and "barn the horse was at before" in refused.json()["detail"]
+    assert _order(client, rid, MANAGER).status_code == 404   # the old barn no longer reads the horse
+    assert db.medications.count_documents({}) == 0
+
+
+def test_the_manager_names_a_route_only_where_the_provider_gave_none(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    made = _order(client, rid, body={"route": "  oral  "})
+    assert made.status_code == 200, made.text
+    assert db.medications.find_one({"id": made.json()["order"]["id"]})["route"] == "oral"
+
+
+def test_the_providers_route_is_used_as_they_gave_it(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    body = {"horse_id": "pvs-h1", "kind": "medication", "text": None, "medication": {**MED, "route": "IV"}}
+    rid = client.post("/api/service-provider/recommendations", headers=h(VET), json=body).json()["id"]
+    _decide(client, rid, "owner", "accept", OWNER)
+    _decide(client, rid, "management", "accept", MANAGER)
+    refused = _order(client, rid, body={"route": "oral"})
+    assert refused.status_code == 422 and db.medications.count_documents({}) == 0
+    made = _order(client, rid)
+    assert made.status_code == 200
+    stored = db.medications.find_one({}, {"_id": 0})
+    assert stored["route"] == "IV" and stored.get("notes") is None
+
+
+def test_when_care_cannot_take_it_nothing_is_recorded_and_it_can_be_tried_again(client, isolated_app_database,
+                                                                                  monkeypatch):
+    from core import medication_orders
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+
+    async def unavailable(_db):
+        raise HTTPException(503, "Medication orders from a recommendation are unavailable right now")
+    monkeypatch.setattr(medication_orders, "ensure_source_index", unavailable)
+    refused = _order(client, rid)
+    assert refused.status_code == 503
+    assert db.medications.count_documents({}) == 0 and db.provider_recommendations.find_one({"id": rid}).get("order") is None
+    assert _notices(db, VET, "provider.recommendation.ordered") == []
+    monkeypatch.undo()
+    monkeypatch.setenv("PROVIDER_FEATURES", ON)
+    assert _order(client, rid).status_code == 200 and db.medications.count_documents({}) == 1
+
+
+def test_a_dosage_care_does_not_take_leaves_it_waiting(client, isolated_app_database):
+    """Care keeps its own dosage rule (a number and a unit); the recommendation stays as it was."""
+    db = isolated_app_database
+    _world(db)
+    body = {"horse_id": "pvs-h1", "kind": "medication", "medication": {**MED, "dosage": "as directed"}}
+    rid = client.post("/api/service-provider/recommendations", headers=h(VET), json=body).json()["id"]
+    _decide(client, rid, "owner", "accept", OWNER)
+    _decide(client, rid, "management", "accept", MANAGER)
+    refused = _order(client, rid)
+    assert refused.status_code == 422 and "dosage" in refused.json()["detail"]
+    assert db.medications.count_documents({}) == 0
+    assert _mine(client, "management", MANAGER, rid)["can_order"] is True

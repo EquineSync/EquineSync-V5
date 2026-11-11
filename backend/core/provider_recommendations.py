@@ -97,7 +97,9 @@ def _medication(value: Any) -> Dict[str, Any]:
 
 def provider_view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {k: row.get(k) for k in PROVIDER_FIELDS} | {"kind_label": KIND_LABELS.get(row.get("kind"), row.get("kind")),
-                                                       "barn_decides": row.get("kind") in BARN_WORK}
+                                                       "barn_decides": row.get("kind") in BARN_WORK,
+                                                       # 4c: whether the barn made it an order; never which order or who
+                                                       "on_medication_list": bool(row.get("order"))}
 
 
 async def create(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
@@ -270,6 +272,12 @@ def decider_view(row: Dict[str, Any], side: str, viewer_id: Optional[str] = None
             "owner_decision": _decision_view(row.get("owner_decision")),
             "management_decision": _decision_view(row.get("management_decision")),
             "can_decide": can,
+            # 4c: an accepted medication becomes Care's order only by management's own action, and only while the owner
+            # side's acceptance still stands for the owners the horse has now (lead, 10 Nov 2026).
+            "order": ({k: (row.get("order") or {}).get(k) for k in ("id", "at")} if row.get("order") else None),
+            "can_order": bool(side == MANAGEMENT_SIDE and row.get("kind") == "medication"
+                              and row.get("status") == ACCEPTED and not row.get("order")
+                              and horse is not None and current_decision(row, horse, OWNER_SIDE)),
             "also_decided_other_side": bool(can and other and viewer_id
                                             and (row.get(f"{other}_decision") or {}).get("by_user_id") == viewer_id)}
 
@@ -649,3 +657,72 @@ async def _remind(db, row: Dict[str, Any], horse: Dict[str, Any], side: str, key
     else:
         await _tell_management(db, horse, key=notice_key, event="provider.recommendation.reminder", title=title,
                                summary=summary, exclude=exclude, now=now)
+
+
+# ---- 4c: an accepted medication becomes Care's order, by management's own action (founder 20b; lead, 9-10 Nov 2026) -----
+
+async def create_order(db, user: Dict[str, Any], recommendation_id: str, route: Any = None) -> Dict[str, Any]:
+    """Management at the horse's barn now turns an accepted medication recommendation into Care's medication order,
+    through Care's own path (core/medication_orders.create_medication_order, which never records a dose). Only while
+    both acceptances still stand for the horse as it is now: the owners it has now (lead, 10 Nov 2026) and this barn.
+    After a sale or a move it can't become an order; the provider can recommend it again for the new deciders. The
+    provider's route is used as given; where they gave none the manager may name one (founder C54: never filled in
+    for them). The order carries the recommendation as its source, so a retry returns the same order."""
+    row = await db[COLLECTION].find_one({"id": recommendation_id}, {"_id": 0}) if isinstance(recommendation_id, str) else None
+    if not row:
+        raise HTTPException(404, "Recommendation not found")
+    try:
+        horse = await _management_horse(db, user, row.get("horse_id"))
+    except HTTPException:
+        raise HTTPException(404, "Recommendation not found") from None
+    if row.get("kind") != "medication":
+        raise HTTPException(409, "Only a medication recommendation becomes a medication order.")
+    if row.get("status") != ACCEPTED:
+        raise HTTPException(409, "Only an accepted recommendation becomes a medication order.")
+    if row.get("order"):
+        raise HTTPException(409, "This recommendation is already on the barn's medication list.")
+    if not current_decision(row, horse, OWNER_SIDE):
+        raise HTTPException(409, "The horse's owners have changed since it was accepted, so it can't become an order. "
+                                 "The provider can recommend it again for the owners to decide.")
+    if not current_decision(row, horse, MANAGEMENT_SIDE):
+        raise HTTPException(409, "It was accepted for the barn the horse was at before, so it can't become an order "
+                                 "here. The provider can recommend it again for this barn to decide.")
+    medication = row.get("medication") or {}
+    chosen = _text(route, "route", 200)
+    if chosen and medication.get("route"):
+        raise HTTPException(422, "The provider named the route; it is used as they gave it.")
+    fields = {k: medication[k] for k in ("name", "dosage", "frequency", "route", "start_date", "end_date") if medication.get(k)}
+    if chosen:
+        fields["route"] = chosen
+    if row.get("text"):
+        fields["notes"] = row["text"]
+    from core.medication_orders import create_medication_order   # Care's own path (call time)
+    order = await create_medication_order(
+        db, user, horse={"id": horse["id"]}, fields=fields,
+        source={"kind": "provider_recommendation", "id": row["id"], "provider_user_id": row["provider_user_id"]})
+    # Recorded once: a retry made the same order (the source key), so the first record stands.
+    now = _now()
+    await db[COLLECTION].update_one({"id": row["id"], "status": ACCEPTED, "order": None},
+                                    {"$set": {"order": {"id": order.get("id"), "at": now, "by_user_id": user.get("id")},
+                                              "updated_at": now}})
+    return {"recommendation": await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}), "horse": horse, "order": order}
+
+
+async def tell_ordered(db, row: Dict[str, Any], horse: Dict[str, Any]) -> None:
+    """The provider hears their recommendation is on the barn's medication list (once; a stable id)."""
+    try:
+        from core import in_app_notices  # C47 (call time)
+        name = horse.get("name") or "a horse"
+        notice_id = f"prec_ordered_{row['id']}"
+        now = _now()
+        await in_app_notices.insert_one(db, {
+            "_id": notice_id, "id": notice_id, "user_id": row.get("provider_user_id"), "barn_id": horse.get("barn_id"),
+            "event_id": row["id"], "event_type": "provider.recommendation.ordered", "category": "providers",
+            "title": f"Your medication recommendation for {name} was added to the barn's medication list",
+            "summary": "The barn added it as a medication order. No dose is recorded until the barn gives one.",
+            "link": "/service-provider/recommendations", "link_label": "Open", "task_id": None,
+            "subject_horse_ids": [horse.get("id")], "occurred_at": now, "read_at": None, "created_at": now})
+    except DuplicateKeyError:
+        pass
+    except Exception:  # noqa: BLE001
+        logging.getLogger(__name__).exception("Recommendation order notice failed for %s", row.get("id"))
