@@ -21,6 +21,7 @@ from __future__ import annotations
 from core.access_editor_commands import update_one as access_update, final_insert, notify_final, CURRENT
 
 import math
+import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set
@@ -276,10 +277,40 @@ async def guardian_notice_exceptions(db, student_profile_id: Optional[str]) -> S
 AUTHORIZATION_FIELDS = ("authorized", "max_amount", "currency", "call_owner_first", "conditions", "preferred_vet", "preferred_vet_phone", "notes")
 
 
+# FF-10-R008 (emergency authority, slice 1): the authorization says who set it and in what capacity (the owner, or a
+# minor owner's verified guardian, the only two ways to write it), and that it was set before the horse's latest change
+# of owner, when it was. What staff may see in an emergency, and whether it lapses on a sale, wait for founder C5.
+EMERGENCY_AUTHORITY_ENV = "CARE_EMERGENCY_AUTHORITY_ENABLED"
+SET_AS = ("owner", "guardian")
+
+
+def emergency_authority_enabled() -> bool:
+    return str(os.environ.get(EMERGENCY_AUTHORITY_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _moment(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        moment = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo else moment.replace(tzinfo=timezone.utc)
+
+
 def authorization_view(horse: Dict[str, Any]) -> Dict[str, Any]:
     row = horse.get("emergency_vet_authorization") or {}
-    return {"set": bool(row), **{k: row.get(k) for k in AUTHORIZATION_FIELDS},
+    view = {"set": bool(row), **{k: row.get(k) for k in AUTHORIZATION_FIELDS},
             "updated_at": row.get("updated_at"), "updated_by_name": row.get("updated_by_name")}
+    if not emergency_authority_enabled():
+        return view
+    view["set_as"] = row.get("set_as") if row.get("set_as") in SET_AS else None   # rows set before slice 1 don't say
+    view["state"] = "set" if row else "not_set"
+    set_at, owner_changed_at = _moment(row.get("updated_at")), _moment(horse.get("ownership_transfer_last_at"))
+    if row and owner_changed_at and (set_at is None or set_at < owner_changed_at):
+        view["state"] = "set_before_owner_change"   # shown as it stands: whether it still holds is founder C5
+        view["owner_changed_at"] = horse.get("ownership_transfer_last_at")
+    return view
 
 
 def validate_authorization(body: Dict[str, Any]) -> Dict[str, Any]:
