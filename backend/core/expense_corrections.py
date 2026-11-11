@@ -72,7 +72,8 @@ def correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict
         raise HTTPException(422, f"Keep the reason to {MAX_REASON} characters.")
     entry = {"at": now, "by": user.get("id"), "reason": why, "fields": changed,
              "before": {k: previous.get(k) for k in changed}, "after": {k: data.get(k) for k in changed}}
-    fields: Dict[str, Any] = {"corrections": [*(existing.get("corrections") or []), entry],
+    corrections = [*(existing.get("corrections") or []), entry]
+    fields: Dict[str, Any] = {"corrections": corrections, "correction_count": len(corrections),
                               "review_status": "unreviewed"}
     if not isinstance(existing.get("original"), dict):
         edited_before = bool(existing.get("updated_at")) and existing.get("updated_at") != existing.get("created_at")

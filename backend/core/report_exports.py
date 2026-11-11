@@ -86,10 +86,11 @@ ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
                  "refunded_amount_cents", "last_refunded_at", "stripe_dispute_status", "stripe_disputed_at"),
     "expenses": _STAMPS + ("vendor", "category", "amount", "currency", "spent_at", "expense_date", "receipt_url",
                            "notes", "status",
-                           # FF-36-R005 (Finance, 11 Nov): a corrected expense shows its kept original and why it
-                           # changed on its screen, and whether it was reviewed. Server-written fields only (see
-                           # SERVER_FIELDS); account ids inside them are dropped by fence_fields.
-                           "original", "corrections", "review_status", "entry_source"),
+                           # FF-36-R005 (Finance, 11 Nov): what the Expenses screen and the financial dashboard show
+                           # for a corrected expense: its original amount and currency and which version that is
+                           # (ORIGINAL_SHOWN), how many corrections, and whether it was reviewed. Server-written
+                           # fields only (see SERVER_FIELDS). The corrections themselves are not on a screen.
+                           "original", "correction_count", "review_status"),
     "payment_profiles": _STAMPS + ("owner_name", "provider", "autopay_status", "customer_ref", "notes"),
     "recurring_billing_rules": _STAMPS + ("name", "owner_name", "horse_name", "amount", "frequency",
                                           "next_run_date", "status"),
@@ -120,12 +121,11 @@ CORRECTION_FIELDS = ("at", "action", "reason", "before", "after")
 # Fields only the server writes, kept beside a record's ``data``. A same-named key a client typed into ``data`` never
 # stands in for them in a report: it is dropped, and the record's own field (when there is one) is used.
 SERVER_FIELDS: Dict[str, Tuple[str, ...]] = {
-    "expenses": ("original", "corrections", "review_status", "entry_source"),   # FF-36-R005
+    "expenses": ("original", "correction_count", "review_status"),   # FF-36-R005
 }
-# An expense's kept original shows only these keys: its first-recorded values, which version it is and when that
-# version was saved (FF-36-R005). Anything else kept in it, such as the account that saved it, never leaves.
-ORIGINAL_SHOWN = ("vendor", "category", "amount", "currency", "spent_at", "receipt_url", "notes", "basis",
-                  "recorded_at")
+# An expense's kept original shows only what its screens show: the amount, its currency and which version it is
+# (FF-36-R005). Anything else kept in it, such as the account that saved it, never leaves.
+ORIGINAL_SHOWN = ("amount", "currency", "basis")
 
 MAX_ROWS_PER_SOURCE = 2000
 MAX_CELL_CHARS = 2000
@@ -313,12 +313,7 @@ def fence_fields(collection: Optional[str], fields: Dict[str, Any]) -> Dict[str,
         out["original"] = {k: out["original"][k] for k in ORIGINAL_SHOWN if k in out["original"]}
     if isinstance(out.get("corrections"), list):
         # A correction's before and after hold whichever record fields changed; only allowed ones are shown here.
-        # A server-only field's name in them can only be a copy someone typed into data, so it is never shown
-        # (FF-36-R005: a typed "original" or "reviewed" must not sit in a report beside the real ones).
-        # The same goes for a stamp's name (id, created_at, updated_at) where a collection has server fields.
-        server = SERVER_FIELDS.get(collection or "", ())
-        shown = set(allowed) - set(server) - (set(_STAMPS) if server else set())
-        out["corrections"] = [{k: ({f: v for f, v in c[k].items() if f in shown} if isinstance(c[k], dict) else c[k])
+        out["corrections"] = [{k: ({f: v for f, v in c[k].items() if f in allowed} if isinstance(c[k], dict) else c[k])
                                for k in CORRECTION_FIELDS if k in c}
                               for c in out["corrections"] if isinstance(c, dict)]
     return out

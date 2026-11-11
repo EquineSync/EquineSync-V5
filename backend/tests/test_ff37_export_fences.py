@@ -44,7 +44,7 @@ FENCED = {
                                    "stripe_disputed_at")),
     "expenses": ("finance", "expenses", ("vendor", "category", "amount", "spent_at", "receipt_url", "notes",
                                          # FF-36-R005 server fields, seeded on the record itself (seed_row)
-                                         "original", "corrections", "review_status", "entry_source")),
+                                         "original", "correction_count", "review_status")),
     "payment_profiles": (None, "payments", ("owner_name", "provider", "autopay_status", "customer_ref", "notes")),
     "recurring_billing_rules": (None, "recurring-billing", ("name", "owner_name", "horse_name", "amount",
                                                             "frequency", "next_run_date", "status")),
@@ -92,17 +92,18 @@ def seed_row(collection, barn_id=BARN, tag="v"):
     row = {"id": rid, "barn_id": barn_id, "created_at": STAMP, "updated_at": STAMP, "created_by": STAFF,
            "updated_by": STAFF, "data": data}
     if collection == "expenses":
-        # FF-36-R005: the kept original, the correction log and the review state are server fields beside data;
-        # the copies typed into data above never stand in for them. Account ids sit at every level they can.
+        # FF-36-R005: the kept original, the correction count and the review state are server fields beside data;
+        # the copies typed into data above never stand in for them. What no screen shows (the corrections, the
+        # original's other values, how it was entered) and every account id are seeded too, and never leave.
         for field in rx.SERVER_FIELDS["expenses"]:
             data[field] = LEAK
-        row.update(entered_by=STAFF, reviewed_by=STAFF, review_status=value(collection, "review_status", tag),
-                   entry_source=value(collection, "entry_source", tag),
-                   original={"amount": value(collection, "original", tag), "basis": "as_entered", "recorded_by": STAFF,
-                             "recorded_at": STAMP, "owner_user_id": STAFF},
-                   corrections=[{"at": STAMP, "by": STAFF, "reason": value(collection, "corrections", tag),
-                                 "fields": ["amount"], "before": {"amount": f"{tag}-exp-before", "owner_user_id": STAFF},
-                                 "after": {"amount": f"{tag}-exp-after", "owner_user_id": None}}])
+        row.update(entered_by=STAFF, reviewed_by=STAFF, entry_source=LEAK,
+                   review_status=value(collection, "review_status", tag),
+                   correction_count=value(collection, "correction_count", tag),
+                   original={"amount": value(collection, "original", tag), "currency": "USD", "basis": "as_entered",
+                             "vendor": LEAK, "notes": LEAK, "recorded_by": STAFF, "recorded_at": STAMP},
+                   corrections=[{"at": STAMP, "by": STAFF, "reason": LEAK, "fields": ["amount"],
+                                 "before": {"amount": LEAK, "owner_user_id": STAFF}, "after": {"amount": LEAK}}])
     if collection == "medication_administration_logs":
         row.update(recorded_by=STAFF, recorded_at=STAMP, corrections=[
             {"id": "c-1", "action": "corrected", "reason": "v-typo-fixed", "at": STAMP, "by_user_id": STAFF,
@@ -451,17 +452,18 @@ def test_a_filter_on_a_withheld_field_matches_nothing(on_mongo, hidden):
     on_mongo(scenario)
 
 
-def test_an_expense_export_names_no_account_at_any_level(on_mongo):
-    """FF-36-R005: an expense's kept original and corrections leave on every path, with no account id: not at the
-    top level (entered_by, reviewed_by, created_by), not inside the original (recorded_by), not inside a correction
-    (by, or an account in its before/after)."""
+def test_an_expense_export_shows_its_screen_and_no_account_at_any_level(on_mongo):
+    """FF-36-R005: every path shows a corrected expense's original amount, its basis, the correction count and the
+    review state, as its screens do; never the corrections, the original's other values, how it was entered, or an
+    account id at any level (entered_by, reviewed_by, the original's recorded_by, a correction's by)."""
     async def scenario(db, api, state):
         await seed(db)
         for name, call in paths("expenses"):
             text = text_of(await call(api))
-            for shown in ("v-expenses-original", "v-expenses-corrections", "v-exp-before", "v-exp-after",
-                          "v-expenses-review_status", "v-expenses-entry_source"):
+            for shown in ("v-expenses-original", "as_entered", "v-expenses-correction_count",
+                          "v-expenses-review_status"):
                 assert shown in text, (name, shown)
             assert STAFF not in text and LEAK not in text, name
-            assert "recorded_by" not in text and "entered_by" not in text and "reviewed_by" not in text, name
+            for key in ("recorded_by", "entered_by", "reviewed_by", "entry_source", "recorded_at"):
+                assert key not in text, (name, key)
     on_mongo(scenario)
