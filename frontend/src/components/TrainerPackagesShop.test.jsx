@@ -105,6 +105,9 @@ test("a pending bank-transfer purchase is labelled as awaiting the transfer", as
   render(<TrainerPackagesShop />);
   expect(await screen.findByTestId("shop-purchase-tpp_1")).toHaveTextContent("Transfer in progress");
   expect(screen.getByTestId("shop-purchase-tpp_2")).toHaveTextContent("payment returned");
+  // A transfer in flight is calm (info), as on Billing; a returned payment keeps its warning.
+  expect(screen.getByTestId("shop-purchase-tpp_1").querySelector(".status-label")).toHaveAttribute("data-tone", "info");
+  expect(screen.getByTestId("shop-purchase-tpp_2").querySelector(".status-label")).not.toHaveAttribute("data-tone", "info");
 });
 
 test("the buyer reads a package's expiry terms before buying, and each purchase's expiry", async () => {

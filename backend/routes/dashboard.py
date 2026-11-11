@@ -93,15 +93,19 @@ async def _billing_summary(db, barn_id, *, as_of=None, now=None):
         aging = row["aging_projection"]
         if aging["state"] not in {"current", "due", "past_due"}:
             aging_unknown += 1
-        elif _disputed_in_time(projection):
-            # Founder, 11 Nov: a dispute raised on or before the due date has its own count, never grouped with overdue.
-            disputed_in_time += amount
-            disputed_in_time_count += 1
-        elif aging["state"] == "past_due":
+        else:
             # FF-34-R005 C2: an open dispute's amount is not overdue; the undisputed rest is (BPF-REQ-053).
             disputed = projection.get("disputed_amount_cents") if type(projection.get("disputed_amount_cents")) is int else 0
-            overdue += max(0, amount - disputed)
-            overdue_count += 1
+            disputed = min(max(0, disputed), amount)
+            in_time = _disputed_in_time(projection) and disputed > 0
+            if in_time:
+                # Founder, 11 Nov: the disputed part of a dispute raised on or before the due date has its own count,
+                # never grouped with overdue; only that part, the undisputed rest still ages.
+                disputed_in_time += disputed
+                disputed_in_time_count += 1
+            if aging["state"] == "past_due" and not (in_time and disputed == amount):
+                overdue += amount - disputed
+                overdue_count += 1
     review = bool(held or truncated or outstanding > MAX_CENTS or overdue > MAX_CENTS)
     return {
         "status": "review_required" if review else "ready", "currency": "USD",

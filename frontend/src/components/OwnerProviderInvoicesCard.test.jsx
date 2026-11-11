@@ -45,3 +45,12 @@ test("a returned bank transfer is explained and the invoice stays payable", asyn
   expect(screen.getByTestId("owner-provider-invoice-pinv-ret")).toHaveTextContent("payment returned");
   expect(screen.getByTestId("owner-provider-invoice-pay-pinv-ret")).toBeInTheDocument();
 });
+
+test("a bank transfer in flight reads Transfer in progress in the calm info tone (founder, 9 Nov)", async () => {
+  api.get.mockImplementation((url) => Promise.resolve({ data: url === "/provider-invoices"
+    ? [{ ...inv, id: "pinv-ach", payment_rail: "bank_transfer", settlement_status: "processing" }] : [] }));
+  render(<OwnerProviderInvoicesCard />);
+  const label = (await screen.findByTestId("owner-provider-invoice-pinv-ach")).querySelector(".status-label");
+  expect(label).toHaveTextContent("Transfer in progress");
+  expect(label).toHaveAttribute("data-tone", "info");
+});

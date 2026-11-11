@@ -91,8 +91,8 @@ export const deliveryLabel = (inv) => {
   const label = deliveryStateLabel(inv, state);
   const capital = (word) => `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
   // Founder, 9 Nov: a payment in flight or a dispute says so, and stands alone: neither carries the delivery words.
-  const settled = paymentInFlightWord(inv) || disputeWord(inv);
-  if (settled) return capital(settled);
+  const standalone = paymentInFlightWord(inv) || disputeWord(inv);
+  if (standalone) return capital(standalone);
   // A past-due invoice says Overdue first, whatever its delivery state, so the label's words carry its meaning.
   const word = pastDueWord(inv);
   if (!word) return label;

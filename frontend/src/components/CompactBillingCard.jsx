@@ -53,8 +53,8 @@ export default function CompactBillingCard() {
             <p className="mt-1 text-sm">Amount due <strong className="text-xl">{money(group.amount_due_cents)}</strong></p>
             <p className="text-xs mt-1 text-equine-inkMuted">Service charges {money(group.service_amount_cents)} plus {money(group.platform_fee_cents)} in platform service fees across {group.invoice_count} {group.invoice_count === 1 ? "bill" : "bills"}. Review available payment options in Billing.</p>
             {group.aging_status === "ready" ? group.overdue_cents > 0 && <p className="text-sm mt-2">Overdue: {money(group.overdue_cents)}</p> : <p className="text-sm mt-2">Overdue status unavailable{group.aging_review_count > 0 ? ` for ${group.aging_review_count} bill(s)` : ""}.</p>}
-            {/* Founder, 11 Nov: an invoice disputed before its due date is counted on its own, never with overdue. */}
-            {group.disputed_in_time_invoice_count > 0 && <p className="text-sm mt-2" data-testid="compact-billing-disputed">Disputed before the due date: {group.disputed_in_time_invoice_count} {group.disputed_in_time_invoice_count === 1 ? "bill" : "bills"}, {money(group.disputed_in_time_cents)}</p>}
+            {/* Founder, 11 Nov: the disputed part of an invoice disputed before its due date is counted on its own, never with overdue. */}
+            {group.disputed_in_time_invoice_count > 0 && <p className="text-sm mt-2" data-testid="compact-billing-disputed">Disputed before the due date: {money(group.disputed_in_time_cents)} across {group.disputed_in_time_invoice_count} {group.disputed_in_time_invoice_count === 1 ? "bill" : "bills"}</p>}
             <p className="text-xs mt-2">{agingBasisText(group.aging_bases)}</p>
             <p className="text-sm mt-2">Next due: {fmtDate(group.next_due_date)}</p>
           </div>

@@ -172,7 +172,9 @@ test.each([
   ["a past-due ledger invoice whose payment came back says it is overdue", { ...pastDueRow, settlement_status: "returned", financial_projection: { ...projection,
     payment_basis: "issuer_reviewed_allocation_ledger", issued_amount_cents: 10000, recorded_credit_cents: 0, recorded_payment_cents: 0, recorded_return_cents: 0 } }, "overdue · payment returned", "urgent"],
   ["a past-due invoice wholly disputed after its due date says overdue · disputed, without urgency", { ...pastDueRow, financial_projection: { ...projection, in_dispute: true, disputed_amount_cents: 10000, dispute_before_due: false } }, "overdue · disputed", "critical"],
-  ["a past-due invoice disputed before its due date says disputed, not overdue", { ...pastDueRow, financial_projection: { ...projection, in_dispute: true, disputed_amount_cents: 4000, dispute_before_due: true } }, "disputed", "warning"],
+  ["a past-due invoice wholly disputed before its due date says disputed, not overdue", { ...pastDueRow, financial_projection: { ...projection, in_dispute: true, disputed_amount_cents: 10000, dispute_before_due: true } }, "disputed", "warning"],
+  ["a past-due invoice partly disputed before its due date is still overdue for the rest", { ...pastDueRow, financial_projection: { ...projection, in_dispute: true, disputed_amount_cents: 4000, dispute_before_due: true } }, "overdue · disputed", "urgent"],
+  ["a held invoice with a dispute reads Needs review, not disputed", { ...pastDueRow, financial_projection: { ...projection, state: "review_required", collectable: false, quote: null, collection_hold: "This balance needs review.", in_dispute: true, disputed_amount_cents: 10000, dispute_before_due: true } }, "Needs review", "critical"],
 ])("%s", async (_, row, words, tone) => {
   show("barn", row, "");
   const label = (await screen.findByTestId("invoice-payment-inv-9")).querySelector(".status-label");

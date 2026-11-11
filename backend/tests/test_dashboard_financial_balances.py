@@ -147,20 +147,24 @@ def test_absent_due_date_is_a_review_hold_not_a_route_error():
     assert result["billing_summary"]["outstanding_cents"] is None
 
 
-def test_a_dispute_raised_before_the_due_date_has_its_own_count_and_is_not_overdue(monkeypatch):
-    """Founder, 11 Nov: an invoice disputed on or before its due date is counted on its own, never with overdue."""
+def test_only_the_disputed_part_of_a_dispute_raised_before_the_due_date_leaves_overdue(monkeypatch):
+    """Founder, 11 Nov: the disputed part of a dispute raised on or before the due date is counted on its own, never
+    with overdue; the undisputed rest of a past-due invoice is still overdue ("Disputed part only")."""
     import core.invoice_disputes as disputes
     async def holds(db, ids):
         return {"in-time": {"cents": 20000, "opened_at": "2026-10-30T15:00:00+00:00"},
+                "whole": {"cents": 59500, "opened_at": "2026-10-30T15:00:00+00:00"},
                 "late": {"cents": 20000, "opened_at": "2026-11-03T15:00:00+00:00"}}
     monkeypatch.setattr(disputes, "dispute_holds", holds)
-    result, _ = read([partial_invoice(id="in-time"), partial_invoice(id="late"), partial_invoice(id="plain")], as_of="2026-11-05")
+    rows = [partial_invoice(id=i) for i in ("in-time", "whole", "late", "plain")]
+    result, _ = read(rows, as_of="2026-11-05")
     summary = result["billing_summary"]
-    assert (summary["disputed_in_time_invoice_count"], summary["disputed_in_time_cents"]) == (1, 59500)
+    assert (summary["disputed_in_time_invoice_count"], summary["disputed_in_time_cents"]) == (2, 20000 + 59500)
+    # In time but partly disputed: its undisputed 39500 is overdue. Wholly disputed in time: not overdue at all.
     # The late dispute stays overdue for its undisputed share, as before; the plain one is overdue in full.
-    assert summary["overdue_invoice_count"] == 2 and summary["overdue_cents"] == 59500 - 20000 + 59500
-    assert result["overdue_invoices"] == 2
+    assert summary["overdue_invoice_count"] == 3 and summary["overdue_cents"] == 39500 + 39500 + 59500
+    assert result["overdue_invoices"] == 3
     # The totals still add up: every outstanding cent is overdue, disputed in time, or the late dispute's own share
-    # (set aside under BPF-REQ-053), and every invoice is counted exactly once.
+    # (set aside under BPF-REQ-053), counted once.
+    assert summary["outstanding_cents"] == 4 * 59500
     assert summary["outstanding_cents"] == summary["overdue_cents"] + summary["disputed_in_time_cents"] + 20000
-    assert summary["outstanding_invoice_count"] == summary["overdue_invoice_count"] + summary["disputed_in_time_invoice_count"]

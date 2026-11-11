@@ -53,9 +53,8 @@ export const paymentSettling = (inv) => inv?.status !== "paid" && (["pending_set
 // The server's aging still says past due for a disputed balance, but its overdue totals leave the disputed share out
 // (BPF-REQ-053) and both sides see neutral words (BPF-REQ-056). A partial dispute still leaves money owed, so it isn't this.
 // A held row has no remaining amount to compare, so a dispute on it keeps the quieter tone rather than urgent.
-const whollyDisputed = (inv) => {
-  const p = inv?.financial_projection || {};
-  if (p.in_dispute !== true) return false;
+const whollyDisputed = (inv, p = inv?.financial_projection || {}) => {
+  if (p?.in_dispute !== true) return false;
   if (!Number.isSafeInteger(p.remaining_service_amount_cents)) return true;
   return Number.isSafeInteger(p.disputed_amount_cents) && p.disputed_amount_cents >= p.remaining_service_amount_cents;
 };
@@ -66,17 +65,19 @@ const zeroBalance = (inv) => inv?.financial_projection?.state === "zero_balance"
 export const paymentInFlightWord = (inv) => {
   if (inv?.status === "paid") return null;
   if (inv?.payment_rail === "bank_transfer" && inv?.settlement_status === "processing") return "Transfer in progress";
-  return inv?.financial_projection?.state === "pending_settlement" ? "Pending" : null;
+  return invoiceFinancialProjection(inv)?.state === "pending_settlement" ? "Pending" : null;
 };
 
 // Founder, 9 Nov: a disputed invoice reads disputed. Raised on or before the due date (the server judges this on the
-// issuer's own day) it never carries overdue; raised after it, or when the server can't tell, overdue stays beside it.
-// The dispute fields are read only from a projection that validates, as every other projection field is; a zero
-// balance owes nothing, so it never carries overdue.
+// issuer's own day) only the disputed part stops being overdue (founder, 11 Nov: "Disputed part only", BPF-REQ-053):
+// a wholly disputed balance never carries overdue, while a past-due invoice with an undisputed rest still does. Raised
+// after the due date, or when the server can't tell, overdue stays beside it. The dispute fields are read only from a
+// projection that validates, as every other projection field is; a zero balance owes nothing, so it never carries overdue.
 export const disputeWord = (inv) => {
   const p = invoiceFinancialProjection(inv);
   if (p?.in_dispute !== true) return null;
-  return isPastDue(inv) && !zeroBalance(inv) && p.dispute_before_due !== true ? "overdue · disputed" : "disputed";
+  const setAside = p.dispute_before_due === true && whollyDisputed(inv, p);
+  return isPastDue(inv) && !zeroBalance(inv) && !setAside ? "overdue · disputed" : "disputed";
 };
 
 // The word a past-due invoice shows: its dispute words when it is disputed, nothing for a zero balance (it owes
@@ -89,14 +90,15 @@ export const pastDueWord = (inv) => (!isPastDue(inv) || zeroBalance(inv) ? null 
 export const pastDueTone = (inv, held = false) => (paymentSettling(inv) || zeroBalance(inv) || whollyDisputed(inv) || held ? "critical" : "urgent");
 
 // Whether a screen should mark an invoice overdue at all (its red due line and "Past due"): not while a payment is in
-// flight or a dispute raised in time is open (founder, 9 Nov).
+// flight or a dispute raised in time covers what is left (founder, 9 and 11 Nov).
 export const showsOverdue = (inv) => isPastDue(inv) && !paymentInFlightWord(inv) && disputeWord(inv) !== "disputed";
 
 // The tone beside those words, one rule for every screen: a payment in flight is calm (info), a dispute raised in time
-// waits on the issuer (warning), and a past-due invoice follows pastDueTone. Null leaves the screen's own tone.
+// waits on the issuer (warning), and a past-due invoice follows pastDueTone. A screen's own review hold outranks the
+// dispute, as its "Needs review" words do. Null leaves the screen's own tone.
 export const invoiceAttentionTone = (inv, held = false) => {
   if (paymentInFlightWord(inv)) return "info";
-  if (disputeWord(inv) === "disputed") return "warning";
+  if (!held && disputeWord(inv) === "disputed") return "warning";
   return isPastDue(inv) ? pastDueTone(inv, held) : null;
 };
 

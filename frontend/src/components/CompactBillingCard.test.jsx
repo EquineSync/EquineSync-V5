@@ -102,6 +102,6 @@ test("unknown aging keeps the verified amount due without implying zero overdue"
 test("an invoice disputed before its due date is counted on its own, apart from overdue", async () => {
   api.get.mockResolvedValue({ data: payload({ groups: [{ ...payload().groups[0], overdue_cents: 0, disputed_in_time_invoice_count: 1, disputed_in_time_cents: 6350 }] }) });
   render(view());
-  expect(await screen.findByTestId("compact-billing-disputed")).toHaveTextContent("Disputed before the due date: 1 bill, $63.50");
+  expect(await screen.findByTestId("compact-billing-disputed")).toHaveTextContent("Disputed before the due date: $63.50 across 1 bill");
   expect(screen.queryByText(/^Overdue:/)).not.toBeInTheDocument();
 });

@@ -142,7 +142,7 @@ export default function TrainerPackagesShop({ className = "" }) {
                 </div>
                 <div className="flex items-center gap-2">
                   <span className="text-equine-inkMuted">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
-                  <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
+                  <StatusPill tone={purchaseTone(s)}>{purchaseLabel(s)}</StatusPill>
                 </div>
               </div>
             ))}
@@ -153,6 +153,9 @@ export default function TrainerPackagesShop({ className = "" }) {
     </Card>
   );
 }
+
+// Founder, 9 Nov: a bank transfer in flight reads "Transfer in progress", in the calm info tone Billing uses for it.
+export const purchaseTone = (s) => (s.status === "pending" && s.payment_rail === "bank_transfer" ? "info" : PURCHASE_TONE[s.status] || "neutral");
 
 export function purchaseLabel(s) {
   if (s.status === "pending" && s.payment_rail === "bank_transfer") return "Transfer in progress";   // founder, 9 Nov

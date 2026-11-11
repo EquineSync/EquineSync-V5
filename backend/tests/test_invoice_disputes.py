@@ -59,7 +59,9 @@ def test_a_payer_disputes_a_line_the_amount_is_set_aside_and_paying_is_not_block
         # The hold: both sides see it; the invoice stays as payable as before.
         after = (await enrich_invoices(db, [await db.invoices.find_one({"id": "invoice"}, {"_id": 0})]))[0]["financial_projection"]
         assert (after["in_dispute"], after["disputed_amount_cents"]) == (True, 4000)
-        assert after["dispute_opened_at"] == row["created_at"] and "dispute_before_due" in after
+        # This synthetic barn has no issuer timezone, so whether it came before the due date can't be judged: None,
+        # never a guess (True/False on the issuer's day: test_enrich_says_whether_a_dispute_came_before_the_due_date...).
+        assert (after["dispute_opened_at"], after["dispute_before_due"]) == (row["created_at"], None)
         assert (after["state"], after.get("collectable")) == (before["state"], before.get("collectable"))
         assert [d["id"] for d in (await c.get(PAYER)).json()] == [case["id"]]
         holder["actor"] = actors["facility"]
@@ -450,8 +452,9 @@ def test_a_dispute_is_before_the_due_date_on_the_issuers_own_day():
         assert D.opened_before_due(opened, due, zone) is None
 
 
-def test_a_dispute_raised_in_time_has_its_own_count_in_the_report_and_the_payers_summary():
-    """Founder, 11 Nov: an invoice disputed on or before its due date is counted on its own, never grouped with overdue."""
+def test_the_disputed_part_raised_in_time_has_its_own_count_in_the_report_and_the_payers_summary():
+    """Founder, 11 Nov: the disputed part of a dispute raised on or before the due date is counted on its own, never
+    grouped with overdue; the undisputed rest still ages ("Disputed part only")."""
     from core.billing_projection import project_invoice
     from routes.billing_summary import summarize_invoices
     past_due = {"version": "facility-invoice-aging-v1", "state": "past_due", "due_date": "2026-10-01",
@@ -463,8 +466,8 @@ def test_a_dispute_raised_in_time_has_its_own_count_in_the_report_and_the_payers
                 "returned_payment_fee_due_cents": 0, "disputed_amount_cents": 4000, "in_dispute": True,
                 "dispute_before_due": before_due, "aging_projection": past_due}
     [group] = _financial_report_summary([report_row(True), report_row(False)], [])["groups"]
-    assert (group["disputed_in_time_invoice_count"], group["disputed_in_time_service_amount_cents"]) == (1, 10000)
-    assert group["overdue_service_amount_cents"] == 6000  # only the late dispute's undisputed share
+    assert (group["disputed_in_time_invoice_count"], group["disputed_in_time_service_amount_cents"]) == (1, 4000)
+    assert group["overdue_service_amount_cents"] == 6000 + 6000  # both undisputed shares still age
     # The report still adds up: remaining = overdue + disputed in time + the late dispute's disputed share.
     assert group["remaining_service_amount_cents"] == group["overdue_service_amount_cents"] + group["disputed_in_time_service_amount_cents"] + 4000
     assert group["invoice_count"] == 2 and group["disputed_in_time_invoice_count"] == 1
@@ -475,13 +478,20 @@ def test_a_dispute_raised_in_time_has_its_own_count_in_the_report_and_the_payers
         return {**row, "financial_projection": {**projection, "in_dispute": True, "disputed_amount_cents": 4000,
                                                 "dispute_before_due": before_due}, "aging_projection": past_due}
     [g_in_time] = summarize_invoices([payer_row(True)], barn_id="barn")["groups"]
-    assert (g_in_time["disputed_in_time_invoice_count"], g_in_time["disputed_in_time_cents"], g_in_time["overdue_cents"]) == (1, price, 0)
+    undisputed_price = price * 6000 // 10000
+    assert (g_in_time["disputed_in_time_invoice_count"], g_in_time["disputed_in_time_cents"], g_in_time["overdue_cents"]) == (
+        1, price - undisputed_price, undisputed_price)
     [g_late] = summarize_invoices([payer_row(False)], barn_id="barn")["groups"]
-    assert (g_late["disputed_in_time_invoice_count"], g_late["overdue_cents"]) == (0, price * 6000 // 10000)
+    assert (g_late["disputed_in_time_invoice_count"], g_late["overdue_cents"]) == (0, undisputed_price)
     # Both ways the amount due is unchanged: the separate count moves nothing out of what is owed.
     [both] = summarize_invoices([payer_row(True), {**payer_row(False), "id": "invoice-2"}], barn_id="barn")["groups"]
     assert both["amount_due_cents"] == 2 * price and both["invoice_count"] == 2
-    assert (both["disputed_in_time_cents"], both["overdue_cents"]) == (price, price * 6000 // 10000)
+    assert (both["disputed_in_time_cents"], both["overdue_cents"]) == (price - undisputed_price, 2 * undisputed_price)
+    # Wholly disputed in time: nothing of it is overdue.
+    whole = {**row, "financial_projection": {**projection, "in_dispute": True, "disputed_amount_cents": 10000,
+                                             "dispute_before_due": True}, "aging_projection": past_due}
+    [g_whole] = summarize_invoices([whole], barn_id="barn")["groups"]
+    assert (g_whole["disputed_in_time_cents"], g_whole["overdue_cents"]) == (price, 0)
 
 
 class _NoCredits:

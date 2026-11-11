@@ -75,6 +75,8 @@ def test_partial_balance_export_uses_current_projection_and_excludes_internal_ev
     assert exported['remaining_service_amount_cents']==59500
     assert exported['projection_state']=='payable' and exported['collection_hold']==''
     assert not ({'financial_ledger','editor_proofs','legacy_program_binding','internal_note','stripe_checkout_session_id','total'}&set(exported))
+    # The dispute-timing flags feed the dashboard's totals only; an export's columns stay as they were (11 Nov).
+    assert not ({'in_dispute','dispute_before_due'}&set(exported))
     assert 'must-not-export' not in result.text
     assert db.invoices.rows==before
 

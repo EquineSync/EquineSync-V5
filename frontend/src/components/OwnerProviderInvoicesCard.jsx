@@ -13,8 +13,11 @@ import PaymentRailChooser from "./PaymentRailChooser";
 
 const TONE = { open: "warning", paid: "success", refunded: "neutral", void: "neutral", draft: "neutral" };
 
+// Founder, 9 Nov: a payment in flight reads "Transfer in progress", in the calm info tone Billing uses for it.
+const inTransfer = (inv) => inv.status === "open" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing";
+
 function label(inv) {
-  if (inv.status === "open" && inv.payment_rail === "bank_transfer" && inv.settlement_status === "processing") return "Transfer in progress";   // founder, 9 Nov
+  if (inTransfer(inv)) return "Transfer in progress";
   if (inv.status === "open" && inv.settlement_status === "returned") return "payment returned";
   return inv.status;
 }
@@ -58,7 +61,7 @@ function Row({ inv, rails }) {
           <div className="text-[13.5px] text-equine-ink">{inv.branding?.business_name || inv.provider_name || "Provider"}{inv.horse_name ? ` · ${inv.horse_name}` : ""}</div>
           <div className="text-[12px] text-equine-inkMuted">{money(inv.total)}{inv.due_date ? ` · Due ${fmtDate(inv.due_date)}` : ""}</div>
         </div>
-        <StatusPill tone={TONE[inv.status] || "neutral"}>{label(inv)}</StatusPill>
+        <StatusPill tone={inTransfer(inv) ? "info" : TONE[inv.status] || "neutral"}>{label(inv)}</StatusPill>
         {payable && !paying && (
           <button type="button" onClick={startPay} className="btn-primary text-[12px] !py-1.5 !px-3" data-testid={`owner-provider-invoice-pay-${inv.id}`}>Pay</button>
         )}

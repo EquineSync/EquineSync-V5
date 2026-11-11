@@ -51,7 +51,9 @@ test.each([
   ["owes money", "overdue", {}],
   ["is wholly disputed after its due date", "overdue · disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: false }) }],
   ["is partly disputed after its due date", "overdue · disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: false }) }],
-  ["was disputed before its due date", "disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }) }],
+  ["was wholly disputed before its due date", "disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: true }) }],
+  // Founder, 11 Nov ("Disputed part only"): the undisputed rest of a past-due invoice is still overdue.
+  ["was partly disputed before its due date", "overdue · disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }) }],
   ["is disputed but the server can't tell when", "overdue · disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: null }) }],
   ["has a zero balance", null, { financial_projection: { state: "zero_balance", remaining_service_amount_cents: 0 } }],
 ])("a past-due invoice that %s reads %p", (_, word, extra) => {
@@ -73,6 +75,8 @@ test.each([
   ["a bank transfer awaiting authorisation, which the server holds as pending settlement", { payment_rail: "bank_transfer", settlement_status: "awaiting_authorization", ...projection({ state: "pending_settlement", collection_hold: "Payment confirmation is pending; do not pay again." }) }, "Pending"],
   ["a checkout still being confirmed", projection({ state: "pending_confirmation" }), null],
   ["a paid invoice", { status: "paid", payment_rail: "bank_transfer", settlement_status: "processing" }, null],
+  // The pending state is read only from a projection that validates, as the dispute fields are.
+  ["a pending state on a projection that doesn't validate", { financial_projection: { ...fp({ state: "pending_settlement" }), invoice_id: "someone-else" } }, null],
 ])("%s reads %p", (_, extra, word) => {
   const inv = { ...row("past_due"), ...extra };
   expect(paymentInFlightWord(inv)).toBe(word);
@@ -81,11 +85,20 @@ test.each([
     expect(showsOverdue(inv)).toBe(false);
   }
 });
-test("a dispute raised before the due date is disputed, waits on the issuer, and marks nothing overdue", () => {
-  const inv = { ...row("past_due"), ...projection({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }) };
+test("a dispute raised before the due date on the whole balance is disputed, waits on the issuer, and marks nothing overdue", () => {
+  const inv = { ...row("past_due"), ...projection({ in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: true }) };
   expect(disputeWord(inv)).toBe("disputed");
   expect(invoiceAttentionTone(inv)).toBe("warning");
   expect(showsOverdue(inv)).toBe(false);
+  // A screen's own review hold outranks the dispute, as its "Needs review" words do.
+  expect(invoiceAttentionTone(inv, true)).toBe("critical");
+});
+test("a dispute raised before the due date on part of the balance leaves the undisputed rest overdue (founder, 11 Nov)", () => {
+  const inv = { ...row("past_due"), ...projection({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }) };
+  expect(disputeWord(inv)).toBe("overdue · disputed");
+  expect(pastDueWord(inv)).toBe("overdue · disputed");
+  expect(invoiceAttentionTone(inv)).toBe("urgent");
+  expect(showsOverdue(inv)).toBe(true);
 });
 test("a dispute raised after the due date keeps overdue beside it, and the remainder still owed stays urgent", () => {
   const inv = { ...row("past_due"), ...projection({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: false }) };
@@ -105,7 +118,7 @@ test("an invoice with nothing to say has no attention tone, so the screen keeps 
 });
 
 test("dispute fields on a projection that doesn't validate are not read, as no other field of it is", () => {
-  const inv = { ...row("past_due"), financial_projection: { ...fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }), invoice_id: "someone-else" } };
+  const inv = { ...row("past_due"), financial_projection: { ...fp({ in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: true }), invoice_id: "someone-else" } };
   expect(disputeWord(inv)).toBe(null);
   expect(showsOverdue(inv)).toBe(true);
 });

@@ -110,7 +110,7 @@ function OwnerInvoiceRow({ inv, requestContext, requested = false }) {
             Due {inv.due_date ? fmtDate(inv.due_date) : "—"}{invoiceAgingText(inv) && (!isPastDue(inv) || showsOverdue(inv)) ? ` · ${invoiceAgingText(inv)}` : ""}
           </div>
         </div>
-        <StatusPill tone={invoiceAttentionTone(inv, Boolean(hold)) || statusTone(inv.status === "overdue" ? "open" : inv.status)}>{paymentInFlightWord(inv) || disputeWord(inv) || (hold ? "Needs review" : pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status))}</StatusPill>
+        <StatusPill tone={invoiceAttentionTone(inv, Boolean(hold)) || statusTone(inv.status === "overdue" ? "open" : inv.status)}>{paymentInFlightWord(inv) || (hold ? "Needs review" : disputeWord(inv) || pastDueWord(inv) || (inv.status === "overdue" ? "open" : inv.status))}</StatusPill>
       </button>
       {hold && <p className="pb-2 pl-7 text-[12.5px] text-equine-clay" data-testid={`owner-invoice-hold-${inv.id}`}>{hold}</p>}
       {payable && !awaitingSettlement && !paying && (

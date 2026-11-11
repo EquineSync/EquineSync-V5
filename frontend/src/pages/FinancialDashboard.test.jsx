@@ -103,7 +103,7 @@ test("invoices disputed before their due date are a separate tile with their own
  const tile=await screen.findByTestId("finance-USD-disputed_in_time_service_amount_cents");
  expect(tile).toHaveTextContent("Disputed before the due date");
  expect(tile).toHaveTextContent("$200.00");
- expect(tile).toHaveTextContent("1 invoice, counted apart from overdue");
+ expect(tile).toHaveTextContent("Disputed part of 1 invoice, counted apart from overdue");
  expect(screen.getByTestId("finance-USD-overdue_service_amount_cents")).toHaveTextContent("$0.00");
 });
 

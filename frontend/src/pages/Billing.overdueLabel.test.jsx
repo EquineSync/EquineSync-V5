@@ -50,10 +50,16 @@ test("a past-due invoice wholly disputed after its due date says Overdue · disp
   expect(deliveryTone(disputed)).toBe("critical");
 });
 
-test("a past-due invoice disputed before its due date says Disputed and carries no overdue", () => {
-  const disputed = pastDue({ delivery_state: "viewed", financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }) });
+test("a past-due invoice wholly disputed before its due date says Disputed and carries no overdue", () => {
+  const disputed = pastDue({ delivery_state: "viewed", financial_projection: fp({ in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: true }) });
   expect(deliveryLabel(disputed)).toBe("Disputed");
   expect(deliveryTone(disputed)).toBe("warning");
+});
+
+test("a past-due invoice partly disputed before its due date is still overdue for the rest (founder, 11 Nov)", () => {
+  const disputed = pastDue({ delivery_state: "viewed", financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }) });
+  expect(deliveryLabel(disputed)).toBe("Overdue · disputed");
+  expect(deliveryTone(disputed)).toBe("urgent");
 });
 
 test("a zero-balance invoice stored as overdue owes nothing, so it reads Open, not Overdue", () => {

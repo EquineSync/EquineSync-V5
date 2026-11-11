@@ -40,8 +40,9 @@ PROJECTION_FIELDS = (
     "currency", "issuer_kind", "issuer_id", "recorded_payment_cents",
     "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents",
     "returned_payment_fee_due_cents", "collection_hold", "payment_basis", "disputed_amount_cents",
-    "in_dispute", "dispute_before_due",
 )
+# Read by the financial dashboard's totals (routes/backlog, founder 11 Nov), not report columns: exports drop them.
+DISPUTE_TIMING_FIELDS = ("in_dispute", "dispute_before_due")
 
 
 def _public_row(row, projection, fields):
@@ -68,6 +69,7 @@ async def invoice_report_rows(db, user, rows):
     scoped = [row for row in rows if row.get("barn_id") == barn_id and not program_bound(row)]
     projected = await enrich_invoices(db, scoped)
     return [{**_public_row(row, row["financial_projection"], INVOICE_FIELDS + ("period_key",)),
+             **{key: row["financial_projection"].get(key) for key in DISPUTE_TIMING_FIELDS},
              "service_periods": invoice_service_periods.public_periods(row)} for row in projected]
 
 

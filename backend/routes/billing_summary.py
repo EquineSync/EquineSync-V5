@@ -69,17 +69,20 @@ def summarize_invoices(rows, *, barn_id, as_of=None):
         if aging.get("state") not in {"current", "due", "past_due"}:
             group["aging_status"] = "unavailable"
             group["aging_review_count"] += 1
-        elif p.get("in_dispute") is True and p.get("dispute_before_due") is True:
-            # Founder, 11 Nov: a dispute raised on or before the due date has its own count, never grouped with overdue.
-            group["disputed_in_time_invoice_count"] += 1
-            group["disputed_in_time_cents"] += quote["buyer_price_cents"]
-        elif aging["state"] == "past_due":
+        else:
             # FF-34-R005 C2: an open dispute's share is not overdue; the undisputed share of the
             # fee-inclusive price is (BPF-REQ-053).
             disputed = p.get("disputed_amount_cents") if type(p.get("disputed_amount_cents")) is int else 0
             undisputed = max(0, cents - disputed)
-            group["overdue_cents"] += quote["buyer_price_cents"] if undisputed == cents else (
+            undisputed_price = quote["buyer_price_cents"] if undisputed == cents else (
                 quote["buyer_price_cents"] * undisputed // cents if cents else 0)
+            if p.get("in_dispute") is True and p.get("dispute_before_due") is True and undisputed < cents:
+                # Founder, 11 Nov: the disputed part of a dispute raised on or before the due date has its own count,
+                # never grouped with overdue; the undisputed rest still ages. The two parts add up to the price.
+                group["disputed_in_time_invoice_count"] += 1
+                group["disputed_in_time_cents"] += quote["buyer_price_cents"] - undisputed_price
+            if aging["state"] == "past_due":
+                group["overdue_cents"] += undisputed_price
         if group["next_due_date"] is None or raw_day < group["next_due_date"]:
             group["next_due_date"] = raw_day
     for group in groups.values():

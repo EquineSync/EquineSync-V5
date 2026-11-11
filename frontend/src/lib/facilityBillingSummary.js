@@ -1,10 +1,11 @@
 import { agingBasisText } from "./invoiceAging";
 // Facility dashboards consume the same authoritative service balance as Billing.
 // Old gross totals, unavailable reads and reconciliation holds are not balances.
-// Founder, 11 Nov: invoices disputed before their due date are counted on their own, never with overdue.
+// Founder, 11 Nov: the disputed part of invoices disputed before their due date is counted on its own, never with
+// overdue; the undisputed rest of a past-due invoice stays in the overdue figures ("Disputed part only").
 const disputedInTime = (p) => (Number.isSafeInteger(p.disputed_in_time_invoice_count) && p.disputed_in_time_invoice_count > 0
   && Number.isSafeInteger(p.disputed_in_time_cents) && p.disputed_in_time_cents >= 0
-  ? ` ${p.disputed_in_time_invoice_count} invoice(s) disputed before the due date · ${(p.disputed_in_time_cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })}, counted separately.` : "");
+  ? ` ${(p.disputed_in_time_cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })} disputed before the due date across ${p.disputed_in_time_invoice_count} invoice(s), counted separately.` : "");
 
 export const facilityBillingDisplay = (summary, failed = false) => {
   const p = summary?.billing_summary;

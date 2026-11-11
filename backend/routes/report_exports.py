@@ -38,7 +38,7 @@ from core import report_selection as selection
 from core.permissions import can, require_capability, require_permission
 from core.financial_report_projection import (
     financial_read_allowed, require_financial_read,
-    invoice_report_rows, provider_invoice_report_rows,
+    DISPUTE_TIMING_FIELDS, invoice_report_rows, provider_invoice_report_rows,
 )
 from routes.backlog import DEFAULT_BARN_ID, MODULES, _matches_report_filters, _module_for
 
@@ -102,7 +102,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if collection == automation_access.COLLECTION:
                 rows = automation_access.project(user, rows)
             if collection == "invoices":
-                return await invoice_report_rows(db, user, rows)
+                return [{key: value for key, value in row.items() if key not in DISPUTE_TIMING_FIELDS}
+                        for row in await invoice_report_rows(db, user, rows)]
             if collection == "provider_invoices":
                 return provider_invoice_report_rows(user, rows)
             return rows
