@@ -25,6 +25,25 @@ test("manual QuickBooks manifest separates issued invoice and recorded expense t
  expect(manifest).toHaveTextContent("Invoice · USD: $695.00");expect(manifest).toHaveTextContent("Expense · USD: $25.00");expect(manifest).toHaveTextContent("Expense · EUR: €30.00");
  expect(manifest).toHaveTextContent("no combined profit or payment total");expect(manifest).not.toHaveTextContent("$0.00 total");
 });
+test("export provenance: unmapped rows are counted and the mapping version shown (FF-36-R004)", async()=>{
+ api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:2,columns:[],rows:[],totals:[],mapping_version:"manual-csv-v1",unmapped_items:[{source:"expense",transaction_id:"e1",reason:"x"},{source:"expense",transaction_id:"e2",reason:"x"}]}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));
+ const manifest=await screen.findByTestId("quickbooks-export-manifest");
+ expect(screen.getByTestId("quickbooks-unmapped")).toHaveTextContent("2 row(s) have no category, so no account: review them before importing.");
+ expect(manifest).toHaveTextContent("Mapping version manual-csv-v1");
+});
+test("export without provenance shows no unmapped or mapping line", async()=>{
+ api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:0,columns:[],rows:[],totals:[]}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));
+ const manifest=await screen.findByTestId("quickbooks-export-manifest");
+ expect(screen.queryByTestId("quickbooks-unmapped")).not.toBeInTheDocument();expect(manifest).not.toHaveTextContent("Mapping version");
+});
+test.each([["2",3],[{},""],[null,"  "],[[],null]])("malformed provenance fields show nothing (%p, %p)", async(unmapped,version)=>{
+ api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:0,columns:[],rows:[],totals:[],unmapped_items:unmapped,mapping_version:version}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));
+ const manifest=await screen.findByTestId("quickbooks-export-manifest");
+ expect(screen.queryByTestId("quickbooks-unmapped")).not.toBeInTheDocument();expect(manifest).not.toHaveTextContent("Mapping version");
+});
 test("the subtitle makes no profit or loss claim (FF-36-R005)", async()=>{
  render(<MemoryRouter><Expenses /></MemoryRouter>);
  const page=await screen.findByTestId("expenses-page");
