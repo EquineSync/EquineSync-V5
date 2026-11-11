@@ -204,8 +204,9 @@ async def _refusals(db, barn_id: str, pairs: List[Tuple[str, str]]) -> Dict[Tupl
     return out
 
 
-NOT_THEIRS = "You can log a session only as yourself or a trainer you cover or act for."
-GRANT_FULL = "Your specialty or clinic permission for this horse has no sessions left. Ask its owner or lead trainer for more."
+NOT_THEIRS = "You can name only a trainer you cover or act for as this session's trainer."
+GRANT_FULL = ("Your specialty or clinic permission for this horse no longer covers this session. Ask its owner or lead "
+              "trainer.")
 GRANT_ON_FORM = "Sessions under a specialty or clinic permission are logged one at a time on the training form."
 
 
@@ -243,9 +244,10 @@ async def require_may_log(db, user: Dict[str, Any], horse: Dict[str, Any], date_
 
 
 async def import_rules(db, user: Dict[str, Any], barn_id: str, pairs: Iterable[tuple]) -> Dict[str, Any]:
-    """For an import: {"refusals": {(horse id, day): refusal}, "may_name": trainer ids or None}. A refusal for each
-    (horse document, YYYY-MM-DD) the caller may not log on, or whose day isn't a real date; ``may_name``, the trainers a
-    caller who isn't one may name in the trainer column (None: no limit). Nothing when nothing restricts them.
+    """For an import: {"refusals": {(horse id, day): refusal}, "may_name": {trainer id: Grounds} or None}. A refusal
+    for each (horse document, YYYY-MM-DD) the caller may not log on, or whose day isn't a real date; ``may_name``, the
+    trainers a caller who isn't one may name in the trainer column, each with the named and lead grounds a row naming
+    them is judged on, as on the form (None: no limit). Nothing when nothing restricts them.
 
     A grant counts for none of it: each session under a grant is counted as it's logged on the form, which an import
     doesn't do, so a grantee's own rows say so rather than send them to ask."""
@@ -270,4 +272,6 @@ async def import_rules(db, user: Dict[str, Any], barn_id: str, pairs: Iterable[t
                 refused.append((horse["id"], day))
         if refused:
             out.update(await _refusals(db, barn_id, refused))
-    return {"refusals": out, "may_name": set(others) | ({own} if own else set())}
+    today = await barn_today(db, barn_id)
+    may_name = {tid: await grounds(db, barn_id, [tid], today, grants=False) for tid in others}
+    return {"refusals": out, "may_name": may_name}
