@@ -277,7 +277,8 @@ def decider_view(row: Dict[str, Any], side: str, viewer_id: Optional[str] = None
             "order": ({k: (row.get("order") or {}).get(k) for k in ("id", "at")} if row.get("order") else None),
             "can_order": bool(side == MANAGEMENT_SIDE and row.get("kind") == "medication"
                               and row.get("status") == ACCEPTED and not row.get("order")
-                              and horse is not None and current_decision(row, horse, OWNER_SIDE) is not None
+                              and horse is not None and horse.get("lifecycle_state") != "merged"
+                              and current_decision(row, horse, OWNER_SIDE) is not None
                               and current_decision(row, horse, MANAGEMENT_SIDE) is not None),
             "also_decided_other_side": bool(can and other and viewer_id
                                             and (row.get(f"{other}_decision") or {}).get("by_user_id") == viewer_id)}
@@ -682,6 +683,8 @@ async def create_order(db, user: Dict[str, Any], recommendation_id: str, route: 
         raise HTTPException(409, "Only an accepted recommendation becomes a medication order.")
     if row.get("order"):
         raise HTTPException(409, "This recommendation is already on the barn's medication list.")
+    if horse.get("lifecycle_state") == "merged":   # FF-06-R005: nothing new is recorded on a merged profile
+        raise HTTPException(409, "This horse's profile was merged into another, so nothing new is recorded here.")
     if not current_decision(row, horse, OWNER_SIDE):
         raise HTTPException(409, "The horse's owners have changed since it was accepted, so it can't become an order. "
                                  "The provider can recommend it again for the owners to decide.")
@@ -701,13 +704,16 @@ async def create_order(db, user: Dict[str, Any], recommendation_id: str, route: 
     order = await create_medication_order(
         db, user, horse={"id": horse["id"]}, fields=fields,
         source={"kind": "provider_recommendation", "id": row["id"], "provider_user_id": row["provider_user_id"]})
-    # Recorded once. Care's source key gave a concurrent second press the first press's order (and its route), so
-    # whoever records second is told it was already added, not that their own choice was saved.
+    # Whose order it is decides the answer, not who records it first. Care's source key hands a concurrent press the
+    # order another press made (with that press's route), so only the press whose order it is hears it was added; the
+    # other is told it already was, after recording it (so the button can't loop). The person recorded is Care's author.
+    # The same person retrying (a lost record, a double press) made it, and hears it was added.
+    made_by = order.get("created_by_user_id")
     now = _now()
-    done = await db[COLLECTION].update_one({"id": row["id"], "status": ACCEPTED, "order": None},
-                                           {"$set": {"order": {"id": order.get("id"), "at": now, "by_user_id": user.get("id")},
-                                                     "updated_at": now}})
-    if not getattr(done, "matched_count", 0):
+    await db[COLLECTION].update_one({"id": row["id"], "status": ACCEPTED, "order": None},
+                                    {"$set": {"order": {"id": order.get("id"), "at": now, "by_user_id": made_by},
+                                              "updated_at": now}, "$inc": {"version": 1}})
+    if made_by != user.get("id"):
         raise HTTPException(409, "This recommendation is already on the barn's medication list.")
     return {"recommendation": await db[COLLECTION].find_one({"id": row["id"]}, {"_id": 0}), "horse": horse, "order": order}
 

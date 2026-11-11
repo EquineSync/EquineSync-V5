@@ -74,8 +74,9 @@ def test_management_adds_an_accepted_medication_to_the_barns_list_once(client, i
     view = made.json()["recommendation"]
     assert view["order"]["id"] == order["id"] and view["can_order"] is False
     assert db.provider_recommendations.find_one({"id": rid})["order"]["by_user_id"] == MANAGER
-    assert [a["action"] for a in db.audit_log.find({"action": {"$in": ["medication.order_created",
-                                                                         "provider.recommendation.ordered"]}})] \
+    # sorted: a find with no sort promises no order (a likely cause of one uncaptured local failure)
+    assert sorted(a["action"] for a in db.audit_log.find({"action": {"$in": ["medication.order_created",
+                                                                           "provider.recommendation.ordered"]}})) \
         == ["medication.order_created", "provider.recommendation.ordered"]
 
     mine = client.get("/api/service-provider/recommendations", headers=h(VET)).json()["items"]
@@ -245,26 +246,63 @@ def test_away_and_back_this_barns_acceptance_has_lapsed_and_nothing_is_offered(c
     assert db.medications.count_documents({}) == 0
 
 
-def test_a_second_press_that_loses_the_race_is_told_it_was_already_added(client, isolated_app_database, monkeypatch):
-    """Care's source key hands the second press the first press's order (with the first route), so it isn't told its own
-    route was saved, and it neither audits nor notifies a second time."""
+def test_a_press_handed_another_presss_order_is_told_it_was_already_added(client, isolated_app_database):
+    """Another press made the order (route "oral") and hasn't recorded it yet. Care's source key hands this press that
+    order, so this press hears it was already added, never that its own route was saved. It records the order for the
+    one who made it, so nothing is offered again, and it neither audits nor notifies."""
+    from core.medication_orders import create_medication_order
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    barn_owner = db.users.find_one({"id": BARN_OWNER}, {"_id": 0})
+    theirs = _core(db, lambda mdb: create_medication_order(
+        mdb, barn_owner, horse={"id": "pvs-h1"}, fields={**MED, "route": "oral"},
+        source={"kind": "provider_recommendation", "id": rid, "provider_user_id": VET}))
+    mine = _order(client, rid, body={"route": "IV"})
+    assert mine.status_code == 409 and "already" in mine.json()["detail"]
+    stored = db.medications.find_one({}, {"_id": 0})
+    assert db.medications.count_documents({}) == 1 and stored["id"] == theirs["id"] and stored["route"] == "oral"
+    assert db.provider_recommendations.find_one({"id": rid})["order"]["by_user_id"] == BARN_OWNER
+    assert _mine(client, "management", MANAGER, rid)["can_order"] is False   # recorded: the button can't loop
+    assert db.audit_log.count_documents({"action": "provider.recommendation.ordered"}) == 0
+    assert _notices(db, VET, "provider.recommendation.ordered") == []
+
+
+def test_the_press_that_made_the_order_hears_it_was_added_whoever_records_first(client, isolated_app_database,
+                                                                                 monkeypatch):
+    """This press made the order, and another press handed the same order recorded it first (Care's audit write is an
+    await between the insert and the return). This press still hears it was added; the other was told it already was."""
     from core import medication_orders
     db = isolated_app_database
     _world(db)
     rid = _accepted(client)
     real = medication_orders.create_medication_order
 
-    async def first_press_records_meanwhile(mdb, actor, **kwargs):
+    async def other_press_records_first(mdb, actor, **kwargs):
         made = await real(mdb, actor, **kwargs)
         await mdb.provider_recommendations.update_one(
-            {"id": rid}, {"$set": {"order": {"id": made["id"], "at": _stamp(), "by_user_id": BARN_OWNER}}})
+            {"id": rid}, {"$set": {"order": {"id": made["id"], "at": _stamp(), "by_user_id": made["created_by_user_id"]}}})
         return made
-    monkeypatch.setattr(medication_orders, "create_medication_order", first_press_records_meanwhile)
-    second = _order(client, rid, body={"route": "IV"})
-    assert second.status_code == 409 and "already" in second.json()["detail"]
-    assert db.provider_recommendations.find_one({"id": rid})["order"]["by_user_id"] == BARN_OWNER
-    assert db.audit_log.count_documents({"action": "provider.recommendation.ordered"}) == 0
-    assert _notices(db, VET, "provider.recommendation.ordered") == []
+    monkeypatch.setattr(medication_orders, "create_medication_order", other_press_records_first)
+    made = _order(client, rid, body={"route": "IV"})
+    assert made.status_code == 200, made.text
+    assert db.medications.find_one({}, {"_id": 0})["route"] == "IV"
+    assert db.provider_recommendations.find_one({"id": rid})["order"]["by_user_id"] == MANAGER
+    assert db.audit_log.count_documents({"action": "provider.recommendation.ordered"}) == 1
+    assert len(_notices(db, VET, "provider.recommendation.ordered")) == 1
+
+
+def test_nothing_is_ordered_on_a_merged_profile(client, isolated_app_database):
+    """FF-06-R005: a decided recommendation stays on the merged duplicate (only open ones move), and nothing new is
+    recorded on a merged profile, so it is neither offered nor made there."""
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"lifecycle_state": "merged"}})
+    assert _mine(client, "management", MANAGER, rid)["can_order"] is False
+    refused = _order(client, rid)
+    assert refused.status_code == 409 and "merged" in refused.json()["detail"]
+    assert db.medications.count_documents({}) == 0
 
 
 def _sources(value, found):
@@ -314,6 +352,11 @@ def test_no_reader_of_the_ordered_row_gets_the_providers_account_id(client, isol
             problems.append(f"{name} never reached the ordered row")
         if not all(set(s) == {"kind", "id"} for s in _sources(body, [])):
             problems.append(f"{name} returns more than the source's kind and id")
+        # The provider's account id anywhere else in what this reader returns. The ledger's service_providers section
+        # (the horse's assigned providers, on main before 4c and not this feature's) is left to its own rules.
+        outside = {k: v for k, v in body.items() if k != "service_providers"} if isinstance(body, dict) else body
+        if VET in str(outside):
+            problems.append(f"{name} returns the provider's account id")
 
     for uid in (MANAGER, OWNER):
         got = client.get("/api/medications", headers=h(uid), params={"horse_id": "pvs-h1"})
