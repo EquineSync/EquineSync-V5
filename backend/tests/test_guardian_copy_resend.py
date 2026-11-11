@@ -327,3 +327,30 @@ def test_the_copies_mode_holds_even_when_the_first_send_stopped_before_recording
         assert r.status_code == 409 and r.json()["detail"]["code"] == "send_mode_changed"
         assert len(ds.created) == 1
     on_mongo(scenario)
+
+
+def test_a_copy_to_a_guardian_no_longer_verified_still_sets_the_agreements_mode(on_mongo, ds):
+    """The route passes fan_out only the guardians who pass the guardian check now; a guardian whose link lapsed
+    (by its expiry, which leaves the request's state token as it was) drops out of that list, but the copy they
+    were sent still says what the agreement is."""
+    from core import agreement_texts as texts
+    from core import docusign_envelopes as envelopes
+    from test_docusign_sending import BARN
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await send(api)                                                    # mom's test copy goes
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        text_row = await texts.latest(db, barn_id=BARN, template_id="tpl-1")
+        try:
+            await fanout.fan_out(db, collection=REQUESTS, parent=parent, guardians=["dad"],
+                                 countersigner={"role": "facility_countersigner", "user_id": "mgr"},
+                                 title="Boarding agreement", text_row=text_row, send_mode="live", extra_update={})
+        except envelopes.SendRefused as refused:
+            assert refused.code == "send_mode_changed"
+        else:
+            raise AssertionError("dad's copy was sent live beside mom's test copy")
+        assert len(ds.created) == 1
+    on_mongo(scenario)

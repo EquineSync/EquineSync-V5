@@ -146,12 +146,12 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         else:
             missing.append(gid)
     # Copies that already went say what this agreement is: their mode and text (each copy records both when sent),
-    # even when the request's own record never got written (a send that stopped before recording itself).
+    # even when the request's own record never got written (a send that stopped before recording itself), and
+    # whoever they went to, including a guardian who no longer passes the guardian check.
     from core import agreement_text_receipts as receipts
-    went = (await db[collection].find({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
-                                       "provider_envelope_id": {"$ne": None}},
-                                      {"_id": 0, receipts.ENVELOPE_FIELD: 1, envelopes.SEND_FIELD: 1}).to_list(None)
-            if sent else [])
+    went = await db[collection].find({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
+                                      "provider_envelope_id": {"$ne": None}},
+                                     {"_id": 0, receipts.ENVELOPE_FIELD: 1, envelopes.SEND_FIELD: 1}).to_list(None)
     went_modes = {((row.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("mode") for row in went} - {None}
     agreement_mode = (parent.get(FANOUT_FIELD) or {}).get("mode") or (sorted(went_modes)[0] if went_modes else None)
     if missing and went:
