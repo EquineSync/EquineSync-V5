@@ -40,6 +40,9 @@ export default function FormsSignatures() {
   const [providerReadiness, setProviderReadiness] = useState(null);
   // FF-30-R006: null while sending for signature is switched off here (the route answers 404).
   const [sendMode, setSendMode] = useState(null);
+  const sendingOn = Boolean(sendMode && SENDABLE_MODES.includes(sendMode.mode));
+  // What a send said about a request that the list doesn't show (guardian copies not sent), kept for this visit.
+  const [sendNotes, setSendNotes] = useState({});
 
   const loadDocumentWorkflow = useCallback(async () => {
     try {
@@ -108,6 +111,12 @@ export default function FormsSignatures() {
     }
   };
 
+  const afterSend = async (requestId, note) => {
+    if (note) setSendNotes((notes) => ({ ...notes, [requestId]: note }));
+    await loadDocumentWorkflow();
+    document.getElementById(`document-request-${requestId}`)?.focus();
+  };
+
   const archiveRecord = async (record) => {
     try {
       await api.delete(`/feature-modules/forms-signatures/records/${record.id}`);
@@ -123,7 +132,9 @@ export default function FormsSignatures() {
       <PageHeader
         eyebrow="Communication"
         title="Forms & Signatures"
-        subtitle="Track local acknowledgement records, recipients, signature-provider readiness, and status without claiming live legal delivery."
+        subtitle={sendingOn
+          ? "Track local acknowledgement records, recipients, signature-provider readiness, and status, and send agreements for signature through DocuSign."
+          : "Track local acknowledgement records, recipients, signature-provider readiness, and status without claiming live legal delivery."}
         action={
           <div className="flex items-center gap-3">
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="forms-refresh">
@@ -162,7 +173,7 @@ export default function FormsSignatures() {
               <div className="label-eyebrow-muted mb-1">Local template registry</div>
               <div className="font-display text-2xl text-equine-ink">Document templates</div>
               <div className="text-[12.5px] text-equine-inkMuted mt-1">
-                {sendMode && SENDABLE_MODES.includes(sendMode.mode)
+                {sendingOn
                   ? "A template's stored agreement text is what a request sends for signature. Provider template IDs are kept as a reference only."
                   : "Local setup only. Provider template IDs may be stored, but no envelope is sent."}
               </div>
@@ -200,11 +211,11 @@ export default function FormsSignatures() {
               <div className="label-eyebrow-muted mb-1">Soft-warning request tracking</div>
               <div className="font-display text-2xl text-equine-ink">Document requests</div>
               <div className="text-[12.5px] text-equine-inkMuted mt-1">
-                {sendMode && SENDABLE_MODES.includes(sendMode.mode)
-                  ? "Creates requests and signer-role requirements; an agreement can then be sent for signature, and DocuSign emails the signers. No signing link is generated."
+                {sendingOn
+                  ? "Creates requests and signer-role requirements. An agreement can then be sent for signature: DocuSign emails each signer their own link to sign, and EquineSync never creates one."
                   : "Creates local requests and signer-role requirements only. No signing link is generated."}
               </div>
-              {sendMode && !SENDABLE_MODES.includes(sendMode.mode) && (
+              {sendMode && !sendingOn && (
                 <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="docusign-send-unavailable">Sending for signature isn't set up here yet.</div>
               )}
             </div>
@@ -217,7 +228,7 @@ export default function FormsSignatures() {
           ) : (
             <div className="space-y-3">
               {(allRequests ? requests : requests.slice(0, 5)).map((request) => (
-                <div key={request.id} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3">
+                <div key={request.id} id={`document-request-${request.id}`} tabIndex={-1} className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-equine-ink">
                   <div className="flex items-center justify-between gap-3">
                     <div className="min-w-0">
                       <div className="font-medium text-equine-ink truncate">{request.display_name}</div>
@@ -228,7 +239,10 @@ export default function FormsSignatures() {
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
                   {canSend(request, sendMode) && (
-                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={loadDocumentWorkflow} />
+                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} />
+                  )}
+                  {sendNotes[request.id] && (
+                    <div role="status" className="mt-2 text-[12.5px] text-equine-clay">{sendNotes[request.id]}</div>
                   )}
                 </div>
               ))}
