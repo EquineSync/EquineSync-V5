@@ -15,9 +15,10 @@ Lead's rulings, 10 Nov 2026 (from the founder's words):
 Paid status is read from the workspace's subscriptions only, never the user row: sign-up leaves the user row at
 "pending_payment" and nothing moves it, and the legacy /membership/start-trial can set it to "trialing" with no card.
 
-Only a workspace that has never had a paid plan in force is refused. One that had one (a lapsed, cancelled or unpaid
-Stripe subscription, an ended store purchase or comp) falls through to the dunning rules in core.tenancy, where a
-horse owner keeps their data: the carve-out is for paying customers who fall behind.
+A workspace with a paid plan in force now (active, trialing or past due) is let in. Once that ends, it is let in only
+if money was actually collected for it at some point (or EquineSync comped it): it then falls through to the dunning
+rules in core.tenancy, where a horse owner keeps their data, since the carve-out is for paying customers who fall
+behind. A trial that ended without a charge (cancelled in the trial, or the card failed at its end) is refused again.
 
 Never gated: platform roles (bypassed before this check), barn staff, invited owners, an owner whose barn is no longer
 their own workspace, parents and guardians, limited trials, riders, providers, trainers and facility owners, and
@@ -41,20 +42,23 @@ STATUS_CODE = 402
 DETAIL = {"code": "payment_required",
           "message": "Add a payment method to start using EquineSync. Your plan's free trial starts once you do."}
 
-# The paid self-serve owner plans this gate covers: the plan the sign-up page records for a horse owner. An account
-# recorded on "free" is not gated (older or invited-style accounts, and the server's default for a sign-up that names
-# no plan); a self-serve owner who picks "free" at the plan step keeps their paid plan on the user row, and a "free"
-# subscription never counts as paid, so they stay gated.
+# The paid self-serve owner plans this gate covers: the plan every public horse-owner sign-up now records (the one it
+# names, or DEFAULT_OWNER_PLAN when it names none; naming "free" is refused). An account recorded on "free" is not
+# gated: older accounts and limited trials. A self-serve owner who picks "free" at the plan step keeps their paid plan
+# on the user row, and a "free" subscription never counts as paid, so they stay gated.
 GATED_PLANS = frozenset({"individual_owner", "private_owner_plus"})
+DEFAULT_OWNER_PLAN = "individual_owner"   # the sign-up page's recommended owner plan (Signup.jsx ROLE_TO_PLAN)
 # A plan with no price and no Stripe product (as routes/subscriptions.py's LOCAL_FREE_TIERS reads the catalog).
 FREE_PLANS = frozenset(
     tier["tier_code"] for tier in PLAN_CATALOG
     if not tier.get("stripe_provisioned") and not tier.get("contact_sales")
     and (tier.get("monthly_price_cents") or 0) == 0)
-# Stripe statuses a subscription can hold without a paid plan ever having been in force: the first payment failed or
-# never completed. Every other status (active, trialing, past_due, unpaid, canceled, paused, a store row's expired)
-# comes after the plan was in force.
-NEVER_IN_FORCE = frozenset({"incomplete", "incomplete_expired"})
+# Evidence that money was collected (core/subscription_payment_ledger.py): a "paid" fact is recorded only for an invoice
+# with money taken and for a store purchase or renewal outside a trial. The ledger began on 27 Oct 2026; Stripe's
+# succeeded subscription payments (db.payments, written on invoice.paid since August) cover the months before it.
+LEDGER_COLLECTION = "subscription_payment_ledger"
+LEDGER_PAID = "paid"
+COMP_PROVIDER = "comped"   # core.comped_plans.PROVIDER (not imported: that module reaches core.tenancy)
 SIGNUP_DETAIL = {"code": "plan_required",
                  "message": "Choose an owner plan to create your account. The free plan is for owners a barn invites."}
 
@@ -89,6 +93,16 @@ def refuses_free_signup(role: Optional[str], tier: Optional[str], enrollment_pat
     return not is_limited_trial_path(enrollment_path, "horse_owner")
 
 
+def default_signup_tier(role: Optional[str], enrollment_path: Optional[str]) -> str:
+    """The plan recorded for a public sign-up that names none. Lead's ruling, 10 Nov 2026: only an invitation (an
+    invited owner, or an account a trainer or barn makes, none of which come through /auth/signup) lands on the $0
+    plan, so a self-serve horse owner who names no plan is put on the owner plan and gated until they pay. A limited
+    trial keeps "free", and with the gate off this is the server's old default."""
+    if disabled() or (role or "").strip().lower() != "horse_owner" or is_limited_trial_path(enrollment_path, "horse_owner"):
+        return "free"
+    return DEFAULT_OWNER_PLAN
+
+
 async def _in_force(db, workspace_id: str) -> bool:
     barn = await db.barns.find_one({"id": workspace_id}, {"_id": 0, "subscription_id": 1})
     sub_id = (barn or {}).get("subscription_id")
@@ -100,19 +114,23 @@ async def _in_force(db, workspace_id: str) -> bool:
     return (sub.get("plan_tier_code") or "").strip().lower() not in FREE_PLANS
 
 
-async def _was_in_force(db, workspace_id: str) -> bool:
-    row = await db.subscriptions.find_one(
-        {"barn_id": workspace_id, "status": {"$nin": [*sorted(NEVER_IN_FORCE), None, ""]},
-         "plan_tier_code": {"$nin": sorted(FREE_PLANS)}},
-        {"_id": 0, "id": 1})
-    return row is not None
+async def _ever_paid(db, workspace_id: str) -> bool:
+    if await getattr(db, LEDGER_COLLECTION).find_one({"account_id": workspace_id, "kind": LEDGER_PAID}, {"_id": 1}):
+        return True
+    if await db.payments.find_one({"barn_id": workspace_id, "status": "succeeded", "amount_cents": {"$gt": 0},
+                                   "subscription_id": {"$nin": [None, ""]}}, {"_id": 1}):
+        return True
+    comp = await db.subscriptions.find_one(
+        {"barn_id": workspace_id, "billing_provider": COMP_PROVIDER, "plan_tier_code": {"$nin": sorted(FREE_PLANS)}},
+        {"_id": 1})
+    return comp is not None
 
 
 async def has_paid(db, user: Dict[str, Any]) -> bool:
-    """The workspace has, or once had, a paid plan in force. A subscription with no plan recorded counts as paid, so a
-    paying customer is never refused over a missing field."""
+    """The workspace has a paid plan in force, or money was once collected for one. A subscription in force with no plan
+    recorded counts as paid, so a paying customer is never refused over a missing field."""
     workspace_id = personal_workspace_id(user)
-    return await _in_force(db, workspace_id) or await _was_in_force(db, workspace_id)
+    return await _in_force(db, workspace_id) or await _ever_paid(db, workspace_id)
 
 
 async def payment_required(db, user: Optional[Dict[str, Any]]) -> bool:
