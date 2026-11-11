@@ -33,6 +33,7 @@ from fastapi.responses import JSONResponse
 from core import health_module_fence as health_fence
 from core import automation_visibility as automation_access
 from core import audit
+from core import comms_features
 from core import report_exports as rx
 from core import report_selection as selection
 from core.permissions import can, require_capability, require_permission
@@ -91,6 +92,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         row = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1})
         return (row or {}).get("name") or ""
 
+    async def _with_provider_names(barn_id, rows):
+        # An assignment names its provider by the barn's provider record; the screen shows the provider's name and
+        # role (category), and so does the report, never the provider's account id (lead ruling 4b).
+        ids = sorted({r.get("provider_id") for r in rows if isinstance(r.get("provider_id"), str)})
+        names = {}
+        if ids:
+            async for p in db.service_providers.find({"barn_id": barn_id, "id": {"$in": ids}},
+                                                     {"_id": 0, "id": 1, "name": 1}):
+                names[p.get("id")] = p.get("name")
+        return [{**r, "provider_name": names.get(r.get("provider_id"))} for r in rows]
+
     async def _records(collection, barn_id, filters, sort_field, user, until):
         query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         if collection == "document_requests":
@@ -105,6 +117,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return await invoice_report_rows(db, user, rows)
             if collection == "provider_invoices":
                 return provider_invoice_report_rows(user, rows)
+            if collection == "horse_provider_assignments":
+                return await _with_provider_names(barn_id, rows)
             return rows
         return await selection.select_records(db[collection], query, sort_field,
             lambda raw: _matches_report_filters(raw, filters or {}), project, until=until)
@@ -116,12 +130,17 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for spec in specs:
             records, covered = await _records(spec["collection"], barn_id, body.filters,
                 spec["sort_field"], user, until)
+            records = rx.fenced_records(spec["collection"], records)
             sheets.append(rx.sheet_from_records(spec["label"], records, spec["columns"],
                 source_key=spec["key"], collection=spec["collection"]))
             sources.append(selection.source_context(spec["key"], spec["label"], covered))
         completed = selection.utc(); now = _now()
         context = selection.context(body.filters, sources, skipped, started_at=started,
             completed_at=completed, generated_at=now.isoformat())
+        # Read once, so the file and its audit entry agree on whether they carry a fingerprint.
+        integrity = comms_features.enabled(comms_features.REPORT_RELEASE_INTEGRITY)
+        if integrity:
+            context["rows_digest"] = rx.rows_digest(sheets)
         filename = rx.filename_for(name, fmt, now)
         row_count = sum(len(s.rows) for s in sheets)
         async def check():
@@ -142,6 +161,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         else:
             content = rx.write_pdf(name, sheets, subtitle=description, generated_at=now,
                 barn_name=barn_name, context=context)
+        released = content.body if fmt == rx.FORMAT_MANIFEST else content
+        fingerprint = ({"released_sha256": rx.bytes_digest(released), "rows_digest": context["rows_digest"]}
+                       if integrity else {})
         fresh = await check()
         # Successful generation is recorded only once content actually exists.
         # It is not a claim that a browser received/downloaded it.
@@ -151,7 +173,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             metadata={"kind": kind, "format": fmt, "filename": filename, "row_count": row_count,
                 "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets],
                 "skipped_sources": skipped, "filters": context["criteria"]["visible"],
-                "coverage": context["coverage_state"], "delivery": "not_asserted",
+                "coverage": context["coverage_state"], "delivery": "not_asserted", **fingerprint,
                 **({"family": family} if family else {"module_keys": [s["key"] for s in specs]})}), until)
         await check()  # After the last awaited audit/name/read, before release.
         if fmt == rx.FORMAT_MANIFEST:return content
