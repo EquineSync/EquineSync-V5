@@ -53,11 +53,19 @@ FREE_PLANS = frozenset(
     tier["tier_code"] for tier in PLAN_CATALOG
     if not tier.get("stripe_provisioned") and not tier.get("contact_sales")
     and (tier.get("monthly_price_cents") or 0) == 0)
-# Evidence that money was collected (core/subscription_payment_ledger.py): a "paid" fact is recorded only for an invoice
-# with money taken and for a store purchase or renewal outside a trial. The ledger began on 27 Oct 2026; Stripe's
-# succeeded subscription payments (db.payments, written on invoice.paid since August) cover the months before it.
+# Evidence that money was collected and kept: Stripe's subscription payments (db.payments, written on invoice.paid and
+# invoice_payment.paid since August, with each refund and dispute written back onto the payment), and the ledger's
+# "paid" facts (core/subscription_payment_ledger.py, since 27 Oct 2026: an invoice with money taken, a store purchase
+# or renewal outside a trial).
 LEDGER_COLLECTION = "subscription_payment_ledger"
 LEDGER_PAID = "paid"
+LEDGER_REFUNDED = "refunded"
+# Lead's ruling, 10 Nov 2026: "paid once" means at least one payment whose money was kept, judged per payment. A
+# payment fully refunded, or under a lost or still-open dispute, does not count; a partial refund, a won dispute and a
+# closed inquiry do. One refunded month never cancels another payment that was kept.
+DISPUTE_NOT_KEPT = frozenset({"lost", "needs_response", "under_review", "warning_needs_response",
+                              "warning_under_review", "charge_refunded"})
+_SCAN = 500   # payments or ledger facts read per workspace; a self-serve owner has a few dozen at most
 COMP_PROVIDER = "comped"   # core.comped_plans.PROVIDER (not imported: that module reaches core.tenancy)
 SIGNUP_DETAIL = {"code": "plan_required",
                  "message": "Choose an owner plan to create your account. The free plan is for owners a barn invites."}
@@ -118,11 +126,38 @@ async def _in_force_status(db, workspace_id: str) -> Optional[str]:
     return (sub.get("status") or "").strip().lower()
 
 
+def _kept(payment: Mapping[str, Any]) -> bool:
+    """A Stripe subscription payment whose money EquineSync kept. The refund totals are Stripe's own
+    (charge.refunded) and the admin refund path's; the dispute status is the latest charge.dispute.* one."""
+    amount = int(payment.get("amount_cents") or 0)
+    refunded = max(int(payment.get("stripe_amount_refunded_cents") or 0), int(payment.get("refunded_amount_cents") or 0))
+    if amount <= 0 or refunded >= amount:
+        return False
+    return (payment.get("stripe_dispute_status") or "").strip().lower() not in DISPUTE_NOT_KEPT
+
+
 async def _ever_paid(db, workspace_id: str) -> bool:
-    if await getattr(db, LEDGER_COLLECTION).find_one({"account_id": workspace_id, "kind": LEDGER_PAID}, {"_id": 1}):
+    # Stripe, per payment: db.payments carries each charge with its refund total and dispute status.
+    payments = await db.payments.find(
+        {"barn_id": workspace_id, "status": {"$in": ["succeeded", "refunded"]}, "amount_cents": {"$gt": 0},
+         "subscription_id": {"$nin": [None, ""]}},
+        {"_id": 0, "amount_cents": 1, "stripe_amount_refunded_cents": 1, "refunded_amount_cents": 1,
+         "stripe_dispute_status": 1, "stripe_invoice_id": 1}).to_list(length=_SCAN)
+    if any(_kept(p) for p in payments):
         return True
-    if await db.payments.find_one({"barn_id": workspace_id, "status": "succeeded", "amount_cents": {"$gt": 0},
-                                   "subscription_id": {"$nin": [None, ""]}}, {"_id": 1}):
+    judged_invoices = {p["stripe_invoice_id"] for p in payments if p.get("stripe_invoice_id")}
+    facts = await getattr(db, LEDGER_COLLECTION).find(
+        {"account_id": workspace_id, "kind": {"$in": [LEDGER_PAID, LEDGER_REFUNDED]}},
+        {"_id": 0, "source": 1, "kind": 1, "refs": 1}).to_list(length=_SCAN)
+    # A Stripe paid fact whose invoice has no payment row to judge (no payment intent recorded) counts, as on main.
+    if any(f.get("source") == "stripe" and f.get("kind") == LEDGER_PAID
+           and (f.get("refs") or {}).get("stripe_invoice_id") not in judged_invoices for f in facts):
+        return True
+    # Store facts name no transaction; each store refund takes back one whole purchase, so some money was kept only
+    # while purchases outnumber refunds.
+    store_paid = sum(1 for f in facts if f.get("source") == "store" and f.get("kind") == LEDGER_PAID)
+    store_refunded = sum(1 for f in facts if f.get("source") == "store" and f.get("kind") == LEDGER_REFUNDED)
+    if store_paid > store_refunded:
         return True
     comp = await db.subscriptions.find_one(
         {"barn_id": workspace_id, "billing_provider": COMP_PROVIDER, "plan_tier_code": {"$nin": sorted(FREE_PLANS)}},

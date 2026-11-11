@@ -294,3 +294,48 @@ def test_checkout_stays_open_but_never_finalizes_free_for_a_gated_owner(client, 
     assert free.status_code == 422 and free.json()["detail"]["code"] == "plan_required", free.text
     assert isolated_app_database.subscriptions.count_documents({"barn_id": personal_workspace_id(user)}) == 0
     assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is True
+
+
+# --- "paid once" is judged per payment (lead's ruling, 10 Nov 2026) -----------------------------------------------
+
+def _payment(db, workspace, invoice, amount=1500, **state):
+    """A Stripe subscription payment as invoice.paid writes it, with charge.refunded / charge.dispute.* written back."""
+    pi = f"pi_{uuid.uuid4().hex[:10]}"
+    db.payments.insert_one({"id": pi, "stripe_payment_intent_id": pi, "barn_id": workspace, "status": "succeeded",
+                            "amount_cents": amount, "subscription_id": "sub_stripe_old", "stripe_invoice_id": invoice,
+                            **state})
+    db.subscription_payment_ledger.insert_one({"_id": f"stripe:paid:{invoice}", "account_id": workspace,
+                                               "source": "stripe", "kind": "paid", "amount_cents": amount,
+                                               "refs": {"stripe_invoice_id": invoice}})
+
+
+def _store_fact(db, workspace, kind):
+    db.subscription_payment_ledger.insert_one({"_id": f"store:{uuid.uuid4().hex[:10]}", "account_id": workspace,
+                                               "source": "store", "kind": kind, "refs": {"store": "app_store"}})
+
+
+@pytest.mark.parametrize("payments,store,allowed", [
+    ([{"stripe_amount_refunded_cents": 1500}], [], False),                    # fully refunded only
+    ([{"refunded_amount_cents": 1500, "status": "refunded"}], [], False),    # fully refunded by an admin
+    ([{"stripe_amount_refunded_cents": 500}], [], True),                      # partial refund: some money kept
+    ([{"stripe_dispute_status": "lost"}], [], False),                         # lost dispute only
+    ([{"stripe_dispute_status": "needs_response"}], [], False),               # open dispute: the money is held
+    ([{"stripe_dispute_status": "won"}], [], True),                           # won: the money came back
+    ([{}, {"stripe_amount_refunded_cents": 1500}], [], True),                 # a kept month plus a refunded month
+    ([{"stripe_amount_refunded_cents": 1500}, {"stripe_dispute_status": "lost"}], [], False),
+    ([], ["paid", "refunded"], False),                                        # a store purchase refunded
+    ([], ["paid", "paid", "refunded"], True),                                 # two store purchases, one refunded
+], ids=["full_refund", "full_admin_refund", "partial_refund", "lost_dispute", "open_dispute", "won_dispute",
+        "kept_plus_refunded", "refunded_plus_lost", "store_refunded", "store_two_one_refunded"])
+def test_paid_once_means_a_payment_whose_money_was_kept(client, isolated_app_database, monkeypatch, payments, store,
+                                                       allowed):
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    user, headers = _signup(client)
+    _paid(isolated_app_database, user, status="canceled", pointer=False)   # lapsed: the pointer is cleared
+    workspace = personal_workspace_id(user)
+    for i, state in enumerate(payments):
+        _payment(isolated_app_database, workspace, f"in_{uuid.uuid4().hex[:6]}_{i}", **state)
+    for kind in store:
+        _store_fact(isolated_app_database, workspace, kind)
+    r = client.get(PRODUCT, headers=headers)
+    assert (r.status_code != 402) is allowed, r.text
