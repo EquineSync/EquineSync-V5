@@ -5,6 +5,7 @@ import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
+import DocuSignSendAction, { SENDABLE_MODES, canSend } from "../components/DocuSignSendAction";
 
 const STATUSES = ["draft", "sent", "signed", "expired"];
 const STATUS_TONE = { draft: "neutral", sent: "warning", signed: "success", expired: "critical" };
@@ -37,6 +38,8 @@ export default function FormsSignatures() {
   const [requestOpen, setRequestOpen] = useState(false);
   const [savingId, setSavingId] = useState(null);
   const [providerReadiness, setProviderReadiness] = useState(null);
+  // FF-30-R006: null while sending for signature is switched off here (the route answers 404).
+  const [sendMode, setSendMode] = useState(null);
 
   const loadDocumentWorkflow = useCallback(async () => {
     try {
@@ -76,6 +79,9 @@ export default function FormsSignatures() {
     api.get("/document-signatures/providers")
       .then((r) => setProviderReadiness(r.data))
       .catch(() => setProviderReadiness(null));
+    api.get("/document-signatures/docusign-send/mode")
+      .then((r) => setSendMode(r.data))
+      .catch(() => setSendMode(null));
   }, []);
 
   const stats = useMemo(() => Object.fromEntries(STATUSES.map((status) => [
@@ -155,7 +161,11 @@ export default function FormsSignatures() {
             <div>
               <div className="label-eyebrow-muted mb-1">Local template registry</div>
               <div className="font-display text-2xl text-equine-ink">Document templates</div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1">Local setup only. Provider template IDs may be stored, but no envelope is sent.</div>
+              <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                {sendMode && SENDABLE_MODES.includes(sendMode.mode)
+                  ? "A template's stored agreement text is what a request sends for signature. Provider template IDs are kept as a reference only."
+                  : "Local setup only. Provider template IDs may be stored, but no envelope is sent."}
+              </div>
             </div>
             <button onClick={() => setTemplateOpen(true)} className="btn-secondary inline-flex items-center gap-2" data-testid="document-template-add">
               <Plus className="w-4 h-4" /> Template
@@ -189,7 +199,14 @@ export default function FormsSignatures() {
             <div>
               <div className="label-eyebrow-muted mb-1">Soft-warning request tracking</div>
               <div className="font-display text-2xl text-equine-ink">Document requests</div>
-              <div className="text-[12.5px] text-equine-inkMuted mt-1">Creates local requests and signer-role requirements only. No signing link is generated.</div>
+              <div className="text-[12.5px] text-equine-inkMuted mt-1">
+                {sendMode && SENDABLE_MODES.includes(sendMode.mode)
+                  ? "Creates requests and signer-role requirements; an agreement can then be sent for signature, and DocuSign emails the signers. No signing link is generated."
+                  : "Creates local requests and signer-role requirements only. No signing link is generated."}
+              </div>
+              {sendMode && !SENDABLE_MODES.includes(sendMode.mode) && (
+                <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="docusign-send-unavailable">Sending for signature isn't set up here yet.</div>
+              )}
             </div>
             <button onClick={() => setRequestOpen(true)} disabled={templates.length === 0} className="btn-secondary inline-flex items-center gap-2 disabled:opacity-50" data-testid="document-request-add">
               <Plus className="w-4 h-4" /> Request
@@ -210,6 +227,9 @@ export default function FormsSignatures() {
                     </div>
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
+                  {canSend(request, sendMode) && (
+                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={loadDocumentWorkflow} />
+                  )}
                 </div>
               ))}
               {requests.length > 5 && !allRequests && (
