@@ -256,7 +256,7 @@ test("changed guardian details: the remaining copies can't go from this request,
   await show();
   fireEvent.click(screen.getByRole("button", { name: "Send the remaining copies: Agreement rest" }));
   await sendNow();
-  expect(within(row("rest")).getByRole("alert")).toHaveTextContent("The guardians' details have changed since this agreement was sent, so its missing copies can't be sent from this request.");
+  expect(within(row("rest")).getByRole("alert")).toHaveTextContent("The guardians' details have changed since this agreement was sent, so its missing copies can't be sent from this request. A new request goes to every verified guardian, so those who already received a copy get it again.");
   fireEvent.click(within(row("rest")).getByRole("button", { name: "Cancel" }));
   fireEvent.click(openButton("new"));
   await sendNow();

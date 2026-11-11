@@ -55,7 +55,8 @@ function refusalText(err, request) {
   // Refreshing doesn't change that, whatever the guard's own words say.
   if (detail?.code === "AUTHORIZATION_CHANGED_RETRY") {
     return copiesNotSent(request) > 0
-      ? "The guardians' details have changed since this agreement was sent, so its missing copies can't be sent from this request."
+      ? "The guardians' details have changed since this agreement was sent, so its missing copies can't be sent from this "
+        + "request. A new request goes to every verified guardian, so those who already received a copy get it again."
       : "The guardians' details have changed since this request was made, so it can't be sent. Create a new request.";
   }
   if (typeof detail === "string") return detail;
