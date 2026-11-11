@@ -252,6 +252,20 @@ def _scrub_strings(obj: Any) -> Any:
     return obj
 
 
+def _is_account_key(key: str) -> bool:
+    return key in ("user_id", "user_ids") or key.endswith("_user_id") or key.endswith("_user_ids")
+
+
+def _without_account_ids(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A provider assignment without any account id, by the FD-27 granted view's rule (core/horse_ledger_grants,
+    compose_granted_view). The lead, 11 Nov 2026, under 4b's ruling that a decider never reads a provider's account
+    id: this ledger is read by owners, staff and anyone a share reaches, so an assignment here keeps what it shows (its
+    category, notes, dates and status) and the barn's own catalogue entry (provider_id, which the staff editor needs),
+    never the provider's account (provider_user_id) or anyone else's. Assignment rows are flat (the writable fields
+    are all values), so one level is the whole row."""
+    return {k: v for k, v in row.items() if not _is_account_key(k)}
+
+
 def _legacy_envelope(structured: Any, legacy: Any) -> Optional[Dict[str, Any]]:
     """Compose the locked envelope shape when a section MAY carry both
     a structured value (from `horse_care_profiles`) and a legacy value
@@ -697,7 +711,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "riding_training":  _build_riding_training(horse, profile, owner_filter, eff("riding_training")),
 
             "equipment":        _build_equipment_summary(equipment_rows, owner_filter),
-            "service_providers": list(provider_rows),
+            "service_providers": [_without_account_ids(r) for r in provider_rows],
 
             "health":           _build_health(
                                     meds, med_logs, vet_records,
