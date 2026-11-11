@@ -252,7 +252,6 @@ def _scrub_strings(obj: Any) -> Any:
     return obj
 
 
-
 def _legacy_envelope(structured: Any, legacy: Any) -> Optional[Dict[str, Any]]:
     """Compose the locked envelope shape when a section MAY carry both
     a structured value (from `horse_care_profiles`) and a legacy value
@@ -698,10 +697,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "riding_training":  _build_riding_training(horse, profile, owner_filter, eff("riding_training")),
 
             "equipment":        _build_equipment_summary(equipment_rows, owner_filter),
-            # The lead, 11 Nov 2026, under 4b's ruling that a decider never reads a provider's account id: owners,
-            # staff and anyone a share reaches read this, so an assignment keeps what it shows (category, notes,
-            # dates, status) and the barn's own catalogue entry (provider_id, which the staff editor needs), never the
-            # provider's account or who ended it. At any depth: the assignment routes check names, not values.
+            # The lead, 11 Nov 2026, under 4b's ruling that a decider never reads a provider's account id: the horse's
+            # owners and the barn's staff read this (a share reads compose_granted_view, which already leaves account
+            # ids out), so an assignment keeps what it shows (category, notes, dates, status, an ended one's reason)
+            # and the barn's own catalogue entry (provider_id, which the staff editor needs), never an account id:
+            # the provider's, or whoever ended it. At any depth: the assignment routes check names, not values.
             "service_providers": strip_account_ids(provider_rows),
 
             "health":           _build_health(
