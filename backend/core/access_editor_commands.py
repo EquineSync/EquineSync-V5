@@ -21,6 +21,7 @@ GROUPS = {
  'horse_ledger_grants': [
   ('access_ledger','create','create_ledger_grant',{'horse_id':('context','subject_id')}),
   ('access_ledger','revoke','revoke_ledger_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')}),
+  ('access_ledger','extend','extend_ledger_grant',{'horse_id':('context','subject_id'),'grant_id':('data','grant_id')}),
   ('access_ledger','listing','put_listing',{'horse_id':('context','subject_id')}),
   ('access_ledger','request_removal','request_custodian_removal',{'horse_id':('context','subject_id')}),
   ('access_ledger','approve_removal','approve_custodian_removal',{'horse_id':('context','subject_id'),'removal_id':('data','removal_id')}),

@@ -59,6 +59,10 @@ class RevokeIn(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
 
 
+class ExtendIn(BaseModel):
+    ends_at: str = Field(..., min_length=10, max_length=40)
+
+
 class ListingIn(BaseModel):
     state: str = Field(..., min_length=1, max_length=40)
 
@@ -156,6 +160,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             item = hlg.view(row, now)
             # FF-07-R004: an active prospective grant the listing no longer admits gives nothing.
             item["in_effect"] = hlg.in_effect(row, horse, now)
+            # Providers 5a: the owner side may move a provider's end date later, in place.
+            item["can_extend"] = bool(owner and hlg.extend_enabled() and hlg.may_extend(row, now))
             if full:
                 item["grantee"] = await _named(row.get("grantee_user_id"))
             else:
@@ -303,6 +309,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 title=f"Ledger access to {horse.get('name') or 'a horse'} ended",
                 summary="Your access to this horse's ledger has ended. Records you authored and any invoices or "
                         "payments made or due stay with you.",
+                resource_id=grant_id, now=_now(),
+            )
+        return {"ok": True, "grant": hlg.view(updated)}
+
+    @router.post("/horses/{horse_id}/ledger-access/{grant_id}/extend")
+    async def extend_ledger_grant(horse_id: str, grant_id: str, body: ExtendIn, request: Request,
+                                  user=Depends(get_current_user)):
+        """Providers 5a (lead, 11 Nov 2026): the owner side moves a provider's access end date later, in place."""
+        if not hlg.extend_enabled():
+            raise HTTPException(404, "Not found")
+        horse, owner, _reads = await _load_horse_for_grantor(horse_id, user)
+        if not owner:   # acts_as_owner: an owner, or a minor owner's guardian with the say; never a minor
+            raise HTTPException(403, "Only the horse's owner may extend this access.")
+        row = await db[hlg.COLLECTION].find_one(
+            {"id": grant_id, "horse_id": horse_id, "grant_type": hlg.GRANT_TYPE}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Grant not found")
+        try:
+            updated = await hlg.extend(db, grant_row=row, actor=user, ends_at=body.ends_at, request=request, now=_now())
+        except hlg.ShareRefused as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+        if row.get("grantee_user_id"):
+            until = (hlg.parse_iso(updated["ends_at"]) or _now()).strftime("%d %b %Y").lstrip("0")
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=hlg.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated,
+                event_type="ledger_grant.extended", category="ledger_access",
+                title=f"Ledger access to {horse.get('name') or 'a horse'} was extended",
+                summary=f"The owner extended your access to this horse's ledger. It was set to end on {until} UTC.",
                 resource_id=grant_id, now=_now(),
             )
         return {"ok": True, "grant": hlg.view(updated)}

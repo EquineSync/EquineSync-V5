@@ -92,6 +92,9 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const [saving, setSaving] = useState(false);
   const [revokeFor, setRevokeFor] = useState(null);
   const [revokeReason, setRevokeReason] = useState("");
+  // Providers 5a: the owner side moves a provider's end date later, in place (the grant's can_extend says when).
+  const [extendFor, setExtendFor] = useState(null);
+  const [extendTo, setExtendTo] = useState("");
   const [openHistory, setOpenHistory] = useState(null);
   const [showRemoval, setShowRemoval] = useState(false);
   const [removal, setRemoval] = useState({ target_user_id: "", reason: "", successor_user_id: "" });
@@ -116,8 +119,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const [listing, setListingDraft] = useState("");
   // Someone who only reads this list has no draft to keep, so the recovery check never runs for them and can't show as a fault.
   const editor = useCareEditor({ name: "access_ledger", subjectId: horseId, enabled: data?.people_shown === true,
-    form: { grant: form, revokeFor, revokeReason, removal, approveFor, successor, listing },
-    setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
+    form: { grant: form, revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing },
+    setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setExtendFor(saved.extendFor || null); setExtendTo(saved.extendTo || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
   const load = useCallback(() => {
@@ -245,6 +248,15 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     if (ok) { setRevokeFor(null); setRevokeReason(""); }
   };
 
+  const submitExtend = async (grant) => {
+    if (!extendTo) { toast.error("Choose the new end date."); return; }
+    const ok = await run(() => editor.execute("extend", { grant_id: grant.id, ends_at: endOfDayIso(extendTo) }),
+      `Access extended until ${fmtDate(endOfDayIso(extendTo))}. Nothing else about it changed.`);
+    if (ok) { setExtendFor(null); setExtendTo(""); }
+  };
+  // The day after the current end date, as a date input wants it: the new end must be later.
+  const dayAfter = (iso) => { const d = new Date(iso); d.setDate(d.getDate() + 1); return d.toISOString().slice(0, 10); };
+
   const setListing = (state) => run(() => editor.execute("listing", { state }), `Listing: ${LISTING_LABEL[state] || state}.`);
 
   const submitRemoval = async (e) => {
@@ -311,6 +323,11 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
             history
           </button>}
+          {showActions && grant.can_extend && (
+            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setExtendFor(grant.id); setExtendTo(""); }} data-testid={`ledger-grant-extend-${grant.id}`}>
+              extend
+            </button>
+          )}
           {showActions && canRevoke(grant) && (
             <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setRevokeFor(grant.id); setRevokeReason(""); }} data-testid={`ledger-grant-revoke-${grant.id}`}>
               end access
@@ -321,9 +338,17 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       {openHistory === grant.id && (
         <ul className={`mt-3 space-y-1 text-[12px] ${muted}`}>
           {(grant.history || []).map((h, i) => (
-            <li key={i}>{fmtDate(h.at)} · {h.event}{h.reason ? ` · ${h.reason}` : ""}{h.via ? ` · via ${h.via}` : ""}</li>
+            <li key={i}>{fmtDate(h.at)} · {h.event}{h.event === "extended" && h.previous_ends_at ? ` · from ${fmtDate(h.previous_ends_at)} to ${fmtDate(h.ends_at)}` : ""}{h.reason ? ` · ${h.reason}` : ""}{h.via ? ` · via ${h.via}` : ""}</li>
           ))}
         </ul>
+      )}
+      {extendFor === grant.id && (
+        <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2" data-testid={`ledger-extend-form-${grant.id}`}>
+          <label className={`text-[12px] ${muted}`} htmlFor={`ledger-extend-to-${grant.id}`}>New end date (now {fmtDate(grant.ends_at)})</label>
+          <input id={`ledger-extend-to-${grant.id}`} disabled={editor.busy || editor.pending || editor.locked} type="date" min={dayAfter(grant.ends_at)} value={extendTo} onChange={(e) => setExtendTo(e.target.value)} className={input} data-testid="ledger-extend-to" />
+          <button type="button" disabled={saving || editor.disabled} onClick={() => submitExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-confirm">Extend</button>
+          <button type="button" onClick={() => editor.guardLeave(() => setExtendFor(null))} className={`${button} ${muted}`}>Cancel</button>
+        </div>
       )}
       {revokeFor === grant.id && (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">

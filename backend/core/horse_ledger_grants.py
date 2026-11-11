@@ -490,6 +490,54 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
+# Providers 5a (lead, 11 Nov 2026, option C): the owner side extends a provider's access in place, rather than revoking
+# and reissuing it. Only later, only provider access, only while it is active. Behind PROVIDER_FEATURES=grant_extension.
+EXTEND_FEATURE = "grant_extension"
+
+
+def extend_enabled(env=None) -> bool:
+    from core import provider_features
+    return provider_features.enabled(EXTEND_FEATURE, env)
+
+
+def may_extend(grant_row: Dict[str, Any], now: Optional[datetime] = None) -> bool:
+    """Provider access, active now, with an end date to move later (access with no end date has nothing to extend)."""
+    return (grant_row.get("category") == CATEGORY_PROVIDER and effective_status(grant_row, now) == STATUS_ACTIVE
+            and bool(grant_row.get("ends_at")))
+
+
+async def extend(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], ends_at: Any, request=None,
+                 now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Move a provider grant's end date later, in place: the same grant, the same terms and view, a later end. Recorded
+    in the grant's history (from and to) and audited. Refused with ShareRefused when it isn't provider access active now
+    with an end date, or the new end isn't later than both the current one and now. The write is conditional on the
+    end date it read, so two extensions at once never both apply."""
+    current = now or now_utc()
+    new_end = parse_iso(ends_at) if isinstance(ends_at, str) else None
+    if not new_end:
+        raise ShareRefused(422, "ends_at must be an ISO-8601 timestamp")
+    if not may_extend(grant_row, current):
+        raise ShareRefused(409, "Only active provider access with an end date can be extended.")
+    old_end = parse_iso(grant_row["ends_at"])
+    if not old_end or new_end <= old_end or new_end <= current:
+        raise ShareRefused(422, "The new end date must be later than the current one.")
+    history = list(grant_row.get("history") or []) + [
+        _history("extended", actor.get("id"), current, previous_ends_at=grant_row["ends_at"], ends_at=iso(new_end))]
+    done = await access_update(db, COLLECTION,
+        {"id": grant_row["id"], "status": STATUS_ACTIVE, "ends_at": grant_row["ends_at"]},
+        {"$set": {"ends_at": iso(new_end), "history": history, "updated_at": iso(current)}})
+    if getattr(done, "matched_count", 1) != 1:
+        raise ShareRefused(409, "This access changed before the extension could be saved. Look again.")
+    await audit.record(
+        action="ledger_grant.extended", user=actor, request=request, barn_id=grant_row.get("barn_id"),
+        resource_type="horse_access_grant", resource_id=grant_row["id"],
+        metadata={"horse_id": grant_row.get("horse_id"), "category": grant_row.get("category"),
+                  "grantee_user_id": grant_row.get("grantee_user_id"), "previous_ends_at": grant_row["ends_at"],
+                  "ends_at": iso(new_end)},
+    )
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
+
+
 async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None,
                                   via_invite: bool = False) -> int:
     """When an account shows it holds this email: every pending FD-27 grant addressed to the email whose category
