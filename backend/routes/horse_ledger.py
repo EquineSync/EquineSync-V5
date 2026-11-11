@@ -3095,7 +3095,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                    user=Depends(get_current_user)):
         horse = await _owner_request_actor(horse_id, user)
         await _refuse_a_minor_owner(user, horse)
-        await _refuse_merged(horse, user)
         if not isinstance(body, dict):
             raise HTTPException(422, "Body must be an object.")
         allowed = {"request_type", "message", "preferred_contact", "request_id", "service_type"}
@@ -3113,6 +3112,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if rt == "appointment_request" and service_type not in _NOT_A_LESSON:
             from core import lesson_booking_requests
             await lesson_booking_requests.refuse_a_minor(db, user)
+        # FF-06-R005, after the minor refusals, in the order the owner portal's editor preflight keeps.
+        await _refuse_merged(horse, user)
         pc = body.get("preferred_contact")
         if pc is not None and pc not in _OWNER_CONTACT:
             raise HTTPException(422, "preferred_contact invalid.")

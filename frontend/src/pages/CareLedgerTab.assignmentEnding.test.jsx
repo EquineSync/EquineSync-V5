@@ -1,6 +1,7 @@
 // FF-06-R005 (lead, 11 Nov 2026): ending a provider's grant is never refused on a merged profile, and the server knows an
-// ending by its body: the status alone. The assignment drawer sends only what the person changed, measured against the
-// values the form started from, so archiving a grant recorded without a category doesn't also send the form's "vet".
+// ending by its body: the status alone. An archive that changes nothing else is sent as the status alone, so archiving a
+// grant recorded without a category doesn't also send the form's "vet". Any other edit is sent as before, the category
+// the form shows included.
 import React from "react";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { MemoryRouter } from "react-router-dom";
@@ -47,4 +48,21 @@ test("an edit still sends the field the person changed", async () => {
   fireEvent.change(screen.getByTestId("horse-ledger-assignment-field-category"), { target: { value: "farrier" } });
   fireEvent.click(screen.getByTestId("horse-ledger-drawer-save"));
   await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("update", { category: "farrier" }));
+});
+
+test("an ordinary edit of a grant with no category still records the category the form shows", async () => {
+  show({ id: "a1", name: "Old Vet", status: "active" });
+  fireEvent.click(await screen.findByTestId("horse-ledger-assignment-edit-a1"));
+  fireEvent.change(screen.getByTestId("horse-ledger-assignment-field-notes"), { target: { value: "Spring visit" } });
+  fireEvent.click(screen.getByTestId("horse-ledger-drawer-save"));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("update", { category: "vet", notes: "Spring visit" }));
+});
+
+test("archiving while changing something else sends both", async () => {
+  show({ id: "a1", name: "Old Vet", category: "farrier", status: "active" });
+  fireEvent.click(await screen.findByTestId("horse-ledger-assignment-edit-a1"));
+  fireEvent.change(screen.getByTestId("horse-ledger-assignment-field-notes"), { target: { value: "Moved away" } });
+  fireEvent.change(screen.getByTestId("horse-ledger-assignment-field-status"), { target: { value: "archived" } });
+  fireEvent.click(screen.getByTestId("horse-ledger-drawer-save"));
+  await waitFor(() => expect(mockExecute).toHaveBeenCalledWith("update", { notes: "Moved away", status: "archived" }));
 });

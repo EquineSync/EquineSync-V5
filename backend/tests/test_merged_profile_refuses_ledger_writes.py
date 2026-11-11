@@ -31,7 +31,8 @@ def c72_on(monkeypatch):
     monkeypatch.setattr(turnout_approvals, "enabled", lambda: True)
 
 
-# Each write route, its method, path tail and a body; the refusal comes after every permission check.
+# Each write route, its method, path tail and a body the route accepts up to the refusal, which comes after every
+# permission check (and, for an owner's request, after the body is read).
 WRITES = [
     ("post", "ledger-had/dismiss", {"section": "care_profile", "field": "feeding"}, MANAGER, TO_KEPT),
     ("post", "care-plan-changes", {"section": "feeding", "changes": {}}, MANAGER, TO_KEPT),
@@ -45,17 +46,18 @@ WRITES = [
     ("post", "daily-checks", {"check_type": "general"}, MANAGER, TO_KEPT),
     ("patch", "daily-checks/dc-1", {"notes": "x"}, MANAGER, TO_KEPT),
     ("patch", "alerts/al-1", {"status": "acknowledged"}, MANAGER, TO_KEPT),   # closing is an ending, below
-    ("post", "owner-service-requests", {"service": "farrier"}, OWNER, TO_KEPT),
+    ("post", "owner-service-requests", {"request_type": "question", "message": "Is she eating well?"}, OWNER, TO_KEPT),
     ("patch", "owner-service-requests/sr-1", {"status": "approved"}, MANAGER, TO_KEPT),   # staff decide it
 ]
 IDS = [f"{method}_{tail.split('/')[0]}{'_one' if '/' in tail else ''}" for method, tail, *_ in WRITES]
 
 
 def _rows(db):
-    return {c: db[c].count_documents({"horse_id": MERGED}) for c in (
+    """Every row the ledger keeps on the merged profile, whole, so an edit in place shows as well as a new row."""
+    return {c: sorted(map(repr, db[c].find({"horse_id": MERGED}, {"_id": 0}))) for c in (
         "horse_equipment", "service_providers", "horse_provider_assignments", "horse_daily_check_logs",
-        "horse_ledger_alerts", "service_requests", "horse_care_plan_changes", "horse_care_profiles",
-        "horse_owner_visibility_policy")}
+        "horse_ledger_alerts", "horse_ledger_alert_events", "service_requests", "horse_care_plan_changes",
+        "horse_care_profiles", "horse_owner_visibility_policy", "horse_ledger_audit")}
 
 
 @pytest.mark.parametrize("method,tail,body,uid,said", WRITES, ids=IDS)
@@ -172,7 +174,7 @@ def test_an_editor_command_on_a_merged_profile_is_refused_before_it_is_claimed(i
     said = TO_KEPT_PROVIDER if name in {"provider", "assignment"} else TO_KEPT
     assert _validate(db, name, action, data, MERGED) == (409, {"code": "horse_merged", "message": said})
     kept = _validate(db, name, action, data, KEPT)
-    assert kept is None or kept[0] != 409, kept   # the kept horse isn't refused for it
+    assert kept is None or "merged" not in repr(kept), kept   # later checks may refuse it, never as merged
 
 
 @pytest.mark.parametrize("name,action,data", [("assignment", "update", {"status": "archived"}),
@@ -216,3 +218,26 @@ def test_the_owner_portal_request_on_a_merged_profile_is_refused_before_it_is_cl
     assert db.service_requests.count_documents({"horse_id": MERGED}) == 0
     kept = ask(KEPT, "pvs-merged-portal-0002")
     assert kept.status_code == 200, kept.text
+
+
+def test_a_staff_members_own_refusals_on_an_alert_come_before_the_merged_one(client, isolated_app_database):
+    """A groom may record daily checks but neither reopen an alert nor set its escalation: those refusals come first."""
+    import test_provider_visits_screen_contract as pvs
+    db = isolated_app_database
+    _merge(db)
+    db.users.insert_one({"id": "pvs-groom", "barn_id": BARN, "role": "groom", "full_name": "Gale Groom",
+                         "email": "pvs-groom@example.invalid", "email_verified": True, "account_status": "active",
+                         "role_status": "active"})
+    db.account_memberships.insert_one({"id": "m-pvs-groom", "user_id": "pvs-groom", "account_id": BARN, "barn_id": BARN,
+                                       "account_type": "facility", "role": "groom", "role_status": "active",
+                                       "membership_status": "active"})
+    groom = {"Authorization": "Bearer " + pvs.create_token("pvs-groom", "groom", BARN), "X-Active-Barn": BARN}
+    db.horse_ledger_alerts.insert_many([{"id": "al-shut", "horse_id": MERGED, "barn_id": BARN, "status": "closed"},
+                                        {"id": "al-open", "horse_id": MERGED, "barn_id": BARN, "status": "open"}])
+    reopen = client.patch(f"/api/horse-ledger/{MERGED}/alerts/al-shut", headers=groom, json={"status": "open"})
+    assert reopen.status_code == 403 and "reopen" in reopen.text, reopen.text
+    later = client.patch(f"/api/horse-ledger/{MERGED}/alerts/al-open", headers=groom,
+                         json={"next_escalation_at": "2026-12-01T00:00:00+00:00"})
+    assert later.status_code == 403 and "next_escalation_at" in later.text, later.text
+    acknowledged = client.patch(f"/api/horse-ledger/{MERGED}/alerts/al-open", headers=groom, json={"status": "acknowledged"})
+    assert acknowledged.status_code == 409 and acknowledged.json()["detail"]["code"] == "horse_merged", acknowledged.text
