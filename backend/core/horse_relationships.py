@@ -8,7 +8,8 @@ them, without changing any:
   accepted transfers;
 - custodian: the horse's barn, its assigned trainer, and custodians removed by an approved transfer of care;
 - lessee and ledger_grantee: the lease and FD-27 grants (a provider-category grant reads as a provider);
-- provider: the barn's provider assignments.
+- provider: the barn's provider assignments. A provider, from an assignment or a provider-category grant, is named
+  and given their role, never their account id (the lead, 11 Nov 2026, under Providers 4b).
 
 Each entry says whether it is ``current``, ``pending``, ``suspended`` (on record, but giving nothing now: a
 withdrawn listing, a lease no longer on the horse) or ``historical``, since and until when, its scope, the record
@@ -60,6 +61,14 @@ def _person(people: Dict[str, Dict[str, Any]], uid: Optional[str], email: Option
     if uid:
         return {"id": uid, "name": None, "role": None}
     return {"id": None, "name": None, "role": None, "invited_as": _mask(email)}
+
+
+def _as_provider(person: Dict[str, Any]) -> Dict[str, Any]:
+    """A provider as the owner side and the barn read them: by name and role, never their account id (the lead,
+    11 Nov 2026, under Providers 4b's ruling that a decider never reads a provider's account id). The id is None, as
+    for a provider known only by the barn's catalogue; the name, role and a pending invitee's masked address stay.
+    The entry's own source_record names the record."""
+    return {**person, "id": None}
 
 
 def _grant_status(row: Dict[str, Any], horse: Dict[str, Any], now: datetime, lessees: List[str]) -> str:
@@ -209,8 +218,9 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
         scope = list(g.get("scope") or []) if lease else [g.get("category")]
         if not lease and g.get("redactions"):
             scope.append("redacted: " + ", ".join(sorted(g["redactions"])))
+        person = _person(people, g.get("grantee_user_id"), g.get("grantee_email"))
         out.append({
-            "type": kind, "person": _person(people, g.get("grantee_user_id"), g.get("grantee_email")),
+            "type": kind, "person": _as_provider(person) if provider else person,
             "status": status, "since": g.get("activated_at") or g.get("starts_at") or g.get("created_at"),
             "until": g.get("revoked_at") or g.get("ends_at"), "scope": scope,
             "source_record": f"grant:{g.get('id')}",
@@ -222,7 +232,7 @@ async def relationships(db, horse: Dict[str, Any], *, now: datetime, full: bool 
         active = (a.get("status") or "").strip().lower() == "active"
         current = active and here
         listed = catalog.get(a.get("provider_id")) or {}
-        person = _person(people, a["_uid"]) if a["_uid"] else {
+        person = _as_provider(_person(people, a["_uid"])) if a["_uid"] else {
             "id": None, "name": listed.get("business_name") or listed.get("name"), "role": "service_provider"}
         out.append({
             "type": "provider", "person": person,
