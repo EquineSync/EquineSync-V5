@@ -210,7 +210,7 @@ function ScopedExpenses() {
                     {quickBooksManifest.unmapped_items.length} row(s) have no category, so no account: review them before importing.
                   </span>
                 )}
-                {typeof quickBooksManifest.mapping_version === "string" && <span className="block">Mapping version {quickBooksManifest.mapping_version}</span>}
+                {typeof quickBooksManifest.mapping_version === "string" && quickBooksManifest.mapping_version.trim() !== "" && <span className="block">Mapping version {quickBooksManifest.mapping_version}</span>}
               </div>
             </div>
             <StatusPill tone="success">CSV ready</StatusPill>

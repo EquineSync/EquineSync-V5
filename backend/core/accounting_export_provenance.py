@@ -32,14 +32,16 @@ MESSAGE = ("Each row names its barn, when its record was created and the mapping
 
 
 def _iso(value: Any) -> str:
-    """A created time as text; an unknown or unreadable one is blank, never invented."""
+    """A created time as text: a string exactly as recorded, a datetime in ISO form, anything else blank."""
     if isinstance(value, str):
         return value
     return value.isoformat() if isinstance(value, datetime) else ""
 
 
 def _blank(value: Any) -> bool:
-    return not str(value or "").strip()
+    """No category the account rule can use. Mirrors ``_accounting_label`` in routes/backlog.py, which turns
+    underscores into spaces, so "_" is as blank as "" and never becomes a guessed "uncategorized" account."""
+    return not str(value or "").replace("_", " ").strip()
 
 
 def stamp(rows: List[Dict[str, Any]], *, barn_id: str, barn_name: Optional[str],
@@ -53,6 +55,7 @@ def stamp(rows: List[Dict[str, Any]], *, barn_id: str, barn_name: Optional[str],
     preview: Dict[Tuple[str, str], Dict[str, str]] = {}
     for row in rows:
         source, record_id = row["source"], row["transaction_id"]
+        record_id = record_id if isinstance(record_id, str) else None  # an unusable id has no provenance to look up
         mapped = not (source == "expense" and _blank(categories.get(record_id)))
         if not mapped:
             row["account"] = ""

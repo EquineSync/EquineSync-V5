@@ -38,6 +38,12 @@ test("export without provenance shows no unmapped or mapping line", async()=>{
  const manifest=await screen.findByTestId("quickbooks-export-manifest");
  expect(screen.queryByTestId("quickbooks-unmapped")).not.toBeInTheDocument();expect(manifest).not.toHaveTextContent("Mapping version");
 });
+test.each([["2",3],[{},""],[null,"  "],[[],null]])("malformed provenance fields show nothing (%p, %p)", async(unmapped,version)=>{
+ api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:0,columns:[],rows:[],totals:[],unmapped_items:unmapped,mapping_version:version}});
+ render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));
+ const manifest=await screen.findByTestId("quickbooks-export-manifest");
+ expect(screen.queryByTestId("quickbooks-unmapped")).not.toBeInTheDocument();expect(manifest).not.toHaveTextContent("Mapping version");
+});
 test("the subtitle makes no profit or loss claim (FF-36-R005)", async()=>{
  render(<MemoryRouter><Expenses /></MemoryRouter>);
  const page=await screen.findByTestId("expenses-page");
