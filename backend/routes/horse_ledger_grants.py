@@ -34,6 +34,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import horse_ledger_grants as hlg
+from core.provider_access import strip_account_ids
 from core import provider_kyc as kyc
 from core import transfer_grant_review as tgr
 
@@ -165,6 +166,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             item["can_extend"] = bool(owner and hlg.extend_enabled() and hlg.may_extend(row, now))
             if full:
                 item["grantee"] = await _named(row.get("grantee_user_id"))
+                # The lead, 11 Nov 2026, under Providers 4b's ruling that a decider never reads a provider's account
+                # id: the list names people and keys its actions on the grant id, so no account id goes out in it
+                # (not the grantee's, nor who granted, revoked, activated or extended it). Whether this reader gave
+                # the grant is said instead (the panel's End for a trainer's own grants); revoking still checks.
+                item["granted_by_me"] = bool(user.get("id")) and row.get("granted_by_user_id") == user.get("id")
+                item = strip_account_ids(item)
             else:
                 item = {k: item.get(k) for k in LIMITED_GRANT_KEYS}
                 item["grantee_withheld"] = True
@@ -200,10 +207,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "no_hide_rule": hlg.NO_HIDE_RULE,
             "items": items,
             "count": len(items),
-            # FF-07-R004: only viewers whose grant is in effect now, not lapsed ones the horse still lists.
-            "active_viewer_user_ids": sorted({i["grantee_user_id"] for i in items
-                                              if i.get("in_effect") and i.get("grantee_user_id")}
-                                             & set(horse.get(hlg.HORSE_FIELD) or [])) if full else [],
             "removed_custodian_user_ids": list(horse.get(hlg.REMOVED_FIELD) or []) if full else [],
             "people_shown": full,
             "custodian_removals": removals,
@@ -630,7 +633,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Only the horse's owner or the person who opened this request may see its impact.")
         impact = await hlg.removal_impact(db, row=row, horse=horse)
         for g in impact["issued_grants"]:
-            g["grantee"] = await _named(g.get("grantee_user_id"))
+            # Named, and never by account id (the lead, 11 Nov 2026): ending one keys on the grant id.
+            g["grantee"] = await _named(g.pop("grantee_user_id", None))
         return impact
 
     @router.post("/horses/{horse_id}/custodian-removals/{removal_id}/cancel")

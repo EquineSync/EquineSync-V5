@@ -57,7 +57,7 @@ def test_the_access_list_shows_a_reader_who_does_not_act_the_access_but_not_who_
         (item,) = body["items"]
         assert item["category"] == "provider" and item["status"] == "active" and item["grantee_withheld"] is True
         assert not PEOPLE_KEYS & set(item), make.__name__
-        assert body["active_viewer_user_ids"] == [] and body["removed_custodian_user_ids"] == []
+        assert "active_viewer_user_ids" not in body and body["removed_custodian_user_ids"] == []
         (removal,) = body["custodian_removals"]
         assert set(removal) <= {"id", "horse_id", "status", "target_role", "created_at", "effective_at"}
         full = fd27._client(db, grantor).get(ACCESS).json()                  # a grantor role here sees the people
@@ -68,7 +68,9 @@ def test_the_owner_who_acts_sees_the_people():
     db = relt._world()
     fd27._grant(db, fd27.OWNER, category="provider", user_id="vet-1")
     body = fd27._client(db, fd27.OWNER).get(ACCESS).json()
-    assert body["people_shown"] is True and body["items"][0]["grantee_user_id"] == "vet-1"
+    # by name: the list carries no account ids (the lead, 11 Nov 2026)
+    assert body["people_shown"] is True and body["items"][0]["grantee"]["full_name"] == "Vic"
+    assert "grantee_user_id" not in body["items"][0]
 
 
 def test_relationships_give_a_reader_who_does_not_act_the_kind_of_record_only():
@@ -155,4 +157,4 @@ def test_a_reader_in_the_horses_own_barn_who_does_not_act_still_sees_no_people()
     assert r001.KID["barn_id"] == "barn-1" and body["people_shown"] is False
     (item,) = body["items"]
     assert item["grantee_withheld"] is True and not PEOPLE_KEYS & set(item)
-    assert body["active_viewer_user_ids"] == [] and body["custodian_candidates"] is None
+    assert "active_viewer_user_ids" not in body and body["custodian_candidates"] is None
