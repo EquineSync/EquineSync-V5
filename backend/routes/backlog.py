@@ -2646,7 +2646,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         rows = []; totals = {}
         from core import finance_features
         provenance_on = finance_features.enabled(finance_features.EXPORT_PROVENANCE)  # FF-36-R004
-        created_at = {}; categories = {}  # filled only when provenance_on; off, the export is exactly as before
         def append(row):
             key = (row["transaction_type"], row["currency"])
             totals[key] = totals.get(key, 0) + row.pop("_amount_cents")
@@ -2655,19 +2654,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if body.include_expenses:
             records = await db.expenses.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).sort("data.spent_at", -1).to_list(_REPORT_LIMIT + 1)
             if len(records) > _REPORT_LIMIT: raise HTTPException(409, "Expense export exceeds the complete report limit; narrow the source before exporting.")
-            for raw_record in records if provenance_on else ():
-                if not isinstance(raw_record.get("id"), str):
-                    continue  # an unusable id is held by _expense_report_rows below; it gets no provenance
-                raw_data = raw_record.get("data") if isinstance(raw_record.get("data"), dict) else {}
-                created_at[("expense", raw_record["id"])] = raw_record.get("created_at")
-                categories[raw_record["id"]] = raw_data.get("category")
-            for record in _expense_report_rows(records):
+            # _expense_report_rows keeps one row per record, in order, so each row's own record is beside it.
+            for raw_record, record in zip(records, _expense_report_rows(records)):
                 if record["collection_hold"]: raise HTTPException(409, "Expense amounts need review before export.")
                 append({"source": "expense", "transaction_type": "Expense", "transaction_id": record["id"],
                     "transaction_date": record["spent_at"] or "", "name": record["vendor"] or "Vendor TBD",
                     "account": _accounting_label(record["category"]), "item": "", "currency": record["currency"],
                     "amount": _report_decimal(record["amount_cents"]), "_amount_cents": record["amount_cents"],
-                    "status": "recorded", "memo": record["memo"], "attachment_url": record["attachment_url"]})
+                    "status": "recorded", "memo": record["memo"], "attachment_url": record["attachment_url"],
+                    # FF-36-R004: the row carries its own facts to stamp(), which removes these keys; off, never added.
+                    **({"_created_at": raw_record.get("created_at"), "_category": record["category"]} if provenance_on else {})})
         if body.include_invoices:
             raw = await db.invoices.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).sort("due_date", -1).to_list(_REPORT_LIMIT + 1)
             if len(raw) > _REPORT_LIMIT: raise HTTPException(409, "Invoice export exceeds the complete report limit; narrow the source before exporting.")
@@ -2675,8 +2671,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 if invoice.get("status") in {"draft", "void", "credit"}: continue
                 if invoice.get("collection_hold"): raise HTTPException(409, "Invoice balances need reconciliation before export.")
                 issued = invoice["issued_service_amount_cents"]
-                if provenance_on and isinstance(invoice.get("id"), str):
-                    created_at[("invoice", invoice["id"])] = invoice.get("created_at")
                 append({"source": "invoice", "transaction_type": "Invoice", "transaction_id": invoice["id"],
                     "transaction_date": invoice.get("issue_date") or "",
                     "service_from": invoice.get("service_from") or "", "service_through": invoice.get("service_through") or "",
@@ -2685,7 +2679,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "account": "accounts receivable", "item": invoice.get("horse_name") or invoice.get("rider_name") or "Services",
                     "currency": invoice["currency"], "amount": _report_decimal(issued), "_amount_cents": issued,
                     **{key: invoice.get(key) for key in ("issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis")},
-                    "status": invoice.get("status"), "memo": "Original issued service amount; recorded adjustments and remaining balance are separate columns.", "attachment_url": ""})
+                    "status": invoice.get("status"), "memo": "Original issued service amount; recorded adjustments and remaining balance are separate columns.", "attachment_url": "",
+                    **({"_created_at": invoice.get("created_at")} if provenance_on else {})})
         rows.sort(key=lambda item: str(item.get("transaction_date") or ""), reverse=True)
         filename = f"equinesync-quickbooks-export-{_now_iso()[:10]}.csv"
         manifest = {"status": "quickbooks_export_ready", "provider": "quickbooks", "filename": filename,
@@ -2698,8 +2693,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if provenance_on:
             from core import accounting_export_provenance as provenance
             barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "name": 1}) or {}
-            manifest.update(provenance.stamp(rows, barn_id=barn_id, barn_name=barn.get("name"),
-                                             created_at=created_at, categories=categories))
+            manifest.update(provenance.stamp(rows, barn_id=barn_id, barn_name=barn.get("name")))
             manifest["columns"] = provenance.columns(manifest["columns"])
 
         await write_audit(

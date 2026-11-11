@@ -49,6 +49,7 @@ def test_switch_off_keeps_todays_export_exactly(monkeypatch):
     manifest, db = export(monkeypatch, on=False)
     assert not EXTRA & set(manifest["columns"])
     assert not any(EXTRA & set(row) for row in manifest["rows"])
+    assert not any(key.startswith("_") for row in manifest["rows"] for key in row)
     assert not {"mapping_version", "unmapped_items", "mapping_preview", "provenance_message"} & set(manifest)
     assert by_id(manifest, "blank")["account"] == "uncategorized"
     [(collection, audit)] = db.writes
@@ -78,7 +79,20 @@ def test_switch_off_keeps_todays_answer_for_an_odd_expense_id(monkeypatch, bad_i
     response, _ = call(PATH, method="POST", body={}, rows=rows)
     assert response.status_code == 200, response.text
     row = next(r for r in response.json()["rows"] if r["source"] == "expense")
-    assert row["source_created_at"] == "" and row["account_mapping"] == "unmapped" and row["account"] == ""
+    # The row's own category and created time are used: an odd id changes nothing about them.
+    assert row["account"] == "feed" and row["account_mapping"] == "mapped" and row["transaction_id"] == bad_id
+    assert response.json()["unmapped_items"] == []
+
+
+@pytest.mark.parametrize("bad_id", [["a", "list"], 7])
+def test_an_unmapped_entry_names_the_rows_own_id(monkeypatch, bad_id):
+    rows = rows_with(expenses=[uncategorized(category=None, created_at="2026-10-04T00:00:00+00:00")])
+    rows["expenses"][0]["id"] = bad_id
+    manifest, _ = export(monkeypatch, on=True, rows=rows)
+    [row] = [r for r in manifest["rows"] if r["source"] == "expense"]
+    assert manifest["unmapped_items"] == [{"source": "expense", "transaction_id": bad_id, "reason": provenance.UNMAPPED_REASON}]
+    assert row["source_created_at"] == "2026-10-04T00:00:00+00:00"
+    assert not any(key.startswith("_") for r in manifest["rows"] for key in r)
 
 
 def test_every_row_names_its_barn_created_time_and_mapping_version(monkeypatch):

@@ -22,7 +22,7 @@ other ledger; a direct connector stays deferred.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 MAPPING_VERSION = "manual-csv-v1"
 COLUMNS = ("legal_entity_id", "legal_entity_name", "source_created_at", "mapping_version", "account_mapping")
@@ -44,26 +44,25 @@ def _blank(value: Any) -> bool:
     return not str(value or "").replace("_", " ").strip()
 
 
-def stamp(rows: List[Dict[str, Any]], *, barn_id: str, barn_name: Optional[str],
-          created_at: Mapping[Tuple[str, str], Any], categories: Mapping[str, Any]) -> Dict[str, Any]:
+def stamp(rows: List[Dict[str, Any]], *, barn_id: str, barn_name: Optional[str]) -> Dict[str, Any]:
     """Add provenance to the export rows in place; return the manifest additions.
 
-    ``created_at`` maps (source, record id) to the record's created time.
-    ``categories`` maps an expense id to the category recorded on it.
+    Each row carries its own record's facts under ``_created_at`` and, for an
+    expense, ``_category``; they are removed here. Nothing is looked up by id, so
+    an odd id never blanks a recorded category or detaches an unmapped entry.
     """
-    unmapped: List[Dict[str, str]] = []
+    unmapped: List[Dict[str, Any]] = []
     preview: Dict[Tuple[str, str], Dict[str, str]] = {}
     for row in rows:
-        source, record_id = row["source"], row["transaction_id"]
-        record_id = record_id if isinstance(record_id, str) else None  # an unusable id has no provenance to look up
-        mapped = not (source == "expense" and _blank(categories.get(record_id)))
+        created, category = row.pop("_created_at", None), row.pop("_category", None)
+        source = row["source"]
+        mapped = not (source == "expense" and _blank(category))
         if not mapped:
             row["account"] = ""
-            unmapped.append({"source": source, "transaction_id": record_id, "reason": UNMAPPED_REASON})
+            unmapped.append({"source": source, "transaction_id": row["transaction_id"], "reason": UNMAPPED_REASON})
         else:
-            label = str(categories.get(record_id) or "") if source == "expense" else "invoice"
+            label = str(category or "") if source == "expense" else "invoice"
             preview.setdefault((source, label), {"source": source, "from": label, "account": row["account"]})
-        created = created_at.get((source, record_id))
         row.update({"legal_entity_id": barn_id, "legal_entity_name": barn_name or "",
                     "source_created_at": _iso(created),
                     "mapping_version": MAPPING_VERSION, "account_mapping": "mapped" if mapped else "unmapped"})
