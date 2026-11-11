@@ -160,3 +160,7 @@ def test_a_dispute_raised_before_the_due_date_has_its_own_count_and_is_not_overd
     # The late dispute stays overdue for its undisputed share, as before; the plain one is overdue in full.
     assert summary["overdue_invoice_count"] == 2 and summary["overdue_cents"] == 59500 - 20000 + 59500
     assert result["overdue_invoices"] == 2
+    # The totals still add up: every outstanding cent is overdue, disputed in time, or the late dispute's own share
+    # (set aside under BPF-REQ-053), and every invoice is counted exactly once.
+    assert summary["outstanding_cents"] == summary["overdue_cents"] + summary["disputed_in_time_cents"] + 20000
+    assert summary["outstanding_invoice_count"] == summary["overdue_invoice_count"] + summary["disputed_in_time_invoice_count"]

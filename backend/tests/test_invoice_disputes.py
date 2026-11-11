@@ -465,6 +465,9 @@ def test_a_dispute_raised_in_time_has_its_own_count_in_the_report_and_the_payers
     [group] = _financial_report_summary([report_row(True), report_row(False)], [])["groups"]
     assert (group["disputed_in_time_invoice_count"], group["disputed_in_time_service_amount_cents"]) == (1, 10000)
     assert group["overdue_service_amount_cents"] == 6000  # only the late dispute's undisputed share
+    # The report still adds up: remaining = overdue + disputed in time + the late dispute's disputed share.
+    assert group["remaining_service_amount_cents"] == group["overdue_service_amount_cents"] + group["disputed_in_time_service_amount_cents"] + 4000
+    assert group["invoice_count"] == 2 and group["disputed_in_time_invoice_count"] == 1
     row = _barn_invoice()
     projection = project_invoice(row)
     price = projection["quote"]["buyer_price_cents"]
@@ -475,6 +478,10 @@ def test_a_dispute_raised_in_time_has_its_own_count_in_the_report_and_the_payers
     assert (g_in_time["disputed_in_time_invoice_count"], g_in_time["disputed_in_time_cents"], g_in_time["overdue_cents"]) == (1, price, 0)
     [g_late] = summarize_invoices([payer_row(False)], barn_id="barn")["groups"]
     assert (g_late["disputed_in_time_invoice_count"], g_late["overdue_cents"]) == (0, price * 6000 // 10000)
+    # Both ways the amount due is unchanged: the separate count moves nothing out of what is owed.
+    [both] = summarize_invoices([payer_row(True), {**payer_row(False), "id": "invoice-2"}], barn_id="barn")["groups"]
+    assert both["amount_due_cents"] == 2 * price and both["invoice_count"] == 2
+    assert (both["disputed_in_time_cents"], both["overdue_cents"]) == (price, price * 6000 // 10000)
 
 
 class _NoCredits:
