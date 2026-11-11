@@ -109,3 +109,56 @@ def test_the_removal_impact_names_the_grants_a_custodian_gave_without_account_id
     assert issued["id"] == gave and issued["grantee"]["full_name"] == "Fay"
     assert set(issued) == {"id", "grant_type", "category", "status", "grantee_email", "ends_at", "grantee"}
     assert _account_keys(issued) == [] and "farrier-1" not in _strings(issued)
+
+
+# What an action on a ledger grant answers with: the grant's view without account ids (the lead, 11 Nov 2026).
+VIEWED = SHOWN - {"in_effect", "can_extend", "grantee", "granted_by_me"}
+HELD = VIEWED | {"held_at", "held_by_transfer_id", "held_from_status"}
+NEW_OWNER = {"id": "new-owner", "role": "horse_owner", "barn_id": "barn-1", "email": "n@x.test", "full_name": "Nia"}
+
+
+def _clean(grant, keys, what):
+    assert set(grant) == keys, (what, sorted(set(grant) ^ keys))
+    assert _account_keys(grant) == [], (what, _account_keys(grant))
+    assert (ACCOUNTS | {"new-owner"}).isdisjoint(_strings(grant)), what
+
+
+def test_every_action_on_a_ledger_grant_answers_without_account_ids(monkeypatch, _quiet_audit):
+    import asyncio
+    from core import transfer_grant_review as tgr
+    monkeypatch.setenv("PROVIDER_FEATURES", "grant_extension")
+    monkeypatch.setenv("HLC_FEATURES", "transfer_grant_review")
+    db = _db()
+    made = _grant(db, OWNER, user_id="vet-1", ends_at=END.isoformat())
+    assert made.status_code == 200, made.text
+    gid = made.json()["grant"]["id"]
+    _clean(made.json()["grant"], VIEWED, "create")
+    owner = _client(db, OWNER)
+    extended = owner.post(f"{ACCESS}/{gid}/extend", json={"ends_at": LATER.isoformat(), "confirmed": True})
+    assert extended.status_code == 200, extended.text
+    _clean(extended.json()["grant"], VIEWED, "extend")
+    ended = owner.post(f"{ACCESS}/{gid}/revoke", json={"reason": "Work-up finished"})
+    assert ended.status_code == 200, ended.text
+    _clean(ended.json()["grant"], VIEWED, "revoke")
+    again = owner.post(f"{ACCESS}/{gid}/revoke", json={"reason": "Work-up finished"})
+    assert again.status_code == 200 and again.json()["noop"] is True, again.text
+    _clean(again.json()["grant"], VIEWED, "revoke again")
+    # held after a sale: the new owner's list, keep and end
+    kept_id, end_id = _made(db, OWNER, "vet-1"), _made(db, OWNER, "farrier-1")
+    db.users.rows.append(dict(NEW_OWNER))
+    horse = next(h for h in db.horses.rows if h["id"] == "h-bella")
+    horse.update({"owner_id": "new-owner", "primary_owner_id": "new-owner", "owner_user_ids": ["new-owner"]})
+    db.horse_transfer_requests.rows.append({"id": "t-ids", "to_owner_user_id": "new-owner", "status": "accepted"})
+    assert asyncio.run(tgr.hold_prior_owner_grants(db, horse=horse, transfer_id="t-ids", new_owner_id="new-owner")) == 2
+    buyer = _client(db, NEW_OWNER)
+    held = buyer.get("/api/horses/h-bella/held-grants")
+    assert held.status_code == 200, held.text
+    for item in held.json()["items"]:
+        _clean(item, HELD | {"grantee"}, "held list")
+    assert {i["grantee"]["full_name"] for i in held.json()["items"]} == {"Vic", "Fay"}
+    kept = buyer.post(f"/api/horses/h-bella/held-grants/{kept_id}/keep")
+    assert kept.status_code == 200, kept.text
+    _clean(kept.json()["grant"], HELD, "keep")
+    gone = buyer.post(f"/api/horses/h-bella/held-grants/{end_id}/end")
+    assert gone.status_code == 200, gone.text
+    _clean(gone.json()["grant"], HELD, "end")

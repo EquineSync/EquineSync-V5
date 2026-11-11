@@ -130,6 +130,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await db[hlg.REMOVAL_COLLECTION].find(
             {"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
 
+    def _shown(view: Dict[str, Any]) -> Dict[str, Any]:
+        """A ledger grant as it goes back to whoever acts on it: no account id at any depth (the lead, 11 Nov 2026,
+        under Providers 4b: a decider never reads a provider's account id). A lease grant is left as it is."""
+        return strip_account_ids(view) if view.get("grant_type") == hlg.GRANT_TYPE else view
+
     async def _named(user_id: Optional[str]) -> Optional[Dict[str, Any]]:
         if not user_id:
             return None
@@ -286,7 +291,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                          f"{horse.get('name') or 'a horse'}."),
                 resource_id=doc["id"], now=_now(),
             )
-        return {"ok": True, "grant": hlg.view(doc)}
+        return {"ok": True, "grant": _shown(hlg.view(doc))}
 
     @router.post("/horses/{horse_id}/ledger-access/{grant_id}/revoke")
     async def revoke_ledger_grant(horse_id: str, grant_id: str, body: RevokeIn, request: Request,
@@ -305,7 +310,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if uid and uid in (horse.get(hlg.HORSE_FIELD) or []) and not other:
                 raise HTTPException(409,"A previous revocation has an incomplete horse-access projection; keep the action held for review.")
             await acknowledge_noop(db, hlg.COLLECTION, row)
-            return {"ok": True, "noop": True, "grant": hlg.view(row)}
+            return {"ok": True, "noop": True, "grant": _shown(hlg.view(row))}
         updated = await hlg.revoke(db, grant_row=row, actor=user, reason=body.reason, request=request)
         if row.get("grantee_user_id"):
             await hlc_notices.notify_grant(
@@ -315,7 +320,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                         "payments made or due stay with you.",
                 resource_id=grant_id, now=_now(),
             )
-        return {"ok": True, "grant": hlg.view(updated)}
+        return {"ok": True, "grant": _shown(hlg.view(updated))}
 
     async def _extendable(horse_id: str, grant_id: str, user):
         if not hlg.extend_enabled():
@@ -360,7 +365,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 summary=f"Your access to this horse's ledger was extended. It was set to end on {until} UTC.",
                 resource_id=grant_id, now=_now(),
             )
-        return {"ok": True, "grant": hlg.view(updated)}
+        return {"ok": True, "grant": _shown(hlg.view(updated))}
 
     # ---- listing -------------------------------------------------------------------------------
 
@@ -457,9 +462,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horses/{horse_id}/held-grants")
     async def list_held_grants(horse_id: str, user=Depends(get_current_user)):
         tgr, _horse, rows = await _held_for_owner(horse_id, None, user)
-        items = [tgr.view(r) for r in rows]
-        for item in items:
+        items = []
+        for r in rows:
+            item = tgr.view(r)
             item["grantee"] = await _named(item.get("grantee_user_id"))
+            items.append(_shown(item))
         return {"horse_id": horse_id, "items": items, "count": len(items)}
 
     @router.post("/horses/{horse_id}/held-grants/{grant_id}/keep")
@@ -471,13 +478,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(409, str(exc))
         if not kept:
             raise HTTPException(409, "This grant changed while you were reviewing it. Review it again.")
-        return {"ok": True, "grant": tgr.view(kept)}
+        return {"ok": True, "grant": _shown(tgr.view(kept))}
 
     @router.post("/horses/{horse_id}/held-grants/{grant_id}/end")
     async def end_held_grant(horse_id: str, grant_id: str, request: Request, user=Depends(get_current_user)):
         tgr, _horse, row = await _held_for_owner(horse_id, grant_id, user)
         ended = await tgr.end(db, row=row, actor=user, request=request)
-        return {"ok": True, "grant": tgr.view(ended)}
+        return {"ok": True, "grant": _shown(tgr.view(ended))}
 
     # ---- custodian removal -----------------------------------------------------------------------
 
