@@ -273,12 +273,25 @@ async def _care_exception_preflight(db, user, incident_id, task_id):
         raise HTTPException(409, "That task is already recorded")
 
 
+# The care editor commands bound to the horse ledger's routes that write to a horse (routes/horse_ledger.py, bind).
+MERGED_REFUSES = frozenset({'plan_change', 'profile', 'equipment', 'provider', 'assignment', 'visibility', 'owner_status'})
+
+
 async def validate_registered(db, name, action, parsed, user, context):
     """Reject ordinary validation errors before acquiring an uncertain claim."""
     data = parsed if isinstance(parsed, dict) else parsed.model_dump()
     def required(key):
         if not isinstance(data.get(key), str) or not data[key].strip():
             raise HTTPException(422, key.replace('_', ' ') + ' is required.')
+    # FF-06-R005: the horse ledger's own rule (core.horse_scope.refuse_merged), here before the command is claimed so a
+    # refusal is one the editor shows and releases (lead, 11 Nov 2026: two gates, one rule). authorize ran first, so a
+    # person with no access never learns the profile was merged. Ending a grant is let through; closing an alert isn't
+    # in this list (both are endings).
+    if name in MERGED_REFUSES and not (name == 'assignment' and action == 'update' and data == {'status': 'archived'}):
+        from core.horse_scope import horse_read_filter, refuse_merged
+        horse = await db.horses.find_one(horse_read_filter(user, {'id': context.get('subject_id')}),
+                                         {'_id': 0, 'lifecycle_state': 1, 'merged_into_horse_id': 1})
+        await refuse_merged(db, user, horse, then='add the provider there' if name in {'provider', 'assignment'} else 'make the change there')
     if name in {'miss', 'stall_start', 'stall_end', 'correction', 'reconcile'}: required('reason')
     if name == 'miss': required('action_taken')
     if name == 'stall_start':

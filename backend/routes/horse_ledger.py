@@ -1007,6 +1007,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Horse not found")
         return horse
 
+    async def _refuse_merged(horse, user, *, then="make the change there"):
+        """FF-06-R005 (core.horse_scope.refuse_merged): nothing new is written to a merged profile."""
+        from core.horse_scope import refuse_merged
+        await refuse_merged(db, user, horse, then=then)
+
     def _owner_of(user, horse) -> bool:
         """FD-2026-09-09-28: the horse's owner reads everything about the
         horse, including history, daily checks, and alerts."""
@@ -1131,6 +1136,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         horse = await _load_horse_or_404(horse_id, user)
         if not barn_scope.is_barn_management(user):
             raise HTTPException(403, "Barn management dismisses a Care Ledger note.")
+        await _refuse_merged(horse, user)
         section, field = str((body or {}).get("section") or ""), str((body or {}).get("field") or "")
         dismissed = await care_ledger_turnout.dismiss_note(db, horse, section, field)
         if dismissed:
@@ -1147,6 +1153,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         history through GET; staff see the values, owners the fields."""
         horse = await _load_horse_or_404(horse_id, user)
         plan_only = await _require_profile_writer(user, horse)
+        await _refuse_merged(horse, user)
         reason = str((body or {}).get("reason") or "").strip()
         if not reason:
             raise HTTPException(422, "A care-plan change needs its reason.")
@@ -1276,6 +1283,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                  user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         plan_only = await _require_profile_writer(user, horse)
+        await _refuse_merged(horse, user)
         if not isinstance(body, dict) or not body:
             raise HTTPException(422, "Empty body.")
         unknown_sections = [s for s in body if s not in _SECTION_WRITABLE]
@@ -1437,6 +1445,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                     user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user)
         sections = _validate_policy_sections((body or {}).get("sections"))
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
@@ -1530,10 +1539,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         sections = _validate_policy_sections(template.get("sections"))
         if not sections:
             raise HTTPException(422, "Owner visibility template is empty.")
-        horses = await db.horses.find(horse_filter, {"_id": 0, "id": 1}).to_list(500)
-        found_ids = [h["id"] for h in horses if h.get("id")]
-        if horse_ids is not None and len(found_ids) != len(set(horse_ids)):
+        horses = await db.horses.find(horse_filter, {"_id": 0, "id": 1, "lifecycle_state": 1}).to_list(500)
+        if horse_ids is not None and len(horses) != len(set(horse_ids)):
             raise HTTPException(404, "One or more horses were not found.")
+        if horse_ids is not None and any(h.get("lifecycle_state") == "merged" for h in horses):
+            raise HTTPException(409, {"code": "horse_merged", "message": "One of these profiles was merged into another "
+                                      "horse; apply the template there."})
+        # FF-06-R005: a merged profile keeps its record as it was, so the whole barn's apply passes it by.
+        found_ids = [h["id"] for h in horses if h.get("id") and h.get("lifecycle_state") != "merged"]
         now_iso = datetime.now(timezone.utc).isoformat()
         for horse_id in found_ids:
             await care_editor_commands.update_one(db, "horse_owner_visibility_policy",
@@ -1620,6 +1633,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                             user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user)
         if not isinstance(body, dict) or not body.get("category"):
             raise HTTPException(422, "category is required.")
         bad = [k for k in body if k not in _EQUIPMENT_WRITABLE]
@@ -1646,6 +1660,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user)
         bad = [k for k in (body or {}) if k not in _EQUIPMENT_WRITABLE]
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
@@ -1681,6 +1696,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user, then="add the provider there")
         if (body or {}).get("category") not in _PROVIDER_CATS:
             raise HTTPException(422, "category must be a known provider type.")
         if not body.get("name"):
@@ -1717,6 +1733,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                              user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        await _refuse_merged(horse, user, then="add the provider there")
         if not (body or {}).get("provider_id"):
             raise HTTPException(422, "provider_id is required.")
         if body.get("category") and body["category"] not in _PROVIDER_CATS:
@@ -1758,6 +1775,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
+        if (body or {}) != {"status": "archived"}:   # ending a grant is never refused: it only takes access away
+            await _refuse_merged(horse, user, then="add the provider there")
         bad = [k for k in (body or {}) if k not in _ASSIGNMENT_WRITABLE]
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
@@ -2146,6 +2165,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                  user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_check_creator(user, horse)
+        await _refuse_merged(horse, user)
         _validate_check_body(body, is_patch=False)
         _validate_check_payload(body.get("payload"), check_type=body["check_type"])
         # Phase 1-D: experience gate runs AFTER role+shape checks so a
@@ -2292,6 +2312,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if not existing:
             raise HTTPException(404, "Daily check not found.")
         _require_check_amender(user, horse, existing)
+        await _refuse_merged(horse, user)
         _validate_check_body(body, is_patch=True)
         # PATCH cannot change check_type, so the existing row's type
         # determines which payload section is allowed.
@@ -2464,6 +2485,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role == "horse_owner":
             raise HTTPException(403, "Alerts are staff-only.")
         _require_check_creator(user, horse)
+        if not (isinstance(body, dict) and body.get("status") == "closed" and set(body) <= {"status", "resolution_note"}):
+            await _refuse_merged(horse, user)   # closing an alert is an ending: never refused (lead, 11 Nov 2026)
         existing = await db.horse_ledger_alerts.find_one(
             {"id": alert_id, "horse_id": horse_id, "barn_id": horse["barn_id"]},
             {"_id": 0},
@@ -3070,6 +3093,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_owner_request(horse_id: str, body: Dict[str, Any],
                                    user=Depends(get_current_user)):
         horse = await _owner_request_actor(horse_id, user)
+        await _refuse_merged(horse, user)
         await _refuse_a_minor_owner(user, horse)
         if not isinstance(body, dict):
             raise HTTPException(422, "Body must be an object.")
@@ -3187,6 +3211,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # New decisions require current horse authority. Retained authored
         # history does not let a removed custodian change an owner's request.
         horse = await _load_horse_for_owner_or_404(horse_id, user)
+        await _refuse_merged(horse, user)
         existing = await db.service_requests.find_one(
             {"id": rid, "horse_id": horse_id, "barn_id": horse["barn_id"],
              "source": "owner_care_ledger"}, {"_id": 0},
