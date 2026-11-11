@@ -42,7 +42,8 @@ Founder decisions, 26 Oct 2026: rider health through iOS HealthKit and an Apple 
 | GET | `/consents` | This person's current state per type (`effective` only for the current text) |
 | POST | `/consents` | Grant or revoke one type: `request_id`, `data_type`, `action`, `consent_text_version` |
 | POST | `/sessions` | Open a session (idempotent by `client_session_id`; reusing it for a different session is refused); needs `workout` consent; `platform=ios_healthkit`, `device` is `apple_watch` or `iphone` |
-| GET | `/sessions`, `/sessions/{id}` | This person's sessions only |
+| GET | `/sessions`, `/sessions/{id}` | This person's sessions only; the list says how many readings of each type each ride saved |
+| GET | `/sessions/{id}/readings` | This person's own readings back: by segment and type in time order, with heart-rate min, mean and max and active-energy totals per segment and per ride. Plain numbers, nothing interpreted. A revoked type still shows (`collecting` false) until the person deletes it. More than 20,000 readings come back in time order up to that many, with `truncated: true` and `readings_cut` on each cut segment; `sample_counts` is always what is stored |
 | PUT | `/sessions/{id}/segments/{segment_id}` | Create or finish a segment (`open` / `complete` / `partial`); a final segment cannot change |
 | POST | `/sessions/{id}/samples` | Up to 500 samples for one segment; each type needs consent |
 | POST | `/sessions/{id}/close` | Close the session |
