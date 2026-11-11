@@ -8,11 +8,17 @@ import { api } from "../lib/api";
 // the signers, the guardian check and sandbox or live; this only asks it and says what came back.
 export const SENDABLE_MODES = ["sandbox", "live"];
 
+// Guardian copies a send to each guardian left unsent (the list's counts; never who). Sending the request again sends
+// only those (core/guardian_envelopes.fan_out); once a guardian signs or every copy ends it is no longer "sent".
+export function copiesNotSent(request) {
+  return request.status === "sent" ? Number(request.guardian_copies?.not_sent) || 0 : 0;
+}
+
 export function canSend(request, sendMode) {
   return Boolean(
     sendMode
       && SENDABLE_MODES.includes(sendMode.mode)
-      && request.status === "draft"
+      && (request.status === "draft" || copiesNotSent(request) > 0)
       && request.workflow_kind === "provider_signature"
       && (sendMode.document_types || []).includes(request.document_type),
   );
@@ -22,8 +28,16 @@ export function canSend(request, sendMode) {
 // student's own record can also make it a minor; what the route actually did is read back from its answer.
 const aboutAMinor = (request) => request.minor_status !== "adult";
 
+const copies = (n) => `${n} guardian${n === 1 ? "'s copy" : "s' copies"}`;
+
 function confirmText(request) {
   const countersigns = (request.signer_roles || []).includes("facility_countersigner");
+  const missing = copiesNotSent(request);
+  if (missing > 0) {
+    return `${copies(missing)} couldn't be sent last time. Sending again sends only the missing copies: a guardian `
+      + "who already has one isn't sent another, and each guardian is checked again first."
+      + (countersigns ? " You countersign each new copy first." : "");
+  }
   if (!aboutAMinor(request)) {
     return "DocuSign emails the signer a copy of the stored agreement text to sign."
       + (countersigns ? " Once they've signed, DocuSign emails you to countersign for the barn." : "");
@@ -44,21 +58,16 @@ function refusalText(err) {
 
 const guardians = (n) => `${n} guardian${n === 1 ? "" : "s"}`;
 
-// What happened, from the route's answer, and a note to keep beside the request when not every guardian got a copy.
+// What happened, from the route's answer. The list then keeps any copies not sent beside the request.
 function outcome(data, testMode) {
   const sent = data?.docusign_send || {};
   if (sent.state === "sent_to_guardians") {
     const got = Number(sent.guardian_copies_sent) || 0;
     const missed = Number(sent.guardian_copies_not_sent) || 0;
-    return {
-      message: `Sent${testMode ? " in test mode" : ""} to ${guardians(got)}`,
-      note: missed > 0
-        ? `Sent to ${guardians(got)}. ${missed === 1 ? "1 guardian's copy" : `${missed} guardians' copies`} couldn't be `
-          + `sent, so ${missed === 1 ? "that guardian hasn't" : "those guardians haven't"} been sent this agreement.`
-        : null,
-    };
+    return `Sent${testMode ? " in test mode" : ""} to ${guardians(got)}`
+      + (missed > 0 ? `; ${copies(missed)} couldn't be sent` : "");
   }
-  return { message: testMode ? "Sent in test mode, to the test inbox" : "Sent for signature", note: null };
+  return testMode ? "Sent in test mode, to the test inbox" : "Sent for signature";
 }
 
 export default function DocuSignSendAction({ request, mode, onSent }) {
@@ -72,6 +81,7 @@ export default function DocuSignSendAction({ request, mode, onSent }) {
   const cancelled = useRef(false);
   const testMode = mode === "sandbox";
   const name = request.display_name || "this agreement";
+  const label = copiesNotSent(request) > 0 ? "Send the remaining copies" : "Send for signature";
 
   useEffect(() => {
     if (confirming) panel.current?.focus();
@@ -86,11 +96,10 @@ export default function DocuSignSendAction({ request, mode, onSent }) {
     setError(null);
     try {
       const { data } = await api.post(`/document-signatures/requests/${encodeURIComponent(request.id)}/docusign-send`, {});
-      const result = outcome(data, testMode);
-      toast.success(result.message);
+      toast.success(outcome(data, testMode));
       setSent(true);
       setConfirming(false);
-      if (onSent) onSent(request.id, result.note);
+      if (onSent) onSent(request.id);
     } catch (err) {
       setError(refusalText(err));
     } finally {
@@ -103,12 +112,12 @@ export default function DocuSignSendAction({ request, mode, onSent }) {
   return (
     <div className="mt-3" data-testid={`docusign-send-${request.id}`}>
       {!confirming ? (
-        <button type="button" ref={openButton} onClick={open} aria-label={`Send for signature: ${name}`}
+        <button type="button" ref={openButton} onClick={open} aria-label={`${label}: ${name}`}
           className="btn-secondary text-[12px] py-2 px-4 min-h-11 inline-flex items-center gap-2">
-          <Send className="w-4 h-4" aria-hidden="true" /> Send for signature
+          <Send className="w-4 h-4" aria-hidden="true" /> {label}
         </button>
       ) : (
-        <div ref={panel} tabIndex={-1} role="group" aria-label={`Send for signature: ${name}`}
+        <div ref={panel} tabIndex={-1} role="group" aria-label={`${label}: ${name}`}
           className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-2 focus:outline-none">
           <div className="text-[13px] text-equine-ink">{confirmText(request)}</div>
           {testMode && (

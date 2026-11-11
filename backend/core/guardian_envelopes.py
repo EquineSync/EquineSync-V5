@@ -95,6 +95,19 @@ def child_row(parent: Dict[str, Any], guardian_user_id: str, signer_ids: List[st
             "created_at": now, "updated_at": now, ROLE_FIELD: OPEN}
 
 
+def copy_summary(parent: Dict[str, Any]) -> Optional[Dict[str, int]]:
+    """How many of the guardians the last send was for got a copy, and how
+    many did not: counts only, never who, for barn management's request list.
+    None for a request that was never sent to guardians. Sending the request
+    again (fan_out) sends only the copies still missing."""
+    fanout = parent.get(FANOUT_FIELD) or {}
+    guardians = [str(g) for g in fanout.get("guardian_user_ids") or []]
+    if not guardians:
+        return None
+    sent = {str(g) for g in fanout.get("sent_user_ids") or []}
+    return {"sent": sum(1 for g in guardians if g in sent), "not_sent": sum(1 for g in guardians if g not in sent)}
+
+
 async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str, title: str, summary: str) -> None:
     """In-app notices, once per person and event (deterministic ids)."""
     now = _now()
