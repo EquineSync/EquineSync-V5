@@ -82,17 +82,23 @@ def test_the_share_still_reads_them_after_the_kept_horse_moves_barns(isolated_ap
 
 def test_a_note_written_after_its_merge_finished_never_shows(isolated_app_database):
     """A run moved the rows written before it finished (the sweep advances running runs only), so a note a provider
-    writes on the merged-away profile afterwards stayed there, as it does now. Along a chain the earliest finish
-    bounds it: dup's own merge finished first, so a later note on dup2 never reached the kept horse."""
+    writes on the merged-away profile afterwards stayed there, as it does now. In the order the merge route allows (a
+    merged-away profile is never a merge target, so the deeper merge finishes first): dup2 into dup finished on 2 Nov,
+    then dup into the kept horse on 6 Nov. A note on dup2 from before 2 Nov moved twice; one from 3 Nov stayed on dup2;
+    one on dup from 7 Nov stayed on dup."""
     db = isolated_app_database
     pvs.seed(db)
     _layout(db, barn=pvs.BARN, kept="pvs-h1", provider=pvs.VET, prefix="pvs")
-    db.horse_merge_runs.update_one({"source_horse_id": "pvs-dup"}, {"$set": {"finished_at": "2026-11-02T12:00:00+00:00"}})
-    db.horse_merge_runs.update_one({"source_horse_id": "pvs-dup2"}, {"$set": {"finished_at": "2026-11-09T00:00:00+00:00"}})
-    db.provider_visit_notes.insert_one({"id": "n-late", "provider_user_id": pvs.VET, "horse_id": "pvs-dup",
-                                        "barn_id": pvs.BARN, "title": "x", "created_at": "2026-11-05T00:00:00+00:00"})
-    # n-dup (2 Nov, before the finish) still shows; n-chain (3 Nov) and n-late (5 Nov) were written after dup's merge.
-    assert {n["id"] for n in _view(db)["provider_visit_notes"]} == {"n-kept", "n-dup"}
+    db.horse_merge_runs.update_one({"source_horse_id": "pvs-dup2"}, {"$set": {"finished_at": "2026-11-02T12:00:00+00:00"}})
+    db.horse_merge_runs.update_one({"source_horse_id": "pvs-dup"}, {"$set": {"finished_at": "2026-11-06T00:00:00+00:00"}})
+
+    def note(nid, horse_id, created):
+        return {"id": nid, "provider_user_id": pvs.VET, "horse_id": horse_id, "barn_id": pvs.BARN, "title": nid,
+                "created_at": created}
+    db.provider_visit_notes.insert_many([note("n-chain-early", "pvs-dup2", "2026-11-02T06:00:00+00:00"),
+                                         note("n-late", "pvs-dup", "2026-11-07T00:00:00+00:00")])
+    # n-chain (dup2, 3 Nov) was written after dup2's merge finished; n-dup (dup, 2 Nov) before dup's.
+    assert {n["id"] for n in _view(db)["provider_visit_notes"]} == {"n-kept", "n-dup", "n-chain-early"}
 
 
 def test_a_run_with_no_barn_reaches_the_notes_with_no_barn(isolated_app_database):
