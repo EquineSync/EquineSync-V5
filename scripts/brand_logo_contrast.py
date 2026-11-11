@@ -1,0 +1,359 @@
+#!/usr/bin/env python3
+"""Measure the contrast of logo artwork against the background it is meant for.
+
+Modes:
+
+  hex   The WCAG 2.x contrast ratio of a foreground colour (optionally at an
+        opacity) on a background colour.
+
+          python scripts/brand_logo_contrast.py hex '#232734' '#FFFFFF'
+          python scripts/brand_logo_contrast.py hex '#B8AECF' '#FFFFFF' --alpha 0.65
+
+  file  Measure an SVG or PNG on a background colour.
+
+        An SVG is rendered 1024px on its long side with edge smoothing off
+        (shape-rendering="crispEdges"), so every pixel is either empty or one
+        drawn ink (or where see-through inks overlap, their mix) at its exact
+        colour and opacity. Every ink is measured, even one that matches the
+        background (it fails at 1.00:1). A file that draws its own tile behind
+        the mark marks that <rect> data-field="tile": the tile is taken out and
+        every ink is judged against the tile's colour, and must lie on it.
+        This is exact and is what contrast.json gates on. Limits: a shape
+        thinner than one pixel of the 1024px render can vanish; SVG blend
+        modes (mix-blend-mode) are not modelled, since the file is rendered on
+        transparent and laid on the background afterwards; live <text> is
+        smoothed even so (it fails, never passes, falsely), so outline text;
+        and only a marked tile counts as an underlay: an ink drawn over
+        another ink is judged against the background, not that ink.
+
+        A PNG has smoothed edges, which are indistinguishable from an ink drawn
+        at partial opacity, so PNG results are an estimate: near-identical
+        colours (within 16 levels) are one colour; within a colour each
+        opacity drawn steadily (a peak of 55% or more holding --peak-share of
+        that colour's pixels) is an ink; a colour with no steady opacity is
+        judged at its 90th-percentile opacity and marked "thin"; colours under
+        --min-share of the ink, and pixels under --ink-alpha, are left out.
+        Use it for size sweeps and spot checks, not as the gate.
+
+          python scripts/brand_logo_contrast.py file frontend/public/brand/mark-on-dark.svg '#2E3550'
+
+        With --manifest, measures every row of a JSON list of
+        {"file": ..., "background": ...} and prints a Markdown table.
+
+Exit status: 0 when every ratio reaches --min (default 3.0, compared before
+rounding; printed rounded down), 1 when one does not, 2 for bad input or a
+missing dependency. Needs Pillow; SVG files also need resvg-py.
+"""
+from __future__ import annotations
+
+import argparse
+import io
+import json
+import math
+import re
+import sys
+from collections import Counter
+from functools import lru_cache
+from pathlib import Path
+
+
+def parse_hex(value: str) -> tuple[int, int, int]:
+    text = value.strip().lstrip("#")
+    if len(text) == 3:
+        text = "".join(ch * 2 for ch in text)
+    if len(text) != 6:
+        raise ValueError(f"not a #RRGGBB colour: {value!r}")
+    return int(text[0:2], 16), int(text[2:4], 16), int(text[4:6], 16)
+
+
+def to_hex(rgb: tuple[int, int, int]) -> str:
+    return "#%02X%02X%02X" % rgb
+
+
+def relative_luminance(rgb: tuple[int, int, int]) -> float:
+    def channel(c: int) -> float:
+        s = c / 255
+        return s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (channel(c) for c in rgb)
+    return 0.2126 * r + 0.7152 * g + 0.0722 * b
+
+
+def contrast_ratio(a: tuple[int, int, int], b: tuple[int, int, int]) -> float:
+    la, lb = sorted((relative_luminance(a), relative_luminance(b)), reverse=True)
+    return (la + 0.05) / (lb + 0.05)
+
+
+def blend(fg: tuple[int, int, int], bg: tuple[int, int, int], alpha: float) -> tuple[int, int, int]:
+    return tuple(round(alpha * f + (1 - alpha) * b) for f, b in zip(fg, bg))  # type: ignore[return-value]
+
+
+def shown_ratio(ratio: float) -> str:
+    """Two decimals, rounded down, so a ratio below the minimum never prints as reaching it."""
+    return f"{math.floor(ratio * 100) / 100:.2f}"
+
+
+def measure_png(path: Path, background: tuple[int, int, int], *, ink_alpha: float = 0.15,
+                min_share: float = 0.005, peak_share: float = 0.10):
+    """Return one dict per ink: colour, opacity, the colour it shows on the
+    background, its share of ink pixels, its ratio (unrounded) and whether it
+    is "thin" (drawn at no steady opacity).
+
+    Meant for transparent artwork. In an opaque file (an app icon with its own
+    field) a smoothed edge is an opaque mix of ink and field, which cannot be
+    told apart from an ink drawn at partial opacity; compute those from their
+    colours with hex mode instead.
+    """
+    from PIL import Image  # imported here so hex mode needs no Pillow
+
+    image = Image.open(path).convert("RGBA")
+    floor = round(ink_alpha * 255)
+    data = image.tobytes()
+    by_colour: dict = {}
+    for i in range(0, len(data), 4):
+        a = data[i + 3]
+        if a >= floor:
+            by_colour.setdefault((data[i], data[i + 1], data[i + 2]), []).append(a)
+    colours: list = []  # [seed colour, alphas], most common colour first
+    for rgb, alphas in sorted(by_colour.items(), key=lambda kv: -len(kv[1])):
+        for colour in colours:
+            if sum(abs(x - y) for x, y in zip(rgb, colour[0])) <= 16:
+                colour[1].extend(alphas)
+                break
+        else:
+            colours.append([rgb, list(alphas)])
+    total = sum(len(c[1]) for c in colours)
+    results = []
+    for rgb, alphas in colours:
+        share = len(alphas) / total
+        if share < min_share:
+            continue
+        # Opacity peaks: 8-level bins holding at least peak_share of this colour's
+        # pixels; neighbouring peak bins are one peak.
+        bins: dict = {}
+        for a in alphas:
+            bins.setdefault(a // 8, []).append(a)
+        # A steady opacity is at least 55%: at or below half, small renders produce
+        # clusters of identical edge coverage (a line on a half-pixel boundary
+        # covers exactly 50%) that are not drawn inks.
+        peak_bins = sorted(k for k, v in bins.items()
+                           if k * 8 >= 144 and len(v) >= peak_share * len(alphas))
+        groups, current = [], []
+        for k in peak_bins:
+            if current and k != current[-1] + 1:
+                groups.append(current)
+                current = []
+            current.append(k)
+        if current:
+            groups.append(current)
+        drawn = []
+        for group in groups:
+            values = sorted(a for k in group for a in bins[k])
+            drawn.append((values[len(values) // 2] / 255, len(values) / total, False))
+        if not drawn:
+            values = sorted(alphas)
+            drawn.append((values[min(len(values) - 1, len(values) * 9 // 10)] / 255, share, True))
+        for opacity, ink_share, thin in drawn:
+            shown = blend(rgb, background, opacity)
+            results.append({
+                "colour": to_hex(rgb),
+                "opacity": round(opacity, 2),
+                "shown": to_hex(shown),
+                "share": round(ink_share, 3),
+                "ratio": contrast_ratio(shown, background),
+                "thin": thin,
+            })
+    return results
+
+
+SVG_RENDER_SIZE = 1024
+
+
+TILE = re.compile(r'<rect\b[^>]*\bdata-field="tile"[^>]*/>')
+
+
+@lru_cache(maxsize=16)
+def _crisp_rgba(text: str):
+    """RGBA bytes of an SVG rendered without edge smoothing, 1024px on its long side."""
+    import resvg_py
+    from PIL import Image
+
+    root = re.search(r"<svg\b[^>]*>", text)
+    view = re.search(r'viewBox="([^"]+)"', root.group(0)) if root else None
+    if not view:
+        raise ValueError("no <svg viewBox> to render")
+    _, _, vw, vh = (float(v) for v in view.group(1).replace(",", " ").split())
+    scale = SVG_RENDER_SIZE / max(vw, vh)
+    attrs = re.sub(r'\s(width|height|shape-rendering)="[^"]*"', "", root.group(0))
+    attrs = attrs.replace("<svg", f'<svg width="{round(vw * scale)}" height="{round(vh * scale)}" '
+                                  'shape-rendering="crispEdges"', 1)
+    png = bytes(resvg_py.svg_to_bytes(svg_string=text.replace(root.group(0), attrs, 1)))
+    return Image.open(io.BytesIO(png)).convert("RGBA")
+
+
+def split_tile(text: str):
+    """(artwork without its tile, tile colour, tile-only document) of an SVG, or (text, None, None).
+
+    A file that draws its own tile behind the mark (an app icon's field, the
+    lilac square) marks that one <rect> with data-field="tile" and a solid
+    #RRGGBB fill."""
+    tiles = TILE.findall(text)
+    if len(tiles) != text.count("data-field="):
+        raise ValueError('data-field is allowed only as data-field="tile" on one self-closing <rect>')
+    if not tiles:
+        return text, None, None
+    if len(tiles) > 1:
+        raise ValueError("more than one tile")
+    tile = tiles[0]
+    fill = re.search(r'\bfill="(#[0-9A-Fa-f]{6})"', tile)
+    if not fill or re.search(r"opacity|style=|filter|mask|clip", tile):
+        raise ValueError("the tile needs a solid #RRGGBB fill and no opacity, style, filter, mask or clip")
+    root = re.search(r"<svg\b[^>]*>", text).group(0)
+    return text.replace(tile, "", 1), parse_hex(fill.group(1)), root + tile + "</svg>"
+
+
+def _check_tile(text, art_image, tile_image, tile):
+    """Refuse a tile marker that does not describe what the file shows.
+
+    The tile drawn alone must be one solid colour, its declared fill, and must
+    lie under every ink; and the artwork laid over the tile must reproduce the
+    whole file (within rounding). That catches a tile hidden in <defs>, drawn
+    over the ink, recoloured by CSS, stroked, faded or moved by a group."""
+    from PIL import Image, ImageChops
+
+    colours = {c for _, c in tile_image.getcolors(maxcolors=1 << 24) if c[3]}
+    if colours != {tile + (255,)}:
+        raise ValueError("the tile does not render as its own solid fill")
+    if any(a and t != 255 for a, t in zip(art_image.tobytes()[3::4], tile_image.tobytes()[3::4])):
+        raise ValueError("ink outside its tile; it would be judged against the wrong colour")
+    composite = Image.alpha_composite(tile_image, art_image)
+    if max(high for _, high in ImageChops.difference(composite, _crisp_rgba(text)).getextrema()) > 2:
+        raise ValueError("the artwork over its tile does not reproduce the file; the tile is not what lies under the ink")
+
+
+def measure_svg(path: Path, background: tuple[int, int, int]):
+    """Every ink an SVG draws, exactly: one dict per distinct colour and opacity.
+
+    Inks are judged against the background, or, in a file that draws its own
+    tile, against that tile, with the tile itself taken out of the artwork
+    (so an ink in the tile's colour fails at 1:1). Every ink must then lie on
+    the tile."""
+    text = Path(path).read_text()
+    try:
+        art, tile, tile_doc = split_tile(text)
+        art_image = _crisp_rgba(art)
+        under = background
+        if tile is not None:
+            under = tile
+            _check_tile(text, art_image, _crisp_rgba(tile_doc), tile)
+    except ValueError as error:
+        raise ValueError(f"{path}: {error}") from None
+    data = art_image.tobytes()
+    pixels = Counter(data[i:i + 4] for i in range(0, len(data), 4))
+    inks = []
+    for (r, g, b, a), count in pixels.items():
+        if a == 0:
+            continue
+        shown = blend((r, g, b), under, a / 255)
+        inks.append({"colour": to_hex((r, g, b)), "opacity": round(a / 255, 2), "shown": to_hex(shown),
+                     "count": count, "ratio": contrast_ratio(shown, under), "thin": False, "on": to_hex(under)})
+    total = sum(i["count"] for i in inks)
+    for ink in inks:
+        ink["share"] = round(ink.pop("count") / total, 3) if total else 0
+    return sorted(inks, key=lambda i: -i["share"])
+
+
+def measure_file(path: Path, background, args):
+    if path.suffix.lower() == ".svg":
+        return measure_svg(path, background)
+    return measure_png(path, background, ink_alpha=args.ink_alpha, min_share=args.min_share,
+                       peak_share=args.peak_share)
+
+
+def _cmd_hex(args) -> int:
+    if not 0 <= args.alpha <= 1:
+        raise ValueError(f"--alpha must be between 0 and 1, not {args.alpha}")
+    fg, bg = parse_hex(args.foreground), parse_hex(args.background)
+    shown = blend(fg, bg, args.alpha) if args.alpha < 1 else fg
+    ratio = contrast_ratio(shown, bg)
+    print(f"{to_hex(fg)} at {args.alpha:.2f} on {to_hex(bg)} shows as {to_hex(shown)}: {shown_ratio(ratio)}:1")
+    return 0 if ratio >= args.min else 1
+
+
+def _cmd_png(args) -> int:
+    rows = []
+    if args.manifest:
+        manifest = Path(args.manifest)
+        for row in json.loads(manifest.read_text()):
+            rows.append((manifest.parent / row["file"], row["background"]))
+    else:
+        if not args.file or not args.background:
+            raise ValueError("file mode needs FILE and BACKGROUND, or --manifest")
+        rows.append((Path(args.file), args.background))
+
+    failed = False
+    if args.manifest:
+        print("| File | Background | Inks (ratio) | Lowest |")
+        print("|---|---|---|---|")
+    for path, bg_hex in rows:
+        inks = measure_file(path, parse_hex(bg_hex), args)
+        on = inks[0].get("on", to_hex(parse_hex(bg_hex))) if inks else bg_hex
+        where = f"`{bg_hex}`" if on == to_hex(parse_hex(bg_hex)) else f"`{bg_hex}`, its tile `{on}`"
+        if not inks:
+            raise ValueError(f"{path}: no ink found")
+        lowest = min(g["ratio"] for g in inks)
+        failed |= lowest < args.min
+        verdict = "" if lowest >= args.min else ", fails"
+        if args.manifest:
+            def label(g):
+                return (g["colour"] + (f"@{g['opacity']:.0%}" if g["opacity"] < 0.995 else "")
+                        + (" thin" if g["thin"] else "") + f" ({shown_ratio(g['ratio'])})")
+            main_inks = [g for g in inks if g["share"] >= 0.01] or inks[:1]
+            listed = ", ".join(label(g) for g in main_inks)
+            rest = [g for g in inks if g not in main_inks]
+            if rest:
+                listed += f", {len(rest)} more under 1% each (lowest {shown_ratio(min(g['ratio'] for g in rest))})"
+            name = path.relative_to(Path(args.manifest).parent)
+            print(f"| `{name}` | {where} | {listed} | **{shown_ratio(lowest)}:1{verdict}** |")
+        else:
+            for g in inks:
+                print(f"{g['colour']} at {g['opacity']:.2f}{' (thin)' if g['thin'] else ''} shows {g['shown']} "
+                      f"({g['share']:.1%} of ink): {shown_ratio(g['ratio'])}:1")
+            print(f"lowest: {shown_ratio(lowest)}:1 on {where.replace('`', '')}{verdict}")
+    return 1 if failed else 0
+
+
+def main(argv=None) -> int:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--min", type=float, default=3.0, help="lowest acceptable ratio (default 3.0)")
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="mode", required=True)
+
+    p_hex = sub.add_parser("hex", parents=[common], help="ratio of two colours")
+    p_hex.add_argument("foreground")
+    p_hex.add_argument("background")
+    p_hex.add_argument("--alpha", type=float, default=1.0, help="foreground opacity, 0-1")
+    p_hex.set_defaults(func=_cmd_hex)
+
+    p_png = sub.add_parser("file", aliases=["png"], parents=[common], help="inks of an SVG or PNG on a background")
+    p_png.add_argument("file", nargs="?")
+    p_png.add_argument("background", nargs="?")
+    p_png.add_argument("--manifest", help="JSON list of {file, background}, paths relative to it")
+    p_png.add_argument("--min-share", type=float, default=0.005,
+                       help="smallest share of ink pixels a colour needs to be measured (default 0.005)")
+    p_png.add_argument("--peak-share", type=float, default=0.10,
+                       help="share of a colour's pixels an opacity needs to count as drawn (default 0.10)")
+    p_png.add_argument("--ink-alpha", type=float, default=0.15,
+                       help="lowest opacity that counts as ink, 0-1 (default 0.15)")
+    p_png.set_defaults(func=_cmd_png)
+
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except (ValueError, OSError, KeyError, ImportError) as error:
+        print(f"error: {error}", file=sys.stderr)
+        return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

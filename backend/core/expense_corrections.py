@@ -42,7 +42,6 @@ from fastapi import HTTPException
 
 ORIGINAL_FIELDS = ("vendor", "category", "amount", "currency", "spent_at", "receipt_url", "notes")
 MAX_REASON = 500
-REPORT_COLUMNS = ("original_amount_cents", "original_currency", "original_basis", "correction_count")
 
 
 def _changed(before: Dict[str, Any], after: Dict[str, Any]) -> list:

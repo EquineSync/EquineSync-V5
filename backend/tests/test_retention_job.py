@@ -725,3 +725,72 @@ def test_the_dose_status_pattern_strips_exactly_what_python_strips():
         if ch.isspace():
             assert _re.fullmatch(retention._STRIP_WHITESPACE, ch * 2), hex(code)
     assert "\\s" not in retention.DOSE_STATUS_PATTERN
+
+
+# FF-31-R011: a purge never counts the local stub's pretend delete as a real one.
+
+def _stub_store(monkeypatch):
+    import storage as _storage
+    stub = _storage.LocalDevStorage()
+    monkeypatch.setattr("storage.get_provider", lambda: stub)
+    return stub
+
+
+@pytest.mark.parametrize("env", [{"STORAGE_PROVIDER": "r2"}, {"STORAGE_PROVIDER": "s3"},
+                                 {"STORAGE_PROVIDER": "s3_compatible"},
+                                 {"APP_ENV": "production"}, {"APP_ENV": "prod"}, {"APP_ENV": "staging"}])
+def test_with_apply_on_and_the_stub_standing_in_no_row_is_purged_and_a_failure_is_counted(monkeypatch, env):
+    _stub_store(monkeypatch)
+    monkeypatch.delenv("STORAGE_PROVIDER", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    for run in (_run(db, apply=False), _run(db, apply=True, actor=SUPER)):
+        docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["health_documents"]
+        assert (docs["purged"], docs["objects_deleted"], docs["object_failures"]) == (0, 0, 1)
+    assert "hd-old" in _ids(db, "health_documents")
+    # A row with no object is not at risk and still goes.
+    assert "ou-old" not in _ids(db, "owner_updates")
+
+
+@pytest.mark.parametrize("app_env", ["production", "staging"])
+def test_a_configured_real_store_in_a_deployed_environment_still_purges(monkeypatch, storage, app_env):
+    monkeypatch.setenv("STORAGE_PROVIDER", "r2")
+    monkeypatch.setenv("APP_ENV", app_env)
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    run = _run(db, apply=True, actor=SUPER)
+    docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["health_documents"]
+    assert (docs["purged"], docs["objects_deleted"], docs["object_failures"]) == (1, 1, 0)
+    assert "hd-old" not in _ids(db, "health_documents") and storage.deleted == ["barn-1/doc/old.pdf"]
+
+
+def test_plain_local_development_on_the_stub_still_purges(monkeypatch):
+    _stub_store(monkeypatch)
+    monkeypatch.delenv("STORAGE_PROVIDER", raising=False)
+    monkeypatch.setenv("APP_ENV", "development")
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    run = _run(db, apply=True, actor=SUPER)
+    docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["health_documents"]
+    assert (docs["purged"], docs["objects_deleted"], docs["object_failures"]) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("collection,field", [("provider_documents", "provider_user_id"),
+                                              ("horse_documents", "archived_by"),
+                                              ("health_documents", "uploader_user_id")])
+def test_a_user_hold_covers_a_providers_documents_an_uploaders_files_and_what_they_archived(monkeypatch, storage,
+                                                                                           collection, field):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.seed(collection, [{"id": "doc-held", "barn_id": "barn-1", field: "u-held", "archived_at": _ago(40),
+                          "storage_key": "barn-1/doc/held.pdf"},
+                         {"id": "doc-free", "barn_id": "barn-1", field: "u-other", "archived_at": _ago(40),
+                          "storage_key": "barn-1/doc/free.pdf"}])
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-60", reason="Provider dispute",
+                                           scope={"user_id": "u-held"}, placed_by=PLATFORM))
+    run = _run(db, apply=True, actor=SUPER)
+    stats = run["phases"]["soft_delete_recovery_expired"]["collections"][collection]
+    assert stats["held"] == 1 and stats["purged"] == 1
+    assert _ids(db, collection) == ["doc-held"] and storage.deleted == ["barn-1/doc/free.pdf"]

@@ -602,7 +602,6 @@ MODULES: Dict[str, Dict[str, Any]] = {
             {"key": "suggestion_type", "label": "Type", "type": SELECT, "options": ["care_summary", "health_risk", "schedule_reminder", "owner_update", "billing_recommendation"]},
             {"key": "subject", "label": "Subject", "type": TEXT, "required": True},
             {"key": "summary", "label": "Summary", "type": TEXTAREA, "required": True},
-            {"key": "confidence", "label": "Confidence", "type": NUMBER},
             {"key": "status", "label": "Status", "type": SELECT, "options": ["draft", "reviewed", "approved", "dismissed"]},
         ],
         ["AI-generated care summaries", "Health-risk alerts", "Natural-language reporting"],
@@ -3714,7 +3713,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         "/reports/export",
         dependencies=[Depends(require_capability("reporting:read", get_current_user))],
     )
-    async def export_report(body: ReportExportIn, response: Response, user=Depends(get_current_user)):
+    async def export_report(body: ReportExportIn, request: Request, response: Response, user=Depends(get_current_user)):
         response.headers["Cache-Control"] = "no-store, private"  # FF-31-R006: an export is never cached
         require_permission(user, "reporting:read")
         export_format = (body.format or "xlsx").lower()
@@ -3736,8 +3735,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         # most recently updated records per source, filtered those, and still
         # said "ready", so matching older records vanished without notice.
         from core import report_selection as selection
+        from core import report_exports as rx
         until = selection.deadline()
-        from core.expense_corrections import REPORT_COLUMNS, report_fields as expense_report_fields
         rows: List[Dict[str, Any]] = []
         sources: List[Dict[str, Any]] = []
         for mod in selected:
@@ -3748,9 +3747,16 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 return automation_access.project(user, batch) if mod["key"] == automation_access.MODULE else batch
             records, covered = await selection.select_records(
                 db[mod["collection"]], query, "updated_at",
-                lambda raw: _matches_report_filters(raw, body.filters), project, until=until)
+                # Filters see only what the report releases (core/report_exports.report_view).
+                lambda raw, mod=mod: _matches_report_filters(rx.report_view(mod["collection"], raw), body.filters),
+                project, until=until)
             sources.append({"module_key": mod["key"], "coverage": covered})
+            # FF-37 export fences: the same fields the file exports release (core/report_exports.ALLOWED_FIELDS),
+            # with secrets and provider account ids dropped at any depth. A fenced (health or financial) source
+            # names no account in created_by / updated_by either: those are not on its screens.
+            fenced = mod["collection"] in rx.ALLOWED_FIELDS
             for record in records:
+                data = record.get("data") if isinstance(record.get("data"), dict) else {}
                 rows.append({
                     "module_key": mod["key"],
                     "module_label": mod["label"],
@@ -3758,10 +3764,12 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "id": record.get("id"),
                     "created_at": record.get("created_at"),
                     "updated_at": record.get("updated_at"),
-                    "created_by": record.get("created_by"),
-                    "updated_by": record.get("updated_by"),
-                    "data": record.get("data") or {},
-                    **(expense_report_fields(record) if mod["key"] == "expenses" else {}),  # FF-36-R005
+                    "created_by": None if fenced else record.get("created_by"),
+                    "updated_by": None if fenced else record.get("updated_by"),
+                    # FF-36-R005: a fenced source's server-only fields (an expense's kept original and corrections)
+                    # are released through the same field list as the file exports, never from typed data.
+                    "data": rx.fence_fields(mod["collection"], rx.sanitize_value(
+                        rx.with_server_fields(mod["collection"], record, data))),
                 })
         complete = all(source["coverage"]["exhaustive"] for source in sources)
 
@@ -3782,9 +3790,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "generated_at": _now_iso(),
             "module_keys": [mod["key"] for mod in selected],
             "filters": body.filters,
-            "columns": ["module_key", "module_label", "collection", "id", "created_at", "updated_at", "created_by", "updated_by", "data",
-                        # FF-36-R005: shown only when an exported expense was corrected
-                        *(REPORT_COLUMNS if any("correction_count" in row for row in rows) else ())],
+            "columns": ["module_key", "module_label", "collection", "id", "created_at", "updated_at", "created_by", "updated_by", "data"],
             "row_count": len(rows),
             "rows": rows,
             "message": "Use this manifest for spreadsheet/PDF generation; no third-party export service is required to preview the data."
@@ -3792,9 +3798,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                        f"Partial: a source matched more than {selection.CAP} records, so only the {selection.CAP} most "
                        "recently updated matches from it are included. Narrow the filters for a complete export.",
         }
+        async def check():
+            # FF-37-R001: the account, facility, role and grants are read again, uncached, before the rows leave, as the
+            # native file export's release does (routes/report_exports.py). Access that changed while the sources were
+            # read stops the export; the entry check alone would let it through.
+            fresh = await selection.current_actor(get_current_user, request, user, until=until, db=db)
+            require_permission(fresh, "reporting:read")
+            for mod in selected:
+                _require_module_permission(fresh, mod)
+            return fresh
+        fresh = await check()
         await write_audit(
             action="report_export_requested",
-            user=user,
+            user=fresh,
             collection=BACKLOG_AUDIT_COLLECTION,
             metadata={
                 "format": export_format,
@@ -3804,6 +3820,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "filename": filename,
             },
         )
+        await check()  # After the last awaited write, before release.
         return manifest
 
     from core import onboarding_commands as commands

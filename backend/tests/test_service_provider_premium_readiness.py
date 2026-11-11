@@ -475,6 +475,7 @@ class _CenterDB:
         self.vet_records = _Coll([{"id": "vr-1", "horse_id": "horse-1", "barn_id": "barn-1", "date": "2026-09-01"}])
         self.farrier_history = _Coll()
         self.provider_visit_notes = _Coll()
+        self.horse_merge_runs = _Coll()   # the operating center reads merged-away profiles' notes
 
 
 def _center_client(user: Dict[str, Any], db: _CenterDB) -> TestClient:

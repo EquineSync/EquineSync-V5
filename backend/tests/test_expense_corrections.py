@@ -7,7 +7,10 @@ CSV export and report exports). Real app and MongoDB.
 """
 from __future__ import annotations
 
+import html
+import io
 import uuid
+import zipfile
 from datetime import datetime, timezone
 
 import pytest
@@ -309,18 +312,60 @@ def test_an_expense_never_edited_before_the_log_keeps_its_entry_as_entered(clien
 
 # ---------------- the report export shows the original too ----------------
 
-def test_the_report_export_carries_the_original_only_when_something_was_corrected(client, barn, on):
+def _text(response):
+    """Everything a released export says, as text: JSON, or every part of an XLSX."""
+    body = response.content
+    if body[:2] == b"PK":
+        archive = zipfile.ZipFile(io.BytesIO(body))
+        return html.unescape("\n".join(archive.read(n).decode("utf-8") for n in archive.namelist()))
+    return body.decode("utf-8")
+
+
+def test_the_legacy_report_manifest_carries_the_kept_original_and_why_but_no_account(client, barn, on):
     db, people = barn
     plain = _create(client, people["manager"], vendor="Plain")
+    made = _create(client, people["owner"])
+    _patch(client, people["manager"], made["id"], {"amount": 30}, "Receipt said 30")
     body = {"name": "Expenses", "module_keys": ["expenses"], "format": "xlsx"}
-    first = client.post("/api/reports/export", headers=people["manager"], json=body)
-    assert first.status_code == 200, first.text
-    assert "correction_count" not in first.json()["columns"]
-    assert not any("correction_count" in row for row in first.json()["rows"])
-    made = _create(client, people["manager"])
-    _patch(client, people["manager"], made["id"], {"amount": 30}, "typo")
-    second = client.post("/api/reports/export", headers=people["manager"], json=body).json()
-    assert second["columns"][-4:] == ["original_amount_cents", "original_currency", "original_basis", "correction_count"]
-    row = next(r for r in second["rows"] if r["id"] == made["id"])
-    assert row["data"]["amount"] == 30 and row["original_amount_cents"] == 2500 and row["correction_count"] == 1
-    assert "correction_count" not in next(r for r in second["rows"] if r["id"] == plain["id"])
+    response = client.post("/api/reports/export", headers=people["manager"], json=body)
+    assert response.status_code == 200, response.text
+    rows = {row["id"]: row for row in response.json()["rows"]}
+    data = rows[made["id"]]["data"]
+    assert data["amount"] == 30 and data["original"]["amount"] == 25 and data["original"]["basis"] == "as_entered"
+    assert [c["reason"] for c in data["corrections"]] == ["Receipt said 30"]
+    assert "original" not in rows[plain["id"]]["data"] and "corrections" not in rows[plain["id"]]["data"]
+    text = response.text
+    assert "exp_owner" not in text and "exp_manager" not in text and "recorded_by" not in text
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/api/reports/families/finance/export", {"format": "manifest"}),
+    ("/api/reports/export/file", {"name": "R", "module_keys": ["expenses"], "format": "xlsx"}),
+])
+def test_the_file_exports_carry_the_kept_original_and_why_but_no_account(client, barn, on, path, body):
+    db, people = barn
+    made = _create(client, people["owner"], vendor="Kept original vendor")
+    _patch(client, people["manager"], made["id"], {"amount": 30, "vendor": "Corrected vendor"}, "Receipt said 30")
+    response = client.post(path, headers=people["manager"], json=body)
+    assert response.status_code == 200, response.text
+    text = _text(response)
+    assert "Kept original vendor" in text and "Corrected vendor" in text and "Receipt said 30" in text
+    assert "as_entered" in text
+    assert "exp_owner" not in text and "exp_manager" not in text and "recorded_by" not in text
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/api/reports/export", {"name": "R", "module_keys": ["expenses"], "format": "xlsx"}),
+    ("/api/reports/families/finance/export", {"format": "manifest"}),
+    ("/api/reports/export/file", {"name": "R", "module_keys": ["expenses"], "format": "xlsx"}),
+])
+def test_an_original_typed_into_data_never_passes_as_the_kept_one(client, barn, path, body, monkeypatch):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    made = _create(client, people["manager"], original={"amount": 999, "vendor": "FORGED-ORIGINAL"},
+                   corrections=[{"reason": "FORGED-REASON"}], review_status="reviewed")
+    assert _stored(db, made["id"])["data"]["original"]["vendor"] == "FORGED-ORIGINAL"   # stored as typed data only
+    response = client.post(path, headers=people["manager"], json=body)
+    assert response.status_code == 200, response.text
+    text = _text(response)
+    assert "FORGED-ORIGINAL" not in text and "FORGED-REASON" not in text
