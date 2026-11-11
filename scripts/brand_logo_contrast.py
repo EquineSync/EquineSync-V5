@@ -11,10 +11,12 @@ Two modes:
 
   png  Composite a transparent PNG onto a background colour and measure every
        ink colour the artwork actually uses. Pixels under --ink-alpha opacity
-       (edge smoothing, soft glow) are left out, and a colour counts only when
-       it covers at least --min-share of the ink pixels. Each colour is judged
-       at its median opacity and reported with the colour it shows on the
-       background; the lowest ratio is the file's result.
+       (edge smoothing, soft glow) are left out. Near-identical colours (within
+       16 levels in total, from rounding) are one ink, and an ink counts only when it covers at least
+       --min-share of the ink pixels. Each ink is judged at the opacity it is
+       drawn at (its 90th-percentile opacity, so smoothed edges do not count)
+       and reported with the colour it shows on the background; the lowest
+       ratio is the file's result.
 
          python scripts/brand_logo_contrast.py png frontend/public/brand/x.png '#FFFFFF'
 
@@ -64,13 +66,18 @@ def blend(fg: tuple[int, int, int], bg: tuple[int, int, int], alpha: float) -> t
 
 
 def measure_png(path: Path, background: tuple[int, int, int], *, ink_alpha: float = 0.5, min_share: float = 0.02):
-    """Return one dict per ink colour: colour, median and 10th-percentile opacity,
-    the colour it shows on the background, its share of ink pixels and its ratio.
+    """Return one dict per ink: colour, drawn opacity (90th percentile) and median
+    opacity, the colour it shows on the background, its share of ink pixels and
+    its ratio (``ratio_median`` at the median opacity, for information).
 
     Pixels below ``ink_alpha`` opacity are edge smoothing or a soft glow, not
-    ink, and are ignored. A colour drawn at partial opacity (the mark's circuit
-    lines) is judged at its median opacity; ``ratio_p10`` shows its weaker
-    pixels too.
+    ink, and are ignored. Colours within 16 levels (summed over the channels)
+    of a more common colour are counted as that ink.
+
+    Meant for transparent artwork. In an opaque file (an app icon with its own
+    field) a smoothed edge is an opaque mix of ink and field, which cannot be
+    told apart from an ink drawn at partial opacity; compute those from their
+    colours with hex mode instead.
     """
     from PIL import Image  # imported here so hex mode needs no Pillow
 
@@ -80,24 +87,32 @@ def measure_png(path: Path, background: tuple[int, int, int], *, ink_alpha: floa
     for r, g, b, a in image.getdata():
         if a >= floor:
             by_colour.setdefault((r, g, b), []).append(a)
-    total = sum(len(v) for v in by_colour.values())
-    results = []
+    inks: list = []  # [seed colour, alphas], most common colour first
     for rgb, alphas in sorted(by_colour.items(), key=lambda kv: -len(kv[1])):
+        for ink in inks:
+            if sum(abs(a - b) for a, b in zip(rgb, ink[0])) <= 16:
+                ink[1].extend(alphas)
+                break
+        else:
+            inks.append([rgb, list(alphas)])
+    total = sum(len(ink[1]) for ink in inks)
+    results = []
+    for rgb, alphas in inks:
         share = len(alphas) / total
         if share < min_share:
             continue
         alphas.sort()
+        drawn = alphas[min(len(alphas) - 1, len(alphas) * 9 // 10)] / 255
         median = alphas[len(alphas) // 2] / 255
-        p10 = alphas[len(alphas) // 10] / 255
-        shown = blend(rgb, background, median)
+        shown = blend(rgb, background, drawn)
         results.append({
             "colour": to_hex(rgb),
-            "opacity": round(median, 2),
-            "opacity_p10": round(p10, 2),
+            "opacity": round(drawn, 2),
+            "opacity_median": round(median, 2),
             "shown": to_hex(shown),
             "share": round(share, 3),
             "ratio": round(contrast_ratio(shown, background), 2),
-            "ratio_p10": round(contrast_ratio(blend(rgb, background, p10), background), 2),
+            "ratio_median": round(contrast_ratio(blend(rgb, background, median), background), 2),
         })
     return results
 
@@ -141,7 +156,7 @@ def _cmd_png(args) -> int:
             for g in groups:
                 print(f"{g['colour']} at {g['opacity']:.2f} shows {g['shown']} "
                       f"({g['share']:.1%} of ink): {g['ratio']:.2f}:1 "
-                      f"(weakest tenth at {g['opacity_p10']:.2f}: {g['ratio_p10']:.2f}:1)")
+                      f"(at its median opacity {g['opacity_median']:.2f}: {g['ratio_median']:.2f}:1)")
             print(f"lowest: {lowest:.2f}:1 on {bg_hex}")
     return 1 if failed else 0
 
