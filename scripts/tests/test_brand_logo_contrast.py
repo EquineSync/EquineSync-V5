@@ -177,16 +177,15 @@ class SvgContrastTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(main(["file", str(path), "#2E3550"]), 1)
 
-    def test_a_declared_field_is_not_ink(self):
+    def test_a_tile_is_not_ink_and_inks_are_judged_on_it(self):
         with tempfile.TemporaryDirectory() as folder:
-            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="100" fill="#232734"/>'
+            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="100" fill="#232734" data-field="tile"/>'
                                           '<circle cx="50" cy="50" r="20" fill="#F7F8FA"/>')
-            inks = measure_svg(path, parse_hex("#232734"), field=parse_hex("#232734"))
-        self.assertEqual([g["colour"] for g in inks], ["#F7F8FA"])
+            inks = measure_svg(path, parse_hex("#232734"))
+        self.assertEqual([(g["colour"], g["on"]) for g in inks], [("#F7F8FA", "#232734")])
         self.assertAlmostEqual(inks[0]["ratio"], 14.00, places=2)
 
     def test_an_ink_matching_the_background_fails(self):
-        # Without a declared field, a shape drawn in the background colour is an invisible ink.
         with tempfile.TemporaryDirectory() as folder:
             path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="60" fill="#FFFFFF"/>'
                                           '<rect x="0" y="70" width="100" height="20" fill="#232734"/>')
@@ -195,29 +194,38 @@ class SvgContrastTests(unittest.TestCase):
                 self.assertEqual(main(["file", str(path), "#232734"]), 1)
         self.assertAlmostEqual(min(g["ratio"] for g in inks), 1.0, places=2)
 
-    def test_a_field_hides_only_its_fully_opaque_pixels(self):
-        # The field colour drawn at partial opacity is still ink, and still fails.
+    def test_an_ink_in_the_tile_colour_fails(self):
+        # Lilac bars on a lilac tile are invisible: the tile goes, the bars stay and fail.
         with tempfile.TemporaryDirectory() as folder:
-            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="60" fill="#232734"/>'
-                                          '<rect x="0" y="70" width="100" height="20" fill="#232734" fill-opacity="0.5"/>')
-            inks = measure_svg(path, parse_hex("#232734"), field=parse_hex("#232734"))
-        # (The renderer stores colour premultiplied, so a 50% ink can read back a level off.)
-        self.assertEqual([g["opacity"] for g in inks], [0.5])
-        self.assertLess(inks[0]["ratio"], 1.05)
+            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="100" fill="#B8AECF" data-field="tile"/>'
+                                          '<circle cx="50" cy="30" r="15" fill="#232734"/>'
+                                          '<rect x="10" y="60" width="80" height="10" fill="#B8AECF"/>')
+            inks = measure_svg(path, parse_hex("#B8AECF"))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", str(path), "#B8AECF"]), 1)
+        self.assertAlmostEqual(min(g["ratio"] for g in inks), 1.0, places=2)
 
-    def test_manifest_field_is_read(self):
+    def test_inks_are_judged_on_the_tile_not_the_page(self):
+        # #6E5A99 on white is 5.85:1, but it sits on a #5E4A89 tile: 1.27:1.
         with tempfile.TemporaryDirectory() as folder:
-            self.write_svg(folder, '<rect x="0" y="0" width="100" height="100" fill="#B8AECF"/>'
-                                   '<circle cx="50" cy="50" r="20" fill="#232734"/>', name="tile.svg")
-            manifest = Path(folder) / "m.json"
-            rows = [{"file": "tile.svg", "background": "#B8AECF"}]
-            manifest.write_text(json.dumps(rows))
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(main(["file", "--manifest", str(manifest)]), 1)
-            rows[0]["field"] = "#B8AECF"
-            manifest.write_text(json.dumps(rows))
-            with redirect_stdout(io.StringIO()):
-                self.assertEqual(main(["file", "--manifest", str(manifest)]), 0)
+            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="100" fill="#5E4A89" data-field="tile"/>'
+                                          '<circle cx="50" cy="50" r="20" fill="#6E5A99"/>')
+            inks = measure_svg(path, parse_hex("#FFFFFF"))
+        self.assertAlmostEqual(inks[0]["ratio"], 1.27, places=2)
+
+    def test_ink_off_the_tile_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, '<rect x="0" y="0" width="50" height="100" fill="#232734" data-field="tile"/>'
+                                          '<rect x="40" y="40" width="40" height="20" fill="#F7F8FA"/>')
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["file", str(path), "#232734"]), 2)
+
+    def test_a_tile_must_be_one_solid_rect(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, '<circle cx="50" cy="50" r="50" fill="#232734" data-field="tile"/>'
+                                          '<circle cx="50" cy="50" r="20" fill="#F7F8FA"/>')
+            with redirect_stderr(io.StringIO()):
+                self.assertEqual(main(["file", str(path), "#232734"]), 2)
 
     def test_edges_are_not_smoothed(self):
         # A circle has curved edges; rendered crisp it is exactly one colour.

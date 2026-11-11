@@ -279,7 +279,7 @@ def svg_doc(paths, box, *, pad=0.0, background=None, width=None, height=None, ro
     body = []
     if background:
         body.append(f'<rect x="{x0:.3f}" y="{y0:.3f}" width="{w:.3f}" height="{h:.3f}" '
-                    f'rx="{rounded * w:.3f}" fill="{background}"/>')
+                    f'rx="{rounded * w:.3f}" fill="{background}" data-field="tile"/>')
     body.append(extra)
     for p in paths:
         d, fill, opacity, tf = p[:4]
@@ -386,16 +386,16 @@ def build(_args) -> int:
     tagline = Typeface(TAGLINE_FONT, 500)
     written, manifest = [], []
 
-    def save_svg(rel, text, backgrounds=(), field=None):
+    def save_svg(rel, text, backgrounds=()):
         path = BRAND / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         written.append(rel)
         # contrast.json gates on the vectors. Every PNG is rendered from the same paths and
         # colours (some with padding, a thicker favicon stroke or the medallion's geometry).
-        # "field" names a tile the file draws behind its mark: the only pixels not judged.
+        # A file with its own tile (data-field="tile") is judged against that tile.
         for bg in backgrounds:
-            manifest.append({"file": rel, "background": bg, **({"field": field} if field else {})})
+            manifest.append({"file": rel, "background": bg})
 
     def save_png(rel, svg):
         path = BRAND / rel
@@ -428,7 +428,7 @@ def build(_args) -> int:
     side = max(box[2] - box[0], box[3] - box[1]) + 2 * pad
     cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     square = (cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2)
-    save_svg("mark-on-lilac.svg", svg_doc(paths, square, background=LILAC), [LILAC], field=LILAC)
+    save_svg("mark-on-lilac.svg", svg_doc(paths, square, background=LILAC), [LILAC])
     save_png("png/mark-on-lilac-512.png", svg_doc(paths, square, background=LILAC, width=512, height=512))
 
     # Email: the compact lockup at 2x of 220px wide, and the mark alone at 2x of 42px square.
@@ -445,7 +445,7 @@ def build(_args) -> int:
     save_png("email/mark-email-84.png", svg_doc(paths, sq, width=84, height=84))
 
     # App icons.
-    save_svg("app-icons/medallion.svg", medallion(vb, layers, 1024), [GRAPHITE], field=GRAPHITE)
+    save_svg("app-icons/medallion.svg", medallion(vb, layers, 1024), [GRAPHITE])
     for px in (1024, 512, 192, 180):
         name = {1024: "medallion-1024", 512: "icon-512", 192: "icon-192", 180: "apple-touch-icon-180"}[px]
         save_png(f"app-icons/{name}.png", medallion(vb, layers, px))
@@ -467,7 +467,7 @@ def build(_args) -> int:
                               extra_stroke=stroke_px / k, circuits=False)
         svg = svg_doc(paths, (0, 0, px, px), background=GRAPHITE, width=px, height=px, rounded=0.22)
         if px == 48:
-            save_svg("app-icons/favicon.svg", svg, [GRAPHITE], field=GRAPHITE)
+            save_svg("app-icons/favicon.svg", svg, [GRAPHITE])
         save_png(f"app-icons/favicon-{px}.png", svg)
         icons[px] = render(svg)
     ico = BRAND / "app-icons/favicon.ico"

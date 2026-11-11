@@ -110,15 +110,21 @@ separate step.
 | Mark, on-dark | The horse **42 device pixels tall** (an image 63px tall, clear space included) | Use a mono version |
 | Mark, on-light | The horse **27 device pixels tall** (an image 41px tall) | Use a mono version |
 | Mark, mono, and the one-colour email horse | The horse 20 device pixels tall; 8mm in print | Use the favicon files |
-| Horizontal lockup | On-dark 340px wide, on-light 220px (the horse is 0.124 of the width); mono 180px, where the wordmark reaches 24px | Use the mark alone |
-| Stacked lockup | 200px wide, where the tagline reaches 14px | Use the horizontal lockup |
+| Horizontal lockup | Artwork cropped tight (the SVGs): on-dark 340px wide, on-light 220px (the horse is 0.124 of the width), mono 180px (where the wordmark reaches 24px). With clear space (the `png/*-1200w.png` files): 360, 232 and 191px | Use the mark alone |
+| Stacked lockup | 200px wide cropped tight, 254px with clear space: where the tagline reaches 14px | Use the horizontal lockup |
 | Wordmark | 24px type size (the brand guide's compact wordmark) | Use the mark alone |
 
-These floors are measured by `python scripts/build_brand_logo_set.py check-sizes`.
+The horse floors are measured by `python scripts/build_brand_logo_set.py check-sizes`; the
+type floors (24px wordmark, 14px tagline) are the brand guide's minimums, not measured here.
 - **How it measures:** it renders each version's horse at every whole-pixel height from 20
-  to 64px, each at 64 sub-pixel offsets (an 8 × 8 grid). A logo placed by CSS or inside an
-  SVG can land anywhere on the pixel grid, so the offsets matter. Each floor is the smallest
-  height from which every ink holds 3:1 at every offset (on-dark dips to 2.95:1 at 41px).
+  to 64px, each at 64 sub-pixel offsets (an 8 × 8 grid), and measures it with the PNG
+  estimate described under "Contrast". A logo placed by CSS or inside an SVG can land
+  anywhere on the pixel grid, so the offsets matter. Each floor is the smallest height from
+  which every ink holds 3:1 at every offset (on-dark dips to 2.95:1 at 41px).
+- **What "holds" means at the floor:** a smoothed line has no single opacity, so the
+  estimate judges it at its strongest tenth (the 90th-percentile opacity). At the on-dark
+  floor the circuit lines' core reaches 3:1 while their smoothed edges fall below it; the
+  larger the mark, the more of each line is core.
 - **Why the floor exists:** below it the lines are thinner than a pixel and the circuit
   lines blend into the background. With the horse 24px tall, the worst offset shows the
   on-dark circuits at 2.37:1 and the on-light ones at 2.58:1.
@@ -129,7 +135,7 @@ These floors are measured by `python scripts/build_brand_logo_set.py check-sizes
 "Device pixels" means physical pixels:
 - `mark-*-36.png` holds a 24px horse, so the on-dark and on-light 36px files fall short at
   1×. Their `@2x` and `@3x` (48 and 72 device pixels) pass.
-- The 64px files (a 43px horse) pass at every density.
+- The 64px files (a 42.7px horse) pass at every density.
 - Where the mark has to be 36px or smaller on a low-density screen, use
   `mark-mono-dark-36.png` or `mark-mono-white-36.png`.
 - The app's current 36px sidebar artwork has the same limit.
@@ -186,14 +192,19 @@ at 3.37:1. At sizes below the minimums above, thin lines read lighter than these
 **Method.** `scripts/brand_logo_contrast.py` measures the vector files, because every PNG
 here is rendered from the same paths and colours:
 - **Rendering:** each SVG is drawn 1024px on its long side with edge smoothing switched off.
-  Every pixel is then either empty or one drawn ink, at its exact colour and opacity. With
-  smoothing on, a smoothed edge can't be told apart from a line drawn at partial opacity.
+  Every pixel is then either empty or one drawn ink (where see-through inks overlap, their
+  mix), at its exact colour and opacity. With smoothing on, a smoothed edge can't be told
+  apart from a line drawn at partial opacity.
 - **What counts as ink:** every distinct ink is measured, however few pixels it covers,
-  including one that matches the background (it fails at 1.00:1). The only pixels left out
-  are a file's own tile, named as `field` in `contrast.json` (the medallion's and favicon's
-  Graphite, the lilac square), and only where it is fully opaque.
-- **Limits:** a shape thinner than one pixel of the 1024px render can vanish, and SVG blend
-  modes are not modelled. No file here uses either: every ink also covers large areas.
+  including one that matches the background (it fails at 1.00:1).
+- **Files with their own tile** (the medallion's and favicon's Graphite, the lilac square)
+  mark that `<rect>` `data-field="tile"`. The tool takes the tile out by shape, not colour,
+  and judges every remaining ink against the tile's colour, so an ink in the tile's colour
+  fails at 1.00:1. An ink that is not on the tile is refused.
+- **Limits:** a shape thinner than one pixel of the 1024px render can vanish; SVG blend
+  modes are not modelled; and live `<text>` keeps smoothed edges (so it fails, never passes,
+  falsely: outline text first). No file here uses any of these: the text is outlined and
+  every ink also covers large areas.
 - **Comparison:** ratios are compared before rounding, and printed rounded down.
 
 `contrast.json` lists every SVG on every background meant for it. The PNGs are rendered
@@ -250,11 +261,12 @@ python scripts/brand_logo_contrast.py file --manifest frontend/public/brand/cont
 | `mark-on-lilac.svg` | `#B8AECF` | #232734 (7.08) | **7.08:1** |
 | `email/lockup-horizontal-email.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF (5.73) | **5.73:1** |
 | `email/mark-email.svg` | `#2E3550` | #F7F8FA (11.34) | **11.34:1** |
-| `app-icons/medallion.svg` | `#232734` | #F7F8FA (14.00), #857F9A (3.89), #C5BDD6 (8.23), #9286B3 (4.45), #C4BCD5 (8.14), #9387B4 (4.51), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 124 more under 1% each (lowest 4.49) | **3.89:1** |
+| `app-icons/medallion.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #C5BDD6 (8.23), #9286B3 (4.45), #C4BCD5 (8.14), #9387B4 (4.51), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 124 more under 1% each (lowest 4.49) | **3.88:1** |
 | `app-icons/favicon.svg` | `#232734` | #F7F8FA (14.00) | **14.00:1** |
 
 The medallion's ring is a gradient, so it has many inks, all between #C5BDD6 (8.23:1) at
-the top and #9286B3 (4.45:1) at the bottom. Its lowest ink is the circuit lines (3.89:1).
+the top and #9286B3 (4.45:1) at the bottom. Its lowest ink is the circuit lines, Smoky Lilac
+at 65% on the tile (3.88:1).
 The app-icon PNGs draw the same inks as these two files:
 - `icon-*.png`, `apple-touch-icon-180.png` and `medallion-1024.png` are `medallion.svg` at
   their sizes.

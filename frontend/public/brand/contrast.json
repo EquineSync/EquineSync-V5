@@ -161,8 +161,7 @@
  },
  {
   "file": "mark-on-lilac.svg",
-  "background": "#B8AECF",
-  "field": "#B8AECF"
+  "background": "#B8AECF"
  },
  {
   "file": "email/lockup-horizontal-email.svg",
@@ -174,12 +173,10 @@
  },
  {
   "file": "app-icons/medallion.svg",
-  "background": "#232734",
-  "field": "#232734"
+  "background": "#232734"
  },
  {
   "file": "app-icons/favicon.svg",
-  "background": "#232734",
-  "field": "#232734"
+  "background": "#232734"
  }
 ]
