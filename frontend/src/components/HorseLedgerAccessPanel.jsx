@@ -162,6 +162,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id);
   const items = data.items || [];
   const live = items.filter((g) => g.status === "active" || g.status === "pending");
+  // The lead, 10 Nov 2026: access held after the horse changed owners, and why it waits.
+  const held = items.filter((g) => g.status === "held_for_new_owner_review");
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
   const removals = data.custodian_removals || [];
   const openRemovals = removals.filter((r) => r.status === "pending_owner_approval" || r.status === "blocked_account_standing" || r.status === "approving");
@@ -497,11 +499,21 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         </form>
       )}
 
-      {live.length === 0 && past.length === 0 ? (
+      {live.length === 0 && past.length === 0 && held.length === 0 ? (
         <div className={`text-[13px] ${muted}`} data-testid="ledger-grants-empty">No ledger access granted on this horse.</div>
       ) : (
         <>
           {live.length > 0 && <ul className="space-y-2">{live.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: true })}</React.Fragment>)}</ul>}
+          {held.length > 0 && (
+            <ul className="space-y-2" data-testid="held-grants">
+              {held.map((g) => (
+                <li key={g.id} className={`${rowFrame} text-[13px]`} data-testid={`held-grant-${g.id}`}>
+                  <span className={text}>{who(g)}</span>
+                  <span className={muted}> · on hold since the horse changed owners{g.held_waiting ? `, ${g.held_waiting}` : ""}.</span>
+                </li>
+              ))}
+            </ul>
+          )}
           {past.length > 0 && (
             <details className="mt-3">
               <summary className={`text-[12px] ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
@@ -564,7 +576,9 @@ export function MyLedgerAccessCard({ className = "" }) {
         {items.map((g) => (
           <li key={g.id} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-ledger-grant-${g.id}`}>
             <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
-            <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>
+            {g.held_note
+              ? <span className="text-equine-inkMuted" role="status" data-testid={`my-ledger-grant-held-${g.id}`}>{g.held_note}</span>
+              : <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>}
           </li>
         ))}
       </ul>

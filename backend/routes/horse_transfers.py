@@ -157,6 +157,38 @@ class TransferReconcile(BaseModel):
     note: Optional[str] = Field(default=None, max_length=1000)
 
 
+async def build_export_snapshot(db, transfer: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, Any]:
+    """The transfer's archive snapshot, by the categories it carries. Shared by every path that changes a horse's owner:
+    an accepted transfer, and a management "completed" one (routes/horses.py), which carries no categories, so its
+    snapshot is the ids alone."""
+    categories = transfer.get("categories") or []
+    snapshot: Dict[str, Any] = {
+        "policy_version": TRANSFER_POLICY_VERSION,
+        "transfer_id": transfer.get("id"),
+        "horse_id": transfer.get("horse_id"),
+        "categories": categories,
+    }
+    if "identity_public" in categories:
+        snapshot["identity_public"] = _identity_public(horse)
+    if "ownership_record" in categories:
+        snapshot["ownership_record"] = {
+            "from_owner_user_id": transfer.get("from_owner_user_id"),
+            "to_owner_user_id": transfer.get("to_owner_user_id"),
+            "source_barn_id": transfer.get("source_barn_id"),
+            "destination_barn_id": transfer.get("destination_barn_id"),
+        }
+    if "care_summary" in categories:
+        snapshot["care_summary"] = await build_owner_safe_transfer_care_summary(db, horse)
+    return _scrub_strings(snapshot)
+
+
+def archive_document(*, archive_id: str, transfer_id: str, horse_id: str, created_at: str,
+                     snapshot: Dict[str, Any]) -> Dict[str, Any]:
+    """The horse_transfer_archives row every ownership change writes (no reader yet: it is the record of what passed)."""
+    return {"id": archive_id, "transfer_id": transfer_id, "horse_id": horse_id, "policy_version": TRANSFER_POLICY_VERSION,
+            "created_at": created_at, "snapshot": snapshot}
+
+
 def build_router(*, db, get_current_user, new_id) -> APIRouter:
     router = APIRouter(prefix="/horse-transfers", tags=["horse-transfers"])
 
@@ -283,25 +315,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         transfer: Dict[str, Any],
         horse: Dict[str, Any],
     ) -> Dict[str, Any]:
-        categories = transfer.get("categories") or []
-        snapshot: Dict[str, Any] = {
-            "policy_version": TRANSFER_POLICY_VERSION,
-            "transfer_id": transfer.get("id"),
-            "horse_id": transfer.get("horse_id"),
-            "categories": categories,
-        }
-        if "identity_public" in categories:
-            snapshot["identity_public"] = _identity_public(horse)
-        if "ownership_record" in categories:
-            snapshot["ownership_record"] = {
-                "from_owner_user_id": transfer.get("from_owner_user_id"),
-                "to_owner_user_id": transfer.get("to_owner_user_id"),
-                "source_barn_id": transfer.get("source_barn_id"),
-                "destination_barn_id": transfer.get("destination_barn_id"),
-            }
-        if "care_summary" in categories:
-            snapshot["care_summary"] = await build_owner_safe_transfer_care_summary(db, horse)
-        return _scrub_strings(snapshot)
+        return await build_export_snapshot(db, transfer, horse)
 
     async def _horse_name(transfer: Dict[str, Any]) -> str:
         horse = await db.horses.find_one({"id": transfer.get("horse_id")}, {"_id": 0, "name": 1})
@@ -758,14 +772,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if transfer.get("destination_barn_id"):
             horse_updates["barn_id"] = transfer["destination_barn_id"]
 
-        archive = {
-            "id": archive_id,
-            "transfer_id": transfer_id,
-            "horse_id": transfer["horse_id"],
-            "policy_version": TRANSFER_POLICY_VERSION,
-            "created_at": now,
-            "snapshot": snapshot,
-        }
+        archive = archive_document(archive_id=archive_id, transfer_id=transfer_id, horse_id=transfer["horse_id"],
+                                   created_at=now, snapshot=snapshot)
         result = await db[TRANSFER_REQUEST_COLLECTION].update_one(
             {
                 "id": transfer_id,
