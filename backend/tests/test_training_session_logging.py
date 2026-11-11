@@ -172,10 +172,33 @@ def test_a_trainer_delegated_to_by_the_lead_logs_on_their_horses(client, db, res
 
 
 def test_a_delegation_from_a_suspended_trainer_gives_nothing(client, db, restricted, person):
-    # core/delegation: suspended pauses a delegation (unlike a lesson cover).
+    # core/delegation: suspended pauses a delegation (unlike a lesson cover), so training:write itself is gone.
     _delegate(db, person, "trainer_tp")
     db.users.update_one({"id": "trainer_tp"}, {"$set": {"role_status": "suspended"}})
-    assert _log(client, "assist_tp").status_code == 403
+    assert _log(client, "assist_tp").status_code == 403 and db.training.count_documents({}) == 0
+
+
+def test_a_managers_delegation_passes_on_no_trainers_grounds(client, db, restricted, person):
+    # The delegation stands (a current manager), so training:write does; only a trainer's grounds pass on.
+    _delegate(db, person, "manager_tp")
+    db.training_enrollments.update_one({"id": restricted["id"]}, {"$set": {"trainer_user_id": "manager_tp"}})
+    assert _refused(_log(client, "assist_tp"), leads=("manager_tp",))
+
+
+def test_a_delegate_names_only_a_trainer_they_act_for(client, db, restricted, person):
+    _delegate(db, person, "trainer_tp")
+    refused = _log(client, "assist_tp", trainer_id="trainer_2")
+    assert refused.status_code == 403 and refused.json()["detail"] == logging_rules.NOT_THEIRS
+    made = ok(_log(client, "assist_tp", trainer_id="trainer_tp"))
+    assert db.training.find_one({"id": made["id"]})["trainer_id"] == "trainer_tp"
+
+
+def test_a_covering_trainer_doesnt_log_under_the_covered_trainers_grant(client, db, restricted):
+    # A grant is its trainer's own: each session under it is counted as they log it.
+    _grant(client)
+    _cover(db, grantor="trainer_2", grantee="trainer_3")
+    assert _refused(_log(client, "trainer_3"))
+    ok(_log(client, "trainer_2"))
 
 
 def test_another_barns_enrollment_grant_cover_or_horse_counts_for_nothing(client, db, restricted):
@@ -220,7 +243,8 @@ def test_a_sessions_time_is_read_on_the_barns_day(client, db, restricted):
     ok(_log(client, day="2026-11-02T12:00:00Z"))
 
 
-@pytest.mark.parametrize("value", ["2026-11-01 ", "2026/11/01", "2099-02-30", "soon"])
+@pytest.mark.parametrize("value", ["", "2026-11-01 ", "2026/11/01", "2099-02-30", "soon"],
+                         ids=["blank", "trailing-space", "slashes", "no-such-day", "words"])
 def test_a_date_that_cant_be_read_is_refused_not_judged_as_today(client, db, restricted, value):
     refused = _log(client, day=value)
     assert refused.status_code == 422 and refused.json()["detail"] == logging_rules.BAD_DATE
@@ -273,6 +297,14 @@ def test_an_import_with_the_switch_on_commits_what_the_trainer_may_log(client, d
     committed = ok(client.post("/api/onboarding/csv-commit", headers=h("trainer_tp"),
                                json={"kind": "training", "rows": preview["rows"], "reviewed": True}))
     assert committed["created"] == 1 and db.training.find_one({})["trainer_id"] == "trainer_tp"
+
+
+def test_an_import_doesnt_log_under_a_grant(client, db, restricted):
+    # Each session under a grant is counted as it's logged on the form; an import logs many at once, uncounted.
+    _grant(client, session_limit=1)
+    reviews = _preview(client, "trainer_2", "horse,date\nApple,2099-01-10\nApple,2099-01-11\n")["row_reviews"]
+    assert [r["status"] for r in reviews] == ["error", "error"]
+    ok(_log(client, "trainer_2"))
 
 
 def test_an_import_refusal_names_the_lead(client, db, restricted):

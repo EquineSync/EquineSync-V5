@@ -1713,7 +1713,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         from core.tenancy import resolve_barn_id
         barn_id = resolve_barn_id(user)
         today = await logging_rules.barn_today(db, barn_id)
-        day = await logging_rules.session_day(db, barn_id, date, today)
+        day = await logging_rules.session_day(db, barn_id, date, today, default_today=True)
         if not day:
             raise HTTPException(422, logging_rules.BAD_DATE)
         ids = await logging_rules.loggable(db, user, barn_id, day, today)
@@ -1760,7 +1760,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not horse:
             raise HTTPException(404, "Horse not found")
         from core import training_log_authority  # founder 19d: with the switch on, only a horse this trainer may log on
-        await training_log_authority.require_may_log(db, user, horse, body.date)
+        await training_log_authority.require_may_log(db, user, horse, body.date, body.trainer_id)
         doc["horse_name"] = horse["name"] if horse else None
         await _enforce_safety_stop(
             user=user,

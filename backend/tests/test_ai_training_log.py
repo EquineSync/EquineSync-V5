@@ -110,6 +110,14 @@ def test_a_draft_for_a_horse_the_trainer_may_log_on(on, monkeypatch):
     assert prepare(client).status_code == 201 and len(extractor.calls) == 1
 
 
+def test_the_capabilities_say_no_draft_where_prepare_would_refuse(on, monkeypatch):
+    _logging_rules(monkeypatch, may=False)
+    _, _, client = setup()
+    assert client.get(ROOT + "/capabilities", params={"horse_id": "h1"}).json()["may_draft"] is False
+    _logging_rules(monkeypatch, may=True)
+    assert client.get(ROOT + "/capabilities", params={"horse_id": "h1"}).json()["may_draft"] is True
+
+
 def test_a_draft_already_made_stays_readable_after_the_trainers_ground_ends(on, monkeypatch):
     # Only making a draft is checked; its save goes through POST /training, which checks again.
     _logging_rules(monkeypatch, may=True)

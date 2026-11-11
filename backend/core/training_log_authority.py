@@ -11,8 +11,10 @@ Founder 19d: "Trainer's may log sessions for horses of which they have been name
   that is in force (Q5: a one-off grant ends at its last session or its window, whichever is first).
 * cover: while a lesson cover stands (core/barn_grants), the covering trainer may log on the horses the trainer they
   cover may log on (Q7). A trainer who delegated ``training:write`` (founder row 19; core/delegation) counts the same
-  way for their delegate, a trainer or not. A covered or delegating trainer's own grounds pass on; their cover or
-  delegations don't chain.
+  way for their delegate, a trainer or not. A covered or delegating trainer's named and lead grounds pass on; their
+  grants don't (a grant is its trainer's own, each session under it counted as they log it), and their cover or
+  delegations don't chain. A delegate naming the session's trainer names one they act for.
+* An import counts no grant, for the same reason: it logs many sessions at once, uncounted.
 
 Management (admin, barn manager) keeps logging and names the session's trainer as today. Substituting a session is not
 logging one, so it stays unrestricted. Sessions already logged are never touched. With the switch off nothing here runs.
@@ -63,14 +65,15 @@ async def _delegators(db, user: Dict[str, Any]) -> Set[str]:
         return set()
 
 
-async def _whose(db, user: Dict[str, Any]) -> List[str]:
-    """The trainers whose grounds this caller logs on: their own (a trainer), those whose cover they hold, and those who
-    delegated training:write to them."""
+async def _whose(db, user: Dict[str, Any]) -> Tuple[Optional[str], List[str]]:
+    """(the caller themselves if a trainer, the trainers whose cover they hold or who delegated training:write to them).
+    The others pass on only their named and lead grounds: a specialty or clinic grant is the trainer's own, and each
+    session under it is counted when they log it (core/training_secondary_grants.mark_session)."""
     from core import barn_grants, barn_scope
-    whose = {user["id"]} if barn_scope.role_of(user) == "trainer" and user.get("id") else set()
-    whose |= set(await barn_grants.cover_grantor_ids(db, user))
-    whose |= await _delegators(db, user)
-    return sorted(whose)
+    own = user["id"] if barn_scope.role_of(user) == "trainer" and user.get("id") else None
+    others = set(await barn_grants.cover_grantor_ids(db, user)) | await _delegators(db, user)
+    others.discard(own)
+    return own, sorted(others)
 
 
 # ---------------------------------------------------------------- the grounds, read once and judged per day
@@ -83,10 +86,14 @@ class Grounds:
         self.spans = spans   # (horse, first day, last day or None): enrollments and grants in force
 
     def on(self, day: str) -> Set[str]:
-        return self.named | {h for h, first, last in self.spans if first <= day and (last is None or day <= last)}
+        return self.named | {h for h, first, last in self.spans if first <= day and (not last or day <= last)}
+
+    def __or__(self, other: "Grounds") -> "Grounds":
+        return Grounds(self.named | other.named, self.spans + other.spans)
 
 
-async def grounds(db, barn_id: str, trainer_ids: List[str], today: str) -> Grounds:
+async def grounds(db, barn_id: str, trainer_ids: List[str], today: str, *, grants: bool = True) -> Grounds:
+    """``grants``: count specialty or clinic grants (only for a trainer's own sessions, logged one at a time)."""
     from core import training_programs as tp
     from core import training_secondary_grants as secondary
     from core.leasee_grants import TRAINER_FIELDS
@@ -104,7 +111,7 @@ async def grounds(db, barn_id: str, trainer_ids: List[str], today: str) -> Groun
         if row.get("horse_id") and row.get("effective_from"):
             spans.append((row["horse_id"], row["effective_from"], row.get("effective_to")))
     # (b) a specialty or clinic grant in force, over its dates.
-    if secondary.enabled():
+    if grants and secondary.enabled():
         rows = await db[secondary.GRANTS].find({"barn_id": barn_id, "trainer_user_id": {"$in": trainer_ids},
                                                 "state": secondary.ACTIVE}, {"_id": 0}).to_list(None)
         horses = {h["id"]: h for h in await db.horses.find(
@@ -116,11 +123,17 @@ async def grounds(db, barn_id: str, trainer_ids: List[str], today: str) -> Groun
     return Grounds(named, spans)
 
 
+async def _held(db, user: Dict[str, Any], barn_id: str, today: str, *, grants: bool) -> Grounds:
+    own, others = await _whose(db, user)
+    held = await grounds(db, barn_id, [own] if own else [], today, grants=grants)
+    return held | await grounds(db, barn_id, others, today, grants=False)
+
+
 async def loggable(db, user: Dict[str, Any], barn_id: str, day: str, today: str) -> Optional[Set[str]]:
-    """The horse ids this caller may log a session on for ``day``; None when nothing restricts them."""
+    """The horse ids this caller may log a session on, one at a time, for ``day``; None when nothing restricts them."""
     if not restricts(user):
         return None
-    return (await grounds(db, barn_id, await _whose(db, user), today)).on(day)
+    return (await _held(db, user, barn_id, today, grants=True)).on(day)
 
 
 # ---------------------------------------------------------------- days and refusals
@@ -143,10 +156,11 @@ async def _zone(db, barn_id: str):
     return barn_clock.zone_for(barn.get("timezone"))
 
 
-async def session_day(db, barn_id: str, value: Any, today: str) -> Optional[str]:
-    """The barn-local day a session's ``date`` falls on: today when none is given, None when it can't be read."""
+async def session_day(db, barn_id: str, value: Any, today: str, *, default_today: bool = False) -> Optional[str]:
+    """The barn-local day a session's ``date`` falls on, or None when it can't be read. ``default_today``: an absent
+    one is today (the loggable list); a session always gives its own."""
     from core import training_secondary_grants as secondary
-    if value is None or value == "":
+    if default_today and (value is None or value == ""):
         return today
     return secondary._session_day(value, await _zone(db, barn_id))
 
@@ -190,9 +204,14 @@ async def _refusals(db, barn_id: str, pairs: List[Tuple[str, str]]) -> Dict[Tupl
     return out
 
 
-async def require_may_log(db, user: Dict[str, Any], horse: Dict[str, Any], date_value: Any) -> None:
+NOT_THEIRS = "You can log a session only as yourself or a trainer you cover or act for."
+
+
+async def require_may_log(db, user: Dict[str, Any], horse: Dict[str, Any], date_value: Any,
+                          trainer_id: Optional[str] = None) -> None:
     """POST /training's check: refused (403) when the switch is on and no ground holds for this horse that day; a date
-    it can't read is refused (422) rather than judged as some other day."""
+    it can't read is refused (422) rather than judged as some other day. A caller who names the session's trainer (a
+    delegate; a trainer names only themselves, operations._stamp_trainer_identity) names one they act for."""
     if not restricts(user):
         return
     barn_id = horse["barn_id"]
@@ -200,20 +219,25 @@ async def require_may_log(db, user: Dict[str, Any], horse: Dict[str, Any], date_
     day = await session_day(db, barn_id, date_value, today)
     if not day:
         raise HTTPException(422, BAD_DATE)
+    if trainer_id:
+        own, others = await _whose(db, user)
+        if trainer_id != own and trainer_id not in others:
+            raise HTTPException(403, NOT_THEIRS)
     if horse["id"] not in await loggable(db, user, barn_id, day, today):
         raise HTTPException(403, await ask_whom(db, horse, day))
 
 
 async def refusals_for(db, user: Dict[str, Any], barn_id: str, pairs: Iterable[tuple]) -> Dict[tuple, str]:
     """For an import: {(horse id, day): refusal} for each (horse document, YYYY-MM-DD) the caller may not log on, or
-    whose day isn't a real date. Empty when nothing restricts them. The caller's grounds are read once."""
+    whose day isn't a real date. Empty when nothing restricts them. The caller's grounds are read once. A grant counts
+    for none of it: each session under a grant is counted as it's logged on the form, which an import doesn't do."""
     if not restricts(user):
         return {}
     pairs = list(pairs)
     if not pairs:
         return {}
     today = await barn_today(db, barn_id)
-    held = await grounds(db, barn_id, await _whose(db, user), today)
+    held = await _held(db, user, barn_id, today, grants=False)
     out: Dict[tuple, str] = {}
     refused: List[Tuple[str, str]] = []
     for horse, day in pairs:

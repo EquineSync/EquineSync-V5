@@ -18,7 +18,7 @@ def build_router(*, db, get_current_user, create_job, configured):
         may = False
         if on and horse_id:
             try:
-                await current_training_log_actor(db, user, horse_id)
+                await current_training_log_actor(db, user, horse_id, creating=True)   # as prepare will judge it
                 may = True
             except HTTPException:
                 may = False
