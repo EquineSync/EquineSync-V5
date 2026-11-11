@@ -161,14 +161,19 @@ async def decorate_tasks(db, items: List[Dict[str, Any]]) -> List[Dict[str, Any]
            ("completed", "skipped", "in_progress") and t.get("id")]
     if not ids:
         return items
-    latest: Dict[str, str] = {}
+    from core.care_task_outcomes import PROGRESS_FIELD
+    closing: Dict[str, str] = {}
+    progress: Dict[str, str] = {}
     async for row in db.task_completions.find({"task_id": {"$in": ids}, "voided": {"$ne": True}},
-                                              {"_id": 0, "task_id": 1, "outcome": 1, "server_received_at": 1}
-                                              ).sort("server_received_at", 1):
-        latest[row["task_id"]] = row.get("outcome") or "done"   # the latest live record says what happened
+                                              {"_id": 0, "task_id": 1, "outcome": 1, "server_received_at": 1,
+                                               PROGRESS_FIELD: 1}).sort("server_received_at", 1):
+        # The record that closed the task says what happened; while it is open, the latest progress record does.
+        (progress if row.get(PROGRESS_FIELD) else closing)[row["task_id"]] = row.get("outcome") or "done"
     for t in items:
-        if t.get("id") in latest:
-            t["dose_word"] = word(latest[t["id"]])
+        said = closing.get(t.get("id")) if t.get("status") != "in_progress" else progress.get(t.get("id"))
+        said = said or closing.get(t.get("id")) or progress.get(t.get("id"))
+        if said:
+            t["dose_word"] = word(said)
     return items
 
 

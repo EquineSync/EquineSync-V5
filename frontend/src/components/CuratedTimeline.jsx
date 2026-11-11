@@ -59,7 +59,7 @@ const phrase = (ev) => {
   const title = snap.title || cat.label;
   if (ev.category === "medication" && typeof ev.outcome_word === "string" && ev.outcome_word) {
     const said = DOSE_PHRASING[ev.outcome_word] || ev.outcome_word;
-    return ev.event_type === "task.outcome_corrected" ? `${title} corrected to ${said}` : `${title} ${said}`;
+    return ev.event_type === "task.outcome_corrected" ? `${title} corrected to ${ev.outcome_word}` : `${title} ${said}`;
   }
   const byEvent = EVENT_PHRASING[ev.event_type];
   if (byEvent) return `${title} ${byEvent(snap)}`;

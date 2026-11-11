@@ -153,9 +153,10 @@ test('a dose reads the founder word the server sends',async()=>{
     {...ev('w3','task.partial_recorded','medication',{title:'Bute pm',outcome:'partial'}),outcome_word:'partial'},
     {...ev('w4','task.outcome_corrected','medication',{title:'Bute night',after:'done'}),outcome_word:'administered'},
     ev('w5','task.completed','medication',{title:'Bute late',outcome:'issue'}),
+    {...ev('w6','task.outcome_corrected','medication',{title:'Bute dawn',after:'issue'}),outcome_word:'error'},
   ]}});
   render(<CuratedTimeline horseId='horse'/>);
   for(const text of ['Bute am error recorded','Bute noon not given','Bute pm partly given','Bute night corrected to administered',
-    'Bute late noted as an issue'])
+    'Bute late noted as an issue','Bute dawn corrected to error'])
     expect(await screen.findByText(text)).toBeInTheDocument();
 });

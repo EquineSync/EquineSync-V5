@@ -80,22 +80,44 @@ def test_the_owner_dose_list_says_the_word(client, world, monkeypatch):
     assert (row["outcome"], row["outcome_word"]) == ("issue", "error")
 
 
-def _today_task(db, task_id, category):
+NOON = datetime(2026, 11, 11, 12, 0, tzinfo=timezone.utc)   # a fixed day: the test never crosses midnight
+
+
+def _task_on(db, task_id, category, scheduled_at):
     db.tasks.insert_one({"id": task_id, "tenant_id": "default", "barn_id": BARN, "title": task_id, "category": category,
-                         "status": "scheduled", "scheduled_at": datetime.now(timezone.utc).isoformat(),   # now: the skip's day "linked_horse_ids": ["h_dw"], "priority": "normal",
-                         "created_at": datetime.now(timezone.utc).isoformat(),
-                         "updated_at": datetime.now(timezone.utc).isoformat()})
+                         "status": "scheduled", "scheduled_at": scheduled_at, "linked_horse_ids": ["h_dw"],
+                         "priority": "normal", "created_at": scheduled_at, "updated_at": scheduled_at})
 
 
-def test_the_dashboard_counts_missed_medication_only(client, world, monkeypatch):
+def test_the_dashboard_counts_missed_medication_only_by_the_day_it_was_recorded(client, world, monkeypatch):
     db, people = world
     monkeypatch.delenv(doses.ENV)   # the count is not behind the dose switch
-    _today_task(db, "bute-today", "medication")
-    _today_task(db, "hay-today", "feed")
-    for task_id in ("bute-today", "hay-today"):
+    import routes.dashboard as dashboard
+    monkeypatch.setattr(dashboard, "_now_utc", lambda: NOON)
+    _task_on(db, "bute-today", "medication", "2026-11-11T08:00:00+00:00")
+    _task_on(db, "bute-last-night", "medication", "2026-11-10T23:30:00+00:00")   # recorded after midnight
+    _task_on(db, "hay-today", "feed", "2026-11-11T08:00:00+00:00")
+    for task_id, at in (("bute-today", "2026-11-11T08:10:00+00:00"), ("bute-last-night", "2026-11-11T00:15:00+00:00"),
+                        ("hay-today", "2026-11-11T08:10:00+00:00")):
         skipped = client.post(f"/api/tasks/{task_id}/skip", headers=people["groom"],
-                              json={"client_completion_id": f"dw-{task_id}", "refused": True, "reason": "would not"})
+                              json={"client_completion_id": f"dw-{task_id}", "refused": True, "reason": "would not",
+                                    "completed_at": at})
         assert skipped.status_code == 200, skipped.text
     summary = client.get("/api/dashboard/summary", headers=people["manager"])
     assert summary.status_code == 200, summary.text
-    assert summary.json()["meds_missed"] == 1   # the refused feed is not a missed medication
+    assert summary.json()["meds_missed"] == 2   # both doses recorded today; never the refused feed
+
+
+def test_the_task_list_reads_the_record_that_closed_the_task(client, world):
+    """A progress record received after the one that closed the task never speaks for it."""
+    db, people = world
+    _task(db)
+    db.task_completions.insert_many([
+        {"id": "c-close", "client_completion_id": "ccid-c-close", "task_id": "dose", "barn_id": BARN, "tenant_id": "default", "outcome": "issue",
+         "server_received_at": "2026-11-07T08:00:00+00:00", "voided": False},
+        {"id": "c-later", "client_completion_id": "ccid-c-later", "task_id": "dose", "barn_id": BARN, "tenant_id": "default", "outcome": "partial",
+         "server_received_at": "2026-11-07T09:00:00+00:00", "voided": False, "progress_record": True}])
+    db.tasks.update_one({"id": "dose"}, {"$set": {"status": "completed"}})
+    listed = client.get("/api/tasks?category=medication&start=2026-11-06T00:00:00Z&end=2026-11-08T00:00:00Z",
+                        headers=people["manager"])
+    assert listed.json()["items"][0]["dose_word"] == "error"

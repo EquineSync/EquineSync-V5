@@ -295,3 +295,10 @@ test.each([["queued", "Queued"], ["syncing", "Syncing"], ["failed", "Sync failed
   await show(true);
   expect(screen.getByTestId("med-sync-dose")).toHaveTextContent(words);
 });
+
+test("a recorded dose says the word the server sends, on any visit", async () => {
+  mockTasks = [{ ...mockTasks[0], status: "completed", dose_word: "error" }];
+  await show(true);
+  expect(screen.getByText("error")).toBeInTheDocument();
+  expect(screen.queryByText("given")).toBeNull();
+});
