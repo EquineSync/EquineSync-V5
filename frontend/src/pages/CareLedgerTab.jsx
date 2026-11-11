@@ -1198,10 +1198,18 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
     setError(null); setSaving(true);
     try {
       if (mode === "edit") {
+        const fields = ["category", "interval_days", "is_primary_for_horse", "notes", "status"];
         const payload = {};
-        ["category", "interval_days", "is_primary_for_horse", "notes", "status"].forEach((k) => {
+        fields.forEach((k) => {
           if (form[k] !== (assignment?.[k] ?? (k === "is_primary_for_horse" ? false : ""))) payload[k] = form[k];
         });
+        // Ending a grant is the status alone (FF-06-R005: the server never refuses that body, even on a merged profile),
+        // so an archive that changes nothing else doesn't also send the form's defaults, such as a missing category's "vet".
+        const start = { category: assignment?.category || "vet", interval_days: assignment?.interval_days ?? "",
+          is_primary_for_horse: !!assignment?.is_primary_for_horse, notes: assignment?.notes || "" };
+        if (form.status === "archived" && "status" in payload && Object.keys(start).every((k) => form[k] === start[k])) {
+          Object.keys(payload).forEach((k) => { if (k !== "status") delete payload[k]; });
+        }
         if (Object.keys(payload).length === 0) {
           setError("Make a change first, then save."); setSaving(false); return;
         }
