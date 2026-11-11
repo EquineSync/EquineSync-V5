@@ -135,15 +135,25 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         raise envelopes.SendRefused(409, "copies_ended",
                                     "Every guardian's copy has ended without a signature that counts. "
                                     "Create a new request to send it again.")
-    # Sending the rest of one agreement's copies keeps to what the first ones were: never test and live copies of
-    # one agreement, and never a different text from the one the other guardians were sent.
-    earlier_mode = (parent.get(FANOUT_FIELD) or {}).get("mode")
-    if earlier_mode and earlier_mode != send_mode:
-        raise envelopes.SendRefused(409, "send_mode_changed",
-                                    "This agreement's copies were sent in another mode (test or live), so the rest "
-                                    "can't be sent from it now. A new request sends it to every verified guardian in "
-                                    "the current mode.")
-    if parent.get(FANOUT_FIELD):
+    rows, sent, new, raced, refused, errors, missing = [], [], [], [], {}, {}, []
+    for gid in guardians:
+        # A guardian whose copy already went counts as sent, however their account has changed since: their copy
+        # is never sent again, so checking them again could only miscount it as not sent.
+        earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
+                                                {"_id": 0, "provider_envelope_id": 1})
+        if (earlier or {}).get("provider_envelope_id"):
+            sent.append(gid)
+        else:
+            missing.append(gid)
+    if missing and parent.get(FANOUT_FIELD):
+        # Sending the rest of one agreement's copies keeps to what the first ones were: never test and live copies
+        # of one agreement, and never a different text from the one the other guardians were sent.
+        earlier_mode = (parent.get(FANOUT_FIELD) or {}).get("mode")
+        if earlier_mode and earlier_mode != send_mode:
+            raise envelopes.SendRefused(409, "send_mode_changed",
+                                        "This agreement's copies were sent in another mode (test or live), so the "
+                                        "rest can't be sent from it now. A new request sends it to every verified "
+                                        "guardian in the current mode.")
         from core import agreement_text_receipts as receipts
         went = await db[collection].find({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
                                           "provider_envelope_id": {"$ne": None}},
@@ -155,15 +165,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
                                         "This agreement's text has changed since its copies were sent, so the rest "
                                         "can't be sent from this request. A new request sends the current text to "
                                         "every verified guardian, so those who already received a copy get it again.")
-    rows, sent, new, refused, errors = [], [], [], {}, {}
-    for gid in guardians:
-        # A guardian whose copy already went counts as sent, however their account has changed since: their copy
-        # is never sent again, so checking them again could only miscount it as not sent.
-        earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
-                                                {"_id": 0, "provider_envelope_id": 1})
-        if (earlier or {}).get("provider_envelope_id"):
-            sent.append(gid)
-            continue
+    for gid in missing:
         plan = ([countersigner] if countersigner else []) + [{"role": "guardian", "user_id": gid}]
         try:
             rows.append((gid, await envelopes.load_signers(db, plan, barn_id=parent["barn_id"])))
@@ -174,8 +176,9 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         row = child_row(parent, gid, [s["user_id"] for s in signers])
         await db[collection].update_one({"id": row["id"], "barn_id": row["barn_id"]}, {"$setOnInsert": row}, upsert=True)
         child = await db[collection].find_one({"id": row["id"], "barn_id": row["barn_id"]}, {"_id": 0})
-        if child.get("provider_envelope_id"):
+        if child.get("provider_envelope_id"):   # another send of this request sent it meanwhile
             sent.append(gid)
+            raced.append(gid)
             continue
         try:
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
@@ -186,7 +189,10 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             refused[gid] = refusal.code
             errors[gid] = refusal
     now = _now()
-    if sent:
+    # A retry that sent none of the missing copies (and found none sent meanwhile) changes nothing on the request:
+    # the route refuses it, so it must not refresh the guard's state token or anything else as a send would.
+    sent_nothing_new = bool(parent.get(FANOUT_FIELD) and refused and not new and not raced)
+    if sent and not sent_nothing_new:
         await db[collection].update_one(
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
             {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": guardians,
@@ -205,7 +211,8 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         if (current or {}).get(CONSENT_FIELD):
             any_copy = await db[collection].find_one({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0})
             await settle(db, collection=collection, child=any_copy, env=env)
-    return {"sent": sent, "new": new, "refused": refused, "errors": errors}
+    return {"sent": sent, "new": new, "raced": raced, "sent_nothing_new": sent_nothing_new,
+            "refused": refused, "errors": errors}
 
 
 def _completion_key(row: Dict[str, Any]) -> str:

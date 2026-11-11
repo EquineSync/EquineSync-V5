@@ -66,6 +66,7 @@ def test_a_retry_that_still_cannot_reach_a_guardian_keeps_the_count(on_mongo, ds
         await minor_setup(db)
         await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
         await send(api)
+        before = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
         r = await send(api)
         # Nothing new went, so it is a refusal, not a send: no "Sent" for the page and no send in the audit log.
         assert r.status_code == 409, r.text
@@ -74,6 +75,8 @@ def test_a_retry_that_still_cannot_reach_a_guardian_keeps_the_count(on_mongo, ds
         assert len(ds.created) == 1
         assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians"}) == 1
         assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 1}
+        after = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert after == before                                             # the refused retry wrote nothing
     on_mongo(scenario)
 
 
@@ -173,7 +176,7 @@ def test_the_rest_is_never_sent_with_a_different_text(on_mongo, ds):
     async def scenario(db, api):
         await minor_setup(db)
         await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
-        await send(api)                                                    # mom signs version 1
+        await send(api)                                                    # mom is sent version 1
         await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
         template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
         await texts.add_version(db, template=template, text="Boarding agreement\n1. Board is due on the 5th.\n",
@@ -209,4 +212,20 @@ def test_a_retry_that_sends_one_missing_copy_is_a_send_even_if_another_still_can
         assert len(ds.created) == 2
         assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians"}) == 2
         assert (await listed(db))["guardian_copies"] == {"sent": 2, "not_sent": 1}
+    on_mongo(scenario)
+
+
+def test_sending_again_when_nothing_is_missing_is_not_refused_for_a_newer_text(on_mongo, ds):
+    from core import agreement_texts as texts
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)                                                    # both copies go on version 1
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text="Boarding agreement\n1. Board is due on the 5th.\n",
+                                created_by="mgr", expected_latest_version=1)
+        r = await send(api)
+        assert r.status_code == 200, r.text
+        assert r.json()["docusign_send"]["guardian_copies_not_sent"] == 0
+        assert len(ds.created) == 2
     on_mongo(scenario)

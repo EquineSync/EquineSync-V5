@@ -171,8 +171,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               "guardian_guard_workflow": workflow})
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
-        # Sending the rest that reached none of the missing guardians sent nothing: it is not reported as a send.
-        retry_sent_nothing = bool(doc.get(fanout.FANOUT_FIELD) and outcome["refused"] and not outcome.get("new"))
+        # Sending the rest that reached none of the missing guardians sent nothing: it is not reported as a send
+        # (and fan_out wrote nothing to the request for it).
+        retry_sent_nothing = bool(outcome.get("sent_nothing_new"))
         if not outcome["sent"] or retry_sent_nothing:
             errors = list(outcome.get("errors", {}).values())
             first = next((e for e in errors if e.provider_error), errors[0] if errors else None)
