@@ -348,9 +348,9 @@ def test_an_import_row_naming_one_of_two_delegators_is_judged_on_that_trainer(cl
     db.delegations.insert_one({"id": "del_t2", "barn_id": "barn_tp", "from_user_id": "trainer_2", "to_user_id": "assist_tp",
                                "status": "active", "capabilities": ["training:write"],
                                "starts_at": "2020-01-01T00:00:00+00:00", "ends_at": "2999-01-01T00:00:00+00:00"})
-    reviews = client.post("/api/onboarding/csv-preview", headers=h("assist_tp"), json={
-        "kind": "training", "csv_text": "horse,date,trainer\nApple,2099-01-10,trainer_2\nApple,2099-01-11,trainer_tp\n"}).json()["row_reviews"]
-    assert reviews[0]["messages"] == [f"{NOT_YOURS} trainer_2 doesn't train this horse on that day."]
+    reviews = _preview(client, "assist_tp",
+                       "horse,date,trainer\nApple,2099-01-10,trainer_2\nApple,2099-01-11,trainer_tp\n")["row_reviews"]
+    assert reviews[0]["messages"] == ["Trainer 'trainer_2' isn't named on or leading this horse on 2099-01-10."]
     assert reviews[1]["status"] == "ready"
 
 

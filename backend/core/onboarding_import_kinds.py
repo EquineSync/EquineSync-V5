@@ -747,11 +747,11 @@ def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
             return RowResult(STATUS_ERROR, [f"Trainer {trainer_col!r} not found in this barn."])
         may_name = ctx.lookups.get("may_name")   # founder 19d, switch on: as on the form, only a trainer they act for,
         if may_name is not None:                 # and the horse judged on that trainer's named and lead grounds
-            from core.training_log_authority import NOT_THEIRS, NOT_YOURS
+            from core.training_log_authority import NOT_THEIRS
             if trainer["id"] not in may_name:
                 return RowResult(STATUS_ERROR, [NOT_THEIRS], display=f"{horse_name} {date_value}")
             if horse.get("id") not in may_name[trainer["id"]].on(date_value):
-                return RowResult(STATUS_ERROR, [f"{NOT_YOURS} {trainer_col} doesn't train this horse on that day."],
+                return RowResult(STATUS_ERROR, [f"Trainer {trainer_col!r} isn't named on or leading this horse on {date_value}."],
                                  display=f"{horse_name} {date_value}")
         trainer_id, trainer_name = trainer["id"], trainer.get("full_name") or trainer.get("email") or trainer["id"]
     else:
