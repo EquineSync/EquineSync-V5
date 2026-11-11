@@ -42,7 +42,7 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
         ? await onSkip(task, { refused: outcome === "refused", reason: why, completed_at: when })
         : await onComplete(task, { outcome, completed_at: when, notes: why || undefined,
             payload_actual: { amount: amount.trim(), ...(why ? { reason: why } : {}) } });
-      if (saved) onClose(rule.word);
+      if (saved) onClose({ word: rule.word, outcome });
       else setUnsaved(true);
     } finally { setBusy(false); }
   };
@@ -81,7 +81,7 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
       {problem && <p role="status" className="text-[12px] text-equine-clay">{problem}</p>}
       {unsaved && !problem && (
         <p role="alert" className="text-[12px] text-equine-clay">
-          Not saved: a record for this dose is still being sent, or this device could not keep it. Check the dot beside the dose before trying again.
+          This dose was not saved. Check any message shown and the status beside the dose before trying again.
         </p>
       )}
       <div className="flex gap-2">
@@ -119,7 +119,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
       <div className="flex-1 min-w-0">
         <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)} — {payload.med_name || task.title}</div>
         <div className="text-[12px] text-equine-inkMuted truncate">{detail}</div>
-        {!done && (recorded === "partial" || task.status === "in_progress") && (
+        {!done && ((recorded?.outcome === "partial" && syncState !== "failed") || task.status === "in_progress") && (
           <div className="text-[11px] text-equine-clay mt-0.5" data-testid={`med-partly-${task.id}`}>
             Part of this dose has been recorded. Check what was given before recording the rest.
           </div>
@@ -127,7 +127,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
         {!done && <InstructionReviewNotices task={task} horses={horses} reviews={reviews} />}
         {!done && rules && recording && (
           <DoseRecordForm task={task} rules={rules} onComplete={onComplete} onSkip={onSkip}
-            onClose={(word) => { setRecording(false); if (word) setRecorded(word); }} />
+            onClose={(saved) => { setRecording(false); if (saved) setRecorded(saved); }} />
         )}
         {task.priority === "critical" && (
           <div className="text-[11px] text-equine-clay inline-flex items-center gap-1 mt-0.5">
@@ -136,13 +136,16 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
         )}
       </div>
       {syncState && (
-        <span className={`w-1.5 h-1.5 rounded-full ${
-          syncState === "failed" ? "bg-equine-clay" : "bg-equine-lavender animate-pulse"
-        }`} />
+        <span className="inline-flex items-center gap-1 text-[11px] text-equine-inkMuted" data-testid={`med-sync-${task.id}`}>
+          <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${
+            syncState === "failed" ? "bg-equine-clay" : "bg-equine-lavender animate-pulse"
+          }`} />
+          {syncState === "failed" ? "Sync failed" : syncState === "syncing" ? "Syncing" : "Queued"}
+        </span>
       )}
       {done ? (
-        <StatusPill tone={recorded ? (recorded === "administered" ? "success" : "warning") : refusedBefore ? "warning" : "success"} dot>
-          {recorded || (refusedBefore ? "skipped" : "given")}
+        <StatusPill tone={recorded ? (recorded.outcome === "done" ? "success" : "warning") : refusedBefore ? "warning" : "success"} dot>
+          {recorded?.word || (refusedBefore ? "skipped" : "given")}
         </StatusPill>
       ) : rules ? (
         !recording && (

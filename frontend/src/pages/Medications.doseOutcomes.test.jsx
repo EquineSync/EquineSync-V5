@@ -141,7 +141,7 @@ test("a dose the queue could not save keeps the form open and says so", async ()
   await open();
   await act(async () => { fireEvent.click(save()); });
   expect(screen.getByTestId("med-record-form-dose")).toBeInTheDocument();
-  expect(screen.getByRole("alert")).toHaveTextContent("Not saved");
+  expect(screen.getByRole("alert")).toHaveTextContent("This dose was not saved");
 });
 
 test("with no answer and none kept, a dose still asks for its amount: never the old Given", async () => {
@@ -259,4 +259,14 @@ test("off, Given switches to the form if the switch was turned on meanwhile", as
   await act(async () => { fireEvent.click(screen.getByTestId("med-give-dose")); });
   expect(mockComplete).not.toHaveBeenCalled();
   expect(await screen.findByTestId("med-record-dose")).toBeInTheDocument();
+});
+
+test("a partial just recorded shows on its row while the server may keep the task open", async () => {
+  await show(true);
+  await open();
+  fireEvent.click(screen.getByLabelText("Partial"));
+  fireEvent.change(screen.getByLabelText("Amount actually given"), { target: { value: "1 g" } });
+  fireEvent.change(screen.getByLabelText("Why"), { target: { value: "spat some" } });
+  await act(async () => { fireEvent.click(save()); });
+  expect(screen.getByTestId("med-partly-dose")).toBeInTheDocument();
 });
