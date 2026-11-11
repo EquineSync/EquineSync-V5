@@ -36,9 +36,9 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "tasks": ("work", ("linked_horse_ids",)),
     "task_templates": ("work", ("linked_horse_ids", "feed_horse_id")),
     **{c: ("work", ("horse_id",)) for c in (
-        "provider_visit_notes", "provider_visit_prep_lists", "provider_care_schedules", "provider_service_requests",
+        "provider_visit_prep_lists", "provider_care_schedules", "provider_service_requests",
         "service_requests", "training_program_work", "training_owner_updates", "training_enrollments",
-        "planned_rides", "lesson_booking_requests", "service_opening_interests", "rider_assessments", "training_event_results",
+        "lesson_booking_requests", "service_opening_interests",
         "community_help_alerts", "ai_barn_walk_care_proposals")},
     "provider_recommendations": ("work", ("horse_id",)),   # open ones only (MOVE_SCOPES); its key follows (KEYED_BY_HORSE)
     "community_help_reports": ("work", ("linked_horse_ids",)),
@@ -62,6 +62,9 @@ MOVE_SCOPES: Dict[str, Dict] = {
     # so it is evidence and stays (C93). "ahead": only sessions starting after now, judged by this field in the barn's
     # time zone (horse_merge_preview.starts_at); one whose time can't be read is left for a person (lead, 11 Nov 2026).
     "training": {"only": {"cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}, "ahead": "date"},
+    # A request still waiting for the trainer follows the horse; an approved, declined or withdrawn one is a decision,
+    # kept as evidence (lead, 11 Nov 2026; core/lesson_booking_requests _settle). Approval re-checks the horse.
+    "lesson_booking_requests": {"only": {"status": "pending"}},
     "feed_tasks": {"only": {"completed": {"$ne": True}}},
     "training_enrollments": {"only": {"live_key": "live"}},
     "recurring_orders": {"no_barn": True},
@@ -129,11 +132,19 @@ STAYS: Tuple[str, ...] = (
     "stall_assignments", "facility_care_authority_notices", "training_event_entries", "training_event_stabling",
     "provider_succession_requests", "provider_visit_word_shares", "show_approvals", "message_attachments", "lesson_training_events",
     "ai_draft_sources", "ai_draft_jobs", "automation_suggestions", "staff_task_assignments", "horse_transfers",
+    # Evidence of what was done (founder C93; lead, 11 Nov 2026): a recorded training-event result stays beside its entry;
+    # a signed rider assessment names the horse the skills were shown on; a provider's visit note stays beside its visit;
+    # a planned ride stays beside its lease (a live lease already holds the merge, and ridden or cancelled ones are charge
+    # facts).
+    "training_event_results", "rider_assessments", "provider_visit_notes", "planned_rides",
     # Providers 5b: a request asks about one grant; an open one exists only while its grant is active, which holds the
     # merge (HOLDS), so the rest are evidence and stay.
     "provider_access_requests", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
+                                 # Evidence that stays (lead, 11 Nov 2026), named so the person merging knows it won't follow:
+                                 "training_event_results": "horse_id", "rider_assessments": "horse_id",
+                                 "provider_visit_notes": "horse_id", "planned_rides": "horse_id",
                                  "lease_agreement_copies": "horse_id", "medication_logs": "horse_id", "provider_visits": "horse_ids"}
 NAME_ONLY: Tuple[str, ...] = ("waitlist_entries", "arena_schedule_blocks", "health_reminders", "health_documents",
                               "medication_administration_logs", "injury_lameness_cases", "weight_condition_entries", "owner_media_updates",

@@ -1037,7 +1037,12 @@ async def predecessor_records(db, user: Dict[str, Any], horse_id: str) -> Dict[s
                    "result": _strip_result(row.get("result")),
                    "result_history": [_strip_result(r) for r in row.get("result_history") or []]}
                   for row in visits_here if row.get("provider_user_id") == pid]
-        notes = await db.provider_visit_notes.find({"provider_user_id": pid, "horse_id": horse_id, **barn},
+        # With any profile merged into this horse, whose notes stay there (C93; lead, 11 Nov 2026), where its merge
+        # would have moved them; this barn's only, as before.
+        from core.horse_merge_preview import merged_away
+        merged = await merged_away(db, horse_id)
+        noted = {"$or": [{"horse_id": horse_id}, *merged]} if merged else {"horse_id": horse_id}
+        notes = await db.provider_visit_notes.find({"provider_user_id": pid, **noted, **barn},
                                                    {"_id": 0}).sort("created_at", -1).to_list(200)
         docs = await db[pdocs.COLLECTION].find(
             {"provider_user_id": pid, "horse_id": horse_id, **barn, "status": pdocs.STATUS_UPLOADED,

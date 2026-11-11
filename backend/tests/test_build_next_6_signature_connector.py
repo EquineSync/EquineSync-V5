@@ -127,3 +127,9 @@ def test_forms_page_consumes_readiness_without_live_send_action():
     assert "credentials ready" in src
     assert "Envelope sending appears only after the signature provider is enabled for this account." in src
     assert "send-envelope" not in src
+    # FF-30-R006 (11 Nov 2026): sending is built now, behind COMMS_FEATURES=docusign_send. The page offers it only
+    # when the send route reports a sandbox or live mode (it is 404 while the switch is off), and only through
+    # DocuSign's own email: EquineSync generates no signing link.
+    assert 'api.get("/document-signatures/docusign-send/mode")' in src
+    assert 'export const SENDABLE_MODES = ["sandbox", "live"];' in _read("frontend/src/components/DocuSignSendAction.jsx")
+    assert "EquineSync never creates one" in src

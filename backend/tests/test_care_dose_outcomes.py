@@ -344,3 +344,38 @@ def test_with_the_switch_off_a_correction_to_an_error_tells_no_one(client, world
     made = _complete(client, people["groom"], outcome="done")
     _correct(db, made.json()["completion"]["id"], "issue")
     assert _live(db)[0]["outcome"] == "issue" and _notices(db) == []
+
+
+# ---------------- what the Medications screen is told ----------------
+
+def test_the_screen_is_told_each_word_and_the_amount_rule_only_where_it_is_on(client, world, monkeypatch):
+    db, people = world
+    on = client.get("/api/care/dose-outcomes", headers=people["groom"])
+    assert on.status_code == 200, on.text
+    body = on.json()
+    assert [(o["outcome"], o["word"], o["amount"], o["reason"]) for o in body["outcomes"]] == [
+        ("done", "administered", True, False), ("partial", "partial", True, True),
+        ("skipped", "not given", False, True), ("refused", "refused", False, True), ("issue", "error", True, True)]
+    import re
+    pattern = re.compile(body["amount_pattern"], re.IGNORECASE)   # the server's own rule, as the screen uses it
+    assert pattern.match("2 g") and pattern.match("1.5 ml") and not pattern.match("some") and not pattern.match("2")
+    assert body["clock_skew_seconds"] == 300
+    assert client.get("/api/care/dose-outcomes", headers=people["owner"]).status_code == 403
+    monkeypatch.delenv(doses.ENV)
+    assert client.get("/api/care/dose-outcomes", headers=people["groom"]).status_code == 404
+
+
+def test_the_screens_fallback_rules_are_the_servers():
+    """The Medications screen falls back to a copy of these rules while it can't ask; the copy must not drift."""
+    import json
+    import re
+    from pathlib import Path
+    source = (Path(__file__).resolve().parents[2] / "frontend" / "src" / "lib" / "doseOutcomes.js").read_text()
+    block = source[source.index("export const FALLBACK_RULES"):source.index("const KEPT")]
+    pattern = json.loads('"' + re.search(r'amount_pattern: "(.*?)",\n', block).group(1) + '"')
+    rules = doses.rules()
+    assert pattern == rules["amount_pattern"]
+    shown = re.findall(r'outcome: "(\w+)", word: "([\w ]+)", amount: (true|false), reason: (true|false)', block)
+    assert [(o, w, a == "true", r == "true") for o, w, a, r in shown] == [
+        (o["outcome"], o["word"], o["amount"], o["reason"]) for o in rules["outcomes"]]
+    assert f"clock_skew_seconds: {rules['clock_skew_seconds']}," in block
