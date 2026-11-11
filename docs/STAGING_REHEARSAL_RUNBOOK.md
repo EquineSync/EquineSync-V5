@@ -95,6 +95,8 @@ For zero-provider synthetic cases, use the existing owner's admitted finite effe
 
 ### E. Execute only the bound acceptance assertions
 
+The stored half of each planted fixture is checked with `python backend/scripts/restore_invariants.py` (FF-44-R004 Run 2). It takes a JSON spec of the fixtures as bound with each domain owner, reads only rows pinned to an `rr-` id and only the fields a check names, connects to a local host unless `--allow-host` names the one target, refuses a user holding anything beyond read roles, and writes nothing. Run `--stage before` on the copy after planting and `--stage after --before <record>` on the restored target. Behaviour only the running application shows is declared as `app_check` and reported "not checked here", never as a pass.
+
 | Controlled variant | Exact requirement/case | Expected evidence and pass condition |
 | --- | --- | --- |
 | Missing object plus approved synthetic objective | R003 / AC003, XF-AC031 | Manifest names the absent object; mismatch remains visible; backup not labelled fully verified. Objective result is measured against its policy reference. Missing policy yields “not assessed,” not a pass. |

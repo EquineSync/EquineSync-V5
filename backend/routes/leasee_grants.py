@@ -242,10 +242,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         acts_owner = await grants.acts_as_owner(db, user, horse)
         full = bool(grants.grantor_role(user, horse, owner=acts_owner))
         items = []
+        from core import transfer_grant_review as tgr
         for row in rows:
             item = grants.view(row, now)
+            if row.get("status") == tgr.STATUS_HELD:   # the lead, 10 Nov: why it waits
+                item["held_waiting"] = (await tgr.new_owner_for(db, row.get("held_by_transfer_id")))["waiting"]
             if not full:
-                items.append({**{k: item.get(k) for k in LIMITED_LEASE_KEYS}, "grantee_withheld": True})
+                items.append({**{k: item.get(k) for k in LIMITED_LEASE_KEYS}, "grantee_withheld": True,
+                              **({"held_waiting": item["held_waiting"]} if "held_waiting" in item else {})})
                 continue
             if row.get("grantee_user_id"):
                 who = await db.users.find_one({"id": row["grantee_user_id"]}, {"_id": 0, "full_name": 1, "role": 1})
@@ -402,9 +406,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The lessee keeps their own signed lease, whatever else this person was removed from.
         if row.get("grantee_user_id") != user.get("id") and await hlg.removed_from_horse(db, user, horse):
             raise HTTPException(403, "You were removed from this horse.")
-        if not lease_agreements.may_read(user, horse, row, owner=await grants.acts_as_owner(db, user, horse)):
-            raise HTTPException(403, "Only the horse's owner, the lessee, or barn management reads the signed lease.")
-        return await lease_agreements.read_url(db, row)
+        copy = await lease_agreements.linked_copy(db, row)
+        if not lease_agreements.may_read(user, horse, row, copy, owner=await grants.acts_as_owner(db, user, horse)):
+            raise HTTPException(403, "Only the horse's owner, the lessee, or management of the barn that filed it "
+                                     "reads the signed lease.")
+        return await lease_agreements.read_url(db, row, copy)
 
     @router.get("/me/leasee-grants")
     async def my_leasee_grants(user=Depends(get_current_user)):
@@ -413,6 +419,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for row in rows:
             horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
             items.append({**grants.lessee_view(row), "horse": horse})
+        # The lead, 10 Nov: a lease held after the horse changed owners is shown to its lessee, with who can act.
+        from core import transfer_grant_review as tgr
+        for row in await db[grants.COLLECTION].find({"grant_type": grants.GRANT_TYPE, "grantee_user_id": user.get("id"),
+                                                     "status": tgr.STATUS_HELD}, {"_id": 0}).to_list(200):
+            horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
+            items.append({**grants.lessee_view(row), "horse": horse, "held_note": await tgr.held_note(db, row)})
         return {"items": items, "count": len(items), **_terms_context()}
 
     @router.post("/leasee-grants/expire-run")

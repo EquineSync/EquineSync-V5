@@ -14,7 +14,7 @@ import { ChevronDown } from "lucide-react";
 import { toast } from "sonner";
 import { InvoiceLineItems } from "../components/InvoiceLineItems";
 import { InvoiceBreakdown } from "../components/InvoiceBreakdown";
-import { normalizeInvoiceForDisplay, isPastDue, statusTone } from "../lib/invoices";
+import { normalizeInvoiceForDisplay, isPastDue, statusTone, pastDueTone, pastDueWord } from "../lib/invoices";
 import ConnectStatusPanel from "../components/ConnectStatusPanel";
 import BarnCatalogCard from "../components/BarnCatalogCard";
 import BarnRecurringChargesCard from "../components/BarnRecurringChargesCard";
@@ -88,22 +88,34 @@ const showInvoiceSendOutcome = (invoice, ownerName) => {
 // viewed" / "Paid" rather than the raw status word.
 export const deliveryLabel = (inv) => {
   const state = inv.delivery_state || inv.status;
+  const label = deliveryStateLabel(inv, state);
+  // A past-due invoice says so first ("Overdue", or "In dispute" when the whole balance is disputed), whatever its
+  // delivery state, so the label's words carry its meaning.
+  const word = pastDueWord(inv);
+  if (!word) return label;
+  const head = `${word.charAt(0).toUpperCase()}${word.slice(1)}`;
+  return state === "overdue" ? head : `${head} · ${label.charAt(0).toLowerCase()}${label.slice(1)}`;
+};
+const deliveryStateLabel = (inv, state) => {
   if (state === "draft") return "Draft";
   if (state === "sent") return "Sent, not viewed";
   if (state === "viewed") return "Sent and viewed";
   if (state === "paid") return "Paid";
-  if (state === "overdue") return isPastDue(inv) ? "Overdue" : "Open";
+  if (state === "overdue") return "Open";   // a past-due one says Overdue or In dispute in deliveryLabel; a zero balance owes nothing
   if (state === "open") return "Open, not sent";
   if (state === "notification_pending") return "Issued; notices pending confirmation";
   if (state === "notification_failed") return "Issued; notices failed";
   if (state === "notification_unknown") return "Issued; notice status unknown";
   return state || "—";
 };
-const deliveryTone = (inv) => {
+// Staff act on a held balance, so here a hold doesn't keep a past-due invoice from urgent; a payment in flight, a zero
+// balance or a wholly disputed one still does (pastDueTone).
+export const deliveryTone = (inv) => {
   const state = inv.delivery_state || inv.status;
   if (state === "draft") return "brass";
+  if (isPastDue(inv)) return pastDueTone(inv);
   if (state === "viewed") return "info";
-  return statusTone(isPastDue(inv) ? "overdue" : inv.status === "overdue" ? "open" : inv.status);
+  return statusTone(inv.status === "overdue" ? "open" : inv.status);
 };
 
 function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }) {

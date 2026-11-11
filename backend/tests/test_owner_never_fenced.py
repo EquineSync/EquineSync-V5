@@ -128,7 +128,8 @@ def test_an_owner_left_on_the_list_may_still_grant_and_revoke():
 
 def test_every_direct_read_of_the_list_is_on_the_owner_rule_or_an_audience_listed_here():
     """A new refusal must use is_removed_custodian. These choose who to tell or assign, or keep the list itself."""
-    audiences = {"core/broadcast_audiences.py", "core/care_instruction_reviews.py", "core/care_lifecycle.py",
+    audiences = {"core/broadcast_audiences.py", "core/care_dose_outcomes.py", "core/care_instruction_reviews.py",
+                 "core/care_lifecycle.py",
                  "core/care_owner_requests.py", "core/care_rehab_limits.py", "core/horse_documents.py",
                  "core/horse_ledger_grants.py", "core/horse_ownership_transfers.py", "core/horse_relationships.py",
                  "core/horse_scope.py", "core/message_recipients.py", "routes/horse_ledger_grants.py"}

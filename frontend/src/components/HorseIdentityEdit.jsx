@@ -7,7 +7,7 @@ import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
 import useCareRead from "../hooks/useCareRead";
 import { api, fmtDate } from "../lib/api";
-import IdentityRequestReceipt from "./IdentityRequestReceipt";
+import IdentityRequestReceipt, { NOT_NOTIFIED, NotNotified } from "./IdentityRequestReceipt";
 
 const FIELDS = [["name", "Name"], ["breed", "Breed"], ["color", "Color"], ["age", "Age"], ["height_hands", "Height (hands)"],
   ["sex", "Sex"], ["microchip_number", "Microchip number"], ["tattoo_number", "Tattoo number"], ["registry_numbers", "Registry numbers"]];
@@ -55,6 +55,8 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
 
   const authorities = Object.values(data?.authority || {});
   const canEdit = authorities.includes("edit"), canAsk = authorities.includes("request");
+  // Founder answer 18: with the owner on file unreachable, the profile's manager decides others' requests.
+  const decidesFor = (row) => (row.can_decide === undefined ? canEdit : row.can_decide);
   if (!data || !(canEdit || canAsk)) return null;
   const changedBirth = "date_of_birth" in updates || "age_range" in updates;
   const dirtyAny = Object.keys(updates).length > 0;
@@ -63,10 +65,30 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
   const save = async (e) => {
     e.preventDefault(); setBusy(true); setError("");
     try {
+      let told = true;
       if (canEdit) await api.post(`/horses/${encodeURIComponent(horseId)}/identity/edit`, { version: data.version, updates, note });
-      else await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests`, { updates, reason: note });
-      editing.current = false; toast.success(canEdit ? "Saved" : "Sent to the owner"); await load(); onChanged?.();
+      else told = (await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests`, { updates, reason: note }))?.data?.notification?.state !== "not_notified";
+      editing.current = false; toast.success(canEdit ? "Saved" : told ? "Sent to the owner" : NOT_NOTIFIED); await load(); onChanged?.();
     } catch (err) { setError(message(err)); }
+    finally { setBusy(false); }
+  };
+  const retry = async (row) => {
+    setBusy(true); setError("");
+    try {
+      const r = await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests/${encodeURIComponent(row.id)}/notify`);
+      if (r?.data?.notification?.state === "notified") toast.success("Sent to the owner");
+      else toast.error(NOT_NOTIFIED);
+      await load();
+    } catch (err) { setError(message(err)); await load(); }
+    finally { setBusy(false); }
+  };
+  // Founder answer 18, part A: the profile's manager reminds an owner who can be reached; they don't decide.
+  const remind = async (row) => {
+    setBusy(true); setError("");
+    try {
+      await api.post(`/horses/${encodeURIComponent(horseId)}/identity/requests/${encodeURIComponent(row.id)}/remind`);
+      toast.success("Reminder sent to the owner"); await load();
+    } catch (err) { setError(message(err)); await load(); }
     finally { setBusy(false); }
   };
   const act = async (row, action) => {
@@ -86,18 +108,22 @@ export default function HorseIdentityEdit({ horseId, onChanged, refresh = 0 }) {
           ? <p className="text-sm text-equine-inkMuted" data-testid="identity-acting-note">No owner is on file, so the barn can change these until one is set. The horse's history says so.</p>
           : canEdit ? <p className="text-sm text-equine-inkMuted">Your changes save straight away and stay in the horse's history.</p>
             : <p className="text-sm text-equine-inkMuted" data-testid="identity-ask-note">These belong to the horse's owner. Change what's wrong and say why, and it goes to them to accept.</p>}
+        {data.decides_for_owner && <p className="text-sm text-equine-inkMuted" data-testid="identity-decides-for-owner">The owner on file can't be reached in EquineSync, so you decide others' requests about this horse until they can.</p>}
       </div>
       {data.requests?.length > 0 && <div className="space-y-2" data-testid="identity-requests">
-        <h3 className="font-medium">{canEdit ? "Waiting for you" : "Waiting for the owner"}</h3>
+        <h3 className="font-medium">{canEdit || data.decides_for_owner ? "Waiting for you" : "Waiting for a decision"}</h3>
         <ul className="space-y-3 text-sm">
           {data.requests.map((row) => (
             <li key={row.id} className="border border-equine-hairline rounded-lg p-3" data-testid={`identity-request-${row.id}`}>
               <p>{row.requester_name || "The barn"} asks to change {row.fields.map((field) => `${field.replace(/_/g, " ")} from ${shown(row.previous?.[field])} to ${shown(row.updates?.[field])}`).join("; ")}.</p>
               <p className="text-equine-inkMuted">{row.reason}</p>
-              {canEdit && <div className="flex gap-2 mt-2">
+              {decidesFor(row) && <div className="flex gap-2 mt-2">
                 <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "accept")} data-testid={`identity-accept-${row.id}`}>Accept</button>
                 <button type="button" className="btn-secondary min-h-11" disabled={busy} onClick={() => act(row, "decline")} data-testid={`identity-decline-${row.id}`}>Decline</button>
               </div>}
+              {row.last_reminded_at && <p className="text-equine-inkMuted" data-testid={`identity-reminded-${row.id}`}>The owner was reminded {fmtDate(row.last_reminded_at)}.</p>}
+              {row.can_remind && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => remind(row)} data-testid={`identity-remind-${row.id}`}>Remind the owner</button>}
+              {row.requester_user_id === user?.id && <NotNotified row={row} onRetry={retry} busy={busy} />}
               {!canEdit && row.requester_user_id === user?.id && <button type="button" className="btn-secondary min-h-11 mt-2" disabled={busy} onClick={() => act(row, "withdraw")} data-testid={`identity-withdraw-${row.id}`}>Withdraw</button>}
             </li>
           ))}

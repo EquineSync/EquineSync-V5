@@ -168,6 +168,10 @@ async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry
             if claimed.matched_count != 1: continue
             if state != "pending": continue
             doc = {**result.doc, "_import_receipt_id": row_id}
+            if spec.collection == "horses" and doc.get("id"):   # founder answer 18: who made the profile, kept off the horse
+                from core import horse_profile_creators
+                await horse_profile_creators.record(db, horse_id=doc.get("id"), barn_id=doc.get("barn_id"), user=user,
+                                                    now=doc.get("created_at") or datetime.now(timezone.utc).isoformat())
             await db[spec.collection].insert_one(doc)
             await db[ROWS].update_one({"_id": row_id, "state": "pending"}, {"$set": {"state": "created", "record_id": doc.get("id")}})
             context.remember(result.key)

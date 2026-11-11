@@ -82,7 +82,9 @@ def test_a_provider_receives_the_horse_without_the_barns_access_bookkeeping():
     for field in provider_access.BARN_ACCESS_FIELDS:
         assert field not in shown, field
     assert "insurance" not in shown, "FD-27 redactions still apply"
-    assert shown["name"] == "Synthetic" and shown["owner_id"] == "o1"
+    assert shown["name"] == "Synthetic"
+    assert "owner_id" not in shown, "no account id reaches a provider (lead, 9 Nov 2026)"
+    assert horse["owner_id"] == "o1", "the stored row is not mutated"
     assert horse["lessee_user_ids"] == ["l1"], "the stored row is not mutated"
     unredacted = provider_access.provider_horse_view(horse, [{"horse_id": "h1", "redactions": []}])
     assert unredacted["insurance"] == "policy" and "lessee_user_ids" not in unredacted

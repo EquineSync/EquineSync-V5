@@ -164,6 +164,8 @@ def test_the_editor_notices_never_reach_a_removed_manager(monkeypatch):
             "request_id": "fence-revoke", "base_version": "new", "context": context,
             "data": {"document_id": document_id, "reason": "Private reason from the owner"}})
         assert revoked.status_code == 200, revoked.text
+        row = await db.horse_documents.find_one({"id": document_id})   # FD11: the owner side when revoked, never shown
+        assert row["revoked_owner_side_ids"] == ["author"] and row["revoked_name_withheld_later"] is False
         told = {}
         async for n in db.notifications.find({}):
             told.setdefault(n["event_type"], set()).add(n["user_id"])

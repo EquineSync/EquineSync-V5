@@ -53,6 +53,18 @@ const STATUS_TONE = {
 };
 
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
+
+// FF-10-R003 / founder C59: an entry with an outcome is a dose record. Changing or archiving it needs a reason; the
+// server decides who may (whoever recorded it, within 24 hours, or barn management) and keeps every earlier version.
+const DOSE_OUTCOMES = ["administered", "missed", "held"];
+// As the server reads it: a status in any case or spacing, or a record that was a dose record before (recorder or
+// corrections kept), even if it has since been set back to a plan.
+const isDoseRecord = (record) => DOSE_OUTCOMES.includes(String((record.data || {}).status || "").trim().toLowerCase())
+  || Boolean(record.recorded_by || record.recorded_at || (record.corrections || []).length);
+const refusalText = (err, fallback) => {
+  const detail = err?.response?.data?.detail;
+  return typeof detail === "string" ? detail : detail?.message || fallback;
+};
 const fmt = (value) => {
   if (!value) return "TBD";
   const d = new Date(value);
@@ -67,6 +79,7 @@ export default function HealthCareLogs() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(null);
   const [sheet, setSheet] = useState(null);
+  const [pending, setPending] = useState(null); // the id of a dose record whose archive waits for its reason
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -99,19 +112,21 @@ export default function HealthCareLogs() {
     try {
       await api.patch(`/feature-modules/${moduleKey}/records/${record.id}`, { data: { status } });
       toast.success("Health log updated");
+      setPending(null);
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not update health log");
+      toast.error(refusalText(err, "Could not update health log"));
     }
   };
 
-  const archiveRecord = async (moduleKey, record) => {
+  const archiveRecord = async (moduleKey, record, reason) => {
     try {
-      await api.delete(`/feature-modules/${moduleKey}/records/${record.id}`);
+      await api.delete(`/feature-modules/${moduleKey}/records/${record.id}`, reason ? { data: { reason } } : undefined);
       toast.success("Archived");
+      setPending(null);
       load();
     } catch (err) {
-      toast.error(err?.response?.data?.detail || "Could not archive health log");
+      toast.error(refusalText(err, "Could not archive health log"));
     }
   };
 
@@ -209,6 +224,8 @@ export default function HealthCareLogs() {
             render={(record) => {
               const data = record.data || {};
               const status = data.status || "scheduled";
+              const doseRecord = isDoseRecord(record);
+              const asking = pending === record.id;
               return (
                 <LogCard
                   key={record.id}
@@ -217,9 +234,25 @@ export default function HealthCareLogs() {
                   meta={`${data.administered_by || "Staff TBD"} - ${fmt(data.administered_at)}`}
                   status={status}
                   notes={data.notes}
-                  onPrimary={() => updateStatus("medication-logs", record, "administered")}
+                  // Only a plan is marked administered here. A dose record isn't rewritten into another dose: a dose
+                  // given later is a new entry (Add), and a wrong record is archived with its reason.
+                  onPrimary={doseRecord ? null : () => updateStatus("medication-logs", record, "administered")}
                   primaryLabel="Administered"
-                  onArchive={() => archiveRecord("medication-logs", record)}
+                  onArchive={() => (doseRecord
+                    ? setPending(record.id)
+                    : archiveRecord("medication-logs", record))}
+                  extra={(
+                    <>
+                      <DoseCorrections record={record} />
+                      {asking && (
+                        <CorrectionReason
+                          recordId={record.id}
+                          onCancel={() => setPending(null)}
+                          onSubmit={(reason) => archiveRecord("medication-logs", record, reason)}
+                        />
+                      )}
+                    </>
+                  )}
                 />
               );
             }}
@@ -300,7 +333,7 @@ const LogColumn = ({ title, icon: Icon, records, emptyText, onAdd, render }) => 
 );
 
 // `tone` overrides the shared status map for one column; `urgent` adds a solid label for an urgent, unresolved case.
-const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary, primaryLabel, onArchive }) => (
+const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary, primaryLabel, onArchive, extra }) => (
   <div className="rounded-xl border border-equine-hairline bg-equine-soft/55 p-4">
     <div className="flex items-start justify-between gap-3 mb-2">
       <div className="min-w-0">
@@ -314,9 +347,73 @@ const LogCard = ({ title, subtitle, meta, status, tone, urgent, notes, onPrimary
     </div>
     <div className="text-[12px] text-equine-inkMuted">{meta}</div>
     {notes && <div className="text-[13px] text-equine-inkMuted mt-2">{notes}</div>}
+    {extra}
     <div className="hairline mt-3 pt-3 flex items-center gap-2">
-      <button type="button" onClick={onPrimary} className="btn-primary text-[12px] py-2 px-4">{primaryLabel}</button>
+      {onPrimary && <button type="button" onClick={onPrimary} className="btn-primary text-[12px] py-2 px-4">{primaryLabel}</button>}
       <button type="button" onClick={onArchive} className="ml-auto text-[12px] text-equine-clay hover:text-equine-ink">Archive</button>
     </div>
   </div>
 );
+
+const changeText = (correction) => {
+  if (correction.action === "archived") return "Archived";
+  return Object.keys(correction.after || {}).map((key) => {
+    const before = (correction.before || {})[key];
+    const after = (correction.after || {})[key];
+    return `${labelFor(key)}: ${before ?? "blank"} to ${after ?? "blank"}`;
+  }).join("; ") || "Changed";
+};
+
+// Every correction stays readable, oldest first, so what was first recorded is never lost from view.
+const DoseCorrections = ({ record }) => {
+  const [open, setOpen] = useState(false);
+  const corrections = Array.isArray(record.corrections) ? record.corrections : [];
+  if (corrections.length === 0) return null;
+  return (
+    <div className="mt-2 text-[12.5px] text-equine-inkMuted" data-testid={`dose-corrections-${record.id}`}>
+      <span>Corrected {corrections.length === 1 ? "once" : `${corrections.length} times`}</span>
+      <button type="button" className="ml-2 underline min-h-11 sm:min-h-0" aria-expanded={open} onClick={() => setOpen((value) => !value)}>
+        {open ? "Hide changes" : "Show changes"}
+      </button>
+      {open && (
+        <ol className="mt-2 space-y-1.5 border-l border-equine-hairline pl-3">
+          {corrections.map((c) => (
+            <li key={c.id}>
+              <div>{fmt(c.at)} · {changeText(c)}</div>
+              <div>Reason: {c.reason}</div>
+            </li>
+          ))}
+        </ol>
+      )}
+    </div>
+  );
+};
+
+const CorrectionReason = ({ recordId, onSubmit, onCancel }) => {
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const submit = async (event) => {
+    event.preventDefault();
+    if (busy || !reason.trim()) return;
+    setBusy(true);
+    try { await onSubmit(reason.trim()); } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={submit} className="mt-3 space-y-2" data-testid={`dose-correction-form-${recordId}`}>
+      <label className="block text-[12px] text-equine-ink">
+        Why is this dose record being archived?
+        <input value={reason} maxLength={500} disabled={busy} onChange={(e) => setReason(e.target.value)}
+          className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+      </label>
+      <p className="text-[12px] text-equine-inkMuted">
+        The record is kept with your reason. The person who recorded it may archive it within 24 hours; barn management may any time. A dose given later is a new entry.
+      </p>
+      <div className="flex gap-2">
+        <button className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-50" disabled={busy || !reason.trim()}>
+          Archive record
+        </button>
+        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy} onClick={onCancel}>Cancel</button>
+      </div>
+    </form>
+  );
+};

@@ -59,6 +59,7 @@ PARTIAL_EVENT = "task.partial_recorded"
 CORRECTED_EVENT = "task.outcome_corrected"
 CORRECTIONS = "task_outcome_corrections"
 OUTCOMES = ("done", "partial", "skipped", "refused", "issue")
+MEDICATION_CATEGORY = "medication"   # a dose: corrected and voided under C59 (core/dose_corrections)
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -234,6 +235,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         raise HTTPException(409, {"code": "care_correction_not_supported",
                                   "message": "This kind of task keeps its own record. Void the outcome and "
                                              "record it again instead."})
+    from core import care_dose_outcomes
     key = correction_key(task_id, barn_id, user["id"], body.client_correction_id)
     row = await db[CORRECTIONS].find_one({"_id": key})
     if row is None:
@@ -241,12 +243,20 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
             {"id": body.completion_id, "task_id": task_id, "barn_id": barn_id}, {"_id": 0})
         if not completion or completion.get("voided"):
             raise HTTPException(404, "Recorded outcome not found")
-        if not is_lead and completion.get("completed_by_user_id") != user["id"]:
+        if task.get("category") == MEDICATION_CATEGORY:
+            # Founder C59: a dose is corrected by whoever recorded it, within 24 hours of recording it (the server's
+            # time), or by barn management at any time, always with a reason. A trainer is not management here.
+            from core import dose_corrections
+            dose_corrections.require_corrector(user, recorded_by=completion.get("completed_by_user_id"),
+                                               recorded_at=completion.get("server_received_at"))
+            dose_corrections.require_reason(body.reason)
+        elif not is_lead and completion.get("completed_by_user_id") != user["id"]:
             raise HTTPException(403, "Only the person who recorded it, barn management or a trainer can correct it")
         before = completion.get("outcome")
         if body.outcome == before:
             raise HTTPException(409, {"code": "care_correction_no_change",
                                       "message": f"It is already recorded as {before}."})
+        care_dose_outcomes.check_correction(task, before, body.outcome)   # C58: only what the record can still say
         was_progress = bool(completion.get(PROGRESS_FIELD))
         becomes_progress = leaves_open(body.outcome)
         if was_progress and not becomes_progress and await db.task_completions.find_one(
@@ -273,6 +283,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         raise HTTPException(409, {"code": "care_correction_operation_reused",
                                   "message": "That correction id was already used for a different change."})
     if row["state"] == "applied":
+        await _tell_if_error(db, task, row, user, barn_id)   # a resend tells whoever the first attempt missed
         return {"correction": _public(row), "replayed": True}
     if row["state"] == "conflict":
         raise HTTPException(409, {"code": "care_correction_conflict",
@@ -327,10 +338,24 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                            "corrected_at": row["corrected_at"]})  # when typed (owner T4)
         except DuplicateKeyError:
             pass  # a resend of this correction wrote it first
+    await _tell_if_error(db, task, row, user, barn_id)   # before "applied", so a crash here is retried by a resend
     await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},
                                      {"$set": {"state": "applied", "task_status": status}})
     row = {**row, "state": "applied", "task_status": status}
     return {"correction": _public(row), "replayed": replayed, "task_status": status}
+
+
+async def _tell_if_error(db, task: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any], barn_id: str) -> None:
+    """C58: a dose corrected to an error tells the people it names. Idempotent (one notice per record and person), and
+    it never raises, so it can run on every attempt of the same correction."""
+    if row["after"]["outcome"] != "issue":
+        return
+    from core import care_dose_outcomes
+    if not (care_dose_outcomes.enabled() and care_dose_outcomes.is_dose(task)):
+        return
+    corrected = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id}, {"_id": 0})
+    if corrected:
+        await care_dose_outcomes.after_record(db, task, corrected, user)
 
 
 async def mark_audited(db, key: str) -> None:

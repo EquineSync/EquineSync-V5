@@ -25,6 +25,7 @@ import os
 import re
 from datetime import datetime, timezone, timedelta
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from typing import Optional
 
 import httpx
@@ -51,6 +52,13 @@ DISPATCH_WAIT_STEP_SECONDS = 0.05
 EXPO_PUSH_SEND_URL = "https://exp.host/--/api/v2/push/send"
 PUSH_TOKEN_COLLECTION = "push_device_tokens"
 PUSH_SEND_COLLECTION = "push_send_attempts"
+# FF-01-R010 item 6: one push proof per request id, so a retry after a lost
+# answer replays the result instead of buzzing the phone again.
+PUSH_PROOF_REQUEST_COLLECTION = "push_proof_requests"
+PUSH_PROOF_STALE_CLAIM = timedelta(minutes=2)
+# Answered to a retry whose earlier send may have reached the phone (the provider
+# call failed mid-request). The card starts a new request id on it.
+PUSH_PROOF_UNKNOWN_DETAIL = "The earlier proof notification may already have reached your phone. Press Send again to send a new one."
 PUSH_PROOF_TITLE = "EquineSync"
 PUSH_PROOF_BODY = "Urgent barn update. Please open EquineSync for details."
 PUSH_PROOF_DATA = {"type": "founder_push_proof", "privacy": "generic"}
@@ -144,6 +152,12 @@ class PushTokenDisableIn(BaseModel):
     device's token is disabled. With no body (the web, which registers no
     device) every enabled token of the account is disabled, as before."""
     device_id: Optional[str] = None
+
+
+class PushProofIn(BaseModel):
+    """Optional: the card's id for one send intent, kept across an unknown-outcome retry."""
+    model_config = ConfigDict(extra="forbid")
+    request_id: Optional[str] = Field(None, min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
 class PushTokenIn(BaseModel):
@@ -515,6 +529,11 @@ def _summarize(event: dict) -> str:
     et = event.get("event_type")
     outcome = snap.get("outcome")
     if et == "task.completed":
+        # Only a done is "done": a partial or a problem closes the task too, and never reads as done (C58).
+        if outcome == "partial":
+            return f"{title} partly done"
+        if outcome == "issue":
+            return f"{title}: problem recorded"
         return f"{title} marked done"
     if et == "task.skipped":
         if outcome == "refused":
@@ -1076,6 +1095,18 @@ async def ensure_indexes(db):
     await db.sms_consent_records.create_index([("phone_hash", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("message_sid", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("phone_hash", 1), ("created_at", -1)])
+    # Last and guarded: a failure here must never stop the indexes above.
+    try:
+        await ensure_push_proof_claim_indexes(db)
+    except Exception:
+        logger.exception("Could not create push proof claim indexes")
+
+
+async def ensure_push_proof_claim_indexes(db) -> None:
+    """One claim per person and request id; a request id only has to outlive a retry,
+    so claims go after a day."""
+    await db[PUSH_PROOF_REQUEST_COLLECTION].create_index([("user_id", 1), ("request_id", 1)], unique=True)
+    await db[PUSH_PROOF_REQUEST_COLLECTION].create_index("claimed_at_dt", expireAfterSeconds=86400)
 
 
 # ---------- router ----------
@@ -1468,12 +1499,13 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             _db=db,
         )
 
-    async def _send_fcm_proof(user: dict, token_doc: dict) -> dict:
+    async def _send_fcm_proof(user: dict, token_doc: dict, claim: Optional[tuple] = None) -> dict:
         """The founder's push proof through Firebase Cloud Messaging (FD-2026-09-11-02).
         Same generic body, same record shape, no token in the record."""
         if not fcm_push.fcm_configured():
+            await _settle_push_proof(claim, "failed")
             raise HTTPException(503, "fcm_not_configured")
-        _require_generic_push(PUSH_PROOF_TITLE, PUSH_PROOF_BODY, PUSH_PROOF_DATA)
+        await _refuse_unless_generic(claim)
         now = _iso(_now())
         record = {
             "id": _new_id(),
@@ -1489,26 +1521,38 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
                 token_doc["push_token"], title=PUSH_PROOF_TITLE, body=PUSH_PROOF_BODY, data=PUSH_PROOF_DATA,
             )
         except Exception:
+            # The request may have reached Google before it failed: a retry must not send again.
+            await _settle_push_proof(claim, "unknown")
             logger.exception(
-                "FCM push proof failed for user=%s token_hash=%s", user.get("id"), token_doc.get("token_hash_short"),
+                "FCM push proof failed for user=%s device=%s", user.get("id"), token_doc.get("token_hash_short"),
             )
             record.update({"provider_ok": False, "error": "send_failed"})
             await db[PUSH_SEND_COLLECTION].insert_one(record)
             await _audit_push_proof(user, record, outcome="failure", status_code=502)
             raise HTTPException(502, "FCM push proof failed")
-        record.update({k: v for k, v in result.items() if k != "provider"})
-        await db[PUSH_SEND_COLLECTION].insert_one(record)
-        await _audit_push_proof(user, record, outcome="success" if result.get("provider_ok") else "failure",
-                                status_code=None if result.get("provider_ok") else 502)
-        if not result.get("provider_ok"):
-            raise HTTPException(502, "FCM push provider rejected proof send")
-        return {
+        answer = {
             "ok": True,
             "provider": fcm_push.PROVIDER,
             "purpose": "founder_push_proof",
             "token_hash": token_doc.get("token_hash_short"),
             "message": PUSH_PROOF_BODY,
         }
+        # Settle before any bookkeeping can fail: accepted replays on retry; only a 4xx
+        # is a definite refusal (nothing delivered) that may be sent again. Anything
+        # else not OK (a 5xx behind Google's front end, a 2xx without a message name,
+        # no status at all) may have been delivered, so it is unknown.
+        if result.get("provider_ok"):
+            await _settle_push_proof(claim, "sent", answer)
+        else:
+            refused = 400 <= (result.get("http_status") or 0) < 500
+            await _settle_push_proof(claim, "failed" if refused else "unknown")
+        record.update({k: v for k, v in result.items() if k != "provider"})
+        await db[PUSH_SEND_COLLECTION].insert_one(record)
+        await _audit_push_proof(user, record, outcome="success" if result.get("provider_ok") else "failure",
+                                status_code=None if result.get("provider_ok") else 502)
+        if not result.get("provider_ok"):
+            raise HTTPException(502, "FCM push provider rejected proof send")
+        return answer
 
     @router.post("/notifications/push-token")
     async def register_push_token(body: PushTokenIn, user=Depends(get_current_user)):
@@ -1574,7 +1618,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         return {"ok": True, "disabled_count": result.modified_count, "scope": "device" if device_id else "account"}
 
     @router.post("/notifications/push-proof/send-me")
-    async def send_push_proof_to_self(user=Depends(get_current_user)):
+    async def send_push_proof_to_self(body: Optional[PushProofIn] = None, user=Depends(get_current_user)):
         # A7 (12 Oct 2026): the founder's on-device proof. The founder's barn
         # role is horse_owner and their platform role is super_admin, so the
         # platform roles may fire it as well as a barn's admin or manager. It
@@ -1596,8 +1640,104 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         )
         if not token_doc:
             raise HTTPException(404, "No enabled push token registered")
+        request_id = body.request_id if body else None
+        if not request_id or not await _claim_index_ready():
+            # No id, or no unique index to make a claim safe: send as before, write no claim.
+            return await _send_proof(user, token_doc)
+        replay, lease = await _claim_push_proof(user["id"], request_id)
+        if replay is not None:
+            return replay
+        claim = (user["id"], request_id, lease)
+        try:
+            result = await _send_proof(user, token_doc, claim)
+        except BaseException:
+            # The senders settle every outcome they know (sent, failed, unknown). A claim
+            # still "sending" here means one they could not record, for example the settle
+            # write itself failed after the provider accepted, so it is unknown, never
+            # failed: a retry then answers 409 and sends nothing.
+            await _settle_push_proof(claim, "unknown")
+            raise
+        await _settle_push_proof(claim, "sent", result)
+        return result
+
+    claim_index = {"ready": False}
+
+    async def _claim_index_ready() -> bool:
+        if claim_index["ready"]:
+            return True
+        try:
+            await ensure_push_proof_claim_indexes(db)
+        except Exception:
+            logger.warning("push proof claim index unavailable; proof sends without a claim", exc_info=True)
+            return False
+        claim_index["ready"] = True
+        return True
+
+    async def _refuse_unless_generic(claim: Optional[tuple]) -> None:
+        try:
+            _require_generic_push(PUSH_PROOF_TITLE, PUSH_PROOF_BODY, PUSH_PROOF_DATA)
+        except BaseException:
+            await _settle_push_proof(claim, "failed")  # refused before any provider call
+            raise
+
+    async def _settle_push_proof(claim: Optional[tuple], state: str, result: Optional[dict] = None) -> None:
+        if not claim:
+            return
+        change = {"state": state, "updated_at": _iso(_now())}
+        if result is not None:
+            change["result"] = result
+        # Only this request's own claim (its lease), and only while still "sending".
+        await db[PUSH_PROOF_REQUEST_COLLECTION].update_one(
+            {"user_id": claim[0], "request_id": claim[1], "lease": claim[2], "state": "sending"}, {"$set": change},
+        )
+
+    async def _claim_push_proof(user_id: str, request_id: str) -> tuple:
+        """Claim this request id for one send, or answer from the earlier one.
+
+        Returns (replay, lease): the earlier result to hand back, or the lease of
+        a fresh claim this request now holds.
+
+        Sent: the earlier result comes back with ``replayed`` and nothing is sent.
+        Unknown (the provider call failed mid-request, answered 5xx, or a claim
+        was left "sending" longer than PUSH_PROOF_STALE_CLAIM, so the phone may
+        have it): 409 PUSH_PROOF_UNKNOWN_DETAIL and nothing is sent; the card
+        starts a new id. Failed (refused before any provider call, or a provider
+        4xx or ticket error; the senders mark it): this request retakes the claim
+        and sends again. Still being sent: 409, and the card keeps the id."""
+        claims = db[PUSH_PROOF_REQUEST_COLLECTION]
+        now = _now()
+        lease = _new_id()
+        try:
+            await claims.insert_one({"user_id": user_id, "request_id": request_id, "state": "sending",
+                                     "lease": lease, "claimed_at": _iso(now), "claimed_at_dt": now})
+            return None, lease
+        except DuplicateKeyError:
+            pass
+        claim = await claims.find_one({"user_id": user_id, "request_id": request_id}) or {}
+        if claim.get("state") == "sent" and isinstance(claim.get("result"), dict):
+            return {**claim["result"], "replayed": True}, None
+        if claim.get("state") == "unknown":
+            raise HTTPException(409, PUSH_PROOF_UNKNOWN_DETAIL)
+        # A send left mid-way past the window (worker killed, a stalled call) may
+        # have reached the phone: record it unknown rather than send again.
+        stale = await claims.update_one(
+            {"user_id": user_id, "request_id": request_id, "state": "sending",
+             "claimed_at_dt": {"$lt": now - PUSH_PROOF_STALE_CLAIM}},
+            {"$set": {"state": "unknown", "updated_at": _iso(now)}},
+        )
+        if getattr(stale, "modified_count", 0):
+            raise HTTPException(409, PUSH_PROOF_UNKNOWN_DETAIL)
+        taken = await claims.update_one(
+            {"user_id": user_id, "request_id": request_id, "state": "failed"},
+            {"$set": {"state": "sending", "lease": lease, "claimed_at": _iso(now), "claimed_at_dt": now}},
+        )
+        if not getattr(taken, "modified_count", 0):
+            raise HTTPException(409, "This proof notification is already being sent. Try again in a moment.")
+        return None, lease
+
+    async def _send_proof(user: dict, token_doc: dict, claim: Optional[tuple] = None) -> dict:
         if token_doc.get("provider") == fcm_push.PROVIDER:
-            return await _send_fcm_proof(user, token_doc)
+            return await _send_fcm_proof(user, token_doc, claim)
 
         payload = {
             "to": token_doc["expo_push_token"],
@@ -1606,7 +1746,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "body": PUSH_PROOF_BODY,
             "data": PUSH_PROOF_DATA,
         }
-        _require_generic_push(payload["title"], payload["body"], payload["data"])
+        await _refuse_unless_generic(claim)
         now = _iso(_now())
         record = {
             "id": _new_id(),
@@ -1620,43 +1760,54 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 response = await client.post(EXPO_PUSH_SEND_URL, json=payload)
-            provider_payload = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
-            ticket = provider_payload.get("data") if isinstance(provider_payload, dict) else None
-            ticket_status = ticket.get("status") if isinstance(ticket, dict) else None
-            record.update(
-                {
-                    "http_status": response.status_code,
-                    "provider_ok": response.status_code < 400 and ticket_status in (None, "ok"),
-                    "provider_response_shape": "json" if provider_payload else "non_json",
-                    "ticket_status": ticket_status,
-                    "ticket_id_present": bool(isinstance(ticket, dict) and ticket.get("id")),
-                    **_expo_ticket_diagnostics(ticket),
-                }
-            )
-            await db[PUSH_SEND_COLLECTION].insert_one(record)
-            if response.status_code >= 400:
-                raise HTTPException(502, "Expo push provider rejected proof send")
-            if ticket_status and ticket_status != "ok":
-                raise HTTPException(502, "Expo push proof ticket returned an error")
-        except HTTPException:
-            raise
         except Exception:
+            # The request may have reached Expo before it failed: a retry must not send again.
+            await _settle_push_proof(claim, "unknown")
             logger.exception(
-                "Expo push proof failed for user=%s token_hash=%s",
+                "Expo push proof failed for user=%s device=%s",
                 user.get("id"),
                 token_doc.get("token_hash_short"),
             )
             record.update({"provider_ok": False, "error": "send_failed"})
             await db[PUSH_SEND_COLLECTION].insert_one(record)
             raise HTTPException(502, "Expo push proof failed")
-
-        return {
+        try:
+            provider_payload = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
+        except ValueError:
+            provider_payload = {}
+        ticket = provider_payload.get("data") if isinstance(provider_payload, dict) else None
+        ticket_status = ticket.get("status") if isinstance(ticket, dict) else None
+        provider_ok = response.status_code < 400 and ticket_status in (None, "ok")
+        answer = {
             "ok": True,
             "provider": "expo",
             "purpose": "founder_push_proof",
             "token_hash": token_doc.get("token_hash_short") or _redact_token_hash(token_doc["expo_push_token"]),
             "message": PUSH_PROOF_BODY,
         }
+        # Settle before any bookkeeping can fail: accepted replays on retry; a 4xx or a
+        # ticket error (nothing accepted) may be sent again; a 5xx may follow an
+        # acceptance behind Expo's front end, so it is unknown.
+        if provider_ok:
+            await _settle_push_proof(claim, "sent", answer)
+        else:
+            await _settle_push_proof(claim, "unknown" if response.status_code >= 500 else "failed")
+        record.update(
+            {
+                "http_status": response.status_code,
+                "provider_ok": provider_ok,
+                "provider_response_shape": "json" if provider_payload else "non_json",
+                "ticket_status": ticket_status,
+                "ticket_id_present": bool(isinstance(ticket, dict) and ticket.get("id")),
+                **_expo_ticket_diagnostics(ticket),
+            }
+        )
+        await db[PUSH_SEND_COLLECTION].insert_one(record)
+        if response.status_code >= 400:
+            raise HTTPException(502, "Expo push provider rejected proof send")
+        if ticket_status and ticket_status != "ok":
+            raise HTTPException(502, "Expo push proof ticket returned an error")
+        return answer
 
     @router.post("/notifications/drain")
     async def manual_drain(user=Depends(get_current_user)):

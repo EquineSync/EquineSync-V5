@@ -123,6 +123,11 @@ def _now_iso() -> str:
 
 class FeatureRecordIn(BaseModel):
     data: Dict[str, Any] = Field(default_factory=dict)
+    reason: Optional[str] = Field(None, max_length=500)   # a dose record's correction says why (C59); others ignore it
+
+
+class FeatureArchiveIn(BaseModel):
+    reason: Optional[str] = Field(None, max_length=500)
 
 
 class CustomReportIn(BaseModel):
@@ -995,6 +1000,63 @@ def _versions_required(module_key: str) -> bool:
 SAVES_THAT_MARK_THEIR_WRITE = frozenset({"arena-schedule", "equipment"})
 
 
+MEDICATION_LOG_MODULE = "medication-logs"
+# FF-10-R003 / C59: a Health Care Logs entry is a dose record once it carries an outcome; before that it is a plan.
+MEDICATION_LOG_OUTCOMES = frozenset({"administered", "missed", "held"})
+
+
+MEDICATION_LOG_STATUSES = frozenset({"scheduled"}) | MEDICATION_LOG_OUTCOMES
+
+
+def _check_medication_log_status(module_key: str, sent: Dict[str, Any]) -> None:
+    """A status a request sends must be one of the four, exactly: another word would never count as a dose record."""
+    status = sent.get("status") if isinstance(sent, dict) else None
+    if module_key == MEDICATION_LOG_MODULE and "status" in sent and (
+            not isinstance(status, str) or status not in MEDICATION_LOG_STATUSES):
+        raise HTTPException(422, "Medication log status must be scheduled, administered, missed or held")
+
+
+def _is_dose_record(module_key: str, data: Any) -> bool:
+    return (module_key == MEDICATION_LOG_MODULE and isinstance(data, dict)
+            and str(data.get("status") or "").strip().lower() in MEDICATION_LOG_OUTCOMES)
+
+
+def _was_dose_record(module_key: str, existing: Dict[str, Any]) -> bool:
+    """A record stays a dose record once it was one: setting it back to a plan never frees it from C59."""
+    return module_key == MEDICATION_LOG_MODULE and (
+        _is_dose_record(module_key, existing.get("data"))
+        or any(existing.get(key) for key in ("recorded_by", "recorded_at", "corrections")))
+
+
+def _changed_keys(previous: Dict[str, Any], data: Dict[str, Any]) -> List[str]:
+    """Keys whose value or presence differs: a key added as null is a change."""
+    return sorted(key for key in set(previous) | set(data)
+                  if (key in previous) != (key in data) or previous.get(key) != data.get(key))
+
+
+def _dose_correction(module_key: str, existing: Dict[str, Any], data: Dict[str, Any], user: Dict[str, Any],
+                     reason: Optional[str], *, now: str) -> Optional[Dict[str, Any]]:
+    """The fields a Health Care Logs change adds (C59). A dose record changes only by its recorder within 24 hours, or
+    by barn management, with a reason, and keeps what it held before; a plan becoming a dose record says who recorded
+    it and when. ``None`` for any other module."""
+    if module_key != MEDICATION_LOG_MODULE:
+        return None
+    from core import dose_corrections
+    previous = existing.get("data") or {}
+    changed = _changed_keys(previous, data)
+    if not changed:
+        return {}   # the route writes nothing
+    if _was_dose_record(module_key, existing):
+        dose_corrections.require_corrector(user, recorded_by=existing.get("recorded_by"),
+                                           recorded_at=existing.get("recorded_at"))
+        why = dose_corrections.require_reason(reason)
+        entry = dose_corrections.entry(previous, data, user, action="corrected", reason=why, at=now, keys=changed)
+        return {"corrections": [*(existing.get("corrections") or []), entry]}
+    if _is_dose_record(module_key, data):   # first recorded now; a recorder once stamped is never replaced
+        return {"recorded_by": user["id"], "recorded_at": now}
+    return {}
+
+
 def _expected_record_version(module_key: str, request: Request, existing: Dict[str, Any]) -> Optional[str]:
     from core import onboarding_commands as commands
     expected = getattr(request.state, "editor_record_version", None)
@@ -1246,18 +1308,44 @@ def _share_payload(share: Dict[str, Any], *, owner_view: bool) -> Dict[str, Any]
 
 
 def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any]], pastures: List[Dict[str, Any]], owner_view: bool = False,
-                            visible_horse_names: Optional[Set[str]] = None) -> Dict[str, Any]:
+                            visible_horse_names: Optional[Set[str]] = None, ids: Any = None,
+                            visible_horse_ids: Optional[Set[str]] = None, apart: bool = True) -> Dict[str, Any]:
     """visible_horse_names: for an owner view, the normalized names of the
     reader's own horses (FD-2026-09-09-24: owners see what they are granted,
-    not the whole barn). None leaves every horse visible (staff)."""
-    def visible(name: Any) -> bool:
+    not the whole barn). None leaves every horse visible (staff).
+
+    ids (FF-18-R003): a core.location_ids.Index. Each row's horse is then matched
+    by id (core.location_ids: a stored id, else a name exactly one current horse
+    goes by), an owner sees the rows whose horse is in visible_horse_ids, a row
+    tied to no one horse is shown to no owner, and staff see such a row marked
+    name_shared when more than one horse goes by its name. apart
+    (FACILITY_FEATURES=location_ids): staff also see two horses of the same name
+    apart, and rows carry their horse ids."""
+    from core import location_ids
+
+    def visible(name: Any, hid: Optional[str] = None) -> bool:
+        if ids is not None and visible_horse_ids is not None:
+            return hid is not None and hid in visible_horse_ids
         return visible_horse_names is None or str(name or "").strip().lower() in visible_horse_names
+
+    def place_key(name: Any, hid: Optional[str]) -> str:
+        return f"id:{hid}" if hid and ids is not None and apart else str(name).strip().lower()
+
+    def matched(row: Dict[str, Any], name: Any, hid: Optional[str]) -> Dict[str, Any]:
+        if ids is None:
+            return row
+        if apart:
+            row["horse_id"] = hid
+        if not owner_view and hid is None and ids.shared(name):
+            row["name_shared"] = True  # more than one horse of the barn goes by this name: not matched to either
+        return row
 
     stall_rows = []
     horse_locations: Dict[str, Dict[str, Any]] = {}
     for record in stalls:
         data = record.get("data") or {}
-        if not visible(data.get("horse_name")):
+        hid = location_ids.stall_horse(record, ids) if ids is not None else None
+        if not visible(data.get("horse_name"), hid):
             continue
         row = {
             "id": record.get("id"),
@@ -1271,15 +1359,18 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
         }
         if not owner_view:
             row["notes"] = data.get("notes") or ""
-        stall_rows.append(row)
+        stall_rows.append(matched(row, row["horse_name"], hid))
         if row["horse_name"]:
-            horse_locations[str(row["horse_name"]).strip().lower()] = row
+            horse_locations[place_key(row["horse_name"], hid)] = row
 
     pasture_rows = []
     for record in pastures:
         data = record.get("data") or {}
-        horses = [name for name in _split_horse_names(data.get("horse_names")) if visible(name)]
-        if visible_horse_names is not None and not horses:
+        names = _split_horse_names(data.get("horse_names"))
+        named = list(zip(names, location_ids.pasture_horses(record, names, ids) if ids is not None else [None] * len(names)))
+        named = [(name, hid) for name, hid in named if visible(name, hid)]
+        horses = [name for name, _ in named]
+        if (visible_horse_names is not None or visible_horse_ids is not None) and not horses:
             continue
         row = {
             "id": record.get("id"),
@@ -1293,8 +1384,10 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
         }
         if not owner_view:
             row["weather_rule"] = data.get("weather_rule") or ""
+        if ids is not None and apart:
+            row["horse_ids"] = [hid for _, hid in named]
         pasture_rows.append(row)
-        for horse_name in horses:
+        for horse_name, hid in named:
             if row["status"] not in ("active", "planned", "weather_hold"):
                 continue
             turnout = {
@@ -1306,10 +1399,11 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
                 "end_time": row["end_time"],
                 "status": row["status"],
             }
+            matched(turnout, horse_name, hid)
             # FF-18-R003: only a turnout marked active says where the horse is
             # now. A planned or weather-held one is a plan, shown beside the
             # stall assignment rather than replacing it.
-            key = str(horse_name).strip().lower()
+            key = place_key(horse_name, hid)
             current = horse_locations.get(key)
             if row["status"] == "active" or current is None:
                 kept = ({"planned_turnout": current["planned_turnout"]} if current and current.get("planned_turnout")
@@ -1319,6 +1413,13 @@ def _location_board_payload(*, share: Dict[str, Any], stalls: List[Dict[str, Any
             else:
                 horse_locations[key] = {**current, "planned_turnout": turnout}
 
+    if ids is not None and not owner_view:
+        # A name with an unlinked row is marked on its horse entry whichever row the entry shows; a copy, so the
+        # linked stall row it may be keeps its own (unmarked) state in the stall list.
+        unlinked = {place_key(r.get("horse_name"), None) for r in stall_rows if r.get("name_shared")}
+        for key, entry in list(horse_locations.items()):
+            if key in unlinked and not entry.get("name_shared"):
+                horse_locations[key] = {**entry, "name_shared": True}
     return {
         "share": _share_payload(share, owner_view=owner_view),
         "share_state": _share_state(share, owner_view=owner_view),
@@ -1644,11 +1745,35 @@ def _owner_announcement_clauses(user: Dict[str, Any]) -> List[Dict[str, Any]]:
     return clauses
 
 
+# FF-31-R006: the fields that name a horse on a record, as core.health_module_fence.ID_FIELDS. Only the singular two
+# open a record to the horse's owner, as before; any of them can close one.
+_OPENING_HORSE_FIELDS = ("horse_id", "data.horse_id")
+_NAMING_HORSE_FIELDS = ("horse_id", "horse_ids", "data.horse_id", "data.horse_ids")
+_NO_HORSE = [None, "", []]
+
+
+def _names_only(field: str, allowed: List[Any]) -> Dict[str, Any]:
+    """``field`` is absent, empty, or names only horses in ``allowed``, whether it holds one id or a list."""
+    return {"$and": [{field: {"$not": {"$elemMatch": {"$nin": allowed}}}},
+                     {"$or": [{field: {"$exists": False}}, {field: {"$type": "array"}}, {field: {"$in": allowed}}]}]}
+
+
 def _owner_horse_context_clauses(owner_ids: List[str], horse_ids: List[str], user_id: Optional[str]) -> List[Dict[str, Any]]:
-    clauses = _owner_account_clauses(owner_ids, user_id)
+    """The ``$or`` alternatives an owner (or parent) reads a horse-context record through.
+
+    FF-31-R006: a record that names a horse is read only while every horse it names is the reader's, so the seller
+    of a horse, or anyone named on it, stops reading it once the horse is no longer theirs. The person fields (who a
+    record was addressed to, or shared with) open a record that names no horse or only the reader's own horses. As
+    in core.health_module_fence, a horse field a client sent can close a row; as before, horse_id and data.horse_id
+    also open one to the horse's owners."""
+    clauses: List[Dict[str, Any]] = []
+    allowed = list(horse_ids) + _NO_HORSE
+    person = _owner_account_clauses(owner_ids, user_id)
+    if person:
+        clauses.append({"$and": [{"$or": person}, *(_names_only(f, allowed) for f in _NAMING_HORSE_FIELDS)]})
     if horse_ids:
-        for field in ("horse_id", "data.horse_id"):
-            clauses.append({field: {"$in": horse_ids}})
+        clauses.append({"$and": [{"$or": [{f: {"$in": horse_ids}} for f in _OPENING_HORSE_FIELDS]},
+                                 *(_names_only(f, allowed) for f in _NAMING_HORSE_FIELDS)]})
     return clauses
 
 
@@ -1999,18 +2124,28 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data))
         _validate_record(mod, data)
         async with refusal_writes_nothing():  # a pure check, so a Quick Add claim isn't left held
+            _check_medication_log_status(module_key, body.data)
             _require_finite_numbers(mod, data)
             await health_fence.check_new(db, user, mod["collection"], barn_id, data)
         # FF-18-R004 (turnout_plans): deciding turnout and living locations needs plan authority.
         await turnout_plans.check(db, user, user.get("barn_id") or DEFAULT_BARN_ID, module_key, data)
         conflict = None
         doc = _base_doc(user=user, new_id=new_id, data=data)
+        if _is_dose_record(module_key, data):  # C59: who recorded the dose, and when, for its 24 hours to correct it
+            doc.update({"recorded_by": user["id"], "recorded_at": doc["created_at"]})
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             # The names stay the record; the resolved ids (None when any name is unknown or
             # shared) let others count by horse (FF-37-R007). Server-derived, never in data.
             horse_ids = await turnout_plans.resolve_horse_ids(db, doc["barn_id"], data.get("horse_names"))
             doc["horse_ids"] = horse_ids
             doc["move_history"] = [turnout_plans.move_entry(None, data, user, horse_ids)]
+        if module_key == "stall-map":
+            from core import location_ids
+            # FF-18-R003: the horse this row names, by id (None when no one current horse goes by the name).
+            # Server-derived, outside data, so it holds when the barn later gets another horse of that name.
+            doc["horse_id"] = await location_ids.stamp_stall(db, doc["barn_id"], data)
+            if doc["data"].get("horse_id") and doc["data"]["horse_id"] != doc["horse_id"]:
+                doc["data"].pop("horse_id")  # an id that isn't this row's horse is not kept to be read later
         if financial_automation:doc["financial_context"] = True
         if module_key == "arena-schedule":
             from core import arena_admission
@@ -2067,15 +2202,20 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             data = await _check_handoff_change(db, user, _normalize_handoff_report_data(data),
                                                previous=_normalize_handoff_report_data(existing.get("data") or {}))
         _validate_record(mod, data)
+        _check_medication_log_status(module_key, body.data)
         _require_finite_numbers(mod, body.data)
         if fence:
             fence.check_change(existing.get("data") or {}, data)
         await turnout_plans.check(db, user, existing["barn_id"], module_key, data, previous=existing.get("data") or {})
+        now = _now_iso()
+        dose_fields = _dose_correction(module_key, existing, data, user, body.reason, now=now)
+        if module_key == MEDICATION_LOG_MODULE and not _changed_keys(existing.get("data") or {}, data):
+            return existing  # nothing changed: nothing written, nothing to explain
         conflict = None
         write_scope = {"id": record_id, "barn_id": existing["barn_id"]}
         if module_key == automation_access.MODULE:
             write_scope = automation_access.query(user, write_scope)
-        fields = {"data": data, "updated_at": _now_iso(), "updated_by": user["id"],
+        fields = {"data": data, "updated_at": now, "updated_by": user["id"], **(dose_fields or {}),
                   **({"financial_context": True} if financial_automation else {})}
         if module_key == "pasture-schedule" and turnout_plans.enabled():
             horse_ids = await turnout_plans.resolve_horse_ids(db, existing["barn_id"], data.get("horse_names"))
@@ -2086,6 +2226,26 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         elif module_key == "pasture-schedule" and "horse_ids" in existing and \
                 data.get("horse_names") != (existing.get("data") or {}).get("horse_names"):
             fields["horse_ids"] = None  # the switch is off: ids kept earlier can no longer be kept current
+        if module_key == "stall-map":
+            from core import location_ids
+            before = existing.get("data") or {}
+            renamed = location_ids.key(data.get("horse_name")) != location_ids.key(before.get("horse_name"))
+            relinked = bool(data.get("horse_id")) and data.get("horse_id") != before.get("horse_id")
+            if renamed or relinked or not existing.get("horse_id"):
+                # FF-18-R003: matched again only when the row names another horse, the edit names the horse by id,
+                # or it had none yet, so a notes edit never drops a horse whose name the barn has since given to a
+                # second horse.
+                stamped = await location_ids.stamp_stall(db, existing["barn_id"], data)
+                if data.get("horse_id") and data["horse_id"] != stamped:
+                    # An id that isn't this row's horse is not kept to be read later, and an edit that sends one
+                    # neither unlinks the row nor drops the id the row already had.
+                    if relinked and not renamed and before.get("horse_id"):
+                        data["horse_id"] = before["horse_id"]
+                    else:
+                        data.pop("horse_id")
+                    if relinked and not renamed:
+                        stamped = existing.get("horse_id") or await location_ids.stamp_stall(db, existing["barn_id"], data)
+                fields["horse_id"] = stamped
         if module_key == "training-plans":
             from core.training_plan_notes import reassignment_reset
             fields.update(reassignment_reset(existing, data, user))
@@ -2118,12 +2278,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             metadata={
                 "updated_fields": sorted(body.data.keys()),
                 **({"conflict_state": conflict["state"]} if conflict else {}),
+                **({"correction_reason": dose_fields["corrections"][-1]["reason"]}
+                   if dose_fields and dose_fields.get("corrections") else {}),
             },
         )
         return updated
 
     @router.delete("/feature-modules/{module_key}/records/{record_id}")
-    async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user)):
+    async def archive_record(module_key: str, record_id: str, request: Request, user=Depends(get_current_user),
+                             body: Optional[FeatureArchiveIn] = None):
         mod = _module_for(module_key)
         _require_module_permission(user, mod, "write")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
@@ -2150,6 +2313,15 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             from core.training_plan_notes import check_archive
             await check_archive(db, user, existing)
         fields = {"archived_at": _now_iso(), "updated_at": _now_iso(), "updated_by": user["id"]}
+        if _was_dose_record(module_key, existing):
+            # C59: archiving a dose record takes it off the log, so it is a correction: same people, a reason, kept.
+            from core import dose_corrections
+            dose_corrections.require_corrector(user, recorded_by=existing.get("recorded_by"),
+                                               recorded_at=existing.get("recorded_at"))
+            why = dose_corrections.require_reason(body.reason if body else None)
+            fields["archive_reason"] = why
+            fields["corrections"] = [*(existing.get("corrections") or []), dose_corrections.entry(
+                existing, fields, user, action="archived", reason=why, at=fields["archived_at"], keys=["archived_at"])]
         if module_key == "stall-map" and facility_locations.enabled():
             # FF-18-R006: an assignment ends with a reason; it stays as history.
             fields["ended_reason"] = (getattr(request.state, "editor_end_reason", None)
@@ -2240,22 +2412,17 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         stalls = await db.stall_assignments.find(q, {"_id": 0}).sort("data.stall_id", 1).to_list(500)
         pastures = await db.pasture_schedules.find(q, {"_id": 0}).sort("data.start_time", 1).to_list(500)
         owner_view = role in ("horse_owner", "parent")
-        visible_names = None
-        if owner_view:
-            # FD-2026-09-09-24: an owner or guardian sees their own horses on
-            # the board, not every horse in the barn. The board records name
-            # horses by name, so the reader's horses are matched by name.
-            own_ids = await _owned_horse_ids_for_user(db, user, barn_id)
-            # Same rule as the owner portal: horses linked to the reader as owner,
-            # guardian, rider or lessee. A guardian known only through a
-            # guardian-student link is not resolved here (nor in the portal).
-            own = await db.horses.find({"barn_id": barn_id, "id": {"$in": own_ids}, "archived_at": {"$exists": False}},
-                                       {"_id": 0, "name": 1, "barn_name": 1}).to_list(500) if own_ids else []
-            # Staff often type the barn nickname on stall and turnout records.
-            # Two horses sharing a name share board rows until records carry ids.
-            visible_names = {str(value).strip().lower() for h in own for value in (h.get("name"), h.get("barn_name")) if value}
+        # FD-2026-09-09-24 and FF-18-R003: an owner or guardian sees their own horses on the board, not every
+        # horse in the barn. Rows are matched to horses by id (core.location_ids: a stored id, else a typed name or
+        # barn nickname exactly one current horse goes by), so a row that can't be tied to one horse goes to no
+        # owner rather than to two. Same rule as the owner portal for "their own": horses linked to the reader as
+        # owner, guardian, rider or lessee. A guardian known only through a guardian-student link is not resolved
+        # here (nor in the portal). Staff see every row; location_ids also shows them same-named horses apart.
+        from core import location_ids
+        ids = await location_ids.index(db, barn_id)
+        visible_ids = (set(await _owned_horse_ids_for_user(db, user, barn_id)) & ids.ids) if owner_view else None
         return _location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,
-                                       visible_horse_names=visible_names)
+                                       ids=ids, apart=location_ids.enabled(), visible_horse_ids=visible_ids)
 
     @router.post("/arena-schedule-share")
     async def update_arena_schedule_share(body: ArenaScheduleShareIn, user=Depends(get_current_user)):
@@ -2677,14 +2844,6 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         subject = body.horse_name or body.document_type or "document"
         key = build_key("default", "document", _safe_filename(subject), body.filename, barn_id=barn_id)
         intent = get_provider().prepare_upload(key=key, mime=body.mime_type, byte_size=body.byte_size)
-        draft_record = {
-            "document_type": body.document_type,
-            "horse_name": body.horse_name or "",
-            "file_url": intent.public_url,
-            "linked_module": body.linked_module or "document-scans",
-            "scan_status": "captured",
-            "notes": body.notes or f"Prepared upload for {body.filename}.",
-        }
         manifest = {
             "status": "upload_intent_ready",
             "provider": get_provider().name(),
@@ -2696,12 +2855,14 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 "media_id": intent.media_id,
                 "upload_url": intent.upload_url,
                 "upload_method": intent.upload_method,
-                "public_url": intent.public_url,
                 "storage_key": intent.storage_key,
                 "expires_at": intent.expires_at,
             },
-            "draft_record": draft_record,
-            "message": "Upload intent only. Store through upload_url only when a real storage provider is configured, then save draft_record as the document scan.",
+            # FF-31-R006: no saveable scan record is handed back. It carried a durable, unsigned public address that
+            # could not be revoked, and nothing links a saved scan to this upload; scans are filed through the
+            # document editor, which reads them through an access-checked route.
+            "message": "Upload intent only. Store through upload_url only when a real storage provider is configured. "
+                       "This does not file a document scan.",
         }
         await write_audit(
             action="document_scan_upload_prepared",
@@ -3498,7 +3659,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         "/reports/export",
         dependencies=[Depends(require_capability("reporting:read", get_current_user))],
     )
-    async def export_report(body: ReportExportIn, user=Depends(get_current_user)):
+    async def export_report(body: ReportExportIn, response: Response, user=Depends(get_current_user)):
+        response.headers["Cache-Control"] = "no-store, private"  # FF-31-R006: an export is never cached
         require_permission(user, "reporting:read")
         export_format = (body.format or "xlsx").lower()
         if export_format not in ("xlsx", "pdf"):

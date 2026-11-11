@@ -343,6 +343,11 @@ def register_lifecycle(app, *, send_nudges):
             await db.store_billing_events.create_index("event_id", unique=True)
             await db.subscription_invoices.create_index("stripe_invoice_id", unique=True)
             await db.payments.create_index("stripe_payment_intent_id", unique=True)
+            # FF-01-R010: one open pending purchase per buyer, package and rider, so
+            # two clicks that race reuse one row and one Checkout Session.
+            await db.trainer_package_purchases.create_index(
+                "open_attempt_key", unique=True, name="open_attempt_key_unique",
+                partialFilterExpression={"open_attempt_key": {"$type": "string"}})
             # Partial, not sparse: a sparse unique index still indexes an
             # explicit null, so two manual/free rows (which have no Stripe
             # subscription) collided on it. Only real Stripe ids are unique.
@@ -901,6 +906,12 @@ def register_lifecycle(app, *, send_nudges):
                 except Exception:
                     logger.exception("Care reminder loop failed")
                     runtime_state.mark_job_failure("care_reminders")
+                try:   # Providers 4d: recommendations undecided for seven days, on its own so neither pass stops the other
+                    from core.provider_recommendations import remind_undecided
+                    logger.info("Recommendation reminder pass: %s", await remind_undecided(db))
+                except Exception:
+                    logger.exception("Recommendation reminder pass failed")
+                    runtime_state.mark_job_failure("care_reminders")
                 await asyncio.sleep(24 * 3600)
 
         if os.environ.get("DISABLE_CARE_REMINDERS", "").lower() not in ("1", "true", "yes"):
@@ -1132,7 +1143,7 @@ def register_lifecycle(app, *, send_nudges):
             asyncio.create_task(_tack_loan_overdue_loop())
 
         # Retention and deletion job (core/retention.py, FD-2026-09-09-20).
-        # One bounded pass a day over the three retention windows in
+        # One bounded pass a day over the four retention windows in
         # docs/SERVICE_PROVIDER_REGISTER.md §2, the same run_retention_job
         # pass POST /admin/retention/run runs on demand. Dry run unless
         # RETENTION_JOB_APPLY is true, so the loop can be on from cutover

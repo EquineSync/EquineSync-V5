@@ -37,13 +37,16 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "task_templates": ("work", ("linked_horse_ids", "feed_horse_id")),
     **{c: ("work", ("horse_id",)) for c in (
         "provider_visit_notes", "provider_visit_prep_lists", "provider_care_schedules", "provider_service_requests",
-        "service_requests", "training", "training_program_work", "training_owner_updates", "training_enrollments",
+        "service_requests", "training_program_work", "training_owner_updates", "training_enrollments",
         "planned_rides", "lesson_booking_requests", "service_opening_interests", "rider_assessments", "training_event_results",
         "community_help_alerts", "ai_barn_walk_care_proposals")},
+    "provider_recommendations": ("work", ("horse_id",)),   # open ones only (MOVE_SCOPES); its key follows (KEYED_BY_HORSE)
     "community_help_reports": ("work", ("linked_horse_ids",)),
     "provider_visit_requests": ("work", ("horse_ids",)),
     "training_plans": ("work", ("data.horse_id",)),
     "lessons": ("work", ("horse_id", "substitute_horse_id", "actual_horse_id")),
+    # A substituted session names the horse it was ridden on (POST /training/{id}/substitute), as a lesson does.
+    "training": ("work", ("horse_id", "substitute_horse_id")),
     "lesson_horse_choices": ("work", ("horse_ids",)),
     "training_event_trips": ("work", ("load[].horse_id",)),
     "maintenance_issues": ("work", ("affected_horse_ids",)),
@@ -55,13 +58,36 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
 MOVE_SCOPES: Dict[str, Dict] = {
     "tasks": {"only": {"status": {"$nin": ["completed", "skipped", "cancelled"]}}},
     "lessons": {"only": {"completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}},
+    # A training session has no completion mark: one that started already took place (core/lease_exercise._took_place),
+    # so it is evidence and stays (C93). "ahead": only sessions starting after now, judged by this field in the barn's
+    # time zone (horse_merge_preview.starts_at); one whose time can't be read is left for a person (lead, 11 Nov 2026).
+    "training": {"only": {"cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}, "ahead": "date"},
     "feed_tasks": {"only": {"completed": {"$ne": True}}},
     "training_enrollments": {"only": {"live_key": "live"}},
     "recurring_orders": {"no_barn": True},
     "private_document_share_links": {"no_barn": True},
     "clinical_record_authors": {"no_barn": True},   # kept for the horse, not a barn: it follows the horse's identity
+    # An open recommendation follows the horse so its decision does; a decided or withdrawn one is evidence (lead, 9 Nov 2026).
+    "provider_recommendations": {"only": {"status": "open"}},
+}
+# A unique key naming the horse as one of its ":" parts, so it follows the move. Where the kept horse already holds the
+# moved key, the moved row closes into the row holding it instead: "close" sets each field, HELD standing for the
+# holder's id and NOW for the time. The holder is written too ("touch_held"), so a change to it during the move is a
+# write conflict and the row is tried again, never closed into one that has since closed. The module named by "told"
+# tells whoever it concerns once the move commits. The close sets "untold" to False and that module sets it True
+# once the notice is written, so the sweep tells anyone a lost notice missed, late if need be.
+HELD, NOW = "<held id>", "<now>"
+KEYED_BY_HORSE: Dict[str, Dict] = {
+    # One open recommendation of a kind per provider per horse (lead, 9 Nov 2026): a clash closes the moved one as
+    # merged into the open one already on the kept horse, and the provider is told.
+    "provider_recommendations": {"key": "open_key",
+                                 "close": {"status": "merged", "merged_into": HELD, "merged_at": NOW, "updated_at": NOW,
+                                           "merge_told": False},
+                                 "touch_held": {"updated_at": NOW}, "untold": "merge_told",
+                                 "told": "core.provider_recommendations"},
 }
 ONE_PER_HORSE: Tuple[str, ...] = ("horse_care_profiles", "horse_owner_visibility_policy", "horse_facility_care_authority",
+                                  "horse_profile_creators",
                                   "care_instruction_heads")
 # A versioned care instruction moves whole, with its head.
 FOLLOWS_HEAD: Tuple[str, ...] = ("care_instruction_changes", "care_instruction_reviews")
@@ -73,6 +99,8 @@ HOLDS: Dict[str, Dict] = {
     "horse_move_requests": {"message": "This profile has an open move", "barn": "source_barn_id", "open": {"status": {"$nin": ["completed", "declined", "cancelled"]}}},
     "horse_stays": {"message": "This profile has an open arrival or departure", "open": {"status": "open"}},
     "trainer_horse_grants": {"message": "A trainer holds a grant on this profile", "open": {"active": True}},
+    "training_secondary_grants": {"message": "A specialty or clinic trainer holds a permission on this profile",
+                                  "open": {"state": "active"}},
     "horse_health_review_grants": {"message": "The owner has granted health records review on this profile",
                                    "open": {"granted": True, "ended": {"$exists": False}}},
     "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},
@@ -95,7 +123,6 @@ STAYS: Tuple[str, ...] = (
     "invoice_quick_items", "provider_invoices", "trainer_invoice_drafts", "dispute_cases", "board_moves", "billing_responsibilities",
     *RUNNING_MONEY, "provider_payer_designations", "provider_visits", "horse_provider_visit_entries",
     "horse_provider_visit_word_withdrawals", "provider_successions", "provider_dormancy", "provider_client_requests",
-    "provider_recommendations",
     "incidents", "specialist_incident_reports", "horse_profile_write_receipts",
     "quick_add_command_receipts", "care_assignment_proofs", "medication_logs", "task_completions", "task_events", "task_evidence",
     "notifications", "notification_digest_log", "horse_open_move_claims", "lesson_subject_fences", "care_ledger_c72_migration",

@@ -27,10 +27,21 @@ const reviewText = (d) => {
 };
 
 // Founder, 7 Nov 2026 (D-V11): who filed a document for the owner is never hidden from them.
+// FD11 (founder, 10 Nov 2026): a horse's documents follow it, keeping who filed each one and when. The server leaves
+// out a previous owner's name when they were a minor or filed for one.
 export const addedBy = (d) => {
+  if (d.filed_by_previous_owner) {
+    const when = d.uploaded_at || d.created_at;
+    return ` · filed by a previous owner${d.uploaded_by_name ? `, ${d.uploaded_by_name},` : ""}${when ? ` on ${fmtDate(when)}` : ""}`;
+  }
   if (d.uploaded_by_role === "provider") return ` · added by ${d.uploaded_by_name || "a provider"}`;
   if (d.uploaded_by_role === "facility") return ` · filed by ${d.uploaded_by_name || "barn staff"} (barn staff${d.uploaded_by_barn_name ? `, ${d.uploaded_by_barn_name}` : ""})`;
   return "";
+};
+
+export const revokedBy = (d) => {
+  if (d.revoked_by_previous_owner) return ` by a previous owner${d.revoked_by_name ? `, ${d.revoked_by_name}` : ""}`;
+  return d.revoked_by_name ? ` by ${d.revoked_by_name}` : "";
 };
 
 export default function HorseDocumentsSection(props) {
@@ -325,7 +336,7 @@ function HorseDocumentsWorkspace({ horseId, testid = "horse-documents", title = 
           <div className="text-[10.5px] uppercase tracking-[0.18em] text-equine-inkMuted mb-1">History</div>
           {history.map((d) => (
             <div key={d.id} className="text-[11.5px] text-equine-inkMuted py-1" data-testid={`${testid}-history-${d.id}`}>
-              {d.title || d.kind_label}{d.issuer ? ` · ${d.issuer}${d.issuer_entry === "typed" ? " (as typed)" : ""}` : ""}{addedBy(d)} · {d.status === "revoked" ? `revoked${d.revoked_by_name ? ` by ${d.revoked_by_name}` : ""}: ${d.revoke_reason}` : `replaced by a correction${d.superseded_at ? ` on ${fmtDate(d.superseded_at)}` : ""}`}
+              {d.title || d.kind_label}{d.issuer ? ` · ${d.issuer}${d.issuer_entry === "typed" ? " (as typed)" : ""}` : ""}{addedBy(d)} · {d.status === "revoked" ? `revoked${revokedBy(d)}: ${d.revoke_reason}` : `replaced by a correction${d.superseded_at ? ` on ${fmtDate(d.superseded_at)}` : ""}`}
             </div>
           ))}
         </div>

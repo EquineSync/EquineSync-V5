@@ -55,7 +55,7 @@ def test_every_route_that_returns_the_link_checks_production():
         for line in path.read_text(encoding="utf-8").splitlines():
             if re.search(r"""\[["']dev_accept_url["']\]\s*=""", line):
                 sites.append(path.name)
-    assert sorted(sites) == ["invites.py", "invites.py", "student_guardians.py"], sites
+    assert sorted(sites) == ["invites.py", "invites.py", "owner_record_links.py", "student_guardians.py"], sites
     guarded = 0
     for name in set(sites):
         text = (routes / name).read_text(encoding="utf-8")

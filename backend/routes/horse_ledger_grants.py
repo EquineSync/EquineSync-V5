@@ -35,6 +35,7 @@ from pydantic import BaseModel, Field
 
 from core import horse_ledger_grants as hlg
 from core import provider_kyc as kyc
+from core import transfer_grant_review as tgr
 
 
 def _now() -> datetime:
@@ -56,6 +57,11 @@ class LedgerGrantIn(BaseModel):
 
 class RevokeIn(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
+
+
+class ExtendIn(BaseModel):
+    ends_at: str = Field(..., min_length=10, max_length=40)
+    confirmed: bool = False
 
 
 class ListingIn(BaseModel):
@@ -155,11 +161,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
             item = hlg.view(row, now)
             # FF-07-R004: an active prospective grant the listing no longer admits gives nothing.
             item["in_effect"] = hlg.in_effect(row, horse, now)
+            # Providers 5a: the owner side may move a provider's end date later, in place.
+            item["can_extend"] = bool(owner and hlg.extend_enabled() and hlg.may_extend(row, now))
             if full:
                 item["grantee"] = await _named(row.get("grantee_user_id"))
             else:
                 item = {k: item.get(k) for k in LIMITED_GRANT_KEYS}
                 item["grantee_withheld"] = True
+            if row.get("status") == tgr.STATUS_HELD:   # the lead, 10 Nov: why it waits
+                item["held_waiting"] = (await tgr.new_owner_for(db, row.get("held_by_transfer_id")))["waiting"]
             items.append(item)
         removals = []
         for row in await _removals_for_horse(horse_id):
@@ -304,6 +314,51 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
         return {"ok": True, "grant": hlg.view(updated)}
 
+    async def _extendable(horse_id: str, grant_id: str, user):
+        if not hlg.extend_enabled():
+            raise HTTPException(404, "Not found")
+        horse, owner, _reads = await _load_horse_for_grantor(horse_id, user)
+        if not owner:   # acts_as_owner: an owner, or a minor owner's guardian with the say; never a minor
+            raise HTTPException(403, "Only the horse's owner may extend this access.")
+        row = await db[hlg.COLLECTION].find_one(
+            {"id": grant_id, "horse_id": horse_id, "grant_type": hlg.GRANT_TYPE}, {"_id": 0})
+        if not row:
+            raise HTTPException(404, "Grant not found")
+        return horse, row
+
+    @router.get("/horses/{horse_id}/ledger-access/{grant_id}/extension")
+    async def preview_ledger_extension(horse_id: str, grant_id: str, ends_at: str, user=Depends(get_current_user)):
+        """What the person extending confirms before extending: what the review showed for this grant, with the new end.
+        Reads only; refused as the extension itself would be."""
+        _horse, row = await _extendable(horse_id, grant_id, user)
+        try:
+            new_end = hlg.check_extend(row, ends_at, _now())
+            await hlg.check_grantee_standing(db, row)
+        except hlg.ShareRefused as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+        return hlg.extension_terms(row, new_end)
+
+    @router.post("/horses/{horse_id}/ledger-access/{grant_id}/extend")
+    async def extend_ledger_grant(horse_id: str, grant_id: str, body: ExtendIn, request: Request,
+                                  user=Depends(get_current_user)):
+        """Providers 5a (lead, 11 Nov 2026): the owner side moves a provider's access end date later, in place."""
+        horse, row = await _extendable(horse_id, grant_id, user)
+        try:
+            updated = await hlg.extend(db, grant_row=row, actor=user, ends_at=body.ends_at, request=request, now=_now(),
+                                       confirmed=body.confirmed)
+        except hlg.ShareRefused as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+        if row.get("grantee_user_id"):
+            until = (hlg.parse_iso(updated["ends_at"]) or _now()).strftime("%d %b %Y").lstrip("0")
+            await hlc_notices.notify_grant(
+                db, horse=horse, collection=hlg.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated,
+                event_type="ledger_grant.extended", category="ledger_access",
+                title=f"Ledger access to {horse.get('name') or 'a horse'} was extended",
+                summary=f"Your access to this horse's ledger was extended. It was set to end on {until} UTC.",
+                resource_id=grant_id, now=_now(),
+            )
+        return {"ok": True, "grant": hlg.view(updated)}
+
     # ---- listing -------------------------------------------------------------------------------
 
     @router.put("/horses/{horse_id}/listing")
@@ -363,6 +418,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 continue
             horse.pop(hlg.LISTING_FIELD, None)
             items.append({**hlg.view(row), "horse": horse})
+        # The lead, 10 Nov: a grant held after the horse changed owners is shown to its grantee, with who can act.
+        for row in await db[hlg.COLLECTION].find({"grantee_user_id": user.get("id"), "grant_type": hlg.GRANT_TYPE,
+                                                  "status": tgr.STATUS_HELD}, {"_id": 0}).to_list(200):
+            horse = await db.horses.find_one({"id": row["horse_id"]}, {"_id": 0, "id": 1, "name": 1, "barn_id": 1})
+            items.append({**hlg.view(row), "horse": horse, "held_note": await tgr.held_note(db, row)})
         return {"items": items, "count": len(items)}
 
     # ---- grants held after a transfer (FF-07-R004 gap 3) ---------------------------------------
@@ -380,8 +440,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         for row in rows:
             tid = row.get("held_by_transfer_id")
             if tid not in transfers:
-                found = await db.horse_transfer_requests.find_one({"id": tid}, {"_id": 0, "to_owner_user_id": 1})
-                transfers[tid] = (found or {}).get("to_owner_user_id")
+                # A staged transfer's request, or a management transfer; an owner record's linked account (the lead).
+                transfers[tid] = (await tgr.new_owner_for(db, tid))["user_id"]
             if transfers[tid] == user.get("id"):
                 mine.append(row)
         if grant_id is None:

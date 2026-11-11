@@ -218,3 +218,15 @@ test("FF-07-R009: management reaches the horse's transfers from its page", async
   expect(await screen.findByTestId("horse-transfers-link")).toHaveAttribute("href", "/horse-transfers?horse_id=h-1");
 });
 
+test("C54: an order with no route shows only what was entered", async () => {
+  mockUser = { id: "mgr-1", role: "barn_manager", barn_id: "barn-a" };
+  api.get.mockImplementation((url) => {
+    if (url.startsWith("/medications")) return Promise.resolve({ data: [{ id: "m2", name: "Bute", dosage: "1 g", frequency: "daily", route: null }] });
+    return url === "/horses/h-1" ? Promise.resolve({ data: HORSE }) : Promise.resolve({ data: [] });
+  });
+  mount();
+  await screen.findByText("Bella");
+  fireEvent.click(screen.getByTestId("tab-medications"));
+  expect(await screen.findByText("1 g · daily")).toBeInTheDocument();
+  expect(screen.queryByText(/undefined|null/)).toBeNull();
+});

@@ -30,7 +30,7 @@ class Response:
         return self.body
 
 
-def sent_by_every_path(monkeypatch, model):
+def sent_by_every_path(monkeypatch, model, source_type="care_evidence"):
     """The body each of the four request sites hands the provider."""
     extractor = OpenAIDraftExtractor(api_key="synthetic-offline", model=model)
     bodies = {}
@@ -52,10 +52,10 @@ def sent_by_every_path(monkeypatch, model):
     monkeypatch.setattr(extractors, "_provider_response_json", lambda response: response.json())
     monkeypatch.setattr(extractor, "_delete_openai_file", nothing)
     run = asyncio.run
-    run(extractor._extract_text(source_type="care_evidence", prompt="Task", text="Hay first"))
-    run(extractor._extract_image(source_type="care_evidence", prompt="Task", file_bytes=b"synthetic", mime_type="image/png"))
-    run(extractor._extract_pdf_images(source_type="care_evidence", prompt="Task", page_image_urls=["data:image/png;base64,AA"]))
-    run(extractor._extract_pdf_file(source_type="care_evidence", prompt="Task", file_bytes=b"%PDF", filename="source.pdf"))
+    run(extractor._extract_text(source_type=source_type, prompt="Task", text="Hay first"))
+    run(extractor._extract_image(source_type=source_type, prompt="Task", file_bytes=b"synthetic", mime_type="image/png"))
+    run(extractor._extract_pdf_images(source_type=source_type, prompt="Task", page_image_urls=["data:image/png;base64,AA"]))
+    run(extractor._extract_pdf_file(source_type=source_type, prompt="Task", file_bytes=b"%PDF", filename="source.pdf"))
     text, image, pages = bodies.pop("next")
     return {"text": text, "image": image, "pages": pages, "pdf": bodies["pdf"]}
 
@@ -370,3 +370,46 @@ def test_a_long_name_is_kept_to_a_sensible_length():
 
 def test_another_source_type_is_left_alone():
     assert json.dumps(normalize_draft_payload({"draft_tasks": []}, source_type="voice_transcript")).count("certificate") == 0
+
+
+# 7 Nov staging: a health certificate printing "Dr. Ama Okafor, DVM" came back with no vet name on gpt-6-luna. The app
+# asked for the name only through the JSON shape, under the rule not to identify private people, with a task that was
+# the screen's generic prompt or, from the API, "draft_extraction". The rule now rides with care_evidence on every path.
+@pytest.mark.parametrize("path", ["text", "image", "pages", "pdf"])
+@pytest.mark.parametrize("model", ["gpt-4.1-mini", "gpt-6-luna"])
+def test_every_care_evidence_request_asks_for_the_certifying_vets_name(monkeypatch, model, path):
+    content = sent_by_every_path(monkeypatch, model)[path]["input"][0]["content"]
+    text = next(part["text"] for part in content if part["type"] == "input_text")
+    assert text.count(extractors.CERTIFICATE_RULES) == 1
+    assert text.index("\nTask: Task\n") < text.index(extractors.CERTIFICATE_RULES) < text.index("Required JSON shape:")
+
+
+def test_the_rule_names_the_field_and_keeps_the_rider_rule_for_everyone_else():
+    rule = extractors.CERTIFICATE_RULES
+    assert "care_evidence.certificate.veterinarian_name" in rule and "veterinarian_name_clear" in rule
+    assert "does not cover their name; it still covers everyone else" in rule
+    # The rider rule is untouched and still comes first.
+    text = extractors.draft_request_text("care_evidence", "draft_extraction")
+    assert text.startswith(extractors.draft_system_instruction()) and 'write "the rider" instead' in text
+
+
+def _as_it_was(source_type, prompt, *, image):
+    rules = f"{extractors.PHOTO_INVENTORY_RULES}\n" if image and source_type == "photo_inventory" else ""
+    return (f"{extractors.draft_system_instruction()}\nTask: {prompt}\n{rules}"
+            f"Required JSON shape: {output_schema_hint(source_type)}")
+
+
+@pytest.mark.parametrize("source_type", sorted(set(AI_SOURCE_TYPES) - {"care_evidence"}))
+def test_every_other_source_type_is_asked_exactly_as_before(monkeypatch, source_type):
+    # Through the four real request sites, not just the builder: each must send the old text byte for byte.
+    sent = sent_by_every_path(monkeypatch, "gpt-6-luna", source_type)
+    text = {path: next(part["text"] for part in body["input"][0]["content"] if part["type"] == "input_text")
+            for path, body in sent.items()}
+    assert text["text"] == f"{_as_it_was(source_type, 'Task', image=False)}\nSource text:\nHay first"
+    assert text["image"] == _as_it_was(source_type, "Task", image=True)
+    assert text["pages"] == text["pdf"] == _as_it_was(source_type, "Task", image=False)
+
+
+def test_the_image_estimate_counts_the_rule():
+    # Admission accounting prices image_request_text, so the added words are budgeted, not slipped past the cap.
+    assert extractors.CERTIFICATE_RULES in extractors.image_request_text("care_evidence", "draft_extraction")

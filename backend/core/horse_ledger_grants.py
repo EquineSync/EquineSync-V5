@@ -143,6 +143,11 @@ REDACTIONS: Dict[str, Dict[str, Any]] = {
     },
 }
 REDACTION_KEYS = tuple(REDACTIONS)
+# Who a redaction hides can also sit inside an object on the horse: the owner who set the emergency veterinary
+# authorization (routes/safeguarding.py, owner-only) is named on it. Dropped with the redaction, and the object kept.
+NESTED_REDACTIONS: Dict[str, Dict[str, tuple]] = {
+    "owner_identity": {"emergency_vet_authorization": ("updated_by_name", "updated_by_user_id")},
+}
 
 # What can never be withheld from a granted view (FD-27 no-hide rule). These
 # names are the sections of ``compose_granted_view``; a redaction request that
@@ -333,8 +338,14 @@ def redacted_fields(redactions: Iterable[str]) -> List[str]:
 
 
 def redact_horse(horse: Dict[str, Any], redactions: Iterable[str]) -> Dict[str, Any]:
+    redactions = list(redactions or [])
     drop = set(redacted_fields(redactions))
-    return {k: v for k, v in (horse or {}).items() if k not in drop}
+    out = {k: v for k, v in (horse or {}).items() if k not in drop}
+    for key in redactions:
+        for parent, inner in NESTED_REDACTIONS.get(key, {}).items():
+            if isinstance(out.get(parent), dict):
+                out[parent] = {k: v for k, v in out[parent].items() if k not in inner}
+    return out
 
 
 # --- documents --------------------------------------------------------------------------------
@@ -391,7 +402,7 @@ VIEW_KEYS = ("id", "barn_id", "horse_id", "grant_type", "category", "grantee_use
              "granted_by_user_id", "granted_by_role", "scope", "redactions", "listing_state_at_grant", "starts_at",
              "ends_at", "note", "retained_after_revocation", "created_at", "updated_at", "activated_at",
              "revoked_at", "revoked_by_user_id", "revoke_reason", "history", "purpose", "projection_version",
-             "reviewed_generated_at")
+             "reviewed_generated_at", "extended_review")
 
 
 def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -399,6 +410,13 @@ def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any
     out["status"] = effective_status(grant, now)
     out["category_label"] = CATEGORY_LABELS.get(grant.get("category"), grant.get("category"))
     out["redacted_fields"] = redacted_fields(grant.get("redactions") or [])
+    # FF-07-R003 with Providers 5a (lead, 11 Nov 2026): what was reviewed, and until when. The first review covered the
+    # end it was issued with; an extension is confirmed separately (extended_review) and never claimed by that review.
+    first = next((h for h in grant.get("history") or [] if h.get("event") == "granted"), {})
+    extended = grant.get("extended_review") or {}
+    out["review"] = {"reviewed": bool(grant.get("projection_version")), "first_review_ends_at": first.get("ends_at"),
+                     "extension_confirmed_until": extended.get("ends_at"),
+                     "covers_until": extended.get("ends_at") or first.get("ends_at")}
     return out
 
 
@@ -479,6 +497,92 @@ async def revoke(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], reason
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 
+# Providers 5a (lead, 11 Nov 2026, option C): the owner side extends a provider's access in place, rather than revoking
+# and reissuing it. Only later, only provider access, only while it is active. Behind PROVIDER_FEATURES=grant_extension.
+EXTEND_FEATURE = "grant_extension"
+
+
+def extend_enabled(env=None) -> bool:
+    from core import provider_features
+    return provider_features.enabled(EXTEND_FEATURE, env)
+
+
+def may_extend(grant_row: Dict[str, Any], now: Optional[datetime] = None) -> bool:
+    """Provider access, active now, with an end date to move later (access with no end date has nothing to extend)."""
+    return (grant_row.get("category") == CATEGORY_PROVIDER and effective_status(grant_row, now) == STATUS_ACTIVE
+            and bool(grant_row.get("ends_at")))
+
+
+def extension_terms(grant_row: Dict[str, Any], new_end: datetime) -> Dict[str, Any]:
+    """What the person extending confirms (lead, 11 Nov 2026): exactly what the review showed for this grant, with the
+    new end. The view doesn't change; how long it lasts does, and records added later are included all along."""
+    return {"grant_id": grant_row.get("id"), "category_label": CATEGORY_LABELS.get(grant_row.get("category")),
+            "purpose": grant_row.get("purpose"), "previous_ends_at": grant_row.get("ends_at"), "ends_at": iso(new_end),
+            "redacted_fields": redacted_fields(grant_row.get("redactions") or []),
+            "limitations": [NO_HIDE_RULE, LIVE_VIEW_NOTE, REVOCATION_LIMIT]}
+
+
+def check_extend(grant_row: Dict[str, Any], ends_at: Any, now: datetime) -> datetime:
+    """The new end, or ShareRefused: active provider access with an end date (effective status, so access whose end
+    has passed is never revived), and a new end later than both the current one and now. Run before an editor command
+    claims its receipt (core/access_editor_commands.validate) and again inside extend, so a mistake is refused, never
+    held pending."""
+    new_end = parse_iso(ends_at) if isinstance(ends_at, str) else None
+    if not new_end:
+        raise ShareRefused(422, "ends_at must be an ISO-8601 timestamp")
+    if not may_extend(grant_row, now):
+        raise ShareRefused(409, "Only active provider access with an end date can be extended.")
+    old_end = parse_iso(grant_row["ends_at"])
+    if not old_end or new_end <= old_end or new_end <= now:
+        raise ShareRefused(422, "The new end date must be later than the current one.")
+    return new_end
+
+
+async def check_grantee_standing(db, grant_row: Dict[str, Any]) -> None:
+    """The recipient may still hold this access, as check_share requires when it is issued: an account whose membership
+    ended, or that no longer holds a role this category admits, isn't given more time."""
+    from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                          membership_status_for_user)
+    grantee = await db.users.find_one({"id": grant_row.get("grantee_user_id")},
+                                      {"_id": 0, "id": 1, "role": 1, **PRINCIPAL_STATUS_PROJECTION})
+    if not grantee or membership_status_for_user(grantee) == MEMBERSHIP_STATUS_ENDED:
+        raise ShareRefused(409, "That account is no longer active, so its access can't be extended.")
+    if (grantee.get("role") or "").strip().lower() not in GRANTEE_ROLES.get(grant_row.get("category"), ()):
+        raise ShareRefused(409, "That account no longer holds a role this access is for, so it can't be extended.")
+
+
+async def extend(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], ends_at: Any, request=None,
+                 now: Optional[datetime] = None, confirmed: bool = False) -> Dict[str, Any]:
+    """Move a provider grant's end date later, in place: the same grant, the same terms and view, a later end. Recorded
+    in the grant's history (from and to) and audited. Refused with ShareRefused when it isn't provider access active now
+    with an end date, or the new end isn't later than both the current one and now. The write is conditional on the
+    end date it read, so two extensions at once never both apply."""
+    current = now or now_utc()
+    if confirmed is not True:   # the lead: the person extending confirms what the review showed (extension_terms)
+        raise ShareRefused(422, "Confirm what the extension means before extending.")
+    new_end = check_extend(grant_row, ends_at, current)
+    await check_grantee_standing(db, grant_row)
+    history = list(grant_row.get("history") or []) + [
+        _history("extended", actor.get("id"), current, previous_ends_at=grant_row["ends_at"], ends_at=iso(new_end),
+                 confirmed=True)]
+    # The first review's stamp (projection_version, reviewed_generated_at) stays as it was: the record of that review.
+    confirmation = {"at": iso(current), "by_user_id": actor.get("id"), "previous_ends_at": grant_row["ends_at"],
+                    "ends_at": iso(new_end)}
+    done = await access_update(db, COLLECTION,
+        {"id": grant_row["id"], "status": STATUS_ACTIVE, "ends_at": grant_row["ends_at"]},
+        {"$set": {"ends_at": iso(new_end), "history": history, "extended_review": confirmation, "updated_at": iso(current)}})
+    if getattr(done, "matched_count", 1) != 1:
+        raise ShareRefused(409, "This access changed before the extension could be saved. Look again.")
+    await audit.record(
+        action="ledger_grant.extended", user=actor, request=request, barn_id=grant_row.get("barn_id"),
+        resource_type="horse_access_grant", resource_id=grant_row["id"],
+        metadata={"horse_id": grant_row.get("horse_id"), "category": grant_row.get("category"),
+                  "grantee_user_id": grant_row.get("grantee_user_id"), "previous_ends_at": grant_row["ends_at"],
+                  "ends_at": iso(new_end)},
+    )
+    return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
+
+
 async def activate_pending_grants(db, user: Dict[str, Any], *, now: Optional[datetime] = None,
                                   via_invite: bool = False) -> int:
     """When an account shows it holds this email: every pending FD-27 grant addressed to the email whose category
@@ -548,6 +652,11 @@ async def provider_grant_rows(db, user: Dict[str, Any], now: Optional[datetime] 
 
 # --- the granted read ----------------------------------------------------------------------------
 
+# Account ids on the horse's identity whose names don't end in _user_id(s): a share never carries them (lead, 9 Nov).
+IDENTITY_ACCOUNT_FIELDS = ("trainer_id", "owner_id", "primary_owner_id", "secondary_owner_ids")
+REMOVED = "Removed"   # the only reason a share shows for a removed provider assignment
+
+
 def _identity(horse: Dict[str, Any]) -> Dict[str, Any]:
     keys = ("id", "barn_id", "name", "barn_name", "breed", "age", "dob", "color", "height_hands", "discipline",
             "sex", "markings", "photo_url", "registered_name", "show_name", "stall", "status", "microchip_number",
@@ -574,11 +683,36 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     horse_id = horse.get("id")
     redactions = list(grant_row.get("redactions") or [])
     identity = redact_horse(_identity(horse), redactions)
+
+    # A share never hands its recipient anyone's account id (lead, 9 Nov 2026): the barn's staff who checked a horse or
+    # answered an alert, a provider (even nested, as a medication order's source), whoever listed the horse, or the owner,
+    # guardian or minor a removed provider assignment names. Every key named user_id or user_ids, or ending _user_id or
+    # _user_ids, is left out at any depth of every section, so such a field added later is too. An account id stored
+    # under any other name is not caught: a writer must use one of those names, or add the field to
+    # IDENTITY_ACCOUNT_FIELDS (identity) or strip it here. EquineSync support's horse view (every_barn, platform_assist
+    # alone) keeps everything this strips (the clinical rows' created_by_* stay out for everyone, as _NOT_SHARED says).
+    def is_account_key(k: str) -> bool:
+        return k in ("user_id", "user_ids") or k.endswith("_user_id") or k.endswith("_user_ids")
+
+    def strip_ids(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {k: strip_ids(v) for k, v in value.items() if not is_account_key(k)}
+        if isinstance(value, list):
+            return [strip_ids(v) for v in value]
+        return value
+
+    def without_account_ids(rows: Any) -> Any:
+        return rows if every_barn else strip_ids(rows)
+
+    # The horse's identity carries no account id either (lead, 9 Nov 2026): not the trainer's, and not the owners'
+    # whatever the owner_identity redaction (the owners' names still follow that rule), nor whoever listed it.
+    if not every_barn:
+        identity = {k: v for k, v in strip_ids(identity).items() if k not in IDENTITY_ACCOUNT_FIELDS}
     profile = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
     from core.care_ledger_turnout import project  # C72: turnout group, stall and time read from the horse record
     care_profile = {k: project(k, profile.get(k), horse, ledger_barn_id=profile.get("barn_id"))
                     for k in ("feeding", "hay_access", "stall_bedding", "turnout", "handling_behavior", "riding_training")}
-    care_profile = {k: v for k, v in care_profile.items() if v}
+    care_profile = without_account_ids({k: v for k, v in care_profile.items() if v})
     # FF-07-R004: each section says how many rows it shows and whether the
     # cap cut it short, so a long history is never silently partial.
     sections: Dict[str, Dict[str, Any]] = {}
@@ -592,11 +726,13 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
     # each record twice and carry what didn't travel.
     from core.tenancy import current_barn_rows
     here = {"horse_id": horse_id} if every_barn else current_barn_rows(horse)
-    meds = await capped("medications", db.medications.find(here, {"_id": 0, **_NOT_SHARED}), 200)
-    vet_records = await capped("vet_records", db.vet_records.find(here, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100)
-    injuries = await capped("injuries", db.injuries.find(here, {"_id": 0, **_NOT_SHARED}), 200)
-    wellness = await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20)
-    farrier = await capped("farrier_history", db.farrier_history.find(here, {"_id": 0}).sort("date", -1), 100)
+    meds = without_account_ids(await capped("medications", db.medications.find(here, {"_id": 0, **_NOT_SHARED}), 200))
+    vet_records = without_account_ids(await capped("vet_records", db.vet_records.find(
+        here, {"_id": 0, **_NOT_SHARED}).sort("date", -1), 100))
+    injuries = without_account_ids(await capped("injuries", db.injuries.find(here, {"_id": 0, **_NOT_SHARED}), 200))
+    wellness = without_account_ids(await capped("wellness", db.wellness.find(here, {"_id": 0}).sort("created_at", -1), 20))
+    farrier = without_account_ids(await capped("farrier_history", db.farrier_history.find(
+        here, {"_id": 0}).sort("date", -1), 100))
     # Notes follow the horse (by horse_id), as before. Their author snapshot (14a) never reaches a grantee whole. A share
     # never hands its recipient a provider's email or account id (lead, 9 Nov 2026): the stored provider name (full name
     # or email) passes through safe_name, and the account id is left out, except for EquineSync support's horse view
@@ -615,7 +751,7 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
             row["provider_name"] = safe_name(row["provider_name"], fallback=None)
         return {**row, **({"attribution": pv.attribution(n)} if named else {})}
 
-    notes = [shared_note(n) for n in await capped(
+    notes = [without_account_ids(shared_note(n)) for n in await capped(
         "provider_visit_notes", db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)]
     # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
     # structured facts and who made each, never the provider's words. Only with the switch on.
@@ -631,14 +767,18 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
         # A grant recipient reads the recorded check, never the AI review behind it (staff working material).
         here, {"_id": 0, "applied_amend_client_write_ids": 0, "ai_care_review": 0,
                                  "notes_review": 0}).sort("checked_at", -1), 20)  # the barn's note review is staff-side
-    alerts = await capped("alerts", db.horse_ledger_alerts.find(
-        {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50)
-    equipment = await capped("equipment", db.horse_equipment.find(
-        {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100)
-    # The barn's provider assignments, without the provider's account id (lead, 9 Nov 2026: a share never hands its
-    # recipient a provider's account id), except on EquineSync support's horse view, as for notes.
-    account_ids = {} if every_barn else {"provider_user_id": 0, "provider_user_ids": 0}
-    providers = await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0, **account_ids}), 100)
+    checks = without_account_ids(checks)
+    alerts = without_account_ids(await capped("alerts", db.horse_ledger_alerts.find(
+        {**here, "status": {"$in": ["open", "acknowledged"]}}, {"_id": 0, "notes_review": 0}), 50))
+    equipment = without_account_ids(await capped("equipment", db.horse_equipment.find(
+        {**here, "status": {"$ne": "retired"}}, {"_id": 0}), 100))
+    # The barn's provider assignments, removed ones included (the horse's history), without any account id: the
+    # provider's, and on a removed one who removed it and for whom (possibly a minor).
+    providers = without_account_ids(await capped("service_providers", db.horse_provider_assignments.find(here, {"_id": 0}), 100))
+    if not every_barn:   # a recipient reads only that it was removed, never why (it can reveal a minor or a guardian);
+        # a reactivated one keeps an old reason on the row, which says nothing true now, so it shows none
+        providers = [{**{k: v for k, v in r.items() if k != "revoked_reason"},
+                      **({"revoked_reason": REMOVED} if r.get("status") == "revoked" else {})} for r in providers]
     return {
         "horse_id": horse_id,
         "grant_id": grant_row.get("id"),

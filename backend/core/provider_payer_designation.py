@@ -11,6 +11,12 @@ is no longer an adult or no longer current in the barn, or a new horse owner)
 hands the invoice back to the owner, so an open invoice always has someone able
 to pay it. The designated person then loses read and pay at once.
 
+Who decides (founder C98, 4 Nov 2026): any one of a horse's owners designates
+or ends a payer, and the history names who (``created_by``, ``revoked_by``); a
+minor owner's guardian acts for them (C104). The designation stays the horse
+owner's (``owner_id`` is the horse's), so it holds while that owner does. Behind
+``FINANCE_FEATURES=co_owner_payers``; off, only the horse's ``owner_id`` decides.
+
 Behind ``PROVIDER_FEATURES=payer_designation``; off, the owner is the payer.
 Designations are stored apart from ``billing_responsibilities`` so no facility
 issuer path (list, revoke, payer choices, payer changes) can see or end one.
@@ -137,6 +143,65 @@ async def current_basis(db, invoice: Dict[str, Any]) -> Dict[str, Any]:
     return _designated_basis(row)
 
 
+def co_owners_decide(env=None) -> bool:
+    from core import finance_features  # read when used: harnesses stub core modules
+    return finance_features.enabled(finance_features.CO_OWNER_PAYERS, env)
+
+
+async def decides_for_horse(db, user, horse: Optional[Dict[str, Any]]) -> bool:
+    """This person may designate or end a payer for this horse's provider invoices: any one of its owners, by its owner
+    fields or an owner record, or a minor owner's guardian, never someone the owner removed (founder C98, C104;
+    ``horse_ledger_grants.decides_as_owner``, as for a provider handover). Off, only the horse's ``owner_id``."""
+    if not horse or not user.get('id'):
+        return False
+    if not co_owners_decide():
+        return horse.get('owner_id') == user['id']
+    from core import horse_ledger_grants as hlg
+    return await hlg.decides_as_owner(db, user, horse)
+
+
+# Owner-record links a candidate search reads: RECORD_PEOPLE_FIELDS plus the paying-account link, wider than the
+# rule on purpose (decides_for_horse then refuses an account link), so the search never hides a horse from an owner.
+_RECORD_LINK_FIELDS = ('user_id', 'owner_user_id', 'account_user_id', 'linked_user_id', 'user_ids')
+
+
+async def decided_horses(db, user, barn_id: Optional[str]) -> List[Dict[str, Any]]:
+    """With C98 on, the barn's horses this person may designate a payer for (``decides_for_horse``); off, none.
+    Candidates come from the owner side's own paths, read as widely as the rule (named on the horse; on an owner
+    record the horse names, in any barn; a minor owner's guardian), and each candidate is then decided by the rule
+    itself, so the search costs the person's own horses, not the barn's. A horse whose owner_id is this person is
+    left out: both callers already read those by owner_id, and deciding it again only costs queries."""
+    uid = user.get('id')
+    if not co_owners_decide() or not uid or not barn_id:
+        return []
+    from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+    from core import leasee_grants as owners
+    records = [r['id'] for r in await db.owners.find({'$or': [{f: uid} for f in _RECORD_LINK_FIELDS]},
+                                                     {'_id': 0, 'id': 1}).to_list(length=None) if r.get('id')]
+    names = [uid, *records]
+    clauses: List[Dict[str, Any]] = [{f: {'$in': names}} for f in (*owners.OWNER_FIELDS, *owners.OWNER_LIST_FIELDS)]
+    guarded = await cii.guardian_horse_ids(db, user, barn_id)
+    if guarded:
+        clauses.append({'id': {'$in': guarded}})
+    horses = await db.horses.find({'barn_id': barn_id, '$or': clauses}, {'_id': 0}).to_list(length=None)
+    return [h for h in horses if h.get('owner_id') and h['owner_id'] != uid and await decides_for_horse(db, user, h)]
+
+
+async def _owner_side_of_invoice(db, user, invoice: Dict[str, Any], decided: Optional[set] = None) -> bool:
+    """The invoice's owner; with C98 on, also anyone who decides for its horse while the horse is still that
+    owner's (an invoice issued before a sale, or before owner_id moved, stays with the owner it was issued to).
+    ``decided``: the (horse id, owner id) pairs a list already decided for this person (``decided_horses``), so a
+    list decides each horse once, not once per invoice."""
+    if user.get('id') and user.get('id') == invoice.get('owner_id'):
+        return True
+    if not co_owners_decide() or not invoice.get('horse_id') or not invoice.get('owner_id'):
+        return False
+    if decided is not None:
+        return (invoice['horse_id'], invoice['owner_id']) in decided
+    horse = await db.horses.find_one({'id': invoice['horse_id'], 'barn_id': invoice.get('barn_id')}, {'_id': 0})
+    return bool(horse) and horse.get('owner_id') == invoice['owner_id'] and await decides_for_horse(db, user, horse)
+
+
 async def owner_may_act(db, user) -> bool:
     # The same bar /billing/my-provider-invoices has always applied.
     if billing_access.is_minor_account(user):
@@ -166,7 +231,8 @@ async def _is_payer(db, user, basis: Dict[str, Any]) -> bool:
     return await acts_for_payer(db, user, basis['payer_kind'], basis['payer_id'])
 
 
-async def provider_invoice_access(db, user, invoice: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+async def provider_invoice_access(db, user, invoice: Dict[str, Any], *,
+                                  decided: Optional[set] = None) -> Optional[Dict[str, Any]]:
     """What this person may do with a provider invoice now; None is no access.
     The issuing provider's own access is decided by the provider routes."""
     if (not invoice or invoice.get('status') == 'draft' or invoice.get('barn_id') != resolve_barn_id(user)
@@ -176,8 +242,9 @@ async def provider_invoice_access(db, user, invoice: Dict[str, Any]) -> Optional
     view = {**{k: basis[k] for k in ('basis', 'payer_kind', 'payer_id', 'payer_name')}, 'basis_ref': basis_ref(basis)}
     if await _is_payer(db, user, basis):
         return {**view, 'access': 'payer', 'can_pay': True}
-    if user.get('id') == invoice.get('owner_id') and await owner_may_act(db, user):
-        # The owner keeps the welfare view and sees who pays, without checkout.
+    if await _owner_side_of_invoice(db, user, invoice, decided) and await owner_may_act(db, user):
+        # The owner keeps the welfare view and sees who pays, without checkout; with C98 on, so does each owner
+        # who may choose that payer (a co-owner, an owner record's people, a minor owner's guardian).
         return {**view, 'access': 'owner_view', 'can_pay': False}
     return None
 
@@ -201,15 +268,20 @@ async def visible_provider_invoices(db, user, extra_query: Optional[Dict[str, An
         return []
     barn_id = resolve_barn_id(user)
     who = [{'owner_id': user.get('id')}]
+    decided: Optional[set] = None
     if enabled():
         who.append({'payer_kind': 'user', 'payer_id': user.get('id')})
         if user.get('role') in FACILITY_PAYER_ROLES:
             who.append({'payer_kind': 'facility', 'payer_id': barn_id})
+        # C98: the horses this person decides for, each pinned to its current owner (never a previous owner's),
+        # decided once here and handed to each row's access check.
+        decided = {(h['id'], h['owner_id']) for h in await decided_horses(db, user, barn_id)}
+        who += [{'horse_id': hid, 'owner_id': oid} for hid, oid in sorted(decided)]
     query = {'$and': [extra_query or {}, {'barn_id': barn_id, 'status': {'$ne': 'draft'}, '$or': who}]}
     rows = await db.provider_invoices.find(query, {'_id': 0}).sort('created_at', -1).to_list(length=None)
     visible = []
     for row in rows:
-        access = await provider_invoice_access(db, user, row)
+        access = await provider_invoice_access(db, user, row, decided=decided)
         if access:
             visible.append({**row, 'payer_access': access})
     return visible
