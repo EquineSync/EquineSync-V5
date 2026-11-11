@@ -680,7 +680,8 @@ async def _training_context(db, user, rows, settings) -> ImportContext:
         if horse and horse.get("id") and _DATE_RE.match(day) and (horse["id"], day) not in seen:
             seen.add((horse["id"], day))
             pairs.append(({"id": horse["id"], "barn_id": ctx.barn_id}, day))
-    ctx.lookups["not_loggable"] = await training_log_authority.refusals_for(db, user, ctx.barn_id, pairs)
+    rules = await training_log_authority.import_rules(db, user, ctx.barn_id, pairs)
+    ctx.lookups["not_loggable"], ctx.lookups["may_name"] = rules["refusals"], rules["may_name"]
     return ctx
 
 
@@ -744,6 +745,10 @@ def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         trainer = ctx.lookups.get("trainers", {}).get(trainer_col.lower())
         if not trainer:
             return RowResult(STATUS_ERROR, [f"Trainer {trainer_col!r} not found in this barn."])
+        may_name = ctx.lookups.get("may_name")   # founder 19d, switch on: as on the form, only a trainer they act for
+        if may_name is not None and trainer["id"] not in may_name:
+            from core.training_log_authority import NOT_THEIRS
+            return RowResult(STATUS_ERROR, [NOT_THEIRS], display=f"{horse_name} {date_value}")
         trainer_id, trainer_name = trainer["id"], trainer.get("full_name") or trainer.get("email") or trainer["id"]
     else:
         trainer_id, trainer_name = None, user.get("full_name")

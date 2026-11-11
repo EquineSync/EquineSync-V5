@@ -205,46 +205,69 @@ async def _refusals(db, barn_id: str, pairs: List[Tuple[str, str]]) -> Dict[Tupl
 
 
 NOT_THEIRS = "You can log a session only as yourself or a trainer you cover or act for."
+GRANT_FULL = "Your specialty or clinic permission for this horse has no sessions left. Ask its owner or lead trainer for more."
+GRANT_ON_FORM = "Sessions under a specialty or clinic permission are logged one at a time on the training form."
 
 
 async def require_may_log(db, user: Dict[str, Any], horse: Dict[str, Any], date_value: Any,
-                          trainer_id: Optional[str] = None) -> None:
+                          trainer_id: Optional[str] = None) -> bool:
     """POST /training's check: refused (403) when the switch is on and no ground holds for this horse that day; a date
-    it can't read is refused (422) rather than judged as some other day. A caller who names the session's trainer (a
-    delegate; a trainer names only themselves, operations._stamp_trainer_identity) names one they act for."""
+    it can't read is refused (422) rather than judged as some other day.
+
+    A caller who isn't a trainer and names the session's trainer (a delegate) names one they act for, and the horse is
+    judged on that trainer's named and lead grounds. A trainer names only themselves (operations._stamp_trainer_identity).
+
+    True when only a grant of the caller's own lets them log it: the session must then use one of its sessions in its
+    own transaction, or be refused there (GRANT_FULL), so two at once can't both pass the last one."""
+    from core import barn_scope
     if not restricts(user):
-        return
+        return False
     barn_id = horse["barn_id"]
     today = await barn_today(db, barn_id)
     day = await session_day(db, barn_id, date_value, today)
     if not day:
         raise HTTPException(422, BAD_DATE)
-    if trainer_id:
-        own, others = await _whose(db, user)
-        if trainer_id != own and trainer_id not in others:
+    own, others = await _whose(db, user)
+    if trainer_id and barn_scope.role_of(user) != "trainer":
+        if trainer_id not in others:
             raise HTTPException(403, NOT_THEIRS)
-    if horse["id"] not in await loggable(db, user, barn_id, day, today):
-        raise HTTPException(403, await ask_whom(db, horse, day))
+        if horse["id"] not in (await grounds(db, barn_id, [trainer_id], today, grants=False)).on(day):
+            raise HTTPException(403, await ask_whom(db, horse, day))
+        return False
+    without_grants = await grounds(db, barn_id, [own, *others] if own else others, today, grants=False)
+    if horse["id"] in without_grants.on(day):
+        return False
+    if own and horse["id"] in (await grounds(db, barn_id, [own], today, grants=True)).on(day):
+        return True
+    raise HTTPException(403, await ask_whom(db, horse, day))
 
 
-async def refusals_for(db, user: Dict[str, Any], barn_id: str, pairs: Iterable[tuple]) -> Dict[tuple, str]:
-    """For an import: {(horse id, day): refusal} for each (horse document, YYYY-MM-DD) the caller may not log on, or
-    whose day isn't a real date. Empty when nothing restricts them. The caller's grounds are read once. A grant counts
-    for none of it: each session under a grant is counted as it's logged on the form, which an import doesn't do."""
+async def import_rules(db, user: Dict[str, Any], barn_id: str, pairs: Iterable[tuple]) -> Dict[str, Any]:
+    """For an import: {"refusals": {(horse id, day): refusal}, "may_name": trainer ids or None}. A refusal for each
+    (horse document, YYYY-MM-DD) the caller may not log on, or whose day isn't a real date; ``may_name``, the trainers a
+    caller who isn't one may name in the trainer column (None: no limit). Nothing when nothing restricts them.
+
+    A grant counts for none of it: each session under a grant is counted as it's logged on the form, which an import
+    doesn't do, so a grantee's own rows say so rather than send them to ask."""
     if not restricts(user):
-        return {}
+        return {"refusals": {}, "may_name": None}
+    own, others = await _whose(db, user)
     pairs = list(pairs)
-    if not pairs:
-        return {}
-    today = await barn_today(db, barn_id)
-    held = await _held(db, user, barn_id, today, grants=False)
     out: Dict[tuple, str] = {}
-    refused: List[Tuple[str, str]] = []
-    for horse, day in pairs:
-        if not _real_day(day):
-            out[(horse["id"], day)] = BAD_DATE
-        elif horse["id"] not in held.on(day):
-            refused.append((horse["id"], day))
-    if refused:
-        out.update(await _refusals(db, barn_id, refused))
-    return out
+    if pairs:
+        today = await barn_today(db, barn_id)
+        held = await grounds(db, barn_id, [own, *others] if own else others, today, grants=False)
+        granted = await grounds(db, barn_id, [own], today, grants=True) if own else Grounds(set(), [])
+        refused: List[Tuple[str, str]] = []
+        for horse, day in pairs:
+            if not _real_day(day):
+                out[(horse["id"], day)] = BAD_DATE
+            elif horse["id"] in held.on(day):
+                continue
+            elif horse["id"] in granted.on(day):
+                out[(horse["id"], day)] = GRANT_ON_FORM
+            else:
+                refused.append((horse["id"], day))
+        if refused:
+            out.update(await _refusals(db, barn_id, refused))
+    return {"refusals": out, "may_name": set(others) | ({own} if own else set())}

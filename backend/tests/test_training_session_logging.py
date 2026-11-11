@@ -193,6 +193,42 @@ def test_a_delegate_names_only_a_trainer_they_act_for(client, db, restricted, pe
     assert db.training.find_one({"id": made["id"]})["trainer_id"] == "trainer_tp"
 
 
+def test_a_delegate_of_two_trainers_is_judged_on_the_one_they_name(client, db, restricted, person):
+    _delegate(db, person, "trainer_tp")
+    db.delegations.insert_one({"id": "del_t2", "barn_id": "barn_tp", "from_user_id": "trainer_2", "to_user_id": "assist_tp",
+                               "status": "active", "capabilities": ["training:write"],
+                               "starts_at": "2020-01-01T00:00:00+00:00", "ends_at": "2999-01-01T00:00:00+00:00"})
+    assert _refused(_log(client, "assist_tp", trainer_id="trainer_2"))   # trainer_2 has no ground on h1
+    ok(_log(client, "assist_tp", trainer_id="trainer_tp"))
+
+
+def test_a_delegate_naming_no_one_logs_on_the_delegators_horse(client, db, restricted, person):
+    _delegate(db, person, "trainer_tp")
+    made = ok(_log(client, "assist_tp"))
+    assert db.training.find_one({"id": made["id"]}).get("trainer_id") is None
+
+
+def test_a_trainer_naming_another_trainer_is_refused_as_before(client, db, restricted):
+    refused = _log(client, "trainer_tp", trainer_id="trainer_2")
+    assert refused.status_code == 403 and refused.json()["detail"] == "Trainer can only assign their own trainer id"
+
+
+def test_two_sessions_at_once_cant_both_take_a_grants_last_session(client, db, restricted, monkeypatch):
+    # The check before the session's transaction sees one left; the other session takes it before this one's mark.
+    from core import training_secondary_grants as secondary
+    made = _grant(client, session_limit=1)
+    real = secondary.session_grant
+
+    async def taken_meanwhile(db_, user, doc):
+        found = await real(db_, user, doc)
+        db.training_secondary_grants.update_one({"id": made["id"]}, {"$set": {"sessions_used": 1}})
+        return found
+    monkeypatch.setattr(secondary, "session_grant", taken_meanwhile)
+    refused = _log(client, "trainer_2")
+    assert refused.status_code == 403 and refused.json()["detail"] == logging_rules.GRANT_FULL
+    assert db.training.count_documents({}) == 0
+
+
 def test_a_covering_trainer_doesnt_log_under_the_covered_trainers_grant(client, db, restricted):
     # A grant is its trainer's own: each session under it is counted as they log it.
     _grant(client)
@@ -303,8 +339,16 @@ def test_an_import_doesnt_log_under_a_grant(client, db, restricted):
     # Each session under a grant is counted as it's logged on the form; an import logs many at once, uncounted.
     _grant(client, session_limit=1)
     reviews = _preview(client, "trainer_2", "horse,date\nApple,2099-01-10\nApple,2099-01-11\n")["row_reviews"]
-    assert [r["status"] for r in reviews] == ["error", "error"]
+    assert [(r["status"], r["messages"]) for r in reviews] == [("error", [logging_rules.GRANT_ON_FORM])] * 2
     ok(_log(client, "trainer_2"))
+
+
+def test_an_imports_trainer_column_names_only_a_trainer_the_delegate_acts_for(client, db, restricted, person):
+    _delegate(db, person, "trainer_tp")
+    response = client.post("/api/onboarding/csv-preview", headers=h("assist_tp"),
+                           json={"kind": "training", "csv_text": "horse,date,trainer\nApple,2099-01-10,trainer_2\n"})
+    assert response.status_code == 200, response.text
+    assert response.json()["row_reviews"][0]["messages"] == [logging_rules.NOT_THEIRS]
 
 
 def test_an_import_refusal_names_the_lead(client, db, restricted):

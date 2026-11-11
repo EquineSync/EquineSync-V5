@@ -1760,7 +1760,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if not horse:
             raise HTTPException(404, "Horse not found")
         from core import training_log_authority  # founder 19d: with the switch on, only a horse this trainer may log on
-        await training_log_authority.require_may_log(db, user, horse, body.date, body.trainer_id)
+        needs_grant = await training_log_authority.require_may_log(db, user, horse, body.date, body.trainer_id)
         doc["horse_name"] = horse["name"] if horse else None
         await _enforce_safety_stop(
             user=user,
@@ -1810,6 +1810,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
             await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
             await training_secondary_grants.mark_session(db, doc, secondary_grant, session)
+            if needs_grant and not doc.get("secondary_grant_id"):   # 19d: only that grant let them, and it's used up
+                raise HTTPException(403, training_log_authority.GRANT_FULL)
             await db.training.insert_one(doc, session=session)
 
         await _lesson_transaction(user, subjects, apply,
