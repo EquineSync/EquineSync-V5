@@ -79,6 +79,17 @@ def test_a_moved_request_names_the_kept_horse_and_a_decided_one_keeps_its_name(c
     assert {"path": "horse_name", "before": "comet", "after": "Comet"} in entry["changes"], entry
 
 
+
+def test_a_kept_horse_name_that_is_not_text_is_never_copied(client, isolated_app_database):
+    db = isolated_app_database
+    _seed(db)
+    db.horses.update_one({"id": "h_main"}, {"$set": {"name": 7}})
+    db.lesson_booking_requests.insert_one({"id": "pending", "barn_id": BARN, "horse_id": "h_dup", "horse_name": "comet",
+                                           "status": "pending", "start_time": "2030-06-10T15:00:00Z"})
+    _run(client)
+    row = db.lesson_booking_requests.find_one({"id": "pending"})
+    assert (row["horse_id"], row["horse_name"]) == ("h_main", "comet")
+
 @pytest.mark.parametrize("flags,reason", [
     ({"safety_stop_active": True}, "a safety stop is active on the kept horse"),
     ({"suitability_status": "blocked"}, "a safety stop is active on the kept horse"),

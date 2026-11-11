@@ -35,6 +35,9 @@ async def _count(db, collection: str, barn_id: str, query: Dict[str, Any]) -> in
     return await db[collection].count_documents({"barn_id": barn_id, **query})
 
 
+_KEPT = object()   # the kept horse itself: a profile merged straight into it counts in its run's barn, whatever that was
+
+
 async def merged_away(db, horse_id: str) -> List[Dict[str, Any]]:
     """Where a merge into this horse would have moved a row before evidence stayed (founder C93): one
     {"horse_id", "barn_id"} clause per profile merged in, in the barn its merge run moved rows in. A reader that showed
@@ -43,15 +46,17 @@ async def merged_away(db, horse_id: str) -> List[Dict[str, Any]]:
     off), and only the merge route writes runs. Along a chain a row reached this horse only if every merge on the way
     ran in its barn."""
     clauses: List[Dict[str, Any]] = []
-    seen, frontier = {horse_id}, {horse_id: None}
+    # A run's barn as _one_pass used it: a run with none moved the rows with none ({"barn_id": None} matches those).
+    seen, frontier = {horse_id}, {horse_id: _KEPT}
     while frontier:
         runs = await db.horse_merge_runs.find({"target_horse_id": {"$in": list(frontier)}},
-                                              {"_id": 0, "source_horse_id": 1, "target_horse_id": 1, "barn_id": 1}).to_list(200)
-        reached: Dict[str, str] = {}
+                                              {"_id": 0, "source_horse_id": 1, "target_horse_id": 1, "barn_id": 1}
+                                              ).sort("source_horse_id", 1).to_list(None)
+        reached: Dict[str, Any] = {}
         for run in runs:
             source, barn = run.get("source_horse_id"), run.get("barn_id")
-            onward = frontier.get(run.get("target_horse_id"))
-            if not source or not barn or source in seen or (onward is not None and barn != onward):
+            onward = frontier[run["target_horse_id"]]   # the query asked for these targets only
+            if not source or source in seen or (onward is not _KEPT and barn != onward):
                 continue
             seen.add(source)
             reached[source] = barn

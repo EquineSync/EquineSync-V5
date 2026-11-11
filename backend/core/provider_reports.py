@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from core import report_exports as rx
 from core import report_selection as selection
-from core.provider_access import (catalog_email_clause, grant_care_filter, grant_horse_filter, provider_grants,
+from core.provider_access import (catalog_email_clause, grant_care_filter, grant_note_filter, grant_horse_filter, provider_grants,
                                   redact_for_grants)
 
 CAPABILITY = "advanced_reporting"
@@ -199,7 +199,7 @@ async def build_family_sheets(db, user: Dict[str, Any], family_key: str,
     if fam.key == "invoices":
         await add("Invoices", "provider_invoices", {"provider_user_id": uid}, "created_at", INVOICE_COLUMNS + ("line_items",), safe_invoice, fam.date_field)
     elif fam.key == "visits":
-        await add("Visit notes", "provider_visit_notes", grant_care_filter(grants) if grants else None,
+        await add("Visit notes", "provider_visit_notes", await grant_note_filter(db, grants) if grants else None,
             "created_at", VISIT_COLUMNS, safe_visit, fam.date_field, lambda raw: raw.get("provider_user_id") == uid)
     elif fam.key == "care":
         for title, collection in [("Vet records", "vet_records"), ("Farrier records", "farrier_history")]:

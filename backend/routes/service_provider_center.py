@@ -21,6 +21,7 @@ from core.horse_scope import NOT_MERGED
 from core.provider_entitlements import require_provider_capability, resolve_provider_entitlements
 from core.provider_access import (
     grant_care_filter,
+    grant_note_filter,
     grant_horse_filter,
     is_provider_user,
     provider_grants,
@@ -123,23 +124,6 @@ class ProviderReportExportIn(BaseModel):
 def build_router(*, db, get_current_user, new_id) -> APIRouter:
     router = APIRouter(prefix="/service-provider", tags=["service-provider"])
 
-    async def _with_merged_notes(grants):
-        """grant_care_filter, with each granted horse's merged-away profiles where their merge would have moved a note:
-        a visit note stays on the profile merged away (C93) and is read through the kept horse, under the grant's own
-        barn as before (lead, 11 Nov 2026)."""
-        from core.horse_merge_preview import merged_away
-        clauses = []
-        for grant in grants:
-            horse_id = grant.get("horse_id")
-            merged = await merged_away(db, horse_id) if horse_id else []
-            clause = {"$or": [{"horse_id": horse_id}, *merged]} if merged else {"horse_id": horse_id}
-            if grant.get("barn_id"):
-                clause = {**clause, "barn_id": grant["barn_id"]}
-            clauses.append(clause)
-        if not clauses:
-            return grant_care_filter(grants)
-        return clauses[0] if len(clauses) == 1 else {"$or": clauses}
-
     @router.get("/operating-center")
     async def operating_center(user=Depends(get_current_user)):
         _require_provider(user)
@@ -148,7 +132,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                   await db.horses.find({**grant_horse_filter(grants), **NOT_MERGED}, {"_id": 0}).sort("name", 1).to_list(500)]
         vet_records = await db.vet_records.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         farrier = await db.farrier_history.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
-        notes = await db.provider_visit_notes.find(await _with_merged_notes(grants), {"_id": 0}).sort("created_at", -1).to_list(50)
+        notes = await db.provider_visit_notes.find(await grant_note_filter(db, grants), {"_id": 0}).sort("created_at", -1).to_list(50)
         # Plan and per-capability state for the UI gate (core/provider_entitlements.py).
         # Never widens access: grants above still decide what is visible.
         entitlements = await resolve_provider_entitlements(db, user)

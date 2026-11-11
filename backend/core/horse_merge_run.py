@@ -249,7 +249,7 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         named = NAMED_COPY.get(collection)
         if named and isinstance(row.get(named), str):   # the display copy names the kept horse now (lead, 11 Nov 2026)
             kept = await db.horses.find_one({"id": target}, {"_id": 0, "name": 1}, session=session) or {}
-            if kept.get("name") and kept["name"] != row[named]:
+            if isinstance(kept.get("name"), str) and kept["name"] and kept["name"] != row[named]:
                 changes = [*changes, {"path": named, "before": row[named], "after": kept["name"]}]
         if keyed:
             extra, closes = await _key_changes(db, collection, row, keyed, source, target, session)

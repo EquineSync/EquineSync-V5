@@ -6,8 +6,9 @@ a note from a merged-away profile exactly where its merge run would have moved i
 kept horse's own. An unrelated horse's notes, merged or not, never appear.
 
 The readers: the ledger share (core/horse_ledger_grants.compose_granted_view), the provider handover's predecessor
-records (core/provider_succession.predecessor_records) and the provider's operating center
-(routes/service_provider_center). Real app and Mongo."""
+records (core/provider_succession.predecessor_records), the provider's operating center
+(routes/service_provider_center) and the provider's visit-notes export (core/provider_reports), the last two through
+provider_access.grant_note_filter. Real app and Mongo."""
 from __future__ import annotations
 
 import pytest
@@ -79,6 +80,21 @@ def test_the_share_still_reads_them_after_the_kept_horse_moves_barns(isolated_ap
     assert {n["id"] for n in _view(db)["provider_visit_notes"]} == SHOWN
 
 
+def test_a_run_with_no_barn_reaches_the_notes_with_no_barn(isolated_app_database):
+    """A merge run moved rows in its barn as stored, and _one_pass queried barn_id: None for a run with none, which
+    matches the rows with no barn and only those."""
+    db = isolated_app_database
+    pvs.seed(db)
+    db.horses.insert_one({"id": "pvs-loose", "name": "Loose", "lifecycle_state": "merged", "merged_into_horse_id": "pvs-h1"})
+    db.horse_merge_runs.insert_one({"id": "run-loose", "merge_id": "run-loose", "source_horse_id": "pvs-loose",
+                                    "target_horse_id": "pvs-h1", "barn_id": None, "state": "completed"})
+    db.provider_visit_notes.insert_many([
+        {"id": "n-loose", "horse_id": "pvs-loose", "title": "x", "created_at": "2026-11-01T00:00:00+00:00"},
+        {"id": "n-loose-barn", "horse_id": "pvs-loose", "barn_id": pvs.BARN, "title": "x",
+         "created_at": "2026-11-02T00:00:00+00:00"}])
+    assert {n["id"] for n in _view(db)["provider_visit_notes"]} == {"n-loose"}
+
+
 def test_without_a_merge_the_share_reads_the_horse_alone(isolated_app_database):
     db = isolated_app_database
     pvs.seed(db)
@@ -119,3 +135,17 @@ def test_the_operating_center_reads_notes_left_on_a_merged_profile(client, isola
     # The kept horse's own notes read as before: a grant naming its barn reads that barn, one naming none reads any.
     # A merged-away profile's notes only where its merge run would have moved them.
     assert {n["id"] for n in center.json()["visit_notes"]} == SHOWN | (set() if grant_barn else {"n-kept-far"})
+
+
+def test_the_visit_notes_export_reads_what_the_operating_center_reads(client, isolated_app_database):
+    """The provider's own export (core/provider_reports, visits) used the operating center's filter, so it read moved
+    notes too: it reads them the same way now, under the grant's barn, only the provider's own."""
+    db = isolated_app_database
+    pvs.seed(db)
+    _layout(db, barn=pvs.BARN, kept="pvs-h1", provider=pvs.VET, prefix="pvs")
+    db.provider_visit_notes.insert_one({"id": "n-dup-other-vet", "provider_user_id": "pvs-other", "horse_id": "pvs-dup",
+                                        "barn_id": pvs.BARN, "title": "x", "visit_date": "2026-11-04",
+                                        "created_at": "2026-11-04T00:00:00+00:00"})
+    export = client.post("/api/service-provider/reports/visits/export", headers=pvs.h(pvs.VET), json={"format": "manifest"})
+    assert export.status_code == 200, export.text
+    assert {r["id"] for r in export.json()["sections"][0]["rows"]} == SHOWN
