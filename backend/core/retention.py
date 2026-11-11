@@ -187,7 +187,10 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
 
 # Row fields a legal hold's ``user_id`` scope is matched against. ``subject_user_id`` names the person a
 # rider-health consent ledger row is about; adding a field only ever holds more rows, never fewer.
-_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id")
+_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id",
+                # FF-31-R011: who filed a provider document, who uploaded a message attachment,
+                # and who archived a row, so a hold on that person covers them too.
+                "provider_user_id", "uploader_user_id", "archived_by")
 
 # Audit rows name their person differently: ``actor_user_id`` is who acted,
 # and a ``resource_type`` of "user" with ``resource_id`` is who was acted on.
@@ -430,10 +433,34 @@ def _row_ref(row: Dict[str, Any]) -> str:
     return str(row.get("id") or row.get("_id"))
 
 
-async def _delete_object(key: str) -> bool:
-    """Remove one object from the configured storage provider. Returns True on
-    success; a failure keeps the row so the object is retried next run."""
+_CONFIGURED_OBJECT_STORES = ("r2", "s3", "s3_compatible")
+
+
+def object_store_usable() -> bool:
+    """True when an object delete would reach the configured store.
+
+    ``storage.get_provider()`` falls back to the local development stub when the
+    configured R2/S3 store fails to initialise, and the stub's delete only logs
+    "pretending to delete". Counting that as a delete would purge the row and
+    orphan the real object (FF-31-R011). So when a real store is configured, or
+    the app runs as production or staging, the stub never counts as one.
+    """
     from storage import get_provider
+    if get_provider().name() != "local_dev_stub":
+        return True
+    configured = (os.environ.get("STORAGE_PROVIDER") or "").strip().lower()
+    deployed = (os.environ.get("APP_ENV") or "").strip().lower() in ("production", "staging")
+    return configured not in _CONFIGURED_OBJECT_STORES and not deployed
+
+
+async def _delete_object(key: str) -> bool:
+    """Ask the configured store to remove one object. True means the store accepted
+    the delete (S3/R2 also accept a key that is already gone); it is not proof the
+    provider purged its own copies. A failure, or no real store to ask, keeps the
+    row so the object is retried next run."""
+    from storage import get_provider
+    if not object_store_usable():
+        return False
     try:
         await get_provider().delete(key)
         return True
@@ -456,6 +483,7 @@ async def _purge_collection(
         "objects_deleted": 0, "object_failures": 0,
     }
     purged_refs: List[str] = []
+    store_usable = object_store_usable()
     for row in rows:
         if hold_for(row, collection, holds):
             # Second check: the query and hold_for state one rule, so this
@@ -463,6 +491,10 @@ async def _purge_collection(
             stats["held"] += 1
             continue
         if not apply:
+            # Report what apply would do: with no real store to ask, the row is kept.
+            if row.get("storage_key") and not store_usable:
+                stats["object_failures"] += 1
+                continue
             stats["purged"] += 1
             if row.get("storage_key"):
                 stats["objects_deleted"] += 1
