@@ -78,6 +78,8 @@ test("the server's refusal is shown in its own words and nothing is reported sav
   expect(screen.getByRole("alert")).toHaveTextContent("Facility unavailable");
   expect(onCreated).not.toHaveBeenCalled();
   expect(screen.getByRole("button", { name: "Save order" })).toBeEnabled();   // the person can try again
+  type("How often", "twice daily");
+  expect(screen.queryByRole("alert")).toBeNull();   // an old refusal doesn't stand beside what is typed next
 });
 
 test("a second press while saving makes no second order", async () => {

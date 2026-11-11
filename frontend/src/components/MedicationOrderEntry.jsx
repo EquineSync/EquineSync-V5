@@ -46,7 +46,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
   };
   const setTime = (i, value) => setTimes((all) => all.map((t, j) => (j === i ? value : t)));
   return (
-    <form onSubmit={save} onChange={() => setTouched(true)} className="space-y-2" data-testid="med-order-form">
+    <form onSubmit={save} onChange={() => { setTouched(true); setRefused(null); }} className="space-y-2" data-testid="med-order-form">
       <label className="block text-[12px] text-equine-ink">Medicine
         <input value={name} maxLength={120} disabled={busy} onChange={(e) => setName(e.target.value)} className={FIELD} />
       </label>
@@ -73,7 +73,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
           onClick={() => { setTouched(true); setTimes((all) => [...all, ""]); }}>Add a time</button>
       </fieldset>
       {/* Always in the page, so a screen reader announces each change of what is missing. */}
-      <p role="status" className="text-[12px] text-equine-clay empty:hidden">{touched && problem ? problem : ""}</p>
+      <p role="status" className="text-[12px] text-equine-clay">{touched && problem ? problem : ""}</p>
       {refused && <p role="alert" className="text-[12px] text-equine-clay">{refused}</p>}
       <div className="flex gap-2">
         <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>
