@@ -311,7 +311,10 @@ def fence_fields(collection: Optional[str], fields: Dict[str, Any]) -> Dict[str,
         out["original"] = {k: v for k, v in out["original"].items() if k not in NESTED_ACCOUNT_KEYS}
     if isinstance(out.get("corrections"), list):
         # A correction's before and after hold whichever record fields changed; only allowed ones are shown here.
-        out["corrections"] = [{k: ({f: v for f, v in c[k].items() if f in allowed} if isinstance(c[k], dict) else c[k])
+        # A server-only field's name in them can only be a copy someone typed into data, so it is never shown
+        # (FF-36-R005: a typed "original" or "reviewed" must not sit in a report beside the real ones).
+        shown = set(allowed) - set(SERVER_FIELDS.get(collection or "", ()))
+        out["corrections"] = [{k: ({f: v for f, v in c[k].items() if f in shown} if isinstance(c[k], dict) else c[k])
                                for k in CORRECTION_FIELDS if k in c}
                               for c in out["corrections"] if isinstance(c, dict)]
     return out

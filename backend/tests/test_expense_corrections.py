@@ -351,6 +351,11 @@ def test_the_file_exports_carry_the_kept_original_and_why_but_no_account(client,
     text = _text(response)
     assert "Kept original vendor" in text and "Corrected vendor" in text and "Receipt said 30" in text
     assert "as_entered" in text
+    if path.startswith("/api/reports/families/"):
+        # The amount itself, from the kept original (not a correction's "before"), is what the lead's rule names.
+        rows = [row for section in response.json()["sections"] for row in section["rows"]]
+        originals = [row.get("original") for row in rows if row.get("id") == made["id"]]
+        assert len(originals) == 1 and '"amount": 25' in originals[0] and '"basis": "as_entered"' in originals[0], rows
     assert "exp_owner" not in text and "exp_manager" not in text and "recorded_by" not in text
 
 
@@ -369,3 +374,26 @@ def test_an_original_typed_into_data_never_passes_as_the_kept_one(client, barn, 
     assert response.status_code == 200, response.text
     text = _text(response)
     assert "FORGED-ORIGINAL" not in text and "FORGED-REASON" not in text
+    if path == "/api/reports/export":
+        row = next(r for r in response.json()["rows"] if r["id"] == made["id"])
+        assert not {"original", "corrections", "review_status"} & set(row["data"])
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/api/reports/export", {"name": "R", "module_keys": ["expenses"], "format": "xlsx"}),
+    ("/api/reports/families/finance/export", {"format": "manifest"}),
+    ("/api/reports/export/file", {"name": "R", "module_keys": ["expenses"], "format": "xlsx"}),
+])
+def test_a_copy_typed_in_by_a_correction_never_shows_in_its_before_or_after(client, barn, on, path, body):
+    db, people = barn
+    made = _create(client, people["manager"])
+    forged = {"original": {"amount": 999, "vendor": "FORGED-ORIGINAL", "recorded_by": "FORGED-ACCOUNT"},
+              "review_status": "FORGED-REVIEWED", "entry_source": "FORGED-SOURCE",
+              "corrections": [{"reason": "FORGED-REASON"}]}
+    assert _patch(client, people["manager"], made["id"], {"amount": 30, **forged}, "real reason").status_code == 200
+    response = client.post(path, headers=people["manager"], json=body)
+    assert response.status_code == 200, response.text
+    text = _text(response)
+    assert "real reason" in text                                       # the correction itself still shows
+    for forgery in ("FORGED-ORIGINAL", "FORGED-ACCOUNT", "FORGED-REVIEWED", "FORGED-SOURCE", "FORGED-REASON"):
+        assert forgery not in text, forgery
