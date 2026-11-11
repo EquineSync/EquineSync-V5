@@ -424,6 +424,11 @@ jobs:
         working-directory: .
         run: python -m unittest discover -s scripts/tests -p 'test_brand_*.py' -v
 
+      # Every committed logo SVG on every background it is meant for must reach 3:1.
+      - name: Measure the logo files' contrast
+        working-directory: .
+        run: python scripts/brand_logo_contrast.py file --manifest docs/brand/contrast.json
+
       - name: Verify rendered logo naming and capitalization
         run: CI=true npm test -- --watchAll=false --ci --runInBand --runTestsByPath src/components/Logo.test.jsx
 
@@ -442,7 +447,7 @@ jobs:
             echo "## Frontend build"
             echo
             if [ "${{ job.status }}" = "success" ]; then
-              echo "**PASS** — display-brand guard, guard regression tests, rendered logo tests and production build passed."
+              echo "**PASS** — display-brand guard, guard regression and logo contrast tests, logo contrast gate, rendered logo tests and production build passed."
             else
               echo "**FAIL** — a required brand protection or frontend build step failed. See the job log."
             fi

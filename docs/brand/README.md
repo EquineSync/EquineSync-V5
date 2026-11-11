@@ -4,7 +4,7 @@ One place for every EquineSync logo file the platform uses: the web app, emails,
 share cards and anything a partner or printer asks for. The files are in
 `frontend/public/brand/` and are served from `/brand/…` on the web app's domain, so an email
 can link them by absolute URL. File paths in this README are relative to that folder unless
-they start at the repository root.
+they start at the repository root or the heading above them names another folder.
 
 > **Status.** Every version is in the logo folder: on-light, on-dark, mono-dark, mono-white and on-lilac.
 > Nothing in the app points at the logo folder yet.
@@ -137,11 +137,11 @@ type floors (24px wordmark, 14px tagline) are the brand guide's minimums, not me
   the version's own ink colours.
 
 "Device pixels" means physical pixels:
-- `mark-*-36.png` holds a 24px horse, so the on-dark and on-light 36px files fall short at
+- `png/mark-*-36.png` holds a 24px horse, so the on-dark and on-light 36px files fall short at
   1×. Their `@2x` and `@3x` (48 and 72 device pixels) pass.
 - The 64px files (a 42.7px horse) pass at every density.
 - Where the mark has to be 36px or smaller on a low-density screen, use
-  `mark-mono-dark-36.png` or `mark-mono-white-36.png`.
+  `png/mark-mono-dark-36.png` or `png/mark-mono-white-36.png`.
 - The app's current 36px sidebar artwork has the same limit.
 
 ## Clear space
@@ -193,8 +193,9 @@ Every colour version must reach **3:1** against its intended background (WCAG 1.
 graphical objects). All of them do. The lowest is the on-dark circuit lines on Slate Navy,
 at 3.37:1. These figures are the vectors. Rendered at screen sizes, smoothed thin lines read
 lighter: at their worst sub-pixel position the on-light circuits measure 3.21 to 3.28:1 on
-the app canvas `#F7F5FA` (3.39 to 3.44:1 on white) at every height from 27 to 64px except
-60px (5.41:1). The horse floors under "Minimum sizes" are where every ink still holds 3:1.
+the app canvas `#F7F5FA` (3.39 to 3.43:1 on white) at every height from 27 to 64px except
+60px (5.40:1 on the canvas). The horse floors under "Minimum sizes" are where every ink
+still holds 3:1.
 
 **Method.** `scripts/brand_logo_contrast.py` measures the vector files, because every PNG
 here is rendered from the same paths and colours:
@@ -226,6 +227,9 @@ reproduce the table:
 ```bash
 python scripts/brand_logo_contrast.py file --manifest docs/brand/contrast.json
 ```
+
+CI runs the same command in the frontend build job, so a logo file that falls below 3:1 on
+any of its backgrounds fails the build.
 
 | File | Background | Inks (ratio) | Lowest |
 |---|---|---|---|
