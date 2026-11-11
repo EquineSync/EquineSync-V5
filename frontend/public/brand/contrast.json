@@ -1,0 +1,182 @@
+[
+ {
+  "file": "mark-on-light.svg",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "mark-on-light.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "mark-on-light.svg",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "lockup-horizontal-on-light.svg",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "lockup-horizontal-on-light.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "lockup-horizontal-on-light.svg",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "lockup-stacked-on-light.svg",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "lockup-stacked-on-light.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "lockup-stacked-on-light.svg",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "wordmark-on-light.svg",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "wordmark-on-light.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "wordmark-on-light.svg",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "mark-on-dark.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "mark-on-dark.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "mark-on-dark.svg",
+  "background": "#2E3448"
+ },
+ {
+  "file": "lockup-horizontal-on-dark.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "lockup-horizontal-on-dark.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "lockup-horizontal-on-dark.svg",
+  "background": "#2E3448"
+ },
+ {
+  "file": "lockup-stacked-on-dark.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "lockup-stacked-on-dark.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "lockup-stacked-on-dark.svg",
+  "background": "#2E3448"
+ },
+ {
+  "file": "wordmark-on-dark.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "wordmark-on-dark.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "wordmark-on-dark.svg",
+  "background": "#2E3448"
+ },
+ {
+  "file": "mark-mono-dark.svg",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "mark-mono-dark.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "lockup-horizontal-mono-dark.svg",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "lockup-horizontal-mono-dark.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "lockup-stacked-mono-dark.svg",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "lockup-stacked-mono-dark.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "wordmark-mono-dark.svg",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "wordmark-mono-dark.svg",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "mark-mono-white.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "mark-mono-white.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "lockup-horizontal-mono-white.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "lockup-horizontal-mono-white.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "lockup-stacked-mono-white.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "lockup-stacked-mono-white.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "wordmark-mono-white.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "wordmark-mono-white.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "mark-on-lilac.svg",
+  "background": "#B8AECF"
+ },
+ {
+  "file": "email/lockup-horizontal-email.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "email/mark-email.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "app-icons/medallion.svg",
+  "background": "#232734"
+ },
+ {
+  "file": "app-icons/favicon.svg",
+  "background": "#232734"
+ }
+]
