@@ -38,7 +38,9 @@ STAMP = "2026-11-01T09:00:00+00:00"
 
 # Each fenced source: where it is exported (family, custom module) and the fields its screens show today.
 FENCED = {
-    "payments": ("finance", None, ("subscription_id", "amount_cents", "currency", "status", "processed_at")),
+    "payments": ("finance", None, ("subscription_id", "amount_cents", "currency", "status", "processed_at",
+                                   "failure_message", "stripe_amount_refunded_cents", "stripe_refunded_at",
+                                   "stripe_dispute_status")),
     "expenses": ("finance", "expenses", ("vendor", "category", "amount", "spent_at", "receipt_url", "notes")),
     "payment_profiles": (None, "payments", ("owner_name", "provider", "autopay_status", "customer_ref", "notes")),
     "recurring_billing_rules": (None, "recurring-billing", ("name", "owner_name", "horse_name", "amount",
@@ -57,19 +59,20 @@ FENCED = {
     "weight_condition_entries": (None, "weight-trends", ("horse_name", "recorded_at", "notes", "weight_lbs",
                                                          "body_condition")),
     "automation_suggestions": (None, "ai-automation", ("suggestion_type", "subject", "summary", "status")),
-    "service_providers": ("provider", None, ("name", "category", "email", "phone", "status")),
+    "service_providers": ("provider", None, ("name", "company", "category", "email", "phone", "address", "notes",
+                                             "status")),
     "horse_provider_assignments": ("provider", None, ("category", "status", "notes")),
 }
 TOP_LEVEL = {"payments", "service_providers", "horse_provider_assignments"}
 FIXED = {"suggestion_type": "care_summary"}  # an operational draft type (core/automation_visibility.py)
 
 
-def value(collection, field):
-    return FIXED.get(field) or f"v-{collection}-{field}"
+def value(collection, field, tag="v"):
+    return FIXED.get(field) or f"{tag}-{collection}-{field}"
 
 
-def seed_row(collection, barn_id=BARN):
-    shown = {f: value(collection, f) for f in FENCED[collection][2]}
+def seed_row(collection, barn_id=BARN, tag="v"):
+    shown = {f: value(collection, f, tag) for f in FENCED[collection][2]}
     rid = f"{collection}-1"
     if collection == "automation_suggestions":  # the stored fixed number, never exported (1b)
         return {"id": rid, "barn_id": barn_id, "created_at": STAMP, "updated_at": STAMP, "created_by": STAFF,
@@ -88,14 +91,24 @@ def seed_row(collection, barn_id=BARN):
     if collection == "medication_administration_logs":
         row.update(recorded_by=STAFF, recorded_at=STAMP, corrections=[
             {"id": "c-1", "action": "corrected", "reason": "v-typo-fixed", "at": STAMP, "by_user_id": STAFF,
-             "before": {"dosage": "v-dose-before"}, "after": {"dosage": "v-dose-after"}}])
+             "before": {"dosage": "v-dose-before", "owner_user_id": STAFF},
+             "after": {"dosage": "v-dose-after", "owner_user_id": None}}])
     return row
 
 
-async def seed(db, barn_id=BARN):
+async def seed(db, barn_id=BARN, tag="v"):
     await db.barns.insert_one({"id": barn_id, "name": "Willow", "status": "active"})
     for collection in FENCED:
-        await db[collection].insert_one(seed_row(collection, barn_id))
+        row = seed_row(collection, barn_id, tag)
+        if barn_id != BARN:
+            row["id"] = f"{row['id']}-{tag}"
+        await db[collection].insert_one(row)
+    if barn_id != BARN:
+        return
+    # An unfenced module row (stall map) with a provider account nested in its data: dropped at depth on every path.
+    await db.stall_assignments.insert_one({"id": "stall-1", "barn_id": barn_id, "created_at": STAMP, "updated_at": STAMP,
+                                           "data": {"stall_id": "S1", "horse_name": "Bella", "status": "occupied",
+                                                    "source": {"kind": "provider_visit", "provider_user_id": VET}}})
     # The horse roster is an operations source (not fenced here); it still names no provider account.
     await db.horses.insert_one({"id": "h-1", "barn_id": barn_id, "name": "Bella", "provider_user_ids": [VET],
                                 "care_team": {"vet": {"provider_user_id": VET, "name": "Dr. Avery"}}})
@@ -217,7 +230,7 @@ def test_someone_who_is_not_a_party_gets_none_of_it(on_mongo, who):
 
     async def scenario(db, api, state):
         await seed(db)
-        await db.barns.insert_one({"id": OTHER, "name": "Elsewhere", "status": "active"})
+        await seed(db, OTHER, tag="w")  # the other barn's own records, so its manager's exports really run
         for collection in FENCED:
             if who == "a minor manager" and collection not in financial:
                 continue  # minors are fenced from money; their health reading is the health fence's (FD-27)
@@ -226,10 +239,15 @@ def test_someone_who_is_not_a_party_gets_none_of_it(on_mongo, who):
                 if who == "a horse owner" or (who == "a minor manager" and name != "family"):
                     assert r.status_code == 403, (collection, name, r.status_code)
                     continue
-                assert r.status_code in (200, 403), (collection, name, r.text)
+                if who == "another barn's manager":  # their own barn's rows, through the same fences
+                    assert r.status_code == 200, (collection, name, r.text)
+                    assert value(collection, FENCED[collection][2][-1], "w") in text_of(r), (collection, name)
+                else:  # a minor's finance family: every source is financial, so none is read
+                    assert r.status_code == 403, (collection, name, r.text)
                 text = text_of(r) if r.status_code == 200 else ""
                 for field in FENCED[collection][2]:
-                    assert f"v-{collection}-{field}" not in text, (collection, name, field)
+                    if field not in FIXED:
+                        assert f"v-{collection}-{field}" not in text, (collection, name, field)
     on_mongo(scenario, user=user)
 
 
@@ -346,3 +364,30 @@ def test_the_rows_digest_changes_when_a_cell_changes():
     a = rx.Sheet("S", ["id", "x"], [["1", "a"]])
     b = rx.Sheet("S", ["id", "x"], [["1", "b"]])
     assert rx.rows_digest([a]) != rx.rows_digest([b]) and rx.rows_digest([a]) == rx.rows_digest([a])
+
+
+# --- a filter sees only what the report releases ------------------------------------------------------------------
+
+@pytest.mark.parametrize("hidden", [{"provider_user_id": VET}, {"private_memo": LEAK}, {"recorded_by": STAFF},
+                                    {"confidence": 0.68}])
+def test_a_filter_on_a_withheld_field_matches_nothing(on_mongo, hidden):
+    """A filter on a field the report withholds would otherwise tell, by which rows come back, whether a guessed
+    value is right. It matches nothing; a filter on a shown field still works."""
+    async def scenario(db, api, state):
+        await seed(db)
+        calls = {
+            "family": lambda f: api.post("/api/reports/families/provider/export", json={"format": "manifest", "filters": f}),
+            "custom": lambda f: api.post("/api/reports/export/file", json={"name": "R", "format": "xlsx", "filters": f,
+                                         "module_keys": ["medication-logs", "ai-automation", "stall-map"]}),
+            "legacy": lambda f: api.post("/api/reports/export", json={"name": "R", "format": "xlsx", "filters": f,
+                                         "module_keys": ["medication-logs", "ai-automation", "stall-map"]}),
+        }
+        for name, call in calls.items():
+            shown = await call({"status": value("medication_administration_logs", "status")
+                                if name != "family" else value("horse_provider_assignments", "status")})
+            assert shown.status_code == 200 and int(shown.headers.get("x-equinesync-row-count")
+                                                    or shown.json()["row_count"]) >= 1, name
+            r = await call(hidden)
+            assert r.status_code == 200, (name, r.text)
+            assert int(r.headers.get("x-equinesync-row-count") or r.json()["row_count"]) == 0, (name, hidden)
+    on_mongo(scenario)

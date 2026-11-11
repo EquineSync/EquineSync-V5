@@ -78,8 +78,11 @@ _STAMPS = ("id", "created_at", "updated_at")
 # correction's ``by_user_id``) are not on those screens, so they are not here.
 ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
     # Finance. Owner and provider invoices have their own projection (core/financial_report_projection.py).
+    # A refund or dispute leaves ``status`` as it was (routes/subscriptions_webhook_handlers.py), so its own fields
+    # stay, or a refunded payment would read as paid in full.
     "payments": ("id", "subscription_id", "amount_cents", "currency", "status", "processed_at",
-                 "stripe_payment_intent_id"),
+                 "stripe_payment_intent_id", "failure_message", "stripe_amount_refunded_cents", "stripe_refunded_at",
+                 "stripe_dispute_status", "stripe_disputed_at"),
     "expenses": _STAMPS + ("vendor", "category", "amount", "currency", "spent_at", "expense_date", "receipt_url",
                            "notes", "status"),
     "payment_profiles": _STAMPS + ("owner_name", "provider", "autopay_status", "customer_ref", "notes"),
@@ -99,7 +102,8 @@ ALLOWED_FIELDS: Dict[str, Tuple[str, ...]] = {
                                         "care_plan", "notes"),
     "weight_condition_entries": _STAMPS + ("horse_name", "recorded_at", "weight_lbs", "body_condition", "notes"),
     # Providers: named by name and role (category), never by account (PROVIDER_ACCOUNT_KEYS).
-    "service_providers": ("id", "name", "category", "provider_type", "email", "phone", "status", "created_at"),
+    "service_providers": ("id", "name", "company", "category", "provider_type", "email", "phone", "address", "notes",
+                          "is_primary_for_barn", "status", "created_at"),
     "horse_provider_assignments": ("id", "horse_id", "provider_id", "provider_name", "category", "status",
                                    "interval_days", "is_primary_for_horse", "last_service_date", "next_due_date",
                                    "notes", "created_at"),
@@ -292,7 +296,9 @@ def fence_fields(collection: Optional[str], fields: Dict[str, Any]) -> Dict[str,
         return fields
     out = {key: fields[key] for key in allowed if key in fields}
     if isinstance(out.get("corrections"), list):
-        out["corrections"] = [{k: c.get(k) for k in CORRECTION_FIELDS if k in c}
+        # A correction's before and after hold whichever record fields changed; only allowed ones are shown here.
+        out["corrections"] = [{k: ({f: v for f, v in c[k].items() if f in allowed} if isinstance(c[k], dict) else c[k])
+                               for k in CORRECTION_FIELDS if k in c}
                               for c in out["corrections"] if isinstance(c, dict)]
     return out
 
@@ -305,10 +311,15 @@ def _issuer_named_by_kind(fields: Dict[str, Any]) -> Dict[str, Any]:
     return fields
 
 
+def report_view(collection: Optional[str], record: Dict[str, Any]) -> Dict[str, Any]:
+    """One record as a report may show it: flattened (secrets, internals and provider account ids dropped), then
+    held to the collection's allowed fields when it has them. Report filters match this view too, so a filter on a
+    field the report withholds matches nothing rather than telling which rows hold a guessed value."""
+    return fence_fields(collection, _issuer_named_by_kind(flatten_record(record)))
+
+
 def fenced_records(collection: Optional[str], records: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Report rows for one source: flattened (secrets, internals and provider account ids dropped), then held to
-    the collection's allowed fields when it has them."""
-    return [fence_fields(collection, _issuer_named_by_kind(flatten_record(r))) for r in records]
+    return [report_view(collection, r) for r in records]
 
 
 def sheet_from_records(title: str, records: Iterable[Dict[str, Any]], preferred: Sequence[str] = (),

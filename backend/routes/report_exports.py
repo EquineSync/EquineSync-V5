@@ -121,7 +121,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return await _with_provider_names(barn_id, rows)
             return rows
         return await selection.select_records(db[collection], query, sort_field,
-            lambda raw: _matches_report_filters(raw, filters or {}), project, until=until)
+            lambda raw: _matches_report_filters(rx.report_view(collection, raw), filters or {}), project, until=until)
 
     async def _release(body, request, user, specs, *, kind, fmt, name, description, family=None, skipped=None):
         until = selection.deadline(); started = selection.utc()

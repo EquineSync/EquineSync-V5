@@ -3692,7 +3692,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                 return automation_access.project(user, batch) if mod["key"] == automation_access.MODULE else batch
             records, covered = await selection.select_records(
                 db[mod["collection"]], query, "updated_at",
-                lambda raw: _matches_report_filters(raw, body.filters), project, until=until)
+                # Filters see only what the report releases (core/report_exports.report_view).
+                lambda raw, mod=mod: _matches_report_filters(rx.report_view(mod["collection"], raw), body.filters),
+                project, until=until)
             sources.append({"module_key": mod["key"], "coverage": covered})
             # FF-37 export fences: the same fields the file exports release (core/report_exports.ALLOWED_FIELDS),
             # with secrets and provider account ids dropped at any depth. A fenced (health or financial) source
