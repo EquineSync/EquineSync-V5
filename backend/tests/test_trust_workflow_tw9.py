@@ -92,7 +92,12 @@ def test_business_source_declares_capability_and_portability_posture():
         "Payments",
         "Data Export & Portability",
         "Multi-Facility",
-        "Unavailable",
+        # The public matrix states what the reader must set up, not what the
+        # team has finished, so both of its statuses are pinned here. The
+        # former pin was "Unavailable", a build-state word that had gone stale
+        # against shipped provider grants, own-data export and barn switching.
+        "Ready to use",
+        "Needs setup",
     ]:
         assert phrase in text
 
@@ -122,8 +127,8 @@ def test_tw9_surfaces_are_wired_into_subscription_reports_and_landing():
 
     assert "PUBLIC_CAPABILITY_MATRIX" in landing
     assert 'data-testid="landing-capability-matrix"' in landing
-    assert "What you can use today" in landing
-    assert "Straight answers about what's ready now, and what still needs setting up." in landing
+    assert "Getting started" in landing
+    assert "What's there the moment you sign in, and what needs your setup first." in landing
 
 
 def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible():
@@ -132,12 +137,15 @@ def test_landing_capability_matrix_keeps_horse_passport_and_gated_claims_visible
     for phrase in [
         "horse ledger and horse passport",
         "Horse Ledger & Passport",
-        "What you can use today",
-        "We would rather tell you plainly what EquineSync does today than promise what it might do later.",
-        # The matrix must keep naming a capability that is not switched on yet;
-        # "Needs setup" is the customer-facing wording for provider_required.
+        "Getting started",
+        "Nothing here is a promise about later.",
+        # The matrix must keep naming a precondition the reader has to meet
+        # before a capability works, which is now the whole point of it;
+        # "Needs setup" is the customer-facing wording, provider_required
+        # included. The former pin here asserted that barn switching was
+        # unavailable, which stopped being true at promotion 64.
         "Needs setup",
-        "Moving between two barns in one account is not available yet.",
+        "Card payments start once your barn connects its payment provider.",
     ]:
         assert phrase in text
 

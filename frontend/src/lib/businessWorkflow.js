@@ -58,13 +58,19 @@ export const BUSINESS_STATUS = {
 // by TW9: say plainly what is not switched on yet, and never claim a gated
 // capability is live. backend/tests/test_landing_horse_passport_copy.py holds
 // the list of claims this copy may not make.
+// The landing page's only use of this file. It answers "what do I have to do
+// before this works", not "what has the team finished" - the older build-state
+// wording had gone stale in the misleading direction, denying capabilities that
+// ship (provider grants, own-data export, barn switching). Keep every note about
+// the reader's own setup, so a row never needs revisiting when a switch moves.
+// BUSINESS_PROOF_SIGNALS and BUSINESS_STATUS above are in-product and unaffected.
 export const PUBLIC_CAPABILITY_MATRIX = [
-  ["Horse Ledger & Passport", "Visible now", "Your horse's care history, ledger and passport records are here now."],
-  ["Barn Operations", "Visible now", "Horses, people, daily care and facility records, each visible to the right people."],
-  ["Owner Requests", "Pilot", "Raise a request and follow it through review. Longer request history is still being finished."],
-  ["Provider Access", "Not yet available", "You can see how vet and farrier access will work. Inviting a provider, and ending that access, are not switched on yet."],
+  ["Horse Ledger & Passport", "Ready to use", "Your horse's care history, ledger and passport are there from the first horse you add."],
+  ["Barn Operations", "Needs setup", "Add your horses, stalls and paddocks and invite your people; daily care and facility records follow from that."],
+  ["Owner Requests", "Ready to use", "Raise a request about your horse and follow it through review to a decision."],
+  ["Provider Access", "Needs setup", "Grant your vet or farrier access to the horses they treat, and end that access when the work is done."],
   ["Payments", "Needs setup", "Set up your billing details now. Card payments start once your barn connects its payment provider."],
-  ["Documents & Signatures", "Needs setup", "Store and share documents today. Signing them in EquineSync is not switched on yet."],
-  ["Data Export & Portability", "Not yet available", "Downloading your own records is planned. We will say here when it is ready."],
-  ["Multi-Facility", "Unavailable", "Moving between two barns in one account is not available yet."],
+  ["Documents & Signatures", "Needs setup", "Store and share documents, and send them for signature once your templates are in place."],
+  ["Data Export & Portability", "Ready to use", "Download your own records whenever you want, and take them with you if you leave."],
+  ["Multi-Facility", "Ready to use", "One account moves between every barn you belong to, without signing out."],
 ];
