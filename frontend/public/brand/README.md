@@ -4,9 +4,8 @@ One place for every EquineSync logo file the platform uses: the web app, emails,
 share cards and anything a partner or printer asks for. Files here are served from
 `/brand/…` on the web app's domain, so an email can link them by absolute URL.
 
-> **Status.** The on-dark, mono-dark, mono-white and on-lilac versions are here. The
-> **on-light** versions wait on one founder decision: the colour of the circuit lines on
-> light backgrounds (see "Open decision"). Nothing in the app points at this folder yet.
+> **Status.** Every version is here: on-light, on-dark, mono-dark, mono-white and on-lilac.
+> Nothing in the app points at this folder yet.
 
 The rules for using the brand are in [`docs/BRAND_AND_LOGO_GUIDE.md`](../../../docs/BRAND_AND_LOGO_GUIDE.md).
 This README says which file to pick.
@@ -33,15 +32,35 @@ component look the same side by side.
 
 | Version | Suffix | Intended background | Horse outline / "Equine" | Circuit lines / "Sync" | Tagline |
 |---|---|---|---|---|---|
+| On light | `-on-light` | White, Frost White `#F7F8FA`, the app canvas `#F7F5FA` | Midnight Graphite `#232734` / ink `#2A2A32` | Deep lilac `#6E5A99`, solid | Muted Slate `#667085` |
 | On dark | `-on-dark` | Midnight Graphite `#232734`, Slate Navy `#2E3550`, and the Sidebar gradient between them | Frost White `#F7F8FA` | Smoky Lilac `#B8AECF` (circuits at 65% opacity, "Sync" solid) | Glacier Silver Blue `#BCC9D6` |
 | Mono dark | `-mono-dark` | White, Frost White `#F7F8FA`, any light background; one-colour print | `#232734` | `#232734`, solid | `#232734` |
 | Mono white | `-mono-white` | Graphite, Navy, photos, any dark background; reversed one-colour print | `#FFFFFF` | `#FFFFFF`, solid | `#FFFFFF` |
 | On lilac (mark only) | `mark-on-lilac` | Carries its own Smoky Lilac `#B8AECF` square | `#232734` | `#232734`, solid | — |
-| On light | `-on-light` | White, Frost White, the app canvas `#F7F5FA` | `#232734` | *pending founder decision* | `#667085` |
+
+The on-light colours are the ones the app's `Logo` component already uses on light
+surfaces. On light backgrounds the circuit lines are the deep lilac `#6E5A99`, solid: the
+founder approved darkening them on 11 Nov 2026, because the app's earlier Smoky Lilac at
+65% opacity measured 1.59:1 on white.
 
 Don't put a dark-background version on a light background or the other way round, and
-don't recolour a file by hand. If none of these fits a background, ask before making a new
-one. Until the on-light files exist, use **mono dark** on light backgrounds.
+don't recolour a file by hand. If none of these fits a background, make a new variation
+under the rule below.
+
+### Making new variations
+
+The founder's standing rule, in their words (relayed 11 Nov 2026):
+
+> "brand colors can be used in different combinations to create different variations. When
+> doing so, if colors need to be darkened or slightly altered for readability that is
+> acceptable going forward."
+
+Every variation, including the ones in this folder, must still meet **3:1** against its
+intended background, **measured** on the finished file with the method under "Contrast" and
+recorded in the table there. A darkened or altered colour is acceptable only once that
+measurement passes. Add new versions to `VERSIONS` and `INTENDED` in
+`scripts/build_brand_logo_set.py`, so they are rendered from the master and measured with
+the rest.
 
 ## Which file goes where
 
@@ -140,6 +159,15 @@ python scripts/brand_logo_contrast.py png --manifest frontend/public/brand/contr
 
 | File | Background | Ink colours (ratio) | Lowest |
 |---|---|---|---|
+| `mark-on-light-36@2x.png` … `-192@2x.png` | `#FFFFFF` | #232734 (14.88), #6E5A99 (5.86) | **5.86:1** |
+| `mark-on-light-36@2x.png` … `-192@2x.png` | `#F7F8FA` | #232734 (14.00), #6E5A99 (5.51) | **5.51:1** |
+| `mark-on-light-36@2x.png` … `-192@2x.png` | `#F7F5FA` | #232734 (13.74), #6E5A99 (5.41) | **5.41:1** |
+| `lockup-horizontal-`, `wordmark-on-light-1200w.png` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.86) | **5.86:1** |
+| `lockup-horizontal-`, `wordmark-on-light-1200w.png` | `#F7F8FA` | #2A2A32 (13.39), #6E5A99 (5.51) | **5.51:1** |
+| `lockup-horizontal-`, `wordmark-on-light-1200w.png` | `#F7F5FA` | #2A2A32 (13.14), #6E5A99 (5.41) | **5.41:1** |
+| `lockup-stacked-on-light-1200w.png` | `#FFFFFF` | #232734 and #2A2A32 (14.88), #6E5A99 (5.86), #667085 (4.97) | **4.97:1** |
+| `lockup-stacked-on-light-1200w.png` | `#F7F8FA` | #232734 and #2A2A32 (14.00), #6E5A99 (5.51), #667085 (4.68) | **4.68:1** |
+| `lockup-stacked-on-light-1200w.png` | `#F7F5FA` | #232734 and #2A2A32 (13.74), #6E5A99 (5.41), #667085 (4.59) | **4.59:1** |
 | `mark-on-dark-36@2x.png` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88) | **3.88:1** |
 | `mark-on-dark-36@2x.png` | `#2E3550` | #F7F8FA (11.35), #B8AECF@65% (3.37) | **3.37:1** |
 | `mark-on-dark-64@2x.png` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88) | **3.88:1** |
@@ -166,7 +194,10 @@ python scripts/brand_logo_contrast.py png --manifest frontend/public/brand/contr
 | `mark-on-dark-84.png` (email) | `#2E3550` | #F7F8FA (11.35), #B8AECF@65% (3.37) | **3.37:1** |
 
 Rows marked "…" cover each size in between with the same result (`contrast.json` lists
-every file; the tool prints one row per file).
+every file; the tool prints one row per file). The tool counts colours within 16 levels of
+each other as one ink, so in the stacked lockup the horse's `#232734` and the wordmark's
+`#2A2A32` are reported together; on its own `#2A2A32` measures 14.23, 13.39 and 13.14:1 on
+the three light backgrounds.
 
 **Files with their own background** (app icons, favicons, the lilac tile) are computed from
 their colours: an opaque file's smoothed edges are mixes of ink and background that can't be
@@ -187,9 +218,6 @@ told apart from an ink drawn at partial opacity. Same tool, `hex` mode:
 | `icon_horse_frost.png` | `#232734` | `#F7F8FA` (14.00), `#B8AECF`@65% (3.90) | 3.90:1 |
 | `icon_horse_frost.png` | `#2E3550` | `#F7F8FA` (11.35), `#B8AECF`@65% (3.37) | 3.37:1 |
 
-## Open decision
-
-**Light-version circuit lines.** On light backgrounds the app today draws them in `#B8AECF`
-at 65% opacity, which measures 1.59:1 on white. The founder decides whether they change,
-for example to `#6E5A99`, the light "Sync" colour, at 5.86:1. The on-light files are built
-once that is decided.
+The light row fails, which is why the on-light files in this folder draw the circuit lines
+in `#6E5A99` (5.86:1 on white) instead. The app's own artwork changes only when its
+references move to this folder.

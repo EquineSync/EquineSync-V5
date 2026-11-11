@@ -1,5 +1,89 @@
 [
  {
+  "file": "png/mark-on-light-36@2x.png",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "png/mark-on-light-36@2x.png",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "png/mark-on-light-36@2x.png",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "png/mark-on-light-64@2x.png",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "png/mark-on-light-64@2x.png",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "png/mark-on-light-64@2x.png",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "png/mark-on-light-80@2x.png",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "png/mark-on-light-80@2x.png",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "png/mark-on-light-80@2x.png",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "png/mark-on-light-192@2x.png",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "png/mark-on-light-192@2x.png",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "png/mark-on-light-192@2x.png",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "png/lockup-horizontal-on-light-1200w.png",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "png/lockup-horizontal-on-light-1200w.png",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "png/lockup-horizontal-on-light-1200w.png",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "png/lockup-stacked-on-light-1200w.png",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "png/lockup-stacked-on-light-1200w.png",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "png/lockup-stacked-on-light-1200w.png",
+  "background": "#F7F5FA"
+ },
+ {
+  "file": "png/wordmark-on-light-1200w.png",
+  "background": "#FFFFFF"
+ },
+ {
+  "file": "png/wordmark-on-light-1200w.png",
+  "background": "#F7F8FA"
+ },
+ {
+  "file": "png/wordmark-on-light-1200w.png",
+  "background": "#F7F5FA"
+ },
+ {
   "file": "png/mark-on-dark-36@2x.png",
   "background": "#232734"
  },

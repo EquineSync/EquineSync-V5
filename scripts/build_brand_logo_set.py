@@ -36,11 +36,17 @@ WORDMARK_FONT = FONTS / "libre-bodoni-normal-v2.005-b31a6bf57f1b.woff2"
 TAGLINE_FONT = FONTS / "source-sans-3-normal-v3.052-5f16566f7a40.woff2"
 
 GRAPHITE, NAVY, FROST, LILAC, SILVER, WHITE = "#232734", "#2E3550", "#F7F8FA", "#B8AECF", "#BCC9D6", "#FFFFFF"
+# Light-tone colours the Logo component already uses: ink "Equine", deep lilac "Sync", muted tagline.
+INK, LILAC_DEEP, MUTED, CANVAS = "#2A2A32", "#6E5A99", "#667085", "#F7F5FA"
 CIRCUIT_OPACITY = 0.65  # the approved art draws its circuit lines at about 65% opacity
 TAGLINE = ["Every Horse.", "Every Task.", "In Sync."]
 
 # Colour versions. Keys: outline, circuits, circuits_opacity, equine, sync, tagline.
 VERSIONS = {
+    # Founder, 11 Nov 2026 ("Darken yes"): on light backgrounds the circuit lines are the
+    # deep lilac #6E5A99, solid, instead of Smoky Lilac at 65% (1.59:1 on white).
+    "on-light": dict(outline=GRAPHITE, circuits=LILAC_DEEP, circuits_opacity=1,
+                     equine=INK, sync=LILAC_DEEP, tagline=MUTED),
     "on-dark": dict(outline=FROST, circuits=LILAC, circuits_opacity=CIRCUIT_OPACITY,
                     equine=FROST, sync=LILAC, tagline=SILVER),
     "mono-dark": dict(outline=GRAPHITE, circuits=GRAPHITE, circuits_opacity=1,
@@ -49,7 +55,8 @@ VERSIONS = {
                        equine=WHITE, sync=WHITE, tagline=WHITE),
 }
 # Backgrounds each version is measured on (contrast.json).
-INTENDED = {"on-dark": [GRAPHITE, NAVY], "mono-dark": [WHITE, FROST], "mono-white": [GRAPHITE, NAVY]}
+INTENDED = {"on-light": [WHITE, FROST, CANVAS], "on-dark": [GRAPHITE, NAVY],
+            "mono-dark": [WHITE, FROST], "mono-white": [GRAPHITE, NAVY]}
 
 
 # --------------------------------------------------------------------------- trace
