@@ -66,7 +66,8 @@ JOBS: Tuple[JobSpec, ...] = (
             "Daily concierge nudges to inactive members.", "Communications owner", (OUTBOUND_MESSAGE, DATA_WRITE),
             "daily after a 6 h warm-up"),
     JobSpec("care_reminders", "_care_reminders_loop", "DISABLE_CARE_REMINDERS", True,
-            "Provider care reminders seven days before and on the due date.", "Provider owner",
+            "Provider care reminders seven days before and on the due date, and one reminder per deciding side for a "
+            "provider recommendation undecided for seven days.", "Provider owner",
             (OUTBOUND_MESSAGE, DATA_WRITE), "daily after a 20 min warm-up"),
     JobSpec("ai_workflow_cleanup", "consume_workflow_cleanup", "DISABLE_AI_WORKFLOW_CLEANUP", True,
             "Bounded cancellation cleanup of AI workflow journals; never resumes generation.",
