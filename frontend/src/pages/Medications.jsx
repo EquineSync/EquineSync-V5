@@ -22,6 +22,7 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
   const [given, setGiven] = useState(localNow());
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const [unsaved, setUnsaved] = useState(false);
   const rule = rules.outcomes.find((r) => r.outcome === outcome) || {};
   const matcher = amountMatcher(rules.amount_pattern);
   const when = withZone(given);
@@ -42,6 +43,7 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
         : await onComplete(task, { outcome, completed_at: when, notes: why || undefined,
             payload_actual: { amount: amount.trim(), ...(why ? { reason: why } : {}) } });
       if (saved) onClose(rule.word);
+      else setUnsaved(true);
     } finally { setBusy(false); }
   };
   return (
@@ -77,6 +79,11 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
         <p className="text-[12px] text-equine-inkMuted">Barn management, the owner and a vet with access to this horse are told in the app.</p>
       )}
       {problem && <p role="status" className="text-[12px] text-equine-clay">{problem}</p>}
+      {unsaved && !problem && (
+        <p role="alert" className="text-[12px] text-equine-clay">
+          Not saved: a record for this dose is still being sent, or this device could not keep it. Check the dot beside the dose before trying again.
+        </p>
+      )}
       <div className="flex gap-2">
         <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>Save dose</button>
         <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy} onClick={() => onClose()}>Cancel</button>
@@ -85,7 +92,9 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
   );
 };
 
-const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }) => {
+const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, confirmOff }) => {
+  // The old buttons show only where the switch was said to be off: ask again before recording without an amount.
+  const whenOff = (record) => async () => { if (await confirmOff()) record(); };
   const [recording, setRecording] = useState(false);
   // The word this person just saved, for this visit: task rows carry a status, not the word (slice 3 reads it back).
   const [recorded, setRecorded] = useState(null);
@@ -110,6 +119,11 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }
       <div className="flex-1 min-w-0">
         <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)} — {payload.med_name || task.title}</div>
         <div className="text-[12px] text-equine-inkMuted truncate">{detail}</div>
+        {!done && (recorded === "partial" || task.status === "in_progress") && (
+          <div className="text-[11px] text-equine-clay mt-0.5" data-testid={`med-partly-${task.id}`}>
+            Part of this dose has been recorded. Check what was given before recording the rest.
+          </div>
+        )}
         {!done && <InstructionReviewNotices task={task} horses={horses} reviews={reviews} />}
         {!done && rules && recording && (
           <DoseRecordForm task={task} rules={rules} onComplete={onComplete} onSkip={onSkip}
@@ -143,7 +157,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }
       ) : (
         <div className="flex items-center gap-1.5">
           <button
-            onClick={() => onSkip(task, { refused: true, reason: "Horse refused" })}
+            onClick={whenOff(() => onSkip(task, { refused: true, reason: "Horse refused" }))}
             data-testid={`med-refuse-${task.id}`}
             className="hidden sm:inline-flex items-center justify-center px-2.5 py-1 rounded-lg text-equine-clay text-[11px] hover:bg-equine-clay/10 transition-colors"
             title="Horse refused"
@@ -152,7 +166,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }
           </button>
           <button
             data-testid={`med-give-${task.id}`}
-            onClick={() => onComplete(task)}
+            onClick={whenOff(() => onComplete(task))}
             className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
           >
             <Check className="w-3.5 h-3.5" strokeWidth={2.5} /> Given
@@ -164,9 +178,9 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }
 };
 
 export default function Medications() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, earlierError } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, earlierError, readError } =
     useEngineTasksToday(["medication"], { withEarlierOpen: true });
-  const rules = useDoseOutcomes();
+  const { rules, confirmOff } = useDoseOutcomes();
   const [activeTemplates, setActiveTemplates] = useState([]);
 
   useEffect(() => {
@@ -185,7 +199,9 @@ export default function Medications() {
         title="Medications"
         subtitle="Today's doses and active prescriptions, all flowing through the unified care engine."
         action={
-          <StatusPill tone={due ? "warning" : "success"}>{due ? `${due} due` : "All clear"}</StatusPill>
+          <StatusPill tone={due || (readError && tasks.length === 0) ? "warning" : "success"}>
+            {due ? `${due} due` : readError && tasks.length === 0 ? "Not loaded" : "All clear"}
+          </StatusPill>
         }
       />
 
@@ -199,6 +215,10 @@ export default function Medications() {
           )}
           {loading && tasks.length === 0 ? (
             <div className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>
+          ) : readError && tasks.length === 0 ? (
+            <div role="alert" className="text-equine-clay text-[13px] py-6 text-center" data-testid="med-read-error">
+              Today's doses could not be loaded. Check your connection before assuming none are due.
+            </div>
           ) : tasks.length === 0 ? (
             <div className="text-equine-inkMuted text-[13px] py-6 text-center">No doses scheduled today.</div>
           ) : (
@@ -212,6 +232,7 @@ export default function Medications() {
                 syncState={syncStateForTask(t.id)}
                 reviews={instructionReviews}
                 rules={rules}
+                confirmOff={confirmOff}
               />
             ))
           )}

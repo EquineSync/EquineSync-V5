@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { api } from "./api";
 
 // FF-10-R003 / founder C58: a dose records administered, partial, not given, refused or error, with the amount actually
@@ -24,6 +24,9 @@ const FRESH_MS = 5 * 60 * 1000;   // an answer is asked again after this, so a p
 
 const keep = (value) => {
   try { window.localStorage.setItem(KEPT, JSON.stringify(value)); } catch { /* a device that keeps nothing asks again */ }
+};
+const forget = () => {
+  try { window.localStorage.removeItem(KEPT); } catch { /* nothing kept */ }
 };
 const kept = () => {
   try {
@@ -51,7 +54,7 @@ export function doseOutcomeState() {
         return answer;
       })
       .catch((e) => {
-        if (e?.response?.status === 404) return { state: "off" };
+        if (e?.response?.status === 404) { forget(); return { state: "off" }; }
         probe = null;
         return { state: "unknown" };
       });
@@ -72,9 +75,16 @@ export function rulesFor(answer) {
   return kept()?.rules || FALLBACK_RULES;
 }
 
-// Asked again when the window regains focus or the device comes back online.
+// Asked again when the window regains focus or the device comes back online. confirmOff() asks again (within the
+// freshness above) before a dose is recorded the old way, and switches the screen to the form if the switch is not off.
 export function useDoseOutcomes() {
   const [rules, setRules] = useState(() => rulesFor({ state: "unknown" }));
+  const confirmOff = useCallback(async () => {
+    const answer = await doseOutcomeState();
+    if (answer.state === "off") return true;
+    setRules(rulesFor(answer));
+    return false;
+  }, []);
   useEffect(() => {
     let live = true;
     const ask = () => doseOutcomeState().then((answer) => { if (live) setRules(rulesFor(answer)); });
@@ -84,12 +94,15 @@ export function useDoseOutcomes() {
     window.addEventListener("online", askAgain);
     return () => { live = false; window.removeEventListener("focus", askAgain); window.removeEventListener("online", askAgain); };
   }, []);
-  return rules;
+  return { rules, confirmOff };
 }
 
-// Today: a dose is left to the Medications screen unless the switch is known to be off.
+// Today: a dose is left to the Medications screen where the switch is known to be on: the server says so, or (when it
+// can't be asked) this device kept its rules. Unknown with nothing kept records as before: offline, the Medications
+// screen can't load its list either, and a dose the server then refuses stays visible in the queue to record again.
 export async function dosesLeftToMedications() {
-  return rulesFor(await doseOutcomeState()) !== null;
+  const answer = await doseOutcomeState();
+  return answer.state === "on" || (answer.state === "unknown" && Boolean(kept()));
 }
 
 // The planned amount, offered for the person to confirm or change: never saved without being shown.

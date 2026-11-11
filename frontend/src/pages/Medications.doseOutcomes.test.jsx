@@ -13,13 +13,14 @@ const mockComplete = jest.fn(async () => true);
 const mockSkip = jest.fn(async () => true);
 let mockTasks;
 let mockEarlierError = false;
+let mockReadError = false;
 let mockHookOptions;
 jest.mock("../lib/engineTasks", () => ({
   horseLabel: () => "Comet",
   useEngineTasksToday: (_cats, options) => (mockHookOptions = options, {
     tasks: mockTasks,
     horses: {}, loading: false, complete: mockComplete, skip: mockSkip, syncStateForTask: () => undefined,
-    instructionReviews: {}, earlierError: mockEarlierError,
+    instructionReviews: {}, earlierError: mockEarlierError, readError: mockReadError,
   }),
 }));
 
@@ -51,7 +52,7 @@ const open = async () => {
 const save = () => screen.getByRole("button", { name: "Save dose" });
 
 beforeEach(() => {   // the test setup resets mocks before each test, so the queue's answers are set here
-  jest.clearAllMocks(); resetDoseOutcomeRules(); window.localStorage.clear(); mockEarlierError = false;
+  jest.clearAllMocks(); resetDoseOutcomeRules(); window.localStorage.clear(); mockEarlierError = false; mockReadError = false;
   mockTasks = [{ id: "dose", category: "medication", title: "Bute", status: "due", scheduled_at: new Date().toISOString(),
                  payload: { med_name: "Bute", dose: 2, unit: "g" } }];
   mockComplete.mockImplementation(async () => true);
@@ -134,12 +135,13 @@ test("a time given in the future is never queued", async () => {
   expect(screen.getByRole("status")).toHaveTextContent("can't be in the future");
 });
 
-test("a dose the queue could not save keeps the form open", async () => {
+test("a dose the queue could not save keeps the form open and says so", async () => {
   mockComplete.mockResolvedValueOnce(false);
   await show(true);
   await open();
   await act(async () => { fireEvent.click(save()); });
   expect(screen.getByTestId("med-record-form-dose")).toBeInTheDocument();
+  expect(screen.getByRole("alert")).toHaveTextContent("Not saved");
 });
 
 test("with no answer and none kept, a dose still asks for its amount: never the old Given", async () => {
@@ -226,4 +228,35 @@ test("an earlier day's open dose is listed with its date, from the same list Tod
   expect(mockHookOptions).toEqual({ withEarlierOpen: true });
   expect(screen.getByTestId("med-earlier-late")).toBeInTheDocument();
   expect(screen.getByTestId("med-record-late")).toBeInTheDocument();
+});
+
+test("a dose partly given shows on its row while the task stays open", async () => {
+  mockTasks = [{ ...mockTasks[0], status: "in_progress" }];
+  await show(true);
+  expect(screen.getByTestId("med-partly-dose")).toHaveTextContent("Part of this dose has been recorded");
+  expect(screen.getByTestId("med-record-dose")).toBeInTheDocument();
+});
+
+test("a list that could not be read is never an all-clear", async () => {
+  mockTasks = []; mockReadError = true;
+  await show(true);
+  expect(screen.getByTestId("med-read-error")).toBeInTheDocument();
+  expect(screen.queryByText("No doses scheduled today.")).toBeNull();
+  expect(screen.queryByText("All clear")).toBeNull();
+});
+
+test("off, Given asks again first and records as before when still off", async () => {
+  await show(false);
+  await act(async () => { fireEvent.click(screen.getByTestId("med-give-dose")); });
+  expect(mockComplete).toHaveBeenCalledWith(expect.objectContaining({ id: "dose" }));
+});
+
+test("off, Given switches to the form if the switch was turned on meanwhile", async () => {
+  await show(false);
+  resetDoseOutcomeRules();
+  api.get.mockImplementation((path) => (path === "/care/dose-outcomes" ? Promise.resolve({ data: RULES })
+    : Promise.resolve({ data: { items: [] } })));
+  await act(async () => { fireEvent.click(screen.getByTestId("med-give-dose")); });
+  expect(mockComplete).not.toHaveBeenCalled();
+  expect(await screen.findByTestId("med-record-dose")).toBeInTheDocument();
 });

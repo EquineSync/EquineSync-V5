@@ -61,10 +61,24 @@ test('on, a dose is not skipped from Today with a reason no one gave',async()=>{
   expect(toast.error).toHaveBeenCalledWith('Record doses on the Medications screen, with the amount actually given.');
   expect(enqueueSkip).not.toHaveBeenCalled();
 });
-test('with no answer, Today still leaves a dose to the Medications screen',async()=>{
+test('with no answer and nothing kept, Today records a dose as before (the switch is off everywhere it was never seen on)',async()=>{
   await show('down');
   await act(async()=>{fireEvent.click(screen.getByTestId('complete-btn-bute'));});
+  await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(1));
+});
+test('with no answer but rules kept from an on answer, Today leaves a dose to the Medications screen',async()=>{
+  window.localStorage.setItem('equinesync.doseOutcomes',JSON.stringify({state:'on',rules:RULES}));
+  await show('down');
+  await act(async()=>{fireEvent.click(screen.getByTestId('complete-btn-bute'));});
+  expect(toast.error).toHaveBeenCalledWith('Record doses on the Medications screen, with the amount actually given.');
   expect(enqueueComplete).not.toHaveBeenCalled();
+});
+test('an off answer forgets rules kept from before',async()=>{
+  window.localStorage.setItem('equinesync.doseOutcomes',JSON.stringify({state:'on',rules:RULES}));
+  await show(false);
+  await act(async()=>{fireEvent.click(screen.getByTestId('complete-btn-bute'));});
+  await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(1));
+  expect(window.localStorage.getItem('equinesync.doseOutcomes')).toBeNull();
 });
 test('a double tap while the answer is awaited records one dose',async()=>{
   await show(false);

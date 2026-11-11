@@ -56,7 +56,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false, withEar
   const submissions = useRef(new Set());
   const scope = useOperationalContext(() => {
     setTasks([]); setHorses({}); setOptimistic({}); setQueueState({});
-    setError(""); setReadError(false); setLoading(false); submissions.current.clear();
+    setError(""); setReadError(false); setEarlierError(false); setLoading(false); submissions.current.clear();
   });
   const { capture, requestConfig, locked } = scope;
   // FF-08-R005 / C65: the worker's open reviews of changed care instructions (empty where reviews are off), and the
