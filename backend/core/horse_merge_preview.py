@@ -42,7 +42,8 @@ def _now() -> datetime:
 async def barn_zone_or_none(db, barn_id: str):
     """The barn's own time zone, read as schedule availability reads it: an invalid stored name is None, never a guessed
     zone that could shift a session across the barn's midnight. A barn with no zone set uses the default zone, as
-    availability does. A database failure isn't swallowed: the pass stops and the row is tried again (_passing)."""
+    availability does. A database failure isn't swallowed: it stops the pass, and the run stays running for the merge
+    sweep (or the next continue) to try again."""
     from zoneinfo import ZoneInfoNotFoundError
     from core import schedule_participant_availability as availability
     try:
