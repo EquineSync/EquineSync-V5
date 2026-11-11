@@ -1,7 +1,7 @@
 // FF-07-R002: a lease awaiting its signed agreement says so; barn management uploads the signed copy and
 // confirms it; once in effect the panel shows how the agreement was signed and opens the copy.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -72,4 +72,15 @@ test("the owner sees no upload, and a started lease shows its agreement and open
   await userEvent.click(screen.getByTestId("leasee-grant-signed-copy-hag_1"));
   await waitFor(() => expect(open).toHaveBeenCalledWith("https://r2.example/get/x?sig=1", "_blank", "noopener,noreferrer"));
   open.mockRestore();
+});
+
+test("FF-31-R012: the upload says what it accepts and refuses another type before any request", async () => {
+  mockUser = { id: "mgr-1", role: "barn_manager" };
+  listing([awaiting], "barn_manager");
+  render(<LeaseeGrantsPanel horseId="h1" />);
+  const input = await screen.findByLabelText("Upload the signed lease (PDF, JPEG or PNG, up to 20 MB)");
+  expect(input).toBe(screen.getByTestId("leasee-grant-upload-hag_1"));
+  fireEvent.change(input, { target: { files: [new File(["x"], "lease.webp", { type: "image/webp" })] } });
+  expect(toast.error).toHaveBeenCalledWith("This file type is not accepted here. Use a PDF, JPEG or PNG file.");
+  expect(api.post).not.toHaveBeenCalled();
 });
