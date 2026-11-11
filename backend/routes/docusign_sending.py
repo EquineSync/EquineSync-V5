@@ -171,11 +171,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                               "guardian_guard_workflow": workflow})
         except envelopes.SendRefused as refused:
             raise HTTPException(status_code=refused.status, detail=_refusal(refused))
-        if not outcome["sent"]:
+        # Sending the rest that reached none of the missing guardians sent nothing: it is not reported as a send.
+        retry_sent_nothing = bool(doc.get(fanout.FANOUT_FIELD) and outcome["refused"] and not outcome.get("new"))
+        if not outcome["sent"] or retry_sent_nothing:
             errors = list(outcome.get("errors", {}).values())
             first = next((e for e in errors if e.provider_error), errors[0] if errors else None)
             code = first.code if first else next(iter(outcome["refused"].values()), "not_sent")
-            detail = {"code": code, "message": "No guardian's copy could be sent. Nothing was sent twice; try again."}
+            detail = {"code": code, "message": (first.message if first and code == "send_in_progress" else
+                                                "None of the missing copies could be sent. Nothing was sent twice.")
+                      if retry_sent_nothing else "No guardian's copy could be sent. Nothing was sent twice; try again."}
             if first and first.provider_error:
                 detail.update(message=first.message, docusign_error=first.provider_error)
             raise HTTPException(status_code=502 if code.startswith("docusign") else 409, detail=detail)

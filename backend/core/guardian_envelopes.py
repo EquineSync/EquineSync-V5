@@ -135,16 +135,30 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         raise envelopes.SendRefused(409, "copies_ended",
                                     "Every guardian's copy has ended without a signature that counts. "
                                     "Create a new request to send it again.")
-    # Sending the rest never mixes test and live copies of one agreement (a test copy must never count as consent).
+    # Sending the rest of one agreement's copies keeps to what the first ones were: never test and live copies of
+    # one agreement, and never a different text from the one the other guardians were sent.
     earlier_mode = (parent.get(FANOUT_FIELD) or {}).get("mode")
     if earlier_mode and earlier_mode != send_mode:
         raise envelopes.SendRefused(409, "send_mode_changed",
                                     "This agreement's copies were sent in another mode (test or live), so the rest "
-                                    "can't be sent from it now.")
-    rows, sent, refused, errors = [], [], {}, {}
+                                    "can't be sent from it now. A new request sends it to every verified guardian in "
+                                    "the current mode.")
+    if parent.get(FANOUT_FIELD):
+        from core import agreement_text_receipts as receipts
+        went = await db[collection].find({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
+                                          "provider_envelope_id": {"$ne": None}},
+                                         {"_id": 0, receipts.ENVELOPE_FIELD: 1}).to_list(None)
+        versions = {str((row.get(receipts.ENVELOPE_FIELD) or {}).get("version_id")) for row in went
+                    if (row.get(receipts.ENVELOPE_FIELD) or {}).get("version_id")}
+        if versions and versions != {str(text_row["id"])}:
+            raise envelopes.SendRefused(409, "agreement_text_changed",
+                                        "This agreement's text has changed since its copies were sent, so the rest "
+                                        "can't be sent from this request. A new request sends the current text to "
+                                        "every verified guardian, so those who already received a copy get it again.")
+    rows, sent, new, refused, errors = [], [], [], {}, {}
     for gid in guardians:
-        # A guardian whose copy already went counts as sent, whatever their account says now: their copy is never
-        # sent again, so checking them again could only miscount it as not sent.
+        # A guardian whose copy already went counts as sent, however their account has changed since: their copy
+        # is never sent again, so checking them again could only miscount it as not sent.
         earlier = await db[collection].find_one({"id": child_id(parent["id"], gid), "barn_id": parent["barn_id"]},
                                                 {"_id": 0, "provider_envelope_id": 1})
         if (earlier or {}).get("provider_envelope_id"):
@@ -167,6 +181,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             await envelopes.send(db, collection=collection, doc=child, title=title, text_row=text_row, signers=signers,
                                  send_mode=send_mode, extra_update={}, env=env)
             sent.append(gid)
+            new.append(gid)
         except envelopes.SendRefused as refusal:
             refused[gid] = refusal.code
             errors[gid] = refusal
@@ -190,7 +205,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         if (current or {}).get(CONSENT_FIELD):
             any_copy = await db[collection].find_one({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0})
             await settle(db, collection=collection, child=any_copy, env=env)
-    return {"sent": sent, "refused": refused, "errors": errors}
+    return {"sent": sent, "new": new, "refused": refused, "errors": errors}
 
 
 def _completion_key(row: Dict[str, Any]) -> str:

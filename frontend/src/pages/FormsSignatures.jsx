@@ -44,20 +44,25 @@ export default function FormsSignatures() {
   // Counts successful loads of the request list: a send action that just sent stays gone until the next one.
   const [listVersion, setListVersion] = useState(0);
 
+  // Only the latest load is applied: an earlier one that finishes later (it started before a send) never puts older
+  // rows back, or moves listVersion on with them.
+  const latestLoad = useRef(0);
   const loadDocumentWorkflow = useCallback(async () => {
+    const mine = ++latestLoad.current;
     try {
       const [typesRes, templatesRes, requestsRes] = await Promise.all([
         api.get("/document-signatures/document-types"),
         api.get("/document-signatures/templates"),
         api.get("/document-signatures/requests"),
       ]);
+      if (mine !== latestLoad.current) return;
       setDocumentTypes(typesRes.data.document_types || {});
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
       setListVersion((version) => version + 1);
       setListsFailed(false);
     } catch {
-      setListsFailed(true);
+      if (mine === latestLoad.current) setListsFailed(true);
     }
   }, []);
 

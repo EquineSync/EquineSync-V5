@@ -67,8 +67,12 @@ def test_a_retry_that_still_cannot_reach_a_guardian_keeps_the_count(on_mongo, ds
         await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
         await send(api)
         r = await send(api)
-        assert r.status_code == 200 and r.json()["docusign_send"]["guardian_copies_not_sent"] == 1
+        # Nothing new went, so it is a refusal, not a send: no "Sent" for the page and no send in the audit log.
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"] == {"code": "signer_unavailable",
+                                      "message": "None of the missing copies could be sent. Nothing was sent twice."}
         assert len(ds.created) == 1
+        assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians"}) == 1
         assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 1}
     on_mongo(scenario)
 
@@ -155,7 +159,27 @@ def test_a_send_that_finds_a_copy_still_being_sent_never_takes_it_off_the_sent_l
         await db[REQUESTS].insert_one(row)
         await db[REQUESTS].update_one({"id": "req-1"}, {"$addToSet": {f"{fanout.FANOUT_FIELD}.sent_user_ids": "dad"}})
         r = await send(api)
-        assert r.status_code == 200 and r.json()["docusign_send"]["guardian_copies_not_sent"] == 1
+        assert r.status_code == 409, r.text
+        assert r.json()["detail"] == {"code": "send_in_progress",
+                                      "message": "This agreement is being sent. Check again in a few minutes."}
         assert len(ds.created) == 1
         assert (await listed(db))["guardian_copies"] == {"sent": 2, "not_sent": 0}
+    on_mongo(scenario)
+
+
+def test_the_rest_is_never_sent_with_a_different_text(on_mongo, ds):
+    from core import agreement_texts as texts
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await send(api)                                                    # mom signs version 1
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        template = await db.document_templates.find_one({"id": "tpl-1"}, {"_id": 0})
+        await texts.add_version(db, template=template, text="Boarding agreement\n1. Board is due on the 5th.\n",
+                                created_by="mgr", expected_latest_version=1)
+        r = await send(api)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "agreement_text_changed"
+        assert len(ds.created) == 1
+        assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 1}
     on_mongo(scenario)

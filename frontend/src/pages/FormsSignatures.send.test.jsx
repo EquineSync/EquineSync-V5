@@ -278,3 +278,25 @@ test("after a send whose reload failed, the next good load offers the copies sti
   await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
   expect(within(row("r1")).getByRole("button", { name: "Send the remaining copies: Agreement r1" })).toBeInTheDocument();
 });
+
+test("a load that started before a send and finishes after it never brings the button back", async () => {
+  wire({ mode: "live", requests: [request("r1")] });
+  api.post.mockResolvedValue({ data: { docusign_send: { state: "sent", mode: "live" } } });
+  await show();
+  const getOld = api.get.getMockImplementation();
+  let older;
+  api.get.mockImplementation(url => (url === "/document-signatures/requests"
+    ? new Promise(resolve => { older = () => resolve({ data: { requests: [request("r1")] } }); })   // the pre-send rows
+    : getOld(url)));
+  await act(async () => { fireEvent.click(screen.getByTestId("forms-refresh")); });
+  const finishOlder = older;
+  api.get.mockImplementation(url => (url === "/document-signatures/requests"
+    ? Promise.resolve({ data: { requests: [request("r1", { status: "sent" })] } })
+    : getOld(url)));
+  fireEvent.click(openButton("r1"));
+  await sendNow();
+  expect(within(row("r1")).getByText("sent")).toBeInTheDocument();
+  await act(async () => { finishOlder(); });
+  expect(within(row("r1")).getByText("sent")).toBeInTheDocument();
+  expect(within(row("r1")).queryByRole("button", { name: /send/i })).toBeNull();
+});
