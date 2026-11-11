@@ -112,7 +112,9 @@ def test_a_provider_asks_and_the_owner_side_is_told(client, isolated_app_databas
     stored = _stored(db, asked["id"])
     assert stored["open_key"] == f"{VET}:pvs-h1" and hlg.parse_iso(stored["current_ends_at"]) == END
     [told] = _notices(db, OWNER, "provider.access_request.created")
-    assert told["link"] == "/owner/horses/pvs-h1" and "Pvs-Vet" in told["title"] and "Bella" in told["title"]
+    assert told["link"] == "/owner/horses/pvs-h1" and "Bella" in told["title"]
+    # never who: some owner-side readers see access without who holds it (FF-07-R001, C27); the panel names them
+    assert "Pvs-Vet" not in told["title"] + told["summary"] and told["title"].startswith("A provider asked")
     assert "Nothing changes until you extend it." in told["summary"]
     assert _notices(db, MANAGER, "provider.access_request.created") == []   # not barn management's to decide
     [waiting] = _waiting(client).json()["items"]
@@ -295,3 +297,26 @@ def test_a_press_beaten_to_the_open_slot_is_told_it_is_already_asked(client, iso
     assert lost.status_code == 409 and lost.json()["detail"] == par.ALREADY_OPEN
     assert [r["id"] for r in db[par.COLLECTION].find({}, {"_id": 0, "id": 1})] == ["pareq_other"]
     assert _notices(db, OWNER, "provider.access_request.created") == []   # the losing press told nobody
+
+
+def test_a_request_made_of_the_owners_before_a_sale_lapses_even_if_the_new_owner_keeps_the_access(client, isolated_app_database):
+    """A sale holds the grant; a new owner who keeps it makes the same grant active again. The request was made of the
+    owners before, so it no longer asks anything of anyone: the new owner isn't shown it and can't decline it, the
+    provider reads it as lapsed and may ask the new owners, and an extension by the new owner doesn't answer it."""
+    db = isolated_app_database
+    _world(db)
+    grant = _grant(client)
+    asked = _asked(client, grant["id"], note="Written to the owner before the sale.")
+    sold = datetime.now(timezone.utc).isoformat()
+    # as a transfer leaves the horse (core/horse_ownership_transfers), and as keeping a held grant leaves it: active
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"owner_id": STRANGER, "ownership_transfer_last_at": sold}})
+    assert _waiting(client, STRANGER).json()["items"] == []
+    assert _decline(client, asked["id"], STRANGER).status_code == 409
+    [mine] = _mine(client)
+    assert mine["request"]["status"] == "lapsed" and mine["can_ask"] is True
+    assert _extend(client, grant["id"], LATER, uid=STRANGER).status_code == 200
+    assert _stored(db, asked["id"])["status"] == "open"   # not answered by the new owner's extension; reads lapsed
+    assert _mine(client)[0]["request"]["status"] == "lapsed"
+    again = _asked(client, grant["id"], ends_at=LATER + timedelta(days=10))   # asking the new owners closes it
+    assert _stored(db, asked["id"])["status"] == "lapsed" and _stored(db, again["id"])["status"] == "open"
+    assert [i["id"] for i in _waiting(client, STRANGER).json()["items"]] == [again["id"]]

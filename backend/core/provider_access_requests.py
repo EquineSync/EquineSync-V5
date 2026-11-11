@@ -55,6 +55,8 @@ async def ensure_indexes(db) -> None:
                                       partialFilterExpression={"open_key": {"$type": "string"}})
     await db[COLLECTION].create_index([("provider_user_id", 1), ("created_at", -1)], name="provider_access_requests_mine")
     await db[COLLECTION].create_index([("horse_id", 1), ("status", 1)], name="provider_access_requests_by_horse")
+    # every extension of a grant looks for its open requests (answer_with_extension)
+    await db[COLLECTION].create_index([("grant_id", 1), ("status", 1)], name="provider_access_requests_by_grant")
 
 
 def _text(value: Any, field: str, limit: int) -> Optional[str]:
@@ -65,23 +67,35 @@ def _text(value: Any, field: str, limit: int) -> Optional[str]:
     return value.strip()
 
 
-def applies(row: Dict[str, Any], grant: Optional[Dict[str, Any]], now: datetime) -> bool:
-    """An open request still asks for something: its access is active provider access with an end date, and the date
-    asked for is later than that end and than now."""
-    if row.get("status") != OPEN or not grant or not hlg.may_extend(grant, now):
+def owners_changed(row: Dict[str, Any], horse: Optional[Dict[str, Any]]) -> bool:
+    """The horse changed owners at or after the request was made: it asked the owners before (as provider
+    recommendations read an owner side's decision, core/provider_recommendations.current_decision)."""
+    changed = hlg.parse_iso((horse or {}).get("ownership_transfer_last_at"))
+    asked = hlg.parse_iso(row.get("created_at"))
+    return bool(changed and (asked is None or asked <= changed))
+
+
+def applies(row: Dict[str, Any], grant: Optional[Dict[str, Any]], now: datetime,
+            horse: Optional[Dict[str, Any]] = None) -> bool:
+    """An open request still asks for something: its access is active provider access with an end date, the date
+    asked for is later than that end and than now, and the horse has the owners it was asked of. A sale holds the
+    grant; one the new owner keeps is active again, but the request was made of the owners before and lapses."""
+    if row.get("status") != OPEN or not grant or not hlg.may_extend(grant, now) or owners_changed(row, horse):
         return False
     asked, end = hlg.parse_iso(row.get("ends_at")), hlg.parse_iso(grant.get("ends_at"))
     return bool(asked and end and asked > end and asked > now)
 
 
-def shown_status(row: Dict[str, Any], grant: Optional[Dict[str, Any]], now: datetime) -> str:
-    return LAPSED if row.get("status") == OPEN and not applies(row, grant, now) else row.get("status")
+def shown_status(row: Dict[str, Any], grant: Optional[Dict[str, Any]], now: datetime,
+                 horse: Optional[Dict[str, Any]] = None) -> str:
+    return LAPSED if row.get("status") == OPEN and not applies(row, grant, now, horse) else row.get("status")
 
 
-def provider_view(row: Dict[str, Any], grant: Optional[Dict[str, Any]], now: datetime) -> Dict[str, Any]:
+def provider_view(row: Dict[str, Any], grant: Optional[Dict[str, Any]], now: datetime,
+                  horse: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """The provider's own request. The owner side's explanation on a decline, never who declined."""
     return {"id": row["id"], "grant_id": row.get("grant_id"), "horse_id": row.get("horse_id"),
-            "status": shown_status(row, grant, now), "ends_at": row.get("ends_at"), "note": row.get("note"),
+            "status": shown_status(row, grant, now, horse), "ends_at": row.get("ends_at"), "note": row.get("note"),
             "asked_at": row.get("created_at"), "decided_at": row.get("decided_at"),
             "explanation": row.get("explanation") if row.get("status") == DECLINED else None,
             "extended_to": row.get("extended_to")}
@@ -129,7 +143,7 @@ async def ask(db, user: Dict[str, Any], *, grant_id: Any, ends_at: Any, note: An
     key = f"{user['id']}:{horse['id']}"
     held = await db[COLLECTION].find_one({"open_key": key}, {"_id": 0})
     if held:
-        if applies(held, await _grant(db, held.get("grant_id")), current):
+        if applies(held, await _grant(db, held.get("grant_id")), current, horse):
             raise HTTPException(409, ALREADY_OPEN)
         # It no longer asks for anything (the access ended, or already lasts that long): it closes as lapsed.
         await db[COLLECTION].update_one({"id": held["id"], "status": OPEN, "open_key": key},
@@ -157,14 +171,15 @@ async def mine(db, user: Dict[str, Any], now: Optional[datetime] = None) -> List
     for grant in await hlg.active_grants_for_user(db, user, current):
         if not hlg.may_extend(grant, current):   # provider access, active, with an end date to move
             continue
-        horse = await db.horses.find_one({"id": grant.get("horse_id")}, {"_id": 0, "id": 1, "name": 1, hlg.LISTING_FIELD: 1})
+        horse = await db.horses.find_one({"id": grant.get("horse_id")},
+                                         {"_id": 0, "id": 1, "name": 1, "ownership_transfer_last_at": 1, hlg.LISTING_FIELD: 1})
         if not horse or not hlg.in_effect(grant, horse, current):
             continue
         latest = await db[COLLECTION].find({"grant_id": grant["id"], "provider_user_id": user.get("id")},
                                            {"_id": 0}).sort("created_at", -1).to_list(1)
-        request = provider_view(latest[0], grant, current) if latest else None
+        request = provider_view(latest[0], grant, current, horse) if latest else None
         held = await db[COLLECTION].find_one({"open_key": f"{user.get('id')}:{horse['id']}"}, {"_id": 0})
-        waiting = bool(held and applies(held, await _grant(db, held.get("grant_id")), current))
+        waiting = bool(held and applies(held, await _grant(db, held.get("grant_id")), current, horse))
         last_decline = await db[COLLECTION].find(
             {"provider_user_id": user.get("id"), "horse_id": horse["id"], "status": DECLINED},
             {"_id": 0, "decided_at": 1}).sort("decided_at", -1).to_list(1)
@@ -203,10 +218,10 @@ async def _deciding(db, user: Dict[str, Any], horse_id: str) -> Dict[str, Any]:
 async def for_horse(db, user: Dict[str, Any], horse_id: str, now: Optional[datetime] = None) -> List[Dict[str, Any]]:
     """The open requests that still ask for something, for whoever decides as the horse's owner."""
     current = now or hlg.now_utc()
-    await _deciding(db, user, horse_id)
+    horse = await _deciding(db, user, horse_id)
     items = []
     for row in await db[COLLECTION].find({"horse_id": horse_id, "status": OPEN}, {"_id": 0}).sort("created_at", 1).to_list(100):
-        if applies(row, await _grant(db, row.get("grant_id")), current):
+        if applies(row, await _grant(db, row.get("grant_id")), current, horse):
             provider = await db.users.find_one({"id": row.get("provider_user_id")}, {"_id": 0, "full_name": 1, "role": 1})
             items.append(owner_view(row, provider))
     return items
@@ -220,7 +235,7 @@ async def decline(db, user: Dict[str, Any], request_id: str, explanation: Any = 
         raise HTTPException(404, "Not found")
     horse = await _deciding(db, user, row.get("horse_id"))
     words = _text(explanation, "explanation", EXPLANATION_LIMIT)
-    if not applies(row, await _grant(db, row.get("grant_id")), current):
+    if not applies(row, await _grant(db, row.get("grant_id")), current, horse):
         raise HTTPException(409, "This request no longer asks for anything: it was answered or withdrawn, the access "
                                  "ended, or it already lasts that long.")
     stamp = _stamp(current)
@@ -239,8 +254,15 @@ async def answer_with_extension(db, grant_row: Dict[str, Any], new_end: datetime
     answered by it, with the date given (which may differ from the one asked for). Never fails the extension."""
     try:
         stamp = _stamp(now)
+        horse = await db.horses.find_one({"id": grant_row.get("horse_id")}, {"_id": 0, "ownership_transfer_last_at": 1})
+        # Only requests made of the horse's owners now: one made before a sale lapsed with it, and stays lapsed.
+        rows = await db[COLLECTION].find({"grant_id": grant_row.get("id"), "status": OPEN},
+                                         {"_id": 0, "id": 1, "created_at": 1}).to_list(50)
+        ids = [r["id"] for r in rows if not owners_changed(r, horse)]
+        if not ids:
+            return 0
         done = await db[COLLECTION].update_many(
-            {"grant_id": grant_row.get("id"), "status": OPEN},
+            {"id": {"$in": ids}, "status": OPEN},
             {"$set": {"status": EXTENDED, "open_key": None, "extended_to": hlg.iso(new_end), "decided_at": stamp,
                       "decided_by_user_id": actor.get("id"), "updated_at": stamp}, "$inc": {"version": 1}})
         return int(getattr(done, "modified_count", 0) or 0)
@@ -263,10 +285,11 @@ async def tell_asked(db, row: Dict[str, Any], user: Dict[str, Any]) -> None:
         horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
         if not horse:
             return
-        who = user.get("full_name") or "A provider"
+        # Never who: the owner side includes readers who see access without who holds it (a paying-account link, a
+        # minor owner; FF-07-R001, C27). Whoever decides sees the provider's name in the access panel.
         await pr._tell_owner_side(
             db, horse, key=f"pareq_new:{row['id']}", event="provider.access_request.created",
-            title=f"{who} asked for more time with {horse.get('name') or 'a horse'}'s records",
+            title=f"A provider asked for more time with {horse.get('name') or 'a horse'}'s records",
             summary=(f"They asked for their access to last until {_day(row.get('ends_at'))} UTC. Nothing changes until "
                      "you extend it."),
             minor_summary="Your guardian decides it.", exclude=[row.get("provider_user_id")], now=_stamp(hlg.now_utc()))
