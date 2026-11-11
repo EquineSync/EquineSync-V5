@@ -48,13 +48,15 @@ SAFE_TRANSFER_CATEGORIES = frozenset({
     "identity_public",
     "ownership_record",
     "care_summary",
+    # Founder 18c, 10 Nov 2026: "Yes health docs follow the horse" (FD11). Metadata and provenance only: the files
+    # stay behind the access-checked download.
+    "health_documents",
 })
 BLOCKED_TRANSFER_CATEGORIES = frozenset({
     "raw_daily_checks",
     "alerts",
     "staff_notes",
     "audit_diffs",
-    "health_documents",
     "vet_photos",
     "messages",
     "invoices",
@@ -132,6 +134,7 @@ class TransferCreate(BaseModel):
         "identity_public",
         "ownership_record",
         "care_summary",
+        "health_documents",   # FD11: they follow the horse
     ])
 
 
@@ -157,6 +160,32 @@ class TransferReconcile(BaseModel):
     note: Optional[str] = Field(default=None, max_length=1000)
 
 
+# FD11: what the snapshot says of each of the horse's documents. Never the file, a storage key or a link to it, and no
+# person's id: the provenance #1349 shows every reader (who filed it, by role, with the name only where it may be sent).
+DOCUMENT_SNAPSHOT_FIELDS = (
+    "id", "kind", "kind_label", "title", "filename", "mime_type", "byte_size", "status", "expiry_state", "issued_at",
+    "expires_at", "issuer", "uploaded_at", "uploaded_by_role", "uploaded_by_name", "uploaded_by_barn_name",
+    "filed_by_previous_owner", "revoked_at", "revoked_by_name", "revoked_by_role", "revoked_by_previous_owner",
+    "supersedes_document_id", "superseded_by_document_id", "superseded_at",
+)
+
+
+def _as_the_new_owner_holds_it(transfer: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, Any]:
+    """The horse with the transfer's new owner in its owner fields: the snapshot is taken before the owner changes, and
+    says what the buyer will read, so "a previous owner filed this" is judged as the buyer will see it."""
+    new_owner = transfer.get("to_owner_user_id")
+    if not new_owner:
+        return horse
+    return {**horse, "owner_id": new_owner, "primary_owner_id": new_owner, "owner_user_id": new_owner,
+            "owner_user_ids": [new_owner], "secondary_owner_ids": []}
+
+
+async def _documents_that_follow_the_horse(db, transfer: Dict[str, Any], horse: Dict[str, Any]) -> List[Dict[str, Any]]:
+    from core import horse_documents as hdocs
+    listed = await hdocs.list_for_horse(db, _as_the_new_owner_holds_it(transfer, horse))
+    return [{k: row.get(k) for k in DOCUMENT_SNAPSHOT_FIELDS} for row in listed]
+
+
 async def build_export_snapshot(db, transfer: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, Any]:
     """The transfer's archive snapshot, by the categories it carries. Shared by every path that changes a horse's owner:
     an accepted transfer, and a management "completed" one (routes/horses.py), which carries no categories, so its
@@ -179,6 +208,8 @@ async def build_export_snapshot(db, transfer: Dict[str, Any], horse: Dict[str, A
         }
     if "care_summary" in categories:
         snapshot["care_summary"] = await build_owner_safe_transfer_care_summary(db, horse)
+    if "health_documents" in categories:
+        snapshot["health_documents"] = await _documents_that_follow_the_horse(db, transfer, horse)
     return _scrub_strings(snapshot)
 
 
