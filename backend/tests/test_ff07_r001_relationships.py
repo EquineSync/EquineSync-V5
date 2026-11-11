@@ -244,7 +244,8 @@ def test_providers_linked_by_a_user_list_or_a_catalog_entry_are_named():
         {"id": "pa-cat", "horse_id": "h-bella", "barn_id": "barn-1", "provider_id": "sp-cat",
          "status": "active", "category": "farrier"}]
     items = {i["source_record"]: i for i in _read(db, fd27.OWNER).json()["items"]}
-    assert items["provider_assignment:pa-list"]["person"]["name"] == "Fay"
+    # named, and never by account id (the lead, 11 Nov 2026): the list's id goes as provider_user_id does
+    assert items["provider_assignment:pa-list"]["person"] == {"id": None, "name": "Fay", "role": "farrier"}
     assert items["provider_assignment:pa-cat"]["person"]["name"] == "Hoof & Co"
 
 

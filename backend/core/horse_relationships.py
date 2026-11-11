@@ -65,8 +65,9 @@ def _person(people: Dict[str, Dict[str, Any]], uid: Optional[str], email: Option
 
 def _as_provider(person: Dict[str, Any]) -> Dict[str, Any]:
     """A provider as the owner side and the barn read them: by name and role, never their account id (the lead,
-    11 Nov 2026, under Providers 4b's ruling that a decider never reads a provider's account id). The same shape a
-    provider known only by the barn's catalogue already has. The entry's own source_record names the record."""
+    11 Nov 2026, under Providers 4b's ruling that a decider never reads a provider's account id). The id is None, as
+    for a provider known only by the barn's catalogue; the name, role and a pending invitee's masked address stay.
+    The entry's own source_record names the record."""
     return {**person, "id": None}
 
 
