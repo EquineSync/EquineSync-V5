@@ -66,3 +66,31 @@ def test_every_ledger_reader_gets_the_assignments_without_any_account_id(client,
         assert len(rows) >= 2, reader
         assert [sorted(_account_keys(r)) for r in rows] == [[] for _ in rows], reader
         assert VET not in {v for r in rows for v in r.values() if isinstance(v, str)}, reader
+
+
+MINOR = "pvs-minor"
+
+
+def test_an_assignment_ended_for_a_minor_names_no_one_and_a_nested_account_key_goes_too(client, isolated_app_database):
+    """Who ended an assignment and the minor it was ended for are account ids too (core/provider_dormancy writes them
+    when an owner ends a dormant provider). And the assignment routes check field names, not what a value holds, so a
+    note sent as an object keeps its words and loses any account key inside it."""
+    db = isolated_app_database
+    seed(db)
+    _catalogue_id, assignment_id = _assigned(client)
+    # as provider_dormancy ends a dormant provider's assignment for a minor owner
+    db.horse_provider_assignments.update_one(
+        {"id": "pvs-hpa-pvs-h1", "provider_user_id": VET, "status": "active"},
+        {"$set": {"status": "revoked", "revoked_at": "2026-11-10T12:00:00+00:00", "revoked_reason": "Dormant provider",
+                  "revoked_by_user_id": OWNER, "revoked_for_user_id": MINOR}})
+    patched = client.patch(f"/api/horse-ledger/pvs-h1/provider-assignments/{assignment_id}", headers=h(MANAGER),
+                           json={"notes": {"text": "6-week cycle", "asked_by_user_id": VET, "user_id": VET,
+                                           "seen_by_user_ids": [VET], "seen": [{"by_user_id": VET}]}})
+    assert patched.status_code == 200, patched.text
+    for reader in (OWNER, MANAGER):
+        rows = _ledger(client, reader)
+        ended = next(r for r in rows if r["id"] == "pvs-hpa-pvs-h1")
+        assert ended["status"] == "revoked" and ended["revoked_reason"] == "Dormant provider"
+        assert not _account_keys(ended) and {OWNER, MINOR, VET}.isdisjoint(v for v in ended.values() if isinstance(v, str))
+        mine = next(r for r in rows if r["id"] == assignment_id)
+        assert mine["notes"] == {"text": "6-week cycle", "seen": [{}]}, reader

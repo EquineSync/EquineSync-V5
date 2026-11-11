@@ -256,14 +256,19 @@ def _is_account_key(key: str) -> bool:
     return key in ("user_id", "user_ids") or key.endswith("_user_id") or key.endswith("_user_ids")
 
 
-def _without_account_ids(row: Dict[str, Any]) -> Dict[str, Any]:
-    """A provider assignment without any account id, by the FD-27 granted view's rule (core/horse_ledger_grants,
-    compose_granted_view). The lead, 11 Nov 2026, under 4b's ruling that a decider never reads a provider's account
-    id: this ledger is read by owners, staff and anyone a share reaches, so an assignment here keeps what it shows (its
-    category, notes, dates and status) and the barn's own catalogue entry (provider_id, which the staff editor needs),
-    never the provider's account (provider_user_id) or anyone else's. Assignment rows are flat (the writable fields
-    are all values), so one level is the whole row."""
-    return {k: v for k, v in row.items() if not _is_account_key(k)}
+def _without_account_ids(obj: Any) -> Any:
+    """A provider assignment without any account id, at any depth, by the FD-27 granted view's rule
+    (core/horse_ledger_grants, compose_granted_view). The lead, 11 Nov 2026, under 4b's ruling that a decider never
+    reads a provider's account id: this ledger is read by owners, staff and anyone a share reaches, so an assignment
+    here keeps what it shows (its category, notes, dates and status) and the barn's own catalogue entry (provider_id,
+    which the staff editor needs), never the provider's account (provider_user_id), who ended it (revoked_by_user_id)
+    or the minor it was ended for (revoked_for_user_id). At any depth, because the assignment routes check field
+    names, not what a value holds."""
+    if isinstance(obj, dict):
+        return {k: _without_account_ids(v) for k, v in obj.items() if not _is_account_key(k)}
+    if isinstance(obj, list):
+        return [_without_account_ids(v) for v in obj]
+    return obj
 
 
 def _legacy_envelope(structured: Any, legacy: Any) -> Optional[Dict[str, Any]]:
