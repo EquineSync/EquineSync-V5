@@ -80,3 +80,20 @@ def test_an_order_entered_with_only_what_is_required_stores_nothing_else(client,
     stored = entry.medications.find_one({"id": made.json()["id"]}, {"_id": 0})
     assert (stored["name"], stored["dosage"], stored["frequency"]) == (ORDER["name"], ORDER["dosage"], ORDER["frequency"])
     assert stored["route"] is None and stored["times"] == []
+
+
+@pytest.mark.parametrize("held_barn,uid,role,can", [
+    (BARN, "manager", "barn_manager", False),                 # the horse's barn, and the person's own
+    ("barn_vet_practice", "vet", "veterinarian", False),       # the vet's own barn: the gate refuses the write
+    (BARN, "vet", "veterinarian", False),                     # the horse's barn: C55's open-barn rule refuses it
+    (BARN, "adult", "horse_owner", True),                     # the founder's carve-out: an owner still orders
+])
+def test_a_barn_dunning_holds_read_only_is_offered_the_form_exactly_where_the_write_succeeds(
+        client, entry, monkeypatch, held_barn, uid, role, can):
+    """The facility gate lets every GET through a read-only barn, so the probe asks the gate's own question."""
+    from core import dunning
+    monkeypatch.setattr(dunning, "read_only_enabled", lambda: True)
+    entry.barns.update_one({"id": held_barn}, {"$set": {"status": "active", "dunning_read_only": True}}, upsert=True)
+    assert _ask(client, uid, role).json()["can_order"] is can
+    written = _order(client, uid, role)
+    assert (written.status_code == 200) is can, written.text

@@ -19,6 +19,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
   const [times, setTimes] = useState([]);
   const [busy, setBusy] = useState(false);
   const [refused, setRefused] = useState(null);
+  const [touched, setTouched] = useState(false);   // what is missing is said once the person has started, not on open
   const matcher = amountMatcher(answer.dosage_pattern);
   const problem = !name.trim() ? "Enter the medicine."
     : !matcher.test(dosage) ? "Enter the dose as a number with a unit (for example 1 g)."
@@ -45,7 +46,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
   };
   const setTime = (i, value) => setTimes((all) => all.map((t, j) => (j === i ? value : t)));
   return (
-    <form onSubmit={save} className="space-y-2" data-testid="med-order-form">
+    <form onSubmit={save} onChange={() => setTouched(true)} className="space-y-2" data-testid="med-order-form">
       <label className="block text-[12px] text-equine-ink">Medicine
         <input value={name} maxLength={120} disabled={busy} onChange={(e) => setName(e.target.value)} className={FIELD} />
       </label>
@@ -71,7 +72,7 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
         <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
           onClick={() => setTimes((all) => [...all, ""])}>Add a time</button>
       </fieldset>
-      {problem && <p role="status" className="text-[12px] text-equine-clay">{problem}</p>}
+      {touched && problem && <p role="status" className="text-[12px] text-equine-clay">{problem}</p>}
       {refused && <p role="alert" className="text-[12px] text-equine-clay">{refused}</p>}
       <div className="flex gap-2">
         <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>

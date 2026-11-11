@@ -78,6 +78,10 @@ async def quick_entry(db, actor: Dict[str, Any], horse_id: Any) -> Dict[str, Any
     """What the horse profile's order form needs: whether this person may enter an order for this horse, decided as the
     write decides it, and the server's dose rule. A refusal is only ``can_order: False``: the probe never says whether a
     horse it can't show exists."""
+    from core.tenancy import read_only_for
+    # The facility gate refuses the write, never this GET, for someone whose own barn dunning holds read-only.
+    if await read_only_for(db, actor):
+        return {"can_order": False}
     try:
         await _authorize_order(db, actor, horse_id)
     except HTTPException:

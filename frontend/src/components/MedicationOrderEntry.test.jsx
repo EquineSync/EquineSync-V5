@@ -37,6 +37,7 @@ test("an order with only what is required sends nothing filled in for the person
   await openForm();
   const save = screen.getByRole("button", { name: "Save order" });
   expect(save).toBeDisabled();
+  expect(screen.queryByRole("status")).toBeNull();   // nothing is said to be missing before the person starts
   type("Medicine", " Bute ");
   type("Dose", "a scoop");
   expect(screen.getByText(/as a number with a unit/)).toBeInTheDocument();
