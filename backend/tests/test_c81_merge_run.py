@@ -363,8 +363,9 @@ def test_a_training_sessions_substitute_horse_follows_the_merge_too(client, isol
     assert (stood_in["horse_id"], stood_in["substitute_horse_id"]) == ("h_other", "h_main")
     assert (swapped["horse_id"], swapped["substitute_horse_id"]) == ("h_main", "h_other")
     assert db.training.find_one({"id": "plain"})["horse_id"] == "h_other"
-    moved = {row["row_id"] for row in db.horse_merge_move_items.find({"collection": "training", "state": "moved"})}
-    assert moved == {db.training.find_one({"id": "stood_in"})["_id"], db.training.find_one({"id": "swapped"})["_id"]}
+    paths = {row["row_id"]: [c["path"] for c in row["changes"]]
+             for row in db.horse_merge_move_items.find({"collection": "training", "state": "moved"})}
+    assert paths == {stood_in["_id"]: ["substitute_horse_id"], swapped["_id"]: ["horse_id"]}
 
 
 def test_the_clash_is_read_on_the_horse_the_lesson_will_really_use(client, isolated_app_database):
