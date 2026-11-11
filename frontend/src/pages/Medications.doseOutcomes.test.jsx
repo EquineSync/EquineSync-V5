@@ -12,13 +12,14 @@ jest.mock("../components/InstructionReviewNotice", () => ({ InstructionReviewNot
 const mockComplete = jest.fn(async () => true);
 const mockSkip = jest.fn(async () => true);
 let mockTasks;
+let mockEarlierError = false;
 let mockHookOptions;
 jest.mock("../lib/engineTasks", () => ({
   horseLabel: () => "Comet",
   useEngineTasksToday: (_cats, options) => (mockHookOptions = options, {
     tasks: mockTasks,
     horses: {}, loading: false, complete: mockComplete, skip: mockSkip, syncStateForTask: () => undefined,
-    instructionReviews: {},
+    instructionReviews: {}, earlierError: mockEarlierError,
   }),
 }));
 
@@ -50,7 +51,7 @@ const open = async () => {
 const save = () => screen.getByRole("button", { name: "Save dose" });
 
 beforeEach(() => {   // the test setup resets mocks before each test, so the queue's answers are set here
-  jest.clearAllMocks(); resetDoseOutcomeRules(); window.localStorage.clear();
+  jest.clearAllMocks(); resetDoseOutcomeRules(); window.localStorage.clear(); mockEarlierError = false;
   mockTasks = [{ id: "dose", category: "medication", title: "Bute", status: "due", scheduled_at: new Date().toISOString(),
                  payload: { med_name: "Bute", dose: 2, unit: "g" } }];
   mockComplete.mockImplementation(async () => true);
@@ -149,15 +150,33 @@ test("with no answer and none kept, a dose still asks for its amount: never the 
   expect(FALLBACK_RULES.outcomes.map((r) => r.word)).toEqual(["administered", "partial", "not given", "refused", "error"]);
 });
 
-test("with no answer, the last answer kept on this device stands", async () => {
+test("with no answer, an earlier off is never trusted: the switch may have been turned on since", async () => {
   window.localStorage.setItem("equinesync.doseOutcomes", JSON.stringify({ state: "off" }));
   await show("down");
-  expect(screen.getByTestId("med-give-dose")).toBeInTheDocument();   // known off: as before
+  expect(screen.queryByTestId("med-give-dose")).toBeNull();
+  expect(screen.getByTestId("med-record-dose")).toBeInTheDocument();
 });
 
-test("an answer is kept for next time", async () => {
+test("with no answer, the rules last kept on this device are used", async () => {
+  const kept = { ...RULES, outcomes: RULES.outcomes.map((r) => (r.outcome === "done" ? { ...r, word: "given in full" } : r)) };
+  window.localStorage.setItem("equinesync.doseOutcomes", JSON.stringify({ state: "on", rules: kept }));
+  await show("down");
+  await open();
+  expect(screen.getByLabelText("Given in full")).toBeInTheDocument();
+});
+
+test("an on answer's rules are kept for next time; an off answer keeps nothing", async () => {
+  await show(true);
+  expect(JSON.parse(window.localStorage.getItem("equinesync.doseOutcomes"))).toEqual({ state: "on", rules: RULES });
+  window.localStorage.clear(); resetDoseOutcomeRules();
   await show(false);
-  expect(JSON.parse(window.localStorage.getItem("equinesync.doseOutcomes"))).toEqual({ state: "off" });
+  expect(window.localStorage.getItem("equinesync.doseOutcomes")).toBeNull();
+});
+
+test("when earlier days' doses could not be read, the screen says so rather than an all-clear", async () => {
+  mockEarlierError = true;
+  await show(true);
+  expect(screen.getByTestId("med-earlier-error")).toHaveTextContent("could not be loaded");
 });
 
 test("a reason typed for another word is not sent with an administered dose", async () => {

@@ -20,6 +20,7 @@ export const FALLBACK_RULES = {
   clock_skew_seconds: 300,
 };
 const KEPT = "equinesync.doseOutcomes";
+const FRESH_MS = 5 * 60 * 1000;   // an answer is asked again after this, so a page left open sees the switch change
 
 const keep = (value) => {
   try { window.localStorage.setItem(KEPT, JSON.stringify(value)); } catch { /* a device that keeps nothing asks again */ }
@@ -27,16 +28,20 @@ const keep = (value) => {
 const kept = () => {
   try {
     const value = JSON.parse(window.localStorage.getItem(KEPT) || "null");
-    return value && (value.state === "off" || (value.state === "on" && Array.isArray(value.rules?.outcomes))) ? value : null;
+    return value && value.state === "on" && Array.isArray(value.rules?.outcomes) ? value : null;
   } catch { return null; }
 };
 
 let probe = null;
+let askedAt = 0;
 
 // {state: "on", rules} | {state: "off"} | {state: "unknown"}. Only a 404 is "off"; a failure is "unknown" and is asked
-// again next time. Each answer the server gives is kept on this device for when it can't be asked.
+// again next time, and any answer is asked again after a few minutes. The rules of an "on" answer are kept on this
+// device for when it can't be asked.
 export function doseOutcomeState() {
+  if (probe && Date.now() - askedAt > FRESH_MS) probe = null;
   if (!probe) {
+    askedAt = Date.now();
     probe = Promise.resolve()
       .then(() => api.get(DOSE_OUTCOMES))
       .then((response) => {
@@ -46,7 +51,7 @@ export function doseOutcomeState() {
         return answer;
       })
       .catch((e) => {
-        if (e?.response?.status === 404) { keep({ state: "off" }); return { state: "off" }; }
+        if (e?.response?.status === 404) return { state: "off" };
         probe = null;
         return { state: "unknown" };
       });
@@ -58,15 +63,13 @@ export function resetDoseOutcomeRules() {
   probe = null;
 }
 
-// What to record with: the rules where the switch is on, null only where it is known to be off. Unknown uses the last
-// answer kept on this device, else FALLBACK_RULES: a dose then asks for its amount and why, which the server accepts
-// whether the switch is on or off.
+// What to record with: the rules where the switch is on, null only where the server has just said it is off. Unknown
+// never falls back to "off" (the switch may have been turned on since): it uses the last rules kept on this device,
+// else FALLBACK_RULES. A dose then asks for its amount and why, which the server accepts whether the switch is on or off.
 export function rulesFor(answer) {
   if (answer.state === "on") return answer.rules;
   if (answer.state === "off") return null;
-  const last = kept();
-  if (last) return last.state === "on" ? last.rules : null;
-  return FALLBACK_RULES;
+  return kept()?.rules || FALLBACK_RULES;
 }
 
 // Asked again when the window regains focus or the device comes back online.
@@ -75,10 +78,11 @@ export function useDoseOutcomes() {
   useEffect(() => {
     let live = true;
     const ask = () => doseOutcomeState().then((answer) => { if (live) setRules(rulesFor(answer)); });
+    const askAgain = () => { resetDoseOutcomeRules(); ask(); };
     ask();
-    window.addEventListener("focus", ask);
-    window.addEventListener("online", ask);
-    return () => { live = false; window.removeEventListener("focus", ask); window.removeEventListener("online", ask); };
+    window.addEventListener("focus", askAgain);
+    window.addEventListener("online", askAgain);
+    return () => { live = false; window.removeEventListener("focus", askAgain); window.removeEventListener("online", askAgain); };
   }, []);
   return rules;
 }

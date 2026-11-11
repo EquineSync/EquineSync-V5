@@ -87,7 +87,8 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
 
 const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }) => {
   const [recording, setRecording] = useState(false);
-  const [recorded, setRecorded] = useState(null);   // the word this person just saved, until the list says otherwise
+  // The word this person just saved, for this visit: task rows carry a status, not the word (slice 3 reads it back).
+  const [recorded, setRecorded] = useState(null);
   const done = task.status === "completed" || task.status === "skipped";
   const payload = task.payload || {};
   const detail = [payload.med_name, payload.dose && `${payload.dose} ${payload.unit || ""}`, payload.route]
@@ -163,7 +164,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }
 };
 
 export default function Medications() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews, earlierError } =
     useEngineTasksToday(["medication"], { withEarlierOpen: true });
   const rules = useDoseOutcomes();
   const [activeTemplates, setActiveTemplates] = useState([]);
@@ -191,6 +192,11 @@ export default function Medications() {
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         <Card data-testid="med-today-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Today's doses</h2>
+          {earlierError && (
+            <div role="status" className="text-[12px] text-equine-clay mb-2" data-testid="med-earlier-error">
+              Doses still open from earlier days could not be loaded. Check Today before assuming none are due.
+            </div>
+          )}
           {loading && tasks.length === 0 ? (
             <div className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>
           ) : tasks.length === 0 ? (
