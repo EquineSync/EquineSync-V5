@@ -359,6 +359,13 @@ def context_lines(context: Dict[str, Any]) -> List[str]:
              "Coverage: " + context["coverage_state"], "Totals: " + context["totals_basis"],
              "Skipped sources: " + (", ".join(context["skipped_sources"]) or "None"),
              context["pdf_cell_text"]]
+    if context.get("period"):  # FF-37-R002 (report_settings)
+        p = context["period"]
+        lines.append("Period: " + p["label"] + (f" ({p['start_local']} to {p['end_local']})" if p.get("start_local") else "")
+                     + "; time zone " + p["timezone"])
+    if context.get("view"):
+        v = context["view"]
+        lines.append("View: " + v["view"] + (f", grouped by {v['group_by']}" if v.get("group_by") else ""))
     if context.get("rows_digest"):
         lines.append("Rows digest: " + context["rows_digest"])
     lines.extend(json.dumps(source, sort_keys=True, ensure_ascii=True) for source in context["sources"])

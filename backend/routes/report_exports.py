@@ -24,6 +24,7 @@ module keys, the format, and the row count; never the rows.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import uuid
 from typing import Any, Dict, List, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
@@ -36,6 +37,8 @@ from core import audit
 from core import comms_features
 from core import report_exports as rx
 from core import report_selection as selection
+from core import report_settings as rs
+from core.barn_clock import barn_zone
 from core.permissions import can, require_capability, require_permission
 from core.financial_report_projection import (
     INVOICE_FIELDS, PROVIDER_FIELDS, financial_read_allowed, require_financial_read,
@@ -54,6 +57,23 @@ class FamilyExportIn(BaseModel):
     format: str = Field(rx.FORMAT_XLSX, description="xlsx, pdf, or manifest")
     filters: Dict[str, Any] = Field(default_factory=dict)
     name: Optional[str] = Field(None, max_length=120)
+    # FF-37-R002, only with COMMS_FEATURES=report_settings (core/report_settings.py); refused while it is off.
+    view: Optional[str] = Field(None, description="detail or summary")
+    period: Optional[Dict[str, Any]] = Field(None, description='{"kind": all|this_month|last_30_days|custom, '
+                                                               '"start": "YYYY-MM-DD", "end": "YYYY-MM-DD"}')
+    columns: Optional[Dict[str, List[str]]] = Field(None, description="source key -> permitted columns")
+    group_by: Optional[str] = Field(None, max_length=80)
+
+
+class ReportSettingIn(BaseModel):
+    """A named setting: one person's saved definition of a family download (never its rows)."""
+    name: str = Field(..., min_length=1, max_length=rs.NAME_LIMIT)
+    family: str = Field(..., max_length=40)
+    filters: Dict[str, Any] = Field(default_factory=dict)
+    view: Optional[str] = None
+    period: Optional[Dict[str, Any]] = None
+    columns: Optional[Dict[str, List[str]]] = None
+    group_by: Optional[str] = Field(None, max_length=80)
 
 
 class CustomFileExportIn(BaseModel):
@@ -112,7 +132,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
         shown = _PROJECTED.get(collection)
         return view if shown is None else {k: v for k, v in view.items() if k in shown}
 
-    async def _records(collection, barn_id, filters, sort_field, user, until):
+    def _selects(collection, raw, filters, period, zone):
+        view = _filter_view(collection, raw)
+        return _matches_report_filters(view, filters or {}) and (
+            period is None or rs.in_period(collection, view, period, zone))
+
+    async def _records(collection, barn_id, filters, sort_field, user, until, period=None, zone=None):
         query = {"barn_id": barn_id, "archived_at": {"$exists": False}}
         if collection == "document_requests":
             query["guardian_envelope_of"] = {"$exists": False}  # FF-30-R006: a guardian's copy is reported through its request
@@ -130,22 +155,71 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 return await _with_provider_names(barn_id, rows)
             return rows
         return await selection.select_records(db[collection], query, sort_field,
-            lambda raw: _matches_report_filters(_filter_view(collection, raw), filters or {}), project, until=until)
+            lambda raw: _selects(collection, raw, filters, period, zone), project, until=until)
 
-    async def _release(body, request, user, specs, *, kind, fmt, name, description, family=None, skipped=None):
+    async def _recheck(request, user, specs, until):
+        fresh = await selection.current_actor(get_current_user, request, user, until=until, db=db)
+        require_permission(fresh, REPORTING_READ)
+        for spec in specs:
+            require_permission(fresh, spec["capability"])
+            if spec["capability"] == "financial:read":require_financial_read(fresh)
+        return fresh
+
+    async def _preview(request, user, specs, sheets, context, *, family, skipped, until):
+        """FF-37-R014: what a download would hold, on screen first: the first rows of each source and every count,
+        under the same selection, fences and access re-checks as the download itself. Nothing is stored."""
+        await _recheck(request, user, specs, until)
+        sections = [{"title": s.title, "source_key": s.source_key, "columns": s.columns, "row_count": len(s.rows),
+                     "rows": [dict(zip(s.columns, r)) for r in s.rows[:rs.PREVIEW_ROWS]]} for s in sheets]
+        content = JSONResponse(content={
+            "family": family, "preview": True, "preview_rows": rs.PREVIEW_ROWS, "context": context,
+            "skipped_sources": skipped, "sections": sections, "row_count": sum(len(s.rows) for s in sheets),
+        }, headers=dict(rx.NO_STORE))
+        fresh = await _recheck(request, user, specs, until)
+        await selection.bounded(audit.record(
+            action="report_preview.generated", user=fresh, request=request,
+            resource_type="report_export", resource_id=f"preview:{family}",
+            metadata={"family": family, "row_count": sum(len(s.rows) for s in sheets),
+                "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets],
+                "skipped_sources": skipped, "filters": context["criteria"]["visible"],
+                "coverage": context["coverage_state"], "period": context.get("period"), "view": context.get("view"),
+                "delivery": "not_asserted"}), until)
+        await _recheck(request, user, specs, until)  # After the last awaited write, before release.
+        return content
+
+    async def _release(body, request, user, specs, *, kind, fmt, name, description, family=None, skipped=None,
+                       defn=None, zone=None):
         until = selection.deadline(); started = selection.utc()
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
         sheets = []; sources = []; skipped = skipped or []
         for spec in specs:
             records, covered = await _records(spec["collection"], barn_id, body.filters,
-                spec["sort_field"], user, until)
+                spec["sort_field"], user, until, period=defn.period if defn else None, zone=zone)
             records = rx.fenced_records(spec["collection"], records)
-            sheets.append(rx.sheet_from_records(spec["label"], records, spec["columns"],
-                source_key=spec["key"], collection=spec["collection"]))
-            sources.append(selection.source_context(spec["key"], spec["label"], covered))
+            source = selection.source_context(spec["key"], spec["label"], covered)
+            if defn is None:
+                sheets.append(rx.sheet_from_records(spec["label"], records, spec["columns"],
+                    source_key=spec["key"], collection=spec["collection"]))
+            else:  # FF-37-R002: the chosen view, columns and group-by, within what this source may release
+                permitted = rs.permitted_columns(spec["collection"], spec["columns"])
+                source["date_basis"] = rs.date_basis(spec["collection"], defn.period)
+                if defn.view == "summary":
+                    sheets.append(rs.summary_sheet(spec["label"], records, defn, permitted,
+                        source_key=spec["key"], collection=spec["collection"]))
+                else:
+                    sheets.append(rx.sheet_from_records(spec["label"], rs.shape_rows(records, defn, spec["key"], permitted),
+                        defn.columns.get(spec["key"]) or spec["columns"], source_key=spec["key"],
+                        collection=spec["collection"]))
+            sources.append(source)
         completed = selection.utc(); now = _now()
         context = selection.context(body.filters, sources, skipped, started_at=started,
             completed_at=completed, generated_at=now.isoformat())
+        if defn is not None:
+            context.update(period=defn.period.describe(), view=defn.describe(),
+                as_of=f"{completed} (when the read completed; no atomic snapshot)",
+                timezone_basis=f"Report dates are barn-local in {defn.period.timezone}; generation timestamps are UTC")
+        if fmt == "preview":
+            return await _preview(request, user, specs, sheets, context, family=family, skipped=skipped, until=until)
         # Read once, so the file and its audit entry agree on whether they carry a fingerprint.
         integrity = comms_features.enabled(comms_features.REPORT_RELEASE_INTEGRITY)
         if integrity:
@@ -153,12 +227,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         filename = rx.filename_for(name, fmt, now)
         row_count = sum(len(s.rows) for s in sheets)
         async def check():
-            fresh = await selection.current_actor(get_current_user, request, user, until=until, db=db)
-            require_permission(fresh, REPORTING_READ)
-            for spec in specs:
-                require_permission(fresh, spec["capability"])
-                if spec["capability"] == "financial:read":require_financial_read(fresh)
-            return fresh
+            return await _recheck(request, user, specs, until)
         barn_name = await selection.bounded(_barn_name(barn_id), until)
         await check()
         if fmt == rx.FORMAT_MANIFEST:
@@ -183,10 +252,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "sections": [{"title": s.title, "rows": len(s.rows)} for s in sheets],
                 "skipped_sources": skipped, "filters": context["criteria"]["visible"],
                 "coverage": context["coverage_state"], "delivery": "not_asserted", **fingerprint,
+                **({"period": context["period"], "view": context["view"]} if defn is not None else {}),
                 **({"family": family} if family else {"module_keys": [s["key"] for s in specs]})}), until)
         await check()  # After the last awaited audit/name/read, before release.
         if fmt == rx.FORMAT_MANIFEST:return content
         return _file_response(content, fmt, filename, skipped=skipped, row_count=row_count, context=context)
+
+    def _source_readable(user, capability):
+        return can(user, capability) and (capability != "financial:read" or financial_read_allowed(user))
+
+    def _family_specs(family, user):
+        fam = rx.FAMILIES.get((family or "").strip().lower())
+        if not fam:
+            raise HTTPException(404, f"Unknown report family; choose one of: {', '.join(rx.FAMILY_KEYS)}")
+        specs = []; skipped = []
+        for source in fam.sources:
+            if not _source_readable(user, source.read_capability):
+                skipped.append(source.key); continue
+            specs.append({"key": source.key, "label": source.label, "collection": source.collection,
+                "capability": source.read_capability, "sort_field": source.sort_field,
+                "columns": source.preferred_columns})
+        if not specs:raise HTTPException(403, "You do not have read access to any source in this report family.")
+        return fam, specs, skipped
 
     @router.get(
         "/reports/families",
@@ -203,8 +290,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 )
             view["readable"] = any(src["readable"] for src in view["sources"])
             items.append(view)
-        return {"items": items, "count": len(items), "formats": list(rx.FORMATS),
-                "content_types": dict(rx.CONTENT_TYPES)}
+        out = {"items": items, "count": len(items), "formats": list(rx.FORMATS),
+               "content_types": dict(rx.CONTENT_TYPES)}
+        if rs.enabled():  # FF-37-R002: what the screen may offer; nothing changes while the switch is off
+            for view, fam in zip(items, rx.FAMILIES.values()):
+                for src, source in zip(view["sources"], fam.sources):
+                    src["permitted_columns"] = list(rs.permitted_columns(source.collection, source.preferred_columns))
+                    src["date_fields"] = list(rs.DATE_FIELDS.get(source.collection, ()))
+            out["settings"] = {"views": list(rs.VIEWS), "periods": list(rs.PERIOD_KINDS),
+                               "preview_rows": rs.PREVIEW_ROWS, "default_group_by": rs.DEFAULT_GROUP_BY}
+        return out
 
     @router.post(
         "/reports/families/{family}/export",
@@ -213,22 +308,95 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def export_report_family(family: str, body: FamilyExportIn, request: Request,
                                    user=Depends(get_current_user)):
         require_permission(user, REPORTING_READ)
-        fam = rx.FAMILIES.get((family or "").strip().lower())
-        if not fam:
-            raise HTTPException(404, f"Unknown report family; choose one of: {', '.join(rx.FAMILY_KEYS)}")
         fmt = _normalise_format(body.format, allow_manifest=True)
-        specs = []; skipped = []
-        for source in fam.sources:
-            if not can(user, source.read_capability) or (
-                    source.read_capability == "financial:read" and not financial_read_allowed(user)):
-                skipped.append(source.key); continue
-            specs.append({"key": source.key, "label": source.label, "collection": source.collection,
-                "capability": source.read_capability, "sort_field": source.sort_field,
-                "columns": source.preferred_columns})
-        if not specs:raise HTTPException(403, "You do not have read access to any source in this report family.")
+        fam, specs, skipped = _family_specs(family, user)
+        defn = zone = None
+        if rs.requested(body):
+            if not rs.enabled():
+                raise HTTPException(422, "Report periods, views and columns are not available yet.")
+            zone = await barn_zone(db, user.get("barn_id") or DEFAULT_BARN_ID)
+            defn = rs.definition(body, specs, zone, _now(), [x.key for x in fam.sources])
         return await _release(body, request, user, specs, kind="family", fmt=fmt,
             name=body.name or f"{fam.label} report", description=fam.description,
-            family=fam.key, skipped=skipped)
+            family=fam.key, skipped=skipped, defn=defn, zone=zone)
+
+    @router.post(
+        "/reports/families/{family}/preview",
+        dependencies=[Depends(require_capability(REPORTING_READ, get_current_user))],
+    )
+    async def preview_report_family(family: str, body: FamilyExportIn, request: Request,
+                                    user=Depends(get_current_user)):
+        """FF-37-R014: the authorized preview before a download (``report_settings``)."""
+        if not rs.enabled():
+            raise HTTPException(404, "Not found")
+        require_permission(user, REPORTING_READ)
+        fam, specs, skipped = _family_specs(family, user)
+        zone = await barn_zone(db, user.get("barn_id") or DEFAULT_BARN_ID)
+        defn = rs.definition(body, specs, zone, _now(), [x.key for x in fam.sources])
+        return await _release(body, request, user, specs, kind="family", fmt="preview",
+            name=f"{fam.label} report", description=fam.description,
+            family=fam.key, skipped=skipped, defn=defn, zone=zone)
+
+    # --- FF-37-R002 named settings: one person's own definitions, in the current barn -----------------------------
+
+    def _settings_on():
+        if not rs.enabled():
+            raise HTTPException(404, "Not found")
+
+    def _public_setting(doc, user):
+        definition = doc.get("definition") or {}
+        fam = rx.FAMILIES.get(definition.get("family"))
+        readable = bool(fam) and any(_source_readable(user, s.read_capability) for s in fam.sources)
+        return {"id": doc.get("id"), "name": doc.get("name"), "definition": definition, "readable": readable,
+                "created_at": doc.get("created_at"), "updated_at": doc.get("updated_at")}
+
+    @router.get(
+        "/reports/settings",
+        dependencies=[Depends(require_capability(REPORTING_READ, get_current_user))],
+    )
+    async def list_report_settings(user=Depends(get_current_user)):
+        _settings_on()
+        require_permission(user, REPORTING_READ)
+        rows = await db.report_settings.find(
+            {"barn_id": user.get("barn_id") or DEFAULT_BARN_ID, "owner_user_id": user.get("id")},
+            {"_id": 0}).sort("name", 1).to_list(rs.SETTINGS_PER_PERSON)
+        items = [_public_setting(r, user) for r in rows]
+        return JSONResponse(content={"items": items, "count": len(items)}, headers=dict(rx.NO_STORE))
+
+    @router.post(
+        "/reports/settings",
+        dependencies=[Depends(require_capability(REPORTING_READ, get_current_user))],
+    )
+    async def save_report_setting(body: ReportSettingIn, user=Depends(get_current_user)):
+        _settings_on()
+        require_permission(user, REPORTING_READ)
+        name = rs.clean_name(body.name)
+        fam, specs, _ = _family_specs(body.family, user)
+        barn_id = user.get("barn_id") or DEFAULT_BARN_ID
+        rs.definition(body, specs, await barn_zone(db, barn_id), _now(), [x.key for x in fam.sources])  # refuse what this family cannot do
+        mine = {"barn_id": barn_id, "owner_user_id": user.get("id")}
+        if await db.report_settings.count_documents(mine) >= rs.SETTINGS_PER_PERSON:
+            raise HTTPException(409, f"You can keep up to {rs.SETTINGS_PER_PERSON} report settings. Delete one first.")
+        if await db.report_settings.find_one({**mine, "name_key": name.lower()}, {"_id": 0, "id": 1}):
+            raise HTTPException(409, "You already have a report setting with that name.")
+        stamp = _now().isoformat()
+        doc = {"id": f"rset_{uuid.uuid4().hex[:24]}", **mine, "name": name, "name_key": name.lower(),
+               "definition": rs.stored_definition(fam.key, body), "created_at": stamp, "updated_at": stamp}
+        await db.report_settings.insert_one(dict(doc))
+        return _public_setting(doc, user)
+
+    @router.delete(
+        "/reports/settings/{setting_id}",
+        dependencies=[Depends(require_capability(REPORTING_READ, get_current_user))],
+    )
+    async def delete_report_setting(setting_id: str, user=Depends(get_current_user)):
+        _settings_on()
+        require_permission(user, REPORTING_READ)
+        result = await db.report_settings.delete_one({"id": setting_id, "owner_user_id": user.get("id"),
+                                                      "barn_id": user.get("barn_id") or DEFAULT_BARN_ID})
+        if not getattr(result, "deleted_count", 0):
+            raise HTTPException(404, "Report setting not found.")
+        return {"ok": True, "id": setting_id}
 
     @router.post(
         "/reports/export/file",

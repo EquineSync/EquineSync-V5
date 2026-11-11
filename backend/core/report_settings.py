@@ -1,0 +1,266 @@
+"""FF-37-R002 report periods, views, columns and named settings (``COMMS_FEATURES=report_settings``, off by default).
+
+What a report family download may be asked for, once the switch is on:
+
+* a **period**: everything (the default), this month, the last 30 days, or two dates of the person's choosing, all in
+  the barn's time zone (core/barn_clock). A stored timestamp is turned into the barn's local date before it is
+  compared, so a record written at 23:30 in the barn falls on the barn's day, not the next day in UTC. A source with no
+  event date (the horse roster, inventory, equipment) is not narrowed by a period, and the file says so;
+* a **view**: Detail (the rows, as today) or Summary (each source's records counted by one column; counts only, no
+  money totals, because a sum across currencies or partial selections would claim more than it knows);
+* **columns** and a **group-by**, each limited to the columns that source may release (the export allowlist for
+  health, financial and provider sources; the designed columns otherwise). Anything else is refused, not ignored;
+* a **named setting**: the definition of such a download, saved by one person for themselves in one barn. It holds
+  the definition only, never rows, so every run is an ordinary download with the reader's access checked again.
+
+Nothing here reads the database; routes/report_exports.py does, and it applies none of this while the switch is off.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from zoneinfo import ZoneInfo
+
+from fastapi import HTTPException
+
+from core import comms_features
+from core import report_exports as rx
+
+PERIOD_KINDS = ("all", "this_month", "last_30_days", "custom")
+PERIOD_LABELS = {"all": "All dates", "this_month": "This month", "last_30_days": "Last 30 days",
+                 "custom": "Custom dates"}
+VIEWS = ("detail", "summary")
+DEFAULT_GROUP_BY = "status"
+PREVIEW_ROWS = 20
+MAX_CUSTOM_DAYS = 3660
+NAME_LIMIT = 80
+SETTINGS_PER_PERSON = 50
+NOT_RECORDED = "(not recorded)"
+_DAY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+# The date each source's records belong to, first one present wins. Every name here is a field the report itself
+# releases (a fenced source's allowlist, the invoice projection), so a period never selects on a withheld field.
+DATE_FIELDS: Dict[str, Tuple[str, ...]] = {
+    "invoices": ("issue_date", "created_at"),
+    "payments": ("processed_at",),
+    "expenses": ("spent_at", "created_at"),
+    "provider_invoices": ("created_at",),
+    "service_providers": ("created_at",),
+    "horse_provider_assignments": ("created_at",),
+    "service_requests": ("requested_date", "created_at"),
+    "health_reminders": ("due_date",),
+    "farrier_history": ("scheduled_at", "date"),
+    "medication_administration_logs": ("administered_at",),
+    "injury_lameness_cases": ("observed_at", "created_at"),
+    "tasks": ("scheduled_at",),
+    "staff_shifts": ("shift_start", "shift_date"),
+    "health_documents": ("created_at",),
+    "document_requests": ("created_at",),
+    "digital_forms": ("created_at",),
+}
+
+
+def enabled() -> bool:
+    return comms_features.enabled(comms_features.REPORT_SETTINGS)
+
+
+@dataclass(frozen=True)
+class Period:
+    kind: str
+    start: Optional[date] = None
+    end: Optional[date] = None
+    timezone: str = "UTC"
+
+    def describe(self) -> Dict[str, Any]:
+        return {"kind": self.kind, "label": PERIOD_LABELS[self.kind], "timezone": self.timezone,
+                "start_local": self.start.isoformat() if self.start else None,
+                "end_local": self.end.isoformat() if self.end else None,
+                "rule": ("Every record, whatever its date" if self.kind == "all" else
+                         "Barn-local dates, start and end included")}
+
+
+@dataclass
+class Definition:
+    view: str = "detail"
+    period: Period = field(default_factory=lambda: Period("all"))
+    group_by: Optional[str] = None
+    columns: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
+
+    def describe(self) -> Dict[str, Any]:
+        return {"view": self.view, "group_by": self.group_by,
+                "columns": {k: list(v) for k, v in sorted(self.columns.items())}}
+
+
+def _refuse(message: str) -> HTTPException:
+    return HTTPException(422, message)
+
+
+def _day(value: Any, label: str) -> date:
+    if not isinstance(value, str) or not _DAY.match(value):
+        raise _refuse(f"{label} must be a date written as YYYY-MM-DD.")
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise _refuse(f"{label} is not a real date.") from None
+
+
+def resolve_period(spec: Any, zone: ZoneInfo, now: datetime) -> Period:
+    """``{"kind": ...}`` to the barn-local first and last day it covers, judged at ``now``."""
+    spec = spec if spec is not None else {"kind": "all"}
+    if not isinstance(spec, dict) or spec.get("kind") not in PERIOD_KINDS:
+        raise _refuse("Choose a period: all, this_month, last_30_days or custom.")
+    kind, name = spec["kind"], zone.key
+    today = now.astimezone(zone).date()
+    if kind == "all":
+        return Period("all", timezone=name)
+    if kind == "this_month":
+        return Period(kind, today.replace(day=1), today, name)
+    if kind == "last_30_days":
+        return Period(kind, today - timedelta(days=29), today, name)
+    start, end = _day(spec.get("start"), "The start date"), _day(spec.get("end"), "The end date")
+    if end < start:
+        raise _refuse("The end date is before the start date.")
+    if (end - start).days >= MAX_CUSTOM_DAYS:
+        raise _refuse("Choose a custom period of ten years or less.")
+    return Period(kind, start, end, name)
+
+
+def local_date(value: Any, zone: ZoneInfo) -> Optional[date]:
+    """The barn-local day a stored value falls on. A plain date is that day; a timestamp is converted from its own
+    offset (UTC when it has none, as the server writes them). Anything else has no day."""
+    if isinstance(value, datetime):
+        moment = value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+        return moment.astimezone(zone).date()
+    if isinstance(value, date):
+        return value
+    if not isinstance(value, str) or not value.strip():
+        return None
+    text = value.strip()
+    if _DAY.match(text):
+        try:
+            return date.fromisoformat(text)
+        except ValueError:
+            return None
+    try:
+        moment = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return local_date(moment, zone)
+
+
+def in_period(collection: str, view: Dict[str, Any], period: Period, zone: ZoneInfo) -> bool:
+    """Whether a record (its report view) falls in the period. A source with no event date is never narrowed; a
+    record of a dated source with no usable date is left out of any bounded period."""
+    fields = DATE_FIELDS.get(collection)
+    if period.kind == "all" or not fields:
+        return True
+    for name in fields:
+        if view.get(name) not in (None, ""):
+            day = local_date(view.get(name), zone)
+            return day is not None and period.start <= day <= period.end
+    return False
+
+
+def date_basis(collection: str, period: Period) -> Dict[str, Any]:
+    fields = DATE_FIELDS.get(collection)
+    if not fields:
+        return {"field": None, "rule": "No event date; not narrowed by a period"}
+    rule = (f"Barn-local date ({period.timezone}) of {', else '.join(fields)}; start and end included"
+            if period.kind != "all" else "No date range applied")
+    return {"field": fields[0], "fields": list(fields), "rule": rule,
+            "start_date": period.start.isoformat() if period.start else "",
+            "end_date": period.end.isoformat() if period.end else ""}
+
+
+def permitted_columns(collection: str, preferred: Sequence[str]) -> Tuple[str, ...]:
+    """The columns a person may choose or group by for one source: what it may release."""
+    allowed = rx.ALLOWED_FIELDS.get(collection)
+    return tuple(allowed) if allowed is not None else tuple(preferred)
+
+
+def definition(body: Any, sources: Iterable[Dict[str, Any]], zone: ZoneInfo, now: datetime,
+               family_keys: Iterable[str] = ()) -> Definition:
+    """Validate a request's view, period, columns and group-by against the sources this reader may read now (key,
+    collection, columns). Refuses what the family cannot do rather than quietly doing less. A choice for one of the
+    family's sources the reader cannot read now is dropped, as the download skips that source: a saved setting is
+    run under the reader's access of the day."""
+    sources = list(sources)
+    view = (getattr(body, "view", None) or "detail").strip().lower()
+    if view not in VIEWS:
+        raise _refuse("Choose a view: detail or summary.")
+    period = resolve_period(getattr(body, "period", None), zone, now)
+    permitted = {s["key"]: permitted_columns(s["collection"], s["columns"]) for s in sources}
+    columns: Dict[str, Tuple[str, ...]] = {}
+    for key, chosen in (getattr(body, "columns", None) or {}).items():
+        if key not in permitted:
+            if key in set(family_keys):
+                continue
+            raise _refuse(f"{key} is not a source of this report.")
+        if not isinstance(chosen, list) or not chosen or len(chosen) > 60:
+            raise _refuse(f"Choose between 1 and 60 columns for {key}.")
+        bad = [c for c in chosen if c not in permitted[key]]
+        if bad:
+            raise _refuse(f"{bad[0]} is not a column this report can show for {key}.")
+        columns[key] = tuple(dict.fromkeys(chosen))
+    group_by = getattr(body, "group_by", None)
+    if group_by is not None and not any(group_by in cols for cols in permitted.values()):
+        raise _refuse(f"{group_by} is not a column this report can group by.")
+    if view == "summary" and group_by is None:
+        group_by = DEFAULT_GROUP_BY
+    return Definition(view=view, period=period, group_by=group_by, columns=columns)
+
+
+def requested(body: Any) -> bool:
+    """Whether a request asked for any setting (so it is refused, not ignored, while the switch is off)."""
+    return any(getattr(body, name, None) is not None for name in ("view", "period", "columns", "group_by"))
+
+
+def shape_rows(records: List[Dict[str, Any]], defn: Definition, source_key: str,
+               permitted: Sequence[str]) -> List[Dict[str, Any]]:
+    """Detail rows held to the chosen columns and ordered by the group-by (stable, so ties keep newest first)."""
+    chosen = defn.columns.get(source_key)
+    if chosen:
+        records = [{c: r.get(c) for c in chosen if c in r} for r in records]
+    if defn.group_by and defn.group_by in permitted:
+        records = sorted(records, key=lambda r: _group_value(r.get(defn.group_by)))
+    return records
+
+
+def _group_value(value: Any) -> str:
+    return NOT_RECORDED if value in (None, "") else str(value)
+
+
+def summary_sheet(title: str, records: List[Dict[str, Any]], defn: Definition, permitted: Sequence[str], *,
+                  source_key: str, collection: str) -> rx.Sheet:
+    """Records counted by the group-by column, or one total when this source cannot be grouped by it."""
+    if defn.group_by in permitted:
+        counts: Dict[str, int] = {}
+        for r in records:
+            g = _group_value(r.get(defn.group_by))
+            counts[g] = counts.get(g, 0) + 1
+        rows = [[g, n] for g, n in sorted(counts.items())]
+        columns = [defn.group_by, "records"]
+    else:
+        rows = [["All records", len(records)]]
+        columns = ["group", "records"]
+    return rx.Sheet(title=title, columns=columns, rows=rows, source_key=source_key, collection=collection)
+
+
+def clean_name(value: Any) -> str:
+    name = " ".join(str(value or "").split())
+    if not name or len(name) > NAME_LIMIT:
+        raise _refuse(f"Name the setting in 1 to {NAME_LIMIT} characters.")
+    return name
+
+
+def stored_definition(family: str, body: Any) -> Dict[str, Any]:
+    """What a named setting keeps: the request's definition, never a result. A relative period is kept as its kind,
+    so "this month" means the month it is run in."""
+    period = getattr(body, "period", None) or {"kind": "all"}
+    period = {k: period.get(k) for k in ("kind", "start", "end") if period.get(k) is not None}
+    filters = {k: v for k, v in (getattr(body, "filters", None) or {}).items() if k in ("status", "category")}
+    return {"family": family, "view": getattr(body, "view", None) or "detail", "period": period,
+            "filters": filters, "columns": getattr(body, "columns", None) or {},
+            "group_by": getattr(body, "group_by", None)}
