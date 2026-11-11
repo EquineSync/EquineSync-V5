@@ -104,3 +104,9 @@ test("a corrected expense shows its first-recorded amount beside the current one
  expect(screen.getByTestId("finance-expense-fixed")).toHaveTextContent("$30.00");
  expect(screen.queryByTestId("finance-expense-original-plain")).not.toBeInTheDocument();
 });
+test("a dashboard original kept from an earlier edit is not called first recorded", async () => {
+ data=report({expense_rows:[{ id: "pre", vendor: "Pre", amount_cents: 3000, currency: "USD", original_amount_cents: 2700, original_currency: "USD", original_basis: "before_first_logged_correction", correction_count: 1 }]});
+ show();
+ const line=await screen.findByTestId("finance-expense-original-pre");
+ expect(line).toHaveTextContent("Corrected; before the first logged correction $27.00");expect(line).not.toHaveTextContent("first recorded");
+});

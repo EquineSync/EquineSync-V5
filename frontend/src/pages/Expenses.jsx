@@ -133,12 +133,12 @@ function ScopedExpenses() {
     if (!permitted || locked) return;
     const current = capture();
     try {
-      await api.post(`/feature-modules/expenses/records/${record.id}/review`, {}, requestConfig);
+      await api.post(`/feature-modules/expenses/records/${record.id}/review`, { seen_updated_at: record.updated_at }, requestConfig);
       if (!current()) return;
       toast.success("Marked reviewed");
       load();
     } catch {
-      if (current()) toast.error("Could not mark this expense reviewed");
+      if (current()) toast.error("Could not mark this expense reviewed. It may have changed: refresh and review the current version.");
     }
   };
 
@@ -293,7 +293,7 @@ function ScopedExpenses() {
                       {data.notes && <div className="mt-2 text-[13px] text-equine-inkMuted">{data.notes}</div>}
                       {Number.isSafeInteger(position?.correction_count) && (
                         <div className="mt-2 text-[12.5px] text-equine-inkMuted" data-testid={`expense-original-${record.id}`}>
-                          Corrected {position.correction_count} time{position.correction_count === 1 ? "" : "s"}. First recorded as {expenseMoney(position.original_amount_cents, position.original_currency)}.
+                          Corrected {position.correction_count} time{position.correction_count === 1 ? "" : "s"}. {position.original_basis === "before_first_logged_correction" ? "Before the first logged correction" : "First recorded as"} {expenseMoney(position.original_amount_cents, position.original_currency)}.
                         </div>
                       )}
                     </div>

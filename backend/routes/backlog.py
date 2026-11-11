@@ -128,6 +128,10 @@ class FeatureRecordIn(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)   # a dose record's correction says why (C59); others ignore it
 
 
+class ExpenseReviewIn(BaseModel):
+    seen_updated_at: Optional[str] = Field(None, max_length=64)   # FF-36-R005: the version the reviewer looked at
+
+
 class FeatureArchiveIn(BaseModel):
     reason: Optional[str] = Field(None, max_length=500)
 
@@ -2222,9 +2226,10 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         if module_key == MEDICATION_LOG_MODULE and not _changed_keys(existing.get("data") or {}, data):
             return existing  # nothing changed: nothing written, nothing to explain
         expense_fields = None
-        if module_key == "expenses" and _expense_corrections_on():
+        from core import expense_corrections
+        if module_key == "expenses" and (_expense_corrections_on() or expense_corrections.carries_state(existing)):
             # FF-36-R005: a change needs a reason; the first-recorded values and every correction are kept.
-            from core import expense_corrections
+            # An expense that already carries that state keeps the rule with the switch off.
             expense_fields = expense_corrections.correction_fields(existing, data, user, body.reason, now=now)
             if not expense_fields:
                 return existing  # nothing changed: nothing written, nothing to explain
@@ -2304,18 +2309,19 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         return updated
 
     @router.post("/feature-modules/expenses/records/{record_id}/review")
-    async def review_expense(record_id: str, request: Request, user=Depends(get_current_user)):
-        """FF-36-R005: mark the current version of an expense reviewed (behind expense_corrections)."""
-        if not _expense_corrections_on():
-            raise HTTPException(404, "Not found")
+    async def review_expense(record_id: str, body: ExpenseReviewIn, request: Request, user=Depends(get_current_user)):
+        """FF-36-R005: mark the version of an expense the reviewer looked at reviewed. Behind expense_corrections,
+        or for an expense that already carries a review status."""
         from core import expense_corrections
         mod = _module_for("expenses")
         _require_module_permission(user, mod, "write")
         barn_scope.require_barn_staff(user, "Permission denied")
         source_query = {"id": record_id, "barn_id": user.get("barn_id") or DEFAULT_BARN_ID}
         existing = await db[mod["collection"]].find_one(source_query, {"_id": 0})
-        if not existing or existing.get("archived_at"):
+        if not existing or existing.get("archived_at") or not (
+                _expense_corrections_on() or expense_corrections.carries_state(existing)):
             raise HTTPException(404, "Current record not found")
+        expense_corrections.require_seen_version(existing, body.seen_updated_at)
         expected = _expected_record_version("expenses", request, existing)
         if expected and commands.version(existing) != expected:
             raise HTTPException(409, "The record changed while this action was being submitted.")
@@ -2703,7 +2709,8 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "amount": _report_decimal(record["amount_cents"]), "_amount_cents": record["amount_cents"],
                     "status": "recorded", "memo": record["memo"], "attachment_url": record["attachment_url"],
                     **({"original_amount": "" if record["original_amount_cents"] is None else _report_decimal(record["original_amount_cents"]),
-                        "original_currency": record["original_currency"], "correction_count": record["correction_count"]}
+                        "original_currency": record["original_currency"], "original_basis": record["original_basis"],
+                        "correction_count": record["correction_count"]}
                        if "correction_count" in record else {})})
         if body.include_invoices:
             raw = await db.invoices.find({"barn_id": barn_id, "archived_at": {"$exists": False}}, {"_id": 0}).sort("due_date", -1).to_list(_REPORT_LIMIT + 1)
@@ -2728,7 +2735,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "content_type": "text/csv", "generated_at": _now_iso(),
             "filters": {"include_expenses": body.include_expenses, "include_invoices": body.include_invoices},
             "columns": ["source", "transaction_type", "transaction_id", "transaction_date", "service_from", "service_through", "billing_period", "service_periods", "name", "account", "item", "currency", "amount", "status", "issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "payment_basis", "memo", "attachment_url",
-                        *(("original_amount", "original_currency", "correction_count") if corrected else ())],
+                        *(("original_amount", "original_currency", "original_basis", "correction_count") if corrected else ())],
             "row_count": len(rows), "rows": rows,
             "totals": [{"transaction_type": kind, "currency": currency, "amount_cents": cents} for (kind,currency),cents in sorted(totals.items())],
             "message": "Manual review export; Invoice amount is original issued service value. Payments, credits and remaining balances are separate evidence; no QuickBooks sync, profit or processor settlement is implied."}
@@ -3730,6 +3737,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         # said "ready", so matching older records vanished without notice.
         from core import report_selection as selection
         until = selection.deadline()
+        from core.expense_corrections import REPORT_COLUMNS, report_fields as expense_report_fields
         rows: List[Dict[str, Any]] = []
         sources: List[Dict[str, Any]] = []
         for mod in selected:
@@ -3753,6 +3761,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                     "created_by": record.get("created_by"),
                     "updated_by": record.get("updated_by"),
                     "data": record.get("data") or {},
+                    **(expense_report_fields(record) if mod["key"] == "expenses" else {}),  # FF-36-R005
                 })
         complete = all(source["coverage"]["exhaustive"] for source in sources)
 
@@ -3773,7 +3782,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             "generated_at": _now_iso(),
             "module_keys": [mod["key"] for mod in selected],
             "filters": body.filters,
-            "columns": ["module_key", "module_label", "collection", "id", "created_at", "updated_at", "created_by", "updated_by", "data"],
+            "columns": ["module_key", "module_label", "collection", "id", "created_at", "updated_at", "created_by", "updated_by", "data",
+                        # FF-36-R005: shown only when an exported expense was corrected
+                        *(REPORT_COLUMNS if any("correction_count" in row for row in rows) else ())],
             "row_count": len(rows),
             "rows": rows,
             "message": "Use this manifest for spreadsheet/PDF generation; no third-party export service is required to preview the data."

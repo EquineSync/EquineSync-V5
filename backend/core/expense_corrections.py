@@ -20,6 +20,16 @@ Reading is not switched: wherever an expense amount was shown before, a
 corrected expense also shows its original amount, so turning the switch off
 later hides nothing that was recorded.
 
+An expense that already carries this state (an original, corrections or a
+review status) keeps these rules even with the switch off, so a later edit can
+never leave a stale "reviewed" or an unlogged change beside the kept original.
+
+``original`` says which version it is. ``as_entered`` is the expense as it was
+created. ``before_first_logged_correction`` is an expense that was edited
+before the log began (before the switch, or while it was off): its kept values
+are the version just before the first logged correction, credited to whoever
+saved that version, never to the creator.
+
 An expense is a reported spending record. A receipt or an imported screen is
 evidence that someone reported it, not proof of bank settlement.
 """
@@ -32,10 +42,16 @@ from fastapi import HTTPException
 
 ORIGINAL_FIELDS = ("vendor", "category", "amount", "currency", "spent_at", "receipt_url", "notes")
 MAX_REASON = 500
+REPORT_COLUMNS = ("original_amount_cents", "original_currency", "original_basis", "correction_count")
 
 
 def _changed(before: Dict[str, Any], after: Dict[str, Any]) -> list:
     return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
+
+
+def carries_state(record: Dict[str, Any]) -> bool:
+    """True once an expense has an original, corrections or a review status."""
+    return any(key in record for key in ("original", "corrections", "review_status"))
 
 
 def new_expense_fields(user: Dict[str, Any]) -> Dict[str, Any]:
@@ -60,9 +76,22 @@ def correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict
     fields: Dict[str, Any] = {"corrections": [*(existing.get("corrections") or []), entry],
                               "review_status": "unreviewed"}
     if not isinstance(existing.get("original"), dict):
-        fields["original"] = {**{k: previous.get(k) for k in ORIGINAL_FIELDS},
-                              "recorded_by": existing.get("created_by"), "recorded_at": existing.get("created_at")}
+        edited_before = bool(existing.get("updated_at")) and existing.get("updated_at") != existing.get("created_at")
+        if edited_before:
+            basis = {"basis": "before_first_logged_correction",
+                     "recorded_by": existing.get("updated_by"), "recorded_at": existing.get("updated_at")}
+        else:
+            basis = {"basis": "as_entered", "recorded_by": existing.get("created_by"), "recorded_at": existing.get("created_at")}
+        fields["original"] = {**{k: previous.get(k) for k in ORIGINAL_FIELDS}, **basis}
     return fields
+
+
+def require_seen_version(existing: Dict[str, Any], seen_updated_at: Any) -> None:
+    """A review names the version the reviewer looked at; a newer version is not reviewed by it."""
+    if not isinstance(seen_updated_at, str) or not seen_updated_at:
+        raise HTTPException(422, "Say which version you reviewed (seen_updated_at).")
+    if seen_updated_at != existing.get("updated_at"):
+        raise HTTPException(409, "This expense changed since you looked at it. Review the current version.")
 
 
 def review_fields(existing: Dict[str, Any], user: Dict[str, Any], *, now: str) -> Dict[str, Any]:
@@ -94,4 +123,5 @@ def report_fields(record: Dict[str, Any]) -> Dict[str, Any]:
     original = record["original"]
     return {"original_amount_cents": original_amount_cents(record),
             "original_currency": str(original.get("currency") or "USD").upper(),
+            "original_basis": original.get("basis") if original.get("basis") == "before_first_logged_correction" else "as_entered",
             "correction_count": len(record.get("corrections") or [])}

@@ -59,6 +59,13 @@ def _stored(db, record_id):
     return db.expenses.find_one({"id": record_id}, {"_id": 0})
 
 
+def _review(client, db, who, record_id, seen=None):
+    """Review the version stored now, as the page would, unless ``seen`` names another one."""
+    current = db.expenses.find_one({"id": record_id}, {"_id": 0}) or {}
+    return client.post(f"{RECORDS}/{record_id}/review", headers=who,
+                       json={"seen_updated_at": current.get("updated_at") if seen is None else seen})
+
+
 def _report_row(client, who, record_id):
     body = client.get("/api/feature-modules/expenses", headers=who).json()
     return next(row for row in body["expense_report"]["expense_rows"] if row["id"] == record_id)
@@ -75,7 +82,7 @@ def test_switch_off_creates_and_edits_as_before(client, barn, monkeypatch):
     stored = _stored(db, made["id"])
     assert stored["data"]["amount"] == 30 and "original" not in stored and "corrections" not in stored
     assert "correction_count" not in _report_row(client, people["manager"], made["id"])
-    assert client.post(f"{RECORDS}/{made['id']}/review", headers=people["manager"]).status_code == 404
+    assert _review(client, db, people["manager"], made["id"]).status_code == 404
 
 
 # ---------------- who entered it ----------------
@@ -159,7 +166,7 @@ def test_an_unchanged_save_writes_nothing_and_needs_no_reason(client, barn, on):
 def test_a_correction_makes_a_reviewed_expense_unreviewed_again(client, barn, on):
     db, people = barn
     made = _create(client, people["manager"])
-    assert client.post(f"{RECORDS}/{made['id']}/review", headers=people["owner"]).status_code == 200
+    assert _review(client, db, people["owner"], made["id"]).status_code == 200
     assert _stored(db, made["id"])["review_status"] == "reviewed"
     assert _patch(client, people["manager"], made["id"], {"amount": 30}, "late fee").status_code == 200
     assert _stored(db, made["id"])["review_status"] == "unreviewed"
@@ -171,7 +178,7 @@ def test_review_names_the_reviewer_and_the_version_reviewed(client, barn, on):
     db, people = barn
     made = _create(client, people["manager"])
     _patch(client, people["manager"], made["id"], {"amount": 30}, "typo")
-    reviewed = client.post(f"{RECORDS}/{made['id']}/review", headers=people["owner"])
+    reviewed = _review(client, db, people["owner"], made["id"])
     assert reviewed.status_code == 200, reviewed.text
     stored = _stored(db, made["id"])
     assert stored["reviewed_by"] == "exp_owner" and stored["reviewed_correction_count"] == 1
@@ -182,9 +189,9 @@ def test_review_names_the_reviewer_and_the_version_reviewed(client, barn, on):
 def test_only_finance_writers_review_and_another_barns_expense_is_not_found(client, barn, on):
     db, people = barn
     made = _create(client, people["manager"])
-    assert client.post(f"{RECORDS}/{made['id']}/review", headers=people["groom"]).status_code == 403
+    assert _review(client, db, people["groom"], made["id"]).status_code == 403
     db.expenses.insert_one({"id": "elsewhere", "barn_id": "other_barn", "data": dict(EXPENSE), "created_at": _iso()})
-    assert client.post(f"{RECORDS}/elsewhere/review", headers=people["manager"]).status_code == 404
+    assert _review(client, db, people["manager"], "elsewhere", seen="x").status_code == 404
     assert _stored(db, made["id"])["review_status"] == "unreviewed"
 
 
@@ -192,7 +199,7 @@ def test_an_archived_expense_cannot_be_reviewed(client, barn, on):
     db, people = barn
     made = _create(client, people["manager"])
     assert client.request("DELETE", f"{RECORDS}/{made['id']}", headers=people["manager"]).status_code == 200
-    assert client.post(f"{RECORDS}/{made['id']}/review", headers=people["manager"]).status_code == 404
+    assert _review(client, db, people["manager"], made["id"]).status_code == 404
 
 
 # ---------------- the original stays readable ----------------
@@ -213,12 +220,19 @@ def test_the_original_stays_readable_after_the_switch_is_turned_off(client, barn
     db, people = barn
     made = _create(client, people["manager"])
     _patch(client, people["manager"], made["id"], {"amount": 30}, "typo")
+    assert _review(client, db, people["owner"], made["id"]).status_code == 200
     monkeypatch.delenv("FINANCE_FEATURES")
     assert _report_row(client, people["manager"], made["id"])["original_amount_cents"] == 2500
-    # An edit with the switch off changes the current amount but cannot touch what was kept.
-    assert _patch(client, people["manager"], made["id"], {"amount": 40}).status_code == 200
+    # An expense that carries the state keeps the rule with the switch off: a reason, a log entry,
+    # and no stale "reviewed" beside an amount nobody reviewed.
+    refused = _patch(client, people["manager"], made["id"], {"amount": 40})
+    assert refused.status_code == 422 and _stored(db, made["id"])["data"]["amount"] == 30
+    assert _patch(client, people["manager"], made["id"], {"amount": 40}, "late invoice").status_code == 200
     stored = _stored(db, made["id"])
-    assert stored["original"]["amount"] == 25 and len(stored["corrections"]) == 1
+    assert stored["original"]["amount"] == 25 and [c["reason"] for c in stored["corrections"]] == ["typo", "late invoice"]
+    assert stored["review_status"] == "unreviewed"
+    # ...and it can still be reviewed again, so the page's button keeps working after a rollback.
+    assert _review(client, db, people["owner"], made["id"]).status_code == 200
 
 
 def test_the_accounting_export_carries_the_original_only_when_something_was_corrected(client, barn, on):
@@ -229,7 +243,7 @@ def test_the_accounting_export_carries_the_original_only_when_something_was_corr
     made = _create(client, people["manager"])
     _patch(client, people["manager"], made["id"], {"amount": 30}, "typo")
     second = client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={}).json()
-    assert second["columns"][-3:] == ["original_amount", "original_currency", "correction_count"]
+    assert second["columns"][-4:] == ["original_amount", "original_currency", "original_basis", "correction_count"]
     row = next(r for r in second["rows"] if r["transaction_id"] == made["id"])
     assert row["amount"] == "30.00" and row["original_amount"] == "25.00" and row["correction_count"] == 1
     assert "original_amount" not in next(r for r in second["rows"] if r["transaction_id"] == plain["id"])
@@ -244,3 +258,69 @@ def test_an_unreadable_original_amount_is_unavailable_never_zero(client, barn, o
                             "original": {"amount": "not a number", "currency": "USD"}, "corrections": [{}]})
     row = _report_row(client, people["manager"], record_id)
     assert row["original_amount_cents"] is None and row["correction_count"] == 1
+
+
+# ---------------- review names the version it saw ----------------
+
+def test_a_review_of_an_older_version_is_refused_and_writes_nothing(client, barn, on):
+    db, people = barn
+    made = _create(client, people["manager"])
+    seen = _stored(db, made["id"])["updated_at"]
+    assert _patch(client, people["manager"], made["id"], {"amount": 30}, "typo").status_code == 200
+    before = _stored(db, made["id"])
+    stale = _review(client, db, people["owner"], made["id"], seen=seen)
+    assert stale.status_code == 409 and "changed" in stale.text
+    assert _stored(db, made["id"]) == before
+
+
+@pytest.mark.parametrize("body", [{}, {"seen_updated_at": ""}, {"seen_updated_at": None}])
+def test_a_review_must_name_the_version_it_saw(client, barn, on, body):
+    db, people = barn
+    made = _create(client, people["manager"])
+    refused = client.post(f"{RECORDS}/{made['id']}/review", headers=people["owner"], json=body)
+    assert refused.status_code == 422
+    assert _stored(db, made["id"])["review_status"] == "unreviewed"
+
+
+# ---------------- an original kept from an earlier edit says so ----------------
+
+def test_an_expense_edited_before_the_log_keeps_that_version_named_as_such(client, barn, monkeypatch):
+    db, people = barn
+    monkeypatch.delenv("FINANCE_FEATURES", raising=False)
+    made = _create(client, people["owner"])                      # entered at 25 by the owner
+    assert _patch(client, people["manager"], made["id"], {"amount": 27}).status_code == 200   # unlogged edit
+    edited = _stored(db, made["id"])
+    monkeypatch.setenv("FINANCE_FEATURES", "expense_corrections")
+    assert _patch(client, people["owner"], made["id"], {"amount": 30}, "typo").status_code == 200
+    original = _stored(db, made["id"])["original"]
+    assert original["amount"] == 27 and original["basis"] == "before_first_logged_correction"
+    assert original["recorded_by"] == "exp_manager" and original["recorded_at"] == edited["updated_at"]
+    assert _report_row(client, people["owner"], made["id"])["original_basis"] == "before_first_logged_correction"
+
+
+def test_an_expense_never_edited_before_the_log_keeps_its_entry_as_entered(client, barn, on):
+    db, people = barn
+    made = _create(client, people["owner"])
+    assert _patch(client, people["manager"], made["id"], {"amount": 30}, "typo").status_code == 200
+    original = _stored(db, made["id"])["original"]
+    assert original["basis"] == "as_entered" and original["recorded_by"] == "exp_owner"
+    assert _report_row(client, people["owner"], made["id"])["original_basis"] == "as_entered"
+
+
+# ---------------- the report export shows the original too ----------------
+
+def test_the_report_export_carries_the_original_only_when_something_was_corrected(client, barn, on):
+    db, people = barn
+    plain = _create(client, people["manager"], vendor="Plain")
+    body = {"name": "Expenses", "module_keys": ["expenses"], "format": "xlsx"}
+    first = client.post("/api/reports/export", headers=people["manager"], json=body)
+    assert first.status_code == 200, first.text
+    assert "correction_count" not in first.json()["columns"]
+    assert not any("correction_count" in row for row in first.json()["rows"])
+    made = _create(client, people["manager"])
+    _patch(client, people["manager"], made["id"], {"amount": 30}, "typo")
+    second = client.post("/api/reports/export", headers=people["manager"], json=body).json()
+    assert second["columns"][-4:] == ["original_amount_cents", "original_currency", "original_basis", "correction_count"]
+    row = next(r for r in second["rows"] if r["id"] == made["id"])
+    assert row["data"]["amount"] == 30 and row["original_amount_cents"] == 2500 and row["correction_count"] == 1
+    assert "correction_count" not in next(r for r in second["rows"] if r["id"] == plain["id"])

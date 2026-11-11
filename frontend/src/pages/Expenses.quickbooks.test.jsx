@@ -182,14 +182,22 @@ test("an unreadable original amount shows unavailable, never zero", async()=>{
  expect(screen.getByTestId("expense-original-odd")).not.toHaveTextContent("$0.00");
 });
 test("an unreviewed expense can be marked reviewed; a reviewed one says so; one without the switch shows neither", async()=>{
- const records=[{id:"u",review_status:"unreviewed",data:{vendor:"U",amount:1}},{id:"r",review_status:"reviewed",data:{vendor:"R",amount:1}},{id:"n",data:{vendor:"N",amount:1}}];
+ const records=[{id:"u",review_status:"unreviewed",updated_at:"2026-11-11T10:00:00+00:00",data:{vendor:"U",amount:1}},{id:"r",review_status:"reviewed",data:{vendor:"R",amount:1}},{id:"n",data:{vendor:"N",amount:1}}];
  api.get.mockImplementation(async path=>({data:path==="/feature-modules/expenses"?{records,expense_report:{status:"ready",groups:[],expense_rows:[]}}:[]}));
  api.post.mockResolvedValue({data:{}});
  render(<MemoryRouter><Expenses /></MemoryRouter>);
  fireEvent.click(await screen.findByTestId("expense-review-u"));
- await waitFor(()=>expect(api.post).toHaveBeenCalledWith("/feature-modules/expenses/records/u/review",{},{_expectedUser:"manager-a",_expectedBarn:"barn-a"}));
+ await waitFor(()=>expect(api.post).toHaveBeenCalledWith("/feature-modules/expenses/records/u/review",{seen_updated_at:"2026-11-11T10:00:00+00:00"},{_expectedUser:"manager-a",_expectedBarn:"barn-a"}));
  expect(screen.getByTestId("expense-row-r")).toHaveTextContent("Reviewed");
  expect(screen.queryByTestId("expense-review-r")).not.toBeInTheDocument();
  expect(screen.queryByTestId("expense-review-n")).not.toBeInTheDocument();
  expect(screen.getByTestId("expense-row-n")).not.toHaveTextContent("Reviewed");
+});
+test("an original kept from an edit before the log began is labelled as that, not as first recorded", async()=>{
+ const records=[{id:"pre",data:{vendor:"Pre",category:"feed",amount:30}}];
+ const expense_report={status:"ready",groups:[{currency:"USD",expense_amount_cents:3000}],expense_rows:[{id:"pre",category:"feed",currency:"USD",amount_cents:3000,original_amount_cents:2700,original_currency:"USD",original_basis:"before_first_logged_correction",correction_count:1}]};
+ api.get.mockImplementation(async path=>({data:path==="/feature-modules/expenses"?{records,expense_report}:[]}));
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ const line=await screen.findByTestId("expense-original-pre");
+ expect(line).toHaveTextContent("Corrected 1 time. Before the first logged correction $27.00.");expect(line).not.toHaveTextContent("First recorded");
 });
