@@ -308,6 +308,19 @@ def test_a_trainer_the_owner_removed_from_the_horse_passes_nothing_on_for_it(cli
     assert _refused(_log(client, "assist_tp", day="2099-01-11"), leads=())
 
 
+@pytest.mark.parametrize("ground", ["named", "lead"])
+def test_an_owner_left_on_the_removed_list_keeps_their_grounds(client, db, restricted, ground):
+    # The fence never reaches one of the horse's owners (core/horse_ledger_grants.is_removed_custodian, FD-27).
+    if ground == "named":
+        db.training_enrollments.delete_many({})
+        db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "trainer_tp"}})
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "trainer_tp", "removed_custodian_user_ids": ["trainer_tp"]}})
+    assert "h1" in _loggable(client, "trainer_tp")["horse_ids"]
+    ok(_log(client))
+    if ground == "lead":   # and a refusal still names them
+        assert _refused(_log(client, "trainer_3"))
+
+
 def test_an_enrollment_ended_early_runs_to_its_end_date(client, db, restricted):
     db.training_enrollments.update_one({"id": restricted["id"]}, {"$set": {
         "state": "ended", "ended_from_state": "accepted", "effective_to": "2099-01-12"}})
