@@ -133,11 +133,17 @@ def build_router(db, get_current_user, tenant_id: str) -> APIRouter:
         med_q = {"tenant_id": tenant_id, "barn_id": barn_id, "category": "medication",
                  "scheduled_at": {"$gte": today_start_iso, "$lt": today_end_iso}}
         meds_due = await db.tasks.count_documents({**med_q, "status": {"$nin": ["completed", "skipped", "cancelled"]}})
-        meds_missed = await db.task_completions.count_documents({
+        # Doses refused or not given that were recorded today, whatever day they were scheduled (an evening dose may
+        # be recorded after midnight); only medication counts (it counted every category's refusals and skips).
+        missed_rows = await db.task_completions.find({
             "tenant_id": tenant_id, "barn_id": barn_id, "voided": {"$ne": True},
             "outcome": {"$in": ["refused", "skipped"]},
             "completed_at": {"$gte": today_start_iso, "$lt": today_end_iso},
-        })
+        }, {"_id": 0, "task_id": 1}).to_list(5000)
+        missed_ids = sorted({r["task_id"] for r in missed_rows if isinstance(r.get("task_id"), str)})
+        meds_missed = await db.tasks.count_documents({
+            "tenant_id": tenant_id, "barn_id": barn_id, "category": "medication", "id": {"$in": missed_ids},
+        }) if missed_ids else 0
 
         pending_sr = await db.service_requests.count_documents({"barn_id": barn_id, "status": "pending"})
         open_incidents = await db.incidents.count_documents({"barn_id": barn_id, "status": {"$ne": "closed"}})
