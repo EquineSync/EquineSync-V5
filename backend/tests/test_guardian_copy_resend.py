@@ -24,6 +24,18 @@ async def listed(db, rid="req-1"):
     return next(row for row in r.json()["requests"] if row["id"] == rid)
 
 
+async def add_gran_without_email(db):
+    from test_docusign_sending import BARN, user
+    await db.users.insert_one(user("gran", email=""))
+    await db.guardian_links.insert_one({"id": "gl-gran", "barn_id": BARN, "student_profile_id": "sp-teen",
+                                        "guardian_user_id": "gran", "status": "active", "version": 1,
+                                        "authority_scopes": ["DOCUMENT_SIGNATURE"]})
+    await db.guardian_workflow_consents.insert_one({
+        "id": "c-gran", "barn_id": BARN, "student_profile_id": "sp-teen", "guardian_user_id": "gran",
+        "workflow": "document_signature", "scope_reference": "document_template:tpl-1:v1",
+        "policy_version": "boarding_facility_services_agreement-v1", "status": "granted", "version": 1})
+
+
 def test_the_list_counts_copies_not_sent_and_never_says_whose(on_mongo, ds):
     async def scenario(db, api):
         await minor_setup(db)
@@ -228,4 +240,55 @@ def test_sending_again_when_nothing_is_missing_is_not_refused_for_a_newer_text(o
         assert r.status_code == 200, r.text
         assert r.json()["docusign_send"]["guardian_copies_not_sent"] == 0
         assert len(ds.created) == 2
+    on_mongo(scenario)
+
+
+def test_sending_again_in_another_mode_with_nothing_missing_keeps_the_agreements_mode(on_mongo, ds, monkeypatch):
+    from test_docusign_sending import LIVE_HOSTS
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)                                                    # both copies go in test mode
+        for key, value in {**LIVE_HOSTS, "DOCUSIGN_LIVE_ENVELOPES_ENABLED": "true"}.items():
+            monkeypatch.setenv(key, value)
+        assert (await send(api)).status_code == 200                        # nothing missing: a no-op
+        parent = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        assert parent[fanout.FANOUT_FIELD]["mode"] == "sandbox"
+        assert len(ds.created) == 2
+    on_mongo(scenario)
+
+
+def test_a_retry_catches_up_a_copy_an_earlier_send_did_not_record(on_mongo, ds):
+    async def scenario(db, api):
+        await minor_setup(db)
+        await add_gran_without_email(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await send(api)                                                    # mom's copy goes
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        assert (await send(api)).status_code == 200 and len(ds.created) == 2   # dad's copy goes; gran's can't
+        # As if that send had stopped before recording dad's copy on the request:
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$pull": {f"{fanout.FANOUT_FIELD}.sent_user_ids": "dad"}})
+        assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 2}
+        r = await send(api)                                                # nothing new can go (gran), but dad's copy is caught up
+        assert r.status_code == 200, r.text
+        assert len(ds.created) == 2
+        assert (await listed(db))["guardian_copies"] == {"sent": 2, "not_sent": 1}
+    on_mongo(scenario)
+
+
+def test_a_retry_docusign_refuses_writes_nothing_to_the_request(on_mongo, ds):
+    from core import docusign_envelopes as envelopes
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await send(api)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        before = await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0})
+        ds.create_result = envelopes.EnvelopeRejected("INVALID_EMAIL_ADDRESS_FOR_RECIPIENT")
+        r = await send(api)
+        assert r.status_code == 502 and r.json()["detail"]["code"] == "docusign_rejected"
+        assert await db[REQUESTS].find_one({"id": "req-1"}, {"_id": 0}) == before
+        assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians"}) == 1
+        assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 1}
     on_mongo(scenario)

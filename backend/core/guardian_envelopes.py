@@ -190,13 +190,19 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             errors[gid] = refusal
     now = _now()
     # A retry that sent none of the missing copies (and found none sent meanwhile) changes nothing on the request:
-    # the route refuses it, so it must not refresh the guard's state token or anything else as a send would.
-    sent_nothing_new = bool(parent.get(FANOUT_FIELD) and refused and not new and not raced)
+    # the route refuses it, so it must not refresh the guard's state token or anything else as a send would. Unless
+    # the request's record is behind (an earlier send went but stopped before recording it): then it is caught up.
+    recorded = {str(g) for g in (parent.get(FANOUT_FIELD) or {}).get("sent_user_ids") or []}
+    behind = [g for g in sent if str(g) not in recorded]
+    sent_nothing_new = bool(parent.get(FANOUT_FIELD) and refused and not new and not raced and not behind)
+    # The first send's mode is the agreement's: a later send never changes it (copies of one agreement stay test or
+    # live), even one that found nothing missing.
+    mode = (parent.get(FANOUT_FIELD) or {}).get("mode") or send_mode
     if sent and not sent_nothing_new:
         await db[collection].update_one(
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
             {"$set": {f"{FANOUT_FIELD}.guardian_user_ids": guardians,
-                      f"{FANOUT_FIELD}.mode": send_mode, f"{FANOUT_FIELD}.updated_at": now,
+                      f"{FANOUT_FIELD}.mode": mode, f"{FANOUT_FIELD}.updated_at": now,
                       "status": "sent", "local_status": "sent", "provider_status": "sent", "updated_at": now,
                       **extra_update},
              # Added to, never replaced: a concurrent send that saw a copy still being sent must not undo it.
