@@ -18,7 +18,7 @@ from __future__ import annotations
 import logging
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
 from fastapi import HTTPException
@@ -577,3 +577,75 @@ async def tell_decided(db, row: Dict[str, Any], side: str, user: Dict[str, Any],
                              link=f"/horses/{horse['id']}", horse_id=horse["id"], now=now)
         except Exception:  # noqa: BLE001
             log.exception("Recommendation trainer notice failed for %s", rid)
+
+
+# ---- 4d: one reminder after seven days undecided (founder 20c; lead, 9 Nov 2026) --------------------------------------
+
+REMINDER_DAYS = 7
+
+
+def _deciders(horse: Dict[str, Any], side: str) -> tuple:
+    """Who decides a side now, as a key, and when that last changed: the owners since the latest ownership change, and
+    management at the barn the horse is at since its latest move (the stamps current_decision reads)."""
+    if side == OWNER_SIDE:
+        changed = horse.get("ownership_transfer_last_at")
+        return f"owners:{changed or ''}", _when(changed)
+    changed = horse.get("moved_at")
+    return f"barn:{horse.get('barn_id')}:{changed or ''}", _when(changed)
+
+
+async def remind_undecided(db, *, now: Optional[datetime] = None) -> Dict[str, Any]:
+    """Each side still to decide an open recommendation is reminded once it has waited seven days for them: from when
+    it was made, or from when that side's deciders changed (a move, an ownership change), whichever is later. Once per
+    side per set of deciders (``reminded``), so new owners or a new barn get their own. The notice has a stable id and
+    the stamp follows it, so a crash between them never sends twice. Every open one is read each day (recommendations
+    never expire, so a cap would leave the newest never read); one bad row is logged and never stops the rest. Runs in
+    the daily care-reminders loop."""
+    if not enabled():
+        return {"reminded": 0, "failed": 0, "off": True}
+    now = now or datetime.now(timezone.utc)
+    wait = timedelta(days=REMINDER_DAYS)
+    reminded = failed = 0
+    async for row in db[COLLECTION].find({"open_key": {"$type": "string"}, "status": OPEN}, {"_id": 0}):
+        try:
+            made = _when(row.get("created_at"))
+            if not made or now - made < wait:
+                continue
+            horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+            if not horse:
+                continue
+            for side in needs(row):
+                key, changed = _deciders(horse, side)
+                if now - max(made, changed or made) < wait or (row.get("reminded") or {}).get(side) == key:
+                    continue
+                # As it is now, not as the sweep first read it: a side that decided meanwhile isn't told it was waiting.
+                fresh = await db[COLLECTION].find_one({"id": row["id"], "status": OPEN}, {"_id": 0})
+                if not fresh or current_decision(fresh, horse, side):
+                    continue
+                await _remind(db, fresh, horse, side, key, made)
+                await db[COLLECTION].update_one({"id": row["id"], "status": OPEN}, {"$set": {f"reminded.{side}": key}})
+                reminded += 1
+        except Exception:  # noqa: BLE001 - tried again tomorrow; the stable id never sends twice
+            logging.getLogger(__name__).exception("Recommendation reminder failed for %s", row.get("id"))
+            failed += 1
+    return {"reminded": reminded, "failed": failed}
+
+
+async def _remind(db, row: Dict[str, Any], horse: Dict[str, Any], side: str, key: str, made: datetime) -> None:
+    kind = KIND_LABELS.get(row.get("kind"), "care").lower()
+    name, now = horse.get("name") or "a horse", _now()
+    title = f"Reminder: {_who(row)} recommended a {kind} change for {name}"
+    # True whenever it is read: when it was made, and that it was waiting when this was sent.
+    from core.barn_clock import barn_zone
+    local = made.astimezone(await barn_zone(db, horse.get("barn_id")))   # the barn's day, not UTC's
+    day = f"{local.day} {local.strftime('%b %Y')}"
+    summary = (f"It was made on {day} and was still waiting for your decision when this was sent. "
+               "Nothing changes until it's accepted.")
+    notice_key = f"prec_remind:{row['id']}:{side}:{key}"
+    exclude = [row.get("provider_user_id")]
+    if side == OWNER_SIDE:
+        await _tell_owner_side(db, horse, key=notice_key, event="provider.recommendation.reminder", title=title,
+                               summary=summary, minor_summary="Your guardian decides it.", exclude=exclude, now=now)
+    else:
+        await _tell_management(db, horse, key=notice_key, event="provider.recommendation.reminder", title=title,
+                               summary=summary, exclude=exclude, now=now)

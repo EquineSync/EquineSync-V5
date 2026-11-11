@@ -906,6 +906,12 @@ def register_lifecycle(app, *, send_nudges):
                 except Exception:
                     logger.exception("Care reminder loop failed")
                     runtime_state.mark_job_failure("care_reminders")
+                try:   # Providers 4d: recommendations undecided for seven days, on its own so neither pass stops the other
+                    from core.provider_recommendations import remind_undecided
+                    logger.info("Recommendation reminder pass: %s", await remind_undecided(db))
+                except Exception:
+                    logger.exception("Recommendation reminder pass failed")
+                    runtime_state.mark_job_failure("care_reminders")
                 await asyncio.sleep(24 * 3600)
 
         if os.environ.get("DISABLE_CARE_REMINDERS", "").lower() not in ("1", "true", "yes"):
