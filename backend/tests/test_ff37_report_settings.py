@@ -448,3 +448,23 @@ def test_finance_columns_are_what_the_invoice_report_releases(on_mongo, switch_o
         cols = next(x for x in finance["sources"] if x["key"] == "provider_invoices")["permitted_columns"]
         assert "provider_user_id" not in cols and "issuer_id" not in cols and "provider_name" in cols
     on_mongo(scenario)
+
+
+def test_a_setting_keeps_several_values_and_a_group_by_from_a_source_read_later(on_mongo, switch_on):
+    async def scenario(db, api, state):
+        await seed(db)
+        several = await api.post("/api/reports/settings", json={"name": "Due or done", "family": "horse",
+                                                                "filters": {"status": ["due", "done"]}})
+        assert several.status_code == 200, several.text
+        assert several.json()["definition"]["filters"] == {"status": ["due", "done"]}
+        assert (await api.post("/api/reports/settings", json={"name": "Too many", "family": "horse",
+                                                              "filters": {"status": [str(i) for i in range(21)]}})
+                ).status_code == 422
+        grouped = (await api.post("/api/reports/settings", json={"name": "By staff", "family": "task",
+                                                                 "view": "summary", "group_by": "staff_name"})).json()
+        definition = {k: v for k, v in grouped["definition"].items() if k != "family"}
+        state["user"] = TRAINER  # cannot read staff shifts today: the setting still runs, one total per source
+        run = await export(api, family="task", **definition)
+        assert run.status_code == 200, run.text
+        assert section(run.json(), "tasks")["rows"] == [{"group": "All records", "records": 1}]
+    on_mongo(scenario)

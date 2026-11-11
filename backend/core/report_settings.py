@@ -226,7 +226,9 @@ def definition(body: Any, sources: Iterable[Dict[str, Any]], zone: ZoneInfo, now
         if key in permitted:  # a source the reader cannot read today is skipped, with its choice
             columns[key] = tuple(dict.fromkeys(chosen))
     group_by = getattr(body, "group_by", None)
-    if group_by is not None and not any(group_by in cols for cols in permitted.values()):
+    # Checked against the whole family, like columns: a setting grouped by a source's column still runs, as one total
+    # per source, on a day its reader cannot read that source.
+    if group_by is not None and not any(group_by in cols for cols in family.values()):
         raise _refuse(f"{group_by} is not a column this report can group by.")
     if view == "summary" and group_by is None:
         group_by = DEFAULT_GROUP_BY
@@ -287,9 +289,11 @@ def stored_definition(family: str, body: Any) -> Dict[str, Any]:
     bad = [k for k in filters if k not in SETTING_FILTERS]
     if bad:
         raise _refuse(f"A saved report setting can keep only {', '.join(SETTING_FILTERS)} filters, not {bad[0]}.")
-    for key, value in filters.items():
-        if not isinstance(value, (str, int, float, bool)) or len(str(value)) > 120:
-            raise _refuse(f"The {key} filter must be one short value.")
+    for key, value in filters.items():  # one short value or up to 20, as a download takes them
+        values = value if isinstance(value, list) else [value]
+        if (not values or len(values) > 20
+                or any(not isinstance(v, (str, int, float, bool)) or len(str(v)) > 120 for v in values)):
+            raise _refuse(f"The {key} filter takes one to 20 short values.")
     return {"family": family, "view": (getattr(body, "view", None) or "detail").strip().lower(), "period": period,
             "filters": dict(filters), "columns": {k: list(dict.fromkeys(v)) for k, v in
                                                   (getattr(body, "columns", None) or {}).items()},

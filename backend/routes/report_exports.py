@@ -271,6 +271,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, f"Unknown report family; choose one of: {', '.join(rx.FAMILY_KEYS)}")
         return fam
 
+    def _all_sources(fam):
+        return [{"key": x.key, "collection": x.collection, "columns": x.preferred_columns} for x in fam.sources]
+
     def _family_specs(family, user):
         return _specs(_family(family), user)
 
@@ -326,7 +329,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             if not rs.enabled():
                 raise HTTPException(422, "Report periods, views and columns are not available yet.")
             zone = await barn_zone(db, user.get("barn_id") or DEFAULT_BARN_ID)
-            defn = rs.definition(body, specs, zone, _now(), [{"key": x.key, "collection": x.collection, "columns": x.preferred_columns} for x in fam.sources])
+            defn = rs.definition(body, specs, zone, _now(), _all_sources(fam))
         return await _release(body, request, user, specs, kind="family", fmt=fmt,
             name=body.name or f"{fam.label} report", description=fam.description,
             family=fam.key, skipped=skipped, defn=defn, zone=zone)
@@ -343,7 +346,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         require_permission(user, REPORTING_READ)
         fam, specs, skipped = _family_specs(family, user)
         zone = await barn_zone(db, user.get("barn_id") or DEFAULT_BARN_ID)
-        defn = rs.definition(body, specs, zone, _now(), [{"key": x.key, "collection": x.collection, "columns": x.preferred_columns} for x in fam.sources])
+        defn = rs.definition(body, specs, zone, _now(), _all_sources(fam))
         return await _release(body, request, user, specs, kind="family", fmt="preview",
             name=f"{fam.label} report", description=fam.description,
             family=fam.key, skipped=skipped, defn=defn, zone=zone)
@@ -378,13 +381,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         "/reports/settings",
         dependencies=[Depends(require_capability(REPORTING_READ, get_current_user))],
     )
-    async def save_report_setting(body: ReportSettingIn, user=Depends(get_current_user)):
+    async def save_report_setting(body: ReportSettingIn, request: Request, user=Depends(get_current_user)):
         _settings_on()
         require_permission(user, REPORTING_READ)
         name = rs.clean_name(body.name)
         fam, specs, _ = _family_specs(body.family, user)
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
-        rs.definition(body, specs, await barn_zone(db, barn_id), _now(), [{"key": x.key, "collection": x.collection, "columns": x.preferred_columns} for x in fam.sources])  # refuse what this family cannot do
+        rs.definition(body, specs, await barn_zone(db, barn_id), _now(), _all_sources(fam))  # refuse what this family cannot do
         mine = {"barn_id": barn_id, "owner_user_id": user.get("id")}
         stored = rs.stored_definition(fam.key, body)
         if await db.report_settings.count_documents(mine) >= rs.SETTINGS_PER_PERSON:
@@ -398,7 +401,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             await db.report_settings.insert_one({"_id": hashlib.sha256(key.encode()).hexdigest(), **doc})
         except DuplicateKeyError:
             raise HTTPException(409, "You already have a report setting with that name.") from None
-        await audit.record(action="report_setting.saved", user=user, resource_type="report_setting",
+        await audit.record(action="report_setting.saved", user=user, request=request, resource_type="report_setting",
                            resource_id=doc["id"], metadata={"family": fam.key, "view": stored["view"],
                                                             "period": stored["period"].get("kind")})
         return JSONResponse(content=_public_setting(doc, user), headers=dict(rx.NO_STORE))
@@ -407,16 +410,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         "/reports/settings/{setting_id}",
         dependencies=[Depends(require_capability(REPORTING_READ, get_current_user))],
     )
-    async def delete_report_setting(setting_id: str, user=Depends(get_current_user)):
+    async def delete_report_setting(setting_id: str, request: Request, user=Depends(get_current_user)):
         _settings_on()
         require_permission(user, REPORTING_READ)
         result = await db.report_settings.delete_one({"id": setting_id, "owner_user_id": user.get("id"),
                                                       "barn_id": user.get("barn_id") or DEFAULT_BARN_ID})
         if not getattr(result, "deleted_count", 0):
             raise HTTPException(404, "Report setting not found.")
-        await audit.record(action="report_setting.deleted", user=user, resource_type="report_setting",
-                           resource_id=setting_id, metadata={})
-        return {"ok": True, "id": setting_id}
+        await audit.record(action="report_setting.deleted", user=user, request=request,
+                           resource_type="report_setting", resource_id=setting_id, metadata={})
+        return JSONResponse(content={"ok": True, "id": setting_id}, headers=dict(rx.NO_STORE))
 
     @router.post(
         "/reports/export/file",
