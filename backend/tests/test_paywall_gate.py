@@ -115,6 +115,9 @@ def _money(db, user, evidence):
     elif evidence == "zero_payment":  # a $0 invoice (trial start) collects nothing
         db.payments.insert_one({"id": f"pi_{uuid.uuid4().hex[:8]}", "barn_id": workspace, "status": "succeeded",
                                 "amount_cents": 0, "subscription_id": "sub_stripe_old"})
+    elif evidence == "promo_100":   # a 100%-off first invoice: Stripe marks it paid with nothing collected
+        db.subscription_invoices.insert_one({"id": f"in_{uuid.uuid4().hex[:8]}", "barn_id": workspace,
+                                             "status": "paid", "amount_cents": 0})
     elif evidence == "comp":        # an EquineSync comp (core.comped_plans), since ended
         db.subscriptions.insert_one({"id": f"comp_{uuid.uuid4().hex[:8]}", "barn_id": workspace,
                                      "billing_provider": "comped", "status": "canceled",
@@ -134,8 +137,11 @@ def _money(db, user, evidence):
     ("canceled", "individual_owner", False, None, False),    # a trial cancelled before any charge
     ("unpaid", "individual_owner", False, "zero_payment", False),   # the card failed at the trial's end
     ("incomplete_expired", "individual_owner", False, None, False),
+    # Lead's decision, 10 Nov 2026: a fully discounted first invoice collected no money, so it is not "paid once";
+    # once that subscription lapses the owner chooses a plan again rather than reaching dunning.
+    ("canceled", "individual_owner", False, "promo_100", False),
 ], ids=["trialing", "active", "past_due", "free", "incomplete", "canceled_after_paying", "unpaid_paid_before_ledger",
-        "comp_ended", "trial_canceled_unpaid", "trial_card_failed", "incomplete_expired"])
+        "comp_ended", "trial_canceled_unpaid", "trial_card_failed", "incomplete_expired", "promo_100_then_lapsed"])
 def test_paid_is_read_from_the_subscription(client, isolated_app_database, monkeypatch, status, plan, pointer,
                                             evidence, allowed):
     monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
