@@ -52,7 +52,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
 
-from core.provider_access import service_provider_user_exists
+from core.provider_access import service_provider_user_exists, strip_account_ids
 from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
@@ -251,24 +251,6 @@ def _scrub_strings(obj: Any) -> Any:
         return [_scrub_strings(v) for v in obj]
     return obj
 
-
-def _is_account_key(key: str) -> bool:
-    return key in ("user_id", "user_ids") or key.endswith("_user_id") or key.endswith("_user_ids")
-
-
-def _without_account_ids(obj: Any) -> Any:
-    """A provider assignment without any account id, at any depth, by the FD-27 granted view's rule
-    (core/horse_ledger_grants, compose_granted_view). The lead, 11 Nov 2026, under 4b's ruling that a decider never
-    reads a provider's account id: this ledger is read by owners, staff and anyone a share reaches, so an assignment
-    here keeps what it shows (its category, notes, dates and status) and the barn's own catalogue entry (provider_id,
-    which the staff editor needs), never the provider's account (provider_user_id), who ended it (revoked_by_user_id)
-    or the minor it was ended for (revoked_for_user_id). At any depth, because the assignment routes check field
-    names, not what a value holds."""
-    if isinstance(obj, dict):
-        return {k: _without_account_ids(v) for k, v in obj.items() if not _is_account_key(k)}
-    if isinstance(obj, list):
-        return [_without_account_ids(v) for v in obj]
-    return obj
 
 
 def _legacy_envelope(structured: Any, legacy: Any) -> Optional[Dict[str, Any]]:
@@ -716,7 +698,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "riding_training":  _build_riding_training(horse, profile, owner_filter, eff("riding_training")),
 
             "equipment":        _build_equipment_summary(equipment_rows, owner_filter),
-            "service_providers": [_without_account_ids(r) for r in provider_rows],
+            # The lead, 11 Nov 2026, under 4b's ruling that a decider never reads a provider's account id: owners,
+            # staff and anyone a share reaches read this, so an assignment keeps what it shows (category, notes,
+            # dates, status) and the barn's own catalogue entry (provider_id, which the staff editor needs), never the
+            # provider's account or who ended it. At any depth: the assignment routes check names, not values.
+            "service_providers": strip_account_ids(provider_rows),
 
             "health":           _build_health(
                                     meds, med_logs, vet_records,

@@ -5,8 +5,11 @@ GET /horse-ledger/{id} is read by the horse's owners and the barn's staff, and t
 (/horses/{id}/ledger-view) by whoever a share reaches. Each gets the provider assignments as they are shown today
 (category, notes, dates, status) with the barn's own catalogue entry (provider_id, which the staff editor uses), and
 never provider_user_id or any other account id, by the granted view's rule (user_id(s) and any *_user_id(s)).
+The owner and staff readers prove this change; the share holder's view already left account ids out
+(compose_granted_view), and is checked here so the three readers stay alike.
 
 Real application, normal JWT, test DB; the provider-visits screen contract's world. Unswitched: a fix to a live read."""
+from core.provider_dormancy import OWNER_REVOKE_REASON
 from test_provider_visits_screen_contract import FREE, MANAGER, OWNER, VET, h, seed
 
 # An assignment as the staff ledger's own routes write it: what the staff form sends, and what the route adds.
@@ -68,29 +71,27 @@ def test_every_ledger_reader_gets_the_assignments_without_any_account_id(client,
         assert VET not in {v for r in rows for v in r.values() if isinstance(v, str)}, reader
 
 
-MINOR = "pvs-minor"
-
-
-def test_an_assignment_ended_for_a_minor_names_no_one_and_a_nested_account_key_goes_too(client, isolated_app_database):
-    """Who ended an assignment and the minor it was ended for are account ids too (core/provider_dormancy writes them
-    when an owner ends a dormant provider). And the assignment routes check field names, not what a value holds, so a
-    note sent as an object keeps its words and loses any account key inside it."""
+def test_an_assignment_an_owner_ended_names_no_one_and_a_nested_account_key_goes_too(client, isolated_app_database):
+    """Who ended an assignment, and the minor it was ended for, are account ids too: core/provider_dormancy
+    (revoke_for_owner) writes both when an owner ends a dormant provider, the second None for an adult owner and a
+    minor's id when a guardian acts. And the assignment routes check field names, not what a value holds, so a note
+    sent as an object keeps its words and loses any account key inside it."""
     db = isolated_app_database
     seed(db)
     _catalogue_id, assignment_id = _assigned(client)
-    # as provider_dormancy ends a dormant provider's assignment for a minor owner
+    # exactly as provider_dormancy.revoke_for_owner ends a dormant provider's assignment for the horse's adult owner
     db.horse_provider_assignments.update_one(
         {"id": "pvs-hpa-pvs-h1", "provider_user_id": VET, "status": "active"},
-        {"$set": {"status": "revoked", "revoked_at": "2026-11-10T12:00:00+00:00", "revoked_reason": "Dormant provider",
-                  "revoked_by_user_id": OWNER, "revoked_for_user_id": MINOR}})
+        {"$set": {"status": "revoked", "revoked_at": "2026-11-10T12:00:00+00:00", "revoked_reason": OWNER_REVOKE_REASON,
+                  "revoked_by_user_id": OWNER, "revoked_for_user_id": None}})
     patched = client.patch(f"/api/horse-ledger/pvs-h1/provider-assignments/{assignment_id}", headers=h(MANAGER),
-                           json={"notes": {"text": "6-week cycle", "asked_by_user_id": VET, "user_id": VET,
+                           json={"notes": {"text": "6-week cycle", "asked_by_user_id": VET, "user_id": VET, "user_ids": [VET],
                                            "seen_by_user_ids": [VET], "seen": [{"by_user_id": VET}]}})
     assert patched.status_code == 200, patched.text
     for reader in (OWNER, MANAGER):
         rows = _ledger(client, reader)
         ended = next(r for r in rows if r["id"] == "pvs-hpa-pvs-h1")
-        assert ended["status"] == "revoked" and ended["revoked_reason"] == "Dormant provider"
-        assert not _account_keys(ended) and {OWNER, MINOR, VET}.isdisjoint(v for v in ended.values() if isinstance(v, str))
+        assert ended["status"] == "revoked" and ended["revoked_reason"] == OWNER_REVOKE_REASON
+        assert not _account_keys(ended) and {OWNER, VET}.isdisjoint(v for v in ended.values() if isinstance(v, str))
         mine = next(r for r in rows if r["id"] == assignment_id)
         assert mine["notes"] == {"text": "6-week cycle", "seen": [{}]}, reader
