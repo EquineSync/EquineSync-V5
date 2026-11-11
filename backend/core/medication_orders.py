@@ -13,6 +13,7 @@ that source.id names already records who made it.
 from __future__ import annotations
 
 import logging
+import os
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional
 
@@ -49,6 +50,55 @@ class MedicationIn(BaseModel):
 
 
 ORDER_FIELDS = tuple(name for name in MedicationIn.model_fields if name != "horse_id")
+
+
+# Founder C55 (3 Nov 2026), "a, b, and c": barn management, the horse's trainer, a vet with a grant on the horse, and
+# the owner may all enter medication orders (the owner side: a minor owner's verified guardian). Off, as before.
+AUTHORS_ENV = "CARE_ORDER_AUTHORS_ENABLED"
+NOT_AN_AUTHOR = ("Only barn management, the horse's trainer, a vet with access to it, or its owner enter medication "
+                 "orders.")
+
+
+def authors_enabled() -> bool:
+    return str(os.environ.get(AUTHORS_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+async def _vet_holds_grant(db, actor: Dict[str, Any], horse: Dict[str, Any]) -> bool:
+    from core import horse_ledger_grants as hlg
+    from core.account_memberships import principal_is_current
+    if (actor.get("role") or "").strip().lower() != "veterinarian" or not actor.get("id"):
+        return False
+    grants = await db[hlg.COLLECTION].find(
+        {"horse_id": horse["id"], "grantee_user_id": actor["id"], "grant_type": hlg.GRANT_TYPE,
+         "category": hlg.CATEGORY_PROVIDER, "status": hlg.STATUS_ACTIVE}, {"_id": 0}).to_list(20)
+    if not any(hlg.effective_status(g) == hlg.STATUS_ACTIVE and (not g.get("barn_id") or g.get("barn_id") ==
+                                                                 horse.get("barn_id")) for g in grants):
+        return False
+    person = await db.users.find_one({"id": actor["id"]}, {"_id": 0})
+    return principal_is_current(person)
+
+
+async def order_author_basis(db, actor: Dict[str, Any], horse: Dict[str, Any]) -> Optional[str]:
+    """Why this person may enter an order for this horse under C55, or None: "management", "trainer", "vet" or
+    "owner_side". Someone the owner removed from the horse is never an author for it."""
+    from core.horse_ledger_grants import is_removed_custodian
+    barn_id = horse.get("barn_id")
+    uid = actor.get("id")
+    if not uid or not barn_id or is_removed_custodian(actor, horse):
+        return None
+    from core import barn_members
+    from core.barn_scope import BARN_MANAGEMENT_ROLES
+    if uid in await barn_members.members(db, barn_id, BARN_MANAGEMENT_ROLES, only=[uid]):
+        return "management"
+    from core.community_help import assigned_trainer_id
+    if (actor.get("role") or "").strip().lower() == "trainer" and await assigned_trainer_id(db, barn_id, horse) == uid:
+        return "trainer"
+    if await _vet_holds_grant(db, actor, horse):
+        return "vet"
+    from core.care_item_instructions import speaks_for_horse
+    if await speaks_for_horse(db, actor, horse, barn_id):
+        return "owner_side"
+    return None
 
 
 def require_order_writer(actor: Dict[str, Any]) -> None:
@@ -123,24 +173,37 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
     fence. ``fields`` are MedicationIn's names without horse_id. With ``source``, a second call for the same source
     returns the first order and writes nothing. No dose and no medication log is written here.
     """
-    require_order_writer(actor)
     checked_source = _checked_source(source)
     horse_id = (horse or {}).get("id")
-    found = await db.horses.find_one(horse_read_filter(actor, {"id": horse_id}), {"_id": 0, "id": 1, "barn_id": 1}) \
-        if isinstance(horse_id, str) and horse_id else None
-    if not found:
-        raise HTTPException(404, "Horse not found")
+    basis = None
+    if authors_enabled():
+        # C55: who may enter an order is decided against this horse, wherever the person's own barn is.
+        found = await db.horses.find_one({"id": horse_id}, {"_id": 0}) if isinstance(horse_id, str) and horse_id else None
+        basis = await order_author_basis(db, actor, found) if found else None
+        if not basis:
+            seen = await db.horses.find_one(horse_read_filter(actor, {"id": horse_id}), {"_id": 0, "id": 1}) \
+                if found and barn_scope.is_barn_staff(actor) else None
+            if seen:   # barn staff who can see the horse but may not order for it
+                raise HTTPException(403, NOT_AN_AUTHOR)
+            raise HTTPException(404, "Horse not found")
+    else:
+        require_order_writer(actor)
+        found = await db.horses.find_one(horse_read_filter(actor, {"id": horse_id}), {"_id": 0, "id": 1, "barn_id": 1}) \
+            if isinstance(horse_id, str) and horse_id else None
+        if not found:
+            raise HTTPException(404, "Horse not found")
+    order_barn = found.get("barn_id") if basis else resolve_barn_id(actor)
     doc = _order_body(horse_id, fields).model_dump()
     doc["dosage"] = validate_dosage(doc.get("dosage"))
     doc["route"] = (doc.get("route") or "").strip() or None   # a blank route is no route, not an empty word
     if checked_source:
         await ensure_source_index(db)
-        existing = await _existing_for(db, checked_source, horse_id, resolve_barn_id(actor))
+        existing = await _existing_for(db, checked_source, horse_id, order_barn)
         if existing is not None:
             return existing
         doc["source"] = checked_source
     doc.update({"id": new_id(), "created_at": datetime.now(timezone.utc).isoformat()})
-    doc["barn_id"] = resolve_barn_id(actor)
+    doc["barn_id"] = order_barn   # the horse's barn (C55), else the actor's as before
     doc.update(await author_snapshot(db, actor, barn_id=doc["barn_id"]))
     try:
         await db.medications.insert_one(doc)
@@ -153,7 +216,7 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
         return existing
     await audit.record(action="medication.order_created", user=actor, barn_id=doc["barn_id"],
                        resource_type="medication", resource_id=doc["id"],
-                       metadata={"horse_id": horse_id,
+                       metadata={"horse_id": horse_id, **({"author_basis": basis} if basis else {}),
                                  **({"source_kind": checked_source["kind"], "source_id": checked_source["id"]}
                                     if checked_source else {})}, _db=db)
     return strip_snapshot(clean(doc))   # 14d: stored for the owner's history, not returned
