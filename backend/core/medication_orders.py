@@ -4,8 +4,11 @@ POST /api/medications calls it, and so does an accepted provider recommendation 
 the order goes through Care's own rules and no dose is ever recorded here. A dose is a separate write
 (POST /api/medication-logs) that this module never makes.
 
-A recommendation passes ``source``. The order stores it, and a unique partial index on (source.kind, source.id) means
-a retry returns the order already made instead of making a second one.
+A recommendation passes ``source``. The order stores its kind and id only, and a unique partial index on (source.kind,
+source.id) means a retry returns the order already made instead of making a second one. The source names its provider
+so a malformed call is caught here, but the provider's account id is never stored: owners and barn staff read these
+rows whole, and a decider never reads a provider's account id (4b; lead's ruling, 11 Nov 2026). The recommendation
+that source.id names already records who made it.
 """
 from __future__ import annotations
 
@@ -84,7 +87,7 @@ def _checked_source(source: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]
     if kind not in SOURCE_KINDS or not isinstance(source_id, str) or not source_id \
             or not isinstance(provider, str) or not provider:
         raise ValueError("medication order source needs a known kind, an id and a provider_user_id")
-    return {"kind": kind, "id": source_id, "provider_user_id": provider}
+    return {"kind": kind, "id": source_id}   # never the provider's account id: these rows are read whole
 
 
 async def ensure_source_index(db) -> None:

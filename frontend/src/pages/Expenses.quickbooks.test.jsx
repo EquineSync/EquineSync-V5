@@ -38,6 +38,12 @@ test("export without provenance shows no unmapped or mapping line", async()=>{
  const manifest=await screen.findByTestId("quickbooks-export-manifest");
  expect(screen.queryByTestId("quickbooks-unmapped")).not.toBeInTheDocument();expect(manifest).not.toHaveTextContent("Mapping version");
 });
+test("the subtitle makes no profit or loss claim (FF-36-R005)", async()=>{
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ const page=await screen.findByTestId("expenses-page");
+ expect(page).toHaveTextContent("Expense totals stay separate from invoices; no profit or loss is calculated.");
+ expect(page).not.toHaveTextContent(/profit\/loss reporting/i);
+});
 test("missing total is unavailable and cannot become zero", async()=>{
  api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:1,columns:[],rows:[],totals:[{transaction_type:"Invoice",currency:"USD",amount_cents:null}]}});
  render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));

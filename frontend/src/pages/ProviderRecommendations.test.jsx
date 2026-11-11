@@ -87,3 +87,11 @@ test("one closed by a horse merge says it was combined, in words, with nothing t
   expect(await screen.findByTestId("recommendation-prec_3")).toHaveTextContent("Combined with your other one after a horse merge");
   expect(screen.queryByTestId("recommendation-withdraw-prec_3")).toBeNull();
 });
+
+test("an accepted medication the barn made an order says so (4c)", async () => {
+  serve([row({ kind: "medication", kind_label: "Medication", status: "accepted", on_medication_list: true,
+    medication: { name: "Bute", dosage: "1 g", frequency: "twice daily" } }), row({ id: "prec_2", status: "accepted" })]);
+  show();
+  expect(await screen.findByTestId("recommendation-on-list-prec_1")).toHaveTextContent("The barn added it to its medication list.");
+  expect(screen.queryByTestId("recommendation-on-list-prec_2")).toBeNull();
+});

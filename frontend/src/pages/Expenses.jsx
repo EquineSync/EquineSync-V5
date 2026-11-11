@@ -149,7 +149,7 @@ function ScopedExpenses() {
       <PageHeader
         eyebrow="Financial"
         title="Expenses"
-        subtitle="Track feed, bedding, labor, vet, farrier, maintenance, and show expenses for profit/loss reporting."
+        subtitle="Track feed, bedding, labor, vet, farrier, maintenance, and show expenses. Expense totals stay separate from invoices; no profit or loss is calculated."
         action={
           <div className="flex items-center gap-3">
             <button onClick={load} className="btn-secondary inline-flex items-center gap-2" data-testid="expenses-refresh">

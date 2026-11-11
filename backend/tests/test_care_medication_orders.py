@@ -16,6 +16,7 @@ from test_c103_minor_owner_writes import BARN, _headers, _person, _seed
 ORDER = {"name": "Bute", "dosage": "1 g", "frequency": "daily"}
 MANAGER = {"id": "manager", "role": "barn_manager", "barn_id": BARN, "full_name": "manager"}
 SOURCE = {"kind": "provider_recommendation", "id": "rec-1", "provider_user_id": "vet-1"}
+STORED = {"kind": "provider_recommendation", "id": "rec-1"}   # what the row keeps: never the provider's account id
 
 
 def _run(db, *calls):
@@ -96,7 +97,10 @@ def test_a_recommendation_makes_one_order_however_often_it_is_retried(client, is
     db = isolated_app_database
     _seed(db, client)
     first, again = _run(db, (MANAGER, _order()), (MANAGER, _order(dosage="2 g")))
-    assert first["source"] == SOURCE and first["created_by_user_id"] == "manager" and first["barn_id"] == BARN
+    assert first["source"] == STORED and first["created_by_user_id"] == "manager" and first["barn_id"] == BARN
+    # the provider's account id is checked, never stored or returned (lead's ruling, 11 Nov 2026)
+    assert "provider_user_id" not in str(first) and "vet-1" not in str(first)
+    assert "vet-1" not in str(db.medications.find_one({}, {"_id": 0}))
     assert again == first   # the stored order, not the retry's fields
     assert db.medications.count_documents({}) == 1
     assert len(_audits(db)) == 1 and _audits(db)[0]["metadata"]["source_id"] == "rec-1"
@@ -132,7 +136,7 @@ def test_one_recommendation_never_orders_for_a_second_horse(client, isolated_app
 def test_a_retry_after_the_horse_moved_never_hands_over_the_old_barns_order(client, isolated_app_database):
     db = isolated_app_database
     _seed(db, client)
-    db.medications.insert_one({"id": "old", "horse_id": "h_adult", "barn_id": "barn_c103_b", **ORDER, "source": SOURCE})
+    db.medications.insert_one({"id": "old", "horse_id": "h_adult", "barn_id": "barn_c103_b", **ORDER, "source": STORED})
     (refused,) = _run(db, (MANAGER, _order()))
     assert (refused.status_code, refused.detail) == (409, "This recommendation already made a medication order in another barn")
     assert db.medications.count_documents({}) == 1
