@@ -43,7 +43,7 @@ The owner or the initiator may cancel an open request.
 
 | Route | Who | What |
 | --- | --- | --- |
-| `GET /horses/{id}/ledger-access` | owner, assigned trainer, barn owner, manager | grants with history, listing state, categories and what they need, the redaction allowlist, the no-hide rule, removal requests; each grant names its grantee, carries no account id at any depth, and says `granted_by_me` (the lead, 11 Nov 2026); so does every answer to an action on a ledger grant (create, revoke, extend, and the held-grant list, keep and end) |
+| `GET /horses/{id}/ledger-access` | owner, assigned trainer, barn owner, manager | grants with history, listing state, categories and what they need, the redaction allowlist, the no-hide rule, removal requests; each grant names its grantee, carries no account id at any depth, and says `granted_by_me` (the lead, 11 Nov 2026); every answer to an action on a ledger grant (create, revoke, extend, and the held-grant list, keep and end) likewise carries no account id (a held lease grant in that list is left as it is) |
 | `POST /horses/{id}/ledger-access/review` | the same | FF-07-R003: what the grant would issue, before it is issued; writes nothing (see below) |
 | `POST /horses/{id}/ledger-access` | the same | grant by `category` and `user_id` or `email`, with `redactions`, a `purpose`, the reviewed `projection_version`, optional `ends_at` and `note`; 409 `ledger_share_review_changed` if anything changed since the review |
 | `GET /horses/{id}/ledger-access/{grant_id}/extension?ends_at=` | the owner side (`PROVIDER_FEATURES=grant_extension`) | what extending a provider's access would mean, as the review showed it: the new and previous end, the purpose, what stays hidden, and the limitations; reads only |
