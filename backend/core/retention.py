@@ -449,7 +449,7 @@ def object_store_usable() -> bool:
     if get_provider().name() != "local_dev_stub":
         return True
     configured = (os.environ.get("STORAGE_PROVIDER") or "").strip().lower()
-    deployed = (os.environ.get("APP_ENV") or "").strip().lower() in ("production", "staging")
+    deployed = (os.environ.get("APP_ENV") or "").strip().lower() in ("production", "prod", "staging")
     return configured not in _CONFIGURED_OBJECT_STORES and not deployed
 
 

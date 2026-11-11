@@ -738,7 +738,7 @@ def _stub_store(monkeypatch):
 
 @pytest.mark.parametrize("env", [{"STORAGE_PROVIDER": "r2"}, {"STORAGE_PROVIDER": "s3"},
                                  {"STORAGE_PROVIDER": "s3_compatible"},
-                                 {"APP_ENV": "production"}, {"APP_ENV": "staging"}])
+                                 {"APP_ENV": "production"}, {"APP_ENV": "prod"}, {"APP_ENV": "staging"}])
 def test_with_apply_on_and_the_stub_standing_in_no_row_is_purged_and_a_failure_is_counted(monkeypatch, env):
     _stub_store(monkeypatch)
     monkeypatch.delenv("STORAGE_PROVIDER", raising=False)
