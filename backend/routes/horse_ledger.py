@@ -52,7 +52,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from core import field_reliability as _fr
 
-from core.provider_access import service_provider_user_exists
+from core.provider_access import service_provider_user_exists, strip_account_ids
 from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
@@ -697,7 +697,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "riding_training":  _build_riding_training(horse, profile, owner_filter, eff("riding_training")),
 
             "equipment":        _build_equipment_summary(equipment_rows, owner_filter),
-            "service_providers": list(provider_rows),
+            # The lead, 11 Nov 2026, under 4b's ruling that a decider never reads a provider's account id: the horse's
+            # owners and the barn's staff read this (a share reads compose_granted_view, which already leaves account
+            # ids out), so an assignment keeps what it shows (category, notes, dates, status, an ended one's reason)
+            # and the barn's own catalogue entry (provider_id, which the staff editor needs), never an account id:
+            # the provider's, or whoever ended it. At any depth: the assignment routes check names, not values.
+            "service_providers": strip_account_ids(provider_rows),
 
             "health":           _build_health(
                                     meds, med_logs, vet_records,
