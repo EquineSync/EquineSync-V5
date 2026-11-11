@@ -8,8 +8,9 @@ writes a run, and this job moves the records afterwards:
   expired, so it finishes with nobody watching.
 - **Recorded.** Each moved row writes a journal row in its own small transaction: the exact place changed, down to the list
   position, and the id it replaced. That is what undo replays. Only the horse reference changes.
-- **Reference fields only.** Outside lessons, a move reads nothing but the fields the registry names, so the text of a
-  record (a staff note, a roster entry's need) is never read, journalled or shown.
+- **Reference fields only.** Outside lessons and training sessions (whose times and horse the checks read), a move reads
+  nothing but the fields the registry names, so the text of a record (a staff note, a roster entry's need) is never
+  read, journalled or shown.
 - **A lesson is a booking on the kept horse.** It bumps that horse's fence like any other booking, so one made at the same
   moment conflicts and retries instead of landing beside it unseen.
 - **Generators first.** Templates and schedules move before anything else, so no new rows land on the duplicate.
@@ -179,6 +180,15 @@ async def _training_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: 
     stops = {"barn_id": run["barn_id"], "subject_id": target, **registry.HOLDS["safety_stops"]["open"]}
     if await db.safety_stops.find_one(stops, {"_id": 1}, session=session):
         return "a safety stop is active on the kept horse"
+    # The horse record's own flags, as the substitute route reads them (routes/operations._enforce_safety_stop): a
+    # malformed one can't establish "no stop".
+    horse = await db.horses.find_one({"id": target, "barn_id": run["barn_id"]},
+                                     {"_id": 0, "safety_stop_active": 1, "suitability_status": 1}, session=session) or {}
+    flag, suitability = horse.get("safety_stop_active"), horse.get("suitability_status")
+    if (flag is not None and type(flag) is not bool) or (suitability is not None and not isinstance(suitability, str)):
+        return "the kept horse's safety status couldn't be read"
+    if flag is True or (suitability or "").strip().lower() in {"blocked", "not_suitable", "safety_stop"}:
+        return "a safety stop is active on the kept horse"
     return None
 
 
@@ -201,8 +211,7 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     ahead = registry.MOVE_SCOPES.get(collection, {}).get("ahead")
     zone = None
     if ahead:
-        from core.barn_clock import barn_zone
-        zone = await barn_zone(db, run["barn_id"])
+        zone = await preview.barn_zone_or_none(db, run["barn_id"])
     keyed = registry.KEYED_BY_HORSE.get(collection)
     if keyed and reads is not None:
         reads.update({"id": 1, keyed["key"]: 1, **{name: 1 for name in keyed["close"]}})
@@ -213,6 +222,8 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         if not row:
             return
         if ahead:   # read again here: a session that has started since the pass chose it is evidence now (C93)
+            if zone is None:
+                raise _Stays("the barn's time zone couldn't be read")
             start = preview.starts_at(row.get(ahead), zone)
             if start is None:
                 raise _Stays("its date couldn't be read")

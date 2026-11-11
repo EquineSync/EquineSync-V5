@@ -125,3 +125,42 @@ def test_the_preview_counts_only_sessions_still_to_come(client, isolated_app_dat
                              _session("cancelled", "2030-06-10", cancelled=True)])
     preview = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers()).json()
     assert preview["moves"] == {"work": 1}, preview   # training is "work": only the session still to come
+
+
+def test_a_barn_whose_time_zone_cant_be_read_leaves_its_sessions_for_a_person(client, isolated_app_database, clock):
+    """Never judged in a zone the barn didn't set: an unreadable zone could shift a session across the barn's midnight."""
+    db = isolated_app_database
+    _seed(db)
+    clock(NOON_ISH)
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "Mars/Base"}})
+    db.training.insert_one(_session("ahead", "2030-06-10"))
+    run = _run(client)
+    assert run["left"] == 1 and _where(db, "ahead") == "h_dup"
+    assert db.horse_merge_move_items.find_one({"collection": "training", "state": "left"})["reason"] in (
+        "its date couldn't be read", "the barn's time zone couldn't be read")
+
+
+def test_a_time_written_with_a_space_is_still_a_time(client, isolated_app_database, clock):
+    db = isolated_app_database
+    _seed(db)
+    clock(EVENING)   # 21:00 on 3 Jun in the barn
+    db.training.insert_many([_session("late", "2030-06-03 22:00"), _session("earlier", "2030-06-03 20:00")])
+    _run(client)
+    assert (_where(db, "late"), _where(db, "earlier")) == ("h_main", "h_dup")
+
+
+@pytest.mark.parametrize("flags,reason", [
+    ({"safety_stop_active": True}, "a safety stop is active on the kept horse"),
+    ({"suitability_status": "not_suitable"}, "a safety stop is active on the kept horse"),
+    ({"safety_stop_active": "yes"}, "the kept horse's safety status couldn't be read"),
+])
+def test_the_kept_horses_own_safety_flags_hold_a_session_as_the_substitute_route_does(client, isolated_app_database, clock,
+                                                                                     flags, reason):
+    db = isolated_app_database
+    _seed(db)
+    clock(NOON_ISH)
+    db.horses.update_one({"id": "h_main"}, {"$set": flags})
+    db.training.insert_one(_session("ahead", "2030-06-10"))
+    run = _run(client)
+    assert run["left"] == 1 and _where(db, "ahead") == "h_dup"
+    assert db.horse_merge_move_items.find_one({"collection": "training", "state": "left"})["reason"] == reason

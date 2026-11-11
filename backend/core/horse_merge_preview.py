@@ -39,6 +39,16 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+async def barn_zone_or_none(db, barn_id: str):
+    """The barn's own time zone, read strictly as schedule availability reads it: a failed read or an invalid name is
+    None, never a default zone that could shift a session across the barn's midnight."""
+    from core import schedule_participant_availability as availability
+    try:
+        return await availability._zone(db, barn_id)
+    except Exception:  # noqa: BLE001 - unreadable is unreadable, whatever the cause
+        return None
+
+
 def starts_at(value: Any, zone: Any) -> Optional[datetime]:
     """When a session starts, as an instant: an exact time as stored; a time with no zone, in the barn's zone; a bare
     date, the start of that day in the barn's zone (lead, 11 Nov 2026). None when it can't be read."""
@@ -47,7 +57,7 @@ def starts_at(value: Any, zone: Any) -> Optional[datetime]:
     if not isinstance(value, str) or len(value) < 10:
         return None
     try:
-        if "T" not in value:
+        if len(value) == 10:   # a bare date; anything longer is a time (fromisoformat takes "T", a space or "t")
             return datetime.combine(date.fromisoformat(value[:10]), time(0), tzinfo=zone)
         parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
     except ValueError:
@@ -57,11 +67,14 @@ def starts_at(value: Any, zone: Any) -> Optional[datetime]:
 
 async def ahead(db, collection: str, barn_id: str, query: Dict[str, Any], field: str, now: datetime,
                 limit: Optional[int] = None) -> Tuple[List[Any], List[Any]]:
-    """The rows of ``query`` starting after ``now`` (their ``_id``s), and those whose start can't be read."""
-    from core.barn_clock import barn_zone
-    zone = await barn_zone(db, barn_id)
+    """The rows of ``query`` starting after ``now`` (their ``_id``s), and those whose start can't be read. With the barn's
+    time zone unreadable, every row is unreadable: none is judged in a zone the barn didn't set."""
+    zone = await barn_zone_or_none(db, barn_id)
     later, unreadable = [], []
     for row in await db[collection].find(query, {"_id": 1, field: 1}).to_list(limit):
+        if zone is None:
+            unreadable.append(row["_id"])
+            continue
         start = starts_at(row.get(field), zone)
         if start is None:
             unreadable.append(row["_id"])
