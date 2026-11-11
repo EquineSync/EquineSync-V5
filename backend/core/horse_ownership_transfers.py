@@ -265,7 +265,7 @@ def compile_ownership_plan(*, receipt_key, fingerprint, context, base_version,
             raise OwnershipHeld("snapshot_binding_required")
         categories = transfer.get("categories")
         if type(categories) is not list or not categories or any(
-                type(item) is not str or item not in {"identity_public", "ownership_record", "care_summary"}
+                type(item) is not str or item not in {"identity_public", "ownership_record", "care_summary", "health_documents"}
                 for item in categories):
             raise OwnershipHeld("invalid_transfer_categories")
         _token(transfer.get("policy_version"))

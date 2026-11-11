@@ -158,7 +158,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 metadata={"horse_id": horse_id, "kind": row.get("kind"), "viewer": viewer},
             )
             return Response(content,media_type=metadata["type"],headers={"Cache-Control":"no-store, private","Content-Disposition":"attachment; filename*=UTF-8''"+quote(metadata["name"])})
-        result = hdocs.read_url(row)
+        result = await hdocs.read_url_view(db, horse, row)
         await audit.record(
             action="horse.document.read", user=user, request=request, barn_id=row.get("barn_id"),
             resource_type="horse_document", resource_id=document_id,
@@ -176,7 +176,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if row.get('storage_provider')!='protected_recovery':
             # FF-31-R006: a storage-backed share hands out a signed link anyone holding it can use until it expires,
             # so it is audited like the protected share below.
-            result=hdocs.read_url(row)
+            result=await hdocs.read_url_view(db, horse, row)
             await audit.record(action='horse.document.share',user=user,request=request,barn_id=row.get('barn_id'),resource_type='horse_document',resource_id=document_id,metadata={'horse_id':horse_id,'viewer':viewer,'link':'signed_storage_url','ttl_minutes':result.get('ttl_minutes')})
             return result
         if row.get('status') not in {hdocs.STATUS_UPLOADED,hdocs.STATUS_DECLINED}:raise hdocs.HTTPException(409,'Document is not available for sharing')

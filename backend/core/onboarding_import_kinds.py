@@ -583,7 +583,7 @@ def _build_medication(row: Dict[str, str], ctx: ImportContext) -> RowResult:
         "horse_id": horse["id"],
         "name": name,
         "dosage": dosage,
-        "route": (row.get("route") or "oral").lower(),
+        "route": (row.get("route") or "").strip().lower() or None,   # C54: a blank cell stays blank, never "oral"
         "frequency": frequency,
         "start_date": row.get("start_date") or None,
         "end_date": row.get("end_date") or None,

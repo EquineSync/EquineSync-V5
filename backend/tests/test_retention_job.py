@@ -434,7 +434,7 @@ def test_a_dry_run_reports_the_same_counts_an_apply_then_carries_out(monkeypatch
 
     def counts(run):
         out = {}
-        for phase in ("soft_delete_recovery_expired", "legal_records_expired"):
+        for phase in ("soft_delete_recovery_expired", "legal_records_expired", "clinical_records_expired"):
             for name, stats in run["phases"][phase]["collections"].items():
                 out[name] = {k: stats[k] for k in ("candidates", "held", "purged", "objects_deleted")}
         accounts = run["phases"]["deleted_accounts"]
@@ -480,6 +480,108 @@ def test_the_hold_query_and_hold_for_hold_exactly_the_same_rows():
                 by_rule = retention.hold_for(row, collection, chosen) is not None
                 by_query = bool(clauses) and _matches(row, {"$or": clauses})
                 assert by_rule == by_query, (collection, chosen, row)
+
+
+# C59 (#1345): an archived dose record keeps its original and corrections for
+# the clinical seven years (FD-2026-09-20-01 D-V6), counted from archive.
+
+def _dose_rows(archived_days):
+    archived = (NOW - timedelta(days=archived_days)).isoformat()
+    return [
+        {"id": "mal-plan", "barn_id": "barn-1", "archived_at": archived, "data": {"status": "scheduled"}},
+        {"id": "mal-stamped", "barn_id": "barn-1", "archived_at": archived, "data": {"status": "administered"},
+         "recorded_by": "u-groom", "recorded_at": _ago(archived_days + 1), "archive_reason": "entered twice",
+         "corrections": [{"action": "archive", "reason": "entered twice"}]},
+        {"id": "mal-legacy", "barn_id": "barn-1", "archived_at": archived, "data": {"status": " Administered "}},
+        {"id": "mal-corrected-plan", "barn_id": "barn-1", "archived_at": archived, "data": {"status": "scheduled"},
+         "corrections": [{"action": "update", "reason": "set back to a plan"}]},
+        {"id": "mal-missed", "barn_id": "barn-1", "archived_at": archived, "data": {"status": "MISSED"}},
+    ]
+
+
+def test_an_archived_dose_record_outlives_the_thirty_day_window_but_an_archived_plan_does_not(monkeypatch, storage):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.seed("medication_administration_logs", _dose_rows(archived_days=40))
+    run = _run(db, apply=True, actor=SUPER)
+    soft = run["phases"]["soft_delete_recovery_expired"]["collections"]["medication_administration_logs"]
+    assert soft["purged"] == 1
+    clinical = run["phases"]["clinical_records_expired"]["collections"]["medication_administration_logs"]
+    assert clinical["candidates"] == 0 and clinical["purged"] == 0
+    assert _ids(db, "medication_administration_logs") == ["mal-corrected-plan", "mal-legacy", "mal-missed", "mal-stamped"]
+    kept = next(r for r in db.medication_administration_logs.rows if r["id"] == "mal-stamped")
+    assert kept["corrections"] and kept["archive_reason"] == "entered twice"  # the original and its corrections
+
+
+def test_an_archived_dose_record_goes_seven_years_after_archive_not_after_it_was_recorded(monkeypatch, storage):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.seed("medication_administration_logs", [
+        *_dose_rows(archived_days=8 * 365),
+        # Recorded nine years ago, archived six years ago: still inside its seven years.
+        {"id": "mal-late-archive", "barn_id": "barn-1", "archived_at": _ago(6 * 365), "data": {"status": "held"},
+         "recorded_by": "u-groom", "recorded_at": _ago(9 * 365)},
+        # A dose never archived is never selected, however old.
+        {"id": "mal-live", "barn_id": "barn-1", "data": {"status": "administered"}, "recorded_at": _ago(10 * 365)},
+    ])
+    dry = _run(db, apply=False)
+    applied = _run(db, apply=True, actor=SUPER)
+    for run in (dry, applied):
+        clinical = run["phases"]["clinical_records_expired"]
+        assert clinical["cutoff"] == (NOW - timedelta(days=retention.CLINICAL_RECORD_RETENTION_DAYS)).isoformat()
+        assert clinical["collections"]["medication_administration_logs"]["purged"] == 4
+    assert _ids(db, "medication_administration_logs") == ["mal-late-archive", "mal-live"]
+    assert applied["totals"]["purged"] == 5  # four clinical, plus the plan in the soft-delete pass
+
+
+def test_a_legal_hold_keeps_an_expired_dose_record(monkeypatch, storage):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.seed("medication_administration_logs", _dose_rows(archived_days=8 * 365))
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-50", reason="Vet dispute",
+                                           scope={"record_id": "mal-stamped"}, placed_by=PLATFORM))
+    run = _run(db, apply=True, actor=SUPER)
+    clinical = run["phases"]["clinical_records_expired"]["collections"]["medication_administration_logs"]
+    assert clinical["held"] == 1 and clinical["purged"] == 3
+    assert "mal-stamped" in _ids(db, "medication_administration_logs")
+
+
+def test_the_policy_names_the_clinical_class_and_its_period():
+    policy = retention.policy()
+    assert policy["clinical_record_retention_days"] == 7 * 365 + 2
+    assert policy["clinical_record_collections"] == {"medication_administration_logs": "archived_at"}
+    assert "medication_administration_logs" in retention.SOFT_DELETE_COLLECTIONS  # plans still go after 30 days
+
+
+def test_the_dose_record_test_keeps_every_row_the_route_calls_a_dose():
+    """retention.DOSE_RECORD_QUERY covers routes/backlog.py _was_dose_record, and equals it on written shapes."""
+    from test_community_help import _matches
+    from routes.backlog import MEDICATION_LOG_MODULE, _was_dose_record
+
+    cases = [
+        {"data": {"status": s}} for s in ("scheduled", "administered", "Administered", " held ", "MISSED", "", None)
+    ] + [
+        {"data": {"status": "scheduled"}, "recorded_by": "u-1"},
+        {"data": {"status": "scheduled"}, "recorded_at": "2026-11-01T00:00:00+00:00"},
+        {"data": {"status": "scheduled"}, "corrections": [{"reason": "x"}]},
+        {"data": {"status": "scheduled"}, "corrections": []},
+        {"data": {"status": "scheduled"}, "corrections": None},
+        # Python's strip() removes Unicode whitespace, so these are doses to the route too.
+        {"data": {"status": "\xa0held"}}, {"data": {"status": "missed\u3000"}}, {"data": {"status": "\x85held"}},
+        {"data": {"status": "scheduled"}, "recorded_by": None, "recorded_at": None},
+        {"data": {"status": "scheduled"}, "recorded_by": ""},
+        {"data": {}},
+        {},
+    ]
+    for row in cases:
+        dose = _was_dose_record(MEDICATION_LOG_MODULE, row)
+        if dose:  # never purge a dose at thirty days, whatever the stamp's shape
+            assert _matches(row, retention.DOSE_RECORD_QUERY), row
+    # The shapes the server writes agree exactly: a plan carries none of the stamps.
+    for row in ({"data": {"status": "scheduled"}}, {"data": {"status": "administered"}},
+                {"data": {"status": "scheduled"}, "recorded_by": "u-1", "recorded_at": "2026-11-01T00:00:00+00:00"},
+                {"data": {"status": "scheduled"}, "corrections": [{"reason": "x"}]}):
+        assert _matches(row, retention.DOSE_RECORD_QUERY) == _was_dose_record(MEDICATION_LOG_MODULE, row), row
 
 
 def test_the_candidate_projection_reads_the_fields_an_audit_hold_matches():
@@ -613,3 +715,82 @@ def test_register_cutover_plan_and_rf14_point_to_the_built_job():
 def _p01e_audit_store(monkeypatch):
     from audit_test_support import fake_audit_store
     fake_audit_store(monkeypatch)
+
+
+def test_the_dose_status_pattern_strips_exactly_what_python_strips():
+    """Mongo's PCRE \\s is ASCII-only; the pattern names every character str.strip() removes."""
+    import re as _re
+    for code in range(0x110000):
+        ch = chr(code)
+        if ch.isspace():
+            assert _re.fullmatch(retention._STRIP_WHITESPACE, ch * 2), hex(code)
+    assert "\\s" not in retention.DOSE_STATUS_PATTERN
+
+
+# FF-31-R011: a purge never counts the local stub's pretend delete as a real one.
+
+def _stub_store(monkeypatch):
+    import storage as _storage
+    stub = _storage.LocalDevStorage()
+    monkeypatch.setattr("storage.get_provider", lambda: stub)
+    return stub
+
+
+@pytest.mark.parametrize("env", [{"STORAGE_PROVIDER": "r2"}, {"STORAGE_PROVIDER": "s3"},
+                                 {"STORAGE_PROVIDER": "s3_compatible"},
+                                 {"APP_ENV": "production"}, {"APP_ENV": "prod"}, {"APP_ENV": "staging"}])
+def test_with_apply_on_and_the_stub_standing_in_no_row_is_purged_and_a_failure_is_counted(monkeypatch, env):
+    _stub_store(monkeypatch)
+    monkeypatch.delenv("STORAGE_PROVIDER", raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    for run in (_run(db, apply=False), _run(db, apply=True, actor=SUPER)):
+        docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["health_documents"]
+        assert (docs["purged"], docs["objects_deleted"], docs["object_failures"]) == (0, 0, 1)
+    assert "hd-old" in _ids(db, "health_documents")
+    # A row with no object is not at risk and still goes.
+    assert "ou-old" not in _ids(db, "owner_updates")
+
+
+@pytest.mark.parametrize("app_env", ["production", "staging"])
+def test_a_configured_real_store_in_a_deployed_environment_still_purges(monkeypatch, storage, app_env):
+    monkeypatch.setenv("STORAGE_PROVIDER", "r2")
+    monkeypatch.setenv("APP_ENV", app_env)
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    run = _run(db, apply=True, actor=SUPER)
+    docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["health_documents"]
+    assert (docs["purged"], docs["objects_deleted"], docs["object_failures"]) == (1, 1, 0)
+    assert "hd-old" not in _ids(db, "health_documents") and storage.deleted == ["barn-1/doc/old.pdf"]
+
+
+def test_plain_local_development_on_the_stub_still_purges(monkeypatch):
+    _stub_store(monkeypatch)
+    monkeypatch.delenv("STORAGE_PROVIDER", raising=False)
+    monkeypatch.setenv("APP_ENV", "development")
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    run = _run(db, apply=True, actor=SUPER)
+    docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["health_documents"]
+    assert (docs["purged"], docs["objects_deleted"], docs["object_failures"]) == (1, 1, 0)
+
+
+@pytest.mark.parametrize("collection,field", [("provider_documents", "provider_user_id"),
+                                              ("horse_documents", "archived_by"),
+                                              ("health_documents", "uploader_user_id")])
+def test_a_user_hold_covers_a_providers_documents_an_uploaders_files_and_what_they_archived(monkeypatch, storage,
+                                                                                           collection, field):
+    _capture_audit(monkeypatch)
+    db = _DB()
+    db.seed(collection, [{"id": "doc-held", "barn_id": "barn-1", field: "u-held", "archived_at": _ago(40),
+                          "storage_key": "barn-1/doc/held.pdf"},
+                         {"id": "doc-free", "barn_id": "barn-1", field: "u-other", "archived_at": _ago(40),
+                          "storage_key": "barn-1/doc/free.pdf"}])
+    asyncio.run(retention.place_legal_hold(db, reference="Notice 2026-60", reason="Provider dispute",
+                                           scope={"user_id": "u-held"}, placed_by=PLATFORM))
+    run = _run(db, apply=True, actor=SUPER)
+    stats = run["phases"]["soft_delete_recovery_expired"]["collections"][collection]
+    assert stats["held"] == 1 and stats["purged"] == 1
+    assert _ids(db, collection) == ["doc-held"] and storage.deleted == ["barn-1/doc/free.pdf"]

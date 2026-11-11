@@ -508,11 +508,42 @@ def is_own_row(row: Dict[str, Any]) -> bool:
 _OWN_QUERY = {"kind": {"$ne": "chargeback"}, "$or": [{"source": {"$in": list(OWN_SOURCES)}}, {"source": None}]}
 
 
+# What an owner who is not the invoice's own owner reads of a case (C98 co-owner view, lead 11 Nov 2026): that it
+# exists, its status, kind (the reason category), amounts and outcome; never the payer's own words or attachments
+# (summary, evidence notes and links, answers, responses, events, the outcome's explanation, a correction's note and
+# the payer's reason for rejecting it, and every person's id). Someone who raised
+# it, pays it now, answers it, or is the invoice's owner reads the whole case, as before.
+SHARED_OWNER_FIELDS = ("id", "kind", "status", "version", "source", "barn_id", "horse_id", "invoice_id", "visit_id",
+                       "respondent_name", "disputed_amount", "protective_hold", "created_at", "closed_at")
+SHARED_OWNER_LINE_FIELDS = ("index", "description", "line_amount", "disputed_amount")
+SHARED_OWNER_OUTCOME_FIELDS = ("state", "resolution", "obligation_treatment", "amount", "at")
+SHARED_OWNER_TREATMENT_FIELDS = ("state", "kind", "confirmed_at")   # never the correction notes or their history
+
+
+def for_reader(row: Dict[str, Any], party: Optional[str], uid: Optional[str]) -> Dict[str, Any]:
+    """The case as this reader may see it. Only an "owner" reader who is not the invoice's owner (an owner who may
+    choose that invoice's payer, under co_owner_payers) gets the shared view; everyone else gets the row."""
+    if party != "owner" or (uid and uid in (row.get("opened_by"), row.get("invoice_owner_id"))):
+        return row   # an owner who raised it (invoice_owner_id is None then) or the invoice's owner: the whole case
+    out = {k: row[k] for k in SHARED_OWNER_FIELDS if k in row}
+    out["lines"] = [{k: line[k] for k in SHARED_OWNER_LINE_FIELDS if k in line}
+                    for line in row.get("lines") or [] if isinstance(line, dict)]
+    outcome = row.get("outcome")
+    out["outcome"] = {k: outcome[k] for k in SHARED_OWNER_OUTCOME_FIELDS if k in outcome} \
+        if isinstance(outcome, dict) else None
+    treatment = row.get("treatment")
+    out["treatment"] = {k: treatment[k] for k in SHARED_OWNER_TREATMENT_FIELDS if k in treatment} \
+        if isinstance(treatment, dict) else None
+    out["details_withheld"] = True
+    return out
+
+
 async def get(db, user, case_id: str) -> Dict[str, Any]:
     row = await db[COLLECTION].find_one({"id": case_id}, {"_id": 0})
-    if not row or not is_own_row(row) or not await _party_now(db, row, user):
+    party = await _party_now(db, row, user) if row and is_own_row(row) else None
+    if not party:
         raise HTTPException(404, "Case not found")
-    return row
+    return for_reader(row, party, user.get("id"))
 
 
 async def mine(db, user, *, limit: int = 100, before: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -546,8 +577,11 @@ async def mine(db, user, *, limit: int = 100, before: Optional[str] = None) -> L
                                               {"created_at": after["created_at"], "id": {"$lt": after["id"]}}]}]}
         rows = await db[COLLECTION].find(query, {"_id": 0}).sort([("created_at", -1), ("id", -1)]) \
             .to_list(size * 3)
-        visible += [row for row in rows if _party_given(row, uid, access.get(row.get("invoice_id")),
-                                                        designation_on=on and row.get("source") == "provider_invoice")]
+        for row in rows:
+            party = _party_given(row, uid, access.get(row.get("invoice_id")),
+                                 designation_on=on and row.get("source") == "provider_invoice")
+            if party:
+                visible.append(for_reader(row, party, uid))
         if len(visible) >= size or len(rows) < size * 3 or not rows[-1].get("created_at"):
             break
         after = rows[-1]

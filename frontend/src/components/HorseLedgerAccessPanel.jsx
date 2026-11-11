@@ -92,6 +92,11 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const [saving, setSaving] = useState(false);
   const [revokeFor, setRevokeFor] = useState(null);
   const [revokeReason, setRevokeReason] = useState("");
+  // Providers 5a: the owner side moves a provider's end date later, in place (the grant's can_extend says when).
+  const [extendFor, setExtendFor] = useState(null);
+  const [extendTo, setExtendTo] = useState("");
+  // The lead (11 Nov 2026): the person extending confirms what the review showed for this grant, with the new end.
+  const [extendReview, setExtendReview] = useState(null);
   const [openHistory, setOpenHistory] = useState(null);
   const [showRemoval, setShowRemoval] = useState(false);
   const [removal, setRemoval] = useState({ target_user_id: "", reason: "", successor_user_id: "" });
@@ -116,8 +121,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const [listing, setListingDraft] = useState("");
   // Someone who only reads this list has no draft to keep, so the recovery check never runs for them and can't show as a fault.
   const editor = useCareEditor({ name: "access_ledger", subjectId: horseId, enabled: data?.people_shown === true,
-    form: { grant: form, revokeFor, revokeReason, removal, approveFor, successor, listing },
-    setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
+    form: { grant: form, revokeFor, revokeReason, extendFor, extendTo, removal, approveFor, successor, listing },
+    setForm: saved => { setForm({ ...EMPTY_GRANT, ...(saved.grant || {}) }); setRevokeFor(saved.revokeFor || null); setRevokeReason(saved.revokeReason || ""); setExtendFor(saved.extendFor || null); setExtendTo(saved.extendTo || ""); setRemoval(saved.removal || { target_user_id: "", reason: "", successor_user_id: "" }); setApproveFor(saved.approveFor || null); setSuccessor(saved.successor || ""); setListingDraft(saved.listing || ""); setShowRemoval(Boolean(saved.removal?.reason)); },
     label: "Horse ledger access", onRestore: () => setShowForm(true), onSuccess: () => load(), onLock: () => { setData(null); setForbidden(true); } });
   const read = editor.read;
   const load = useCallback(() => {
@@ -162,6 +167,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   const canRevoke = (grant) => peopleShown && (OVERSIGHT_ROLES.has(viewerRole) || grant.granted_by_user_id === user?.id);
   const items = data.items || [];
   const live = items.filter((g) => g.status === "active" || g.status === "pending");
+  // The lead, 10 Nov 2026: access held after the horse changed owners, and why it waits.
+  const held = items.filter((g) => g.status === "held_for_new_owner_review");
   const past = items.filter((g) => g.status === "revoked" || g.status === "expired");
   const removals = data.custodian_removals || [];
   const openRemovals = removals.filter((r) => r.status === "pending_owner_approval" || r.status === "blocked_account_standing" || r.status === "approving");
@@ -243,6 +250,27 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     if (ok) { setRevokeFor(null); setRevokeReason(""); }
   };
 
+  const reviewExtend = async (grant) => {
+    if (!extendTo) { toast.error("Choose the new end date."); return; }
+    try {
+      const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/ledger-access/${encodeURIComponent(grant.id)}/extension`,
+        { ...editor.requestConfig, params: { ends_at: endOfDayIso(extendTo) } });
+      setExtendReview(data);
+    } catch (error) {
+      toast.error(detailText(error?.response?.data?.detail, "That extension can't be shown. Try again."));
+    }
+  };
+  const submitExtend = async (grant) => {
+    if (!extendReview) return;
+    const ok = await run(() => editor.execute("extend", { grant_id: grant.id, ends_at: extendReview.ends_at, confirmed: true }),
+      `Access extended until ${fmtDate(extendReview.ends_at)}. Nothing else about it changed.`);
+    if (ok) { setExtendFor(null); setExtendTo(""); setExtendReview(null); }
+  };
+  // The day after the current end date, as a date input wants it: the new end must be later.
+  // In the owner's own day, as the end was chosen (endOfDayIso) and as fmtDate shows it: never UTC's day.
+  const dayAfter = (iso) => { const d = new Date(iso); d.setDate(d.getDate() + 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+
   const setListing = (state) => run(() => editor.execute("listing", { state }), `Listing: ${LISTING_LABEL[state] || state}.`);
 
   const submitRemoval = async (e) => {
@@ -309,6 +337,11 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
           {peopleShown && <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => setOpenHistory(openHistory === grant.id ? null : grant.id)} data-testid={`ledger-grant-history-${grant.id}`}>
             history
           </button>}
+          {showActions && grant.can_extend && (
+            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setExtendFor(grant.id); setExtendTo(""); setExtendReview(null); }} data-testid={`ledger-grant-extend-${grant.id}`}>
+              extend
+            </button>
+          )}
           {showActions && canRevoke(grant) && (
             <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setRevokeFor(grant.id); setRevokeReason(""); }} data-testid={`ledger-grant-revoke-${grant.id}`}>
               end access
@@ -319,9 +352,28 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       {openHistory === grant.id && (
         <ul className={`mt-3 space-y-1 text-[12px] ${muted}`}>
           {(grant.history || []).map((h, i) => (
-            <li key={i}>{fmtDate(h.at)} · {h.event}{h.reason ? ` · ${h.reason}` : ""}{h.via ? ` · via ${h.via}` : ""}</li>
+            <li key={i}>{fmtDate(h.at)} · {h.event}{h.event === "extended" && h.previous_ends_at ? ` · from ${fmtDate(h.previous_ends_at)} to ${fmtDate(h.ends_at)}${h.confirmed ? ", confirmed by the person extending" : ""}` : ""}{h.reason ? ` · ${h.reason}` : ""}{h.via ? ` · via ${h.via}` : ""}</li>
           ))}
         </ul>
+      )}
+      {extendFor === grant.id && (
+        <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2" data-testid={`ledger-extend-form-${grant.id}`}>
+          <label className={`text-[12px] ${muted}`} htmlFor={`ledger-extend-to-${grant.id}`}>New end date (now {fmtDate(grant.ends_at)})</label>
+          <input id={`ledger-extend-to-${grant.id}`} disabled={editor.busy || editor.pending || editor.locked} type="date" min={dayAfter(grant.ends_at)} value={extendTo} onChange={(e) => { setExtendTo(e.target.value); setExtendReview(null); }} className={input} data-testid="ledger-extend-to" />
+          {!extendReview && <button type="button" disabled={saving || editor.disabled} onClick={() => reviewExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-review">Review the extension</button>}
+          <button type="button" onClick={() => editor.guardLeave(() => { setExtendFor(null); setExtendReview(null); })} className={`${button} ${muted}`}>Cancel</button>
+        </div>
+      )}
+      {extendFor === grant.id && extendReview && (
+        <div className={`mt-2 space-y-2 text-[12.5px]`} data-testid={`ledger-extend-review-${grant.id}`}>
+          <div className={text}>{extendReview.category_label}{extendReview.purpose ? ` · for: ${extendReview.purpose}` : ""}</div>
+          <div className={muted} data-testid="ledger-extend-review-dates">Ends {fmtDate(extendReview.ends_at)} instead of {fmtDate(extendReview.previous_ends_at)}. What they see doesn't change; they keep seeing it for longer.</div>
+          <div className={muted}>{extendReview.redacted_fields?.length ? `Still hidden from them: ${extendReview.redacted_fields.map(nice).join(", ")}.` : "Nothing hidden."}</div>
+          <ul className={`${muted} list-disc pl-5`} data-testid="ledger-extend-review-limitations">
+            {(extendReview.limitations || []).map((l) => <li key={l}>{l}</li>)}
+          </ul>
+          <button type="button" disabled={saving || editor.disabled} onClick={() => submitExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-confirm">Confirm and extend</button>
+        </div>
       )}
       {revokeFor === grant.id && (
         <div className="mt-3 flex flex-col sm:flex-row gap-2">
@@ -497,11 +549,21 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
         </form>
       )}
 
-      {live.length === 0 && past.length === 0 ? (
+      {live.length === 0 && past.length === 0 && held.length === 0 ? (
         <div className={`text-[13px] ${muted}`} data-testid="ledger-grants-empty">No ledger access granted on this horse.</div>
       ) : (
         <>
           {live.length > 0 && <ul className="space-y-2">{live.map((g) => <React.Fragment key={g.id}>{GrantRow({ grant: g, showActions: true })}</React.Fragment>)}</ul>}
+          {held.length > 0 && (
+            <ul className="space-y-2" data-testid="held-grants">
+              {held.map((g) => (
+                <li key={g.id} className={`${rowFrame} text-[13px]`} data-testid={`held-grant-${g.id}`}>
+                  <span className={text}>{who(g)}</span>
+                  <span className={muted}> · on hold since the horse changed owners{g.held_waiting ? `, ${g.held_waiting}` : ""}.</span>
+                </li>
+              ))}
+            </ul>
+          )}
           {past.length > 0 && (
             <details className="mt-3">
               <summary className={`text-[12px] ${muted} cursor-pointer`}>Ended access ({past.length})</summary>
@@ -564,7 +626,9 @@ export function MyLedgerAccessCard({ className = "" }) {
         {items.map((g) => (
           <li key={g.id} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 rounded-lg border border-equine-hairline bg-equine-soft/55 p-3 text-[13px]" data-testid={`my-ledger-grant-${g.id}`}>
             <span className="text-equine-ink">{g.horse?.name || g.horse_id} · {g.category_label}</span>
-            <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>
+            {g.held_note
+              ? <span className="text-equine-inkMuted" role="status" data-testid={`my-ledger-grant-held-${g.id}`}>{g.held_note}</span>
+              : <InAppLink to={`/horses/${encodeURIComponent(g.horse_id)}/ledger-view?grant_id=${encodeURIComponent(g.id)}`} className="text-equine-inkMuted underline">open ledger view</InAppLink>}
           </li>
         ))}
       </ul>

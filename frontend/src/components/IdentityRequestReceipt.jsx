@@ -53,6 +53,7 @@ export default function IdentityRequestReceipt({ row, highlight = false }) {
       </p>
       {!limited && row.decision_note && <p><span className="text-equine-inkMuted">Explanation: </span>{row.decision_note}</p>}
       <NotNotified row={row} />
+      {row.status === "pending" && row.last_reminded_at && <p className="text-equine-inkMuted" data-testid={`identity-receipt-reminded-${row.id}`}>The barn reminded the owner {fmtDate(row.last_reminded_at)}.</p>}
       {row.status === "pending" && row.notification?.via === "profile_manager" && <p className="text-equine-inkMuted" data-testid={`identity-receipt-via-${row.id}`}>The owner can't be reached in EquineSync, so whoever manages the horse's profile at the barn decides.</p>}
       <p className="text-equine-inkMuted">Asked {fmtDate(row.created_at)} · Request {row.id}</p>
       {limited && <p className="text-equine-inkMuted" data-testid={`identity-receipt-limited-${row.id}`}>You can no longer open this horse, so this shows only your own request and its outcome.</p>}

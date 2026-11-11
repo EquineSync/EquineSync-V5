@@ -652,10 +652,15 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         # Founder answer 18: while the owner on file can't be reached, the profile's manager decides others' requests.
         # Who may decide depends on who asked (nobody decides their own), so each request says so for this reader.
         decides = not acting and await requests.decides_for_unreachable_owner(db, user, horse)
-        pending = await requests.pending_for(db, horse, user_id=None if sees_all or decides else user.get("id"))
+        # Answer 18 part A: whoever manages the profile also sees the requests waiting for a reachable owner, to remind
+        # (pending ones only; the closed ones keep their readers).
+        watches = not acting and await requests.watches_for_owner(db, user, horse)
+        pending = await requests.pending_for(db, horse, user_id=None if sees_all or decides or watches else user.get("id"))
         for row in pending:
             row["can_decide"] = bool(acting) or (not acting and row.get("requester_user_id") != user.get("id")
                                                  and await requests.decides_for_unreachable_owner(db, user, horse, row))
+            # Answer 18 part A: with an owner who can be reached, the profile's manager may remind them.
+            row["can_remind"] = not row["can_decide"] and await requests.may_remind(db, user, horse, row)
         view["requests"] = pending
         view["decides_for_owner"] = not acting and (decides or any(r["can_decide"] for r in pending))
         # Founder 14b: Identity/Passport > Change requests keeps the decided ones too, for the same readers.
@@ -866,6 +871,37 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if (row.get("notification") or {}).get("state") == requests.NOTIFIED:
             return {"id": request_id, "notification": row["notification"]}
         return {"id": request_id, "notification": await requests.notify_decider(db, row, horse, now=_iso(_now_utc()))}
+
+    @router.post("/horses/{horse_id}/identity/requests/{request_id}/remind")
+    async def remind_identity_request(horse_id: str, request_id: str, request: Request, user=Depends(get_current_user),
+                                      _active=Depends(enforce_active_facility)):
+        """Founder answer 18, part A: the profile's manager reminds an owner who can be reached of a request waiting for
+        them. They don't decide it. At most once a day per request."""
+        from core import horse_identity_requests as requests
+        limited_trial.require_write_allowed(user)
+        horse, _ = await _identity_reader(user, horse_id)
+        row = await _pending_request(horse, request_id)
+        if not await requests.may_remind(db, user, horse, row):
+            raise HTTPException(403, {"code": "identity_request_remind_not_allowed",
+                                      "message": "Only whoever manages the horse's profile reminds its owner, and only "
+                                                 "while the owner can be reached."})
+        try:
+            done = await requests.remind_owner(db, row, horse, by=user, now=_iso(_now_utc()))
+        except requests.NoLongerPending:
+            raise HTTPException(409, {"code": "identity_request_not_pending",
+                                      "message": "This request has already been decided or withdrawn."})
+        except requests.NobodyToRemind:
+            raise HTTPException(409, {"code": "identity_request_nobody_to_remind",
+                                      "message": "Nobody on the owner's side could be reached with a reminder."})
+        except requests.RemindedRecently as recent:
+            raise HTTPException(409, {"code": "identity_request_reminded_recently",
+                                      "message": f"The owner was reminded recently. You can remind them again after "
+                                                 f"{recent.again_at[:16].replace('T', ' ')} UTC.",
+                                      "again_at": recent.again_at})
+        await audit.record(action="horse_identity.request_reminded", user=user, request=request,
+                           resource_type="horse_identity_request", resource_id=request_id,
+                           metadata={"horse_id": horse_id, "told": done["told"]}, _db=db)
+        return {"id": request_id, "reminded_at": done["reminded_at"], "told": len(done["told"])}
 
     @router.post("/horses/{horse_id}/identity/requests/{request_id}/withdraw")
     async def withdraw_identity_request(horse_id: str, request_id: str, user=Depends(get_current_user),
@@ -1125,6 +1161,28 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
                 return owner_id
         raise refused
 
+    async def _archive_and_hold(transfer: Dict[str, Any], before: Dict[str, Any], new_owner_id: str, now: str) -> None:
+        """What every accepted transfer does when the owner changes (routes/horse_transfers.py), through the same
+        helpers (the lead, 10 Nov 2026): the archive row, and the earlier owner's grants held for the new owner's
+        review (core/transfer_grant_review, which follows HLC_FEATURES=transfer_grant_review as the accept paths do).
+        A management transfer carries no categories, so its archive is the ids alone. The review reads this transfer
+        from horse_transfers; an owner record's linked account reviews, and until it is linked the grants wait held."""
+        from core import transfer_grant_review
+        from routes.horse_transfers import TRANSFER_ARCHIVE_COLLECTION, archive_document, build_export_snapshot
+        archive_id = f"hta_{transfer['id']}"
+        snapshot = await build_export_snapshot(db, {**transfer, "categories": []}, before)
+        await db[TRANSFER_ARCHIVE_COLLECTION].insert_one({"_id": archive_id, **archive_document(
+            archive_id=archive_id, transfer_id=transfer["id"], horse_id=transfer["horse_id"], created_at=now,
+            snapshot=snapshot)})
+        await db.horse_transfers.update_one({"id": transfer["id"]}, {"$set": {"archive_id": archive_id}})
+        if not before or before.get("owner_id") == new_owner_id:
+            return   # no change of owner: nothing of an earlier owner's to hold
+        # As the accept paths pass the new owner's account: an owner record's linked account, so their own grant is
+        # left alone and they are told what to review. An unlinked record keeps its id, which reaches no one.
+        reviewer = (await transfer_grant_review.new_owner_for(db, transfer["id"]))["user_id"] or new_owner_id
+        await transfer_grant_review.hold_prior_owner_grants(
+            db, horse=before, transfer_id=transfer["id"], new_owner_id=reviewer, issued_before=now)
+
     @router.post(
         "/horses/{horse_id}/transfer",
         dependencies=[Depends(require_capability("barn:manage", get_current_user))],
@@ -1148,6 +1206,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         to_owner_id = await _require_transfer_owner(body.to_owner_id, status, user)
         await refuse_naming_a_minor(db, to_owner_id, user.get("barn_id"))
         now = _iso(_now_utc())
+        # The horse as it was, for the hold of its earlier owner's grants (a completed transfer, below).
+        before = await db.horses.find_one(horse_read_filter(user, {"id": horse_id}), {"_id": 0}) or {}
         transfer = {
             "id": new_id(),
             "horse_id": horse_id,
@@ -1177,6 +1237,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id, requir
         if status == "completed":
             from core.horse_scope import take_off_the_list
             await take_off_the_list(db, horse_id, to_owner_id)
+            await _archive_and_hold(transfer, before, to_owner_id, now)
         await _record_lifecycle_event(user, {
             "horse_id": horse_id,
             "event_type": f"horse.transfer_{status}",

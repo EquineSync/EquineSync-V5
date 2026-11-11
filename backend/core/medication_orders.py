@@ -4,8 +4,11 @@ POST /api/medications calls it, and so does an accepted provider recommendation 
 the order goes through Care's own rules and no dose is ever recorded here. A dose is a separate write
 (POST /api/medication-logs) that this module never makes.
 
-A recommendation passes ``source``. The order stores it, and a unique partial index on (source.kind, source.id) means
-a retry returns the order already made instead of making a second one.
+A recommendation passes ``source``. The order stores its kind and id only, and a unique partial index on (source.kind,
+source.id) means a retry returns the order already made instead of making a second one. The source names its provider
+so a malformed call is caught here, but the provider's account id is never stored: owners and barn staff read these
+rows whole, and a decider never reads a provider's account id (4b; lead's ruling, 11 Nov 2026). The recommendation
+that source.id names already records who made it.
 """
 from __future__ import annotations
 
@@ -36,7 +39,7 @@ class MedicationIn(BaseModel):
     horse_id: str
     name: str
     dosage: str
-    route: Optional[str] = "oral"
+    route: Optional[str] = None   # founder C54 (3 Nov 2026): optional, and never filled in for the person
     frequency: str
     start_date: Optional[str] = None
     end_date: Optional[str] = None
@@ -84,7 +87,7 @@ def _checked_source(source: Optional[Dict[str, Any]]) -> Optional[Dict[str, str]
     if kind not in SOURCE_KINDS or not isinstance(source_id, str) or not source_id \
             or not isinstance(provider, str) or not provider:
         raise ValueError("medication order source needs a known kind, an id and a provider_user_id")
-    return {"kind": kind, "id": source_id, "provider_user_id": provider}
+    return {"kind": kind, "id": source_id}   # never the provider's account id: these rows are read whole
 
 
 async def ensure_source_index(db) -> None:
@@ -129,6 +132,7 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
         raise HTTPException(404, "Horse not found")
     doc = _order_body(horse_id, fields).model_dump()
     doc["dosage"] = validate_dosage(doc.get("dosage"))
+    doc["route"] = (doc.get("route") or "").strip() or None   # a blank route is no route, not an empty word
     if checked_source:
         await ensure_source_index(db)
         existing = await _existing_for(db, checked_source, horse_id, resolve_barn_id(actor))

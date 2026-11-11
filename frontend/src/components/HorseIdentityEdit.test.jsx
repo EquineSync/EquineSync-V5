@@ -197,3 +197,16 @@ test("founder answer 18: with the owner unreachable, the profile's manager decid
   expect(screen.queryByTestId('identity-accept-mine')).toBeNull();
   mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
 });
+
+test('the profile manager reminds a reachable owner, and the request says when (answer 18 part A)',async()=>{
+  mockActor={id:'maker',role:'trainer',barn_id:'barn'};
+  api.get.mockResolvedValue(asking({requests:[{...open,can_decide:false,can_remind:true}]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  fireEvent.click(await screen.findByTestId('identity-remind-r1'));
+  await waitFor(()=>expect(api.post).toHaveBeenCalledWith('/horses/h/identity/requests/r1/remind'));
+  expect(screen.queryByTestId('identity-accept-r1')).toBeNull();
+  api.get.mockResolvedValue(asking({requests:[{...open,can_decide:false,can_remind:true,last_reminded_at:'2026-11-10T04:00:00Z'}]}));
+  render(<HorseIdentityEdit horseId='h'/>);
+  expect(await screen.findByTestId('identity-reminded-r1')).toHaveTextContent(/^The owner was reminded .+\.$/);
+  mockActor={id:'owner',role:'horse_owner',barn_id:'barn'};
+});

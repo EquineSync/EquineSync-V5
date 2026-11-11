@@ -36,6 +36,7 @@ import OwnerDormantProvidersPanel from "../components/OwnerDormantProvidersPanel
 import OwnerHandoverPanel from "../components/OwnerHandoverPanel";
 import TrainingEnrollmentsPanel from "../components/TrainingEnrollmentsPanel";
 import OwnerProviderVisitsPanel from "../components/OwnerProviderVisitsPanel";
+import ProviderRecommendationsPanel from "../components/ProviderRecommendationsPanel";
 import OwnerCareDetails, { OwnerCareSection } from "../components/OwnerCareDetails";
 import CuratedTimeline from "../components/CuratedTimeline";
 import { ownerHorsePurpose } from "../lib/ownerHorsePurposes";
@@ -83,13 +84,15 @@ const TRANSFER_SAFE_CATEGORIES = [
   { value: "identity_public", label: "Public identity" },
   { value: "ownership_record", label: "Ownership record" },
   { value: "care_summary", label: "Care summary" },
+  // Founder 18c (FD11): health documents follow the horse; the transfer carries what they are and who filed them.
+  // "Horse documents" as the horse's Care section names them (Coggins, CVI, vaccinations): not the Health Documents page.
+  { value: "health_documents", label: "Horse documents" },
 ];
 
 const TRANSFER_BLOCKED_CATEGORIES = [
   "Daily checks",
   "Alerts",
   "Private team notes",
-  "Health documents",
   "Messages",
   "Invoices",
   "Provider data",
@@ -259,6 +262,7 @@ function OwnerCareLedgerBody({ horseId, purpose: requestedPurpose }) {
           Above the panels that load later, and a notice's link must land on it, not where it was a moment before. Only
           a handover or dormant-provider row above it, rare and read at the same moment, can move that landing. */}
       <OwnerProviderVisitsPanel horseId={horseId} />
+      <ProviderRecommendationsPanel key={horseId} horseId={horseId} side="owner" />
       {/* FF-13-R001 (D1): the horse's training programs; the owner side accepts or declines a proposal and may end one.
           Below the provider visits so it never moves their landing; hidden while programs are off. */}
       <section className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-4 mt-4 empty:hidden">

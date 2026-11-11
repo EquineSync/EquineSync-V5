@@ -350,6 +350,24 @@ def test_a_lesson_never_lands_on_a_horse_under_a_safety_stop(client, isolated_ap
     assert db.horse_merge_move_items.find_one({"state": "left"})["reason"] == "a safety stop is active on the kept horse"
 
 
+def test_a_training_sessions_substitute_horse_follows_the_merge_too(client, isolated_app_database):
+    # POST /training/{id}/substitute names the horse the session was really on; it follows the kept horse as a lesson's does.
+    db = isolated_app_database
+    _seed(db)
+    db.training.insert_many([
+        {"id": "stood_in", "barn_id": BARN, "horse_id": "h_other", "substitute_horse_id": "h_dup", "date": "2030-06-03"},
+        {"id": "swapped", "barn_id": BARN, "horse_id": "h_dup", "substitute_horse_id": "h_other", "date": "2030-06-03"},
+        {"id": "plain", "barn_id": BARN, "horse_id": "h_other", "date": "2030-06-03"}])
+    _finish(client, _merge(client).json()["run"]["id"])
+    stood_in, swapped = db.training.find_one({"id": "stood_in"}), db.training.find_one({"id": "swapped"})
+    assert (stood_in["horse_id"], stood_in["substitute_horse_id"]) == ("h_other", "h_main")
+    assert (swapped["horse_id"], swapped["substitute_horse_id"]) == ("h_main", "h_other")
+    assert db.training.find_one({"id": "plain"})["horse_id"] == "h_other"
+    paths = {row["row_id"]: [c["path"] for c in row["changes"]]
+             for row in db.horse_merge_move_items.find({"collection": "training", "state": "moved"})}
+    assert paths == {stood_in["_id"]: ["substitute_horse_id"], swapped["_id"]: ["horse_id"]}
+
+
 def test_the_clash_is_read_on_the_horse_the_lesson_will_really_use(client, isolated_app_database):
     db = isolated_app_database
     _seed(db)

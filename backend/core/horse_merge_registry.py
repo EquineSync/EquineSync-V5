@@ -37,7 +37,7 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "task_templates": ("work", ("linked_horse_ids", "feed_horse_id")),
     **{c: ("work", ("horse_id",)) for c in (
         "provider_visit_notes", "provider_visit_prep_lists", "provider_care_schedules", "provider_service_requests",
-        "service_requests", "training", "training_program_work", "training_owner_updates", "training_enrollments",
+        "service_requests", "training_program_work", "training_owner_updates", "training_enrollments",
         "planned_rides", "lesson_booking_requests", "service_opening_interests", "rider_assessments", "training_event_results",
         "community_help_alerts", "ai_barn_walk_care_proposals")},
     "provider_recommendations": ("work", ("horse_id",)),   # open ones only (MOVE_SCOPES); its key follows (KEYED_BY_HORSE)
@@ -45,6 +45,8 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "provider_visit_requests": ("work", ("horse_ids",)),
     "training_plans": ("work", ("data.horse_id",)),
     "lessons": ("work", ("horse_id", "substitute_horse_id", "actual_horse_id")),
+    # A substituted session names the horse it was ridden on (POST /training/{id}/substitute), as a lesson does.
+    "training": ("work", ("horse_id", "substitute_horse_id")),
     "lesson_horse_choices": ("work", ("horse_ids",)),
     "training_event_trips": ("work", ("load[].horse_id",)),
     "maintenance_issues": ("work", ("affected_horse_ids",)),
@@ -56,6 +58,10 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
 MOVE_SCOPES: Dict[str, Dict] = {
     "tasks": {"only": {"status": {"$nin": ["completed", "skipped", "cancelled"]}}},
     "lessons": {"only": {"completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}},
+    # A training session has no completion mark: one that started already took place (core/lease_exercise._took_place),
+    # so it is evidence and stays (C93). "ahead": only sessions starting after now, judged by this field in the barn's
+    # time zone (horse_merge_preview.starts_at); one whose time can't be read is left for a person (lead, 11 Nov 2026).
+    "training": {"only": {"cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}, "ahead": "date"},
     "feed_tasks": {"only": {"completed": {"$ne": True}}},
     "training_enrollments": {"only": {"live_key": "live"}},
     "recurring_orders": {"no_barn": True},
@@ -93,6 +99,8 @@ HOLDS: Dict[str, Dict] = {
     "horse_move_requests": {"message": "This profile has an open move", "barn": "source_barn_id", "open": {"status": {"$nin": ["completed", "declined", "cancelled"]}}},
     "horse_stays": {"message": "This profile has an open arrival or departure", "open": {"status": "open"}},
     "trainer_horse_grants": {"message": "A trainer holds a grant on this profile", "open": {"active": True}},
+    "training_secondary_grants": {"message": "A specialty or clinic trainer holds a permission on this profile",
+                                  "open": {"state": "active"}},
     "horse_health_review_grants": {"message": "The owner has granted health records review on this profile",
                                    "open": {"granted": True, "ended": {"$exists": False}}},
     "horse_provider_assignments": {"message": "A provider holds a grant on this profile", "open": {"status": "active"}},

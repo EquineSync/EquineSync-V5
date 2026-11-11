@@ -61,7 +61,7 @@ export default function useCareEditor({ name, subjectId, recordId = null, form, 
   const pendingId = editor.pendingAttempt?.request_id;
   const pendingAction = editor.pendingAttempt?.action;
   const noticePath = pendingId && pendingAction ? `${routePrefix}/editor-commands/care_editor_${name}/${encodeURIComponent(pendingAction)}/${encodeURIComponent(pendingId)}/local-notices` : null;
-  const eligibleNotices = ["access_lease", "access_ledger", "access_report"].includes(name) && ["create", "revoke", "terms", "request_removal", "approve_removal", "cancel_removal", "undo_removal"].includes(pendingAction);
+  const eligibleNotices = ["access_lease", "access_ledger", "access_report"].includes(name) && ["create", "revoke", "extend", "terms", "request_removal", "approve_removal", "cancel_removal", "undo_removal"].includes(pendingAction);
   useEffect(() => {
     setNoticeRepair(null);
     if (!eligibleNotices || !noticePath || editor.locked || editor.busy) return;

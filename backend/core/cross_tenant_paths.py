@@ -100,8 +100,10 @@ PATHS: Tuple[Dict[str, object], ...] = (
      "authority": "as provider_horse_reads, checked per horse when made (Providers Phase 4a; founder 14b, 20a-20c; "
                   "PROVIDER_FEATURES=provider_recommendations)",
      "fields": "the provider's own recommendations: kind, their text, medication fields, status (including combined "
-               "into their open one by a horse merge, with a notice) and the horse's name (never who on the owner or "
-               "barn side decided)",
+               "into their open one by a horse merge, with a notice), the horse's name, and a decline's explanation "
+               "in the decliner's own words (never who on the owner or barn side decided). Back the other way (4b): "
+               "the owner side and the horse's barn management read the provider's name, practice, kind, text and "
+               "medication fields on that horse, never the provider's account id",
      "purpose_recorded": "recommendation kind",
      "standing": APPROVED_MANAGED_SHARING},
     {"id": "provider_visit_prep", "modules": ("core/provider_visit_prep.py",),

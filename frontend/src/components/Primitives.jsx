@@ -56,7 +56,7 @@ export const Stat = ({ label, value, accent = "ivory", caption, testid, icon: Ic
 };
 
 // The jewel ladder (founder, 7 Nov): every label is a tinted pill in its own deep ink, and only urgency adds weight.
-// `urgent` is the one solid label, for something a person must act on now. `warning` adds an amber edge. The colours
+// `urgent` is the one solid label, for something a person must act on now. `warning` adds a plum edge. The colours
 // live in index.css, keyed on data-tone, and sit outside the brand colours by the founder's decision.
 // Only `urgent` carries an icon. The other tones mean different things on different screens (success is "done" on
 // one and "planned" on another), so a dot in their ink marks them rather than a picture that could contradict the words.

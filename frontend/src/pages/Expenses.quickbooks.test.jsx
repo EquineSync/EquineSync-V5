@@ -25,6 +25,12 @@ test("manual QuickBooks manifest separates issued invoice and recorded expense t
  expect(manifest).toHaveTextContent("Invoice · USD: $695.00");expect(manifest).toHaveTextContent("Expense · USD: $25.00");expect(manifest).toHaveTextContent("Expense · EUR: €30.00");
  expect(manifest).toHaveTextContent("no combined profit or payment total");expect(manifest).not.toHaveTextContent("$0.00 total");
 });
+test("the subtitle makes no profit or loss claim (FF-36-R005)", async()=>{
+ render(<MemoryRouter><Expenses /></MemoryRouter>);
+ const page=await screen.findByTestId("expenses-page");
+ expect(page).toHaveTextContent("Expense totals stay separate from invoices; no profit or loss is calculated.");
+ expect(page).not.toHaveTextContent(/profit\/loss reporting/i);
+});
 test("missing total is unavailable and cannot become zero", async()=>{
  api.post.mockResolvedValue({data:{status:"quickbooks_export_ready",filename:"synthetic.csv",row_count:1,columns:[],rows:[],totals:[{transaction_type:"Invoice",currency:"USD",amount_cents:null}]}});
  render(<MemoryRouter><Expenses /></MemoryRouter>);fireEvent.click(await screen.findByTestId("export-quickbooks"));
