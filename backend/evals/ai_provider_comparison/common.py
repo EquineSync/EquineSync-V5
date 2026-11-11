@@ -19,7 +19,7 @@ if str(BACKEND) not in sys.path:
     sys.path.insert(0, str(BACKEND))
 
 from services.ai_draft_extractor import (  # noqa: E402  (needs the path above)
-    draft_system_instruction,
+    draft_request_text,
     image_request_text,
     output_schema_hint,
 )
@@ -50,11 +50,10 @@ class Source:
         """Exactly the text block the extractor sends for this kind of source."""
         st, prompt = self.source_type, self.prompt
         if self.text is not None:
-            return (f"{draft_system_instruction()}\nTask: {prompt}\n"
-                    f"Required JSON shape: {output_schema_hint(st)}\nSource text:\n{self.text}")
+            return f"{draft_request_text(st, prompt)}\nSource text:\n{self.text}"
         if self.mime.startswith("image/"):
             return image_request_text(st, prompt)
-        return f"{draft_system_instruction()}\nTask: {prompt}\nRequired JSON shape: {output_schema_hint(st)}"
+        return draft_request_text(st, prompt)
 
     def schema(self, flat: bool = False) -> Dict[str, Any]:
         return schema_for(output_schema_hint(self.source_type), flat=flat)

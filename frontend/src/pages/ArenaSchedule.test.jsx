@@ -251,3 +251,68 @@ test("an older load answering last never replaces the newer rows", async () => {
   expect(screen.queryByText("Older title")).not.toBeInTheDocument();
 });
 
+
+test("bookings read, then a refresh that fails: the rows and their actions are gone, the reason is in words, and they return on the next read", async () => {
+  serve({ blocks: [BLOCK] });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  expect(await screen.findByRole("button", { name: "Archive" })).toBeEnabled();
+  // The editor's version may already be read again; the rows are not, so nothing is offered against them.
+  api.get.mockImplementation((url) => {
+    if (url === "/feature-modules/arena-schedule") {
+      return Promise.reject({ response: { status: 503, data: { detail: { code: "unavailable", message: "Bookings are briefly unavailable." } } } });
+    }
+    if (url === "/arena-schedule-share") return Promise.resolve({ data: { share: {}, blocks: [] } });
+    return Promise.resolve({ data: [] });
+  });
+  fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+  expect(await screen.findByText("Arena schedule unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Bookings are briefly unavailable.")).toBeInTheDocument();  // a structured reason, read for its words
+  expect(screen.getByTestId("arena-load-error")).toHaveTextContent("The bookings, and the actions on them, are hidden until the board loads. Use Refresh to try again.");
+  expect(screen.queryByText("Lesson block")).toBeNull();
+  for (const name of ["Archive", "Reserve", "Maintenance"]) expect(screen.queryByRole("button", { name })).toBeNull();
+  serve({ blocks: [BLOCK] });
+  fireEvent.click(screen.getByRole("button", { name: /Refresh/ }));
+  expect(await screen.findByRole("button", { name: "Archive" })).toBeEnabled();
+  expect(screen.queryByTestId("arena-load-error")).toBeNull();
+});
+
+test("an owner reading a board the barn hasn't published gets the server's reason, not a retry they can't use", async () => {
+  mockUser.role = "horse_owner";
+  api.get.mockImplementation((url) => url === "/arena-schedule-share"
+    ? Promise.reject({ response: { status: 403, data: { detail: "Arena schedule sharing is not enabled" } } })
+    : Promise.resolve({ data: [] }));
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  expect(await screen.findByText("Arena schedule sharing is not enabled")).toBeInTheDocument();
+  expect(screen.queryByTestId("arena-load-error")).toBeNull();
+});
+
+test("a refresh that fails leaves the older board marked not current, with sharing off until a read succeeds", async () => {
+  let bookings = () => Promise.resolve({ data: { records: [BLOCK] } });
+  api.get.mockImplementation((url) => {
+    if (url === "/onboarding/sources/arena-share") return Promise.resolve({ data: { data: { note: "" }, source_version: "s1" } });
+    if (url === "/arena-schedule-share") return Promise.resolve({ data: { share: { title: "Spring board", enabled: true }, blocks: [] } });
+    if (url === "/feature-modules/arena-schedule") return bookings();
+    return Promise.resolve({ data: [] });
+  });
+  render(<MemoryRouter><ArenaSchedule /></MemoryRouter>);
+  await waitFor(() => expect(screen.getByTestId("arena-publish")).toBeEnabled());
+  expect(screen.getByTestId("arena-pause")).toBeEnabled();
+  expect(screen.queryByTestId("arena-not-current")).toBeNull();
+
+  bookings = () => Promise.reject({ response: { status: 503, data: { detail: "Bookings are briefly unavailable." } } });
+  fireEvent.click(screen.getByTestId("arena-refresh"));
+  expect(await screen.findByTestId("arena-not-current")).toHaveTextContent("Not current: the board couldn't be refreshed.");
+  expect(screen.getByText("Spring board")).toBeInTheDocument();  // the older title, now marked
+  for (const id of ["arena-publish", "arena-pause"]) expect(screen.getByTestId(id)).toBeDisabled();
+  expect(screen.getByTestId("arena-share-note")).toBeEnabled();  // drafting the note goes on; only sharing waits
+
+  let answer;
+  bookings = () => new Promise((resolve) => { answer = resolve; });
+  fireEvent.click(screen.getByTestId("arena-refresh"));
+  await waitFor(() => expect(answer).toBeDefined());
+  expect(screen.getByTestId("arena-publish")).toBeDisabled();  // not back until the read has succeeded
+  await act(async () => { answer({ data: { records: [BLOCK] } }); });
+  await waitFor(() => expect(screen.getByTestId("arena-publish")).toBeEnabled());
+  expect(screen.getByTestId("arena-pause")).toBeEnabled();
+  expect(screen.queryByTestId("arena-not-current")).toBeNull();
+});

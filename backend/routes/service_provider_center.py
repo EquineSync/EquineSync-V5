@@ -143,6 +143,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             },
             "entitlements": entitlements,
             "handovers_enabled": provider_features.enabled("succession"),   # so the screens offer what's really there
+            **({"recommendations_enabled": True} if provider_features.enabled("provider_recommendations") else {}),
             "counts": {
                 "active_grants": len(grants),
                 "shared_horses": len(horses),
@@ -193,6 +194,9 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
             raise HTTPException(422, "category must be a known provider note type")
         horse = await require_provider_horse_access(db, user, body.horse_id)
         doc = body.model_dump()
+        from core import provider_visits as pv   # 14a: who made the note and their practice, as they were now
+        from core.authorship import author_snapshot
+        doc.update(await author_snapshot(db, user, org_name=await pv.practice_name(db, user)))
         doc.update({
             "id": new_id(),
             "provider_user_id": user.get("id"),
@@ -266,7 +270,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                             filters=body.filters, context=context)
         if fmt == rx.FORMAT_MANIFEST:
             content["filename"] = filename
-            content = JSONResponse(content=content)
+            content = JSONResponse(content=content, headers=dict(rx.NO_STORE))
         fresh = await check()
         await selection.bounded(audit.record(
             action="report_export.generated", user=fresh, request=request,
@@ -278,7 +282,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
         await check()
         if fmt == rx.FORMAT_MANIFEST:return content
         return Response(content=content, media_type=rx.CONTENT_TYPES[fmt],
-            headers={"Content-Disposition": f'attachment; filename="{filename}"',
+            headers={**rx.NO_STORE, "Content-Disposition": f'attachment; filename="{filename}"',
                      "X-EquineSync-Row-Count": str(row_count),
                      "X-EquineSync-Coverage": context["coverage_state"]})
 

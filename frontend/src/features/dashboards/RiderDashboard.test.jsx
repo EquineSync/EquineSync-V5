@@ -5,10 +5,16 @@ jest.mock("./PersonalDashboard", () => ({ __esModule: true, default: () => <div 
 jest.mock("../../components/TackSetupsCard", () => ({ SharedTackSetupsCard: () => null }));
 jest.mock("../../components/TackLoansCard", () => ({ __esModule: true, default: () => null }));
 jest.mock("../../components/MinorRiderLists", () => ({ __esModule: true, default: () => <div data-testid="minor-lists" /> }));
+jest.mock("../../components/LeasedHorseMedications", () => ({ __esModule: true, default: () => <div data-testid="leased-meds" /> }));
 import RiderDashboard from "./RiderDashboard";
 
 test("the rider's dashboard carries a minor's lists", () => {
   render(<RiderDashboard />);
   expect(screen.getByTestId("minor-lists")).toBeInTheDocument();
   expect(screen.getByTestId("personal")).toBeInTheDocument();
+});
+
+test("the rider's dashboard carries a lessee's medication lists (founder answer 11)", () => {
+  render(<RiderDashboard />);
+  expect(screen.getByTestId("leased-meds")).toBeInTheDocument();
 });

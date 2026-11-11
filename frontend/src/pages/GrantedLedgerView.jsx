@@ -6,17 +6,20 @@ import { useParams, useSearchParams } from "react-router-dom";
 import { api, fmtDate } from "../lib/api";
 import BackLink from "../components/BackLink";
 import UnavailableState from "../components/UnavailableState";
+import { visitBy } from "../lib/visitAttribution";
 
 // core/horse_ledger_grants.REDACTIONS: the only things a grantor may withhold.
 const REDACTION_LABELS = { owner_identity: "Owner identity", billing_identity: "Billing and insurance identity",
   emergency_contacts: "Emergency contacts" };
-// [heading, the view's rows, the key of its entry in view.sections]
+// [heading, the view's rows, the key of its entry in view.sections, shown only when the server sends it]
 const LISTS = [
   ["Medications", (v) => v.health?.medications, "medications"],
   ["Vet records", (v) => v.health?.vet_records, "vet_records"],
   ["Injuries", (v) => v.health?.injuries, "injuries"],
   ["Wellness checks", (v) => v.health?.wellness, "wellness"],
   ["Farrier history", (v) => v.farrier_history, "farrier_history"],
+  // Founder 14a: sent only with PROVIDER_FEATURES=visit_attribution on; without it there is no such section to show.
+  ["Provider visits", (v) => v.provider_visits, "provider_visits", true],
   ["Provider visit notes", (v) => v.provider_visit_notes, "provider_visit_notes"],
   ["Daily checks", (v) => v.daily_checks, "daily_checks"],
   ["Open alerts", (v) => v.alerts, "alerts"],
@@ -24,7 +27,7 @@ const LISTS = [
   ["Service providers", (v) => v.service_providers, "service_providers"],
 ];
 const TITLE_FIELDS = ["name", "title", "label", "item_name", "provider_name", "alert_type", "check_type", "service_type", "type", "category", "kind"];
-const DATE_FIELDS = ["date", "checked_at", "last_seen_at", "first_seen_at", "created_at", "start_date", "occurred_at",
+const DATE_FIELDS = ["date", "completed_at", "checked_at", "last_seen_at", "first_seen_at", "created_at", "start_date", "occurred_at",
   "last_service_date"];
 const DETAIL_FIELDS = ["severity", "brand", "size", "dosage", "frequency", "description", "notes", "summary", "status", "vet_name", "farrier_name"];
 // A wellness check's scores, which have no title of their own.
@@ -57,7 +60,9 @@ function Row({ row }) {
   const due = typeof row?.next_due_date === "string" && row.next_due_date ? `next due ${fmtDate(row.next_due_date)}` : null;
   const scores = SCORE_FIELDS.filter((f) => typeof row?.[f] === "number").map((f) => `${words(f)} ${row[f]}`);
   const details = [...DETAIL_FIELDS.filter((f) => typeof row?.[f] === "string" && row[f].trim() && words(row[f]) !== title)
-    .map((f) => words(row[f])), ...scores, ...(due ? [due] : [])];
+    .map((f) => words(row[f])), ...scores, ...(due ? [due] : []),
+    ...(row?.attribution && typeof row.follow_up_due === "string" && row.follow_up_due ? [`follow up by ${fmtDate(row.follow_up_due)}`] : []),
+    ...(row?.attribution ? [visitBy(row)] : [])];   // 14a: who made it and their practice, or "not recorded"
   return (
     <li className="py-2 border-b border-equine-hairline last:border-0">
       <div className="text-equine-ink">{title}{when ? <span className="text-equine-inkMuted"> · {fmtDate(when)}</span> : null}</div>
@@ -142,8 +147,9 @@ export default function GrantedLedgerView() {
       <Section title="Allergies" testid="ledger-view-allergies">
         {allergies.length ? <p className="text-[13px] text-equine-ink">{describe(allergies)}</p> : NONE}
       </Section>
-      {LISTS.map(([label, pick, key]) => {
+      {LISTS.map(([label, pick, key, onlyWhenSent]) => {
         const rows = pick(view || {});
+        if (onlyWhenSent && rows === undefined) return null;
         const section = view?.sections?.[key];
         return (
           <Section key={label} title={label} testid={testidOf(label)}>

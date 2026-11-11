@@ -34,7 +34,7 @@ import hashlib
 import json
 import re
 from datetime import date, datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Iterable, Any, Dict, List, Optional
 
 from fastapi import HTTPException
 
@@ -132,15 +132,24 @@ def view(row: Dict[str, Any]) -> Dict[str, Any]:
     return {**{k: row.get(k) for k in keep}, **public_facts(row), "shared_words": shared_words(row)}
 
 
-def shared_words(row: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+def shared_words(row: Dict[str, Any], *, current_owner_ids: Optional[Iterable[str]] = None) -> Optional[Dict[str, Any]]:
     """The provider's words the owner approved for this exact version, or None. The role, never the approver's
-    name: "Shared by the owner on {date}", or "the owner's guardian" when a guardian acted for a minor."""
+    name: "Shared by the owner on {date}", or "the owner's guardian" when a guardian acted for a minor.
+
+    FD11 (founder, 10 Nov 2026): released words follow the horse. Given the horse's current owners, words released
+    by someone who is no longer its owner, nor acting for one, say ``shared_by: "previous_owner"``. They never say
+    whether a guardian acted for a minor, so a buyer learns nothing about a minor on the seller's side."""
     shared = row.get("approved_words")
     if not isinstance(shared, dict) or shared.get("result_version") != row.get("result_version") or row.get("retracted"):
         return None
     words = {k: shared.get(k) for k in WORD_LIMITS if isinstance(shared.get(k), str) and shared.get(k)}
     if not words:
         return None
+    current = None if current_owner_ids is None else set(current_owner_ids)
+    if current is not None and not ({shared.get("approved_by"), shared.get("acting_for")} & current):
+        return {**{k: words.get(k) for k in WORD_LIMITS}, "shared_by": "previous_owner",
+                "approval_id": shared.get("approval_id"), "approved_at": shared.get("approved_at"),
+                "acting_for_minor": False}
     return {**{k: words.get(k) for k in WORD_LIMITS}, "shared_by": "owner", "approval_id": shared.get("approval_id"),
             "approved_at": shared.get("approved_at"), "acting_for_minor": bool(shared.get("acting_for"))}
 
@@ -181,6 +190,10 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
              "follow_up": _follow_up(follow_up),
              "completed_at": _instant(completed_at)}
     name = _text(provider.get("name") or "Provider", "provider.name", 160, required=True)
+    # 14a: the visit's own record of who made it and their practice, carried as it is (never re-read from today's
+    # profile). Absent for a visit made before 14a: the entry then has none either.
+    from core.authorship import AUTHOR_FIELDS   # at call time: harnesses stub core modules
+    author = {k: provider[k] for k in AUTHOR_FIELDS if k in provider}
     horse = await db.horses.find_one({"id": horse_id, "barn_id": barn_id}, {"_id": 0, "id": 1})
     if not horse:
         raise HTTPException(404, "Horse not found")
@@ -193,7 +206,7 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
         if prior is None:
             row = {"_id": key, "id": key, "barn_id": barn_id, "horse_id": horse_id, "visit_id": visit_id,
                    "result_version": result_version, **facts, "provider_user_id": str(provider["user_id"]),
-                   "provider_name": name, "fingerprint": fingerprint, "retracted": False, "previous_versions": [],
+                   "provider_name": name, **author, "fingerprint": fingerprint, "retracted": False, "previous_versions": [],
                    "source": {"system": "provider_visit", "source_id": visit_id,
                               "author_user_id": str(provider["user_id"])},
                    "recorded_at": now}
@@ -216,7 +229,7 @@ async def record_completed_visit(db, *, barn_id: str, visit_id: str, horse_id: s
         earlier = _earlier(prior)  # no free text carried forward, from this version or any before it
         moved = await db[COLLECTION].update_one(
             {"_id": key, "result_version": version},
-            {"$set": {**facts, "result_version": result_version, "provider_name": name, "fingerprint": fingerprint,
+            {"$set": {**facts, "result_version": result_version, "provider_name": name, **author, "fingerprint": fingerprint,
                       "provider_user_id": str(provider["user_id"]),
                       "source": {"system": "provider_visit", "source_id": visit_id,
                                  "author_user_id": str(provider["user_id"])},

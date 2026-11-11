@@ -2025,3 +2025,22 @@ def test_the_date_message_promises_naming_only_while_naming_is_on(client, isolat
     run(client)
     [told] = _named(db, VET, "provider_succession.handed_over")
     assert "ended on" in told["summary"] and "can still name" not in told["summary"]
+
+
+def test_the_successor_never_reads_who_made_the_predecessors_visits_or_their_practice(client, isolated_app_database,
+                                                                                      monkeypatch):
+    # Lead, 9 Nov 2026: nobody decided the successor reads the predecessor's practice (14a), and no screen does.
+    from core.authorship import AUTHOR_FIELDS
+    monkeypatch.setenv("PROVIDER_FEATURES", "succession,visit_attribution")
+    db = seed(isolated_app_database)
+    _accepted(client, db)
+    db.provider_visits.update_one({"id": "pvisit_old"}, {"$set": {   # as a visit made since 14a records it
+        "created_by_user_id": VET, "created_by_name": "Su-Vet", "created_by_role": "veterinarian",
+        "created_by_org": "Cedar Equine Vets"}})
+    r = client.get(READ.format("su-h1"), headers=h(NEXT))
+    assert r.status_code == 200, r.text
+    visits = [v for handover in r.json()["handovers"] for v in handover["visits"]]
+    assert visits                                                                   # the read still shows them
+    for visit in visits:
+        assert "attribution" not in visit and not set(AUTHOR_FIELDS) & set(visit)
+    assert "Cedar Equine Vets" not in r.text

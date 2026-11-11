@@ -1006,3 +1006,38 @@ describe("recording a result", () => {
   });
 });
 
+
+// Lead ruling, 9 Nov 2026: a visit is in person or virtual (visit_modes on). The server says so on the visits list.
+describe("in person or virtual", () => {
+  const fill = () => {
+    fireEvent.click(screen.getByLabelText("Bella"));
+    fireEvent.change(screen.getByTestId("plan-visit-service"), { target: { value: "Check-in" } });
+    fireEvent.change(screen.getByTestId("visit-timing-day"), { target: { value: "2026-12-01" } });
+  };
+
+  test("with the switch on the provider says where, and a virtual visit says so", async () => {
+    const virtual = { ...routes.visits.items[0], visit_mode: "virtual" };
+    serve({ [VISITS]: { ...routes.visits, items: [virtual], visit_modes: true } });
+    api.post.mockResolvedValueOnce({ data: virtual });
+    show();
+    expect(await screen.findByTestId(`provider-visit-${virtual.id}`)).toHaveTextContent("Virtual");
+    fireEvent.click(screen.getByTestId("plan-visit-open"));
+    fill();
+    fireEvent.change(screen.getByTestId("plan-visit-mode"), { target: { value: "virtual" } });
+    fireEvent.click(screen.getByTestId("plan-visit-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(api.post.mock.calls[0][1].visit_mode).toBe("virtual");
+  });
+
+  test("with the switch off there is no choice and nothing extra is sent", async () => {
+    serve();
+    api.post.mockResolvedValueOnce({ data: routes.visits.items[0] });
+    show();
+    fireEvent.click(await screen.findByTestId("plan-visit-open"));
+    expect(screen.queryByTestId("plan-visit-mode")).toBeNull();
+    fill();
+    fireEvent.click(screen.getByTestId("plan-visit-save"));
+    await waitFor(() => expect(api.post).toHaveBeenCalled());
+    expect(api.post.mock.calls[0][1]).not.toHaveProperty("visit_mode");
+  });
+});

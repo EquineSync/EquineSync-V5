@@ -122,6 +122,7 @@ TEST_ENV_DEFAULTS = {
     "DISABLE_RETENTION_JOB": "true",
     "DISABLE_COMMUNITY_HELP_ESCALATION": "true",
     "DISABLE_SALE_ARRIVAL_SWEEP": "true",   # tests run the sweep themselves; a background pass would race them
+    "DISABLE_RIDER_HEALTH_PURGE_RETRY": "true",  # same: it would change deleted test accounts mid-run
     # Inline AI originals now require explicit encrypted custody before dispatch.
     # Synthetic fixtures only: never a generated or production fallback key.
     "INPUT_RECOVERY_ENABLED": "true",

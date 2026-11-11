@@ -162,6 +162,50 @@ def view(row: Dict[str, Any]) -> Dict[str, Any]:
             "held_from_status": row.get("held_from_status")}
 
 
+WAITING_TO_JOIN = "waiting for the new owner to join"
+WAITING_FOR_REVIEW = "waiting for the new owner's review"
+
+
+async def new_owner_for(db, transfer_id: Optional[str]) -> Dict[str, Any]:
+    """Who reviews the grants a transfer held (the lead, 10 Nov 2026). A staged or single-step transfer names its new
+    owner on horse_transfer_requests (to_owner_user_id); a management "completed" transfer (routes/horses.py) on
+    horse_transfers (to_owner_id). That owner can be an owner record: its linked account reviews (an owner-record
+    invitation, core/owner_record_links), and until it is linked the grants stay held, waiting for the owner to join.
+    Returns the reviewing account (or None) and why the grants wait."""
+    found = await db.horse_transfer_requests.find_one({"id": transfer_id}, {"_id": 0, "to_owner_user_id": 1}) \
+        if transfer_id else None
+    named = (found or {}).get("to_owner_user_id")
+    if not found and transfer_id:
+        management = await db.horse_transfers.find_one({"id": transfer_id}, {"_id": 0, "to_owner_id": 1})
+        named = (management or {}).get("to_owner_id")
+    if not named:
+        return {"user_id": None, "waiting": WAITING_TO_JOIN}
+    record = await db.owners.find_one({"id": named}, {"_id": 0, "id": 1, "linked_user_id": 1})
+    if record:
+        linked = record.get("linked_user_id")
+        return {"user_id": linked or None, "owner_record_id": named,
+                "waiting": WAITING_FOR_REVIEW if linked else WAITING_TO_JOIN}
+    return {"user_id": named, "waiting": WAITING_FOR_REVIEW}
+
+
+async def held_note(db, row: Dict[str, Any]) -> str:
+    """For the person a held grant was given to: it is on hold, and who can act. The new owner is named by role only:
+    who bought the horse is theirs to tell, not this grant's. The barn's owner and managers are named."""
+    from core import barn_members, barn_scope
+    barn_id = row.get("barn_id")
+    if not barn_id:
+        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0, "barn_id": 1}) or {}
+        barn_id = horse.get("barn_id")
+    ids = await barn_members.member_ids(db, barn_id, barn_scope.BARN_MANAGEMENT_ROLES) if barn_id else []
+    names = sorted(u.get("full_name") for u in await db.users.find({"id": {"$in": ids}}, {"_id": 0, "full_name": 1})
+                   .to_list(None) if u.get("full_name")) if ids else []
+    owner = await new_owner_for(db, row.get("held_by_transfer_id"))
+    first = ("On hold since the horse changed owners. The horse's new owner decides whether it continues"
+             + (", once they join EquineSync." if not owner.get("user_id") else "."))
+    barn = f" {', '.join(names)} at the barn can help." if names else " The barn's owner or a manager can help."
+    return first + barn
+
+
 async def held_grants(db, horse_id: str) -> List[Dict[str, Any]]:
     rows = await db[fd08.COLLECTION].find({"horse_id": horse_id, "status": STATUS_HELD}, {"_id": 0}).to_list(500)
     return [view(r) for r in rows]

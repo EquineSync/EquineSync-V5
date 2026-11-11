@@ -1780,18 +1780,37 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if doc.get("owner_visible"):
             doc["owner_shared_at"] = doc["created_at"]
             doc["owner_shared_by_user_id"] = user["id"]
-        from core import schedule_fences
+        from core import schedule_fences, training_secondary_grants
         subjects = schedule_fences.lesson_subjects(doc)
+        # Training plan PR B: a session its trainer logs under a temporary specialty or clinic grant is marked and uses
+        # one of the grant's sessions in the same transaction. It refuses no one (lead ruling L-B1).
+        secondary_grant = await training_secondary_grants.session_grant(db, user, doc)
 
         async def apply(session):
             # As a lesson booking: the horse's and trainer's fences, then the stop check and the insert in one snapshot
             # transaction, so a lesson booked, substituted or moved, or a stop raised, on them meanwhile is serialised.
             await _fenced_stop_check(user, subjects, [doc["horse_id"]], session)
+            await training_secondary_grants.mark_session(db, doc, secondary_grant, session)
             await db.training.insert_one(doc, session=session)
 
         await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Training session not confirmed. Refresh before adding it again.")
         return doc
+
+    async def _release_grant_session(grants, existing: Dict[str, Any]) -> None:
+        """The cancelled session's grant session back, in its own transaction. If that can't be confirmed the cancel
+        has still landed; cancelling again finishes it."""
+        from pymongo.errors import PyMongoError
+        unfinished = HTTPException(503, "The session is cancelled, but its specialty or clinic permission wasn't updated. "
+                                        "Cancel it again to finish.")
+        try:
+            await grants.release_session(db, existing)
+        except PyMongoError:
+            raise unfinished from None
+        except HTTPException as error:  # the barn's date couldn't be read: the same answer, the cancel has landed
+            if error.status_code != 503:
+                raise
+            raise unfinished from None
 
     @router.post("/training/{training_id}/cancel", dependencies=[Depends(require_capability("training:write", get_current_user))])
     async def cancel_training(training_id: str, body: TrainingCancelIn, user=Depends(get_current_user)):
@@ -1801,7 +1820,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             raise HTTPException(404, "Training session not found")
         from core.finance_editor_commands import assert_source_record
         assert_source_record("training", existing)
+        from core import training_secondary_grants  # PR B: a cancelled session gives its grant session back
         if existing.get("cancelled") or existing.get("status") == "cancelled":
+            await _release_grant_session(training_secondary_grants, existing)  # finishes a cancel stopped after landing
             raise HTTPException(409, "Training session is already cancelled")
         now = _iso(_now_utc())
         cancelled_at = body.cancelled_at or now
@@ -1823,6 +1844,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             user,
             {"reason": body.reason[:500], "cancelled_at": cancelled_at},
         )
+        await _release_grant_session(training_secondary_grants, existing)  # after the event: a 503 here loses neither
         return clean(await db.training.find_one(scope, {"_id": 0}))
 
     @router.post("/training/{training_id}/share", dependencies=[Depends(require_capability("training:write", get_current_user))])
@@ -1892,7 +1914,7 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         if substitute_horse:
             updates["substitute_horse_id"] = substitute_horse["id"]
             updates["substitute_horse_name"] = substitute_horse.get("name")
-        from core import schedule_fences
+        from core import schedule_fences, training_secondary_grants
         effective = {**existing, **updates}
         subjects = schedule_fences.lesson_subjects(effective)
         horse_id = effective.get("substitute_horse_id") or effective.get("horse_id")
@@ -1903,6 +1925,9 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
             changed = await db.training.update_one({**scope, **{key: existing[key] if key in existing else {"$exists": False} for key in ("status", "cancelled", "completed", "updated_at", "start_time", "duration_min", "rider_id", "horse_id", "trainer_id", "substitution_state")}}, proven_update({"$set": updates}), session=session)
             if changed.matched_count != 1:
                 raise HTTPException(409, "This session changed. Review the current record before another action.")
+            # PR B: a session moved to another trainer or horse is no longer the grant's, so it gives its session back.
+            if not training_secondary_grants.still_under_grant(existing, updates):
+                await training_secondary_grants.release_session(db, existing, session)
 
         await _lesson_transaction(user, subjects, apply,
                                   unconfirmed="Substitution not confirmed. Refresh the session before trying again.")

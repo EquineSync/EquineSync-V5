@@ -66,7 +66,8 @@ JOBS: Tuple[JobSpec, ...] = (
             "Daily concierge nudges to inactive members.", "Communications owner", (OUTBOUND_MESSAGE, DATA_WRITE),
             "daily after a 6 h warm-up"),
     JobSpec("care_reminders", "_care_reminders_loop", "DISABLE_CARE_REMINDERS", True,
-            "Provider care reminders seven days before and on the due date.", "Provider owner",
+            "Provider care reminders seven days before and on the due date, and one reminder per deciding side for a "
+            "provider recommendation undecided for seven days.", "Provider owner",
             (OUTBOUND_MESSAGE, DATA_WRITE), "daily after a 20 min warm-up"),
     JobSpec("ai_workflow_cleanup", "consume_workflow_cleanup", "DISABLE_AI_WORKFLOW_CLEANUP", True,
             "Bounded cancellation cleanup of AI workflow journals; never resumes generation.",
@@ -107,6 +108,11 @@ JOBS: Tuple[JobSpec, ...] = (
             "Delivers in-app lesson notices still owed (a write that failed, or a safeguarding read that could not be "
             "made), oldest first in a bounded batch, with their fixed ids; no-op unless TRAINING_FEATURES names "
             "lesson_notices.", "Training owner", (DATA_WRITE,), "every 15 minutes after a 7 min warm-up"),
+    JobSpec("handover_notice_retry", "_handover_notice_retry_loop", "DISABLE_HANDOVER_NOTICE_RETRY", True,
+            "Delivers in-app training hand-over notices still owed (a write that failed, or a request that ended before "
+            "delivery), oldest first in a bounded batch, with their fixed ids; finds nothing while no hand-over owes one "
+            "(TRAINING_FEATURES=enrollment_handover off).", "Training owner", (DATA_WRITE,),
+            "every 15 minutes after an 8 min warm-up"),
     JobSpec("horse_merge_sweep", "_horse_merge_sweep_loop", "DISABLE_HORSE_MERGE_SWEEP", True,
             "Finishes moving a merged horse's records once its claim has run out, so a move completes with nobody "
             "watching (founder C81); no-op unless HLC_FEATURES names merge_moves_records.",
@@ -124,6 +130,10 @@ JOBS: Tuple[JobSpec, ...] = (
             "Reminds the payer on days 1, 4 and 10 after a failed or returned barn-invoice payment while it is "
             "still owed; no-op unless FINANCE_FEATURES names payment_recovery.",
             "Finance owner", (DATA_WRITE, OUTBOUND_MESSAGE), "hourly after a 12 min warm-up"),
+    JobSpec("rider_health_purge_retry", "_rider_health_purge_retry_loop", "DISABLE_RIDER_HEALTH_PURGE_RETRY", True,
+            "Finishes deleting a deleted account's rider-health sessions and readings when the deletion's own purge "
+            "failed; at most five tries per account, then the account is marked so support sees the purge failed "
+            "(FF-48-R005, consent draft 7.3).", "AI owner", (DATA_DELETE, DATA_WRITE), "hourly after a 9 min warm-up"),
     JobSpec("provider_succession_handover", "_provider_succession_handover_loop",
             "DISABLE_PROVIDER_SUCCESSION_HANDOVER", True,
             "Ends each departing provider's own grants once their handover date has come (FF-46-R009 C.4); "

@@ -333,3 +333,13 @@ def test_provider_manifest_context_identifies_each_real_section_source(monkeypat
     assert [(source['source_key'],source['date_basis']['field']) for source in sources]==expected
     assert [section['source_key'] for section in payload['sections']]==[source['source_key'] for source in sources]
     assert payload['context']['criteria']['visible']==filters
+
+
+@pytest.mark.parametrize("fmt", ["xlsx", "pdf", "manifest"])
+def test_a_provider_export_is_never_cached(monkeypatch, fmt):
+    """FF-31-R006: a provider's export carries invoice and visit rows, so nothing may store it, as for the barn's."""
+    _capture_audit(monkeypatch)
+    client = _center_client(_premium_user(), _premium_db())
+    r = client.post("/api/service-provider/reports/invoices/export", json={"format": fmt})
+    assert r.status_code == 200, r.text
+    assert r.headers["cache-control"] == "no-store, private"

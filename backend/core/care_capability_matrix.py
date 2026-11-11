@@ -194,7 +194,9 @@ ACTIONS: Tuple[Action, ...] = (
            _r("POST /api/tasks/{task_id}/complete", "POST /api/tasks/bulk-complete",
               "POST /api/tasks/{task_id}/skip", "POST /api/tasks/{task_id}/void",
               "POST /api/feed-tasks/{task_id}/complete"),
-           "barn_scope.require_barn_staff (legacy feed tasks: barn staff, no provider writes)",
+           "barn_scope.require_barn_staff (legacy feed tasks: barn staff, no provider writes); voiding a medication "
+           "task's dose: dose_corrections.require_corrector (C59: the recorder within 24 hours or barn management, "
+           "reason always)",
            ("tasks", "task_events", "task_completions", "task_evidence", "vet_records", "farrier_history",
             "feed_tasks")),
     Action("daily_check", "FF-09", ("FF-09-R003", "FF-09-R005"), "Record or amend a daily check", CURRENT,
@@ -275,13 +277,16 @@ ACTIONS: Tuple[Action, ...] = (
     # ---------------- FF-10 clinical ----------------
     Action("medication_order", "FF-10", ("FF-10-R001",), "Record a medication order", CURRENT,
            _r("POST /api/medications"),
-           "care._reject_provider_care_write: barn staff only, no provider writes; horse in scope",
+           "medication_orders.require_order_writer: barn staff only, no provider writes; horse in scope "
+           "(one path for the route and an accepted provider recommendation, 20b)",
            ("medications",)),
     Action("medication_administration", "FF-10", ("FF-10-R002", "FF-10-R003"),
            "Log, amend or void a medication administration", CURRENT,
            _r("POST /api/medication-logs", "PATCH /api/medication-logs/{log_id}",
               "POST /api/medication-logs/{log_id}/void"),
-           "care._reject_provider_care_write (barn staff); amend or void: care._require_med_log_amender",
+           "care._reject_provider_care_write (barn staff); amend or void: dose_corrections.require_corrector (C59: the "
+           "recorder within 24 hours or barn management, reason always; the Health Care Logs store and medication task "
+           "corrections and voids follow the same rule)",
            ("medication_logs",)),
     Action("clinical_records", "FF-10", ("FF-10-R003", "FF-10-R007"), "Record vet visits, injuries and wellness",
            CURRENT,
@@ -564,7 +569,9 @@ ACTIONS: Tuple[Action, ...] = (
            switched_routes=_r("POST /api/tasks/{task_id}/outcome-corrections",
                               "GET /api/tasks/{task_id}/outcome-corrections"),
            switched_authority="barn_scope.require_barn_staff to read; to correct, the person who recorded the "
-                              "outcome or barn_scope.is_barn_lead",
+                              "outcome or barn_scope.is_barn_lead; a medication task's dose: "
+                              "dose_corrections.require_corrector (C59: the recorder within 24 hours or barn "
+                              "management, reason always)",
            switched_writers=("task_outcome_corrections", "task_completions", "tasks", "task_events"),
            on_note="A correction appends to the record: the original outcome and evidence stay, and no side "
                    "effect runs again."),

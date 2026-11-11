@@ -153,3 +153,28 @@ test("F-26-6: a paid invoice opened without ?paid=1 still reads as paid", async 
   expect(screen.getByText("Paid — thank you.")).toBeInTheDocument();
   expect(screen.queryByText("This payment was not completed.")).toBeNull();
 });
+
+// Founder, 7 Nov: the solid urgent label follows the server's aging, says "overdue", and stays critical while a
+// bank transfer settles or the balance is held, because the payer has nothing left to do there.
+const aging = { version: "facility-invoice-aging-v1", basis: "issuance_snapshot", issuer_timezone: "America/Chicago", due_date: "2026-10-16", state: "past_due" };
+const projection = { version: "invoice-financial-projection-v1", invoice_id: "inv-9", issuer_kind: "facility", issuer_id: "primary", remaining_service_amount_cents: 10000, state: "payable", currency: "USD", collectable: true,
+  quote: { proceeds_cents: 10000, buyer_price_cents: 10500, platform_service_fee_cents: 500 } };
+const pastDueRow = { id: "inv-9", total: 100, status: "open", due_date: "2026-10-16", aging_projection: aging, financial_projection: projection };
+test.each([
+  ["a past-due invoice stored as open reads overdue, urgent", pastDueRow, "overdue", "urgent"],
+  ["a past-due invoice whose transfer is settling stays critical", { ...pastDueRow, payment_rail: "bank_transfer", settlement_status: "processing",
+    financial_projection: { ...projection, state: "pending_settlement", collectable: false, quote: null, collection_hold: "Payment confirmation is pending; do not pay again." } }, "awaiting bank transfer", "critical"],
+  ["a past-due invoice held for review stays critical", { ...pastDueRow, financial_projection: { ...projection, state: "review_required", collectable: false, quote: null, collection_hold: "This balance needs review." } }, "Needs review", "critical"],
+  ["a past-due invoice whose projection doesn't validate reads Needs review, as on My Bills", { ...pastDueRow, financial_projection: { ...projection, invoice_id: "someone-else" } }, "Needs review", "critical"],
+  ["a zero-balance invoice stored as overdue reads open, as on My Bills", { ...pastDueRow, status: "overdue", financial_projection: { ...projection, state: "zero_balance", remaining_service_amount_cents: 0, collectable: false, quote: null } }, "open", "critical"],
+  ["an invoice stored as overdue that the server doesn't age past due reads open", { ...pastDueRow, status: "overdue", aging_projection: { ...aging, state: "current" } }, "open", "warning"],
+  // Only a ledger row whose returned attempt matches its checkout has no hold (billing_projection.py), so the fixture is one.
+  ["a past-due ledger invoice whose payment came back says it is overdue", { ...pastDueRow, settlement_status: "returned", financial_projection: { ...projection,
+    payment_basis: "issuer_reviewed_allocation_ledger", issued_amount_cents: 10000, recorded_credit_cents: 0, recorded_payment_cents: 0, recorded_return_cents: 0 } }, "overdue · payment returned", "urgent"],
+  ["a past-due invoice wholly in dispute says so, without urgency", { ...pastDueRow, financial_projection: { ...projection, in_dispute: true, disputed_amount_cents: 10000 } }, "in dispute", "critical"],
+])("%s", async (_, row, words, tone) => {
+  show("barn", row, "");
+  const label = (await screen.findByTestId("invoice-payment-inv-9")).querySelector(".status-label");
+  expect(label.textContent.trim()).toBe(words);   // exact, so "overdue" can't pass on "overdue · payment returned"
+  expect(label).toHaveAttribute("data-tone", tone);
+});

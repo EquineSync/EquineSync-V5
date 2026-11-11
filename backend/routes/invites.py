@@ -291,6 +291,11 @@ def build_router(
                 {"_id": 0, "name": 1, "facility_type": 1},
             ) or {}
             inv["barn"] = barn
+            # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): the accept page asks every new account.
+            # True when accepting would create a new account (an existing one is asked at its next sign-in).
+            from core import signup_birthdate
+            inv["birthdate_required"] = signup_birthdate.enabled() and not await db.users.find_one(
+                {"email": inv.get("email")}, {"_id": 0, "id": 1})
             return inv
 
         @router.post("/accept")
@@ -326,32 +331,56 @@ def build_router(
             # account, a private-workspace one, or a rider is asked. A new
             # account is checked before it is created; an existing one only
             # after its password is verified, so the token alone learns nothing.
+            # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): a new account of any role gives its date of
+            # birth under the same gate; an existing account of another role with no age may give it here, and is
+            # otherwise asked at its next sign-in. A recorded age is never replaced.
+            from core import signup_birthdate
+            birthdate_required = signup_birthdate.enabled()
+
             async def rider_age_gate(account):
                 becomes_rider = inv.get("role") == "rider" and (
                     not account or barn_joining.in_private_workspace(account) or account.get("role") == "rider")
-                if not becomes_rider or (account or {}).get("minor_status") or (account or {}).get("birthdate"):
+                # A new account gives its date here; an existing one with no age is asked at its next sign-in.
+                asked = becomes_rider or (birthdate_required and not account)
+                if not asked or (account and (signup_birthdate.has_age(account) if birthdate_required
+                                              else (account.get("minor_status") or account.get("birthdate")))):
                     return None
                 if account:  # where a barn record speaks for the age, the barn corrects it, not the account
                     from core.minor_communication import barn_records_age_for
                     if await barn_records_age_for(db, account):
                         return None
                 if not body.birthdate:
-                    raise HTTPException(422, "Enter your date of birth to accept a rider invitation.")
+                    raise HTTPException(422, "Enter your date of birth to accept a rider invitation." if becomes_rider
+                                        else signup_birthdate.MISSING_MESSAGE)
                 rider_minor_status = minor_status_from_birthdate(body.birthdate)
+                if birthdate_required and rider_minor_status == "unknown":
+                    raise HTTPException(422, signup_birthdate.INVALID_MESSAGE)
                 gate = account_creation_decision(rider_minor_status)
                 if gate["decision"] != "allow":
                     await audit.record(
                         action="invite.accept_blocked", actor_email=inv["email"], request=request,
                         resource_type="invite", resource_id=inv["id"], outcome="denied",
-                        metadata={"reason_code": gate["reason_code"], "role": "rider"},
+                        metadata={"reason_code": gate["reason_code"], "role": inv.get("role")},
                     )
-                    raise HTTPException(403, {"code": gate["reason_code"], "message": gate["message"]})
+                    raise HTTPException(403, signup_birthdate.refusal_detail(gate) if birthdate_required
+                                        else {"code": gate["reason_code"], "message": gate["message"]})
                 return {"birthdate": body.birthdate, "minor_status": rider_minor_status}
 
             rider_age = None if existing_user else await rider_age_gate(None)
             if existing_user:
                 if not verify_pwd(body.password, existing_user.get("password_hash", "")):
                     raise HTTPException(401, "Invalid email or password")
+                # Founder answer 13: a child's login a guardian now manages is refused here, after the password and
+                # before any membership, grant or invite change, with the words the sign-in page shows.
+                if "under_13_guardian_profiles" in (os.environ.get("IDENTITY_FEATURES") or "").lower():
+                    from core.guardian_managed_login import guardian_managed, GUARDIAN_MANAGED_MESSAGE
+                    if await guardian_managed(db, existing_user):
+                        await audit.record(
+                            action="invite.accept_blocked", user=existing_user, request=request,
+                            resource_type="invite", resource_id=inv["id"], outcome="denied", status_code=403,
+                            metadata={"reason_code": "guardian_managed"},
+                        )
+                        raise HTTPException(403, GUARDIAN_MANAGED_MESSAGE)
                 accepted_user = existing_user
                 accepted_existing_user = True
             else:
@@ -376,7 +405,7 @@ def build_router(
                 rider_age = await rider_age_gate(accepted_user)
                 if rider_age:  # only where no age is recorded yet; never overwrites one
                     written = await db.users.update_one(
-                        {"id": accepted_user["id"], "minor_status": {"$in": [None, ""]}, "birthdate": {"$in": [None, ""]}},
+                        {"id": accepted_user["id"], "minor_status": {"$in": [None, "", "unknown"]}, "birthdate": {"$in": [None, ""]}},
                         {"$set": rider_age})
                     if written.matched_count != 1:
                         raise HTTPException(409, "Your age was recorded meanwhile. Accept the invitation again.")

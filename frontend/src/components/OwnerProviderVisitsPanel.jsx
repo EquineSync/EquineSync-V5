@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { CATEGORY_LABEL, OUTCOME_LABEL, dayLabel, newOperationId, refusal, timingLabel } from "../lib/providerVisits";
 import { StatusPill } from "./Primitives";
 import { useOperationalContext } from "../hooks/useOperationalRecovery";
+import { visitBy } from "../lib/visitAttribution";
 
 // FF-46-R008-F1: a horse's provider visits, and the owner side's choice to share what a provider wrote with the barn.
 // The server decides who may do what (word_share on each visit) and what each reader sees; this panel only shows it.
@@ -28,7 +29,8 @@ function VisitRow({ horseId, visit, busy, saving, notice, onShare, onStop, onCle
         <div className="min-w-0">
           <div className="text-equine-ivory break-words">{visit.service}</div>
           <div className="text-[12px] text-equine-inkMuted break-words">
-            {[visit.provider_name, CATEGORY_LABEL[visit.category] || visit.category, timingLabel(visit.timing)].filter(Boolean).join(" · ")}
+            {[visitBy(visit), CATEGORY_LABEL[visit.category] || visit.category, visit.visit_mode === "virtual" ? "Virtual" : null,
+              timingLabel(visit.timing)].filter(Boolean).join(" · ")}
           </div>
         </div>
         <StatusPill tone={tone}>{label}</StatusPill>

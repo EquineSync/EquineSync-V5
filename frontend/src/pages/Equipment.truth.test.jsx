@@ -143,3 +143,31 @@ test("someone who cannot change the condition sees no condition buttons", async 
     mockRole = "barn_manager";
   }
 });
+
+test("items read, then a refresh that fails: the items, their actions and the counts are gone, the reason is in words, and they return", async () => {
+  const items = (url) => Promise.resolve({ data: url === "/feature-modules/equipment"
+    ? { records: [{ id: "e1", data: { name: "Saddle", category: "tack", condition: "good" } }] } : {} });
+  api.get.mockImplementation(items);
+  render(<MemoryRouter><Equipment /></MemoryRouter>);
+  expect(await screen.findByTestId("equipment-card-e1")).toBeInTheDocument();
+  expect(screen.getByTestId("equipment-condition-summary")).toBeInTheDocument();
+  api.get.mockImplementation((url) => url === "/feature-modules/equipment"
+    ? Promise.reject({ response: { status: 503, data: { detail: { code: "unavailable", message: "Equipment is briefly unavailable." } } } })
+    : Promise.resolve({ data: {} }));
+  await act(async () => { screen.getByTestId("equipment-refresh").click(); });
+  expect(await screen.findByText("Equipment unavailable")).toBeInTheDocument();
+  expect(screen.getByText("Equipment is briefly unavailable.")).toBeInTheDocument();  // a structured reason, read for its words
+  expect(screen.getByTestId("equipment-load-error")).toHaveTextContent("The items, and the actions on them, are hidden until the list loads. Use Refresh to try again.");
+  expect(screen.queryByTestId("equipment-card-e1")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Archive" })).toBeNull();
+  expect(screen.queryByTestId("equipment-condition-summary")).toBeNull();  // counts from the old list would be stale
+  let answer;
+  api.get.mockImplementation((url) => url === "/feature-modules/equipment" ? new Promise((resolve) => { answer = resolve; }) : Promise.resolve({ data: {} }));
+  await act(async () => { screen.getByTestId("equipment-refresh").click(); });
+  expect(screen.queryByTestId("equipment-condition-summary")).toBeNull();  // not while the retry runs, either
+  await act(async () => { answer({ data: { records: [{ id: "e1", data: { name: "Saddle", category: "tack", condition: "good" } }] } }); });
+  expect(await screen.findByTestId("equipment-card-e1")).toBeInTheDocument();
+  expect(screen.getByTestId("equipment-condition-summary")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Archive" })).toBeEnabled();
+  expect(screen.queryByTestId("equipment-load-error")).toBeNull();
+});

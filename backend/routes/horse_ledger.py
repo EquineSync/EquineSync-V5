@@ -2414,17 +2414,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_medications_given(horse_id: str, days: int = 30, limit: int = 50, user=Depends(get_current_user)):
         """Founder, 8 Nov 2026 (item 10): who gave each dose (name and profile type), the medication, the dose, when,
         and any notes, on the owner's care page. Read from the task path (core.care_dose_list); 404 while
-        CARE_OWNER_DOSE_LIST_ENABLED is off. An active lessee is not offered the list: whether they see it was not
-        answered."""
+        CARE_OWNER_DOSE_LIST_ENABLED is off. Founder answer 11 (9 Nov 2026 07:56Z): "an active leasee may see
+        medication list and the medication given list", so the owner side reads it as the owner does, an active
+        lessee included, whatever the lease's terms. A lease that is pending, ended, revoked or past its end reads
+        nothing (provider_lessee_reads.is_active_lessee, through _owner_side_reader)."""
         from core import care_dose_list
         if not care_dose_list.enabled():
             raise HTTPException(404, "Not found")
         horse = await _load_horse_or_404(horse_id, user)
         reader = await _owner_side_reader(user, horse)
-        if reader == "owner_side":
-            from core.care_item_instructions import speaks_for_horse
-            if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
-                raise HTTPException(403, "The medication list is not offered to a lessee.")  # not answered
         if reader is None and not barn_scope.is_barn_staff(user):
             # Another role the check gate admits (vet, staff): the list is the owner's page and the barn's, so they
             # read it only as the horse's owner.
@@ -2434,6 +2432,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
             reader = "owner"
         page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, days=days, limit=limit)
         return _scrub_strings(page)
+
+    # Founder answer 11 (9 Nov 2026 07:56Z): an active lessee may see the horse's medication list. The lead's ruling:
+    # that list and the given list only, whatever the account's role, so a lessee reads this rather than the owner
+    # summary. The fields are the medication record's own, as the owner reads them; who entered it stays with the barn.
+    _LESSEE_MEDICATION_FIELDS = ("id", "horse_id", "name", "dosage", "route", "frequency", "start_date", "end_date",
+                                 "prescribing_vet", "notes", "times")
+
+    @router.get("/horse-ledger/{horse_id}/lessee-medications")
+    async def lessee_medications(horse_id: str, user=Depends(get_current_user)):
+        """The medication list of a horse the reader leases. Only an active lease reads it (pending, ended, revoked or
+        past its end: 404, as for anyone else); the owner and the barn read the list where they already do."""
+        horse = await _load_horse_or_404(horse_id, user)
+        if not await is_active_lessee(db, user, horse):
+            raise HTTPException(404, "Horse not found")
+        rows = await db.medications.find(barns_rows(horse), {"_id": 0}).sort("created_at", -1).to_list(200)
+        items = [{k: row[k] for k in _LESSEE_MEDICATION_FIELDS if k in row} for row in rows]
+        return _scrub_strings({"horse_id": horse["id"], "horse_name": horse.get("name"), "items": items})
 
     @router.patch("/horse-ledger/{horse_id}/alerts/{alert_id}")
     async def patch_alert(horse_id: str, alert_id: str,
@@ -2577,6 +2592,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         visits = await db.horse_provider_visit_entries.find(visit_q, {"_id": 0}) \
             .sort("completed_at", -1).to_list(cap)
         from core.care_provider_visits import public_facts as _visit_facts, shared_words as _visit_words
+        from core.horse_documents import owner_side_people as _owner_people
+        from core.provider_dormancy import deciders as _deciders
+        # FD11: whoever decides for the horse now (its owners, a record's people and adult account holder, a minor's
+        # guardians and the minor they act for), so only a release by someone who no longer does reads as a previous owner's
+        _current_owners: set = set()
+        if any(v.get("approved_words") for v in visits):   # worked out only when a visit has released words
+            _decide = await _deciders(db, horse)
+            _current_owners = await _owner_people(db, horse) | set(_decide) | {v for v in _decide.values() if v}
         # Merge + sort desc by ts (per-entry timestamp field varies).
         def _ts(entry, key):
             return entry.get(key) or ""
@@ -2598,11 +2621,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "action": au.get("action"),
                            "field_paths": au.get("field_paths") or [],
                            "actor_user_id": au.get("actor_user_id")})
+        from core import provider_visits as _pv   # 14a: who made the visit and their practice, switch on
+        named = _pv.attribution_enabled()
         for v in visits:
             merged.append({"entry_type": "provider_visit", "ts": _ts(v, "completed_at"), "id": v["id"],
                            "visit_id": v.get("visit_id"), **_visit_facts(v),
                            "provider_name": v.get("provider_name"),
-                           "shared_words": _visit_words(v)})  # only what the owner approved for this version
+                           **({"attribution": _pv.attribution(v)} if named else {}),
+                           # only what an owner approved for this version; one approved by a previous owner says so
+                           "shared_words": _visit_words(v, current_owner_ids=_current_owners)})
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]
         # Stripe-scrub the merged response.

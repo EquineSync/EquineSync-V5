@@ -69,7 +69,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         await audit.record(action="account.birthdate_recorded", user=user, request=request, barn_id=barn_id,
                            resource_type="student_profile" if kind == missing_ages.KIND_STUDENT_PROFILE else "user",
                            resource_id=target_id, outcome="success", status_code=200,
-                           metadata={"minor_status": result["minor_status"], "source": result["source"]}, _db=db)
+                           metadata={"minor_status": result["minor_status"], "source": result["source"],
+                                     **({"accounts_filled": result["accounts_filled"]} if result.get("accounts_filled") else {})}, _db=db)
         return {"ok": True, "minor_status": result["minor_status"]}
 
     @router.put("/me/ages-to-record/{kind}/{target_id}/under-13")
@@ -82,7 +83,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                band=missing_ages.UNDER_13_BAND)
         await audit.record(action="account.birthdate_recorded", user=user, request=request, barn_id=barn_id,
                            resource_type="student_profile", resource_id=target_id, outcome="success", status_code=200,
-                           metadata={"minor_status": result["minor_status"], "source": result["source"]}, _db=db)
+                           metadata={"minor_status": result["minor_status"], "source": result["source"],
+                                     **({"accounts_filled": result["accounts_filled"]} if result.get("accounts_filled") else {})}, _db=db)
         return {"ok": True, "minor_status": result["minor_status"]}
 
     return router

@@ -767,6 +767,11 @@ def build_router(
             # under-13 -- should never reach here given the create-time block,
             # but this is the defense-in-depth backstop for it.
             raise HTTPException(status_code=422, detail=creation_gate["message"])
+        # IDENTITY_FEATURES=birthdate_required (founder, 9 Nov 2026): every new account carries a date of birth, and a
+        # child's own login takes the profile's, so a profile with only an age band records the date first.
+        from core import signup_birthdate
+        if signup_birthdate.enabled() and not str(student.get("birthdate") or "").strip():
+            raise HTTPException(status_code=422, detail="Record this rider's date of birth before giving them a login.")
 
         gate = await _guard_student_workflow(
             db=db,
@@ -869,7 +874,7 @@ def build_router(
     @router.get("/{student_id}/guardian-links")
     async def list_guardian_links(student_id: str, user=Depends(get_current_user)):
         _require_student_manager(user)
-        await _load_student_or_404(db, user, student_id)
+        student = await _load_student_or_404(db, user, student_id)
         rows = await db.guardian_links.find({"barn_id": resolve_barn_id(user), "student_profile_id": student_id}, {"_id": 0}).sort("created_at", 1).to_list(50)
         names = {}
         ids = [r.get("guardian_user_id") for r in rows if r.get("guardian_user_id")]
@@ -878,7 +883,12 @@ def build_router(
                 names[u["id"]] = u.get("full_name")
         for r in rows:
             r["guardian_name"] = names.get(r.get("guardian_user_id"))
-        return {"student_profile_id": student_id, "links": rows, "authority_scopes": sorted(GUARDIAN_AUTHORITY_SCOPES)}
+        out = {"student_profile_id": student_id, "links": rows, "authority_scopes": sorted(GUARDIAN_AUTHORITY_SCOPES)}
+        if under_13_guardian_profiles_enabled():
+            # Founder answer 13 (9 Nov 2026): the barn sees whether the child's login is locked.
+            from core.guardian_managed_login import login_state
+            out["login_state"] = await login_state(db, student)
+        return out
 
     @router.post("/{student_id}/guardian-links/{link_id}/restrict")
     async def restrict_guardian_link(student_id: str, link_id: str, body: GuardianLinkRestrict, request: Request, user=Depends(get_current_user)):

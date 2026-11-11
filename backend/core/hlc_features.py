@@ -44,6 +44,9 @@ REMOVAL_UNDO = "removal_undo"
 # the time, including entries recorded at a barn the horse has left (core/authorship.py).
 HISTORICAL_ATTRIBUTION = "historical_attribution"
 
+# Founder 14b; the lead's six conditions, 9 Nov 19:52Z: barn management invites an owner record's owner, and accepting
+# links the record to their account (core/owner_record_links.py), the first writer of that link.
+OWNER_INVITATIONS = "owner_invitations"
 
 def enabled(feature: str, env: Optional[Mapping[str, str]] = None) -> bool:
     raw = (env if env is not None else os.environ).get(ENV_VAR) or ""
