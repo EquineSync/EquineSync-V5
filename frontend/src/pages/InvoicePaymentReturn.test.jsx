@@ -162,7 +162,7 @@ const projection = { version: "invoice-financial-projection-v1", invoice_id: "in
 const pastDueRow = { id: "inv-9", total: 100, status: "open", due_date: "2026-10-16", aging_projection: aging, financial_projection: projection };
 test.each([
   ["a past-due invoice stored as open reads overdue, urgent", pastDueRow, "overdue", "urgent"],
-  ["a past-due invoice whose transfer is settling stays critical", { ...pastDueRow, payment_rail: "bank_transfer", settlement_status: "processing",
+  ["a past-due invoice whose transfer is settling reads Transfer in progress, calmly", { ...pastDueRow, payment_rail: "bank_transfer", settlement_status: "processing",
     financial_projection: { ...projection, state: "pending_settlement", collectable: false, quote: null, collection_hold: "Payment confirmation is pending; do not pay again." } }, "Transfer in progress", "info"],
   ["a past-due invoice held for review stays critical", { ...pastDueRow, financial_projection: { ...projection, state: "review_required", collectable: false, quote: null, collection_hold: "This balance needs review." } }, "Needs review", "critical"],
   ["a past-due invoice whose projection doesn't validate reads Needs review, as on My Bills", { ...pastDueRow, financial_projection: { ...projection, invoice_id: "someone-else" } }, "Needs review", "critical"],

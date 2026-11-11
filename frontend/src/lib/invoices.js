@@ -1,5 +1,6 @@
 import { invoiceAgingState } from "./invoiceAging";
 import { invoiceServicePeriodText } from "./invoiceServicePeriods";
+import { invoiceFinancialProjection } from "./invoiceFinancialProjection";
 // Phase 9C — tolerant invoice display normalizer.
 // Handles both 9A-structured invoices and legacy invoices (label-only items,
 // no subtotal/discount/tax fields) without ever crashing the UI.
@@ -51,7 +52,7 @@ export const paymentSettling = (inv) => inv?.status !== "paid" && (["pending_set
 
 // The server's aging still says past due for a disputed balance, but its overdue totals leave the disputed share out
 // (BPF-REQ-053) and both sides see neutral words (BPF-REQ-056). A partial dispute still leaves money owed, so it isn't this.
-// A held row has no remaining amount to compare, so a dispute on it reads as in dispute rather than as overdue.
+// A held row has no remaining amount to compare, so a dispute on it keeps the quieter tone rather than urgent.
 const whollyDisputed = (inv) => {
   const p = inv?.financial_projection || {};
   if (p.in_dispute !== true) return false;
@@ -70,10 +71,12 @@ export const paymentInFlightWord = (inv) => {
 
 // Founder, 9 Nov: a disputed invoice reads disputed. Raised on or before the due date (the server judges this on the
 // issuer's own day) it never carries overdue; raised after it, or when the server can't tell, overdue stays beside it.
+// The dispute fields are read only from a projection that validates, as every other projection field is; a zero
+// balance owes nothing, so it never carries overdue.
 export const disputeWord = (inv) => {
-  const p = inv?.financial_projection || {};
-  if (p.in_dispute !== true) return null;
-  return isPastDue(inv) && p.dispute_before_due !== true ? "overdue · disputed" : "disputed";
+  const p = invoiceFinancialProjection(inv);
+  if (p?.in_dispute !== true) return null;
+  return isPastDue(inv) && !zeroBalance(inv) && p.dispute_before_due !== true ? "overdue · disputed" : "disputed";
 };
 
 // The word a past-due invoice shows: its dispute words when it is disputed, nothing for a zero balance (it owes

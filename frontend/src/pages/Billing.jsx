@@ -157,9 +157,10 @@ function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }
 
   return (
     <div ref={rowRef} tabIndex={-1} className="hairline" data-testid={`invoice-row-${inv.id}`}>
-      {/* Below sm the row wraps: the invoice takes the first line in full, and the amount, label and actions sit under it. */}
-      <div className="py-4 flex flex-wrap sm:flex-nowrap items-center gap-x-4 gap-y-2">
-        <button onClick={() => setOpen((v) => !v)} data-testid={`invoice-expand-${inv.id}`} aria-expanded={open} className="basis-full sm:basis-auto flex-1 flex items-start gap-3 text-left min-w-0">
+      {/* Below xl the row wraps: the invoice takes the first line in full, and the amount and the label with its actions
+          each sit under it. One line needs the width a sidebar leaves only from xl up. */}
+      <div className="py-4 flex flex-wrap xl:flex-nowrap items-center gap-x-4 gap-y-2">
+        <button onClick={() => setOpen((v) => !v)} data-testid={`invoice-expand-${inv.id}`} aria-expanded={open} className="basis-full xl:basis-auto flex-1 flex items-start gap-3 text-left min-w-0">
           <ChevronDown strokeWidth={1.5} className={`w-4 h-4 mt-1 shrink-0 text-equine-inkMuted transition-transform duration-200 ${open ? "rotate-180" : ""}`} />
           <div className="flex-1 min-w-0">
             <div className="text-equine-ink truncate">
@@ -172,8 +173,8 @@ function InvoiceRow({ inv, onSend, sending, onChanged, focusRequest, onFocused }
             </div>
           </div>
         </button>
-        <div className="font-display text-2xl text-equine-ink basis-full sm:basis-auto pl-7 sm:pl-0 sm:w-36 sm:text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
-        <div className="basis-full sm:basis-auto pl-7 sm:pl-0 flex flex-wrap sm:flex-nowrap items-center gap-x-4 gap-y-2 sm:shrink-0">
+        <div className="font-display text-2xl text-equine-ink basis-full xl:basis-auto pl-7 xl:pl-0 xl:w-36 xl:text-right shrink-0" data-testid={`invoice-original-amount-${inv.id}`}><div className="text-[11.5px] font-sans text-equine-inkMuted">{inv.status === "draft" ? "Draft total" : "Original invoice total"}</div>{money(d.total)}</div>
+        <div className="basis-full xl:basis-auto pl-7 xl:pl-0 flex flex-wrap xl:flex-nowrap items-center gap-x-4 gap-y-2 xl:shrink-0">
           <StatusPill tone={deliveryTone(inv)}>{deliveryLabel(inv)}</StatusPill>
           {sendable && (
             <button disabled={sending} onClick={() => onSend(inv)} data-testid={`send-${inv.id}`} className="btn-primary !py-1.5 !px-4 text-[12.5px] shrink-0 disabled:opacity-50">

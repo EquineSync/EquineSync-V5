@@ -4,7 +4,11 @@
 import { deliveryLabel, deliveryTone } from "./Billing";
 
 const aging = { version: "facility-invoice-aging-v1", basis: "issuance_snapshot", issuer_timezone: "America/Chicago", due_date: "2026-10-16", state: "past_due" };
-const pastDue = (extra = {}) => ({ status: "open", due_date: "2026-10-16", aging_projection: aging, ...extra });
+const pastDue = (extra = {}) => ({ id: "inv", status: "open", due_date: "2026-10-16", aging_projection: aging, ...extra });
+// A projection invoiceFinancialProjection accepts, so dispute fields are read as the screens read them.
+const fp = (extra = {}) => ({ version: "invoice-financial-projection-v1", invoice_id: "inv", currency: "USD", issuer_kind: "facility",
+  issuer_id: "primary", state: "payable", collectable: true, remaining_service_amount_cents: 5000,
+  quote: { proceeds_cents: 5000, buyer_price_cents: 5250, platform_service_fee_cents: 250 }, ...extra });
 
 test.each([
   ["stored open, not sent", {}, "Overdue · open, not sent"],
@@ -41,13 +45,13 @@ test("a past-due invoice whose payment is still being confirmed stays critical",
 });
 
 test("a past-due invoice wholly disputed after its due date says Overdue · disputed and stays critical", () => {
-  const disputed = pastDue({ delivery_state: "viewed", financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: false } });
+  const disputed = pastDue({ delivery_state: "viewed", financial_projection: fp({ in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: false }) });
   expect(deliveryLabel(disputed)).toBe("Overdue · disputed");
   expect(deliveryTone(disputed)).toBe("critical");
 });
 
 test("a past-due invoice disputed before its due date says Disputed and carries no overdue", () => {
-  const disputed = pastDue({ delivery_state: "viewed", financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true } });
+  const disputed = pastDue({ delivery_state: "viewed", financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }) });
   expect(deliveryLabel(disputed)).toBe("Disputed");
   expect(deliveryTone(disputed)).toBe("warning");
 });

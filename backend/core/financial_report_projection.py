@@ -40,6 +40,7 @@ PROJECTION_FIELDS = (
     "currency", "issuer_kind", "issuer_id", "recorded_payment_cents",
     "recorded_credit_cents", "recorded_discount_cents", "recorded_refund_cents", "recorded_return_cents",
     "returned_payment_fee_due_cents", "collection_hold", "payment_basis", "disputed_amount_cents",
+    "in_dispute", "dispute_before_due",
 )
 
 

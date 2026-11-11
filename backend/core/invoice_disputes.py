@@ -12,7 +12,7 @@ contract (core/dispute_case_contract.py), never looking like Providers' own rows
 
 **The hold** (lead, 1 Nov). While a case is open its disputed amount is left out of overdue aging
 and the overdue totals; the undisputed remainder still ages and stays owed (BPF-REQ-053). Both
-sides see the invoice is "in dispute", in neutral words (BPF-REQ-056). Paying is never blocked:
+sides see the invoice is disputed, in neutral words (BPF-REQ-056; "Disputed" on screen, founder 9 Nov). Paying is never blocked:
 the payer may still pay the invoice in full. Nothing is automatic: no lesson, welfare, record or
 ledger effect, no refund, no liability decided.
 

@@ -97,3 +97,17 @@ test("unknown overdue classification leaves verified balances visible without a 
  expect(screen.getByTestId("finance-USD-overdue_service_amount_cents")).toHaveTextContent("Overdue status unavailable");
  const [,config]=api.get.mock.calls.find(([path])=>path==="/reports/backlog-dashboard"); expect(config.params?.as_of_date).toBeUndefined();
 });
+
+test("invoices disputed before their due date are a separate tile with their own count, apart from overdue", async () => {
+ data=report({groups:[group({disputed_in_time_service_amount_cents:20000,disputed_in_time_invoice_count:1})]}); show();
+ const tile=await screen.findByTestId("finance-USD-disputed_in_time_service_amount_cents");
+ expect(tile).toHaveTextContent("Disputed before the due date");
+ expect(tile).toHaveTextContent("$200.00");
+ expect(tile).toHaveTextContent("1 invoice, counted apart from overdue");
+ expect(screen.getByTestId("finance-USD-overdue_service_amount_cents")).toHaveTextContent("$0.00");
+});
+
+test("an older report without the dispute count shows no dispute tile", async () => {
+ show(); await screen.findByTestId("finance-currency-USD");
+ expect(screen.queryByTestId("finance-USD-disputed_in_time_service_amount_cents")).not.toBeInTheDocument();
+});

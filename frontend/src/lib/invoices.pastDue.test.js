@@ -1,7 +1,11 @@
 import { isPastDue, pastDueTone, pastDueWord, paymentSettling, paymentInFlightWord, disputeWord, invoiceAttentionTone, showsOverdue } from "./invoices";
 import { invoiceAgingText } from "./invoiceAging";
+// A projection invoiceFinancialProjection accepts, so dispute fields are read as the screens read them.
+const fp = (extra = {}) => ({ version: "invoice-financial-projection-v1", invoice_id: "inv", currency: "USD", issuer_kind: "facility",
+  issuer_id: "primary", state: "payable", collectable: true, remaining_service_amount_cents: 5000,
+  quote: { proceeds_cents: 5000, buyer_price_cents: 5250, platform_service_fee_cents: 250 }, ...extra });
 
-const row = state => ({status:"open",due_date:"2026-10-16",aging_projection:{version:"facility-invoice-aging-v1",basis:"issuance_snapshot",issuer_timezone:"America/Chicago",due_date:"2026-10-16",as_of_date:"2026-10-16",state}});
+const row = state => ({id:"inv",status:"open",due_date:"2026-10-16",aging_projection:{version:"facility-invoice-aging-v1",basis:"issuance_snapshot",issuer_timezone:"America/Chicago",due_date:"2026-10-16",as_of_date:"2026-10-16",state}});
 
 test("server facility day is authoritative even if viewer clock is a different day", () => {
  expect(isPastDue(row("due"),new Date("2026-10-17T07:00:00Z"))).toBe(false);
@@ -33,8 +37,8 @@ test("a payment the server marks pending is settling whatever its rail, and a pa
 test.each([
   ["the server marks the payment pending settlement", "critical", { financial_projection: { state: "pending_settlement" } }],
   ["the balance is zero", "critical", { financial_projection: { state: "zero_balance", remaining_service_amount_cents: 0 } }],
-  ["the whole balance is in dispute", "critical", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000 } }],
-  ["only part of the balance is in dispute", "urgent", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000 } }],
+  ["the whole balance is in dispute", "critical", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 5000 }) }],
+  ["only part of the balance is in dispute", "urgent", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000 }) }],
 ])("a past-due invoice where %s is %s", (_, tone, extra) => {
   expect(pastDueTone({ ...row("past_due"), ...extra })).toBe(tone);
 });
@@ -45,10 +49,10 @@ test.each([
 });
 test.each([
   ["owes money", "overdue", {}],
-  ["is wholly disputed after its due date", "overdue · disputed", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: false } }],
-  ["is partly disputed after its due date", "overdue · disputed", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: false } }],
-  ["was disputed before its due date", "disputed", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true } }],
-  ["is disputed but the server can't tell when", "overdue · disputed", { financial_projection: { state: "payable", remaining_service_amount_cents: 5000, in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: null } }],
+  ["is wholly disputed after its due date", "overdue · disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 5000, dispute_before_due: false }) }],
+  ["is partly disputed after its due date", "overdue · disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: false }) }],
+  ["was disputed before its due date", "disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }) }],
+  ["is disputed but the server can't tell when", "overdue · disputed", { financial_projection: fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: null }) }],
   ["has a zero balance", null, { financial_projection: { state: "zero_balance", remaining_service_amount_cents: 0 } }],
 ])("a past-due invoice that %s reads %p", (_, word, extra) => {
   expect(pastDueWord({ ...row("past_due"), ...extra })).toBe(word);
@@ -57,16 +61,16 @@ test("an invoice that isn't past due has no past-due word", () => {
   expect(pastDueWord(row("current"))).toBe(null);
 });
 test("a dispute on a held row, which has no remaining amount, reads disputed and stays critical", () => {
-  const held = { ...row("past_due"), financial_projection: { state: "review_required", remaining_service_amount_cents: null, collection_hold: "Issuer reconciliation is needed.", in_dispute: true, disputed_amount_cents: 4000 } };
+  const held = { ...row("past_due"), financial_projection: fp({ state: "review_required", collectable: false, quote: null, remaining_service_amount_cents: null, collection_hold: "Issuer reconciliation is needed.", in_dispute: true, disputed_amount_cents: 4000 }) };
   expect(pastDueWord(held)).toBe("overdue · disputed");
   expect(pastDueTone(held)).toBe("critical");
 });
 
 // Founder, 9 Nov: a payment made and still settling never reads overdue; a dispute raised in time never does either.
-const projection = (extra) => ({ financial_projection: { state: "payable", remaining_service_amount_cents: 5000, ...extra } });
+const projection = (extra) => ({ financial_projection: fp({ ...extra }) });
 test.each([
   ["a bank transfer processing", { payment_rail: "bank_transfer", settlement_status: "processing" }, "Transfer in progress"],
-  ["a card payment the server holds as pending settlement", { payment_rail: "card", ...projection({ state: "pending_settlement" }) }, "Pending"],
+  ["a bank transfer awaiting authorisation, which the server holds as pending settlement", { payment_rail: "bank_transfer", settlement_status: "awaiting_authorization", ...projection({ state: "pending_settlement", collection_hold: "Payment confirmation is pending; do not pay again." }) }, "Pending"],
   ["a checkout still being confirmed", projection({ state: "pending_confirmation" }), null],
   ["a paid invoice", { status: "paid", payment_rail: "bank_transfer", settlement_status: "processing" }, null],
 ])("%s reads %p", (_, extra, word) => {
@@ -98,4 +102,14 @@ test("an invoice with nothing to say has no attention tone, so the screen keeps 
   expect(invoiceAttentionTone(row("current"))).toBe(null);
   expect(showsOverdue(row("current"))).toBe(false);
   expect(showsOverdue(row("past_due"))).toBe(true);
+});
+
+test("dispute fields on a projection that doesn't validate are not read, as no other field of it is", () => {
+  const inv = { ...row("past_due"), financial_projection: { ...fp({ in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: true }), invoice_id: "someone-else" } };
+  expect(disputeWord(inv)).toBe(null);
+  expect(showsOverdue(inv)).toBe(true);
+});
+test("a zero balance with a dispute still open reads disputed, never overdue", () => {
+  const inv = { ...row("past_due"), financial_projection: fp({ state: "zero_balance", collectable: false, quote: null, remaining_service_amount_cents: 0, in_dispute: true, disputed_amount_cents: 2000, dispute_before_due: false }) };
+  expect(disputeWord(inv)).toBe("disputed");
 });

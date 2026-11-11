@@ -10,7 +10,7 @@ import { useOperationalContext } from "../hooks/useOperationalRecovery";
 
 const MONEY_KEYS = ["issued_service_amount_cents", "remaining_service_amount_cents", "recorded_payment_cents", "recorded_credit_cents", "recorded_refund_cents", "recorded_return_cents", "returned_payment_fee_due_cents", "expense_amount_cents"];
 // FF-34-R001 slice B: absent from reports made before discounts existed; validated when present.
-const OPTIONAL_MONEY_KEYS = ["recorded_discount_cents"];
+const OPTIONAL_MONEY_KEYS = ["recorded_discount_cents", "disputed_in_time_service_amount_cents"];
 export const reportMoney = (cents, currency) => {
   if (!Number.isSafeInteger(cents) || !/^[A-Z]{3}$/.test(currency || "")) return "Unavailable";
   try { return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(cents / 100); }
@@ -68,8 +68,8 @@ function ScopedFinancialDashboard() {
           : report.groups.map(group => <Card key={group.currency} hover={false} className="mb-4" data-testid={`finance-currency-${group.currency}`}>
             <h2 className="font-display text-2xl">{group.currency} · {report.clock_basis === "explicit_report_calendar_date" ? `report date ${report.as_of_date}` : "Current report"}</h2>
             <div className="grid grid-cols-2 xl:grid-cols-4 gap-4 mt-3">
-              {[["Originally issued service", "issued_service_amount_cents"], ["Remaining service balance", "remaining_service_amount_cents"], ["Overdue service balance", "overdue_service_amount_cents"], ["Recorded payments", "recorded_payment_cents"], ["Recorded credits", "recorded_credit_cents"], ["Recorded discounts", "recorded_discount_cents"], ["Recorded refunds", "recorded_refund_cents"], ["Recorded returns", "recorded_return_cents"], ["Returned-payment fees due", "returned_payment_fee_due_cents"], ["Recorded expenses", "expense_amount_cents"]].filter(([, key]) => !OPTIONAL_MONEY_KEYS.includes(key) || group[key] != null).map(([label, key]) =>
-                <div key={key} data-testid={`finance-${group.currency}-${key}`}><div className="label-eyebrow-muted">{label}</div><div className="font-display text-2xl">{key === "overdue_service_amount_cents" && group.aging_status !== "ready" ? "Overdue status unavailable" : reportMoney(group[key], group.currency)}</div></div>)}
+              {[["Originally issued service", "issued_service_amount_cents"], ["Remaining service balance", "remaining_service_amount_cents"], ["Overdue service balance", "overdue_service_amount_cents"], ["Disputed before the due date", "disputed_in_time_service_amount_cents"], ["Recorded payments", "recorded_payment_cents"], ["Recorded credits", "recorded_credit_cents"], ["Recorded discounts", "recorded_discount_cents"], ["Recorded refunds", "recorded_refund_cents"], ["Recorded returns", "recorded_return_cents"], ["Returned-payment fees due", "returned_payment_fee_due_cents"], ["Recorded expenses", "expense_amount_cents"]].filter(([, key]) => !OPTIONAL_MONEY_KEYS.includes(key) || group[key] != null).map(([label, key]) =>
+                <div key={key} data-testid={`finance-${group.currency}-${key}`}><div className="label-eyebrow-muted">{label}</div><div className="font-display text-2xl">{key === "overdue_service_amount_cents" && group.aging_status !== "ready" ? "Overdue status unavailable" : reportMoney(group[key], group.currency)}{key === "disputed_in_time_service_amount_cents" && Number.isSafeInteger(group.disputed_in_time_invoice_count) ? <div className="text-[12px] text-equine-inkMuted font-sans">{group.disputed_in_time_invoice_count} {group.disputed_in_time_invoice_count === 1 ? "invoice" : "invoices"}, counted apart from overdue</div> : null}</div></div>)}
             </div>
             <p className="text-xs mt-3">{agingBasisText(group.aging_bases)}</p>
           </Card>)}

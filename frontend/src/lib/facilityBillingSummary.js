@@ -1,6 +1,11 @@
 import { agingBasisText } from "./invoiceAging";
 // Facility dashboards consume the same authoritative service balance as Billing.
 // Old gross totals, unavailable reads and reconciliation holds are not balances.
+// Founder, 11 Nov: invoices disputed before their due date are counted on their own, never with overdue.
+const disputedInTime = (p) => (Number.isSafeInteger(p.disputed_in_time_invoice_count) && p.disputed_in_time_invoice_count > 0
+  && Number.isSafeInteger(p.disputed_in_time_cents) && p.disputed_in_time_cents >= 0
+  ? ` ${p.disputed_in_time_invoice_count} invoice(s) disputed before the due date · ${(p.disputed_in_time_cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })}, counted separately.` : "");
+
 export const facilityBillingDisplay = (summary, failed = false) => {
   const p = summary?.billing_summary;
   if (p?.status === "not_authorized") return { visible: false };
@@ -26,6 +31,6 @@ export const facilityBillingDisplay = (summary, failed = false) => {
     caption: `${p.outstanding_invoice_count} invoice(s) with a remaining service balance`,
     alertTitle: `${money(p.outstanding_cents)} outstanding service balance`,
     alertDescription: p.aging_status === "ready" && agingValid
-      ? `${p.overdue_invoice_count} invoice(s) past due · ${money(p.overdue_cents)} overdue service balance.${p.aging_bases?.length ? ` ${agingBasisText(p.aging_bases)}` : ""}`
+      ? `${p.overdue_invoice_count} invoice(s) past due · ${money(p.overdue_cents)} overdue service balance.${disputedInTime(p)}${p.aging_bases?.length ? ` ${agingBasisText(p.aging_bases)}` : ""}`
       : "Overdue status unavailable. Open Billing to review the facility timezone basis." };
 };

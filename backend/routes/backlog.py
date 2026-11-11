@@ -80,6 +80,7 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
     def group(currency):
         return groups.setdefault(currency, {"currency": currency, **{k: 0 for k in keys},
             "overdue_service_amount_cents": 0, "expense_amount_cents": 0, "invoice_count": 0,
+            "disputed_in_time_invoice_count": 0, "disputed_in_time_service_amount_cents": 0,
             "aging_status": "ready", "aging_review_count": 0, "aging_bases": []})
     for row in invoices:
         if row.get("status") in {"draft", "void", "credit"}: continue
@@ -93,6 +94,10 @@ def _financial_report_summary(invoices, expenses, *, as_of=None, truncated=False
             if basis not in g["aging_bases"]: g["aging_bases"].append(basis)
             if aging.get("state") not in {"current", "due", "past_due"}:
                 g["aging_status"] = "unavailable"; g["aging_review_count"] += 1
+            elif row.get("in_dispute") is True and row.get("dispute_before_due") is True:
+                # Founder, 11 Nov: a dispute raised on or before the due date has its own count, never grouped with overdue.
+                g["disputed_in_time_invoice_count"] += 1
+                g["disputed_in_time_service_amount_cents"] += row["remaining_service_amount_cents"]
             elif aging["state"] == "past_due":
                 # FF-34-R005 C2: an open dispute's amount is not overdue; the undisputed rest is (BPF-REQ-053).
                 disputed = row.get("disputed_amount_cents") if type(row.get("disputed_amount_cents")) is int else 0

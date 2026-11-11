@@ -57,6 +57,11 @@ def _wellness_summary(rows, total_horses):
     return (round(sum(scores) / len(scores)) if status == "ready" else None), projection
 
 
+def _disputed_in_time(projection):
+    """An open dispute raised on or before the invoice's due date (core/billing_projection), counted on its own."""
+    return projection.get("in_dispute") is True and projection.get("dispute_before_due") is True
+
+
 async def _billing_summary(db, barn_id, *, as_of=None, now=None):
     """Project current facility service balances; never infer from issued totals.
 
@@ -71,6 +76,7 @@ async def _billing_summary(db, barn_id, *, as_of=None, now=None):
     truncated = len(rows) > 1000
     rows = [row for row in rows[:1000] if not program_bound(row)]
     outstanding, overdue, count, overdue_count, held, aging_unknown = 0, 0, 0, 0, 0, 0
+    disputed_in_time, disputed_in_time_count = 0, 0
     projected = await enrich_invoices(db, rows, now=now, report_day=as_of)
     for row in projected:
         projection = row["financial_projection"]
@@ -87,6 +93,10 @@ async def _billing_summary(db, barn_id, *, as_of=None, now=None):
         aging = row["aging_projection"]
         if aging["state"] not in {"current", "due", "past_due"}:
             aging_unknown += 1
+        elif _disputed_in_time(projection):
+            # Founder, 11 Nov: a dispute raised on or before the due date has its own count, never grouped with overdue.
+            disputed_in_time += amount
+            disputed_in_time_count += 1
         elif aging["state"] == "past_due":
             # FF-34-R005 C2: an open dispute's amount is not overdue; the undisputed rest is (BPF-REQ-053).
             disputed = projection.get("disputed_amount_cents") if type(projection.get("disputed_amount_cents")) is int else 0
@@ -102,6 +112,8 @@ async def _billing_summary(db, barn_id, *, as_of=None, now=None):
         "outstanding_invoice_count": None if review else count,
         "overdue_cents": None if review or aging_unknown else overdue,
         "overdue_invoice_count": None if review or aging_unknown else overdue_count,
+        "disputed_in_time_cents": None if review else disputed_in_time,
+        "disputed_in_time_invoice_count": None if review else disputed_in_time_count,
     }
 
 

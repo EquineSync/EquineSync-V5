@@ -448,3 +448,58 @@ def test_a_dispute_is_before_the_due_date_on_the_issuers_own_day():
                               ("2026-10-10T12:00:00Z", "2026-10-16", None), ("2026-10-10T12:00:00Z", "2026-10-16", "Not/AZone"),
                               ("not a time", "2026-10-16", "UTC"), ("2026-10-10T12:00:00Z", "16 Oct", "UTC")]:
         assert D.opened_before_due(opened, due, zone) is None
+
+
+def test_a_dispute_raised_in_time_has_its_own_count_in_the_report_and_the_payers_summary():
+    """Founder, 11 Nov: an invoice disputed on or before its due date is counted on its own, never grouped with overdue."""
+    from core.billing_projection import project_invoice
+    from routes.billing_summary import summarize_invoices
+    past_due = {"version": "facility-invoice-aging-v1", "state": "past_due", "due_date": "2026-10-01",
+                "issuer_timezone": "America/New_York", "basis": "issuance_snapshot"}
+    def report_row(before_due):
+        return {"status": "open", "currency": "USD", "collection_hold": None, "issued_service_amount_cents": 10000,
+                "remaining_service_amount_cents": 10000, "recorded_payment_cents": 0, "recorded_credit_cents": 0,
+                "recorded_discount_cents": 0, "recorded_refund_cents": 0, "recorded_return_cents": 0,
+                "returned_payment_fee_due_cents": 0, "disputed_amount_cents": 4000, "in_dispute": True,
+                "dispute_before_due": before_due, "aging_projection": past_due}
+    [group] = _financial_report_summary([report_row(True), report_row(False)], [])["groups"]
+    assert (group["disputed_in_time_invoice_count"], group["disputed_in_time_service_amount_cents"]) == (1, 10000)
+    assert group["overdue_service_amount_cents"] == 6000  # only the late dispute's undisputed share
+    row = _barn_invoice()
+    projection = project_invoice(row)
+    price = projection["quote"]["buyer_price_cents"]
+    def payer_row(before_due):
+        return {**row, "financial_projection": {**projection, "in_dispute": True, "disputed_amount_cents": 4000,
+                                                "dispute_before_due": before_due}, "aging_projection": past_due}
+    [g_in_time] = summarize_invoices([payer_row(True)], barn_id="barn")["groups"]
+    assert (g_in_time["disputed_in_time_invoice_count"], g_in_time["disputed_in_time_cents"], g_in_time["overdue_cents"]) == (1, price, 0)
+    [g_late] = summarize_invoices([payer_row(False)], barn_id="barn")["groups"]
+    assert (g_late["disputed_in_time_invoice_count"], g_late["overdue_cents"]) == (0, price * 6000 // 10000)
+
+
+class _NoCredits:
+    """Just enough database for enrich_invoices: no linked credit notes."""
+    class invoices:
+        @staticmethod
+        def find(*_):
+            class Cursor:
+                async def to_list(self, length=None): return []
+            return Cursor()
+
+
+def test_enrich_says_whether_a_dispute_came_before_the_due_date_on_the_issuers_day(monkeypatch):
+    """The projection a screen reads carries the answer, judged on the issuer's own day (founder, 9 Nov)."""
+    import core.invoice_disputes as disputes
+    from core.billing_projection import enrich_invoices
+    zone = {"version": "facility-invoice-aging-v1", "state": "past_due", "due_date": "2026-10-16",
+            "issuer_timezone": "America/Chicago", "basis": "issuance_snapshot"}
+    async def aging(db, rows, now=None, report_day=None):
+        return [{**r, "aging_projection": dict(zone)} for r in rows]
+    import core.invoice_aging as invoice_aging
+    monkeypatch.setattr(invoice_aging, "enrich", aging)
+    for opened, expected in [("2026-10-17T04:30:00+00:00", True), ("2026-10-17T06:00:00+00:00", False)]:
+        async def holds(db, ids, opened=opened):
+            return {"invoice": {"cents": 4000, "opened_at": opened}}
+        monkeypatch.setattr(disputes, "dispute_holds", holds)
+        [row] = asyncio.run(enrich_invoices(_NoCredits(), [_barn_invoice(due_date="2026-10-16")]))
+        assert (row["financial_projection"]["dispute_before_due"], row["financial_projection"]["dispute_opened_at"]) == (expected, opened)

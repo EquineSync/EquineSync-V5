@@ -55,6 +55,7 @@ def summarize_invoices(rows, *, barn_id, as_of=None):
             "currency": p["currency"], "invoice_count": 0, "amount_due_cents": 0,
             "service_amount_cents": 0, "platform_fee_cents": 0,
             "overdue_cents": 0, "next_due_date": None, "aging_status": "ready", "aging_review_count": 0, "aging_bases": [],
+            "disputed_in_time_invoice_count": 0, "disputed_in_time_cents": 0,
         })
         quote = p["quote"]
         group["invoice_count"] += 1
@@ -68,6 +69,10 @@ def summarize_invoices(rows, *, barn_id, as_of=None):
         if aging.get("state") not in {"current", "due", "past_due"}:
             group["aging_status"] = "unavailable"
             group["aging_review_count"] += 1
+        elif p.get("in_dispute") is True and p.get("dispute_before_due") is True:
+            # Founder, 11 Nov: a dispute raised on or before the due date has its own count, never grouped with overdue.
+            group["disputed_in_time_invoice_count"] += 1
+            group["disputed_in_time_cents"] += quote["buyer_price_cents"]
         elif aging["state"] == "past_due":
             # FF-34-R005 C2: an open dispute's share is not overdue; the undisputed share of the
             # fee-inclusive price is (BPF-REQ-053).

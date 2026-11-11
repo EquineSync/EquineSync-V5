@@ -145,3 +145,18 @@ def test_absent_due_date_is_a_review_hold_not_a_route_error():
     result,_=read([row])
     assert result["billing_summary"]["status"]=="review_required"
     assert result["billing_summary"]["outstanding_cents"] is None
+
+
+def test_a_dispute_raised_before_the_due_date_has_its_own_count_and_is_not_overdue(monkeypatch):
+    """Founder, 11 Nov: an invoice disputed on or before its due date is counted on its own, never with overdue."""
+    import core.invoice_disputes as disputes
+    async def holds(db, ids):
+        return {"in-time": {"cents": 20000, "opened_at": "2026-10-30T15:00:00+00:00"},
+                "late": {"cents": 20000, "opened_at": "2026-11-03T15:00:00+00:00"}}
+    monkeypatch.setattr(disputes, "dispute_holds", holds)
+    result, _ = read([partial_invoice(id="in-time"), partial_invoice(id="late"), partial_invoice(id="plain")], as_of="2026-11-05")
+    summary = result["billing_summary"]
+    assert (summary["disputed_in_time_invoice_count"], summary["disputed_in_time_cents"]) == (1, 59500)
+    # The late dispute stays overdue for its undisputed share, as before; the plain one is overdue in full.
+    assert summary["overdue_invoice_count"] == 2 and summary["overdue_cents"] == 59500 - 20000 + 59500
+    assert result["overdue_invoices"] == 2
