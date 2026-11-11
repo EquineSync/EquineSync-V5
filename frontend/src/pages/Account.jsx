@@ -2,6 +2,7 @@ import React from "react";
 import { Link } from "react-router-dom";
 import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader } from "../components/Primitives";
+import AccountDataExport from "../components/AccountDataExport";
 import SessionsCard from "../components/SessionsCard";
 import MfaCard from "../components/MfaCard";
 import ReferralCard from "../components/ReferralCard";
@@ -23,6 +24,7 @@ export default function Account() {
         <p className="mt-2 text-sm text-equine-inkMuted">Export saved input or recover a recently discarded draft.</p>
         <Link to="/account/private-drafts" className="btn-secondary inline-flex mt-4">Review private drafts</Link>
       </Card>
+      <AccountDataExport />
       <SessionsCard />
       <MfaCard className="mt-6" platformRole={isPlatformAdmin(user)} />
       <ReferralCard />

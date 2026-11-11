@@ -31,11 +31,27 @@ export const BUSINESS_PROOF_SIGNALS = [
     nextStep: "Kept in step with what is actually switched on.",
   },
   {
+    // Deliberately narrower than "portability is done". It names only the
+    // Account download (components/AccountDataExport.jsx on GET /account/export)
+    // because this panel renders on two pages with different readers: a
+    // horse_owner reaches Subscription & Billing (SUBSCRIPTION_BILLING_ROLES)
+    // but not Reports (ROLE_GROUPS.admin), so naming the report downloads here
+    // would point some readers at a page the router refuses them.
+    // accountSettings in App.js covers every reader of both pages.
+    //
+    // The scope limit sits in `proof`, not `nextStep`, because the panel renders
+    // nextStep smaller and fainter: a claim must carry its own qualifier at the
+    // same legibility, or the claim reads and the caveat does not.
+    //
+    // "...is planned" was true when TW9 was approved on 2026-08-30 and had
+    // stopped being true once the export endpoint shipped; a signed-in reader is
+    // told something operational about their own account here, so it has to
+    // match the code.
     id: "portability",
     label: "Your data",
-    status: "gated",
-    proof: "Downloading your horse records, account data and reports is planned.",
-    nextStep: "We will say here when it is ready.",
+    status: "visible_now",
+    proof: "You can download your own account records from your Account page — your own records only, with horses you own listed by reference.",
+    nextStep: "The file is built when you ask for it, so it is current.",
   },
   {
     id: "public_proof",

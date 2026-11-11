@@ -85,7 +85,13 @@ def test_business_source_declares_capability_and_portability_posture():
         "What each plan includes, so you can see which one fits your barn.",
         "Your billing details, payment method and subscription are kept separate from one another.",
         "How far your setup has got, and who has accepted their invitation.",
-        "Downloading your horse records, account data and reports is planned.",
+        # The portability signal names the download that exists and, in the same
+        # sentence, its scope. The former pin here was "...is planned", which had
+        # gone stale: a person's own records now download from their Account page
+        # (frontend/src/components/AccountDataExport.jsx). The scope clause is
+        # pinned as part of the claim because the panel's honesty depends on the
+        # two travelling together.
+        "You can download your own account records from your Account page — your own records only, with horses you own listed by reference.",
         "Anything we show publicly reflects what the platform actually does.",
         "Horse Ledger & Passport",
         "Provider Access",

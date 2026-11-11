@@ -37,7 +37,10 @@ export default function BusinessReadinessPanel({ title = "Business Readiness", t
                 <StatusPill tone={TONE[item.status] || "neutral"}>{BUSINESS_STATUS[item.status]}</StatusPill>
               </div>
               <p className="text-[12.5px] leading-relaxed text-equine-inkMuted">{item.proof}</p>
-              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkSoft">{item.nextStep}</p>
+              {/* inkMuted, not inkSoft: inkSoft is on the do-not-use list for text
+                  (it fails contrast on light), and this line carries real
+                  information about what a capability still needs. */}
+              <p className="mt-3 text-[12px] leading-relaxed text-equine-inkMuted">{item.nextStep}</p>
             </div>
           );
         })}
