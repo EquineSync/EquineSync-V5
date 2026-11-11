@@ -13,7 +13,7 @@ jest.mock('../components/OperationalResources',()=>()=>null);jest.mock('../compo
 jest.mock('../components/today/LastSyncedBadge',()=>()=>null);
 jest.mock('sonner',()=>({toast:Object.assign(jest.fn(),{success:jest.fn(),error:jest.fn()})}));
 import {api} from '../lib/api';
-import {enqueueComplete,enqueueBulkComplete} from '../lib/taskSync';
+import {enqueueComplete,enqueueSkip,enqueueBulkComplete} from '../lib/taskSync';
 import {toast} from 'sonner';
 import {resetDoseOutcomeRules} from '../lib/doseOutcomes';
 import Today from './Today';
@@ -25,11 +25,12 @@ const RULES={outcomes:[{outcome:'done',word:'administered',amount:true,reason:fa
 const show=async(on)=>{
   api.get.mockImplementation(path=>path==='/tasks/today'?Promise.resolve({data:{groups:{due_now:tasks},counts:{}}})
     :path==='/horses'?Promise.resolve({data:[{id:'comet',name:'Comet'}]})
+    :path==='/care/dose-outcomes'&&on==='down'?Promise.reject(new Error('offline'))
     :path==='/care/dose-outcomes'&&on?Promise.resolve({data:RULES}):Promise.reject({response:{status:404}}));
   await act(async()=>{render(<MemoryRouter><Today/></MemoryRouter>);});
   await screen.findByTestId('complete-btn-bute');
 };
-beforeEach(()=>{jest.clearAllMocks();sessionStorage.clear();resetDoseOutcomeRules();});
+beforeEach(()=>{jest.clearAllMocks();sessionStorage.clear();window.localStorage.clear();resetDoseOutcomeRules();});
 test('on, a dose is never completed from Today',async()=>{
   await show(true);
   await act(async()=>{fireEvent.click(screen.getByTestId('complete-btn-bute'));});
@@ -53,4 +54,20 @@ test('a page with no dose never asks whether dose outcomes are on',async()=>{
   await act(async()=>{fireEvent.click(screen.getByTestId('complete-btn-gate'));});
   await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(1));
   expect(api.get).not.toHaveBeenCalledWith('/care/dose-outcomes');
+});
+test('on, a dose is not skipped from Today with a reason no one gave',async()=>{
+  await show(true);
+  await act(async()=>{fireEvent.click(screen.getByTestId('skip-btn-bute'));});
+  expect(toast.error).toHaveBeenCalledWith('Record doses on the Medications screen, with the amount actually given.');
+  expect(enqueueSkip).not.toHaveBeenCalled();
+});
+test('with no answer, Today still leaves a dose to the Medications screen',async()=>{
+  await show('down');
+  await act(async()=>{fireEvent.click(screen.getByTestId('complete-btn-bute'));});
+  expect(enqueueComplete).not.toHaveBeenCalled();
+});
+test('a double tap while the answer is awaited records one dose',async()=>{
+  await show(false);
+  await act(async()=>{fireEvent.click(screen.getByTestId('complete-btn-bute'));fireEvent.click(screen.getByTestId('complete-btn-bute'));});
+  await waitFor(()=>expect(enqueueComplete).toHaveBeenCalledTimes(1));
 });

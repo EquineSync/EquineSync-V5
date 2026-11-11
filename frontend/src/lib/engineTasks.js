@@ -38,7 +38,7 @@ const todayBounds = () => {
 };
 
 /** Window into engine tasks for one or more categories on a given date. */
-export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) => {
+export const useEngineTasksToday = (categories, { confirmedOnly = false, withEarlierOpen = false } = {}) => {
   const cats = useMemo(
     () => (Array.isArray(categories) ? categories : [categories]),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -75,6 +75,14 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
       );
       const merged = [];
       fetched.forEach((r) => merged.push(...(r.data.items || [])));
+      if (withEarlierOpen) {
+        // Still-open work from earlier days, as Today lists it (its overdue groups), so a late dose can be recorded here.
+        const today = await api.get("/tasks/today", requestConfig);
+        const seen = new Set(merged.map((t) => t.id));
+        Object.values(today?.data?.groups || {}).flat().forEach((t) => {
+          if (t && cats.includes(t.category) && t.scheduled_at < start && !seen.has(t.id)) { merged.push(t); seen.add(t.id); }
+        });
+      }
       merged.sort((a, b) => a.scheduled_at.localeCompare(b.scheduled_at));
       if (!current()) return;
       const hr = await api.get("/horses", withMergedHorses(requestConfig));
@@ -92,7 +100,7 @@ export const useEngineTasksToday = (categories, { confirmedOnly = false } = {}) 
     } finally {
       if (current()) setLoading(false);
     }
-  }, [cats, capture, requestConfig, confirmedOnly]);
+  }, [cats, capture, requestConfig, confirmedOnly, withEarlierOpen]);
 
   useEffect(() => { reload(); }, [reload]);
 

@@ -7,6 +7,10 @@ import { InstructionReviewNotices } from "../components/InstructionReviewNotice"
 import { amountMatcher, localNow, plannedAmount, useDoseOutcomes, withZone } from "../lib/doseOutcomes";
 
 const capitalised = (word) => word.charAt(0).toUpperCase() + word.slice(1);
+const earlierDay = (iso) => {
+  const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
+  return new Date(iso) < midnight;
+};
 
 // FF-10-R003 / C58, where the server says CARE_DOSE_OUTCOMES_ENABLED is on: what happened, the amount actually given
 // (offered from the plan for the person to confirm), when, and why where the word needs it. Checked here by the
@@ -32,12 +36,12 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
     if (busy || problem) return;
     setBusy(true);
     try {
-      const why = reason.trim();
+      const why = rule.reason ? reason.trim() : "";   // a reason typed for another word is not sent
       const saved = ["skipped", "refused"].includes(outcome)
         ? await onSkip(task, { refused: outcome === "refused", reason: why, completed_at: when })
         : await onComplete(task, { outcome, completed_at: when, notes: why || undefined,
             payload_actual: { amount: amount.trim(), ...(why ? { reason: why } : {}) } });
-      if (saved) onClose();
+      if (saved) onClose(rule.word);
     } finally { setBusy(false); }
   };
   return (
@@ -45,7 +49,7 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
       <fieldset className="flex flex-wrap gap-1.5">
         <legend className="sr-only">What happened</legend>
         {rules.outcomes.map((r) => (
-          <label key={r.outcome} className={`px-2.5 py-1 rounded-lg border text-[12px] cursor-pointer min-h-11 sm:min-h-0 inline-flex items-center ${
+          <label key={r.outcome} className={`px-2.5 py-1 rounded-lg border text-[12px] cursor-pointer min-h-11 inline-flex items-center focus-within:ring-2 focus-within:ring-equine-lilac ${
             outcome === r.outcome ? "border-equine-navy bg-equine-navy text-white" : "border-equine-hairline text-equine-ink"}`}>
             <input type="radio" name={`outcome-${task.id}`} value={r.outcome} className="sr-only"
               checked={outcome === r.outcome} onChange={() => setOutcome(r.outcome)} />
@@ -74,8 +78,8 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
       )}
       {problem && <p role="status" className="text-[12px] text-equine-clay">{problem}</p>}
       <div className="flex gap-2">
-        <button className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-50" disabled={busy || Boolean(problem)}>Save dose</button>
-        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy} onClick={onClose}>Cancel</button>
+        <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>Save dose</button>
+        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy} onClick={() => onClose()}>Cancel</button>
       </div>
     </form>
   );
@@ -83,6 +87,7 @@ const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
 
 const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }) => {
   const [recording, setRecording] = useState(false);
+  const [recorded, setRecorded] = useState(null);   // the word this person just saved, until the list says otherwise
   const done = task.status === "completed" || task.status === "skipped";
   const payload = task.payload || {};
   const detail = [payload.med_name, payload.dose && `${payload.dose} ${payload.unit || ""}`, payload.route]
@@ -95,13 +100,19 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }
         <span className="inline-flex items-center gap-1.5">
           <Clock className="w-3 h-3 text-equine-inkMuted" /> {fmtTime(task.scheduled_at)}
         </span>
+        {earlierDay(task.scheduled_at) && (
+          <span className="block text-[11px] text-equine-clay" data-testid={`med-earlier-${task.id}`}>
+            {new Date(task.scheduled_at).toLocaleDateString(undefined, { month: "short", day: "numeric" })}
+          </span>
+        )}
       </div>
       <div className="flex-1 min-w-0">
         <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)} — {payload.med_name || task.title}</div>
         <div className="text-[12px] text-equine-inkMuted truncate">{detail}</div>
         {!done && <InstructionReviewNotices task={task} horses={horses} reviews={reviews} />}
         {!done && rules && recording && (
-          <DoseRecordForm task={task} rules={rules} onComplete={onComplete} onSkip={onSkip} onClose={() => setRecording(false)} />
+          <DoseRecordForm task={task} rules={rules} onComplete={onComplete} onSkip={onSkip}
+            onClose={(word) => { setRecording(false); if (word) setRecorded(word); }} />
         )}
         {task.priority === "critical" && (
           <div className="text-[11px] text-equine-clay inline-flex items-center gap-1 mt-0.5">
@@ -115,15 +126,15 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }
         }`} />
       )}
       {done ? (
-        <StatusPill tone={refusedBefore ? "warning" : "success"} dot>
-          {refusedBefore ? "skipped" : "given"}
+        <StatusPill tone={recorded ? (recorded === "administered" ? "success" : "warning") : refusedBefore ? "warning" : "success"} dot>
+          {recorded || (refusedBefore ? "skipped" : "given")}
         </StatusPill>
       ) : rules ? (
         !recording && (
           <button
             data-testid={`med-record-${task.id}`}
             onClick={() => setRecording(true)}
-            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
+            className="inline-flex items-center gap-1 px-3 py-1.5 min-h-11 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
           >
             Record
           </button>
@@ -153,7 +164,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }
 
 export default function Medications() {
   const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
-    useEngineTasksToday(["medication"]);
+    useEngineTasksToday(["medication"], { withEarlierOpen: true });
   const rules = useDoseOutcomes();
   const [activeTemplates, setActiveTemplates] = useState([]);
 

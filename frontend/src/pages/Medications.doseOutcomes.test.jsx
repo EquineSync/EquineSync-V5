@@ -5,17 +5,18 @@ import React from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import Medications from "./Medications";
 import { api } from "../lib/api";
-import { resetDoseOutcomeRules } from "../lib/doseOutcomes";
+import { FALLBACK_RULES, resetDoseOutcomeRules } from "../lib/doseOutcomes";
 
 jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
 jest.mock("../components/InstructionReviewNotice", () => ({ InstructionReviewNotices: () => null }));
 const mockComplete = jest.fn(async () => true);
 const mockSkip = jest.fn(async () => true);
+let mockTasks;
+let mockHookOptions;
 jest.mock("../lib/engineTasks", () => ({
   horseLabel: () => "Comet",
-  useEngineTasksToday: () => ({
-    tasks: [{ id: "dose", category: "medication", title: "Bute", status: "due", scheduled_at: "2026-11-11T08:00:00Z",
-              payload: { med_name: "Bute", dose: 2, unit: "g" } }],
+  useEngineTasksToday: (_cats, options) => (mockHookOptions = options, {
+    tasks: mockTasks,
     horses: {}, loading: false, complete: mockComplete, skip: mockSkip, syncStateForTask: () => undefined,
     instructionReviews: {},
   }),
@@ -33,9 +34,10 @@ const RULES = {
   clock_skew_seconds: 300,
 };
 
-const show = async (on) => {
+const show = async (on) => {   // on: true, false (a 404) or "down" (no answer)
   api.get.mockImplementation((path) => (path === "/care/dose-outcomes"
-    ? (on ? Promise.resolve({ data: RULES }) : Promise.reject({ response: { status: 404 } }))
+    ? (on === "down" ? Promise.reject(new Error("offline")) : on ? Promise.resolve({ data: RULES })
+      : Promise.reject({ response: { status: 404 } }))
     : Promise.resolve({ data: { items: [] } })));
   await act(async () => { render(<Medications />); });
 };
@@ -48,7 +50,9 @@ const open = async () => {
 const save = () => screen.getByRole("button", { name: "Save dose" });
 
 beforeEach(() => {   // the test setup resets mocks before each test, so the queue's answers are set here
-  jest.clearAllMocks(); resetDoseOutcomeRules();
+  jest.clearAllMocks(); resetDoseOutcomeRules(); window.localStorage.clear();
+  mockTasks = [{ id: "dose", category: "medication", title: "Bute", status: "due", scheduled_at: new Date().toISOString(),
+                 payload: { med_name: "Bute", dose: 2, unit: "g" } }];
   mockComplete.mockImplementation(async () => true);
   mockSkip.mockImplementation(async () => true);
 });
@@ -135,4 +139,72 @@ test("a dose the queue could not save keeps the form open", async () => {
   await open();
   await act(async () => { fireEvent.click(save()); });
   expect(screen.getByTestId("med-record-form-dose")).toBeInTheDocument();
+});
+
+test("with no answer and none kept, a dose still asks for its amount: never the old Given", async () => {
+  await show("down");
+  expect(screen.queryByTestId("med-give-dose")).toBeNull();
+  await open();
+  expect(screen.getByLabelText("Amount actually given")).toHaveValue("2 g");
+  expect(FALLBACK_RULES.outcomes.map((r) => r.word)).toEqual(["administered", "partial", "not given", "refused", "error"]);
+});
+
+test("with no answer, the last answer kept on this device stands", async () => {
+  window.localStorage.setItem("equinesync.doseOutcomes", JSON.stringify({ state: "off" }));
+  await show("down");
+  expect(screen.getByTestId("med-give-dose")).toBeInTheDocument();   // known off: as before
+});
+
+test("an answer is kept for next time", async () => {
+  await show(false);
+  expect(JSON.parse(window.localStorage.getItem("equinesync.doseOutcomes"))).toEqual({ state: "off" });
+});
+
+test("a reason typed for another word is not sent with an administered dose", async () => {
+  await show(true);
+  await open();
+  fireEvent.click(screen.getByLabelText("Partial"));
+  fireEvent.change(screen.getByLabelText("Why"), { target: { value: "spat some" } });
+  fireEvent.click(screen.getByLabelText("Administered"));
+  await act(async () => { fireEvent.click(save()); });
+  const [, sent] = mockComplete.mock.calls[0];
+  expect(sent.outcome).toBe("done");
+  expect(sent.notes).toBeUndefined();
+  expect(sent.payload_actual).toEqual({ amount: "2 g" });
+});
+
+test("partial sends its amount and why", async () => {
+  await show(true);
+  await open();
+  fireEvent.click(screen.getByLabelText("Partial"));
+  fireEvent.change(screen.getByLabelText("Amount actually given"), { target: { value: "1 g" } });
+  fireEvent.change(screen.getByLabelText("Why"), { target: { value: "spat some" } });
+  await act(async () => { fireEvent.click(save()); });
+  expect(mockComplete.mock.calls[0][1]).toMatchObject({ outcome: "partial", payload_actual: { amount: "1 g", reason: "spat some" } });
+});
+
+test("the row says the word just recorded, not given", async () => {
+  api.get.mockImplementation((path) => (path === "/care/dose-outcomes" ? Promise.resolve({ data: RULES })
+    : Promise.resolve({ data: { items: [] } })));
+  let view;
+  await act(async () => { view = render(<Medications />); });
+  await open();
+  fireEvent.click(screen.getByLabelText("Error"));
+  fireEvent.change(screen.getByLabelText("Amount actually given"), { target: { value: "4 g" } });
+  fireEvent.change(screen.getByLabelText("Why"), { target: { value: "twice" } });
+  await act(async () => { fireEvent.click(save()); });
+  mockTasks = [{ ...mockTasks[0], status: "completed" }];   // the queue's optimistic status
+  await act(async () => { view.rerender(<Medications />); });
+  expect(screen.getByText("error")).toBeInTheDocument();
+  expect(screen.queryByText("given")).toBeNull();
+});
+
+test("an earlier day's open dose is listed with its date, from the same list Today shows", async () => {
+  const yesterday = new Date(Date.now() - 24 * 3600 * 1000);
+  mockTasks = [{ id: "late", category: "medication", title: "Bute", status: "overdue", scheduled_at: yesterday.toISOString(),
+                 payload: { med_name: "Bute", dose: 2, unit: "g" } }];
+  await show(true);
+  expect(mockHookOptions).toEqual({ withEarlierOpen: true });
+  expect(screen.getByTestId("med-earlier-late")).toBeInTheDocument();
+  expect(screen.getByTestId("med-record-late")).toBeInTheDocument();
 });
