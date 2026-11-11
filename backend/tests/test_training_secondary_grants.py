@@ -384,8 +384,8 @@ def test_a_cancel_whose_give_back_failed_is_finished_by_cancelling_again(client,
     real = secondary._release
     calls = []
 
-    async def fails_once_after_its_writes(db_, grant_id, session_id, today, txn):
-        await real(db_, grant_id, session_id, today, txn)   # unmarked, given back and revived, then the commit fails
+    async def fails_once_after_its_writes(db_, grant_id, session_id, horse_id, today, txn):
+        await real(db_, grant_id, session_id, horse_id, today, txn)   # unmarked, given back and revived; the commit fails
         calls.append(session_id)
         if len(calls) == 1:
             raise AutoReconnect("lost")
@@ -426,6 +426,17 @@ def test_a_grant_ended_by_its_count_runs_again_through_a_substitution(client, db
     ok(_substitute(client, session, substitute_trainer_id="trainer_3"))
     row = _grant(db, made["id"])
     assert (row["state"], row["sessions_used"]) == ("active", 0)
+
+
+def test_a_session_moved_to_the_kept_horse_by_a_merge_doesnt_revive_the_grant_left_behind(client, db, lead):
+    # A duplicate merge moves sessions (MOVES) and leaves grants (HOLDS): cancelling a moved one revives nothing there.
+    made = ok(_give(client, session_limit=1))
+    session = ok(_log(client))
+    assert ok(_list(client))["items"][0]["state"] == "ended"
+    db.training.update_one({"id": session["id"]}, {"$set": {"horse_id": "h2"}})   # what the merge does to the session
+    ok(_cancel(client, session))
+    row = _grant(db, made["id"])
+    assert (row["state"], row["ended_reason"]) == ("ended", "sessions_used") and _marked(db, session) is None
 
 
 def test_a_grant_ended_by_its_count_doesnt_run_again_once_its_window_passed(client, db, lead, monkeypatch):

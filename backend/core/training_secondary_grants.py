@@ -391,7 +391,7 @@ async def release_session(db, existing: Dict[str, Any], session=None) -> None:
             today = await _tp()._today(db, existing.get("barn_id"))
         except HTTPException:
             today = None
-        await _release(db, grant_id, existing["id"], today, session)
+        await _release(db, grant_id, existing["id"], existing.get("horse_id"), today, session)
         return
     # A cancel: an unread barn date answers 503 before anything is given back, so cancelling again finishes it.
     today = await _tp()._today(db, existing.get("barn_id"))
@@ -399,13 +399,13 @@ async def release_session(db, existing: Dict[str, Any], session=None) -> None:
     from pymongo.write_concern import WriteConcern
 
     async def apply(own):
-        await _release(db, grant_id, existing["id"], today, own)
+        await _release(db, grant_id, existing["id"], existing.get("horse_id"), today, own)
     async with await db.client.start_session() as own_session:
         await own_session.with_transaction(apply, read_concern=ReadConcern("snapshot"),
                                            write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
 
 
-async def _release(db, grant_id: str, session_id: str, today: Optional[str], session) -> None:
+async def _release(db, grant_id: str, session_id: str, horse_id: Optional[str], today: Optional[str], session) -> None:
     unmarked = await db.training.update_one({"id": session_id, "secondary_grant_id": grant_id},
                                             {"$unset": {"secondary_grant_id": ""}}, session=session)
     if unmarked.modified_count != 1:
@@ -415,6 +415,8 @@ async def _release(db, grant_id: str, session_id: str, today: Optional[str], ses
     row = await db[GRANTS].find_one({"id": grant_id, "state": ENDED, "ended_reason": SESSIONS_USED}, {"_id": 0},
                                     session=session)
     if not row or today is None or (row.get("date_to") and row["date_to"] < today):
+        return
+    if row["horse_id"] != horse_id:  # the session moved off the grant's horse (a duplicate merge): nothing comes back there
         return
     newer = await db[GRANTS].find_one(
         {"barn_id": row["barn_id"], "horse_id": row["horse_id"], "trainer_user_id": row["trainer_user_id"],
