@@ -37,7 +37,7 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "task_templates": ("work", ("linked_horse_ids", "feed_horse_id")),
     **{c: ("work", ("horse_id",)) for c in (
         "provider_visit_notes", "provider_visit_prep_lists", "provider_care_schedules", "provider_service_requests",
-        "service_requests", "training", "training_program_work", "training_owner_updates", "training_enrollments",
+        "service_requests", "training_program_work", "training_owner_updates", "training_enrollments",
         "planned_rides", "lesson_booking_requests", "service_opening_interests", "rider_assessments", "training_event_results",
         "community_help_alerts", "ai_barn_walk_care_proposals")},
     "provider_recommendations": ("work", ("horse_id",)),   # open ones only (MOVE_SCOPES); its key follows (KEYED_BY_HORSE)
@@ -45,6 +45,8 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
     "provider_visit_requests": ("work", ("horse_ids",)),
     "training_plans": ("work", ("data.horse_id",)),
     "lessons": ("work", ("horse_id", "substitute_horse_id", "actual_horse_id")),
+    # A substituted session names the horse it was ridden on (POST /training/{id}/substitute), as a lesson does.
+    "training": ("work", ("horse_id", "substitute_horse_id")),
     "lesson_horse_choices": ("work", ("horse_ids",)),
     "training_event_trips": ("work", ("load[].horse_id",)),
     "maintenance_issues": ("work", ("affected_horse_ids",)),
