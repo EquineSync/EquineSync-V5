@@ -36,7 +36,7 @@ component look the same side by side.
 | On light | `-on-light` | White, Frost White `#F7F8FA`, the app canvas `#F7F5FA` | Midnight Graphite `#232734` / ink `#2A2A32` | Deep lilac `#6E5A99`, solid | Muted Slate `#667085` |
 | On dark | `-on-dark` | Midnight Graphite `#232734`, Slate Navy `#2E3550` and the brand guide's Sidebar gradient between them (launch screen B), and the app sidebar's navy `#2E3448` | Frost White `#F7F8FA` | Smoky Lilac `#B8AECF` (circuits at 65% opacity, "Sync" solid) | Glacier Silver Blue `#BCC9D6` |
 | Mono dark | `-mono-dark` | White, Frost White `#F7F8FA`, any light background; one-colour print | `#232734` | `#232734`, solid | `#232734` |
-| Mono white | `-mono-white` | Graphite, Navy, photos, any dark background; reversed one-colour print | `#FFFFFF` | `#FFFFFF`, solid | `#FFFFFF` |
+| Mono white | `-mono-white` | Graphite, Navy, any dark background, dark areas of photos; reversed one-colour print | `#FFFFFF` | `#FFFFFF`, solid | `#FFFFFF` |
 | On lilac (mark only) | `mark-on-lilac` | Carries its own Smoky Lilac `#B8AECF` square | `#232734` | `#232734`, solid | — |
 
 The on-light colours are the ones the app's `Logo` component already uses on light
@@ -187,7 +187,10 @@ python scripts/build_brand_logo_set.py check-sizes  # the minimum sizes above
 
 Every colour version must reach **3:1** against its intended background (WCAG 1.4.11,
 graphical objects). All of them do. The lowest is the on-dark circuit lines on Slate Navy,
-at 3.37:1. At sizes below the minimums above, thin lines read lighter than these figures.
+at 3.37:1. These figures are the vectors. Rendered at screen sizes, smoothed thin lines read
+lighter: at their worst sub-pixel position the on-light circuits measure 3.21 to 3.28:1 at
+almost every height the sweep tests from 27 to 64px. The minimum sizes above are where every
+ink still holds 3:1.
 
 **Method.** `scripts/brand_logo_contrast.py` measures the vector files, because every PNG
 here is rendered from the same paths and colours:
