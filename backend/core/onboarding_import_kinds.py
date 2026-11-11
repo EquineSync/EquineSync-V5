@@ -671,6 +671,16 @@ async def _training_context(db, user, rows, settings) -> ImportContext:
         {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}))
     ctx.lookups["stopped_horses"] = {s.get("subject_id") for s in stopped if s.get("subject_id")} | {
         h["id"] for h in flagged if h.get("id") and _horse_safety_blocked(h)}
+    # Founder 19d: with the switch on, a row for a horse the importer may not log on that day is refused, as on the form.
+    from core import training_log_authority
+    pairs, seen = [], set()
+    for row in rows:
+        horse = ctx.lookups["horses"].get((_first(row, "horse", "horse_name") or "").lower())
+        day = (row.get("date") or "").strip()
+        if horse and horse.get("id") and _DATE_RE.match(day) and (horse["id"], day) not in seen:
+            seen.add((horse["id"], day))
+            pairs.append(({"id": horse["id"], "barn_id": ctx.barn_id}, day))
+    ctx.lookups["not_loggable"] = await training_log_authority.refusals_for(db, user, ctx.barn_id, pairs)
     return ctx
 
 
@@ -711,6 +721,9 @@ def _build_training(row: Dict[str, str], ctx: ImportContext) -> RowResult:
     horse = ctx.lookups.get("horses", {}).get(horse_name.lower())
     if not horse:
         return RowResult(STATUS_ERROR, [f"Horse {horse_name!r} not found in this barn."])
+    refused = ctx.lookups.get("not_loggable", {}).get((horse.get("id"), date_value))
+    if refused:
+        return RowResult(STATUS_ERROR, [refused], display=f"{horse_name} {date_value}")
     if horse.get("id") in ctx.lookups.get("stopped_horses", set()):
         return RowResult(STATUS_ERROR, ["A Safety Stop blocks training for this horse, as on the training page."],
                          display=f"{horse_name} {date_value}")

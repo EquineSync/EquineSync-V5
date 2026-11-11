@@ -74,9 +74,16 @@ async def current_training_log_actor(db, user, horse_id):
     if str(actor.get("role") or "").lower() not in ROLES:
         fail("Training log drafts are for trainers.", 403)
     require_permission(actor, "training:write")
-    if not isinstance(horse_id, str) or not await db.horses.find_one(
-            horse_read_filter(actor, {"id": horse_id, "barn_id": resolve_barn_id(actor)}), {"_id": 0, "id": 1}):
+    horse = await db.horses.find_one(horse_read_filter(actor, {"id": horse_id, "barn_id": resolve_barn_id(actor)}),
+                                     {"_id": 0, "id": 1, "barn_id": 1}) if isinstance(horse_id, str) else None
+    if not horse:
         fail("Horse not found.", 404)
+    # Founder 19d: no draft for a session the trainer couldn't then log (core/training_log_authority).
+    from core import training_log_authority as logging_rules
+    if logging_rules.restricts(actor):
+        today = await logging_rules.barn_today(db, horse["barn_id"])
+        if horse["id"] not in await logging_rules.loggable(db, actor, horse["barn_id"], today, today):
+            fail(await logging_rules.ask_whom(db, horse, today), 403)
     return actor
 
 
