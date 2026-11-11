@@ -171,6 +171,17 @@ def test_a_trainer_delegated_to_by_the_lead_logs_on_their_horses(client, db, res
     ok(_log(client, "trainer_3"))
 
 
+@pytest.mark.parametrize("change", [{"status": "revoked"}, {"ends_at": "2021-01-01T00:00:00+00:00"},
+                                    {"starts_at": "2999-01-01T00:00:00+00:00"}], ids=["revoked", "ended", "not-yet"])
+def test_a_trainer_delegate_gets_nothing_from_a_delegation_not_in_force(client, db, restricted, change):
+    # A trainer holds training:write by role, so only the delegation's own status and window stand between them and
+    # the delegator's horses.
+    db.delegations.insert_one({"id": "del_t3", "barn_id": "barn_tp", "from_user_id": "trainer_tp", "to_user_id": "trainer_3",
+                               "status": "active", "capabilities": ["training:write"],
+                               "starts_at": "2020-01-01T00:00:00+00:00", "ends_at": "2999-01-01T00:00:00+00:00", **change})
+    assert _refused(_log(client, "trainer_3"))
+
+
 def test_a_delegation_from_a_suspended_trainer_gives_nothing(client, db, restricted, person):
     # core/delegation: suspended pauses a delegation (unlike a lesson cover), so training:write itself is gone.
     _delegate(db, person, "trainer_tp")
