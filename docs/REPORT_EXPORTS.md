@@ -90,8 +90,10 @@ responses carry a coverage header where the browser exposes it; downloaded
 context is the persistent authority. Existing Reports controls can narrow status
 or category; provider controls can narrow their supported dates.
 
-The legacy `/reports/export` manifest's 250-row limit and other backlog financial
-report limits remain separate residuals. This work does not mount AdvancedReports,
+The legacy `/reports/export` manifest's 250-row limit is fixed (#663): it filters
+before it caps, through the same bounded selection, and says "partial" when a source
+reaches the cap. Other backlog financial report limits remain separate residuals.
+This work does not mount AdvancedReports,
 expand roles/entitlements, activate new analytics or providers, schedule/share/send
 a report, mutate business records, or rewrite historical downloads. Source tests
 and one bounded principal do not establish whole-family or production acceptance.

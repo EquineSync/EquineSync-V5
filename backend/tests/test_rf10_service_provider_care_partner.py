@@ -126,6 +126,7 @@ class _FakeDB:
             {"id": "farrier-other", "barn_id": "barn-1", "horse_id": "horse-2", "date": "2026-07-06", "farrier_name": "Fran Farrier"},
         ])
         self.provider_visit_notes = _Collection([])
+        self.horse_merge_runs = _Collection([])   # the operating center reads merged-away profiles' notes
         self.medications = _Collection([
             {"id": "med-collide", "barn_id": "barn-1", "horse_id": "horse-1", "name": "Phenylbutazone"},
             {"id": "med-collide", "barn_id": "barn-2", "horse_id": "horse-external", "name": "Phenylbutazone"},

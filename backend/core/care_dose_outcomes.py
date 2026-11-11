@@ -76,6 +76,18 @@ def _check_time(value: Any, now: datetime) -> None:
         raise HTTPException(422, {"code": "care_dose_time_ahead", "message": TIME_AHEAD})
 
 
+ORDER = ("done", "partial", "skipped", "refused", "issue")
+
+
+def rules() -> Dict[str, Any]:
+    """What the Medications screen asks for each word: the server's rule, so the screen never guesses it. A dose is
+    queued on the device and sent later, so the screen checks the amount by this same pattern before queueing it."""
+    from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
+    return {"outcomes": [{"outcome": o, "word": WORDS[o], "amount": o in WITH_AMOUNT, "reason": o in WITH_REASON}
+                         for o in ORDER],
+            "amount_pattern": MEDICATION_DOSAGE_RE.pattern, "clock_skew_seconds": int(CLOCK_SKEW.total_seconds())}
+
+
 def check(task: Mapping[str, Any], *, outcome: str, payload_actual: Dict[str, Any], notes: Optional[str],
           completed_at: Any, now: Optional[datetime] = None) -> None:
     """Refuse a medication completion that doesn't say what C58 asks for. Writes nothing; trims the amount in place."""
@@ -110,6 +122,59 @@ def check_correction(task: Mapping[str, Any], before: Optional[str], after: str)
         raise HTTPException(409, {"code": "care_dose_correction_by_void",
                                   "message": "Void this dose record and record it again, so the amount given is "
                                              "recorded too."})
+
+
+# ---------------- the words where a dose is read (slice 3) ----------------
+
+_EVENT_OUTCOME = {"task.completed": "outcome", "task.skipped": "outcome", "task.partial_recorded": "outcome",
+                  "task.outcome_corrected": "after"}
+
+
+def word_for_event(event: Mapping[str, Any]) -> Optional[str]:
+    """The C58 word for a medication task's event, where the switch is on; None for anything else."""
+    if not (enabled() and event.get("category") == CATEGORY):
+        return None
+    key = _EVENT_OUTCOME.get(event.get("event_type"))
+    if not key:
+        return None
+    value = (event.get("payload_snapshot") or {}).get(key)
+    if value is None and event.get("event_type") == "task.completed":
+        value = "done"   # a completion recorded before outcomes were explicit was a done
+    return WORDS.get(value) if value is not None else None
+
+
+def decorate_events(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Adds outcome_word to medication events (in place) where the switch is on; a dormant read is shaped as before."""
+    if enabled():
+        for item in items:
+            said = word_for_event(item)
+            if said:
+                item["outcome_word"] = said
+    return items
+
+
+async def decorate_tasks(db, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Adds dose_word to each medication task a live completion closed or progressed, where the switch is on."""
+    if not enabled():
+        return items
+    ids = [t["id"] for t in items if t.get("category") == CATEGORY and t.get("status") in
+           ("completed", "skipped", "in_progress") and t.get("id")]
+    if not ids:
+        return items
+    from core.care_task_outcomes import PROGRESS_FIELD
+    closing: Dict[str, str] = {}
+    progress: Dict[str, str] = {}
+    async for row in db.task_completions.find({"task_id": {"$in": ids}, "voided": {"$ne": True}},
+                                              {"_id": 0, "task_id": 1, "outcome": 1, "server_received_at": 1,
+                                               PROGRESS_FIELD: 1}).sort("server_received_at", 1):
+        # The record that closed the task says what happened; while it is open, the latest progress record does.
+        (progress if row.get(PROGRESS_FIELD) else closing)[row["task_id"]] = row.get("outcome") or "done"
+    for t in items:
+        said = closing.get(t.get("id")) if t.get("status") != "in_progress" else progress.get(t.get("id"))
+        said = said or closing.get(t.get("id")) or progress.get(t.get("id"))
+        if said:
+            t["dose_word"] = word(said)
+    return items
 
 
 # ---------------- an error tells the people C58 names ----------------

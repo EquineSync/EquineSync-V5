@@ -751,8 +751,13 @@ async def compose_granted_view(db, horse: Dict[str, Any], grant_row: Dict[str, A
             row["provider_name"] = safe_name(row["provider_name"], fallback=None)
         return {**row, **({"attribution": pv.attribution(n)} if named else {})}
 
+    # A note on a profile merged into this horse stays there (C93) and is read through it, where its merge would have
+    # moved it: what this share showed when such notes moved (lead, 11 Nov 2026).
+    from core.horse_merge_preview import merged_away
+    merged = await merged_away(db, horse_id)
+    note_query = {"$or": [{"horse_id": horse_id}, *merged]} if merged else {"horse_id": horse_id}
     notes = [without_account_ids(shared_note(n)) for n in await capped(
-        "provider_visit_notes", db.provider_visit_notes.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1), 100)]
+        "provider_visit_notes", db.provider_visit_notes.find(note_query, {"_id": 0}).sort("created_at", -1), 100)]
     # 14a: the provider visits completed on this horse, by horse_id like the notes (agreed with HLC, 9 Nov 2026):
     # structured facts and who made each, never the provider's words. Only with the switch on.
     visits = [{"id": v.get("id"), "completed_at": v.get("completed_at"),

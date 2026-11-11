@@ -21,6 +21,7 @@ from core.horse_scope import NOT_MERGED
 from core.provider_entitlements import require_provider_capability, resolve_provider_entitlements
 from core.provider_access import (
     grant_care_filter,
+    grant_note_filter,
     grant_horse_filter,
     is_provider_user,
     provider_grants,
@@ -131,7 +132,7 @@ def build_router(*, db, get_current_user, new_id) -> APIRouter:
                   await db.horses.find({**grant_horse_filter(grants), **NOT_MERGED}, {"_id": 0}).sort("name", 1).to_list(500)]
         vet_records = await db.vet_records.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
         farrier = await db.farrier_history.find(grant_care_filter(grants), {"_id": 0}).sort("date", -1).to_list(50)
-        notes = await db.provider_visit_notes.find(grant_care_filter(grants), {"_id": 0}).sort("created_at", -1).to_list(50)
+        notes = await db.provider_visit_notes.find(await grant_note_filter(db, grants), {"_id": 0}).sort("created_at", -1).to_list(50)
         # Plan and per-capability state for the UI gate (core/provider_entitlements.py).
         # Never widens access: grants above still decide what is visible.
         entitlements = await resolve_provider_entitlements(db, user)
