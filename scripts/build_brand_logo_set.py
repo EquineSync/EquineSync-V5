@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
 """Build the EquineSync logo files in frontend/public/brand/ from one vector master.
 
-Two stages, run from the repository root:
+The served files live in frontend/public/brand/. The working files (the master, the
+contrast manifest and the README) live in docs/brand/, outside the published folder.
+
+Stages, run from the repository root:
 
   trace  Traces the approved horse mark (frontend/src/assets/brand/icon_horse_dark.png,
          798x568) into smooth curves, one layer for the outline and one for the circuit
-         lines, and writes frontend/public/brand/source/mark-layers.svg. Run it only to
+         lines, and writes docs/brand/source/mark-layers.svg. Run it only to
          re-create the master; the committed master is the source of truth.
 
   build  Reads the master and the bundled fonts and writes every variant: SVG masters,
-         PNG renders (only ever scaled down from the vectors), app icons and contrast.json
-         (every SVG on each background it is meant for).
+         PNG renders (only ever scaled down from the vectors) and app icons, plus
+         docs/brand/contrast.json (every SVG on each background it is meant for).
 
   check-sizes  Prints the smallest horse height at which each version holds 3:1 at every
          whole-pixel height from 20 to 64 and 64 sub-pixel offsets: the README's minimum
@@ -31,13 +34,18 @@ import argparse
 import io
 import json
 import math
+import os
 import re
 import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 BRAND = ROOT / "frontend/public/brand"
-MASTER = BRAND / "source/mark-layers.svg"
+# Working files stay out of the served folder: frontend/public is published on the web and
+# copied into every native build, and these are for people and tools, not for viewers.
+DOCS = ROOT / "docs/brand"
+MASTER = DOCS / "source/mark-layers.svg"
+MANIFEST = DOCS / "contrast.json"
 APPROVED_PNG = ROOT / "frontend/src/assets/brand/icon_horse_dark.png"
 FONTS = ROOT / "frontend/public/fonts/typography"
 WORDMARK_FONT = FONTS / "libre-bodoni-normal-v2.005-b31a6bf57f1b.woff2"
@@ -474,9 +482,9 @@ def build(_args) -> int:
     icons[48].save(ico, sizes=[(16, 16), (32, 32), (48, 48)], append_images=[icons[16], icons[32]])
     written.append("app-icons/favicon.ico")
 
-    (BRAND / "contrast.json").write_text(json.dumps(manifest, indent=1) + "\n")
-    written.append("contrast.json")
-    print(f"wrote {len(written)} files under {BRAND.relative_to(ROOT)}")
+    base = os.path.relpath(BRAND, MANIFEST.parent)
+    MANIFEST.write_text(json.dumps({"base": base, "rows": manifest}, indent=1) + "\n")
+    print(f"wrote {len(written)} files under {BRAND.relative_to(ROOT)} and {MANIFEST.relative_to(ROOT)}")
     return 0
 
 

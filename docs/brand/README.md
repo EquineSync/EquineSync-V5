@@ -1,15 +1,19 @@
 # EquineSync logo files
 
 One place for every EquineSync logo file the platform uses: the web app, emails, the PWA,
-share cards and anything a partner or printer asks for. Files here are served from
-`/brand/…` on the web app's domain, so an email can link them by absolute URL.
+share cards and anything a partner or printer asks for. The files are in
+`frontend/public/brand/` and are served from `/brand/…` on the web app's domain, so an email
+can link them by absolute URL. File paths in this README are relative to that folder unless
+they start at the repository root.
 
-> **Status.** Every version is here: on-light, on-dark, mono-dark, mono-white and on-lilac.
-> Nothing in the app points at this folder yet.
+> **Status.** Every version is in the logo folder: on-light, on-dark, mono-dark, mono-white and on-lilac.
+> Nothing in the app points at the logo folder yet.
 
-The rules for using the brand are in `docs/BRAND_AND_LOGO_GUIDE.md` in the repository.
-This README says which file to pick. It is served with the files, like everything in
-`frontend/public/`, and is bundled into the native apps with the rest of the web build.
+The rules for using the brand are in `docs/BRAND_AND_LOGO_GUIDE.md`. This README says which
+file to pick. It lives in `docs/brand/` with the other working files (the vector master and
+the contrast manifest), not beside the logo files: everything in `frontend/public/` is
+published on the web and copied into every native app build, and these files are for people
+and tools, not for viewers.
 
 ## The pieces
 
@@ -56,7 +60,7 @@ The founder's standing rule, in their words (relayed 11 Nov 2026):
 > doing so, if colors need to be darkened or slightly altered for readability that is
 > acceptable going forward."
 
-Every variation, including the ones in this folder, must still meet **3:1** against its
+Every variation, including the ones in the logo folder, must still meet **3:1** against its
 intended background, **measured** on the finished file with the method under "Contrast" and
 recorded in the table there. A darkened or altered colour is acceptable only once that
 measurement passes. Add new versions to `VERSIONS` and `INTENDED` in
@@ -81,7 +85,7 @@ screens.
 | PWA install, `purpose: any` | `app-icons/icon-192.png`, `app-icons/icon-512.png` | 192 / 512px |
 | PWA install, `purpose: maskable` | `app-icons/icon-maskable-192.png`, `app-icons/icon-maskable-512.png` (the ring's outer edge at 39% of the size, inside the 40% safe-zone radius) | 192 / 512px |
 | Medallion master | `app-icons/medallion.svg`, `app-icons/medallion-1024.png` | any |
-| Link share card | stays at `/og-card.jpg` (1200×630), not in this folder | 1200×630 |
+| Link share card | stays at `/og-card.jpg` (1200×630), not in the logo folder | 1200×630 |
 
 The favicons are the horse alone, in Frost White on a rounded Graphite tile, with the outline
 thickened so it holds at small sizes and no circuit lines (even at 48px the horse is only 25px
@@ -95,11 +99,11 @@ screen, which is below the two-colour minimum, so this is a variation made under
 founder's rule (see "Making new variations").
 
 Native app icons and launch screens live in `frontend/ios/` and `frontend/android/` and feed
-TestFlight builds. They are not in this folder and change only through a separate, approved
+TestFlight builds. They are not in the logo folder and change only through a separate, approved
 PR. The medallion here is drawn to match them: the ring, its colours and the horse's size are
 measured from the 1024px iOS icon (#1179), and the horse spans the same pixels to within 1px.
 
-Nothing in the app points at this folder yet. Moving existing references (the `Logo`
+Nothing in the app points at the logo folder yet. Moving existing references (the `Logo`
 component's imports, the favicons in `index.html`, the PWA manifest, `EMAIL_LOGO_URL`) is a
 separate step.
 
@@ -150,7 +154,7 @@ space where they are placed.
 
 ## Source
 
-Every file here is generated from one vector master, `source/mark-layers.svg`, by
+Every logo file is generated from one vector master, `docs/brand/source/mark-layers.svg`, by
 `scripts/build_brand_logo_set.py`. PNGs are rendered from the vectors and only ever scaled
 down.
 
@@ -179,7 +183,7 @@ pip install pillow==13.0.0 numpy==2.4.6 potracer==0.0.4 resvg-py==0.5.0 fonttool
 ```bash
 python scripts/build_brand_logo_set.py trace        # only to re-create the master
 python scripts/build_brand_logo_set.py check-trace  # prints the match figures above
-python scripts/build_brand_logo_set.py build        # every file and contrast.json
+python scripts/build_brand_logo_set.py build        # every logo file and docs/brand/contrast.json
 python scripts/build_brand_logo_set.py check-sizes  # the minimum sizes above
 ```
 
@@ -188,9 +192,9 @@ python scripts/build_brand_logo_set.py check-sizes  # the minimum sizes above
 Every colour version must reach **3:1** against its intended background (WCAG 1.4.11,
 graphical objects). All of them do. The lowest is the on-dark circuit lines on Slate Navy,
 at 3.37:1. These figures are the vectors. Rendered at screen sizes, smoothed thin lines read
-lighter: at their worst sub-pixel position the on-light circuits measure 3.21 to 3.28:1 at
-almost every height the sweep tests from 27 to 64px. The minimum sizes above are where every
-ink still holds 3:1.
+lighter: at their worst sub-pixel position the on-light circuits measure 3.21 to 3.28:1 on
+the app canvas `#F7F5FA` (3.39 to 3.44:1 on white) at every height from 27 to 64px except
+60px (5.41:1). The horse floors under "Minimum sizes" are where every ink still holds 3:1.
 
 **Method.** `scripts/brand_logo_contrast.py` measures the vector files, because every PNG
 here is rendered from the same paths and colours:
@@ -213,13 +217,14 @@ here is rendered from the same paths and colours:
   outline, not on it.
 - **Comparison:** ratios are compared before rounding, and printed rounded down.
 
-`contrast.json` lists every SVG on every background meant for it. The PNGs are rendered
+`docs/brand/contrast.json` lists every SVG on every background meant for it (its `base`
+points at the logo folder, and the file names below are relative to it). The PNGs are rendered
 from the same paths and colours by a deterministic build (the `png/` files add clear space,
 and the app icons differ as listed below the table), so they draw the same inks. To
 reproduce the table:
 
 ```bash
-python scripts/brand_logo_contrast.py file --manifest frontend/public/brand/contrast.json
+python scripts/brand_logo_contrast.py file --manifest docs/brand/contrast.json
 ```
 
 | File | Background | Inks (ratio) | Lowest |
@@ -285,7 +290,7 @@ colours as one colour, treats each opacity drawn steadily (55% or more) as an in
 lines with no steady opacity at their strongest tenth, and leaves out colours under 0.5% of
 the ink. Those are estimates; the gate is the SVG measurement.
 
-**Before this folder: the in-app artwork today** (`frontend/src/assets/brand/icon_horse_*.png`,
+**Before the logo folder: the in-app artwork today** (`frontend/src/assets/brand/icon_horse_*.png`,
 798px PNGs with lines many pixels wide, measured with the tool's PNG estimate):
 
 | File | Background | Inks (ratio) | Lowest |
@@ -294,6 +299,6 @@ the ink. Those are estimates; the gate is the SVG measurement.
 | `icon_horse_frost.png` | `#232734` | `#F7F8FA` (14.00), `#B8AECF`@65% (3.89) | 3.89:1 |
 | `icon_horse_frost.png` | `#2E3550` | `#F7F8FA` (11.34), `#B8AECF`@65% (3.37) | 3.37:1 |
 
-The light row fails, which is why the on-light files in this folder draw the circuit lines
+The light row fails, which is why the on-light files in the logo folder draw the circuit lines
 in `#6E5A99` (5.85:1 on white) instead. The app's own artwork changes only when its
-references move to this folder.
+references move to the logo folder.

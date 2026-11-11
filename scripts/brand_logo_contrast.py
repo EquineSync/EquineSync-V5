@@ -38,7 +38,9 @@ Modes:
           python scripts/brand_logo_contrast.py file frontend/public/brand/mark-on-dark.svg '#2E3550'
 
         With --manifest, measures every row of a JSON list of
-        {"file": ..., "background": ...} and prints a Markdown table.
+        {"file": ..., "background": ...} (paths relative to the manifest), or of
+        {"base": ..., "rows": [...]} (paths relative to base, which is relative
+        to the manifest), and prints a Markdown table.
 
 Exit status: 0 when every ratio reaches --min (default 3.0, compared before
 rounding; printed rounded down), 1 when one does not, 2 for bad input or a
@@ -282,10 +284,15 @@ def _cmd_hex(args) -> int:
 
 def _cmd_png(args) -> int:
     rows = []
+    base = None
     if args.manifest:
         manifest = Path(args.manifest)
-        for row in json.loads(manifest.read_text()):
-            rows.append((manifest.parent / row["file"], row["background"]))
+        data = json.loads(manifest.read_text())
+        # A list of rows (paths relative to the manifest), or {"base": ..., "rows": [...]}
+        # with paths relative to base, itself relative to the manifest.
+        base = manifest.parent / data["base"] if isinstance(data, dict) else manifest.parent
+        for row in data["rows"] if isinstance(data, dict) else data:
+            rows.append((base / row["file"], row["background"]))
     else:
         if not args.file or not args.background:
             raise ValueError("file mode needs FILE and BACKGROUND, or --manifest")
@@ -313,7 +320,7 @@ def _cmd_png(args) -> int:
             rest = [g for g in inks if g not in main_inks]
             if rest:
                 listed += f", {len(rest)} more under 1% each (lowest {shown_ratio(min(g['ratio'] for g in rest))})"
-            name = path.relative_to(Path(args.manifest).parent)
+            name = path.relative_to(base)
             print(f"| `{name}` | {where} | {listed} | **{shown_ratio(lowest)}:1{verdict}** |")
         else:
             for g in inks:
@@ -338,7 +345,7 @@ def main(argv=None) -> int:
     p_png = sub.add_parser("file", aliases=["png"], parents=[common], help="inks of an SVG or PNG on a background")
     p_png.add_argument("file", nargs="?")
     p_png.add_argument("background", nargs="?")
-    p_png.add_argument("--manifest", help="JSON list of {file, background}, paths relative to it")
+    p_png.add_argument("--manifest", help="JSON list of {file, background}, or {base, rows}; see above")
     p_png.add_argument("--min-share", type=float, default=0.005,
                        help="smallest share of ink pixels a colour needs to be measured (default 0.005)")
     p_png.add_argument("--peak-share", type=float, default=0.10,

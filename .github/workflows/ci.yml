@@ -414,9 +414,15 @@ jobs:
         working-directory: .
         run: python scripts/check_brand_spelling.py --root .
 
+      # The logo contrast tool's tests need Pillow (pinned as in backend/requirements.txt)
+      # and resvg-py (pinned as in docs/brand/README.md); without them most of them skip.
+      - name: Install the logo contrast tool's dependencies
+        working-directory: .
+        run: python -m pip install pillow==13.0.0 resvg-py==0.5.0
+
       - name: Verify the brand guard rejects regressions
         working-directory: .
-        run: python -m unittest discover -s scripts/tests -p 'test_brand_spelling.py'
+        run: python -m unittest discover -s scripts/tests -p 'test_brand_*.py' -v
 
       - name: Verify rendered logo naming and capitalization
         run: CI=true npm test -- --watchAll=false --ci --runInBand --runTestsByPath src/components/Logo.test.jsx
