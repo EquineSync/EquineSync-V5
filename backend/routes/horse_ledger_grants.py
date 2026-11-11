@@ -61,6 +61,7 @@ class RevokeIn(BaseModel):
 
 class ExtendIn(BaseModel):
     ends_at: str = Field(..., min_length=10, max_length=40)
+    confirmed: bool = False
 
 
 class ListingIn(BaseModel):
@@ -313,10 +314,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             )
         return {"ok": True, "grant": hlg.view(updated)}
 
-    @router.post("/horses/{horse_id}/ledger-access/{grant_id}/extend")
-    async def extend_ledger_grant(horse_id: str, grant_id: str, body: ExtendIn, request: Request,
-                                  user=Depends(get_current_user)):
-        """Providers 5a (lead, 11 Nov 2026): the owner side moves a provider's access end date later, in place."""
+    async def _extendable(horse_id: str, grant_id: str, user):
         if not hlg.extend_enabled():
             raise HTTPException(404, "Not found")
         horse, owner, _reads = await _load_horse_for_grantor(horse_id, user)
@@ -326,8 +324,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"id": grant_id, "horse_id": horse_id, "grant_type": hlg.GRANT_TYPE}, {"_id": 0})
         if not row:
             raise HTTPException(404, "Grant not found")
+        return horse, row
+
+    @router.get("/horses/{horse_id}/ledger-access/{grant_id}/extension")
+    async def preview_ledger_extension(horse_id: str, grant_id: str, ends_at: str, user=Depends(get_current_user)):
+        """What the person extending confirms before extending: what the review showed for this grant, with the new end.
+        Reads only; refused as the extension itself would be."""
+        _horse, row = await _extendable(horse_id, grant_id, user)
         try:
-            updated = await hlg.extend(db, grant_row=row, actor=user, ends_at=body.ends_at, request=request, now=_now())
+            new_end = hlg.check_extend(row, ends_at, _now())
+            await hlg.check_grantee_standing(db, row)
+        except hlg.ShareRefused as exc:
+            raise HTTPException(exc.status, exc.detail) from None
+        return hlg.extension_terms(row, new_end)
+
+    @router.post("/horses/{horse_id}/ledger-access/{grant_id}/extend")
+    async def extend_ledger_grant(horse_id: str, grant_id: str, body: ExtendIn, request: Request,
+                                  user=Depends(get_current_user)):
+        """Providers 5a (lead, 11 Nov 2026): the owner side moves a provider's access end date later, in place."""
+        horse, row = await _extendable(horse_id, grant_id, user)
+        try:
+            updated = await hlg.extend(db, grant_row=row, actor=user, ends_at=body.ends_at, request=request, now=_now(),
+                                       confirmed=body.confirmed)
         except hlg.ShareRefused as exc:
             raise HTTPException(exc.status, exc.detail) from None
         if row.get("grantee_user_id"):
@@ -336,7 +354,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 db, horse=horse, collection=hlg.COLLECTION, user_ids=[row["grantee_user_id"]], result=updated,
                 event_type="ledger_grant.extended", category="ledger_access",
                 title=f"Ledger access to {horse.get('name') or 'a horse'} was extended",
-                summary=f"The owner extended your access to this horse's ledger. It was set to end on {until} UTC.",
+                summary=f"Your access to this horse's ledger was extended. It was set to end on {until} UTC.",
                 resource_id=grant_id, now=_now(),
             )
         return {"ok": True, "grant": hlg.view(updated)}

@@ -36,20 +36,27 @@ beforeEach(() => {
   toast.success.mockReset();
 });
 
-test("an extendable provider grant offers extend, and sends the new end through the editor", async () => {
-  api.get.mockResolvedValue(panel([grant()]));
+const terms = { grant_id: "g1", category_label: "Vet, farrier, or other provider", purpose: "Lameness workup",
+  previous_ends_at: "2026-12-01T23:59:59Z", ends_at: "2027-01-15T23:59:59Z", redacted_fields: [],
+  limitations: ["Nothing material can be hidden.", "Records added later are included.", "Ending stops access from then on."] };
+
+test("an extendable provider grant offers extend: review what it means, then confirm through the editor", async () => {
+  api.get.mockImplementation((url) => Promise.resolve(url.endsWith("/extension") ? { data: terms } : panel([grant()])));
   render(<HorseLedgerAccessPanel horseId="h1" />);
   await userEvent.click(await screen.findByTestId("ledger-grant-extend-g1"));
   const to = screen.getByTestId("ledger-extend-to");
   expect(to).toHaveAttribute("min", "2026-12-02");   // later than the current end only
   expect(screen.getByText(/New end date \(now 2026-12-01\)/)).toBeInTheDocument();
   await userEvent.type(to, "2027-01-15");
+  expect(screen.queryByTestId("ledger-extend-confirm")).toBeNull();   // nothing to confirm until it's reviewed
+  await userEvent.click(screen.getByTestId("ledger-extend-review"));
+  const shown = await screen.findByTestId("ledger-extend-review-g1");
+  expect(screen.getByTestId("ledger-extend-review-dates")).toHaveTextContent("Ends 2027-01-15 instead of 2026-12-01");
+  expect(screen.getByTestId("ledger-extend-review-limitations")).toHaveTextContent("Records added later are included.");
+  expect(shown).toHaveTextContent("for: Lameness workup");
   await userEvent.click(screen.getByTestId("ledger-extend-confirm"));
   await waitFor(() => expect(mockExecute).toHaveBeenCalled());
-  const [command, body] = mockExecute.mock.calls[0];
-  expect(command).toBe("extend");
-  expect(body.grant_id).toBe("g1");
-  expect(new Date(body.ends_at).getFullYear()).toBe(2027);
+  expect(mockExecute.mock.calls[0]).toEqual(["extend", { grant_id: "g1", ends_at: "2027-01-15T23:59:59Z", confirmed: true }]);
 });
 
 test("extend is offered only where the server says so", async () => {
@@ -59,11 +66,12 @@ test("extend is offered only where the server says so", async () => {
   expect(screen.queryByTestId("ledger-grant-extend-g1")).toBeNull();
 });
 
-test("no new date, no request", async () => {
+test("no new date, nothing to review or send", async () => {
   api.get.mockResolvedValue(panel([grant()]));
   render(<HorseLedgerAccessPanel horseId="h1" />);
   await userEvent.click(await screen.findByTestId("ledger-grant-extend-g1"));
-  await userEvent.click(screen.getByTestId("ledger-extend-confirm"));
+  await userEvent.click(screen.getByTestId("ledger-extend-review"));
+  expect(api.get).toHaveBeenCalledTimes(1);   // only the panel's own read
   expect(mockExecute).not.toHaveBeenCalled();
 });
 

@@ -95,6 +95,8 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
   // Providers 5a: the owner side moves a provider's end date later, in place (the grant's can_extend says when).
   const [extendFor, setExtendFor] = useState(null);
   const [extendTo, setExtendTo] = useState("");
+  // The lead (11 Nov 2026): the person extending confirms what the review showed for this grant, with the new end.
+  const [extendReview, setExtendReview] = useState(null);
   const [openHistory, setOpenHistory] = useState(null);
   const [showRemoval, setShowRemoval] = useState(false);
   const [removal, setRemoval] = useState({ target_user_id: "", reason: "", successor_user_id: "" });
@@ -248,14 +250,26 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
     if (ok) { setRevokeFor(null); setRevokeReason(""); }
   };
 
-  const submitExtend = async (grant) => {
+  const reviewExtend = async (grant) => {
     if (!extendTo) { toast.error("Choose the new end date."); return; }
-    const ok = await run(() => editor.execute("extend", { grant_id: grant.id, ends_at: endOfDayIso(extendTo) }),
-      `Access extended until ${fmtDate(endOfDayIso(extendTo))}. Nothing else about it changed.`);
-    if (ok) { setExtendFor(null); setExtendTo(""); }
+    try {
+      const { data } = await api.get(`/horses/${encodeURIComponent(horseId)}/ledger-access/${encodeURIComponent(grant.id)}/extension`,
+        { ...editor.requestConfig, params: { ends_at: endOfDayIso(extendTo) } });
+      setExtendReview(data);
+    } catch (error) {
+      toast.error(detailText(error?.response?.data?.detail, "That extension can't be shown. Try again."));
+    }
+  };
+  const submitExtend = async (grant) => {
+    if (!extendReview) return;
+    const ok = await run(() => editor.execute("extend", { grant_id: grant.id, ends_at: extendReview.ends_at, confirmed: true }),
+      `Access extended until ${fmtDate(extendReview.ends_at)}. Nothing else about it changed.`);
+    if (ok) { setExtendFor(null); setExtendTo(""); setExtendReview(null); }
   };
   // The day after the current end date, as a date input wants it: the new end must be later.
-  const dayAfter = (iso) => { const d = new Date(iso); d.setDate(d.getDate() + 1); return d.toISOString().slice(0, 10); };
+  // In the owner's own day, as the end was chosen (endOfDayIso) and as fmtDate shows it: never UTC's day.
+  const dayAfter = (iso) => { const d = new Date(iso); d.setDate(d.getDate() + 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 
   const setListing = (state) => run(() => editor.execute("listing", { state }), `Listing: ${LISTING_LABEL[state] || state}.`);
 
@@ -324,7 +338,7 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
             history
           </button>}
           {showActions && grant.can_extend && (
-            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setExtendFor(grant.id); setExtendTo(""); }} data-testid={`ledger-grant-extend-${grant.id}`}>
+            <button type="button" className={`text-[11px] ${muted} underline`} onClick={() => { setExtendFor(grant.id); setExtendTo(""); setExtendReview(null); }} data-testid={`ledger-grant-extend-${grant.id}`}>
               extend
             </button>
           )}
@@ -338,16 +352,27 @@ export default function HorseLedgerAccessPanel({ horseId, showUnavailable = fals
       {openHistory === grant.id && (
         <ul className={`mt-3 space-y-1 text-[12px] ${muted}`}>
           {(grant.history || []).map((h, i) => (
-            <li key={i}>{fmtDate(h.at)} · {h.event}{h.event === "extended" && h.previous_ends_at ? ` · from ${fmtDate(h.previous_ends_at)} to ${fmtDate(h.ends_at)}` : ""}{h.reason ? ` · ${h.reason}` : ""}{h.via ? ` · via ${h.via}` : ""}</li>
+            <li key={i}>{fmtDate(h.at)} · {h.event}{h.event === "extended" && h.previous_ends_at ? ` · from ${fmtDate(h.previous_ends_at)} to ${fmtDate(h.ends_at)}${h.confirmed ? ", confirmed by the person extending" : ""}` : ""}{h.reason ? ` · ${h.reason}` : ""}{h.via ? ` · via ${h.via}` : ""}</li>
           ))}
         </ul>
       )}
       {extendFor === grant.id && (
         <div className="mt-3 flex flex-col sm:flex-row sm:items-center gap-2" data-testid={`ledger-extend-form-${grant.id}`}>
           <label className={`text-[12px] ${muted}`} htmlFor={`ledger-extend-to-${grant.id}`}>New end date (now {fmtDate(grant.ends_at)})</label>
-          <input id={`ledger-extend-to-${grant.id}`} disabled={editor.busy || editor.pending || editor.locked} type="date" min={dayAfter(grant.ends_at)} value={extendTo} onChange={(e) => setExtendTo(e.target.value)} className={input} data-testid="ledger-extend-to" />
-          <button type="button" disabled={saving || editor.disabled} onClick={() => submitExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-confirm">Extend</button>
-          <button type="button" onClick={() => editor.guardLeave(() => setExtendFor(null))} className={`${button} ${muted}`}>Cancel</button>
+          <input id={`ledger-extend-to-${grant.id}`} disabled={editor.busy || editor.pending || editor.locked} type="date" min={dayAfter(grant.ends_at)} value={extendTo} onChange={(e) => { setExtendTo(e.target.value); setExtendReview(null); }} className={input} data-testid="ledger-extend-to" />
+          {!extendReview && <button type="button" disabled={saving || editor.disabled} onClick={() => reviewExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-review">Review the extension</button>}
+          <button type="button" onClick={() => editor.guardLeave(() => { setExtendFor(null); setExtendReview(null); })} className={`${button} ${muted}`}>Cancel</button>
+        </div>
+      )}
+      {extendFor === grant.id && extendReview && (
+        <div className={`mt-2 space-y-2 text-[12.5px]`} data-testid={`ledger-extend-review-${grant.id}`}>
+          <div className={text}>{extendReview.category_label}{extendReview.purpose ? ` · for: ${extendReview.purpose}` : ""}</div>
+          <div className={muted} data-testid="ledger-extend-review-dates">Ends {fmtDate(extendReview.ends_at)} instead of {fmtDate(extendReview.previous_ends_at)}. What they see doesn't change; they keep seeing it for longer.</div>
+          <div className={muted}>{extendReview.redacted_fields?.length ? `Still hidden from them: ${extendReview.redacted_fields.map(nice).join(", ")}.` : "Nothing hidden."}</div>
+          <ul className={`${muted} list-disc pl-5`} data-testid="ledger-extend-review-limitations">
+            {(extendReview.limitations || []).map((l) => <li key={l}>{l}</li>)}
+          </ul>
+          <button type="button" disabled={saving || editor.disabled} onClick={() => submitExtend(grant)} className={`${button} ${text}`} data-testid="ledger-extend-confirm">Confirm and extend</button>
         </div>
       )}
       {revokeFor === grant.id && (

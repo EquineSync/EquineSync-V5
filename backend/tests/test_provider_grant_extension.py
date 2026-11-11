@@ -31,8 +31,9 @@ def _vet_grant(db, by=OWNER, ends_at=END.isoformat()):
     return made.json()["grant"]
 
 
-def _extend(db, grant_id, ends_at, by=OWNER):
-    return _client(db, by).post(f"/api/horses/h-bella/ledger-access/{grant_id}/extend", json={"ends_at": ends_at})
+def _extend(db, grant_id, ends_at, by=OWNER, confirmed=True):
+    return _client(db, by).post(f"/api/horses/h-bella/ledger-access/{grant_id}/extend",
+                                json={"ends_at": ends_at, "confirmed": confirmed})
 
 
 def _row(db, grant_id):
@@ -115,9 +116,10 @@ def test_two_extensions_from_one_reading_never_both_apply(monkeypatch):
     db = _db()
     grant = _vet_grant(db)
     stale = dict(_row(db, grant["id"]))
-    asyncio.run(hlg.extend(db, grant_row=stale, actor=OWNER, ends_at=LATER.isoformat()))
+    asyncio.run(hlg.extend(db, grant_row=stale, actor=OWNER, ends_at=LATER.isoformat(), confirmed=True))
     with pytest.raises(AssertionError, match="matched nothing"):   # the stale reading's filter matches no row
-        asyncio.run(hlg.extend(db, grant_row=stale, actor=OWNER, ends_at=(LATER + timedelta(days=30)).isoformat()))
+        asyncio.run(hlg.extend(db, grant_row=stale, actor=OWNER, ends_at=(LATER + timedelta(days=30)).isoformat(),
+                               confirmed=True))
     assert hlg.parse_iso(_row(db, grant["id"])["ends_at"]) == LATER
 
     class Missed:
@@ -129,5 +131,45 @@ def test_two_extensions_from_one_reading_never_both_apply(monkeypatch):
     monkeypatch.setattr(hlg, "access_update", no_match)   # as Mongo answers a conditional write that matched nothing
     with pytest.raises(hlg.ShareRefused) as refused:
         asyncio.run(hlg.extend(db, grant_row=dict(_row(db, grant["id"])), actor=OWNER,
-                               ends_at=(LATER + timedelta(days=30)).isoformat()))
+                               ends_at=(LATER + timedelta(days=30)).isoformat(), confirmed=True))
     assert refused.value.status == 409
+
+
+@pytest.mark.parametrize("change", [{"account_status": "deleted"}, {"role": "horse_owner"}])
+def test_a_recipient_who_may_no_longer_hold_it_gets_no_more_time(change):
+    """As check_share requires at issue: an ended account, or one no longer in a role this access is for."""
+    db = _db()
+    grant = _vet_grant(db)
+    next(u for u in db.users.rows if u["id"] == "vet-1").update(change)
+    refused = _extend(db, grant["id"], LATER.isoformat())
+    assert refused.status_code == 409, refused.text
+    assert hlg.parse_iso(_row(db, grant["id"])["ends_at"]) == END
+
+
+def test_the_person_extending_confirms_what_the_review_showed_and_the_first_review_is_never_stretched():
+    """Lead, 11 Nov 2026: the extension is confirmed against exactly what the review showed for this grant (the new
+    end, records added later included, its limitations), stored as extended_review. The first review's stamp stays as
+    it was, and no read says that review covered the extension."""
+    db = _db()
+    grant = _vet_grant(db)
+    unconfirmed = _extend(db, grant["id"], LATER.isoformat(), confirmed=False)
+    assert unconfirmed.status_code == 422 and hlg.parse_iso(_row(db, grant["id"])["ends_at"]) == END
+    shown = _client(db, OWNER).get(f"/api/horses/h-bella/ledger-access/{grant['id']}/extension",
+                                   params={"ends_at": LATER.isoformat()})
+    assert shown.status_code == 200, shown.text
+    terms = shown.json()
+    assert terms["limitations"] == [hlg.NO_HIDE_RULE, hlg.LIVE_VIEW_NOTE, hlg.REVOCATION_LIMIT]   # as the review showed
+    assert hlg.parse_iso(terms["ends_at"]) == LATER and hlg.parse_iso(terms["previous_ends_at"]) == END
+    assert terms["purpose"] == "Synthetic share purpose"
+    assert _client(db, MANAGER).get(f"/api/horses/h-bella/ledger-access/{grant['id']}/extension",
+                                    params={"ends_at": LATER.isoformat()}).status_code == 403
+    first_stamp = (_row(db, grant["id"])["projection_version"], _row(db, grant["id"])["reviewed_generated_at"])
+    done = _extend(db, grant["id"], LATER.isoformat()).json()["grant"]
+    stored = _row(db, grant["id"])
+    assert (stored["projection_version"], stored["reviewed_generated_at"]) == first_stamp   # the first review, unchanged
+    confirmation = stored["extended_review"]
+    assert confirmation["by_user_id"] == OWNER["id"] and hlg.parse_iso(confirmation["ends_at"]) == LATER
+    assert hlg.parse_iso(confirmation["previous_ends_at"]) == END and stored["history"][-1]["confirmed"] is True
+    review = done["review"]
+    assert hlg.parse_iso(review["first_review_ends_at"]) == END   # never stretched to the extension
+    assert hlg.parse_iso(review["extension_confirmed_until"]) == LATER and hlg.parse_iso(review["covers_until"]) == LATER

@@ -66,6 +66,21 @@ def register(router, db, get_current_user, group, namespace):
                     checked = await hlg.check_share(db, horse_id=context['subject_id'], user=user, body=body)
                     await hlg.require_reviewed(db, checked, body.get('projection_version'))
                 except hlg.ShareRefused as exc: raise HTTPException(exc.status, exc.detail) from None
+            if name=='access_ledger' and action=='extend':
+                # Providers 5a: refused before the receipt is claimed, so a date that isn't later or access that has
+                # ended comes back rejected, never held pending.
+                from core import horse_ledger_grants as hlg
+                if not hlg.extend_enabled(): raise HTTPException(404, 'Not found')
+                horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})
+                row = await db[hlg.COLLECTION].find_one({'id': body.get('grant_id'), 'horse_id': context['subject_id'],
+                                                         'grant_type': hlg.GRANT_TYPE}, {'_id': 0})
+                if not horse or not row: raise HTTPException(404, 'Grant not found')
+                if not await hlg.acts_as_owner(db, user, horse): raise HTTPException(403, "Only the horse's owner may extend this access.")
+                if body.get('confirmed') is not True: raise HTTPException(422, 'Confirm what the extension means before extending.')
+                try:
+                    hlg.check_extend(row, body.get('ends_at'), hlg.now_utc())
+                    await hlg.check_grantee_standing(db, row)
+                except hlg.ShareRefused as exc: raise HTTPException(exc.status, exc.detail) from None
             if name=='access_ledger' and action=='request_removal':
                 from core import horse_ledger_grants as hlg
                 horse = await db.horses.find_one({'id': context['subject_id']}, {'_id': 0})

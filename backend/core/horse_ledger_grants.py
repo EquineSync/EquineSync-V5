@@ -402,7 +402,7 @@ VIEW_KEYS = ("id", "barn_id", "horse_id", "grant_type", "category", "grantee_use
              "granted_by_user_id", "granted_by_role", "scope", "redactions", "listing_state_at_grant", "starts_at",
              "ends_at", "note", "retained_after_revocation", "created_at", "updated_at", "activated_at",
              "revoked_at", "revoked_by_user_id", "revoke_reason", "history", "purpose", "projection_version",
-             "reviewed_generated_at")
+             "reviewed_generated_at", "extended_review")
 
 
 def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any]:
@@ -410,6 +410,13 @@ def view(grant: Dict[str, Any], now: Optional[datetime] = None) -> Dict[str, Any
     out["status"] = effective_status(grant, now)
     out["category_label"] = CATEGORY_LABELS.get(grant.get("category"), grant.get("category"))
     out["redacted_fields"] = redacted_fields(grant.get("redactions") or [])
+    # FF-07-R003 with Providers 5a (lead, 11 Nov 2026): what was reviewed, and until when. The first review covered the
+    # end it was issued with; an extension is confirmed separately (extended_review) and never claimed by that review.
+    first = next((h for h in grant.get("history") or [] if h.get("event") == "granted"), {})
+    extended = grant.get("extended_review") or {}
+    out["review"] = {"reviewed": bool(grant.get("projection_version")), "first_review_ends_at": first.get("ends_at"),
+                     "extension_confirmed_until": extended.get("ends_at"),
+                     "covers_until": extended.get("ends_at") or first.get("ends_at")}
     return out
 
 
@@ -506,26 +513,64 @@ def may_extend(grant_row: Dict[str, Any], now: Optional[datetime] = None) -> boo
             and bool(grant_row.get("ends_at")))
 
 
+def extension_terms(grant_row: Dict[str, Any], new_end: datetime) -> Dict[str, Any]:
+    """What the person extending confirms (lead, 11 Nov 2026): exactly what the review showed for this grant, with the
+    new end. The view doesn't change; how long it lasts does, and records added later are included all along."""
+    return {"grant_id": grant_row.get("id"), "category_label": CATEGORY_LABELS.get(grant_row.get("category")),
+            "purpose": grant_row.get("purpose"), "previous_ends_at": grant_row.get("ends_at"), "ends_at": iso(new_end),
+            "redacted_fields": redacted_fields(grant_row.get("redactions") or []),
+            "limitations": [NO_HIDE_RULE, LIVE_VIEW_NOTE, REVOCATION_LIMIT]}
+
+
+def check_extend(grant_row: Dict[str, Any], ends_at: Any, now: datetime) -> datetime:
+    """The new end, or ShareRefused: active provider access with an end date (effective status, so access whose end
+    has passed is never revived), and a new end later than both the current one and now. Run before an editor command
+    claims its receipt (core/access_editor_commands.validate) and again inside extend, so a mistake is refused, never
+    held pending."""
+    new_end = parse_iso(ends_at) if isinstance(ends_at, str) else None
+    if not new_end:
+        raise ShareRefused(422, "ends_at must be an ISO-8601 timestamp")
+    if not may_extend(grant_row, now):
+        raise ShareRefused(409, "Only active provider access with an end date can be extended.")
+    old_end = parse_iso(grant_row["ends_at"])
+    if not old_end or new_end <= old_end or new_end <= now:
+        raise ShareRefused(422, "The new end date must be later than the current one.")
+    return new_end
+
+
+async def check_grantee_standing(db, grant_row: Dict[str, Any]) -> None:
+    """The recipient may still hold this access, as check_share requires when it is issued: an account whose membership
+    ended, or that no longer holds a role this category admits, isn't given more time."""
+    from core.account_memberships import (MEMBERSHIP_STATUS_ENDED, PRINCIPAL_STATUS_PROJECTION,
+                                          membership_status_for_user)
+    grantee = await db.users.find_one({"id": grant_row.get("grantee_user_id")},
+                                      {"_id": 0, "id": 1, "role": 1, **PRINCIPAL_STATUS_PROJECTION})
+    if not grantee or membership_status_for_user(grantee) == MEMBERSHIP_STATUS_ENDED:
+        raise ShareRefused(409, "That account is no longer active, so its access can't be extended.")
+    if (grantee.get("role") or "").strip().lower() not in GRANTEE_ROLES.get(grant_row.get("category"), ()):
+        raise ShareRefused(409, "That account no longer holds a role this access is for, so it can't be extended.")
+
+
 async def extend(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], ends_at: Any, request=None,
-                 now: Optional[datetime] = None) -> Dict[str, Any]:
+                 now: Optional[datetime] = None, confirmed: bool = False) -> Dict[str, Any]:
     """Move a provider grant's end date later, in place: the same grant, the same terms and view, a later end. Recorded
     in the grant's history (from and to) and audited. Refused with ShareRefused when it isn't provider access active now
     with an end date, or the new end isn't later than both the current one and now. The write is conditional on the
     end date it read, so two extensions at once never both apply."""
     current = now or now_utc()
-    new_end = parse_iso(ends_at) if isinstance(ends_at, str) else None
-    if not new_end:
-        raise ShareRefused(422, "ends_at must be an ISO-8601 timestamp")
-    if not may_extend(grant_row, current):
-        raise ShareRefused(409, "Only active provider access with an end date can be extended.")
-    old_end = parse_iso(grant_row["ends_at"])
-    if not old_end or new_end <= old_end or new_end <= current:
-        raise ShareRefused(422, "The new end date must be later than the current one.")
+    if confirmed is not True:   # the lead: the person extending confirms what the review showed (extension_terms)
+        raise ShareRefused(422, "Confirm what the extension means before extending.")
+    new_end = check_extend(grant_row, ends_at, current)
+    await check_grantee_standing(db, grant_row)
     history = list(grant_row.get("history") or []) + [
-        _history("extended", actor.get("id"), current, previous_ends_at=grant_row["ends_at"], ends_at=iso(new_end))]
+        _history("extended", actor.get("id"), current, previous_ends_at=grant_row["ends_at"], ends_at=iso(new_end),
+                 confirmed=True)]
+    # The first review's stamp (projection_version, reviewed_generated_at) stays as it was: the record of that review.
+    confirmation = {"at": iso(current), "by_user_id": actor.get("id"), "previous_ends_at": grant_row["ends_at"],
+                    "ends_at": iso(new_end)}
     done = await access_update(db, COLLECTION,
         {"id": grant_row["id"], "status": STATUS_ACTIVE, "ends_at": grant_row["ends_at"]},
-        {"$set": {"ends_at": iso(new_end), "history": history, "updated_at": iso(current)}})
+        {"$set": {"ends_at": iso(new_end), "history": history, "extended_review": confirmation, "updated_at": iso(current)}})
     if getattr(done, "matched_count", 1) != 1:
         raise ShareRefused(409, "This access changed before the extension could be saved. Look again.")
     await audit.record(
