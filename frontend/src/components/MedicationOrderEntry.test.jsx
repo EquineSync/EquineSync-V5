@@ -37,7 +37,7 @@ test("an order with only what is required sends nothing filled in for the person
   await openForm();
   const save = screen.getByRole("button", { name: "Save order" });
   expect(save).toBeDisabled();
-  expect(screen.queryByRole("status")).toBeNull();   // nothing is said to be missing before the person starts
+  expect(screen.getByRole("status")).toHaveTextContent(/^$/);   // nothing is said to be missing before the person starts
   type("Medicine", " Bute ");
   type("Dose", "a scoop");
   expect(screen.getByText(/as a number with a unit/)).toBeInTheDocument();
@@ -92,4 +92,12 @@ test("a second press while saving makes no second order", async () => {
   fireEvent.click(save);
   await act(async () => { finish({ data: { id: "m-2", name: "Bute" } }); });
   expect(api.post).toHaveBeenCalledTimes(1);
+});
+
+test("adding a time before typing anything still says what is missing", async () => {
+  answer(ON);
+  mount();
+  await openForm();
+  fireEvent.click(screen.getByRole("button", { name: "Add a time" }));
+  expect(screen.getByRole("status")).toHaveTextContent("Enter the medicine.");
 });

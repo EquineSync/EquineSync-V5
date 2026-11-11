@@ -66,13 +66,14 @@ function OrderForm({ horseId, answer, requestConfig, onCreated, onClose }) {
             <input type="time" aria-label={`Time ${i + 1}`} value={t} disabled={busy} onChange={(e) => setTime(i, e.target.value)}
               className="bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
             <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
-              onClick={() => setTimes((all) => all.filter((_, j) => j !== i))}>Remove</button>
+              onClick={() => { setTouched(true); setTimes((all) => all.filter((_, j) => j !== i)); }}>Remove</button>
           </div>
         ))}
         <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3 min-h-11" disabled={busy}
-          onClick={() => setTimes((all) => [...all, ""])}>Add a time</button>
+          onClick={() => { setTouched(true); setTimes((all) => [...all, ""]); }}>Add a time</button>
       </fieldset>
-      {touched && problem && <p role="status" className="text-[12px] text-equine-clay">{problem}</p>}
+      {/* Always in the page, so a screen reader announces each change of what is missing. */}
+      <p role="status" className="text-[12px] text-equine-clay empty:hidden">{touched && problem ? problem : ""}</p>
       {refused && <p role="alert" className="text-[12px] text-equine-clay">{refused}</p>}
       <div className="flex gap-2">
         <button className="btn-primary text-[12px] !py-1.5 !px-3 min-h-11 disabled:opacity-50" disabled={busy || Boolean(problem)}>

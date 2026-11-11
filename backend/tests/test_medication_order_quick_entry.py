@@ -97,3 +97,13 @@ def test_a_barn_dunning_holds_read_only_is_offered_the_form_exactly_where_the_wr
     assert _ask(client, uid, role).json()["can_order"] is can
     written = _order(client, uid, role)
     assert (written.status_code == 200) is can, written.text
+
+
+def test_with_c55_off_staff_of_a_read_only_barn_are_not_offered_the_form(client, entry, monkeypatch):
+    """C55 off: staff order into their own barn, which the gate refuses while dunning holds it read-only."""
+    from core import dunning
+    monkeypatch.delenv(orders.AUTHORS_ENV)
+    monkeypatch.setattr(dunning, "read_only_enabled", lambda: True)
+    entry.barns.update_one({"id": BARN}, {"$set": {"dunning_read_only": True}})
+    assert _ask(client, "groom", "groom").json() == {"can_order": False}
+    assert _order(client, "groom", "groom").status_code == 403
