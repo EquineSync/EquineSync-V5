@@ -59,6 +59,26 @@ def test_a_waiting_booking_request_moves_and_a_decided_one_stays(client, isolate
     assert where == {"pending": "h_main", "approved": "h_dup", "declined": "h_dup", "withdrawn": "h_dup"}
 
 
+def test_a_moved_request_names_the_kept_horse_and_a_decided_one_keeps_its_name(client, isolated_app_database):
+    """horse_name is a display copy of the requested horse's name (core/lesson_booking_requests): a request that moves
+    names the kept horse, journalled with its reference; one that stays keeps the name it was decided under."""
+    db = isolated_app_database
+    _seed(db)
+    db.lesson_booking_requests.insert_many([
+        {"id": status, "barn_id": BARN, "horse_id": "h_dup", "horse_name": "comet", "status": status,
+         "start_time": "2030-06-10T15:00:00Z"} for status in ("pending", "approved")])
+    db.lesson_booking_requests.insert_one({"id": "unnamed", "barn_id": BARN, "horse_id": "h_dup", "status": "pending",
+                                           "start_time": "2030-06-11T15:00:00Z"})
+    _run(client)
+    rows = {r["id"]: r for r in db.lesson_booking_requests.find({}, {"_id": 0})}
+    assert (rows["pending"]["horse_id"], rows["pending"]["horse_name"]) == ("h_main", "Comet")
+    assert (rows["approved"]["horse_id"], rows["approved"]["horse_name"]) == ("h_dup", "comet")
+    assert rows["unnamed"]["horse_id"] == "h_main" and "horse_name" not in rows["unnamed"]   # nothing invented
+    pending_id = db.lesson_booking_requests.find_one({"id": "pending"})["_id"]
+    entry = db.horse_merge_move_items.find_one({"collection": "lesson_booking_requests", "row_id": pending_id})
+    assert {"path": "horse_name", "before": "comet", "after": "Comet"} in entry["changes"], entry
+
+
 @pytest.mark.parametrize("flags,reason", [
     ({"safety_stop_active": True}, "a safety stop is active on the kept horse"),
     ({"suitability_status": "blocked"}, "a safety stop is active on the kept horse"),

@@ -35,6 +35,31 @@ async def _count(db, collection: str, barn_id: str, query: Dict[str, Any]) -> in
     return await db[collection].count_documents({"barn_id": barn_id, **query})
 
 
+async def merged_away(db, horse_id: str) -> List[Dict[str, Any]]:
+    """Where a merge into this horse would have moved a row before evidence stayed (founder C93): one
+    {"horse_id", "barn_id"} clause per profile merged in, in the barn its merge run moved rows in. A reader that showed
+    such a row once it moved reads it through the kept horse with these, so it sees exactly what it saw then (lead,
+    11 Nov 2026), whatever barn the kept horse is in now. Only a merge run moved rows (none while the move switch was
+    off), and only the merge route writes runs. Along a chain a row reached this horse only if every merge on the way
+    ran in its barn."""
+    clauses: List[Dict[str, Any]] = []
+    seen, frontier = {horse_id}, {horse_id: None}
+    while frontier:
+        runs = await db.horse_merge_runs.find({"target_horse_id": {"$in": list(frontier)}},
+                                              {"_id": 0, "source_horse_id": 1, "target_horse_id": 1, "barn_id": 1}).to_list(200)
+        reached: Dict[str, str] = {}
+        for run in runs:
+            source, barn = run.get("source_horse_id"), run.get("barn_id")
+            onward = frontier.get(run.get("target_horse_id"))
+            if not source or not barn or source in seen or (onward is not None and barn != onward):
+                continue
+            seen.add(source)
+            reached[source] = barn
+            clauses.append({"horse_id": source, "barn_id": barn})
+        frontier = reached
+    return clauses
+
+
 def _now() -> datetime:
     return datetime.now(timezone.utc)
 

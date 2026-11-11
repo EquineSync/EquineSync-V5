@@ -43,6 +43,9 @@ RUNNING, COMPLETED, ITEMS_LEFT = "running", "completed", "completed_with_items_l
 PASS_SIZE, CLAIM_SECONDS = 200, 120
 # Whatever makes new rows goes first.
 GENERATORS = ("task_templates", "provider_care_schedules", "recurring_orders")   # planned rides generate nothing, and stay
+# A copy of the horse's name kept for display beside its reference: it names the kept horse once the row moves, and is
+# journalled with the reference as one more change (lead, 11 Nov 2026).
+NAMED_COPY = {"lesson_booking_requests": "horse_name"}
 
 
 def _now() -> datetime:
@@ -222,6 +225,8 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     if ahead:
         zone = await preview.barn_zone_or_none(db, run["barn_id"])
     keyed = registry.KEYED_BY_HORSE.get(collection)
+    if collection in NAMED_COPY and reads is not None:
+        reads[NAMED_COPY[collection]] = 1
     if keyed and reads is not None:
         reads.update({"id": 1, keyed["key"]: 1, **{name: 1 for name in keyed["close"]}})
 
@@ -241,6 +246,11 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         changes = rewrite_row(row, fields, source, target)
         if not changes:
             raise _Stays("its reference to the horse couldn't be read")
+        named = NAMED_COPY.get(collection)
+        if named and isinstance(row.get(named), str):   # the display copy names the kept horse now (lead, 11 Nov 2026)
+            kept = await db.horses.find_one({"id": target}, {"_id": 0, "name": 1}, session=session) or {}
+            if kept.get("name") and kept["name"] != row[named]:
+                changes = [*changes, {"path": named, "before": row[named], "after": kept["name"]}]
         if keyed:
             extra, closes = await _key_changes(db, collection, row, keyed, source, target, session)
             changes = [*changes, *extra]
