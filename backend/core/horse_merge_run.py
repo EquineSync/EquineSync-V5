@@ -42,7 +42,7 @@ COLLECTION, ITEMS = "horse_merge_runs", "horse_merge_move_items"
 RUNNING, COMPLETED, ITEMS_LEFT = "running", "completed", "completed_with_items_left"
 PASS_SIZE, CLAIM_SECONDS = 200, 120
 # Whatever makes new rows goes first.
-GENERATORS = ("task_templates", "provider_care_schedules", "recurring_orders", "planned_rides")
+GENERATORS = ("task_templates", "provider_care_schedules", "recurring_orders")   # planned rides generate nothing, and stay
 
 
 def _now() -> datetime:
@@ -151,6 +151,21 @@ async def _commit(db, apply) -> None:
         await session.with_transaction(apply, read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"), max_commit_time_ms=10000)
 
 
+async def _kept_horse_flags(db, run: Dict[str, Any], session) -> Optional[str]:
+    """The kept horse record's own safety flags, as booking or substituting a lesson or training session reads them
+    (routes/operations._enforce_safety_stop): a malformed one can't establish "no stop"."""
+    horse = await db.horses.find_one({"id": run["target_horse_id"], "barn_id": run["barn_id"]},
+                                     {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}, session=session)
+    if not horse:   # not where the run expects it: its safety can't be read, so nothing lands on it
+        return "the kept horse's safety status couldn't be read"
+    flag, suitability = horse.get("safety_stop_active"), horse.get("suitability_status")
+    if (flag is not None and type(flag) is not bool) or (suitability is not None and not isinstance(suitability, str)):
+        return "the kept horse's safety status couldn't be read"
+    if flag is True or (suitability or "").strip().lower() in {"blocked", "not_suitable", "safety_stop"}:
+        return "a safety stop is active on the kept horse"
+    return None
+
+
 async def _booking_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: Dict[str, Any], session) -> Optional[str]:
     """Why this lesson can't land on the kept horse, as a booking's own checks would find. Only the horse: a rider's or a
     trainer's own clash was there before the merge and isn't this move's to settle."""
@@ -162,6 +177,9 @@ async def _booking_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: D
     stops = {"barn_id": run["barn_id"], "subject_id": target, **registry.HOLDS["safety_stops"]["open"]}
     if await db.safety_stops.find_one(stops, {"_id": 1}, session=session):
         return "a safety stop is active on the kept horse"
+    flags = await _kept_horse_flags(db, run, session)   # as POST /lessons refuses (lead, 11 Nov 2026)
+    if flags:
+        return flags
     for entry in await schedule_fences.lesson_overlaps(db, user, after, session):
         if entry.get("subject") == "horse":
             return "overlaps a booking on the kept horse" if entry["state"] == availability.CONFLICT else "couldn't confirm the kept horse is free"
@@ -180,18 +198,7 @@ async def _training_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: 
     stops = {"barn_id": run["barn_id"], "subject_id": target, **registry.HOLDS["safety_stops"]["open"]}
     if await db.safety_stops.find_one(stops, {"_id": 1}, session=session):
         return "a safety stop is active on the kept horse"
-    # The horse record's own flags, as the substitute route reads them (routes/operations._enforce_safety_stop): a
-    # malformed one can't establish "no stop".
-    horse = await db.horses.find_one({"id": target, "barn_id": run["barn_id"]},
-                                     {"_id": 0, "id": 1, "safety_stop_active": 1, "suitability_status": 1}, session=session)
-    if not horse:   # not where the run expects it: its safety can't be read, so nothing lands on it
-        return "the kept horse's safety status couldn't be read"
-    flag, suitability = horse.get("safety_stop_active"), horse.get("suitability_status")
-    if (flag is not None and type(flag) is not bool) or (suitability is not None and not isinstance(suitability, str)):
-        return "the kept horse's safety status couldn't be read"
-    if flag is True or (suitability or "").strip().lower() in {"blocked", "not_suitable", "safety_stop"}:
-        return "a safety stop is active on the kept horse"
-    return None
+    return await _kept_horse_flags(db, run, session)
 
 
 def _passing(error: Exception) -> bool:
