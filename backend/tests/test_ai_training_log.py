@@ -110,6 +110,15 @@ def test_a_draft_for_a_horse_the_trainer_may_log_on(on, monkeypatch):
     assert prepare(client).status_code == 201 and len(extractor.calls) == 1
 
 
+def test_a_draft_already_made_stays_readable_after_the_trainers_ground_ends(on, monkeypatch):
+    # Only making a draft is checked; its save goes through POST /training, which checks again.
+    _logging_rules(monkeypatch, may=True)
+    _, _, client = setup()
+    job_id = prepare(client).json()["job"]["id"]
+    _logging_rules(monkeypatch, may=False)
+    assert client.get(f"{ROOT}/jobs/{job_id}").status_code == 200
+
+
 @pytest.mark.parametrize("horse_id", ["h-far", "h-fenced", "missing"])
 def test_only_a_horse_the_trainer_may_read(on, horse_id):
     _, extractor, client = setup()

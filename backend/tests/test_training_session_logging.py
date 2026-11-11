@@ -163,6 +163,43 @@ def test_someone_another_trainer_delegated_to_is_refused(client, db, restricted,
     assert _refused(_log(client, "assist_tp"))
 
 
+def test_a_trainer_delegated_to_by_the_lead_logs_on_their_horses(client, db, restricted):
+    # A trainer covering a colleague's leave through a delegation (not a lesson cover) is a delegate like anyone.
+    db.delegations.insert_one({"id": "del_t3", "barn_id": "barn_tp", "from_user_id": "trainer_tp", "to_user_id": "trainer_3",
+                               "status": "active", "capabilities": ["training:write"],
+                               "starts_at": "2020-01-01T00:00:00+00:00", "ends_at": "2999-01-01T00:00:00+00:00"})
+    ok(_log(client, "trainer_3"))
+
+
+def test_a_delegation_from_a_suspended_trainer_gives_nothing(client, db, restricted, person):
+    # core/delegation: suspended pauses a delegation (unlike a lesson cover).
+    _delegate(db, person, "trainer_tp")
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"role_status": "suspended"}})
+    assert _log(client, "assist_tp").status_code == 403
+
+
+def test_another_barns_enrollment_grant_cover_or_horse_counts_for_nothing(client, db, restricted):
+    db.training_enrollments.insert_one({"id": "ten_other", "barn_id": "barn_tp_other", "horse_id": "h1", "program_id": "p",
+                                        "trainer_user_id": "trainer_3", "state": "accepted", "live_key": "live",
+                                        "effective_from": "2026-11-02", "effective_to": None, "version": 1})
+    db.training_secondary_grants.insert_one({"id": "tsg_other", "barn_id": "barn_tp_other", "horse_id": "h1",
+                                             "trainer_user_id": "trainer_3", "state": "active", "date_from": "2099-01-01",
+                                             "date_to": None, "session_limit": None, "sessions_used": 0,
+                                             "granted_as": "owner", "granted_by_user_id": "owner_tp"})
+    db.barn_privilege_grants.insert_one({"id": "cov_other", "barn_id": "barn_tp_other", "kind": "lesson_cover",
+                                         "grantor_user_id": "trainer_tp", "grantee_user_id": "trainer_3", "status": "active"})
+    db.horses.insert_one({"id": "h_other", "barn_id": "barn_tp_other", "name": "Elsewhere", "trainer_id": "trainer_3"})
+    assert _refused(_log(client, "trainer_3"))
+    assert _loggable(client, "trainer_3")["horse_ids"] == []
+
+
+def test_an_enrollment_ended_early_runs_to_its_end_date(client, db, restricted):
+    db.training_enrollments.update_one({"id": restricted["id"]}, {"$set": {
+        "state": "ended", "ended_from_state": "accepted", "effective_to": "2099-01-12"}})
+    ok(_log(client, day="2099-01-12"))
+    assert _refused(_log(client, day="2099-01-13"), leads=())
+
+
 # ---------------------------------------------------------------- management, substitution, the day
 
 def test_management_keeps_logging_and_naming_the_trainer(client, db, restricted):
@@ -183,14 +220,32 @@ def test_a_sessions_time_is_read_on_the_barns_day(client, db, restricted):
     ok(_log(client, day="2026-11-02T12:00:00Z"))
 
 
+@pytest.mark.parametrize("value", ["2026-11-01 ", "2026/11/01", "2099-02-30", "soon"])
+def test_a_date_that_cant_be_read_is_refused_not_judged_as_today(client, db, restricted, value):
+    refused = _log(client, day=value)
+    assert refused.status_code == 422 and refused.json()["detail"] == logging_rules.BAD_DATE
+    assert db.training.count_documents({}) == 0
+
+
+def test_an_unreadable_date_is_logged_as_before_with_the_switch_off(client, db, restricted, monkeypatch):
+    monkeypatch.setenv("TRAINING_FEATURES", "programs")
+    ok(_log(client, "trainer_3", day="soon"))
+
+
+def test_the_loggable_list_refuses_a_date_it_cant_read(client, db, restricted):
+    assert client.get("/api/training/loggable-horses?date=2099-02-30", headers=h("trainer_tp")).status_code == 422
+
+
 def test_the_loggable_list_reads_the_day_asked(client, db, restricted):
     assert _loggable(client, "trainer_tp", day="2026-11-01")["horse_ids"] == []
     assert _loggable(client, "trainer_tp", day="2026-11-02")["horse_ids"] == ["h1"]
 
 
-def test_an_archived_horse_named_on_a_trainer_isnt_offered(client, db, restricted):
+def test_an_archived_horse_is_judged_as_any_other_and_the_list_agrees_with_the_form(client, db, restricted):
+    # POST /training has never refused an archived horse; the named ground reads it as the lead and grant grounds do.
     db.horses.update_one({"id": "h2"}, {"$set": {"trainer_id": "trainer_2", "archived_at": "2099-01-01T00:00:00+00:00"}})
-    assert _loggable(client, "trainer_2")["horse_ids"] == []
+    assert _loggable(client, "trainer_2")["horse_ids"] == ["h2"]
+    ok(_log(client, "trainer_2", horse="h2"))
 
 
 # ---------------------------------------------------------------- the import
@@ -205,6 +260,19 @@ def test_an_import_refuses_rows_the_trainer_may_not_log(client, db, restricted):
     reviews = _preview(client, "trainer_tp", "horse,date\nApple,2099-01-10\nApple,2026-11-01\nBerry,2099-01-10\n")["row_reviews"]
     assert reviews[0]["status"] == "ready"
     assert [(r["status"], r["messages"]) for r in reviews[1:]] == [("error", [f"{NOT_YOURS} Ask barn management to add you."])] * 2
+
+
+def test_an_import_reads_names_and_days_as_its_rows_resolve_them(client, db, restricted):
+    reviews = _preview(client, "trainer_tp", "horse,date\n  apple ,2099-01-10\nAPPLE,2099-02-30\n")["row_reviews"]
+    assert reviews[0]["status"] == "ready"
+    assert (reviews[1]["status"], reviews[1]["messages"]) == ("error", [logging_rules.BAD_DATE])
+
+
+def test_an_import_with_the_switch_on_commits_what_the_trainer_may_log(client, db, restricted):
+    preview = _preview(client, "trainer_tp", "horse,date\nApple,2099-01-10\n")
+    committed = ok(client.post("/api/onboarding/csv-commit", headers=h("trainer_tp"),
+                               json={"kind": "training", "rows": preview["rows"], "reviewed": True}))
+    assert committed["created"] == 1 and db.training.find_one({})["trainer_id"] == "trainer_tp"
 
 
 def test_an_import_refusal_names_the_lead(client, db, restricted):

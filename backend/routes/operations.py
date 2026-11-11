@@ -1714,6 +1714,8 @@ def build_router(*, db, get_current_user, list_collection, clean, new_id) -> API
         barn_id = resolve_barn_id(user)
         today = await logging_rules.barn_today(db, barn_id)
         day = await logging_rules.session_day(db, barn_id, date, today)
+        if not day:
+            raise HTTPException(422, logging_rules.BAD_DATE)
         ids = await logging_rules.loggable(db, user, barn_id, day, today)
         if ids is None:
             return {"restricted": False, "date": day, "horse_ids": None}
