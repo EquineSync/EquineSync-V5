@@ -378,3 +378,115 @@ def test_a_horse_without_an_owner_id_has_no_designations(monkeypatch):
             actor['value'] = actors[who]
             assert (await c.post(BASE, json=terms())).status_code == 404, who
     asyncio.run(scenario(check, monkeypatch))
+
+
+async def _mine(c, actor, who_user):
+    actor['value'] = who_user
+    got = await c.get('/api/billing/my-provider-invoices')
+    assert got.status_code == 200, got.text
+    return [r['id'] for r in got.json()]
+
+
+def test_everyone_who_chooses_the_payer_reads_the_invoice_without_checkout(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        payer, inv = await issue(db, actors, 'pinv_default')  # no designation yet: the horse owner pays
+        assert payer['basis'] == 'default_owner'
+        for who in ('coowner', 'recowner', 'guardian'):
+            seen = await access(db, actors, who, inv)
+            assert seen['access'] == 'owner_view' and seen['can_pay'] is False, who
+            assert await _mine(c, actor, actors[who]) == ['pinv_default'], who
+        row = await designate(c, actors, actor)
+        _, designated = await issue(db, actors, 'pinv_designated')
+        for who in ('owner', 'coowner', 'recowner', 'guardian'):  # the designee pays; every owner keeps the view
+            assert (await access(db, actors, who, designated))['access'] == 'owner_view', who
+        assert (await access(db, actors, 'payer', designated))['can_pay'] is True
+        for who in ('other', 'manager', 'trainer'):
+            assert await access(db, actors, who, designated) is None, who
+            assert await _mine(c, actor, actors[who]) == [], who
+        assert row['owner_id'] == 'owner'
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'removed_custodian_user_ids': ['guardian']}})
+        assert await access(db, actors, 'guardian', designated) is None  # FD-27: removed, so no view
+        assert await _mine(c, actor, actors['guardian']) == []
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_switch_off_only_the_invoice_owner_views(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch, on=False))
+        _, inv = await issue(db, actors)
+        assert (await access(db, actors, 'owner', inv))['can_pay'] is True
+        for who in ('coowner', 'recowner', 'guardian'):
+            assert await access(db, actors, who, inv) is None, who
+            assert await _mine(c, actor, actors[who]) == [], who
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_an_invoice_stays_with_the_owner_it_was_issued_to(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        _, old = await issue(db, actors, 'pinv_before_sale')
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'owner_id': 'other'}})  # coowner still named on it
+        assert await access(db, actors, 'coowner', old) is None  # never a previous owner's invoice
+        assert (await access(db, actors, 'owner', old))['can_pay'] is True  # still the previous owner's own
+        _, new = await issue(db, actors, 'pinv_after_sale')
+        assert new['owner_id'] == 'other'
+        assert (await access(db, actors, 'coowner', new))['access'] == 'owner_view'
+        assert await _mine(c, actor, actors['coowner']) == ['pinv_after_sale']
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_owner_record_in_another_barn_counts_and_an_account_link_does_not(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        await db.owners.update_one({'id': 'owner-record'}, {'$set': {'barn_id': 'elsewhere', 'account_user_id': 'trainer'}})
+        _, inv = await issue(db, actors)
+        assert (await access(db, actors, 'recowner', inv))['access'] == 'owner_view'  # a record made in another barn
+        assert await _mine(c, actor, actors['recowner']) == ['pinv_1']
+        assert await access(db, actors, 'trainer', inv) is None  # a paying-account link is not an owner (C27)
+        assert await _mine(c, actor, actors['trainer']) == []
+        actor['value'] = actors['recowner']
+        assert (await c.post(BASE, json=terms())).status_code == 200  # and designates from that record
+        assert [r['horse_id'] for r in (await c.get(BASE)).json()] == ['horse']
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_other_owner_record_links_and_a_guardian_through_a_minors_record(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        # The record linked by linked_user_id and named as the primary owner; the minor owns through their own record.
+        await db.owners.update_one({'id': 'owner-record'}, {'$unset': {'user_ids': ''}, '$set': {'linked_user_id': 'recowner'}})
+        await db.owners.insert_one({'id': 'kid-record', 'barn_id': 'barn', 'user_ids': ['kid']})
+        await db.horses.update_one({'id': 'horse'}, {'$set': {'primary_owner_id': 'owner-record',
+                                                              'secondary_owner_ids': ['coowner', 'kid-record']}})
+        _, inv = await issue(db, actors)
+        for who in ('recowner', 'guardian'):
+            assert (await access(db, actors, who, inv))['access'] == 'owner_view', who
+            assert await _mine(c, actor, actors[who]) == ['pinv_1'], who
+            actor['value'] = actors[who]
+            assert [r['horse_id'] for r in (await c.get(BASE)).json()] == [], who  # nothing designated yet
+        actor['value'] = actors['guardian']
+        made = await c.post(BASE, json=terms())
+        assert made.status_code == 200, made.text
+        actor['value'] = actors['recowner']
+        assert [r['id'] for r in (await c.get(BASE)).json()] == [made.json()['id']]
+    asyncio.run(scenario(check, monkeypatch))
+
+
+def test_a_list_decides_each_horse_once_and_never_the_owners_own(monkeypatch):
+    async def check(c, db, actors, actor):
+        actors.update(await _co_owners(db, monkeypatch))
+        for n in range(3):
+            await issue(db, actors, f'pinv_{n}')
+        real, calls = ppd.decides_for_horse, []
+
+        async def counted(db_, user, horse):
+            calls.append((user['id'], horse['id']))
+            return await real(db_, user, horse)
+        monkeypatch.setattr(ppd, 'decides_for_horse', counted)
+        assert sorted(await _mine(c, actor, actors['coowner'])) == ['pinv_0', 'pinv_1', 'pinv_2']
+        assert calls == [('coowner', 'horse')]  # once for the horse, not once per invoice
+        calls.clear()
+        assert sorted(await _mine(c, actor, actors['owner'])) == ['pinv_0', 'pinv_1', 'pinv_2']
+        assert calls == []  # the owner reads by owner_id; their own horse isn't decided again
+    asyncio.run(scenario(check, monkeypatch))

@@ -58,6 +58,10 @@ MOVES: Dict[str, Tuple[str, Tuple[str, ...]]] = {
 MOVE_SCOPES: Dict[str, Dict] = {
     "tasks": {"only": {"status": {"$nin": ["completed", "skipped", "cancelled"]}}},
     "lessons": {"only": {"completed": {"$ne": True}, "cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}},
+    # A training session has no completion mark: one that started already took place (core/lease_exercise._took_place),
+    # so it is evidence and stays (C93). "ahead": only sessions starting after now, judged by this field in the barn's
+    # time zone (horse_merge_preview.starts_at); one whose time can't be read is left for a person (lead, 11 Nov 2026).
+    "training": {"only": {"cancelled": {"$ne": True}, "status": {"$ne": "cancelled"}}, "ahead": "date"},
     "feed_tasks": {"only": {"completed": {"$ne": True}}},
     "training_enrollments": {"only": {"live_key": "live"}},
     "recurring_orders": {"no_barn": True},
