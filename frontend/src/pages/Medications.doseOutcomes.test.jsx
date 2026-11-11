@@ -1,0 +1,138 @@
+// FF-10-R003 / founder C58 on the Medications screen: where the server says dose outcomes are on, a dose records one of
+// five words, the amount actually given (offered from the plan, shown before saving), the time given, and a reason where
+// the word needs one; it is checked by the server's own rule before it is queued. Off, the screen is as before.
+import React from "react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import Medications from "./Medications";
+import { api } from "../lib/api";
+import { resetDoseOutcomeRules } from "../lib/doseOutcomes";
+
+jest.mock("../lib/api", () => ({ ...jest.requireActual("../lib/api"), api: { get: jest.fn() } }));
+jest.mock("../components/InstructionReviewNotice", () => ({ InstructionReviewNotices: () => null }));
+const mockComplete = jest.fn(async () => true);
+const mockSkip = jest.fn(async () => true);
+jest.mock("../lib/engineTasks", () => ({
+  horseLabel: () => "Comet",
+  useEngineTasksToday: () => ({
+    tasks: [{ id: "dose", category: "medication", title: "Bute", status: "due", scheduled_at: "2026-11-11T08:00:00Z",
+              payload: { med_name: "Bute", dose: 2, unit: "g" } }],
+    horses: {}, loading: false, complete: mockComplete, skip: mockSkip, syncStateForTask: () => undefined,
+    instructionReviews: {},
+  }),
+}));
+
+const RULES = {
+  outcomes: [
+    { outcome: "done", word: "administered", amount: true, reason: false },
+    { outcome: "partial", word: "partial", amount: true, reason: true },
+    { outcome: "skipped", word: "not given", amount: false, reason: true },
+    { outcome: "refused", word: "refused", amount: false, reason: true },
+    { outcome: "issue", word: "error", amount: true, reason: true },
+  ],
+  amount_pattern: "^\\s*\\d+(?:\\.\\d+)?\\s*(?:mg|g|mcg|ml|cc|l|tablet|tablets|tab|tabs|capsule|capsules|cap|caps|scoop|scoops|drop|drops|unit|units|oz)\\s*$",
+  clock_skew_seconds: 300,
+};
+
+const show = async (on) => {
+  api.get.mockImplementation((path) => (path === "/care/dose-outcomes"
+    ? (on ? Promise.resolve({ data: RULES }) : Promise.reject({ response: { status: 404 } }))
+    : Promise.resolve({ data: { items: [] } })));
+  await act(async () => { render(<Medications />); });
+};
+
+const open = async () => {
+  fireEvent.click(await screen.findByTestId("med-record-dose"));
+  return screen.getByTestId("med-record-form-dose");
+};
+
+const save = () => screen.getByRole("button", { name: "Save dose" });
+
+beforeEach(() => {   // the test setup resets mocks before each test, so the queue's answers are set here
+  jest.clearAllMocks(); resetDoseOutcomeRules();
+  mockComplete.mockImplementation(async () => true);
+  mockSkip.mockImplementation(async () => true);
+});
+
+test("off, the screen is as before: Given and Refused, no form", async () => {
+  await show(false);
+  expect(screen.getByTestId("med-give-dose")).toBeInTheDocument();
+  expect(screen.getByTestId("med-refuse-dose")).toBeInTheDocument();
+  expect(screen.queryByTestId("med-record-dose")).toBeNull();
+});
+
+test("on, administered sends the amount shown, which the person can change, and a time with its zone", async () => {
+  await show(true);
+  expect(screen.queryByTestId("med-give-dose")).toBeNull();
+  await open();
+  const amount = screen.getByLabelText("Amount actually given");
+  expect(amount).toHaveValue("2 g");   // offered from the plan, shown before saving
+  fireEvent.change(amount, { target: { value: "1.5 g" } });
+  expect(screen.queryByLabelText("Why")).toBeNull();
+  await act(async () => { fireEvent.click(save()); });
+  expect(mockComplete).toHaveBeenCalledTimes(1);
+  const [, sent] = mockComplete.mock.calls[0];
+  expect(sent).toMatchObject({ outcome: "done", payload_actual: { amount: "1.5 g" } });
+  expect(sent.completed_at).toMatch(/Z$/);
+  await waitFor(() => expect(screen.queryByTestId("med-record-form-dose")).toBeNull());
+});
+
+test("an amount that isn't a number with a unit is never queued", async () => {
+  await show(true);
+  await open();
+  fireEvent.change(screen.getByLabelText("Amount actually given"), { target: { value: "some" } });
+  expect(save()).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("Enter the amount actually given");
+  fireEvent.change(screen.getByLabelText("Amount actually given"), { target: { value: "" } });
+  expect(save()).toBeDisabled();
+});
+
+test("refused asks why, has no amount, and is recorded as a refusal", async () => {
+  await show(true);
+  await open();
+  fireEvent.click(screen.getByLabelText("Refused"));
+  expect(screen.queryByLabelText("Amount actually given")).toBeNull();
+  expect(save()).toBeDisabled();
+  fireEvent.change(screen.getByLabelText("Why"), { target: { value: "spat it out" } });
+  await act(async () => { fireEvent.click(save()); });
+  expect(mockComplete).not.toHaveBeenCalled();
+  expect(mockSkip).toHaveBeenCalledWith(expect.objectContaining({ id: "dose" }),
+    expect.objectContaining({ refused: true, reason: "spat it out" }));
+});
+
+test("not given is a skip with its reason", async () => {
+  await show(true);
+  await open();
+  fireEvent.click(screen.getByLabelText("Not given"));
+  fireEvent.change(screen.getByLabelText("Why"), { target: { value: "horse out at the vet" } });
+  await act(async () => { fireEvent.click(save()); });
+  expect(mockSkip.mock.calls[0][1]).toMatchObject({ refused: false, reason: "horse out at the vet" });
+});
+
+test("an error says who is told, and sends the amount and why", async () => {
+  await show(true);
+  await open();
+  fireEvent.click(screen.getByLabelText("Error"));
+  expect(screen.getByText(/Barn management, the owner and a vet/)).toBeInTheDocument();
+  fireEvent.change(screen.getByLabelText("Amount actually given"), { target: { value: "4 g" } });
+  fireEvent.change(screen.getByLabelText("Why"), { target: { value: "gave the evening dose too" } });
+  await act(async () => { fireEvent.click(save()); });
+  expect(mockComplete.mock.calls[0][1]).toMatchObject({
+    outcome: "issue", notes: "gave the evening dose too",
+    payload_actual: { amount: "4 g", reason: "gave the evening dose too" } });
+});
+
+test("a time given in the future is never queued", async () => {
+  await show(true);
+  await open();
+  fireEvent.change(screen.getByLabelText("Time given"), { target: { value: "2099-01-01T08:00" } });
+  expect(save()).toBeDisabled();
+  expect(screen.getByRole("status")).toHaveTextContent("can't be in the future");
+});
+
+test("a dose the queue could not save keeps the form open", async () => {
+  mockComplete.mockResolvedValueOnce(false);
+  await show(true);
+  await open();
+  await act(async () => { fireEvent.click(save()); });
+  expect(screen.getByTestId("med-record-form-dose")).toBeInTheDocument();
+});

@@ -344,3 +344,22 @@ def test_with_the_switch_off_a_correction_to_an_error_tells_no_one(client, world
     made = _complete(client, people["groom"], outcome="done")
     _correct(db, made.json()["completion"]["id"], "issue")
     assert _live(db)[0]["outcome"] == "issue" and _notices(db) == []
+
+
+# ---------------- what the Medications screen is told ----------------
+
+def test_the_screen_is_told_each_word_and_the_amount_rule_only_where_it_is_on(client, world, monkeypatch):
+    db, people = world
+    on = client.get("/api/care/dose-outcomes", headers=people["groom"])
+    assert on.status_code == 200, on.text
+    body = on.json()
+    assert [(o["outcome"], o["word"], o["amount"], o["reason"]) for o in body["outcomes"]] == [
+        ("done", "administered", True, False), ("partial", "partial", True, True),
+        ("skipped", "not given", False, True), ("refused", "refused", False, True), ("issue", "error", True, True)]
+    import re
+    pattern = re.compile(body["amount_pattern"], re.IGNORECASE)   # the server's own rule, as the screen uses it
+    assert pattern.match("2 g") and pattern.match("1.5 ml") and not pattern.match("some") and not pattern.match("2")
+    assert body["clock_skew_seconds"] == 300
+    assert client.get("/api/care/dose-outcomes", headers=people["owner"]).status_code == 403
+    monkeypatch.delenv(doses.ENV)
+    assert client.get("/api/care/dose-outcomes", headers=people["groom"]).status_code == 404

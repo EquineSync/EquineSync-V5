@@ -11,6 +11,11 @@ import { PageHeader, Empty } from "../components/Primitives";
 import { Check, Sparkles, Layers } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { toast } from "sonner";
+import { doseOutcomeRules } from "../lib/doseOutcomes";
+
+// C58: where dose outcomes are on, a dose says the amount given, so it is recorded on the Medications screen. Asked only
+// when a dose is being recorded here, so a page with none makes no extra request.
+const DOSE_ON_MEDICATIONS = "Record doses on the Medications screen, with the amount actually given.";
 
 import { CATEGORY_META, GROUP_ORDER } from "../lib/todayMeta";
 import { SyncHeaderBadge } from "../components/today/SyncBadges";
@@ -164,6 +169,7 @@ export default function Today() {
 
   const onComplete = async (task, options = {}) => {
     if (scope.locked || submissions.current.has(task.id)) return false;
+    if (task.category === "medication" && await doseOutcomeRules()) { toast.error(DOSE_ON_MEDICATIONS); return false; }
     if(!feedReady(task)){toast.error("Review the current feed instructions before recording completion.");return false;}
     if(instructionReviews.isHeld(task, options.outcome || "done")){toast.error(instructionReviews.message([task], horses));return false;}
     submissions.current.add(task.id); const current = scope.capture();
@@ -206,6 +212,7 @@ export default function Today() {
     const chosen=GROUP_ORDER.flatMap(key=>data.groups[key]||[]).filter(task=>ids.includes(task.id));
     if(chosen.some(task=>!feedReady(task))){toast.error("Review the current feed instructions for each selected feeding task first.");return;}
     if(chosen.some(task=>instructionReviews.isHeld(task))){toast.error(instructionReviews.message(chosen.filter(task=>instructionReviews.isHeld(task)), horses));return;}
+    if(chosen.some(task=>task.category==="medication")&&await doseOutcomeRules()){toast.error(DOSE_ON_MEDICATIONS);return;}
     // FF-10-R007 slice 2: a rehab session with limits in force records what was done, so it is logged on its own.
     const observed=chosen.filter(task=>task.category==="rehab"&&task.current_limits);
     if(observed.length){toast.error(`Log ${observed.map(task=>{const names=(task.linked_horse_ids||[]).map(id=>horses[id]?.name).filter(Boolean);return `${task.title||"the rehab session"}${names.length?` (${names.join(", ")})`:""}`;}).join(", ")} ${observed.length===1?"on its own":"one at a time"}, so what was done is recorded.`);return;}

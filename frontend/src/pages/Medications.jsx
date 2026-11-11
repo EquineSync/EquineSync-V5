@@ -4,8 +4,85 @@ import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Pill, Check, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
 import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
+import { amountMatcher, localNow, plannedAmount, useDoseOutcomes, withZone } from "../lib/doseOutcomes";
 
-const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
+const capitalised = (word) => word.charAt(0).toUpperCase() + word.slice(1);
+
+// FF-10-R003 / C58, where the server says CARE_DOSE_OUTCOMES_ENABLED is on: what happened, the amount actually given
+// (offered from the plan for the person to confirm), when, and why where the word needs it. Checked here by the
+// server's own rule before it is queued, because a queued dose reaches the server later.
+const DoseRecordForm = ({ task, rules, onComplete, onSkip, onClose }) => {
+  const payload = task.payload || {};
+  const [outcome, setOutcome] = useState("done");
+  const [amount, setAmount] = useState(plannedAmount(payload));
+  const [given, setGiven] = useState(localNow());
+  const [reason, setReason] = useState("");
+  const [busy, setBusy] = useState(false);
+  const rule = rules.outcomes.find((r) => r.outcome === outcome) || {};
+  const matcher = amountMatcher(rules.amount_pattern);
+  const when = withZone(given);
+  const ahead = when && new Date(when).getTime() > Date.now() + (rules.clock_skew_seconds || 0) * 1000;
+  const problem = !when ? "Enter the time it was given."
+    : ahead ? "The time given can't be in the future."
+    : rule.amount && !matcher.test(amount || "") ? "Enter the amount actually given, as a number with a unit (for example 2 g)."
+    : rule.reason && !reason.trim() ? "Say why."
+    : null;
+  const save = async (event) => {
+    event.preventDefault();
+    if (busy || problem) return;
+    setBusy(true);
+    try {
+      const why = reason.trim();
+      const saved = ["skipped", "refused"].includes(outcome)
+        ? await onSkip(task, { refused: outcome === "refused", reason: why, completed_at: when })
+        : await onComplete(task, { outcome, completed_at: when, notes: why || undefined,
+            payload_actual: { amount: amount.trim(), ...(why ? { reason: why } : {}) } });
+      if (saved) onClose();
+    } finally { setBusy(false); }
+  };
+  return (
+    <form onSubmit={save} className="mt-2 space-y-2" data-testid={`med-record-form-${task.id}`}>
+      <fieldset className="flex flex-wrap gap-1.5">
+        <legend className="sr-only">What happened</legend>
+        {rules.outcomes.map((r) => (
+          <label key={r.outcome} className={`px-2.5 py-1 rounded-lg border text-[12px] cursor-pointer min-h-11 sm:min-h-0 inline-flex items-center ${
+            outcome === r.outcome ? "border-equine-navy bg-equine-navy text-white" : "border-equine-hairline text-equine-ink"}`}>
+            <input type="radio" name={`outcome-${task.id}`} value={r.outcome} className="sr-only"
+              checked={outcome === r.outcome} onChange={() => setOutcome(r.outcome)} />
+            {capitalised(r.word)}
+          </label>
+        ))}
+      </fieldset>
+      {rule.amount && (
+        <label className="block text-[12px] text-equine-ink">Amount actually given
+          <input value={amount} maxLength={40} disabled={busy} onChange={(e) => setAmount(e.target.value)}
+            className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+        </label>
+      )}
+      <label className="block text-[12px] text-equine-ink">Time given
+        <input type="datetime-local" value={given} disabled={busy} onChange={(e) => setGiven(e.target.value)}
+          className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+      </label>
+      {rule.reason && (
+        <label className="block text-[12px] text-equine-ink">Why
+          <input value={reason} maxLength={500} disabled={busy} onChange={(e) => setReason(e.target.value)}
+            className="mt-1 w-full bg-white border border-equine-hairline rounded-lg px-3 py-2 text-equine-ink" />
+        </label>
+      )}
+      {outcome === "issue" && (
+        <p className="text-[12px] text-equine-inkMuted">Barn management, the owner and a vet with access to this horse are told in the app.</p>
+      )}
+      {problem && <p role="status" className="text-[12px] text-equine-clay">{problem}</p>}
+      <div className="flex gap-2">
+        <button className="btn-primary text-[12px] !py-1.5 !px-3 disabled:opacity-50" disabled={busy || Boolean(problem)}>Save dose</button>
+        <button type="button" className="btn-secondary text-[12px] !py-1.5 !px-3" disabled={busy} onClick={onClose}>Cancel</button>
+      </div>
+    </form>
+  );
+};
+
+const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules }) => {
+  const [recording, setRecording] = useState(false);
   const done = task.status === "completed" || task.status === "skipped";
   const payload = task.payload || {};
   const detail = [payload.med_name, payload.dose && `${payload.dose} ${payload.unit || ""}`, payload.route]
@@ -13,7 +90,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
   const refusedBefore = task.status === "skipped";
 
   return (
-    <div data-testid={`med-dose-row-${task.id}`} className="flex items-center gap-3 py-3 hairline">
+    <div data-testid={`med-dose-row-${task.id}`} className={`flex ${recording ? "items-start" : "items-center"} gap-3 py-3 hairline`}>
       <div className="font-display text-xl text-equine-lilac w-20 flex-shrink-0">
         <span className="inline-flex items-center gap-1.5">
           <Clock className="w-3 h-3 text-equine-inkMuted" /> {fmtTime(task.scheduled_at)}
@@ -23,6 +100,9 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
         <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)} — {payload.med_name || task.title}</div>
         <div className="text-[12px] text-equine-inkMuted truncate">{detail}</div>
         {!done && <InstructionReviewNotices task={task} horses={horses} reviews={reviews} />}
+        {!done && rules && recording && (
+          <DoseRecordForm task={task} rules={rules} onComplete={onComplete} onSkip={onSkip} onClose={() => setRecording(false)} />
+        )}
         {task.priority === "critical" && (
           <div className="text-[11px] text-equine-clay inline-flex items-center gap-1 mt-0.5">
             <AlertTriangle className="w-3 h-3" /> Critical
@@ -38,6 +118,16 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
         <StatusPill tone={refusedBefore ? "warning" : "success"} dot>
           {refusedBefore ? "skipped" : "given"}
         </StatusPill>
+      ) : rules ? (
+        !recording && (
+          <button
+            data-testid={`med-record-${task.id}`}
+            onClick={() => setRecording(true)}
+            className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-equine-navy text-white text-[12px] hover:bg-equine-navyLift active:scale-95 transition-all"
+          >
+            Record
+          </button>
+        )
       ) : (
         <div className="flex items-center gap-1.5">
           <button
@@ -64,6 +154,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
 export default function Medications() {
   const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
     useEngineTasksToday(["medication"]);
+  const rules = useDoseOutcomes();
   const [activeTemplates, setActiveTemplates] = useState([]);
 
   useEffect(() => {
@@ -103,6 +194,7 @@ export default function Medications() {
                 onSkip={skip}
                 syncState={syncStateForTask(t.id)}
                 reviews={instructionReviews}
+                rules={rules}
               />
             ))
           )}
