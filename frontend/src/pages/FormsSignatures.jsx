@@ -5,7 +5,7 @@ import { api, fmtDate } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import AgreementTextCard from "../components/AgreementTextCard";
-import DocuSignSendAction, { SENDABLE_MODES, canSend } from "../components/DocuSignSendAction";
+import DocuSignSendAction, { SENDABLE_MODES, canSend, copiesNotSent } from "../components/DocuSignSendAction";
 
 const STATUSES = ["draft", "sent", "signed", "expired"];
 const STATUS_TONE = { draft: "neutral", sent: "warning", signed: "success", expired: "critical" };
@@ -41,22 +41,28 @@ export default function FormsSignatures() {
   // FF-30-R006: null while sending for signature is switched off here (the route answers 404).
   const [sendMode, setSendMode] = useState(null);
   const sendingOn = Boolean(sendMode && SENDABLE_MODES.includes(sendMode.mode));
-  // What a send said about a request that the list doesn't show (guardian copies not sent), kept for this visit.
-  const [sendNotes, setSendNotes] = useState({});
+  // Counts successful loads of the request list: a send action that just sent stays gone until the next one.
+  const [listVersion, setListVersion] = useState(0);
 
+  // Only the latest load is applied: an earlier one that finishes later (it started before a send) never puts older
+  // rows back, or moves listVersion on with them.
+  const latestLoad = useRef(0);
   const loadDocumentWorkflow = useCallback(async () => {
+    const mine = ++latestLoad.current;
     try {
       const [typesRes, templatesRes, requestsRes] = await Promise.all([
         api.get("/document-signatures/document-types"),
         api.get("/document-signatures/templates"),
         api.get("/document-signatures/requests"),
       ]);
+      if (mine !== latestLoad.current) return;
       setDocumentTypes(typesRes.data.document_types || {});
       setTemplates(templatesRes.data.templates || []);
       setRequests(requestsRes.data.requests || []);
+      setListVersion((version) => version + 1);
       setListsFailed(false);
     } catch {
-      setListsFailed(true);
+      if (mine === latestLoad.current) setListsFailed(true);
     }
   }, []);
 
@@ -111,8 +117,7 @@ export default function FormsSignatures() {
     }
   };
 
-  const afterSend = async (requestId, note) => {
-    if (note) setSendNotes((notes) => ({ ...notes, [requestId]: note }));
+  const afterSend = async (requestId) => {
     await loadDocumentWorkflow();
     // The send's panel goes away, so focus is on the page, or still on (or inside) the request's row. Unless the
     // person has moved somewhere else meanwhile, bring it to the row.
@@ -243,10 +248,13 @@ export default function FormsSignatures() {
                     <StatusPill tone="warning">{request.status}</StatusPill>
                   </div>
                   {canSend(request, sendMode) && (
-                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} />
+                    <DocuSignSendAction request={request} mode={sendMode.mode} onSent={afterSend} listVersion={listVersion} />
                   )}
-                  {sendNotes[request.id] && (
-                    <div role="status" className="mt-2 text-[12.5px] text-equine-clay">{sendNotes[request.id]}</div>
+                  {copiesNotSent(request) > 0 && (
+                    <div role="status" className="mt-2 text-[12.5px] text-equine-clay">
+                      {`Sent to ${request.guardian_copies.sent} guardian${request.guardian_copies.sent === 1 ? "" : "s"}. `
+                        + `${copiesNotSent(request)} guardian${copiesNotSent(request) === 1 ? "'s copy" : "s' copies"} couldn't be sent.`}
+                    </div>
                   )}
                 </div>
               ))}
