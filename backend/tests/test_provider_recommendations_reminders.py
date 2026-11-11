@@ -13,7 +13,7 @@ import pytest
 from motor.motor_asyncio import AsyncIOMotorClient
 
 from core import provider_recommendations as pr
-from test_provider_recommendations_decisions import ELSEWHERE, MANAGER, OWNER, VET, _decide, _made, _notices, _world
+from test_provider_recommendations_decisions import ELSEWHERE, MANAGER, OWNER, STRANGER, VET, _decide, _made, _notices, _world
 
 EVENT = "provider.recommendation.reminder"
 NOW = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
@@ -105,3 +105,44 @@ def test_the_daily_loop_runs_the_sweep_on_its_own():
     source = (Path(__file__).resolve().parents[1] / "core" / "lifespan.py").read_text()
     loop = source[source.index("async def _care_reminders_loop"):source.index("if os.environ.get(\"DISABLE_CARE_REMINDERS\"")]
     assert "await remind_undecided(db)" in loop and loop.count("except Exception:") == 2
+
+
+def test_new_owners_get_their_own_reminder_seven_days_after_the_sale(client, isolated_app_database):
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "exercise")
+    _age(db, rid, 20)
+    assert _sweep(db)["reminded"] == 1 and len(_notices(db, OWNER, EVENT)) == 1
+    sold = NOW - timedelta(days=3)
+    db.horses.update_one({"id": "pvs-h1"}, {"$set": {"owner_id": STRANGER, "ownership_transfer_last_at": sold.isoformat()}})
+    assert _sweep(db)["reminded"] == 0   # the new owner has had it three days
+    assert _sweep(db, now=sold + timedelta(days=8))["reminded"] == 1
+    assert len(_notices(db, STRANGER, EVENT)) == 1 and len(_notices(db, OWNER, EVENT)) == 1
+
+
+def test_the_made_on_day_is_the_barns_day(client, isolated_app_database):
+    """Made at 19:00 on 11 Nov in the barn's timezone (America/Chicago) is 01:00 on 12 Nov UTC: the notice says 11 Nov."""
+    db = isolated_app_database
+    _world(db)
+    rid = _made(client, "exercise")
+    db.provider_recommendations.update_one({"id": rid}, {"$set": {"created_at": "2026-11-12T01:00:00+00:00"}})
+    _sweep(db)
+    [told] = _notices(db, OWNER, EVENT)
+    assert "made on 11 Nov 2026" in told["summary"]
+
+
+def test_every_open_one_is_read_and_one_bad_row_never_stops_the_rest(client, isolated_app_database):
+    """Recommendations never expire, so the sweep reads every open one, not the oldest few hundred."""
+    db = isolated_app_database
+    _world(db)
+    old = (NOW - timedelta(days=60)).isoformat()
+    db.provider_recommendations.insert_many([
+        {"id": f"pdr-old-{n}", "horse_id": f"pdr-gone-{n}", "barn_id": "pvs-barn", "provider_user_id": VET, "kind": "feed",
+         "status": "open", "open_key": f"{VET}:pdr-gone-{n}:feed", "created_at": old} for n in range(501)])
+    db.provider_recommendations.insert_one({"id": "pdr-bad", "horse_id": "pvs-h1", "barn_id": "pvs-barn", "provider_user_id": VET,
+                                            "kind": "medication", "status": "open", "open_key": f"{VET}:pvs-h1:bad",
+                                            "created_at": old, "owner_decision": "not a decision"})
+    rid = _made(client, "exercise")
+    _age(db, rid, 8)
+    result = _sweep(db)
+    assert result["failed"] == 1 and len(_notices(db, OWNER, EVENT)) == 1   # the real one, behind 502 older rows

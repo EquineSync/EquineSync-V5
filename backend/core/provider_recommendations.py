@@ -598,34 +598,36 @@ async def remind_undecided(db, *, now: Optional[datetime] = None) -> Dict[str, A
     """Each side still to decide an open recommendation is reminded once it has waited seven days for them: from when
     it was made, or from when that side's deciders changed (a move, an ownership change), whichever is later. Once per
     side per set of deciders (``reminded``), so new owners or a new barn get their own. The notice has a stable id and
-    the stamp follows it, so a crash between them never sends twice. Runs in the daily care-reminders loop."""
+    the stamp follows it, so a crash between them never sends twice. Every open one is read each day (recommendations
+    never expire, so a cap would leave the newest never read); one bad row is logged and never stops the rest. Runs in
+    the daily care-reminders loop."""
     if not enabled():
         return {"reminded": 0, "failed": 0, "off": True}
     now = now or datetime.now(timezone.utc)
     wait = timedelta(days=REMINDER_DAYS)
     reminded = failed = 0
-    rows = await db[COLLECTION].find({"open_key": {"$type": "string"}, "status": OPEN}, {"_id": 0}) \
-        .sort("created_at", 1).to_list(500)
-    for row in rows:
-        made = _when(row.get("created_at"))
-        if not made or now - made < wait:
-            continue
-        horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
-        if not horse:
-            continue
-        for side in needs(row):
-            if current_decision(row, horse, side):
+    async for row in db[COLLECTION].find({"open_key": {"$type": "string"}, "status": OPEN}, {"_id": 0}):
+        try:
+            made = _when(row.get("created_at"))
+            if not made or now - made < wait:
                 continue
-            key, changed = _deciders(horse, side)
-            if now - max(made, changed or made) < wait or (row.get("reminded") or {}).get(side) == key:
+            horse = await db.horses.find_one({"id": row.get("horse_id")}, {"_id": 0})
+            if not horse:
                 continue
-            try:
-                await _remind(db, row, horse, side, key, made)
+            for side in needs(row):
+                key, changed = _deciders(horse, side)
+                if now - max(made, changed or made) < wait or (row.get("reminded") or {}).get(side) == key:
+                    continue
+                # As it is now, not as the sweep first read it: a side that decided meanwhile isn't told it was waiting.
+                fresh = await db[COLLECTION].find_one({"id": row["id"], "status": OPEN}, {"_id": 0})
+                if not fresh or current_decision(fresh, horse, side):
+                    continue
+                await _remind(db, fresh, horse, side, key, made)
                 await db[COLLECTION].update_one({"id": row["id"], "status": OPEN}, {"$set": {f"reminded.{side}": key}})
                 reminded += 1
-            except Exception:  # noqa: BLE001 - tried again tomorrow; the stable id never sends twice
-                logging.getLogger(__name__).exception("Recommendation reminder failed for %s (%s)", row.get("id"), side)
-                failed += 1
+        except Exception:  # noqa: BLE001 - tried again tomorrow; the stable id never sends twice
+            logging.getLogger(__name__).exception("Recommendation reminder failed for %s", row.get("id"))
+            failed += 1
     return {"reminded": reminded, "failed": failed}
 
 
@@ -634,7 +636,9 @@ async def _remind(db, row: Dict[str, Any], horse: Dict[str, Any], side: str, key
     name, now = horse.get("name") or "a horse", _now()
     title = f"Reminder: {_who(row)} recommended a {kind} change for {name}"
     # True whenever it is read: when it was made, and that it was waiting when this was sent.
-    day = f"{made.day} {made.strftime('%b %Y')}"
+    from core.barn_clock import barn_zone
+    local = made.astimezone(await barn_zone(db, horse.get("barn_id")))   # the barn's day, not UTC's
+    day = f"{local.day} {local.strftime('%b %Y')}"
     summary = (f"It was made on {day} and was still waiting for your decision when this was sent. "
                "Nothing changes until it's accepted.")
     notice_key = f"prec_remind:{row['id']}:{side}:{key}"
