@@ -74,14 +74,19 @@ export function LandingPrinciples() {
   );
 }
 
-function ShowcaseRow({ eyebrow, title, body, points, children, flip = false }) {
+// Words above, captures beneath at the full width of the page. A capture
+// beside its text was tried first and left the browser frame at about half
+// size, where the words inside the product were too small to read.
+function ShowcaseRow({ eyebrow, title, body, points, children }) {
   return (
-    <div className="grid grid-cols-1 lg:grid-cols-12 gap-10 lg:gap-12 items-center">
-      <div className={`lg:col-span-4 ${flip ? "lg:order-2" : ""}`}>
-        <div className="text-[12px] tracking-[0.2em] uppercase text-equine-lavenderSoft font-medium mb-3">{eyebrow}</div>
-        <h3 className="font-display text-3xl md:text-4xl leading-tight text-white">{title}</h3>
-        <p className="mt-4 text-[15px] leading-relaxed text-white/70">{body}</p>
-        <ul className="mt-5 space-y-2.5 text-[14px] text-white/75">
+    <div>
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-12 items-end mb-10">
+        <div className="lg:col-span-7">
+          <div className="text-[12px] tracking-[0.2em] uppercase text-equine-lavenderSoft font-medium mb-3">{eyebrow}</div>
+          <h3 className="font-display text-3xl md:text-4xl leading-tight text-white">{title}</h3>
+          <p className="mt-4 text-[15px] md:text-base leading-relaxed text-white/70">{body}</p>
+        </div>
+        <ul className="lg:col-span-5 space-y-2.5 text-[14px] text-white/75">
           {points.map((point) => (
             <li key={point} className="flex items-start gap-2.5">
               <Check className="w-4 h-4 mt-0.5 text-equine-lavenderSoft flex-shrink-0" aria-hidden="true" />
@@ -90,9 +95,7 @@ function ShowcaseRow({ eyebrow, title, body, points, children, flip = false }) {
           ))}
         </ul>
       </div>
-      <div className={`lg:col-span-8 ${flip ? "lg:order-1" : ""}`}>
-        <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 items-center">{children}</div>
-      </div>
+      <div className="grid grid-cols-1 sm:grid-cols-12 gap-6 lg:gap-10 items-center">{children}</div>
     </div>
   );
 }
@@ -137,7 +140,6 @@ export function LandingShowcase() {
           </ShowcaseRow>
 
           <ShowcaseRow
-            flip
             eyebrow="Barn-wide updates"
             title="One message to the whole barn."
             body="Before a broadcast goes out, the barn sees exactly who will receive it. Replies come back as private conversations, so an arena closure does not turn into a group chat."
