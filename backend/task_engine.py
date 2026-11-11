@@ -1347,6 +1347,15 @@ def build_router(db, get_current_user, analytics_track=None, require_active_faci
             t["status"] = engine._derive_status(t, now)
         return {"items": rows}
 
+    @router.get("/care/dose-outcomes")
+    async def dose_outcomes(user=Depends(get_current_user)):
+        """FF-10-R003 / C58: the dose words and what each asks for, where CARE_DOSE_OUTCOMES_ENABLED is on (404 off)."""
+        barn_scope.require_barn_staff(user)
+        from core import care_dose_outcomes
+        if not care_dose_outcomes.enabled():
+            raise HTTPException(404, "Not found")
+        return care_dose_outcomes.rules()
+
     @router.get("/tasks/today")
     async def today_view(user=Depends(get_current_user),
                          account_id: Optional[str] = None,

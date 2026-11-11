@@ -76,6 +76,18 @@ def _check_time(value: Any, now: datetime) -> None:
         raise HTTPException(422, {"code": "care_dose_time_ahead", "message": TIME_AHEAD})
 
 
+ORDER = ("done", "partial", "skipped", "refused", "issue")
+
+
+def rules() -> Dict[str, Any]:
+    """What the Medications screen asks for each word: the server's rule, so the screen never guesses it. A dose is
+    queued on the device and sent later, so the screen checks the amount by this same pattern before queueing it."""
+    from core.onboarding_import_kinds import MEDICATION_DOSAGE_RE
+    return {"outcomes": [{"outcome": o, "word": WORDS[o], "amount": o in WITH_AMOUNT, "reason": o in WITH_REASON}
+                         for o in ORDER],
+            "amount_pattern": MEDICATION_DOSAGE_RE.pattern, "clock_skew_seconds": int(CLOCK_SKEW.total_seconds())}
+
+
 def check(task: Mapping[str, Any], *, outcome: str, payload_actual: Dict[str, Any], notes: Optional[str],
           completed_at: Any, now: Optional[datetime] = None) -> None:
     """Refuse a medication completion that doesn't say what C58 asks for. Writes nothing; trims the amount in place."""

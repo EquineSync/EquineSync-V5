@@ -11,6 +11,11 @@ import { PageHeader, Empty } from "../components/Primitives";
 import { Check, Sparkles, Layers } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { toast } from "sonner";
+import { dosesLeftToMedications } from "../lib/doseOutcomes";
+
+// C58: where dose outcomes are on, a dose says the amount given, so it is recorded on the Medications screen. Asked only
+// when a dose is being recorded here, so a page with none makes no extra request.
+const DOSE_ON_MEDICATIONS = "Record doses on the Medications screen, with the amount actually given.";
 
 import { CATEGORY_META, GROUP_ORDER } from "../lib/todayMeta";
 import { SyncHeaderBadge } from "../components/today/SyncBadges";
@@ -168,6 +173,9 @@ export default function Today() {
     if(instructionReviews.isHeld(task, options.outcome || "done")){toast.error(instructionReviews.message([task], horses));return false;}
     submissions.current.add(task.id); const current = scope.capture();
     try {
+      // Held before asking, so a second tap while the answer is awaited makes no second record.
+      if (task.category === "medication" && await dosesLeftToMedications()) { toast.error(DOSE_ON_MEDICATIONS); return false; }
+      if (!current()) return false;
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
       await enqueueComplete(task.id, { outcome: "done", ...options, ...(["turnout_out", "turnout_in"].includes(task.category) ? { turnout: true } : {}) });
       if (!current()) return false;
@@ -182,6 +190,9 @@ export default function Today() {
     if (scope.locked || submissions.current.has(task.id)) return false;
     submissions.current.add(task.id); const current = scope.capture();
     try {
+      // C58: a dose not given says why in the person's own words, on the Medications screen.
+      if (task.category === "medication" && await dosesLeftToMedications()) { toast.error(DOSE_ON_MEDICATIONS); return false; }
+      if (!current()) return false;
       if (["turnout_out", "turnout_in"].includes(task.category) && getPendingForTask(task.id).length) { toast.error("Check this turnout’s saved outcome before making another record."); return false; }
       await enqueueSkip(task.id, { refused: false, reason: "Skipped from Today", ...(["turnout_out", "turnout_in"].includes(task.category) ? { turnout: true } : {}) });
       if (!current()) return false;
@@ -211,6 +222,8 @@ export default function Today() {
     if(observed.length){toast.error(`Log ${observed.map(task=>{const names=(task.linked_horse_ids||[]).map(id=>horses[id]?.name).filter(Boolean);return `${task.title||"the rehab session"}${names.length?` (${names.join(", ")})`:""}`;}).join(", ")} ${observed.length===1?"on its own":"one at a time"}, so what was done is recorded.`);return;}
     ids.forEach(id => submissions.current.add(id)); const current = scope.capture();
     try {
+      if(chosen.some(task=>task.category==="medication")&&await dosesLeftToMedications()){toast.error(DOSE_ON_MEDICATIONS);return;}
+      if (!current()) return;
       const turnoutRows = GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category));
       if (turnoutRows.some(task => getPendingForTask(task.id).length)) throw new Error("Review the existing turnout outcome first");
       await enqueueBulkComplete(ids, { shared_note: "Bulk completed via Today view", turnout_task_ids: GROUP_ORDER.flatMap(key => data.groups[key] || []).filter(task => ids.includes(task.id) && ["turnout_out", "turnout_in"].includes(task.category)).map(task => task.id) });
