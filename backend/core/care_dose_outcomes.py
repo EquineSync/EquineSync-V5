@@ -112,6 +112,54 @@ def check_correction(task: Mapping[str, Any], before: Optional[str], after: str)
                                              "recorded too."})
 
 
+# ---------------- the words where a dose is read (slice 3) ----------------
+
+_EVENT_OUTCOME = {"task.completed": "outcome", "task.skipped": "outcome", "task.partial_recorded": "outcome",
+                  "task.outcome_corrected": "after"}
+
+
+def word_for_event(event: Mapping[str, Any]) -> Optional[str]:
+    """The C58 word for a medication task's event, where the switch is on; None for anything else."""
+    if not (enabled() and event.get("category") == CATEGORY):
+        return None
+    key = _EVENT_OUTCOME.get(event.get("event_type"))
+    if not key:
+        return None
+    value = (event.get("payload_snapshot") or {}).get(key)
+    if value is None and event.get("event_type") == "task.completed":
+        value = "done"   # a completion recorded before outcomes were explicit was a done
+    return WORDS.get(value) if value is not None else None
+
+
+def decorate_events(items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Adds outcome_word to medication events (in place) where the switch is on; a dormant read is shaped as before."""
+    if enabled():
+        for item in items:
+            said = word_for_event(item)
+            if said:
+                item["outcome_word"] = said
+    return items
+
+
+async def decorate_tasks(db, items: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Adds dose_word to each medication task a live completion closed or progressed, where the switch is on."""
+    if not enabled():
+        return items
+    ids = [t["id"] for t in items if t.get("category") == CATEGORY and t.get("status") in
+           ("completed", "skipped", "in_progress") and t.get("id")]
+    if not ids:
+        return items
+    latest: Dict[str, str] = {}
+    async for row in db.task_completions.find({"task_id": {"$in": ids}, "voided": {"$ne": True}},
+                                              {"_id": 0, "task_id": 1, "outcome": 1, "server_received_at": 1}
+                                              ).sort("server_received_at", 1):
+        latest[row["task_id"]] = row.get("outcome") or "done"   # the latest live record says what happened
+    for t in items:
+        if t.get("id") in latest:
+            t["dose_word"] = word(latest[t["id"]])
+    return items
+
+
 # ---------------- an error tells the people C58 names ----------------
 
 async def _vets_with_a_grant(db, horse: Mapping[str, Any]) -> List[str]:

@@ -144,3 +144,18 @@ test('FF-06-R003: a life fact on a stated day shows that day and no clock time',
   expect(row.textContent).not.toMatch(/\d:\d\d/);
   expect(screen.getByText('Apr 2, 2015')).toBeInTheDocument();
 });
+
+// Founder C58: a dose's event says the founder's word where the server sends it; without one, as before.
+test('a dose reads the founder word the server sends',async()=>{
+  api.get.mockResolvedValue({data:{items:[
+    {...ev('w1','task.completed','medication',{title:'Bute am',outcome:'issue'}),outcome_word:'error'},
+    {...ev('w2','task.skipped','medication',{title:'Bute noon',outcome:'skipped'}),outcome_word:'not given'},
+    {...ev('w3','task.partial_recorded','medication',{title:'Bute pm',outcome:'partial'}),outcome_word:'partial'},
+    {...ev('w4','task.outcome_corrected','medication',{title:'Bute night',after:'done'}),outcome_word:'administered'},
+    ev('w5','task.completed','medication',{title:'Bute late',outcome:'issue'}),
+  ]}});
+  render(<CuratedTimeline horseId='horse'/>);
+  for(const text of ['Bute am error recorded','Bute noon not given','Bute pm partly given','Bute night corrected to administered',
+    'Bute late noted as an issue'])
+    expect(await screen.findByText(text)).toBeInTheDocument();
+});

@@ -179,3 +179,16 @@ test.each([['partial','The evening feed was partly given'],['refused','The eveni
   render(<OwnerCareRecords horseId='h1'/>);
   expect(await screen.findByTestId('owner-dose-s3')).toHaveTextContent(words);
 });
+
+// Founder C58: where the server sends the founder's word (CARE_DOSE_OUTCOMES_ENABLED), the owner reads it.
+test('a dose says the word the server sends, and falls back to the old label without one',async()=>{
+  route({checks:{items:[]},open:{items:[]},closed:{items:[]},doses:{items:[
+    {id:'w1',kind:'medication',medication:'Bute',outcome:'issue',outcome_word:'error',corrected:false,given_at:'2026-11-08T07:00:00Z',time_known:true,given_by:{name:'Gina',profile_type:'Groom'}},
+    {id:'w2',kind:'medication',medication:'Bute',outcome:'done',outcome_word:'administered',corrected:true,given_at:'2026-11-08T07:00:00Z',time_known:true,given_by:{name:'Gina',profile_type:'Groom'}},
+    {id:'w3',kind:'medication',medication:'Bute',outcome:'skipped',corrected:false,given_at:'2026-11-08T07:00:00Z',time_known:true,given_by:{name:'Gina',profile_type:'Groom'}}]}});
+  render(<OwnerCareRecords horseId='h1'/>);
+  expect(await screen.findByTestId('owner-dose-w1')).toHaveTextContent('Error');
+  expect(screen.getByTestId('owner-dose-w1')).not.toHaveTextContent('Problem recorded');
+  expect(screen.getByTestId('owner-dose-w2')).toHaveTextContent('Administered (corrected)');
+  expect(screen.getByTestId('owner-dose-w3')).toHaveTextContent('Not given');
+});
