@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from core import audit
 from core import safeguarding as sg
 from core.horse_documents import VIEWER_OWNER, resolve_horse_for_reader
+from core.leasee_grants import is_owner_of
 
 
 class ProtectedReportIn(BaseModel):
@@ -96,7 +97,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if viewer != VIEWER_OWNER:
             raise HTTPException(403, "Only the horse's owner sets the emergency veterinary authorization")
         clean = sg.validate_authorization(body or {})
-        clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name")})
+        clean.update({"updated_at": sg._now_iso(), "updated_by_user_id": user.get("id"), "updated_by_name": user.get("full_name"),
+                      # FF-10-R008: the owner, else (the only other way to be the owner reader) a minor owner's guardian.
+                      "set_as": "owner" if is_owner_of(user, horse) else "guardian"})
         await care_editor_commands.update_one(db, "horses", {"id": horse["id"]}, {"$set": {"emergency_vet_authorization": clean, "updated_at": clean["updated_at"]}})
         await audit.record(action="horse.emergency_authorization_set", user=user, request=request, resource_type="horse", resource_id=horse_id,
                            outcome="success", status_code=200, metadata={"authorized": clean["authorized"], "max_amount": clean["max_amount"], "call_owner_first": clean["call_owner_first"]}, _db=db)

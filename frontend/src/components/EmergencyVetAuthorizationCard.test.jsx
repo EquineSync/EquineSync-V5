@@ -94,3 +94,38 @@ test("a draft restored after a save stays visible once it's closed", async () =>
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(screen.getByTestId("care-editor-recovery")).toBeInTheDocument();
 });
+
+// FF-10-R008 slice 1: the read carries `state` only where CARE_EMERGENCY_AUTHORITY_ENABLED is on.
+const set = { horse_id: "h1", can_edit: true, set: true, authorized: true, max_amount: 300, currency: "USD", updated_at: "2026-11-01", updated_by_name: "Gail" };
+
+test("with the switch off the card says who set it as before, and nothing more", async () => {
+  api.get.mockResolvedValue({ data: { ...set, set_as: "guardian" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-set-by")).toHaveTextContent(/^Set 2026-11-01 by Gail$/);
+  expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Update");
+});
+
+test.each([["guardian", "Set 2026-11-01 by Gail as the owner's guardian"], ["owner", "Set 2026-11-01 by Gail as the owner"],
+  [null, "Set 2026-11-01 by Gail"]])("the card says in what capacity it was set (%s)", async (setAs, line) => {
+  api.get.mockResolvedValue({ data: { ...set, state: "set", set_as: setAs } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-set-by")).toHaveTextContent(new RegExp(`^${line}$`));
+  expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
+});
+
+test("one set before a change of owner says so, still shows what it says, and asks the owner to confirm", async () => {
+  api.get.mockResolvedValue({ data: { ...set, state: "set_before_owner_change", set_as: "owner", owner_changed_at: "2026-11-05" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-stale"))
+    .toHaveTextContent("Set before this horse changed owners on 2026-11-05. The current owner hasn't confirmed it.");
+  expect(screen.getByTestId("emergency-authorization-summary")).toHaveTextContent("Authorized up to USD 300");
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Review and confirm");
+});
+
+test("a reader who may not edit sees the warning and no confirm control", async () => {
+  api.get.mockResolvedValue({ data: { ...set, can_edit: false, state: "set_before_owner_change", owner_changed_at: "2026-11-05" } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-stale")).toBeInTheDocument();
+  expect(screen.queryByTestId("emergency-authorization-edit")).toBeNull();
+});
