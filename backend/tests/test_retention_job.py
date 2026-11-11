@@ -736,7 +736,8 @@ def _stub_store(monkeypatch):
     return stub
 
 
-@pytest.mark.parametrize("env", [{"STORAGE_PROVIDER": "r2"}, {"STORAGE_PROVIDER": "s3_compatible"},
+@pytest.mark.parametrize("env", [{"STORAGE_PROVIDER": "r2"}, {"STORAGE_PROVIDER": "s3"},
+                                 {"STORAGE_PROVIDER": "s3_compatible"},
                                  {"APP_ENV": "production"}, {"APP_ENV": "staging"}])
 def test_with_apply_on_and_the_stub_standing_in_no_row_is_purged_and_a_failure_is_counted(monkeypatch, env):
     _stub_store(monkeypatch)
@@ -751,6 +752,18 @@ def test_with_apply_on_and_the_stub_standing_in_no_row_is_purged_and_a_failure_i
     assert "hd-old" in _ids(db, "health_documents")
     # A row with no object is not at risk and still goes.
     assert "ou-old" not in _ids(db, "owner_updates")
+
+
+@pytest.mark.parametrize("app_env", ["production", "staging"])
+def test_a_configured_real_store_in_a_deployed_environment_still_purges(monkeypatch, storage, app_env):
+    monkeypatch.setenv("STORAGE_PROVIDER", "r2")
+    monkeypatch.setenv("APP_ENV", app_env)
+    _capture_audit(monkeypatch)
+    db = _seeded()
+    run = _run(db, apply=True, actor=SUPER)
+    docs = run["phases"]["soft_delete_recovery_expired"]["collections"]["health_documents"]
+    assert (docs["purged"], docs["objects_deleted"], docs["object_failures"]) == (1, 1, 0)
+    assert "hd-old" not in _ids(db, "health_documents") and storage.deleted == ["barn-1/doc/old.pdf"]
 
 
 def test_plain_local_development_on_the_stub_still_purges(monkeypatch):
