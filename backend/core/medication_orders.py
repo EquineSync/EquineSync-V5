@@ -63,6 +63,28 @@ def authors_enabled() -> bool:
     return str(os.environ.get(AUTHORS_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
 
 
+# Founder C54 (3 Nov 2026): orders are quick to enter (label, dose, frequency, route, times), nothing filled in for the
+# person. The horse profile offers the form where the server says this person may order for the horse; off, 404.
+# "Who may give it" is C56's, with the giver check at recording (lead's ruling, 11 Nov 2026): not in this form yet.
+QUICK_ENTRY_ENV = "CARE_ORDER_QUICK_ENTRY_ENABLED"
+REQUIRED_FIELDS = ("name", "dosage", "frequency")
+
+
+def quick_entry_enabled() -> bool:
+    return str(os.environ.get(QUICK_ENTRY_ENV, "")).strip().lower() in {"1", "true", "yes", "on"}
+
+
+async def quick_entry(db, actor: Dict[str, Any], horse_id: Any) -> Dict[str, Any]:
+    """What the horse profile's order form needs: whether this person may enter an order for this horse, decided as the
+    write decides it, and the server's dose rule. A refusal is only ``can_order: False``: the probe never says whether a
+    horse it can't show exists."""
+    try:
+        await _authorize_order(db, actor, horse_id)
+    except HTTPException:
+        return {"can_order": False}
+    return {"can_order": True, "required": list(REQUIRED_FIELDS), "dosage_pattern": MEDICATION_DOSAGE_RE.pattern}
+
+
 async def _vet_holds_grant(db, actor: Dict[str, Any], horse: Dict[str, Any]) -> bool:
     from core import horse_ledger_grants as hlg
     from core.account_memberships import principal_is_current
@@ -186,17 +208,9 @@ async def _existing_for(db, source: Dict[str, str], horse_id: str, barn_id: str)
     return strip_snapshot(clean(row))
 
 
-async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str, Any], fields: Dict[str, Any],
-                                  source: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    """Create one medication order as ``actor`` and return it as POST /api/medications does.
-
-    ``horse`` is read only for its id: the horse is found again under the actor's own barn scope and removed-custodian
-    fence; with CARE_ORDER_AUTHORS_ENABLED, by its id, and the actor must be an author for it (order_author_basis), and
-    the order belongs to the horse's barn. ``fields`` are MedicationIn's names without horse_id. With ``source``, a second call for the same source
-    returns the first order and writes nothing. No dose and no medication log is written here.
-    """
-    checked_source = _checked_source(source)
-    horse_id = (horse or {}).get("id")
+async def _authorize_order(db, actor: Dict[str, Any], horse_id: Any):
+    """Whether ``actor`` may enter an order for this horse: (the horse, C55's basis or None), else the refusal the write
+    answers. The one decision for the write and for the quick-entry probe, which asks it without writing."""
     basis = None
     if authors_enabled():
         # C55: who may enter an order is decided against this horse, wherever the person's own barn is.
@@ -215,6 +229,21 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
             if isinstance(horse_id, str) and horse_id else None
         if not found:
             raise HTTPException(404, "Horse not found")
+    return found, basis
+
+
+async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str, Any], fields: Dict[str, Any],
+                                  source: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Create one medication order as ``actor`` and return it as POST /api/medications does.
+
+    ``horse`` is read only for its id: the horse is found again under the actor's own barn scope and removed-custodian
+    fence; with CARE_ORDER_AUTHORS_ENABLED, by its id, and the actor must be an author for it (order_author_basis), and
+    the order belongs to the horse's barn. ``fields`` are MedicationIn's names without horse_id. With ``source``, a second call for the same source
+    returns the first order and writes nothing. No dose and no medication log is written here.
+    """
+    checked_source = _checked_source(source)
+    horse_id = (horse or {}).get("id")
+    found, basis = await _authorize_order(db, actor, horse_id)
     order_barn = found.get("barn_id") if basis else resolve_barn_id(actor)
     doc = _order_body(horse_id, fields).model_dump()
     doc["dosage"] = validate_dosage(doc.get("dosage"))
