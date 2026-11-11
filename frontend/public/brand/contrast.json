@@ -1,656 +1,182 @@
 [
  {
-  "file": "png/mark-on-light-36.png",
-  "background": "#FFFFFF",
-  "below_minimum": true
- },
- {
-  "file": "png/mark-on-light-36.png",
-  "background": "#F7F8FA",
-  "below_minimum": true
- },
- {
-  "file": "png/mark-on-light-36.png",
-  "background": "#F7F5FA",
-  "below_minimum": true
- },
- {
-  "file": "png/mark-on-light-36@2x.png",
+  "file": "mark-on-light.svg",
   "background": "#FFFFFF"
  },
  {
-  "file": "png/mark-on-light-36@2x.png",
+  "file": "mark-on-light.svg",
   "background": "#F7F8FA"
  },
  {
-  "file": "png/mark-on-light-36@2x.png",
+  "file": "mark-on-light.svg",
   "background": "#F7F5FA"
  },
  {
-  "file": "png/mark-on-light-36@3x.png",
+  "file": "lockup-horizontal-on-light.svg",
   "background": "#FFFFFF"
  },
  {
-  "file": "png/mark-on-light-36@3x.png",
+  "file": "lockup-horizontal-on-light.svg",
   "background": "#F7F8FA"
  },
  {
-  "file": "png/mark-on-light-36@3x.png",
+  "file": "lockup-horizontal-on-light.svg",
   "background": "#F7F5FA"
  },
  {
-  "file": "png/mark-on-light-64.png",
+  "file": "lockup-stacked-on-light.svg",
   "background": "#FFFFFF"
  },
  {
-  "file": "png/mark-on-light-64.png",
+  "file": "lockup-stacked-on-light.svg",
   "background": "#F7F8FA"
  },
  {
-  "file": "png/mark-on-light-64.png",
+  "file": "lockup-stacked-on-light.svg",
   "background": "#F7F5FA"
  },
  {
-  "file": "png/mark-on-light-64@2x.png",
+  "file": "wordmark-on-light.svg",
   "background": "#FFFFFF"
  },
  {
-  "file": "png/mark-on-light-64@2x.png",
+  "file": "wordmark-on-light.svg",
   "background": "#F7F8FA"
  },
  {
-  "file": "png/mark-on-light-64@2x.png",
+  "file": "wordmark-on-light.svg",
   "background": "#F7F5FA"
  },
  {
-  "file": "png/mark-on-light-64@3x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-on-light-64@3x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-on-light-64@3x.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/mark-on-light-80.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-on-light-80.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-on-light-80.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/mark-on-light-80@2x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-on-light-80@2x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-on-light-80@2x.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/mark-on-light-80@3x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-on-light-80@3x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-on-light-80@3x.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/mark-on-light-192.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-on-light-192.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-on-light-192.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/mark-on-light-192@2x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-on-light-192@2x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-on-light-192@2x.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/mark-on-light-192@3x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-on-light-192@3x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-on-light-192@3x.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/mark-on-light-512.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-on-light-512.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-on-light-512.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/lockup-horizontal-on-light-1200w.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/lockup-horizontal-on-light-1200w.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/lockup-horizontal-on-light-1200w.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/lockup-stacked-on-light-1200w.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/lockup-stacked-on-light-1200w.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/lockup-stacked-on-light-1200w.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/wordmark-on-light-1200w.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/wordmark-on-light-1200w.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/wordmark-on-light-1200w.png",
-  "background": "#F7F5FA"
- },
- {
-  "file": "png/mark-on-dark-36.png",
-  "background": "#232734",
-  "below_minimum": true
- },
- {
-  "file": "png/mark-on-dark-36.png",
-  "background": "#2E3550",
-  "below_minimum": true
- },
- {
-  "file": "png/mark-on-dark-36.png",
-  "background": "#2E3448",
-  "below_minimum": true
- },
- {
-  "file": "png/mark-on-dark-36@2x.png",
+  "file": "mark-on-dark.svg",
   "background": "#232734"
  },
  {
-  "file": "png/mark-on-dark-36@2x.png",
+  "file": "mark-on-dark.svg",
   "background": "#2E3550"
  },
  {
-  "file": "png/mark-on-dark-36@2x.png",
+  "file": "mark-on-dark.svg",
   "background": "#2E3448"
  },
  {
-  "file": "png/mark-on-dark-36@3x.png",
+  "file": "lockup-horizontal-on-dark.svg",
   "background": "#232734"
  },
  {
-  "file": "png/mark-on-dark-36@3x.png",
+  "file": "lockup-horizontal-on-dark.svg",
   "background": "#2E3550"
  },
  {
-  "file": "png/mark-on-dark-36@3x.png",
+  "file": "lockup-horizontal-on-dark.svg",
   "background": "#2E3448"
  },
  {
-  "file": "png/mark-on-dark-64.png",
+  "file": "lockup-stacked-on-dark.svg",
   "background": "#232734"
  },
  {
-  "file": "png/mark-on-dark-64.png",
+  "file": "lockup-stacked-on-dark.svg",
   "background": "#2E3550"
  },
  {
-  "file": "png/mark-on-dark-64.png",
+  "file": "lockup-stacked-on-dark.svg",
   "background": "#2E3448"
  },
  {
-  "file": "png/mark-on-dark-64@2x.png",
+  "file": "wordmark-on-dark.svg",
   "background": "#232734"
  },
  {
-  "file": "png/mark-on-dark-64@2x.png",
+  "file": "wordmark-on-dark.svg",
   "background": "#2E3550"
  },
  {
-  "file": "png/mark-on-dark-64@2x.png",
+  "file": "wordmark-on-dark.svg",
   "background": "#2E3448"
  },
  {
-  "file": "png/mark-on-dark-64@3x.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-on-dark-64@3x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-on-dark-64@3x.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/mark-on-dark-80.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-on-dark-80.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-on-dark-80.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/mark-on-dark-80@2x.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-on-dark-80@2x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-on-dark-80@2x.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/mark-on-dark-80@3x.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-on-dark-80@3x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-on-dark-80@3x.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/mark-on-dark-192.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-on-dark-192.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-on-dark-192.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/mark-on-dark-192@2x.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-on-dark-192@2x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-on-dark-192@2x.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/mark-on-dark-192@3x.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-on-dark-192@3x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-on-dark-192@3x.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/mark-on-dark-512.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-on-dark-512.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-on-dark-512.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/lockup-horizontal-on-dark-1200w.png",
-  "background": "#232734"
- },
- {
-  "file": "png/lockup-horizontal-on-dark-1200w.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/lockup-horizontal-on-dark-1200w.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/lockup-stacked-on-dark-1200w.png",
-  "background": "#232734"
- },
- {
-  "file": "png/lockup-stacked-on-dark-1200w.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/lockup-stacked-on-dark-1200w.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/wordmark-on-dark-1200w.png",
-  "background": "#232734"
- },
- {
-  "file": "png/wordmark-on-dark-1200w.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/wordmark-on-dark-1200w.png",
-  "background": "#2E3448"
- },
- {
-  "file": "png/mark-mono-dark-36.png",
+  "file": "mark-mono-dark.svg",
   "background": "#FFFFFF"
  },
  {
-  "file": "png/mark-mono-dark-36.png",
+  "file": "mark-mono-dark.svg",
   "background": "#F7F8FA"
  },
  {
-  "file": "png/mark-mono-dark-36@2x.png",
+  "file": "lockup-horizontal-mono-dark.svg",
   "background": "#FFFFFF"
  },
  {
-  "file": "png/mark-mono-dark-36@2x.png",
+  "file": "lockup-horizontal-mono-dark.svg",
   "background": "#F7F8FA"
  },
  {
-  "file": "png/mark-mono-dark-36@3x.png",
+  "file": "lockup-stacked-mono-dark.svg",
   "background": "#FFFFFF"
  },
  {
-  "file": "png/mark-mono-dark-36@3x.png",
+  "file": "lockup-stacked-mono-dark.svg",
   "background": "#F7F8FA"
  },
  {
-  "file": "png/mark-mono-dark-64.png",
+  "file": "wordmark-mono-dark.svg",
   "background": "#FFFFFF"
  },
  {
-  "file": "png/mark-mono-dark-64.png",
+  "file": "wordmark-mono-dark.svg",
   "background": "#F7F8FA"
  },
  {
-  "file": "png/mark-mono-dark-64@2x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-mono-dark-64@2x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-mono-dark-64@3x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-mono-dark-64@3x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-mono-dark-80.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-mono-dark-80.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-mono-dark-80@2x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-mono-dark-80@2x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-mono-dark-80@3x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-mono-dark-80@3x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-mono-dark-192.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-mono-dark-192.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-mono-dark-192@2x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-mono-dark-192@2x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-mono-dark-192@3x.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-mono-dark-192@3x.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-mono-dark-512.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/mark-mono-dark-512.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/lockup-horizontal-mono-dark-1200w.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/lockup-horizontal-mono-dark-1200w.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/lockup-stacked-mono-dark-1200w.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/lockup-stacked-mono-dark-1200w.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/wordmark-mono-dark-1200w.png",
-  "background": "#FFFFFF"
- },
- {
-  "file": "png/wordmark-mono-dark-1200w.png",
-  "background": "#F7F8FA"
- },
- {
-  "file": "png/mark-mono-white-36.png",
+  "file": "mark-mono-white.svg",
   "background": "#232734"
  },
  {
-  "file": "png/mark-mono-white-36.png",
+  "file": "mark-mono-white.svg",
   "background": "#2E3550"
  },
  {
-  "file": "png/mark-mono-white-36@2x.png",
+  "file": "lockup-horizontal-mono-white.svg",
   "background": "#232734"
  },
  {
-  "file": "png/mark-mono-white-36@2x.png",
+  "file": "lockup-horizontal-mono-white.svg",
   "background": "#2E3550"
  },
  {
-  "file": "png/mark-mono-white-36@3x.png",
+  "file": "lockup-stacked-mono-white.svg",
   "background": "#232734"
  },
  {
-  "file": "png/mark-mono-white-36@3x.png",
+  "file": "lockup-stacked-mono-white.svg",
   "background": "#2E3550"
  },
  {
-  "file": "png/mark-mono-white-64.png",
+  "file": "wordmark-mono-white.svg",
   "background": "#232734"
  },
  {
-  "file": "png/mark-mono-white-64.png",
+  "file": "wordmark-mono-white.svg",
   "background": "#2E3550"
  },
  {
-  "file": "png/mark-mono-white-64@2x.png",
+  "file": "mark-on-lilac.svg",
+  "background": "#B8AECF"
+ },
+ {
+  "file": "email/lockup-horizontal-email.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "email/mark-email.svg",
+  "background": "#2E3550"
+ },
+ {
+  "file": "app-icons/medallion.svg",
   "background": "#232734"
  },
  {
-  "file": "png/mark-mono-white-64@2x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-mono-white-64@3x.png",
+  "file": "app-icons/favicon.svg",
   "background": "#232734"
- },
- {
-  "file": "png/mark-mono-white-64@3x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-mono-white-80.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-mono-white-80.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-mono-white-80@2x.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-mono-white-80@2x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-mono-white-80@3x.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-mono-white-80@3x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-mono-white-192.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-mono-white-192.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-mono-white-192@2x.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-mono-white-192@2x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-mono-white-192@3x.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-mono-white-192@3x.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/mark-mono-white-512.png",
-  "background": "#232734"
- },
- {
-  "file": "png/mark-mono-white-512.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/lockup-horizontal-mono-white-1200w.png",
-  "background": "#232734"
- },
- {
-  "file": "png/lockup-horizontal-mono-white-1200w.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/lockup-stacked-mono-white-1200w.png",
-  "background": "#232734"
- },
- {
-  "file": "png/lockup-stacked-mono-white-1200w.png",
-  "background": "#2E3550"
- },
- {
-  "file": "png/wordmark-mono-white-1200w.png",
-  "background": "#232734"
- },
- {
-  "file": "png/wordmark-mono-white-1200w.png",
-  "background": "#2E3550"
- },
- {
-  "file": "email/lockup-horizontal-on-dark-440.png",
-  "background": "#2E3550"
- },
- {
-  "file": "email/mark-on-dark-84.png",
-  "background": "#2E3550"
  }
 ]

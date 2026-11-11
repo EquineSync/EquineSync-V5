@@ -1,7 +1,8 @@
 """Checks of the logo contrast measurement in scripts/brand_logo_contrast.py.
 
 Run from repository root: python3 -m unittest discover -s scripts/tests -p test_brand_logo_contrast.py
-The PNG cases need Pillow (pinned in backend/requirements.txt) and skip without it.
+The PNG cases need Pillow (pinned in backend/requirements.txt) and the SVG cases also
+resvg-py; each skips without them.
 """
 from contextlib import redirect_stderr, redirect_stdout
 import io
@@ -12,12 +13,16 @@ import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from brand_logo_contrast import blend, contrast_ratio, main, measure_png, parse_hex  # noqa: E402
+from brand_logo_contrast import blend, contrast_ratio, main, measure_png, measure_svg, parse_hex  # noqa: E402
 
 try:
     from PIL import Image
 except ImportError:  # pragma: no cover - depends on the environment
     Image = None
+try:
+    import resvg_py
+except ImportError:  # pragma: no cover - depends on the environment
+    resvg_py = None
 
 
 class HexContrastTests(unittest.TestCase):
@@ -50,9 +55,10 @@ class HexContrastTests(unittest.TestCase):
             parse_hex("#12345")
 
     def test_exit_status_follows_the_minimum(self):
-        self.assertEqual(main(["hex", "#232734", "#FFFFFF"]), 0)
-        self.assertEqual(main(["hex", "#B8AECF", "#FFFFFF", "--alpha", "0.65"]), 1)
-        self.assertEqual(main(["hex", "#B8AECF", "#FFFFFF", "--alpha", "0.65", "--min", "1.5"]), 0)
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["hex", "#232734", "#FFFFFF"]), 0)
+            self.assertEqual(main(["hex", "#B8AECF", "#FFFFFF", "--alpha", "0.65"]), 1)
+            self.assertEqual(main(["hex", "#B8AECF", "#FFFFFF", "--alpha", "0.65", "--min", "1.5"]), 0)
 
     def test_just_under_the_minimum_fails_and_never_prints_as_reaching_it(self):
         # #8989F9 on white is 2.9958:1, which rounds to 3.00.
@@ -135,21 +141,56 @@ class PngContrastTests(unittest.TestCase):
             inks = measure_png(path, parse_hex("#2E3550"))
         self.assertIn("#404660", [g["colour"] for g in inks])
 
-    def test_below_minimum_rows_are_reported_but_do_not_fail(self):
+    def test_manifest_gates_every_row(self):
         with tempfile.TemporaryDirectory() as folder:
             self.make_png(folder, [((0xF7, 0xF8, 0xFA, 255), 60), ((0xB8, 0xAE, 0xCF, 166), 30)], "ok.png")
-            self.make_png(folder, [((0xB8, 0xAE, 0xCF, 110), 60)], "small.png")
             manifest = Path(folder) / "contrast.json"
-            rows = [{"file": "ok.png", "background": "#232734"},
-                    {"file": "small.png", "background": "#2E3550", "below_minimum": True}]
+            rows = [{"file": "ok.png", "background": "#232734"}]
             manifest.write_text(json.dumps(rows))
-            out = io.StringIO()
-            with redirect_stdout(out):
-                self.assertEqual(main(["png", "--manifest", str(manifest)]), 0)
-                rows[1].pop("below_minimum")
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", "--manifest", str(manifest)]), 0)
+                rows.append({"file": "ok.png", "background": "#FFFFFF"})
                 manifest.write_text(json.dumps(rows))
-                self.assertEqual(main(["png", "--manifest", str(manifest)]), 1)
-        self.assertIn("below minimum size", out.getvalue())
+                self.assertEqual(main(["file", "--manifest", str(manifest)]), 1)
+
+
+@unittest.skipIf(Image is None or resvg_py is None, "Pillow or resvg-py is not installed")
+class SvgContrastTests(unittest.TestCase):
+    def write_svg(self, folder, body, name="art.svg"):
+        path = Path(folder) / name
+        path.write_text('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">' + body + "</svg>")
+        return path
+
+    def test_every_opacity_of_a_colour_is_measured_however_small(self):
+        # Solid lilac text and a 65% line that is only 6% of the lilac, on Slate Navy.
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="47" fill="#B8AECF"/>'
+                                          '<rect x="0" y="60" width="100" height="3" fill="#B8AECF" fill-opacity="0.65"/>')
+            inks = measure_svg(path, parse_hex("#2E3550"))
+        self.assertEqual(sorted(g["opacity"] for g in inks), [0.65, 1.0])
+        self.assertAlmostEqual(min(g["ratio"] for g in inks), 3.37, places=2)
+
+    def test_a_faint_ink_beside_a_solid_one_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="80" fill="#B8AECF"/>'
+                                          '<rect x="0" y="90" width="100" height="5" fill="#B8AECF" fill-opacity="0.5"/>')
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", str(path), "#2E3550"]), 1)
+
+    def test_a_files_own_background_is_not_ink(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="100" fill="#232734"/>'
+                                          '<circle cx="50" cy="50" r="20" fill="#F7F8FA"/>')
+            inks = measure_svg(path, parse_hex("#232734"))
+        self.assertEqual([g["colour"] for g in inks], ["#F7F8FA"])
+        self.assertAlmostEqual(inks[0]["ratio"], 14.00, places=2)
+
+    def test_edges_are_not_smoothed(self):
+        # A circle has curved edges; rendered crisp it is exactly one colour.
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, '<circle cx="50" cy="50" r="33.3" fill="#6E5A99"/>')
+            inks = measure_svg(path, parse_hex("#FFFFFF"))
+        self.assertEqual([(g["colour"], g["opacity"]) for g in inks], [("#6E5A99", 1.0)])
 
 
 if __name__ == "__main__":

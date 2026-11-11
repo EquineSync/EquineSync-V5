@@ -75,18 +75,24 @@ screens.
 | In-app mark: sidebar, nav, loaders | `png/mark-<version>-36.png`, `-64`, `-80`, `-192`, each with `@2x` and `@3x` | 36, 64, 80 or 192px tall (see "Minimum sizes" for 36px on low-density screens) |
 | A large raster of the mark | `png/mark-<version>-512.png`, `png/mark-on-lilac-512.png` | up to 512px tall |
 | Lockups and wordmark as rasters (slides, documents, partners) | `png/lockup-horizontal-<version>-1200w.png`, `png/lockup-stacked-<version>-1200w.png`, `png/wordmark-<version>-1200w.png` | up to 1200px wide |
-| Email header (on the `#2E3550` header) | `email/lockup-horizontal-on-dark-440.png` (2× of 220×32), or `email/mark-on-dark-84.png` (2× of the current 42×42 slot). Both are cropped tight to fit their slots: the header's padding is their clear space | 220px wide / 42px square |
-| Browser tab | `app-icons/favicon-16.png`, `-32.png`, `-48.png`, `app-icons/favicon.ico` (16, 32 and 48 inside) | 16–48px |
+| Email header (on the `#2E3550` header) | `email/lockup-horizontal-email-440.png` (2× of 220×32), or `email/mark-email-84.png` (2× of the current 42×42 slot); sources `email/*.svg`. Both are cropped tight to fit their slots: the header's padding is their clear space | 220px wide / 42px square |
+| Browser tab | `app-icons/favicon-16.png`, `-32.png`, `-48.png`, `app-icons/favicon.ico` (16, 32 and 48 inside), `app-icons/favicon.svg` | 16–48px |
 | iPhone home screen (web) | `app-icons/apple-touch-icon-180.png` | 180px |
 | PWA install, `purpose: any` | `app-icons/icon-192.png`, `app-icons/icon-512.png` | 192 / 512px |
 | PWA install, `purpose: maskable` | `app-icons/icon-maskable-192.png`, `app-icons/icon-maskable-512.png` (the ring's outer edge at 39% of the size, inside the 40% safe-zone radius) | 192 / 512px |
 | Medallion master | `app-icons/medallion.svg`, `app-icons/medallion-1024.png` | any |
 | Link share card | stays at `/og-card.jpg` (1200×630), not in this folder | 1200×630 |
 
-The favicons are the horse alone on a rounded Graphite tile, with the outline thickened so
-it holds at small sizes and without circuit lines below 48px. At 32 and 48px it reads as the
-horse. **At 16px it is only a light silhouette**: a horse 1.66 times wider than tall has
-too few pixels at that size. A purpose-drawn small glyph would be a separate design decision.
+The favicons are the horse alone, in Frost White on a rounded Graphite tile, with the outline
+thickened so it holds at small sizes and no circuit lines (even at 48px the horse is only 25px
+tall, below the two-colour minimum). At 32 and 48px it reads as the horse. **At 16px it is
+only a light silhouette**: a horse 1.66 times wider than tall has too few pixels at that
+size. A purpose-drawn small glyph would be a separate design decision.
+
+The email files draw the horse in one colour, Frost White, with the wordmark in the on-dark
+colours. In an email the horse is about 25px tall on a standard screen, which is below the
+two-colour minimum, so this is a variation made under the founder's rule (see "Making new
+variations").
 
 Native app icons and launch screens live in `frontend/ios/` and `frontend/android/` and feed
 TestFlight builds. They are not in this folder and change only through a separate, approved
@@ -101,20 +107,32 @@ separate step.
 
 | Piece | Smallest | Below that |
 |---|---|---|
-| Mark, two-colour (on-light, on-dark) | The horse **40 device pixels tall** (the image 60px tall, clear space included) | Use a mono version |
-| Mark, mono | The horse 24 device pixels tall; 8mm in print | Use the favicon files |
-| Horizontal lockup | 120px wide | Use the mark alone |
+| Mark, on-dark | The horse **40 device pixels tall** (an image 60px tall, clear space included) | Use a mono version |
+| Mark, on-light | The horse **28 device pixels tall** (an image 42px tall) | Use a mono version |
+| Mark, mono, and the one-colour email horse | The horse 20 device pixels tall; 8mm in print | Use the favicon files |
+| Horizontal lockup | On-dark 330px wide, on-light 230px, mono 170px (the horse is 0.124 of the width) | Use the mark alone |
 | Stacked lockup | 160px wide, and only where the tagline renders at 14px or more | Use the horizontal lockup |
 | Wordmark | 24px type size (the brand guide's compact wordmark) | Use the mark alone |
 
-The 40-pixel floor is measured. Below it the horse's lines are thinner than a pixel, so
-the circuit lines blend into the background. With the horse 24px tall, the on-dark circuits
-show at 2.38:1 on Slate Navy and the on-light ones at 2.91:1 on the app canvas. From 40px
-up, every two-colour version holds 3:1. "Device pixels" means physical pixels:
-`mark-*-36.png` holds a 24px horse, so the on-light and on-dark 36px files fall short at 1×,
-while `@2x` and `@3x` (48 and 72 device pixels) pass. Where the mark has to be 36px or
-smaller on a low-density screen, use `mark-mono-dark-36.png` or `mark-mono-white-36.png`
-(6.27:1 and 7.53:1 at that size). The app's current 36px sidebar artwork shares this limit.
+These floors are measured by `python scripts/build_brand_logo_set.py check-sizes`.
+- **How it measures:** it renders each version's horse at every height from 20 to 64px, at
+  16 sub-pixel offsets. A logo placed by CSS or inside an SVG can land anywhere on the pixel
+  grid, so the offsets matter. Each floor is the smallest height from which every ink holds
+  3:1 at every offset.
+- **Why the floor exists:** below it the lines are thinner than a pixel and the circuit
+  lines blend into the background. With the horse 24px tall, the worst offset shows the
+  on-dark circuits at 2.37:1 and the on-light ones at 2.59:1.
+- **Junctions don't count:** where a circuit line meets the outline, a few smoothed pixels
+  mix the two colours into neither. Those belong to the junction, so the sweep judges only
+  the version's own ink colours.
+
+"Device pixels" means physical pixels:
+- `mark-*-36.png` holds a 24px horse, so the on-dark and on-light 36px files fall short at
+  1×. Their `@2x` and `@3x` (48 and 72 device pixels) pass.
+- The 64px files (a 43px horse) pass at every density.
+- Where the mark has to be 36px or smaller on a low-density screen, use
+  `mark-mono-dark-36.png` or `mark-mono-white-36.png`.
+- The app's current 36px sidebar artwork has the same limit.
 
 ## Clear space
 
@@ -156,79 +174,97 @@ pip install pillow==13.0.0 numpy==2.4.6 potracer==0.0.4 resvg-py==0.5.0 fonttool
 python scripts/build_brand_logo_set.py trace        # only to re-create the master
 python scripts/build_brand_logo_set.py check-trace  # prints the match figures above
 python scripts/build_brand_logo_set.py build        # every file and contrast.json
+python scripts/build_brand_logo_set.py check-sizes  # the minimum sizes above
 ```
 
 ## Contrast
 
 Every colour version must reach **3:1** against its intended background (WCAG 1.4.11,
-graphical objects), at or above its minimum size. All of them do. The lowest is the on-dark
-mark's circuit lines on Slate Navy: 3.37:1 as drawn, and 3.16:1 in the smallest render that
-meets the minimum (`mark-on-dark-64.png`, a 43px horse).
+graphical objects). All of them do. The lowest is the on-dark circuit lines on Slate Navy,
+at 3.37:1. At sizes below the minimums above, thin lines read lighter than these figures.
 
-**Method for transparent files.** `scripts/brand_logo_contrast.py` composites each
-transparent PNG onto its intended background and measures every ink it actually draws:
-- Near-identical colours count as one colour. Within a colour, each opacity drawn steadily
-  (55% or more) is its own ink. "Sync" (solid) and the circuit lines (65%) are the same
-  lilac but are judged separately.
-- An ink with no steady opacity (lines thinner than a pixel, or an ink drawn wholly under
-  55%) is judged at its strongest tenth of pixels and marked "thin".
-- Smoothed edges and a faint glow (under 15%) are not ink.
-- Ratios are compared before rounding, and printed rounded down.
+**Method.** `scripts/brand_logo_contrast.py` measures the vector files, because every PNG
+here is rendered from one of them:
+- **Rendering:** each SVG is drawn 1024px on its long side with edge smoothing switched off.
+  Every pixel is then either empty or one drawn ink, at its exact colour and opacity. With
+  smoothing on, a smoothed edge can't be told apart from a line drawn at partial opacity.
+- **What counts as ink:** every distinct ink is measured, however few pixels it covers.
+  Pixels that show as the file's own background (an icon's field, the lilac tile) are not
+  ink.
+- **Comparison:** ratios are compared before rounding, and printed rounded down.
 
-`contrast.json` lists every transparent PNG, each on every background meant for it (162
-rows). Six rows are the 36px marks at 1×, flagged as below the minimum size: they are
-measured and reported but do not fail. To reproduce everything:
+`contrast.json` lists every SVG on every background meant for it. The PNGs are byte-for-byte
+renders of these masters (the build is deterministic), so their colours are the same. To
+reproduce the table:
 
 ```bash
-python scripts/brand_logo_contrast.py png --manifest frontend/public/brand/contrast.json
+python scripts/brand_logo_contrast.py file --manifest frontend/public/brand/contrast.json
 ```
-
-The tool prints one row per file. Summarised by version and piece:
-
-| Version | Piece (files) | Background | Inks at full size (ratio) | Lowest in any file |
-|---|---|---|---|---|
-| on-light | mark (12) | `#FFFFFF` | #232734 (14.88), #6E5A99 (5.85) | **3.43:1** |
-| on-light | mark (12) | `#F7F8FA` | #232734 (14.00), #6E5A99 (5.51) | **3.31:1** |
-| on-light | mark (12) | `#F7F5FA` | #232734 (13.74), #6E5A99 (5.40) | **3.28:1** |
-| on-light | horizontal lockup, wordmark | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85) | **5.85:1** |
-| on-light | horizontal lockup, wordmark | `#F7F8FA` | #2A2A32 (13.39), #6E5A99 (5.51) | **5.51:1** |
-| on-light | horizontal lockup, wordmark | `#F7F5FA` | #2A2A32 (13.14), #6E5A99 (5.40) | **5.40:1** |
-| on-light | stacked lockup | `#FFFFFF` | #232734 (14.88), #6E5A99 (5.85), #667085 (4.97) | **4.97:1** |
-| on-light | stacked lockup | `#F7F8FA` | #232734 (14.00), #6E5A99 (5.51), #667085 (4.68) | **4.68:1** |
-| on-light | stacked lockup | `#F7F5FA` | #232734 (13.74), #6E5A99 (5.40), #667085 (4.59) | **4.59:1** |
-| on-dark | mark (12) | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88) | **3.62:1** |
-| on-dark | mark (12) | `#2E3550` | #F7F8FA (11.34), #B8AECF@65% (3.37) | **3.16:1** |
-| on-dark | mark (12) | `#2E3448` | #F7F8FA (11.61), #B8AECF@65% (3.41) | **3.22:1** |
-| on-dark | horizontal and stacked lockups | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #B8AECF (7.08), #BCC9D6 (8.83) | **3.88:1** |
-| on-dark | horizontal and stacked lockups | `#2E3550` | #F7F8FA (11.34), #B8AECF@65% (3.37), #B8AECF (5.73), #BCC9D6 (7.15) | **3.37:1** |
-| on-dark | horizontal and stacked lockups | `#2E3448` | #F7F8FA (11.61), #B8AECF@65% (3.41), #B8AECF (5.87), #BCC9D6 (7.32) | **3.41:1** |
-| on-dark | wordmark | `#232734` / `#2E3550` / `#2E3448` | #F7F8FA, #B8AECF | **7.08 / 5.73 / 5.87:1** |
-| on-dark | email lockup | `#2E3550` | #F7F8FA (11.34), #B8AECF (5.73) | **5.73:1** |
-| on-dark | email mark | `#2E3550` | #F7F8FA (11.34), #B8AECF@65% (3.37) | **3.37:1** |
-| mono-dark | mark (13) | `#FFFFFF` / `#F7F8FA` | #232734 (14.88 / 14.00) | **6.47 / 6.27:1** |
-| mono-dark | lockups, wordmark | `#FFFFFF` / `#F7F8FA` | #232734 | **14.88 / 14.00:1** |
-| mono-white | mark (13) | `#232734` / `#2E3550` | #FFFFFF (14.88 / 12.06) | **8.98 / 7.53:1** |
-| mono-white | lockups, wordmark | `#232734` / `#2E3550` | #FFFFFF | **14.88 / 12.06:1** |
-| on-light, below minimum | `mark-on-light-36.png` (1×) | `#FFFFFF` / `#F7F8FA` / `#F7F5FA` | thin lines | 3.04 / 2.94 / 2.91:1, not gated |
-| on-dark, below minimum | `mark-on-dark-36.png` (1×) | `#232734` / `#2E3550` / `#2E3448` | thin lines | 2.60 / 2.38 / 2.40:1, not gated |
-
-"Lowest in any file" includes the smaller renders. There the lines are only a pixel or two
-wide and their edges blend into the background, so a mark's lowest sits a little under its
-full-size figure. The 13 mono marks include the 36px file at 1×, which passes.
-
-**Files with their own background** (app icons, favicons, the lilac tile) are computed from
-their colours. An opaque file's smoothed edges are mixes of ink and background, which can't
-be told apart from an ink drawn at partial opacity. Same tool, `hex` mode:
 
 | File | Background | Inks (ratio) | Lowest |
 |---|---|---|---|
-| `medallion.svg`, `icon-*.png`, `icon-maskable-*.png`, `apple-touch-icon-180.png` | own field `#232734` | horse #F7F8FA (14.00), circuits #B8AECF@65% (3.88), ring #C5BDD6 at the top (8.23) to #9286B3 at the bottom (4.45) | **3.88:1** |
-| `favicon-16.png`, `favicon-32.png` | own tile `#232734` | horse #F7F8FA (14.00) | **14.00:1** |
-| `favicon-48.png` | own tile `#232734` | horse #F7F8FA (14.00), circuits #B8AECF@65% (3.88) | **3.88:1** |
-| `mark-on-lilac.svg`, `png/mark-on-lilac-512.png` | own tile `#B8AECF` | horse #232734 (7.08) | **7.08:1** |
+| `mark-on-light.svg` | `#FFFFFF` | #232734 (14.88), #6E5A99 (5.85) | **5.85:1** |
+| `mark-on-light.svg` | `#F7F8FA` | #232734 (14.00), #6E5A99 (5.51) | **5.51:1** |
+| `mark-on-light.svg` | `#F7F5FA` | #232734 (13.74), #6E5A99 (5.40) | **5.40:1** |
+| `lockup-horizontal-on-light.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85), #232734 (14.88) | **5.85:1** |
+| `lockup-horizontal-on-light.svg` | `#F7F8FA` | #2A2A32 (13.39), #6E5A99 (5.51), #232734 (14.00) | **5.51:1** |
+| `lockup-horizontal-on-light.svg` | `#F7F5FA` | #2A2A32 (13.14), #6E5A99 (5.40), #232734 (13.74) | **5.40:1** |
+| `lockup-stacked-on-light.svg` | `#FFFFFF` | #232734 (14.88), #6E5A99 (5.85), #2A2A32 (14.23), #667085 (4.97) | **4.97:1** |
+| `lockup-stacked-on-light.svg` | `#F7F8FA` | #232734 (14.00), #6E5A99 (5.51), #2A2A32 (13.39), #667085 (4.68) | **4.68:1** |
+| `lockup-stacked-on-light.svg` | `#F7F5FA` | #232734 (13.74), #6E5A99 (5.40), #2A2A32 (13.14), #667085 (4.59) | **4.59:1** |
+| `wordmark-on-light.svg` | `#FFFFFF` | #2A2A32 (14.23), #6E5A99 (5.85) | **5.85:1** |
+| `wordmark-on-light.svg` | `#F7F8FA` | #2A2A32 (13.39), #6E5A99 (5.51) | **5.51:1** |
+| `wordmark-on-light.svg` | `#F7F5FA` | #2A2A32 (13.14), #6E5A99 (5.40) | **5.40:1** |
+| `mark-on-dark.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88) | **3.88:1** |
+| `mark-on-dark.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF@65% (3.37) | **3.37:1** |
+| `mark-on-dark.svg` | `#2E3448` | #F7F8FA (11.61), #B8AECF@65% (3.41) | **3.41:1** |
+| `lockup-horizontal-on-dark.svg` | `#232734` | #F7F8FA (14.00), #B8AECF (7.08), #B8AECF@65% (3.88) | **3.88:1** |
+| `lockup-horizontal-on-dark.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF (5.73), #B8AECF@65% (3.37) | **3.37:1** |
+| `lockup-horizontal-on-dark.svg` | `#2E3448` | #F7F8FA (11.61), #B8AECF (5.87), #B8AECF@65% (3.41) | **3.41:1** |
+| `lockup-stacked-on-dark.svg` | `#232734` | #F7F8FA (14.00), #B8AECF@65% (3.88), #B8AECF (7.08), #BCC9D6 (8.83) | **3.88:1** |
+| `lockup-stacked-on-dark.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF@65% (3.37), #B8AECF (5.73), #BCC9D6 (7.15) | **3.37:1** |
+| `lockup-stacked-on-dark.svg` | `#2E3448` | #F7F8FA (11.61), #B8AECF@65% (3.41), #B8AECF (5.87), #BCC9D6 (7.32) | **3.41:1** |
+| `wordmark-on-dark.svg` | `#232734` | #F7F8FA (14.00), #B8AECF (7.08) | **7.08:1** |
+| `wordmark-on-dark.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF (5.73) | **5.73:1** |
+| `wordmark-on-dark.svg` | `#2E3448` | #F7F8FA (11.61), #B8AECF (5.87) | **5.87:1** |
+| `mark-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
+| `mark-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
+| `lockup-horizontal-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
+| `lockup-horizontal-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
+| `lockup-stacked-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
+| `lockup-stacked-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
+| `wordmark-mono-dark.svg` | `#FFFFFF` | #232734 (14.88) | **14.88:1** |
+| `wordmark-mono-dark.svg` | `#F7F8FA` | #232734 (14.00) | **14.00:1** |
+| `mark-mono-white.svg` | `#232734` | #FFFFFF (14.88) | **14.88:1** |
+| `mark-mono-white.svg` | `#2E3550` | #FFFFFF (12.06) | **12.06:1** |
+| `lockup-horizontal-mono-white.svg` | `#232734` | #FFFFFF (14.88) | **14.88:1** |
+| `lockup-horizontal-mono-white.svg` | `#2E3550` | #FFFFFF (12.06) | **12.06:1** |
+| `lockup-stacked-mono-white.svg` | `#232734` | #FFFFFF (14.88) | **14.88:1** |
+| `lockup-stacked-mono-white.svg` | `#2E3550` | #FFFFFF (12.06) | **12.06:1** |
+| `wordmark-mono-white.svg` | `#232734` | #FFFFFF (14.88) | **14.88:1** |
+| `wordmark-mono-white.svg` | `#2E3550` | #FFFFFF (12.06) | **12.06:1** |
+| `mark-on-lilac.svg` | `#B8AECF` | #232734 (7.08) | **7.08:1** |
+| `email/lockup-horizontal-email.svg` | `#2E3550` | #F7F8FA (11.34), #B8AECF (5.73) | **5.73:1** |
+| `email/mark-email.svg` | `#2E3550` | #F7F8FA (11.34) | **11.34:1** |
+| `app-icons/medallion.svg` | `#232734` | #F7F8FA (14.00), #857F9A (3.89), #C5BDD6 (8.23), #9286B3 (4.45), #C4BCD5 (8.14), #9387B4 (4.51), #C3BBD5 (8.07), #9488B4 (4.56), #C2BAD4 (7.98), #9589B5 (4.62), 124 more under 1% each (lowest 4.49) | **3.89:1** |
+| `app-icons/favicon.svg` | `#232734` | #F7F8FA (14.00) | **14.00:1** |
+
+The medallion's ring is a gradient, so it has many inks, all between #C5BDD6 (8.23:1) at
+the top and #9286B3 (4.45:1) at the bottom. Its lowest ink is the circuit lines (3.89:1).
+The app-icon PNGs draw the same inks as these two files:
+- `icon-*.png`, `apple-touch-icon-180.png` and `medallion-1024.png` are `medallion.svg` at
+  their sizes.
+- `icon-maskable-*.png` is the same medallion scaled into the safe zone.
+- The favicon PNGs are `favicon.svg`'s horse on its tile, with the outline thickened a little
+  more at 16 and 32px.
+
+The tool can also estimate a PNG (`file some.png '#2E3550'`). It treats near-identical
+colours as one colour, treats each opacity drawn steadily (55% or more) as an ink, judges
+lines with no steady opacity at their strongest tenth, and leaves out colours under 0.5% of
+the ink. Those are estimates; the gate is the SVG measurement.
 
 **Before this folder: the in-app artwork today** (`frontend/src/assets/brand/icon_horse_*.png`,
-measured with the same tool):
+798px PNGs with lines many pixels wide, measured with the tool's PNG estimate):
 
 | File | Background | Inks (ratio) | Lowest |
 |---|---|---|---|

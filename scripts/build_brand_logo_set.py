@@ -9,7 +9,11 @@ Two stages, run from the repository root:
          re-create the master; the committed master is the source of truth.
 
   build  Reads the master and the bundled fonts and writes every variant: SVG masters,
-         PNG renders (only ever scaled down from the vectors), app icons and contrast.json.
+         PNG renders (only ever scaled down from the vectors), app icons and contrast.json
+         (every SVG on each background it is meant for).
+
+  check-sizes  Prints the smallest horse height at which each version holds 3:1 at 16
+         sub-pixel offsets: the README's minimum sizes.
 
 The wordmark is outlined from the bundled Libre Bodoni at weight 600 and the tagline
 from Source Sans 3 at weight 500, shaped with HarfBuzz so kerning matches the browser,
@@ -25,6 +29,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import math
 import re
 import sys
 from pathlib import Path
@@ -42,7 +47,6 @@ GRAPHITE, NAVY, FROST, LILAC, SILVER, WHITE = "#232734", "#2E3550", "#F7F8FA", "
 INK, LILAC_DEEP, MUTED, CANVAS = "#2A2A32", "#6E5A99", "#667085", "#F7F5FA"
 CIRCUIT_OPACITY = 0.65  # the approved art draws its circuit lines at about 65% opacity
 TAGLINE = ["Every Horse.", "Every Task.", "In Sync."]
-MIN_HORSE_PX = 40  # smallest horse height, in device pixels, at which every ink holds 3:1
 
 # Colour versions. Keys: outline, circuits, circuits_opacity, equine, sync, tagline.
 VERSIONS = {
@@ -58,6 +62,9 @@ VERSIONS = {
                        equine=WHITE, sync=WHITE, tagline=WHITE),
 }
 # Backgrounds each version is measured on (contrast.json).
+# Email header: on-dark, but the horse in one colour (circuits Frost White, solid), because
+# the email horse is about 25px tall on a 1x screen (founder rule on variations, README).
+EMAIL = dict(VERSIONS["on-dark"], circuits=FROST, circuits_opacity=1)
 # The app's sidebar is the navy token #2E3448, so on-dark is measured on it too.
 INTENDED = {"on-light": [WHITE, FROST, CANVAS], "on-dark": [GRAPHITE, NAVY, "#2E3448"],
             "mono-dark": [WHITE, FROST], "mono-white": [GRAPHITE, NAVY]}
@@ -378,29 +385,26 @@ def build(_args) -> int:
     tagline = Typeface(TAGLINE_FONT, 500)
     written, manifest = [], []
 
-    def save_svg(rel, text):
+    def save_svg(rel, text, backgrounds=()):
         path = BRAND / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         written.append(rel)
+        # contrast.json gates on the vectors: every PNG here is a render of one of them.
+        for bg in backgrounds:
+            manifest.append({"file": rel, "background": bg})
 
-    def save_png(rel, svg, backgrounds=(), below_minimum=False):
+    def save_png(rel, svg):
         path = BRAND / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         render(svg).save(path, optimize=True)
         written.append(rel)
-        # Only transparent files go in contrast.json; opaque icons are computed from their colours.
-        for bg in backgrounds:
-            row = {"file": rel, "background": bg}
-            if below_minimum:
-                row["below_minimum"] = True
-            manifest.append(row)
 
     pieces = ["mark", "lockup-horizontal", "lockup-stacked", "wordmark"]
     for name, version in VERSIONS.items():
         for kind in pieces:
             paths, box, unit = compose(kind, version, vb, layers, wordmark, tagline)
-            save_svg(f"{kind}-{name}.svg", svg_doc(paths, box))
+            save_svg(f"{kind}-{name}.svg", svg_doc(paths, box), INTENDED[name])
             pad = 0.25 * unit
             w, h = box[2] - box[0] + 2 * pad, box[3] - box[1] + 2 * pad
             if kind == "mark":
@@ -409,59 +413,58 @@ def build(_args) -> int:
                     for mult in (1, 2, 3):
                         px = target * mult
                         suffix = "" if mult == 1 else f"@{mult}x"
-                        # Under 40 device pixels of horse, its lines are thinner than a pixel and
-                        # two-colour versions fade below 3:1 (README, "Minimum sizes").
-                        thin = px / 1.5 < MIN_HORSE_PX and name in ("on-light", "on-dark")
                         save_png(f"png/mark-{name}-{target}{suffix}.png",
-                                 svg_doc(paths, box, pad=pad, width=w * px / h, height=px), INTENDED[name], thin)
-                save_png(f"png/mark-{name}-512.png", svg_doc(paths, box, pad=pad, width=w * 512 / h, height=512),
-                         INTENDED[name])
+                                 svg_doc(paths, box, pad=pad, width=w * px / h, height=px))
+                save_png(f"png/mark-{name}-512.png", svg_doc(paths, box, pad=pad, width=w * 512 / h, height=512))
             else:
-                save_png(f"png/{kind}-{name}-1200w.png",
-                         svg_doc(paths, box, pad=pad, width=1200, height=h * 1200 / w), INTENDED[name])
+                save_png(f"png/{kind}-{name}-1200w.png", svg_doc(paths, box, pad=pad, width=1200, height=h * 1200 / w))
 
     # Mark on a Smoky Lilac tile: graphite horse, solid circuits.
-    lilac_version = dict(VERSIONS["mono-dark"])
-    paths, box, unit = compose("mark", lilac_version, vb, layers, wordmark, tagline)
+    paths, box, unit = compose("mark", VERSIONS["mono-dark"], vb, layers, wordmark, tagline)
     pad = 0.25 * unit
     side = max(box[2] - box[0], box[3] - box[1]) + 2 * pad
     cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     square = (cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2)
-    save_svg("mark-on-lilac.svg", svg_doc(paths, square, background=LILAC))
-    save_png("png/mark-on-lilac-512.png", svg_doc(paths, square, background=LILAC, width=512, height=512),
-             ())
+    save_svg("mark-on-lilac.svg", svg_doc(paths, square, background=LILAC), [LILAC])
+    save_png("png/mark-on-lilac-512.png", svg_doc(paths, square, background=LILAC, width=512, height=512))
 
     # Email: the compact lockup at 2x of 220px wide, and the mark alone at 2x of 42px square.
-    paths, box, unit = compose("lockup-horizontal", VERSIONS["on-dark"], vb, layers, wordmark, tagline)
+    # On a 1x screen the email horse is about 25px tall, under the two-colour minimum, so its
+    # horse is one colour (EMAIL); the wordmark keeps the on-dark colours.
+    paths, box, unit = compose("lockup-horizontal", EMAIL, vb, layers, wordmark, tagline)
     w, h = box[2] - box[0], box[3] - box[1]
-    save_png("email/lockup-horizontal-on-dark-440.png", svg_doc(paths, box, width=440, height=h * 440 / w), [NAVY])
-    paths, box, unit = compose("mark", VERSIONS["on-dark"], vb, layers, wordmark, tagline)
+    save_svg("email/lockup-horizontal-email.svg", svg_doc(paths, box), [NAVY])
+    save_png("email/lockup-horizontal-email-440.png", svg_doc(paths, box, width=440, height=h * 440 / w))
+    paths, box, unit = compose("mark", EMAIL, vb, layers, wordmark, tagline)
     side = box[2] - box[0]
     sq = (box[0], (box[1] + box[3]) / 2 - side / 2, box[2], (box[1] + box[3]) / 2 + side / 2)
-    save_png("email/mark-on-dark-84.png", svg_doc(paths, sq, width=84, height=84), [NAVY])
+    save_svg("email/mark-email.svg", svg_doc(paths, sq), [NAVY])
+    save_png("email/mark-email-84.png", svg_doc(paths, sq, width=84, height=84))
 
     # App icons.
-    save_svg("app-icons/medallion.svg", medallion(vb, layers, 1024))
+    save_svg("app-icons/medallion.svg", medallion(vb, layers, 1024), [GRAPHITE])
     for px in (1024, 512, 192, 180):
         name = {1024: "medallion-1024", 512: "icon-512", 192: "icon-192", 180: "apple-touch-icon-180"}[px]
-        save_png(f"app-icons/{name}.png", medallion(vb, layers, px), ())
+        save_png(f"app-icons/{name}.png", medallion(vb, layers, px))
     # Maskable: the whole medallion inside the 80% safe-zone circle, with a margin: the
     # ring's outer edge at 39% of the size.
     for px in (192, 512):
         scale = 0.39 / (0.4355 + 0.0293 / 2)
         save_png(f"app-icons/icon-maskable-{px}.png",
                  medallion(vb, layers, px, ring_radius=0.4355 * scale, ring_width=0.0293 * scale,
-                           horse_width=0.737 * scale), ())
-    # Favicons: frost horse on a rounded Graphite tile. No circuits below 48px, and the
-    # outline thickened so it holds at 16 and 32px.
+                           horse_width=0.737 * scale))
+    # Favicons: frost horse on a rounded Graphite tile, outline thickened so it holds at
+    # 16-48px. No circuits: at 48px the horse is 25px tall, under the two-colour minimum.
     icons = {}
-    for px, stroke_px, with_circuits in ((16, 0.6, False), (32, 0.45, False), (48, 0.3, True)):
+    for px, stroke_px in ((16, 0.6), (32, 0.45), (48, 0.3)):
         inner = 0.88 * px
         k = inner / vb[2]
         h = vb[3] * k
         paths, _ = mark_paths(VERSIONS["on-dark"], (px - inner) / 2, (px - h) / 2, h, vb, layers,
-                              extra_stroke=stroke_px / k, circuits=with_circuits)
+                              extra_stroke=stroke_px / k, circuits=False)
         svg = svg_doc(paths, (0, 0, px, px), background=GRAPHITE, width=px, height=px, rounded=0.22)
+        if px == 48:
+            save_svg("app-icons/favicon.svg", svg, [GRAPHITE])
         save_png(f"app-icons/favicon-{px}.png", svg)
         icons[px] = render(svg)
     ico = BRAND / "app-icons/favicon.ico"
@@ -474,12 +477,57 @@ def build(_args) -> int:
     return 0
 
 
+def check_sizes(_args) -> int:
+    """Smallest horse height, in device pixels, at which each version holds 3:1 wherever it
+    lands on the pixel grid: rendered at 16 sub-pixel offsets, measured with the PNG method.
+
+    Only the version's own ink colours are judged. Where a circuit line meets the outline,
+    smoothing mixes the two colours into a few pixels of neither; those belong to the
+    junction, not to an ink."""
+    import tempfile
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import brand_logo_contrast as contrast
+
+    vb, layers = load_master()
+    offsets = [(dx / 4, dy / 4) for dx in range(4) for dy in range(4)]
+    heights = list(range(20, 66, 2))
+    with tempfile.TemporaryDirectory() as tmp:
+        for name, version in list(VERSIONS.items()) + [("email", EMAIL)]:
+            backgrounds = INTENDED.get(name, [NAVY])
+            paths, box = mark_paths(version, 0, 0, vb[3], vb, layers)
+            design = [contrast.parse_hex(version[key]) for key in ("outline", "circuits")]
+
+            def own(ink):
+                rgb = contrast.parse_hex(ink["colour"])
+                return any(sum(abs(x - y) for x, y in zip(rgb, d)) <= 16 for d in design)
+            worst = {}
+            for h in heights:
+                k = h / vb[3]
+                w = vb[2] * k
+                low = 99.0
+                for dx, dy in offsets:
+                    cw, ch = math.ceil(w) + 2, math.ceil(h) + 2
+                    view = (box[0] - (1 + dx) / k, box[1] - (1 + dy) / k, box[0] - (1 + dx) / k + cw / k,
+                            box[1] - (1 + dy) / k + ch / k)
+                    f = Path(tmp) / "m.png"
+                    render(svg_doc(paths, view, width=cw, height=ch)).save(f)
+                    for bg in backgrounds:
+                        inks = [g for g in contrast.measure_png(f, contrast.parse_hex(bg)) if own(g)]
+                        low = min(low, min(g["ratio"] for g in inks))
+                worst[h] = low
+            floor = next((h for h in heights if all(worst[x] >= 3.0 for x in heights if x >= h)), None)
+            print(f"{name}: holds 3:1 at every offset from a horse {floor}px tall; "
+                  + " ".join(f"{h}:{worst[h]:.2f}" for h in heights))
+    return 0
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = parser.add_subparsers(dest="stage", required=True)
     sub.add_parser("trace", help="re-create the master from the approved PNG").set_defaults(func=trace)
     sub.add_parser("check-trace", help="compare the master with the approved PNG").set_defaults(func=check_trace)
     sub.add_parser("build", help="write every variant from the master").set_defaults(func=build)
+    sub.add_parser("check-sizes", help="measure the smallest horse that holds 3:1").set_defaults(func=check_sizes)
     args = parser.parse_args(argv)
     return args.func(args)
 
