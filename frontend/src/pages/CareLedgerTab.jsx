@@ -1198,10 +1198,12 @@ function AssignmentDrawer({ horseId, mode, assignment, onClose, onSaved }) {
     setError(null); setSaving(true);
     try {
       if (mode === "edit") {
+        // Compared with the values the form started from, so archiving a grant with no category sends only its status.
+        const start = { category: assignment?.category || "vet", interval_days: assignment?.interval_days ?? "",
+          is_primary_for_horse: !!assignment?.is_primary_for_horse, notes: assignment?.notes || "",
+          status: assignment?.status || "active" };
         const payload = {};
-        ["category", "interval_days", "is_primary_for_horse", "notes", "status"].forEach((k) => {
-          if (form[k] !== (assignment?.[k] ?? (k === "is_primary_for_horse" ? false : ""))) payload[k] = form[k];
-        });
+        Object.keys(start).forEach((k) => { if (form[k] !== start[k]) payload[k] = form[k]; });
         if (Object.keys(payload).length === 0) {
           setError("Make a change first, then save."); setSaving(false); return;
         }

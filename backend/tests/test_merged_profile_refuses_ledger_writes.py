@@ -31,7 +31,7 @@ def c72_on(monkeypatch):
     monkeypatch.setattr(turnout_approvals, "enabled", lambda: True)
 
 
-# Each write route, its method, path tail and a body; the refusal comes before the body is read.
+# Each write route, its method, path tail and a body; the refusal comes after every permission check.
 WRITES = [
     ("post", "ledger-had/dismiss", {"section": "care_profile", "field": "feeding"}, MANAGER, TO_KEPT),
     ("post", "care-plan-changes", {"section": "feeding", "changes": {}}, MANAGER, TO_KEPT),
@@ -65,6 +65,7 @@ def test_a_write_to_a_merged_profile_is_refused_and_names_the_kept_horse(client,
     _merge(db)
     db.horse_daily_check_logs.insert_one({"id": "dc-1", "horse_id": MERGED, "barn_id": BARN, "check_type": "general",
                                           "checked_by_user_id": MANAGER})
+    db.horse_ledger_alerts.insert_one({"id": "al-1", "horse_id": MERGED, "barn_id": BARN, "status": "open"})
     before = _rows(db)
     got = getattr(client, method)(f"/api/horse-ledger/{MERGED}/{tail}", headers=h(uid), json=body)
     assert got.status_code == 409, got.text
@@ -90,12 +91,16 @@ def test_ending_a_providers_grant_on_a_merged_profile_is_never_refused(client, i
     assert db.horse_provider_assignments.find_one({"id": "pvs-hpa-pvs-h2"})["status"] == "archived"
 
 
-def test_a_permission_refusal_still_comes_first(client, isolated_app_database):
+@pytest.mark.parametrize("uid", [FREE, OWNER], ids=["provider_without_a_grant", "owner_who_reads_it"])
+def test_a_permission_refusal_still_comes_first(client, isolated_app_database, uid):
+    """The farrier has no grant on the horse; its owner reads the profile but may not grant providers on it. Neither is
+    told the profile was merged, nor into what."""
     db = isolated_app_database
     _merge(db)
-    got = client.post(f"/api/horse-ledger/{MERGED}/provider-assignments", headers=h(FREE),
+    got = client.post(f"/api/horse-ledger/{MERGED}/provider-assignments", headers=h(uid),
                       json={"provider_id": "sp-1", "category": "vet"})
-    assert got.status_code in (403, 404), got.text   # not told the profile was merged, nor into what
+    assert got.status_code in (403, 404), got.text
+    assert "merged" not in got.text and "Bella" not in got.text
 
 
 def test_the_kept_horse_still_takes_writes(client, isolated_app_database):
@@ -140,7 +145,8 @@ EDITOR = [("plan_change", "save", {"sections": {}, "reason": "x"}), ("profile", 
           ("equipment", "create", {"category": "saddle"}), ("equipment", "update", {"label": "x"}),
           ("provider", "create", {"category": "vet", "name": "x"}), ("assignment", "create", {"provider_id": "sp-1"}),
           ("assignment", "update", {"notes": "x"}), ("visibility", "save", {"sections": {}}),
-          ("owner_status", "update", {"request_id": "sr-1", "status": "resolved"})]
+          ("owner_status", "update", {"request_id": "sr-1", "status": "resolved"}),
+          ("alert_close", "close", {"status": "acknowledged"}), ("alert_close", "close", {"status": "closed", "next_escalation_at": None})]
 MANAGER_USER = {"id": MANAGER, "role": "barn_manager", "barn_id": BARN}
 
 
@@ -166,7 +172,7 @@ def test_an_editor_command_on_a_merged_profile_is_refused_before_it_is_claimed(i
     said = TO_KEPT_PROVIDER if name in {"provider", "assignment"} else TO_KEPT
     assert _validate(db, name, action, data, MERGED) == (409, {"code": "horse_merged", "message": said})
     kept = _validate(db, name, action, data, KEPT)
-    assert kept is None or kept[1] != {"code": "horse_merged", "message": said}   # the kept horse isn't refused for it
+    assert kept is None or kept[0] != 409, kept   # the kept horse isn't refused for it
 
 
 @pytest.mark.parametrize("name,action,data", [("assignment", "update", {"status": "archived"}),
@@ -176,3 +182,37 @@ def test_an_editor_ending_on_a_merged_profile_is_never_refused(isolated_app_data
     db = isolated_app_database
     _merge(db)
     assert _validate(db, name, action, data, MERGED) is None
+
+
+def test_the_barns_template_apply_by_the_editor_refuses_a_named_merged_profile_before_it_is_claimed(isolated_app_database):
+    db = isolated_app_database
+    _merge(db)
+    got = _validate(db, "visibility_template", "apply", {"horse_ids": [KEPT, MERGED]}, BARN)
+    assert got == (409, {"code": "horse_merged",
+                         "message": "One of these profiles was merged into another horse; apply the template there."})
+    assert _validate(db, "visibility_template", "apply", {"horse_ids": [KEPT]}, BARN) is None
+    assert _validate(db, "visibility_template", "apply", {}, BARN) is None   # the whole barn passes a merged profile by
+
+
+def test_the_owner_portal_request_on_a_merged_profile_is_refused_before_it_is_claimed(client, isolated_app_database):
+    """The owner portal's request form is an editor command bound to the owner-request route (core/service_editor_commands
+    register_owner). Its preflight refuses a merged profile as the route does, so the command is never claimed."""
+    from core.editor_commands import COLLECTION as COMMAND_RECEIPTS
+    db = isolated_app_database
+    _merge(db)
+
+    def ask(horse_id, request_id):
+        source = client.get("/api/editor-sources/service_request_editor", headers=h(OWNER), params={"subject_id": BARN})
+        assert source.status_code == 200, source.text
+        return client.post("/api/editor-commands/service_request_editor/create_owner_request", headers=h(OWNER), json={
+            "request_id": request_id, "base_version": source.json()["source_version"],
+            "context": {"subject_id": BARN, "source_version": "everyday-editor:v1"},
+            "data": {"horse_id": horse_id, "type": "grooming", "details": "Please"}})
+    refused = ask(MERGED, "pvs-merged-portal-0001")
+    assert refused.status_code == 409, refused.text
+    # The editor shows a refusal before the claim as editor_command_rejected, carrying the route's words.
+    assert refused.json()["detail"] == {"code": "editor_command_rejected", "message": TO_KEPT}
+    assert db[COMMAND_RECEIPTS].count_documents({}) == 0
+    assert db.service_requests.count_documents({"horse_id": MERGED}) == 0
+    kept = ask(KEPT, "pvs-merged-portal-0002")
+    assert kept.status_code == 200, kept.text

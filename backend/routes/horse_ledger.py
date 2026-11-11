@@ -1775,7 +1775,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_mutator(user, horse)
-        if (body or {}) != {"status": "archived"}:   # ending a grant is never refused: it only takes access away
+        if not care_editor_commands.merged_ending("assignment", "update", body or {}):   # ending a grant only takes access away
             await _refuse_merged(horse, user, then="add the provider there")
         bad = [k for k in (body or {}) if k not in _ASSIGNMENT_WRITABLE]
         if bad:
@@ -2165,12 +2165,12 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                  user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         _require_check_creator(user, horse)
-        await _refuse_merged(horse, user)
         _validate_check_body(body, is_patch=False)
         _validate_check_payload(body.get("payload"), check_type=body["check_type"])
         # Phase 1-D: experience gate runs AFTER role+shape checks so a
         # malformed body still 422s instead of leaking gate behavior.
         await _enforce_experience_gate(user, horse, body["check_type"])
+        await _refuse_merged(horse, user)   # FF-06-R005, after the experience gate's refusal
         # Optional task linkage — must be a task in the same barn.
         # Real tasks (materialized by `task_engine.py`) carry
         # `tenant_id="default"` and `barn_id=<barn_id>`. We match on
@@ -2485,8 +2485,6 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role == "horse_owner":
             raise HTTPException(403, "Alerts are staff-only.")
         _require_check_creator(user, horse)
-        if not (isinstance(body, dict) and body.get("status") == "closed" and set(body) <= {"status", "resolution_note"}):
-            await _refuse_merged(horse, user)   # closing an alert is an ending: never refused (lead, 11 Nov 2026)
         existing = await db.horse_ledger_alerts.find_one(
             {"id": alert_id, "horse_id": horse_id, "barn_id": horse["barn_id"]},
             {"_id": 0},
@@ -2554,6 +2552,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 event_type = "escalation_scheduled"
         if not updates:
             raise HTTPException(422, "No editable changes.")
+        # FF-06-R005, after every permission refusal above: closing an alert is an ending, never refused (lead, 11 Nov 2026).
+        if not care_editor_commands.merged_ending("alert_close", "close", body):
+            await _refuse_merged(horse, user)
         await care_editor_commands.update_one(db, "horse_ledger_alerts",
             {"id": alert_id}, {"$set": updates},
         )
@@ -3093,8 +3094,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_owner_request(horse_id: str, body: Dict[str, Any],
                                    user=Depends(get_current_user)):
         horse = await _owner_request_actor(horse_id, user)
-        await _refuse_merged(horse, user)
         await _refuse_a_minor_owner(user, horse)
+        await _refuse_merged(horse, user)
         if not isinstance(body, dict):
             raise HTTPException(422, "Body must be an object.")
         allowed = {"request_type", "message", "preferred_contact", "request_id", "service_type"}

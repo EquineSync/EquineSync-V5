@@ -274,7 +274,18 @@ async def _care_exception_preflight(db, user, incident_id, task_id):
 
 
 # The care editor commands bound to the horse ledger's routes that write to a horse (routes/horse_ledger.py, bind).
-MERGED_REFUSES = frozenset({'plan_change', 'profile', 'equipment', 'provider', 'assignment', 'visibility', 'owner_status'})
+MERGED_REFUSES = frozenset({'plan_change', 'profile', 'equipment', 'provider', 'assignment', 'visibility', 'owner_status',
+                            'alert_close'})
+
+
+def merged_ending(name, action, data):
+    """An ending is never refused on a merged profile (lead, 11 Nov 2026): ending a provider's grant and closing an
+    alert. The same bodies the routes in routes/horse_ledger.py let through."""
+    if name == 'assignment' and action == 'update':
+        return data == {'status': 'archived'}
+    if name == 'alert_close':
+        return data.get('status') == 'closed' and set(data) <= {'status', 'resolution_note'}
+    return False
 
 
 async def validate_registered(db, name, action, parsed, user, context):
@@ -285,13 +296,17 @@ async def validate_registered(db, name, action, parsed, user, context):
             raise HTTPException(422, key.replace('_', ' ') + ' is required.')
     # FF-06-R005: the horse ledger's own rule (core.horse_scope.refuse_merged), here before the command is claimed so a
     # refusal is one the editor shows and releases (lead, 11 Nov 2026: two gates, one rule). authorize ran first, so a
-    # person with no access never learns the profile was merged. Ending a grant is let through; closing an alert isn't
-    # in this list (both are endings).
-    if name in MERGED_REFUSES and not (name == 'assignment' and action == 'update' and data == {'status': 'archived'}):
+    # person with no access never learns the profile was merged. Endings (a grant ended, an alert closed) are let through.
+    if name in MERGED_REFUSES and not merged_ending(name, action, data):
         from core.horse_scope import horse_read_filter, refuse_merged
         horse = await db.horses.find_one(horse_read_filter(user, {'id': context.get('subject_id')}),
                                          {'_id': 0, 'lifecycle_state': 1, 'merged_into_horse_id': 1})
         await refuse_merged(db, user, horse, then='add the provider there' if name in {'provider', 'assignment'} else 'make the change there')
+    if name == 'visibility_template' and action == 'apply' and isinstance(data.get('horse_ids'), list) and data['horse_ids']:
+        from core.horse_scope import horse_read_filter
+        ids = [i for i in data['horse_ids'] if isinstance(i, str)]
+        if ids and await db.horses.find_one(horse_read_filter(user, {'id': {'$in': ids}, 'lifecycle_state': 'merged'}), {'_id': 0, 'id': 1}):
+            raise HTTPException(409, {'code': 'horse_merged', 'message': 'One of these profiles was merged into another horse; apply the template there.'})
     if name in {'miss', 'stall_start', 'stall_end', 'correction', 'reconcile'}: required('reason')
     if name == 'miss': required('action_taken')
     if name == 'stall_start':
