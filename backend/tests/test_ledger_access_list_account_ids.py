@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
-from test_horse_ledger_grants import MANAGER, OWNER, TRAINER, _client, _db, _grant, _quiet_audit  # noqa: F401
+from test_horse_ledger_grants import MANAGER, OWNER, TRAINER, _client, _db, _grant, _quiet_audit, _removal  # noqa: F401
 
 ACCESS = "/api/horses/h-bella/ledger-access"
 END = (datetime.now(timezone.utc) + timedelta(days=10)).replace(microsecond=0)
@@ -85,7 +85,8 @@ def test_every_full_reader_gets_each_grant_named_with_no_account_id(monkeypatch,
     assert stored["grantee_user_id"] == "vet-1" and stored["granted_by_user_id"] == "owner-1"
 
 
-def test_a_trainer_ends_only_the_grants_they_gave_whatever_the_list_says(_quiet_audit):
+def test_the_server_still_refuses_a_trainer_ending_a_grant_they_did_not_give(_quiet_audit):
+    """granted_by_me only decides which End the panel shows; may_revoke decides on the server, as before."""
     db = _db()
     owners = _made(db, OWNER, "vet-1")
     trainers = _made(db, TRAINER, "farrier-1")
@@ -99,11 +100,10 @@ def test_a_trainer_ends_only_the_grants_they_gave_whatever_the_list_says(_quiet_
 def test_the_removal_impact_names_the_grants_a_custodian_gave_without_account_ids(_quiet_audit):
     db = _db()
     gave = _made(db, TRAINER, "farrier-1")
-    db.custodian_removal_requests.rows.append({
-        "id": "cr-1", "horse_id": "h-bella", "barn_id": "barn-1", "status": "pending_owner_approval",
-        "target_user_id": "trainer-1", "target_role": "trainer", "reason": "Moving on",
-        "initiated_by_user_id": "owner-1", "created_at": "2026-11-01T00:00:00+00:00"})
-    got = _client(db, OWNER).get("/api/horses/h-bella/custodian-removals/cr-1/impact")
+    asked = _removal(db, OWNER, target_user_id="trainer-1", reason="Moving on")   # the owner removes the trainer
+    assert asked.status_code == 200, asked.text
+    rid = next(r["id"] for r in db.custodian_removal_requests.rows if r.get("target_user_id") == "trainer-1")
+    got = _client(db, OWNER).get(f"/api/horses/h-bella/custodian-removals/{rid}/impact")
     assert got.status_code == 200, got.text
     (issued,) = got.json()["issued_grants"]
     assert issued["id"] == gave and issued["grantee"]["full_name"] == "Fay"
