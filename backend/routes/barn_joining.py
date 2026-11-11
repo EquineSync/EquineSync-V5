@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from typing import Optional
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import audit
 from core import barn_joining as bj
+from core import paywall_gate
 
 
 class CreateBarnIn(BaseModel):
@@ -38,6 +39,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.post("/barn-access/create", status_code=201)
     async def create_barn(body: CreateBarnIn, request: Request, user=Depends(get_current_user)):
+        # Founder, 10 Nov 2026: an owner with no paid plan in force cannot leave the gate by creating a barn.
+        if await paywall_gate.payment_required(db, user):
+            raise HTTPException(status_code=paywall_gate.STATUS_CODE, detail=paywall_gate.DETAIL)
         out = await bj.create_own_barn(db, user, name=body.name, facility_type=body.facility_type, timezone_name=body.timezone)
         await audit.record(action="barn.created_by_signup", user=user, request=request, resource_type="barn", resource_id=out["barn"]["id"],
                            barn_id=out["barn"]["id"], outcome="success", status_code=201,

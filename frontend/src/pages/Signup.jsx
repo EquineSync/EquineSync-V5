@@ -305,9 +305,12 @@ export default function Signup() {
   const initialEnrollmentIsRole = ROLE_OPTIONS.some((r) => r.id === initialEnrollmentRole);
   const resolvedInitialRole = initialIsRole ? initialRole : initialEnrollmentIsRole ? initialEnrollmentRole : "";
   const requestedTierRole = PLAN_TIER_TO_ROLE[requestedTier];
+  // A link naming the free plan for a horse owner falls back to the owner plan (lead's ruling, 10 Nov 2026; the
+  // server refuses it too).
   const initialTierFromQuery = requestedTier &&
     PLAN_ORDER.includes(requestedTier) &&
-    (!requestedTierRole || requestedTierRole === resolvedInitialRole)
+    (!requestedTierRole || requestedTierRole === resolvedInitialRole) &&
+    !(resolvedInitialRole === "horse_owner" && LOCAL_FREE_TIERS.has(requestedTier))
     ? requestedTier
     : "";
   const initialTier = selectedEnrollment?.limitedAccess

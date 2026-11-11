@@ -12,8 +12,12 @@ Lead's rulings, 10 Nov 2026 (from the founder's words):
 - "free" (the Invited Horse Owner Portal) is never a self-serve choice; it is for owners a barn invites, so a "free"
   subscription does not count as paid here.
 
-Paid status is read from the workspace's subscription only, never the user row: sign-up leaves the user row at
+Paid status is read from the workspace's subscriptions only, never the user row: sign-up leaves the user row at
 "pending_payment" and nothing moves it, and the legacy /membership/start-trial can set it to "trialing" with no card.
+
+Only a workspace that has never had a paid plan in force is refused. One that had one (a lapsed, cancelled or unpaid
+Stripe subscription, an ended store purchase or comp) falls through to the dunning rules in core.tenancy, where a
+horse owner keeps their data: the carve-out is for paying customers who fall behind.
 
 Never gated: platform roles (bypassed before this check), barn staff, invited owners, an owner whose barn is no longer
 their own workspace, parents and guardians, limited trials, riders, providers, trainers and facility owners, and
@@ -29,7 +33,7 @@ from typing import Any, Dict, Mapping, Optional
 
 from core.billing_provisioning import PLAN_CATALOG
 from core.billing_workspace import personal_workspace_id
-from core.limited_trial import is_limited_trial_account
+from core.limited_trial import is_limited_trial_account, is_limited_trial_path
 from core.store_subscriptions import is_active
 
 DISABLE_ENV = "PAYWALL_GATE_DISABLED"
@@ -47,6 +51,12 @@ FREE_PLANS = frozenset(
     tier["tier_code"] for tier in PLAN_CATALOG
     if not tier.get("stripe_provisioned") and not tier.get("contact_sales")
     and (tier.get("monthly_price_cents") or 0) == 0)
+# Stripe statuses a subscription can hold without a paid plan ever having been in force: the first payment failed or
+# never completed. Every other status (active, trialing, past_due, unpaid, canceled, paused, a store row's expired)
+# comes after the plan was in force.
+NEVER_IN_FORCE = frozenset({"incomplete", "incomplete_expired"})
+SIGNUP_DETAIL = {"code": "plan_required",
+                 "message": "Choose an owner plan to create your account. The free plan is for owners a barn invites."}
 
 
 def disabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -70,10 +80,17 @@ def applies_to(user: Optional[Dict[str, Any]]) -> bool:
     return not is_limited_trial_account(user)
 
 
-async def has_paid(db, user: Dict[str, Any]) -> bool:
-    """The workspace's subscription is in force on a paid plan. A subscription with no plan recorded counts as paid,
-    so a paying customer is never refused over a missing field."""
-    barn = await db.barns.find_one({"id": personal_workspace_id(user)}, {"_id": 0, "subscription_id": 1})
+def refuses_free_signup(role: Optional[str], tier: Optional[str], enrollment_path: Optional[str]) -> bool:
+    """A public sign-up naming a free plan for a horse owner (ruling (b)); a limited trial keeps its free plan."""
+    if disabled() or (role or "").strip().lower() != "horse_owner":
+        return False
+    if (tier or "").strip().lower() not in FREE_PLANS:
+        return False
+    return not is_limited_trial_path(enrollment_path, "horse_owner")
+
+
+async def _in_force(db, workspace_id: str) -> bool:
+    barn = await db.barns.find_one({"id": workspace_id}, {"_id": 0, "subscription_id": 1})
     sub_id = (barn or {}).get("subscription_id")
     if not sub_id:
         return False
@@ -81,6 +98,21 @@ async def has_paid(db, user: Dict[str, Any]) -> bool:
     if not is_active(sub):
         return False
     return (sub.get("plan_tier_code") or "").strip().lower() not in FREE_PLANS
+
+
+async def _was_in_force(db, workspace_id: str) -> bool:
+    row = await db.subscriptions.find_one(
+        {"barn_id": workspace_id, "status": {"$nin": [*sorted(NEVER_IN_FORCE), None, ""]},
+         "plan_tier_code": {"$nin": sorted(FREE_PLANS)}},
+        {"_id": 0, "id": 1})
+    return row is not None
+
+
+async def has_paid(db, user: Dict[str, Any]) -> bool:
+    """The workspace has, or once had, a paid plan in force. A subscription with no plan recorded counts as paid, so a
+    paying customer is never refused over a missing field."""
+    workspace_id = personal_workspace_id(user)
+    return await _in_force(db, workspace_id) or await _was_in_force(db, workspace_id)
 
 
 async def payment_required(db, user: Optional[Dict[str, Any]]) -> bool:

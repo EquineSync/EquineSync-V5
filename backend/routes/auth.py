@@ -658,6 +658,10 @@ def build_router(db) -> APIRouter:
                                     else {"code": gate["reason_code"], "message": gate["message"]})
         role_status = "pending_review" if role in MARKETPLACE_PENDING_REVIEW_ROLES else "active"
         chosen_tier = body.tier or "free"
+        # Lead's ruling, 10 Nov 2026: "free" is never a self-serve horse owner's choice (core/paywall_gate.py).
+        from core import paywall_gate
+        if body.tier and paywall_gate.refuses_free_signup(role, body.tier, enrollment_path):
+            raise HTTPException(422, paywall_gate.SIGNUP_DETAIL)
         is_modern_stripe_plan = chosen_tier in MODERN_STRIPE_PLAN_TIERS
         is_paid = chosen_tier not in {"free", "service_provider_free"}
         # Legacy Phase 14 marketplace tiers used a local 7-day no-card trial.

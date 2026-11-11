@@ -25,7 +25,15 @@ test("on the billing page itself it does not loop", async () => {
   expect(assign).not.toHaveBeenCalled();
 });
 
+test.each(["/settings", "/settings/profile", "/billing/success"])("on %s, a shell fetch refused 402 leaves the person there", async (path) => {
+  window.location.pathname = path;
+  await expect(api.get("/notifications", { adapter: refusing(402, { code: "payment_required" }) })).rejects.toBeTruthy();
+  expect(assign).not.toHaveBeenCalled();
+});
+
 test("any other 402 is left to the page", async () => {
-  await expect(api.get("/horses", { adapter: refusing(402, "Your limited trial has ended") })).rejects.toBeTruthy();
+  // The limited-trial refusal's real shape (core/limited_trial.py).
+  await expect(api.get("/horses", { adapter: refusing(402, { code: "limited_trial_expired", message: "Your limited trial has ended" }) })).rejects.toBeTruthy();
+  await expect(api.get("/horses", { adapter: refusing(402, "Payment required") })).rejects.toBeTruthy();
   expect(assign).not.toHaveBeenCalled();
 });
