@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import hashlib
 import json
-from typing import Any, Dict, List, Tuple
+from datetime import date, datetime, time, timezone
+from typing import Any, Dict, List, Optional, Tuple
 
 from core import hlc_features
 from core import horse_merge_registry as registry
@@ -34,10 +35,49 @@ async def _count(db, collection: str, barn_id: str, query: Dict[str, Any]) -> in
     return await db[collection].count_documents({"barn_id": barn_id, **query})
 
 
-async def _moving(db, collection: str, barn_id: str, horse_id: str) -> int:
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def starts_at(value: Any, zone: Any) -> Optional[datetime]:
+    """When a session starts, as an instant: an exact time as stored; a time with no zone, in the barn's zone; a bare
+    date, the start of that day in the barn's zone (lead, 11 Nov 2026). None when it can't be read."""
+    if isinstance(value, datetime):   # a BSON date reads back as naive UTC
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if not isinstance(value, str) or len(value) < 10:
+        return None
+    try:
+        if "T" not in value:
+            return datetime.combine(date.fromisoformat(value[:10]), time(0), tzinfo=zone)
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    return parsed if parsed.tzinfo else parsed.replace(tzinfo=zone)
+
+
+async def ahead(db, collection: str, barn_id: str, query: Dict[str, Any], field: str, now: datetime,
+                limit: Optional[int] = None) -> Tuple[List[Any], List[Any]]:
+    """The rows of ``query`` starting after ``now`` (their ``_id``s), and those whose start can't be read."""
+    from core.barn_clock import barn_zone
+    zone = await barn_zone(db, barn_id)
+    later, unreadable = [], []
+    for row in await db[collection].find(query, {"_id": 1, field: 1}).to_list(limit):
+        start = starts_at(row.get(field), zone)
+        if start is None:
+            unreadable.append(row["_id"])
+        elif start > now:
+            later.append(row["_id"])
+    return later, unreadable
+
+
+async def _moving(db, collection: str, barn_id: str, horse_id: str, now: Optional[datetime] = None) -> int:
     _group, fields = registry.MOVES[collection]
     scope = registry.MOVE_SCOPES.get(collection, {})
     query = {**names_the_horse(fields, horse_id), **scope.get("only", {})}
+    if scope.get("ahead"):
+        later, _unreadable = await ahead(db, collection, barn_id, {"barn_id": barn_id, **query}, scope["ahead"],
+                                         now or _now())
+        return len(later)
     return await (db[collection].count_documents(query) if scope.get("no_barn") else _count(db, collection, barn_id, query))
 
 

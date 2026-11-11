@@ -167,6 +167,21 @@ async def _booking_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: D
     return None
 
 
+async def _training_clash(db, run: Dict[str, Any], after: Dict[str, Any], user: Dict[str, Any], session) -> Optional[str]:
+    """Why this training session can't land on the kept horse: the kept horse's fenced safety-stop check, as
+    /training/{id}/substitute makes (lead, 11 Nov 2026). A session has a day, not a window, so there is no overlap to
+    read; only the horse, as for a lesson."""
+    from core import schedule_fences, schedule_participant_availability as availability
+    target = run["target_horse_id"]
+    if availability.effective_participants(after)["horse"] != target:
+        return None   # another horse is standing in, so the session uses nothing of the kept one
+    await schedule_fences.bump_subject_fences(db, user, [("horses", target)], session)
+    stops = {"barn_id": run["barn_id"], "subject_id": target, **registry.HOLDS["safety_stops"]["open"]}
+    if await db.safety_stops.find_one(stops, {"_id": 1}, session=session):
+        return "a safety stop is active on the kept horse"
+    return None
+
+
 def _passing(error: Exception) -> bool:
     """The database having a bad moment, not this row: the pass stops, and the row is tried again next time."""
     return isinstance(error, OperationFailure) and (
@@ -182,7 +197,12 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
     source, target = run["source_horse_id"], run["target_horse_id"]
     entry = {"merge_id": run["merge_id"], "barn_id": run["barn_id"], "collection": collection, "row_id": row_id}
     moved, closed = [False], [None]
-    reads = None if collection == "lessons" else {field.replace("[]", ""): 1 for field in fields}   # the overlap check reads a lesson's times
+    reads = None if collection in ("lessons", "training") else {field.replace("[]", ""): 1 for field in fields}   # the checks read the whole booking
+    ahead = registry.MOVE_SCOPES.get(collection, {}).get("ahead")
+    zone = None
+    if ahead:
+        from core.barn_clock import barn_zone
+        zone = await barn_zone(db, run["barn_id"])
     keyed = registry.KEYED_BY_HORSE.get(collection)
     if keyed and reads is not None:
         reads.update({"id": 1, keyed["key"]: 1, **{name: 1 for name in keyed["close"]}})
@@ -192,6 +212,12 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         row = await db[collection].find_one({**query, "_id": row_id}, reads, session=session)
         if not row:
             return
+        if ahead:   # read again here: a session that has started since the pass chose it is evidence now (C93)
+            start = preview.starts_at(row.get(ahead), zone)
+            if start is None:
+                raise _Stays("its date couldn't be read")
+            if start <= _now():
+                return
         changes = rewrite_row(row, fields, source, target)
         if not changes:
             raise _Stays("its reference to the horse couldn't be read")
@@ -203,6 +229,10 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
             clash = await _booking_clash(db, run, {**row, **{c["path"]: c["after"] for c in changes}}, user, session)
             if clash:
                 raise _Stays(clash)
+        if collection == "training":
+            clash = await _training_clash(db, run, {**row, **{c["path"]: c["after"] for c in changes}}, user, session)
+            if clash:
+                raise _Stays(clash)
         # A place must still hold what was read: a list item that isn't an object shifts a projected position.
         written = await db[collection].update_one({"_id": row_id, **{c["path"]: c["before"] for c in changes}},
                                                   {"$set": {c["path"]: c["after"] for c in changes}}, session=session)
@@ -212,7 +242,7 @@ async def _move_row(db, run: Dict[str, Any], collection: str, row_id: Any, query
         moved[0] = True
 
     try:
-        if collection == "lessons":
+        if collection in ("lessons", "training"):
             from core import schedule_fences
             await schedule_fences.prepare_subject_fences(db, user, [("horses", target)])   # seeded outside the transaction
         await _commit(db, apply)
@@ -263,7 +293,12 @@ async def _one_pass(db, run: Dict[str, Any], user: Dict[str, Any], budget: int, 
         skip = await _left_ids(db, run, collection)
         if skip:
             query["_id"] = {"$nin": skip}
-        for row in await db[collection].find(query, {"_id": 1}).to_list(budget):
+        if scope.get("ahead"):   # only sessions still to come, and any whose time can't be read (left for a person)
+            later, unreadable = await preview.ahead(db, collection, barn_id, query, scope["ahead"], _now())
+            rows = [{"_id": row_id} for row_id in [*later, *unreadable][:budget]]
+        else:
+            rows = await db[collection].find(query, {"_id": 1}).to_list(budget)
+        for row in rows:
             if not await _reclaim(db, run["id"], token):
                 return moved, left, 0
             outcome = await _move_row(db, run, collection, row["_id"], query, fields, user)
