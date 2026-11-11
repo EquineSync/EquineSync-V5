@@ -255,6 +255,17 @@ def test_the_accounting_export_carries_the_original_only_when_something_was_corr
         {"transaction_type": "Expense", "currency": "USD", "amount_cents": 2500 + 3000}]
 
 
+@pytest.mark.parametrize("raw", ["1e999999", "-1e999999"])
+def test_an_absurd_original_amount_reads_unavailable_and_breaks_nothing(client, barn, on, raw):
+    db, people = barn
+    record_id = f"exp_{uuid.uuid4().hex}"
+    db.expenses.insert_one({"id": record_id, "barn_id": BARN, "data": dict(EXPENSE), "created_at": _iso(),
+                            "original": {"amount": raw, "currency": "USD"}, "corrections": [{}], "correction_count": 1})
+    assert _report_row(client, people["manager"], record_id)["original_amount_cents"] is None
+    assert client.get("/api/reports/backlog-dashboard", headers=people["manager"]).status_code == 200
+    assert client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={}).status_code == 200
+
+
 def test_an_unreadable_original_amount_is_unavailable_never_zero(client, barn, on):
     db, people = barn
     record_id = f"exp_{uuid.uuid4().hex}"

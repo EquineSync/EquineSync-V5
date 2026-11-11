@@ -35,7 +35,7 @@ evidence that someone reported it, not proof of bank settlement.
 """
 from __future__ import annotations
 
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal
 from typing import Any, Dict, Optional
 
 from fastapi import HTTPException
@@ -109,7 +109,7 @@ def original_amount_cents(record: Dict[str, Any]) -> Optional[int]:
         return None
     try:
         cents = Decimal(str(raw)) * 100
-    except (InvalidOperation, ValueError):
+    except (ArithmeticError, ValueError):   # every decimal error (InvalidOperation, Overflow, ...) reads as unavailable
         return None
     if not cents.is_finite() or cents != cents.to_integral_value():
         return None
