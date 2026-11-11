@@ -61,6 +61,8 @@ LEDGER_PAID = "paid"
 COMP_PROVIDER = "comped"   # core.comped_plans.PROVIDER (not imported: that module reaches core.tenancy)
 SIGNUP_DETAIL = {"code": "plan_required",
                  "message": "Choose an owner plan to create your account. The free plan is for owners a barn invites."}
+# Stripe keeps a subscription past_due for weeks after a failed charge, the trial's first charge included, so past_due
+# counts as paid only for a workspace that was once charged.
 
 
 def disabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -84,11 +86,12 @@ def applies_to(user: Optional[Dict[str, Any]]) -> bool:
     return not is_limited_trial_account(user)
 
 
-def refuses_free_signup(role: Optional[str], tier: Optional[str], enrollment_path: Optional[str]) -> bool:
-    """A public sign-up naming a free plan for a horse owner (ruling (b)); a limited trial keeps its free plan."""
+def refuses_signup_tier(role: Optional[str], tier: Optional[str], enrollment_path: Optional[str]) -> bool:
+    """A public horse-owner sign-up naming any plan but a gated owner plan: "free" (ruling (b)), or another role's or a
+    legacy tier, which this gate would not cover. A limited trial keeps its own plan."""
     if disabled() or (role or "").strip().lower() != "horse_owner":
         return False
-    if (tier or "").strip().lower() not in FREE_PLANS:
+    if (tier or "").strip().lower() in GATED_PLANS:
         return False
     return not is_limited_trial_path(enrollment_path, "horse_owner")
 
@@ -103,15 +106,16 @@ def default_signup_tier(role: Optional[str], enrollment_path: Optional[str]) -> 
     return DEFAULT_OWNER_PLAN
 
 
-async def _in_force(db, workspace_id: str) -> bool:
+async def _in_force_status(db, workspace_id: str) -> Optional[str]:
+    """The status of the workspace's subscription when it is in force on a paid plan, else None."""
     barn = await db.barns.find_one({"id": workspace_id}, {"_id": 0, "subscription_id": 1})
     sub_id = (barn or {}).get("subscription_id")
     if not sub_id:
-        return False
+        return None
     sub = await db.subscriptions.find_one({"id": sub_id}, {"_id": 0, "status": 1, "plan_tier_code": 1})
-    if not is_active(sub):
-        return False
-    return (sub.get("plan_tier_code") or "").strip().lower() not in FREE_PLANS
+    if not is_active(sub) or (sub.get("plan_tier_code") or "").strip().lower() in FREE_PLANS:
+        return None
+    return (sub.get("status") or "").strip().lower()
 
 
 async def _ever_paid(db, workspace_id: str) -> bool:
@@ -130,7 +134,10 @@ async def has_paid(db, user: Dict[str, Any]) -> bool:
     """The workspace has a paid plan in force, or money was once collected for one. A subscription in force with no plan
     recorded counts as paid, so a paying customer is never refused over a missing field."""
     workspace_id = personal_workspace_id(user)
-    return await _in_force(db, workspace_id) or await _ever_paid(db, workspace_id)
+    status = await _in_force_status(db, workspace_id)
+    if status and status != "past_due":
+        return True
+    return await _ever_paid(db, workspace_id)
 
 
 async def payment_required(db, user: Optional[Dict[str, Any]]) -> bool:

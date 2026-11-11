@@ -127,7 +127,10 @@ def _money(db, user, evidence):
 @pytest.mark.parametrize("status,plan,pointer,evidence,allowed", [
     ("trialing", "individual_owner", True, None, True),      # Stripe's 14-day trial, card collected
     ("active", "individual_owner", True, None, True),
-    ("past_due", "private_owner_plus", True, None, True),    # a paying customer behind: dunning's business
+    ("past_due", "private_owner_plus", True, "ledger", True),   # a paying customer behind: dunning's business
+    # Stripe keeps a subscription past_due for weeks after the trial's first charge fails: never charged, so refused.
+    ("past_due", "individual_owner", True, None, False),
+    ("past_due", "individual_owner", True, "zero_payment", False),
     ("active", "free", True, None, False),                   # "free" is never a self-serve choice
     ("incomplete", "individual_owner", True, None, False),   # the first payment never went through
     # Ended: the webhooks clear the pointer. Only money once collected (or a comp) sends them to dunning.
@@ -140,7 +143,7 @@ def _money(db, user, evidence):
     # Lead's decision, 10 Nov 2026: a fully discounted first invoice collected no money, so it is not "paid once";
     # once that subscription lapses the owner chooses a plan again rather than reaching dunning.
     ("canceled", "individual_owner", False, "promo_100", False),
-], ids=["trialing", "active", "past_due", "free", "incomplete", "canceled_after_paying", "unpaid_paid_before_ledger",
+], ids=["trialing", "active", "past_due_after_paying", "past_due_never_charged", "past_due_zero_payment", "free", "incomplete", "canceled_after_paying", "unpaid_paid_before_ledger",
         "comp_ended", "trial_canceled_unpaid", "trial_card_failed", "incomplete_expired", "promo_100_then_lapsed"])
 def test_paid_is_read_from_the_subscription(client, isolated_app_database, monkeypatch, status, plan, pointer,
                                             evidence, allowed):
@@ -179,8 +182,11 @@ def test_other_self_serve_accounts_are_not_gated(client, isolated_app_database, 
 
 # --- the ways out of the gate are closed --------------------------------------------------------------------------
 
-@pytest.mark.parametrize("tier", ["free", "service_provider_free"])
+@pytest.mark.parametrize("tier", ["free", "service_provider_free", "owner_rider", "trainer_provider", "barn_facility",
+                                  "starter_barn", "service_provider_premium", "trainer_no_lesson"])
 def test_a_self_serve_owner_cannot_sign_up_on_a_free_plan(client, isolated_app_database, monkeypatch, tier):
+    """Only the gated owner plans: "free" (ruling (b)), and another role's or a legacy tier, which the gate would not
+    cover (the legacy ones also carried a 7-day trial with no card)."""
     monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
     r = _signup_response(client, tier=tier)
     assert r.status_code == 422 and r.json()["detail"]["code"] == "plan_required", r.text
@@ -188,12 +194,14 @@ def test_a_self_serve_owner_cannot_sign_up_on_a_free_plan(client, isolated_app_d
 
 def test_the_free_plan_refusal_spares_limited_trials_and_other_roles_and_turns_off(monkeypatch):
     monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
-    assert gate.refuses_free_signup("horse_owner", "free", None) is True
-    assert gate.refuses_free_signup("horse_owner", "individual_owner", None) is False
-    assert gate.refuses_free_signup("horse_owner", "free", "limited_trial_prospective_owner") is False
-    assert gate.refuses_free_signup("service_provider", "service_provider_free", None) is False
+    assert gate.refuses_signup_tier("horse_owner", "free", None) is True
+    assert gate.refuses_signup_tier("horse_owner", "owner_rider", None) is True
+    assert gate.refuses_signup_tier("horse_owner", "individual_owner", None) is False
+    assert gate.refuses_signup_tier("horse_owner", "private_owner_plus", None) is False
+    assert gate.refuses_signup_tier("horse_owner", "free", "limited_trial_prospective_owner") is False
+    assert gate.refuses_signup_tier("service_provider", "service_provider_free", None) is False
     monkeypatch.setenv(gate.DISABLE_ENV, "1")
-    assert gate.refuses_free_signup("horse_owner", "free", None) is False
+    assert gate.refuses_signup_tier("horse_owner", "free", None) is False
 
 
 def test_the_off_switch_allows_a_free_plan_sign_up(client, isolated_app_database, monkeypatch):
@@ -273,3 +281,16 @@ def test_a_limited_trial_keeps_the_free_default(monkeypatch):
     assert gate.default_signup_tier("horse_owner", None) == gate.DEFAULT_OWNER_PLAN
     assert gate.default_signup_tier("horse_owner", "limited_trial_prospective_owner") == "free"
     assert gate.default_signup_tier("trainer", None) == "free"
+
+
+def test_checkout_stays_open_but_never_finalizes_free_for_a_gated_owner(client, isolated_app_database, monkeypatch):
+    """Paying is reachable; "free" is refused there too, and nothing is written (it would spend the 14-day trial)."""
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    user, headers = _signup(client)
+    body = {"billing_cycle": "monthly", "origin_url": "http://localhost:3000"}
+    paid = client.post("/api/subscriptions/checkout", headers=headers, json={**body, "plan_tier_code": "individual_owner"})
+    assert paid.status_code != 402, paid.text   # Stripe is not configured here; the gate never answers
+    free = client.post("/api/subscriptions/checkout", headers=headers, json={**body, "plan_tier_code": "free"})
+    assert free.status_code == 422 and free.json()["detail"]["code"] == "plan_required", free.text
+    assert isolated_app_database.subscriptions.count_documents({"barn_id": personal_workspace_id(user)}) == 0
+    assert client.get("/api/auth/me", headers=headers).json()["payment_required"] is True

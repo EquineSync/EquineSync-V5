@@ -613,6 +613,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # finalizes on their own workspace, never the facility's
         # (core.billing_workspace).
         if tier in LOCAL_FREE_TIERS:
+            # Lead's ruling, 10 Nov 2026: "free" is never a self-serve horse owner's choice (core/paywall_gate.py).
+            # Finalizing it would also spend the 14-day trial (prior_sub_count below counts every row).
+            from core import paywall_gate
+            if paywall_gate.applies_to(user):
+                raise HTTPException(422, paywall_gate.SIGNUP_DETAIL)
             barn = await _resolve_or_create_barn(db, user, tier=tier)
             await _require_may_bill(db, user, barn)
             current = await db.subscriptions.find_one({"id": barn.get("subscription_id")}, {"_id": 0}) if barn.get("subscription_id") else None
