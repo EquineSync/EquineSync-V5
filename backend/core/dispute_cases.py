@@ -510,12 +510,14 @@ _OWN_QUERY = {"kind": {"$ne": "chargeback"}, "$or": [{"source": {"$in": list(OWN
 
 # What an owner who is not the invoice's own owner reads of a case (C98 co-owner view, lead 11 Nov 2026): that it
 # exists, its status, kind (the reason category), amounts and outcome; never the payer's own words or attachments
-# (summary, evidence notes and links, answers, responses, events, the outcome's explanation). Someone who raised
+# (summary, evidence notes and links, answers, responses, events, the outcome's explanation, a correction's note and
+# the payer's reason for rejecting it, and every person's id). Someone who raised
 # it, pays it now, answers it, or is the invoice's owner reads the whole case, as before.
 SHARED_OWNER_FIELDS = ("id", "kind", "status", "version", "source", "barn_id", "horse_id", "invoice_id", "visit_id",
-                       "respondent_name", "disputed_amount", "protective_hold", "treatment", "created_at", "closed_at")
+                       "respondent_name", "disputed_amount", "protective_hold", "created_at", "closed_at")
 SHARED_OWNER_LINE_FIELDS = ("index", "description", "line_amount", "disputed_amount")
 SHARED_OWNER_OUTCOME_FIELDS = ("state", "resolution", "obligation_treatment", "amount", "at")
+SHARED_OWNER_TREATMENT_FIELDS = ("state", "kind", "confirmed_at")   # never the correction notes or their history
 
 
 def for_reader(row: Dict[str, Any], party: Optional[str], uid: Optional[str]) -> Dict[str, Any]:
@@ -529,6 +531,9 @@ def for_reader(row: Dict[str, Any], party: Optional[str], uid: Optional[str]) ->
     outcome = row.get("outcome")
     out["outcome"] = {k: outcome[k] for k in SHARED_OWNER_OUTCOME_FIELDS if k in outcome} \
         if isinstance(outcome, dict) else None
+    treatment = row.get("treatment")
+    out["treatment"] = {k: treatment[k] for k in SHARED_OWNER_TREATMENT_FIELDS if k in treatment} \
+        if isinstance(treatment, dict) else None
     out["details_withheld"] = True
     return out
 

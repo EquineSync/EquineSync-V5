@@ -154,8 +154,18 @@ def test_switching_the_designation_off_hands_the_case_to_the_owner(client, isola
 
 
 CO_OWNER = "dc-co-owner"
-PRIVATE = ("summary", "evidence", "links", "events", "responses", "information_requests", "opened_by",
-           "outcome_history", "remedies", "invoice_owner_id")
+SHARED = {"id", "kind", "status", "version", "source", "barn_id", "horse_id", "invoice_id", "visit_id",
+          "respondent_name", "disputed_amount", "protective_hold", "created_at", "closed_at",
+          "lines", "outcome", "treatment", "details_withheld"}
+
+
+def _only_shared(case):
+    """The shared view's exact keys (an allowlist), so a new private field can't pass unnoticed."""
+    assert set(case) <= SHARED, sorted(set(case) - SHARED)
+    for line in case["lines"]:
+        assert set(line) <= {"index", "description", "line_amount", "disputed_amount"}, line
+    assert set(case["outcome"] or {}) <= {"state", "resolution", "obligation_treatment", "amount", "at"}
+    assert set(case["treatment"] or {}) <= {"state", "kind", "confirmed_at"}
 
 
 def _co_owner(db, monkeypatch, *, on=True):
@@ -187,10 +197,11 @@ def test_a_co_owner_reads_that_a_dispute_exists_without_the_payers_words(client,
     case = seen.json()
     assert case["details_withheld"] is True and case["kind"] == "invoice_dispute" and case["status"]
     assert case["disputed_amount"] == 30 and [line["index"] for line in case["lines"]] == [1]
-    assert not set(PRIVATE) & set(case), sorted(set(PRIVATE) & set(case))
+    _only_shared(case)
     assert "charged twice" not in seen.text and "account number" not in seen.text
     listed = [c for c in client.get("/api/disputes", headers=co).json()["items"] if c["id"] == cid]
-    assert len(listed) == 1 and listed[0]["details_withheld"] is True and "evidence" not in listed[0]
+    assert len(listed) == 1 and listed[0]["details_withheld"] is True
+    _only_shared(listed[0])
     acted = client.post(f"/api/disputes/{cid}/evidence", headers=co, json={"note": "Me too"})
     assert acted.status_code == 403, acted.text   # reads, acts on nothing
     for who in (OWNER, OTHER_OWNER, VET):   # the invoice's owner, the payer who raised it, the provider: the whole case
@@ -234,3 +245,26 @@ def test_a_co_owner_reads_the_outcome_without_its_explanation(client, isolated_a
     assert outcome["resolution"] == "partial" and outcome["obligation_treatment"] == "refund" and outcome["amount"] == 15
     assert "summary" not in outcome and "by" not in outcome   # the explanation can quote the payer's evidence
     assert client.get(f"/api/disputes/{cid}", headers=h(OWNER)).json()["outcome"]["summary"] == PARTIAL["summary"]
+
+
+def test_a_co_owner_reads_a_rejected_correction_without_its_notes_or_ids(client, isolated_app_database, both,
+                                                                       monkeypatch):
+    from tests.test_dispute_cases import PARTIAL, to_review
+    db = seed(isolated_app_database)
+    designate(client, db)
+    co = _co_owner(db, monkeypatch)
+    cid = open_case(client, uid=OTHER_OWNER).json()["id"]
+    to_review(client, cid)
+    assert step(client, VET, cid, "outcome", dict(PARTIAL, obligation_treatment="credit")).status_code == 200
+    assert step(client, OTHER_OWNER, cid, "outcome/accept").status_code == 200
+    assert step(client, VET, cid, "correction", {"note": "Credit noted against your card ending 4242"}).status_code == 200
+    rejected = step(client, OTHER_OWNER, cid, "correction/reject", {"text": "My bank statement shows nothing"})
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["treatment"]["history"][0]["reason"] == "My bank statement shows nothing"
+    seen = client.get(f"/api/disputes/{cid}", headers=co)
+    assert seen.status_code == 200 and seen.json()["treatment"] == {"state": "awaiting_correction", "kind": "credit"}
+    _only_shared(seen.json())
+    listed = client.get("/api/disputes", headers=co)
+    for text in (seen.text, listed.text):
+        for private in ("bank statement", "ending 4242", OTHER_OWNER, VET):
+            assert private not in text, private
