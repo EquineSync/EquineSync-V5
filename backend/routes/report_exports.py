@@ -24,8 +24,12 @@ module keys, the format, and the row count; never the rows.
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
+import json
 import uuid
 from typing import Any, Dict, List, Optional
+
+from pymongo.errors import DuplicateKeyError
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
@@ -261,10 +265,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
     def _source_readable(user, capability):
         return can(user, capability) and (capability != "financial:read" or financial_read_allowed(user))
 
-    def _family_specs(family, user):
+    def _family(family):
         fam = rx.FAMILIES.get((family or "").strip().lower())
         if not fam:
             raise HTTPException(404, f"Unknown report family; choose one of: {', '.join(rx.FAMILY_KEYS)}")
+        return fam
+
+    def _family_specs(family, user):
+        return _specs(_family(family), user)
+
+    def _specs(fam, user):
         specs = []; skipped = []
         for source in fam.sources:
             if not _source_readable(user, source.read_capability):
@@ -308,14 +318,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def export_report_family(family: str, body: FamilyExportIn, request: Request,
                                    user=Depends(get_current_user)):
         require_permission(user, REPORTING_READ)
+        fam = _family(family)
         fmt = _normalise_format(body.format, allow_manifest=True)
-        fam, specs, skipped = _family_specs(family, user)
+        fam, specs, skipped = _specs(fam, user)
         defn = zone = None
         if rs.requested(body):
             if not rs.enabled():
                 raise HTTPException(422, "Report periods, views and columns are not available yet.")
             zone = await barn_zone(db, user.get("barn_id") or DEFAULT_BARN_ID)
-            defn = rs.definition(body, specs, zone, _now(), [x.key for x in fam.sources])
+            defn = rs.definition(body, specs, zone, _now(), [{"key": x.key, "collection": x.collection, "columns": x.preferred_columns} for x in fam.sources])
         return await _release(body, request, user, specs, kind="family", fmt=fmt,
             name=body.name or f"{fam.label} report", description=fam.description,
             family=fam.key, skipped=skipped, defn=defn, zone=zone)
@@ -332,7 +343,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         require_permission(user, REPORTING_READ)
         fam, specs, skipped = _family_specs(family, user)
         zone = await barn_zone(db, user.get("barn_id") or DEFAULT_BARN_ID)
-        defn = rs.definition(body, specs, zone, _now(), [x.key for x in fam.sources])
+        defn = rs.definition(body, specs, zone, _now(), [{"key": x.key, "collection": x.collection, "columns": x.preferred_columns} for x in fam.sources])
         return await _release(body, request, user, specs, kind="family", fmt="preview",
             name=f"{fam.label} report", description=fam.description,
             family=fam.key, skipped=skipped, defn=defn, zone=zone)
@@ -373,17 +384,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
         name = rs.clean_name(body.name)
         fam, specs, _ = _family_specs(body.family, user)
         barn_id = user.get("barn_id") or DEFAULT_BARN_ID
-        rs.definition(body, specs, await barn_zone(db, barn_id), _now(), [x.key for x in fam.sources])  # refuse what this family cannot do
+        rs.definition(body, specs, await barn_zone(db, barn_id), _now(), [{"key": x.key, "collection": x.collection, "columns": x.preferred_columns} for x in fam.sources])  # refuse what this family cannot do
         mine = {"barn_id": barn_id, "owner_user_id": user.get("id")}
+        stored = rs.stored_definition(fam.key, body)
         if await db.report_settings.count_documents(mine) >= rs.SETTINGS_PER_PERSON:
             raise HTTPException(409, f"You can keep up to {rs.SETTINGS_PER_PERSON} report settings. Delete one first.")
-        if await db.report_settings.find_one({**mine, "name_key": name.lower()}, {"_id": 0, "id": 1}):
-            raise HTTPException(409, "You already have a report setting with that name.")
         stamp = _now().isoformat()
         doc = {"id": f"rset_{uuid.uuid4().hex[:24]}", **mine, "name": name, "name_key": name.lower(),
-               "definition": rs.stored_definition(fam.key, body), "created_at": stamp, "updated_at": stamp}
-        await db.report_settings.insert_one(dict(doc))
-        return _public_setting(doc, user)
+               "definition": stored, "created_at": stamp, "updated_at": stamp}
+        # One name per person per barn, held by the store itself: a double submit cannot make two.
+        key = json.dumps([barn_id, user.get("id"), name.lower()])
+        try:
+            await db.report_settings.insert_one({"_id": hashlib.sha256(key.encode()).hexdigest(), **doc})
+        except DuplicateKeyError:
+            raise HTTPException(409, "You already have a report setting with that name.") from None
+        await audit.record(action="report_setting.saved", user=user, resource_type="report_setting",
+                           resource_id=doc["id"], metadata={"family": fam.key, "view": stored["view"],
+                                                            "period": stored["period"].get("kind")})
+        return JSONResponse(content=_public_setting(doc, user), headers=dict(rx.NO_STORE))
 
     @router.delete(
         "/reports/settings/{setting_id}",
@@ -396,6 +414,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                                                       "barn_id": user.get("barn_id") or DEFAULT_BARN_ID})
         if not getattr(result, "deleted_count", 0):
             raise HTTPException(404, "Report setting not found.")
+        await audit.record(action="report_setting.deleted", user=user, resource_type="report_setting",
+                           resource_id=setting_id, metadata={})
         return {"ok": True, "id": setting_id}
 
     @router.post(
