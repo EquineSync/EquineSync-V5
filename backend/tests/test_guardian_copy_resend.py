@@ -183,3 +183,30 @@ def test_the_rest_is_never_sent_with_a_different_text(on_mongo, ds):
         assert len(ds.created) == 1
         assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 1}
     on_mongo(scenario)
+
+
+def test_a_retry_that_sends_one_missing_copy_is_a_send_even_if_another_still_cannot_go(on_mongo, ds):
+    from test_docusign_sending import BARN, user
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.insert_one(user("gran", email=""))
+        await db.guardian_links.insert_one({"id": "gl-gran", "barn_id": BARN, "student_profile_id": "sp-teen",
+                                            "guardian_user_id": "gran", "status": "active", "version": 1,
+                                            "authority_scopes": ["DOCUMENT_SIGNATURE"]})
+        await db.guardian_workflow_consents.insert_one({
+            "id": "c-gran", "barn_id": BARN, "student_profile_id": "sp-teen", "guardian_user_id": "gran",
+            "workflow": "document_signature", "scope_reference": "document_template:tpl-1:v1",
+            "policy_version": "boarding_facility_services_agreement-v1", "status": "granted", "version": 1})
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        first = await send(api)
+        assert first.status_code == 200 and first.json()["docusign_send"]["guardian_copies_sent"] == 1
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})   # gran still has none
+        r = await send(api)
+        assert r.status_code == 200, r.text
+        assert r.json()["docusign_send"]["guardian_copies_sent"] == 2
+        assert r.json()["docusign_send"]["guardian_copies_not_sent"] == 1
+        assert len(ds.created) == 2
+        assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians"}) == 2
+        assert (await listed(db))["guardian_copies"] == {"sent": 2, "not_sent": 1}
+    on_mongo(scenario)
