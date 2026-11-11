@@ -41,7 +41,9 @@ TRAINER = {"id": "trainer-1", "role": "trainer", "barn_id": "barn-1", "email": "
 OTHER_TRAINER = {"id": "trainer-2", "role": "trainer", "barn_id": "barn-1", "email": "t2@x.test"}
 MANAGER = {"id": "mgr-1", "role": "barn_manager", "barn_id": "barn-1", "email": "m@x.test", "full_name": "Mo"}
 LESSEE = {"id": "lessee-1", "role": "horse_owner", "barn_id": "barn-1", "email": "lee@x.test", "full_name": "Lee"}
-RIDER = {"id": "rider-1", "role": "rider", "barn_id": "barn-1", "email": "r@x.test", "full_name": "Ria"}
+# An adult rider: an unknown-age rider gets notices only through guardians (FF-04-R008, FF-07-R008).
+RIDER = {"id": "rider-1", "role": "rider", "barn_id": "barn-1", "email": "r@x.test", "full_name": "Ria",
+         "minor_status": "adult"}
 GROOM = {"id": "groom-1", "role": "groom", "barn_id": "barn-1", "email": "g@x.test"}
 FAR_OWNER = {"id": "far-1", "role": "horse_owner", "barn_id": "barn-2", "email": "far@x.test"}
 BELLA = {"id": "h-bella", "barn_id": "barn-1", "name": "Bella", "primary_owner_id": "owner-1",
@@ -178,18 +180,17 @@ def test_pending_email_grant_activates_when_the_account_joins_the_barn(_quiet_au
     assert asyncio.run(lg.activate_pending_grants(db, joined)) == 0  # nothing pending now
 
 
-def test_signup_and_invite_acceptance_call_the_activation_hook():
+def test_verification_and_invite_acceptance_call_the_activation_hook():
     auth = (BACKEND / "routes" / "auth.py").read_text(encoding="utf-8")
     invites = (BACKEND / "routes" / "invites.py").read_text(encoding="utf-8")
-    # Both self-serve sign-ups (public register into the primary barn, and the
-    # marketplace sign-up) activate pending grants right after the user row
-    # exists and before the verification email goes out.
-    hook = "await db.users.insert_one(user)\n        # FD-08"
-    assert auth.count(hook) == 2 and auth.count("await leasee_grants.activate_pending_grants(db, user)") == 2
-    for start in [m.start() for m in re.finditer(re.escape(hook), auth)]:
-        assert auth.index("await leasee_grants.activate_pending_grants(db, user)", start) \
-            < auth.index("_send_verification_email(user, raw_verify", start)
-    assert 'await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn})' in invites
+    # Lead, 9 Nov 2026: a signup alone doesn't prove the inbox, so neither self-serve signup activates anything
+    # addressed to its email. Verifying the email does, and so does accepting an emailed invite.
+    verify = auth.index('@router.post("/auth/verify-email")')
+    assert auth.count("await leasee_grants.activate_pending_grants(db, u)") == 1
+    assert auth.index("await leasee_grants.activate_pending_grants(db, u)") > verify
+    assert "leasee_grants.activate_pending_grants(db, user)" not in auth
+    assert ('await leasee_grants.activate_pending_grants(db, {**accepted_user, "barn_id": invite_barn}, via_invite=True)'
+            in invites)
 
 
 # ---------------------------------------------------------------------------

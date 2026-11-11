@@ -159,7 +159,7 @@ def purchase_money(purchase: dict) -> dict:
     return {"paid_cents": int(paid), "fee_cents": fee, "proceeds_cents": int(proceeds)}
 
 
-def refund_plan(purchase: dict, credits_to_refund: int) -> dict:
+def refund_plan(purchase: dict, credits_to_refund: int, *, source: str = "remaining") -> dict:
     """Option C. A package refunded in full with no Credit consumed returns the
     Platform Service Fee in full; once any Credit has been consumed (or the
     refund is partial) the fee is retained and only the trainer's proceeds
@@ -168,15 +168,31 @@ def refund_plan(purchase: dict, credits_to_refund: int) -> dict:
     total = int(purchase.get("lesson_credits_total") or 0)
     remaining = int(purchase.get("lesson_credits_remaining") or 0)
     already_refunded_credits = int(purchase.get("refunded_credits") or 0)
-    consumed = total - remaining - already_refunded_credits
+    # Credits taken out at expiry (FF-14-R006) were neither used nor refunded
+    # here: they never count as consumed, and they are not in `remaining`, so
+    # they can never be refunded through this plan.
+    expired_out = int(purchase.get("forfeited_credits") or 0) + int(purchase.get("refund_due_credits") or 0)
+    consumed = total - remaining - already_refunded_credits - expired_out
     credits_to_refund = int(credits_to_refund)
-    if total <= 0 or remaining <= 0:
+    # `source="refund_due"` refunds credits held at expiry (the trainer confirming a
+    # refund due as cash); they come from refund_due_credits, never from `remaining`.
+    pool = int(purchase.get("refund_due_credits") or 0) if source == "refund_due" else remaining
+    if total <= 0 or pool <= 0:
         raise ValueError("nothing left to refund on this purchase")
-    if credits_to_refund < 1 or credits_to_refund > remaining:
-        raise ValueError(f"credits to refund must be between 1 and {remaining}")
+    if credits_to_refund < 1 or credits_to_refund > pool:
+        raise ValueError(f"credits to refund must be between 1 and {pool}")
     money = purchase_money(purchase)
     already_refunded_cents = int(purchase.get("refunded_amount_cents") or 0)
-    full_unused = consumed == 0 and already_refunded_credits == 0 and credits_to_refund == remaining
+    if source == "refund_due":
+        # Option C: the fee comes back only when the whole package expired unused and
+        # every credit the buyer paid for is refunded now.
+        full_unused = (consumed == 0 and already_refunded_credits == 0 and remaining == 0
+                       and int(purchase.get("forfeited_credits") or 0) == 0 and credits_to_refund == total)
+    else:
+        # A package with credits taken out at expiry is never "full unused": the fee
+        # is refunded only when every credit the buyer paid for comes back (Option C).
+        full_unused = (consumed == 0 and already_refunded_credits == 0 and expired_out == 0
+                       and credits_to_refund == remaining)
     if full_unused:
         proceeds_refunded = money["proceeds_cents"]
         fee_refunded = money["fee_cents"]
@@ -200,7 +216,8 @@ def refund_plan(purchase: dict, credits_to_refund: int) -> dict:
         "paid_cents": money["paid_cents"],
         "fee_cents": money["fee_cents"],
         "proceeds_cents": money["proceeds_cents"],
-        "credits_remaining_after": remaining - credits_to_refund,
+        "credits_remaining_after": remaining if source == "refund_due" else remaining - credits_to_refund,
+        "source": source,
     }
 
 

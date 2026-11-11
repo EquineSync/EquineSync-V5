@@ -1,6 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
+import BarnZoneMissing from "./BarnZoneMissing";
 import { toast } from "sonner";
 import { api, money } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import useFinanceEditor from "../hooks/useFinanceEditor";
 import FinanceRecovery from "./FinanceRecovery";
 import { Card, StatusPill } from "./Primitives";
@@ -35,7 +37,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const load = useCallback(async () => {
     const current = capture();
     try {
-      const results = await Promise.all(["/recurring-charges", "/invoices/payers", "/horses", "/billing/settings", "/billing/catalog"].map(path => api.get(path, requestConfig)));
+      const results = await Promise.all(["/recurring-charges", "/invoices/payers", "/horses", "/billing/settings", "/billing/catalog"].map(path => api.get(path, path === "/horses" ? withMergedHorses(requestConfig) : requestConfig)));
       if (!current()) return;
       setCharges(Array.isArray(results[0].data) ? results[0].data : []);
       setPayers(Array.isArray(results[1].data) ? results[1].data : []);
@@ -51,7 +53,8 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   const payerKey = (p) => p.payer_assignment_id || p.id;
   const selectedPayer = payers.find((p) => payerKey(p) === (form.payer_key || form.owner_id));
   const monthly = catalog.filter((c) => c.billing_kind === "recurring");
-  const ownerHorses = horses.filter((h) => selectedPayer?.payer_assignment_id ? h.id === selectedPayer.horse_id : form.owner_id && h.owner_id === form.owner_id);
+  const liveHorses = horses.filter((h) => h.lifecycle_state !== "merged");   // a merged horse is named on its charges, never offered
+  const ownerHorses = liveHorses.filter((h) => selectedPayer?.payer_assignment_id ? h.id === selectedPayer.horse_id : form.owner_id && h.owner_id === form.owner_id);
   const names = useMemo(() => ({
     owner: Object.fromEntries(payers.map((p) => [p.id, p.full_name])),
     horse: Object.fromEntries(horses.map((h) => [h.id, h.name])),
@@ -94,7 +97,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   // Board level moves (approved 27 Sep 2026): preview the single proration
   // line first, then record. The server refuses a future date.
   const boardLevels = catalog.filter((c) => c.category === "board");
-  const billableHorses = horses.filter((h) => h.owner_id);
+  const billableHorses = liveHorses.filter((h) => h.owner_id);
   const moveBody = () => ({ horse_id: move.horse_id, to_catalog_item_id: move.to_catalog_item_id, effective_date: move.effective_date || todayIso() });
   const previewMove = async () => {
     if (!move.horse_id || !move.to_catalog_item_id) { toast.error("Choose a horse and the board level it moved to."); return; }
@@ -133,7 +136,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
   };
 
   const input = "w-full bg-equine-soft border border-equine-hairline rounded-lg px-3 py-2.5 text-equine-ink outline-none text-[14px] min-h-[44px]";
-  const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkSoft mb-1 block";
+  const label = "text-[10.5px] uppercase tracking-[0.22em] text-equine-inkMuted mb-1 block";
   if (editor.locked) return <p>Protected monthly billing inputs are locked. Reopen after signing in.</p>;
   return (
     <Card className="mb-8" data-testid="barn-recurring">
@@ -148,11 +151,12 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
         </div>
       </div>
       <div className="text-[12.5px] text-equine-inkMuted mb-4">Each charge bills its catalogue items at their current price. Generating twice in a month creates nothing new.</div>
+      {settings?.zone_missing && <BarnZoneMissing />}
       {settings && (
         <label className="flex items-start gap-2 text-[13px] text-equine-ink mb-4 cursor-pointer" data-testid="recurring-auto">
           <input type="checkbox" className="mt-1" checked={!!settings.auto_generate_monthly} onChange={(e) => setAuto(e.target.checked)} data-testid="recurring-auto-toggle" />
           <span>Generate and send automatically on each charge&apos;s bill day
-            <span className="block text-[12px] text-equine-inkSoft">{settings.last_auto_run ? `Last automatic run ${String(settings.last_auto_run.at).slice(0, 10)}: ${settings.last_auto_run.generated_count} generated for ${settings.last_auto_run.period}` : "Off unless ticked. Owners are notified as each invoice is generated."}</span>
+            <span className="block text-[12px] text-equine-inkMuted">{settings.last_auto_run ? `Last automatic run ${String(settings.last_auto_run.at).slice(0, 10)}: ${settings.last_auto_run.generated_count} generated for ${settings.last_auto_run.period}` : "Off unless ticked. Owners are notified as each invoice is generated."}</span>
           </span>
         </label>
       )}
@@ -169,7 +173,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
               <option value="">Board level…</option>
               {boardLevels.map((c) => <option key={c.id} value={c.id}>{c.description} · {money(c.unit_amount)}</option>)}
             </select>
-            {boardLevels.length === 0 && <div className="text-[12px] text-equine-inkSoft mt-1">Mark a Monthly item as a board level under Services &amp; prices first.</div>}</div>
+            {boardLevels.length === 0 && <div className="text-[12px] text-equine-inkMuted mt-1">Mark a Monthly item as a board level under Services &amp; prices first.</div>}</div>
           <div><span className={label}>Moved on</span>
             <input type="date" max={todayIso()} value={move.effective_date} onChange={(e) => { setMove({ ...move, effective_date: e.target.value }); setMovePreview(null); }} className={input} aria-label="Move date" data-testid="board-move-date" /></div>
           <div className="flex items-end gap-2">
@@ -197,7 +201,7 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
               {ownerHorses.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </select></div>
           <div className="md:col-span-4"><span className={label}>Monthly items</span>
-            {monthly.length === 0 && <div className="text-[12.5px] text-equine-inkSoft">Add a Monthly item under Services &amp; prices first.</div>}
+            {monthly.length === 0 && <div className="text-[12.5px] text-equine-inkMuted">Add a Monthly item under Services &amp; prices first.</div>}
             <div className="flex flex-wrap gap-x-5 gap-y-2">
               {monthly.map((c) => (
                 <label key={c.id} className="flex items-center gap-2 text-[13.5px] text-equine-ink cursor-pointer">
@@ -213,8 +217,8 @@ export default function BarnRecurringChargesCard({ catalogVersion = 0, onGenerat
         </form>
       )}
 
-      {charges === null && <div className="text-[13px] text-equine-inkSoft py-4">Loading…</div>}
-      {charges !== null && charges.length === 0 && <div className="text-[13px] text-equine-inkSoft py-4" data-testid="recurring-empty">No monthly charges yet.</div>}
+      {charges === null && <div className="text-[13px] text-equine-inkMuted py-4">Loading…</div>}
+      {charges !== null && charges.length === 0 && <div className="text-[13px] text-equine-inkMuted py-4" data-testid="recurring-empty">No monthly charges yet.</div>}
       {(charges || []).map((rc) => {
         const lines = (rc.items || []).map(lineNow);
         const total = lines.reduce((a, l) => a + l.amount, 0);

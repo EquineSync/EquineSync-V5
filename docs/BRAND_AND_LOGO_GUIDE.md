@@ -54,9 +54,27 @@ Visual language combines: elite stable aesthetics, refined modern SaaS design, u
 ### Status Colors
 | Name | Hex | Usage |
 |---|---|---|
-| Success | `#7FA98B` | Muted sage — completed tasks, confirmations, wellness |
-| Warning | `#D7B67A` | Warm warning state — attention-needed, upcoming care, moderate alerts |
-| Critical | `#B46A6A` | Muted oxblood — urgent alerts, health warnings, critical care |
+| Success | `#7FA98B` | Muted sage — completed tasks, confirmations, wellness. Status labels use their own palette below |
+| Warning | `#D7B67A` | Warm warning state — attention-needed, upcoming care, moderate alerts. Status labels use their own palette below |
+| Critical | `#B46A6A` | Muted oxblood — serious states and health warnings. Status labels use their own palette below |
+
+### Status Labels (the jewel ladder)
+Approved by the founder on 7 Nov 2026 as a status palette outside the colours above. Every label is a tinted pill in its own deep ink, and only urgency adds weight: what a person must act on now is the one solid label, and what needs attention soon has a plum edge. The words always carry the meaning; the icon and dots only support them. Only the urgent label has an icon, because the other tones are used for different meanings on different screens.
+
+| Tone | Fill | Words | Mark | Use |
+|---|---|---|---|---|
+| Urgent | `#9E2B3A` (solid) | `#FFFFFF` | Warning triangle | Someone must act now: overdue, missed, vet called |
+| Warning | `#F1ECF8`, edge `#6B4FA0` | `#4A2C82` | Dot | Needs attention: pending, in review, low stock, a behaviour note |
+| Critical | `#FADDE0` | `#8E2233` | Dot | Serious or negative without the urgent fill: expired, declined, stall rest |
+| Success | `#DDF2E7` | `#17603F` | Dot | Done, current or switched on |
+| Info | `#E1E9FB` | `#274690` | Dot | Planned or informational |
+| Brass | `#E2E5F0` | `#2E3550` | Dot | Navy category label |
+| Saddle | `#ECE4F9` | `#5B3A9E` | Dot | Lilac category label, such as lessons |
+| Neutral | `#ECEEF2` | `#4F5664` | Dot | Draft, inactive or unknown |
+
+- The warning tone was amber until 11 Nov 2026, when the founder replaced it with a plum edge so no status label is yellow.
+- Words on every fill read at 6.3:1 or better. The urgent fill and the warning edge each reach 3:1 or better against a card, the tinted panel and Frost White.
+- On a navy panel marked `surface="dark"`, the urgent label gets a 1px Frost White ring. Over a photo marked `surface="photo"`, every label gets that ring.
 
 ### Gradient System
 - **Sidebar:** `#232734 → #2E3550` — sidebar bg, hero panels, premium cards
@@ -65,12 +83,13 @@ Visual language combines: elite stable aesthetics, refined modern SaaS design, u
 
 ## Typography System
 
-**Lora + Source Sans 3** are the two approved families. The four primary treatments are Lora Semibold, Lora, Source Sans 3 Medium and Source Sans 3 Regular.
+**Bodoni Moda + Libre Bodoni + Source Sans 3** are the three approved families (FD-2026-10-31-01, amended for the hero role by FD-2026-11-02-01). The primary treatments are Libre Bodoni Semibold, Source Sans 3 Medium and Source Sans 3 Regular. Bodoni Moda Medium remains approved but is currently assigned to no treatment.
 
 | Treatment | Exact family / weight | Role |
 | --- | --- | --- |
-| Lora Semibold | `Lora` 600, upright | EquineSync wordmark and selected prominent headings |
-| Lora | `Lora` 500; 400 only for spacious display | Major page/section titles at 500; display text normally at least 32px at 400 |
+| Libre Bodoni Semibold | `Libre Bodoni` 600 | Marketing hero headlines, the EquineSync wordmark, prominent headings, major page/section titles and spacious display within the product |
+| Libre Bodoni Italic | `Libre Bodoni` 600, italic | One accent phrase per headline, in Smoky Lilac `#B8AECF`. Dark surfaces only |
+| Bodoni Moda Medium | `Bodoni Moda` 500, upright | Approved, **currently assigned to no treatment** (FD-2026-11-02-01). If reinstated: spacious marketing display at 28px or more, never on the wordmark, operational screens, interface text or email |
 | Source Sans 3 Medium | `Source Sans 3` 500, upright | Entire tagline, navigation, tabs, buttons, labels and short functional headings |
 | Source Sans 3 Regular | `Source Sans 3` 400; 600 for meaningful emphasis | Body copy, instructions, care/task records, forms, tables, reports and operational values |
 
@@ -85,7 +104,7 @@ This decision supersedes Cormorant Garamond/Benjamin and Inter/Manrope options, 
 - **Secondary Logo (Horizontal Compact Lockup):** dashboard nav, mobile headers, footer, small-width interfaces.
 - **Icon Mark (horse symbol only):** app icon, favicon, notifications, watermarks, social, mobile launch screen. → `assets/brand/equinesync-icon.png`
 
-The wordmark uses **Lora 600**, approximately `-0.02em` tracking and 1.2 line height. Compact wordmarks are 24px narrow / 28px desktop. Spacious placements use 32–40px narrow / 48–64px desktop, subject to visual kerning/layout checks. The tagline uses **Source Sans 3 500**, normal tracking (`0em`) and 1.5 line height: at least 14px compact, 18–20px in spacious placements. Keep all three phrases in the same treatment. Never uppercase, italicize, stretch, condense or justify it to the wordmark width.
+The wordmark uses **Libre Bodoni 600**, approximately `-0.02em` tracking and 1.2 line height. Compact wordmarks are 24px narrow / 28px desktop. Spacious placements use 32–40px narrow / 48–64px desktop, subject to visual kerning/layout checks. The tagline uses **Source Sans 3 500**, normal tracking (`0em`) and 1.5 line height: at least 14px compact, 18–20px in spacious placements. Keep all three phrases in the same treatment. Never uppercase, italicize, stretch, condense or justify it to the wordmark width.
 
 In constrained headers, omit the tagline when it cannot fit legibly. Larger placements may wrap between complete phrases. Do not restore the former 8.5–9.5px tagline. Preserve the approved horse mark, tone colors and logo hierarchy; image/SVG logo treatments need an accessible name and editable source for updated wordmark artwork.
 

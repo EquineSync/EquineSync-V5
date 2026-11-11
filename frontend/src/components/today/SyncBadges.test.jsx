@@ -31,3 +31,14 @@ test("an ended session offers Retry now", () => {
   render(<SyncHeaderBadge />);
   fireEvent.click(screen.getByTestId("sync-retry-now")); expect(retryFailed).toHaveBeenCalledTimes(1);
 });
+
+test("a saved item never holds the badge up or adds to its count", () => {
+  const saved = { id: "ok", kind: "incident", state: "synced", syncedAt: new Date().toISOString(), body: {}, meta: {} };
+  feed([saved]);
+  const { unmount } = render(<SyncHeaderBadge />);
+  expect(screen.queryByTestId("sync-header-badge")).not.toBeInTheDocument();
+  unmount();
+  feed([saved, { id: "w", kind: "incident", state: "queued", body: {}, meta: {} }]);
+  render(<SyncHeaderBadge />);
+  expect(screen.getByTestId("sync-header-toggle")).toHaveTextContent("Waiting to sync 1");
+});

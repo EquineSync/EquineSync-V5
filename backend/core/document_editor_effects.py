@@ -46,7 +46,8 @@ async def repair(db,collection,row,key):
             {'$set':step['set'],'$addToSet':{'document_projection_proofs':proof}})
         if not changed.matched_count:raise HTTPException(409,'A document dependency changed; keep this action held.')
     for notification in plan.get('notifications',[]):
-        await db.notifications.update_one({'_id':notification['_id']},{'$setOnInsert':notification},upsert=True)
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {'_id':notification['_id']},{'$setOnInsert':notification},upsert=True)
     changed=await db[collection].update_one({'_id':row['_id'],field(key)+'.state':'pending'},
         {'$set':{**plan.get('final',{}),field(key)+'.state':'complete'}})
     if not changed.matched_count:
@@ -89,10 +90,12 @@ async def request_document(db,user,horse,viewer,body,request_id):
 async def reason_source(db,user,horse,viewer,body,action):
     if not body.reason.strip():raise HTTPException(422,'A reason is required.')
     if action in {'decline','cancel'} and (viewer!=docs.VIEWER_FACILITY or not docs.has_capability(user,'health:write')):raise HTTPException(403,'Barn health staff only.')
+    docs.refuse_minor_owner(viewer)
     if action=='revoke' and (viewer==docs.VIEWER_PROVIDER or (viewer==docs.VIEWER_FACILITY and not docs.has_capability(user,'health:write'))):raise HTTPException(403,'Only the owner or authorized barn staff may revoke this document.')
     collection=docs.REQUESTS_COLLECTION if action=='cancel' else docs.COLLECTION
     row=await db[collection].find_one({'id':body.document_id,'horse_id':horse['id'],'archived_at':{'$exists':False}})
     if not row:raise HTTPException(404,'Document or request unavailable.')
+    if action=='decline':docs.refuse_filer_review(user,row)   # the filer never declines what they filed
     ensure_idle(row)
     allowed={'decline':{docs.STATUS_UPLOADED},'revoke':{docs.STATUS_UPLOADED,docs.STATUS_DECLINED},'cancel':{'open'}}[action]
     if row.get('status') not in allowed:raise HTTPException(409,'This document or request changed; review its current status.')
@@ -106,8 +109,8 @@ async def decide(db,user,horse,viewer,body,action,request_id):
     update={'status':verb,verb+'_at':stamp,verb+'_by_user_id':user['id'],{'decline':'decline_reason','revoke':'revoke_reason','cancel':'cancel_reason'}[action]:body.reason.strip()[:1000]}
     if action!='cancel':
         update[verb+'_by_name']=user.get('full_name')
-        if action=='revoke':update['revoked_by_role']=viewer
-        recipients=await docs.manager_user_ids(db,row['barn_id']) if viewer==docs.VIEWER_OWNER else docs.owner_user_ids(horse)
+        if action=='revoke':update['revoked_by_role']=viewer;update.update(await docs.owner_side_stamp(db,user,horse,viewer,act='revoked'))
+        recipients=await docs.managers_told(db,horse,row['barn_id']) if viewer==docs.VIEWER_OWNER else docs.owner_user_ids(horse)
         if action=='revoke':recipients=[uid for uid in recipients if uid!=user['id']]
         notifications=inbox(recipients,key=key,horse=horse,event_type='document.'+verb,title=f"{row.get('title') or docs.KIND_LABELS.get(row.get('kind'),'Document')} for {horse.get('name')} was {verb}",summary=body.reason.strip()[:240],resource_id=row['id'])
     if action=='decline' and row.get('request_id'):
@@ -136,8 +139,12 @@ async def prepare_attachment(db,user,horse,row,sha256):
         ensure_idle(request)
         steps.append({'collection':docs.REQUESTS_COLLECTION,'before':source_row(request),'set':{'status':'fulfilled','fulfilled_at':stamp,'fulfilled_by_document_id':row['id']}})
         final['request_id']=request['id']
-        recipients=await docs.manager_user_ids(db,row['barn_id'])
+        recipients=await docs.managers_told(db,horse,row['barn_id'])
         notifications=inbox(recipients,key=key,horse=horse,event_type='document.request_fulfilled',title=f"{docs.KIND_LABELS.get(row['kind'],'Document')} received for {horse.get('name')}",summary=f"{user.get('full_name') or 'The owner'} uploaded the document the barn asked for.",resource_id=row['id'])
+    if row.get('uploaded_by_role')==docs.VIEWER_FACILITY:
+        # D-V11 staff filing: the owner is told who filed it, where, and who issued it. Its own key, so an owner who is
+        # also told of the request's fulfilment gets both notices.
+        notifications=notifications+[{**n,'barn_id':horse['barn_id']} for n in inbox(docs.owners_told_of_filing(horse,row),key=key+':owner',horse=horse,event_type=docs.FILED_FOR_OWNER_EVENT,resource_id=row['id'],**docs.filed_for_owner_notice(row,horse))]   # names the barn for an owner whose home is another (#1080)
     plan={'actor_id':user['id'],'state':'pending','result':{'id':row['id'],'status':docs.STATUS_UPLOADED},'steps':steps,'notifications':notifications,'final':final}
     row.setdefault('document_editor_effects',{})[key]=plan
     return row

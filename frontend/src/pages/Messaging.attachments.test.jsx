@@ -24,7 +24,7 @@ test("a reader acknowledges another's message; the sender sees who read theirs",
   expect(screen.queryByTestId("message-ack-m2")).not.toBeInTheDocument();
   expect(screen.getByTestId("message-attachment-a1")).toHaveTextContent("schedule.pdf");
   fireEvent.click(screen.getByTestId("message-ack-m1"));
-  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/m1/read", undefined, expect.objectContaining({ _expectedUser: "me" })));
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/messages/m1/read", { expected_version: 1 }, expect.objectContaining({ _expectedUser: "me" })));
 });
 
 test("sending explicitly attaches the already preserved bytes by stable identity", async () => {

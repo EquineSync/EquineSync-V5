@@ -19,7 +19,7 @@ FORMS = {
     "correction": {"field", "value", "reason", "evidence"},
     "reconcile": {"sourceId", "reason"},
     "passport": {"passport_number", "registry_name", "microchip_number", "issued_by", "document_url", "notes"},
-    "incident": {"level", "note", "resolution", "evKind", "evText"},
+    "incident": {"level", "note", "resolution", "evKind", "evText", "exTaskId", "exReason", "exSubstitute"},
     "stall_start": {"reason", "review_date", "turnout", "hand_walk_minutes", "restrictions_notes"},
     "stall_end": {"endReason", "outcome"},
     "task_evidence": {"files"},
@@ -98,7 +98,15 @@ FORMS["profile"] = set().union(*PROFILE_FIELDS.values())
 FIELDS = {_PREFIX + name: {"form", "baseVersion", "pendingCreate", "acknowledged", "submittedAction"} for name in FORMS}
 FORM_FIELDS = {_PREFIX + name: fields for name, fields in FORMS.items()}
 MANAGERS = {"admin", "barn_manager"}  # parity with horse_ledger mutator gate
-CHECK_ROLES = {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}
+
+
+async def _plan_draft(db, user, horse, name, record) -> bool:
+    """FF-08-R002: someone with turnout plan authority for the horse drafts a plan change, or a profile edit of a
+    section holding plan fields; horse_ledger then accepts only the plan fields from them."""
+    from core import care_plan_authority  # read when used: harnesses stub core modules
+    if name == "profile" and record not in care_plan_authority.PLAN_FIELDS:
+        return False
+    return name in {"profile", "plan_change"} and await care_plan_authority.plan_editor(db, user, horse)
 PROFILE_SECTIONS = {"feeding", "hay_access", "stall_bedding", "turnout", "handling_behavior", "riding_training"}
 
 
@@ -147,7 +155,10 @@ async def authorize(db, user, context):
         return
     if name == "miss":
         require_capability(user, "care:acknowledge_miss")
-        if not await db.care_misses.find_one(barn_filter(user, {"id": subject}), {"id": 1}): deny(status=404)
+        from core.horse_scope import fenced_horse_ids  # FD-27: a removed custodian acknowledges nothing for that horse
+        fenced = await fenced_horse_ids(db, user)
+        if not await db.care_misses.find_one(barn_filter(user, {"id": subject, **({"horse_ids": {"$nin": fenced}} if fenced else {})}),
+                                             {"id": 1}): deny(status=404)
         if record is not None: deny(status=422)
         return
     if name == "emergency":
@@ -156,15 +167,17 @@ async def authorize(db, user, context):
         if viewer != VIEWER_OWNER: deny()
     else:
         horse = await db.horses.find_one(horse_read_filter(user, {"id": subject}), {"_id": 0})
-        if not horse or user.get("id") in (horse.get("removed_custodian_user_ids") or []): deny(status=404)
+        from core.horse_ledger_grants import is_removed_custodian
+        if not horse or is_removed_custodian(user, horse): deny(status=404)
         if name == "transfer":
-            from routes.horse_transfers import _is_owner
-            if not _is_owner(user, horse): deny()
+            from core.leasee_grants import may_write_as_owner  # founder C104: a minor's guardian, as POST /horse-transfers
+            if not await may_write_as_owner(db, user, horse): deny()
         elif name in {"correction", "reconcile", "passport"}: require_capability(user, "barn:manage")
         elif name in {"stall_start", "stall_end"}: require_capability(user, "stall_rest:manage")
         elif name == "alert_close":
-            if role not in CHECK_ROLES: deny()
-        elif role not in MANAGERS: deny()
+            from core.barn_scope import DAILY_CHECK_ROLES  # read when used: harnesses stub barn_scope
+            if role not in DAILY_CHECK_ROLES: deny()
+        elif role not in MANAGERS and not await _plan_draft(db, user, horse, name, record): deny()
     if name == "profile":
         if record not in PROFILE_SECTIONS: deny("Unknown care profile section.", 422)
     elif name in {"equipment", "assignment", "alert_close"}:
@@ -201,7 +214,8 @@ def validate_payload(adapter, payload, context=None):
     if name == "community_review" and (not isinstance(form.get("notes", {}), dict) or any(not isinstance(v, str) for v in form.get("notes", {}).values())): deny("Invalid review input.", 422)
     if name == "transfer":
         categories = form.get("categories", [])
-        if not isinstance(categories, list) or set(categories) - {"identity_public", "ownership_record", "care_summary"}: deny("Unsupported transfer category.", 422)
+        # The safe transfer categories (routes/horse_transfers.SAFE_TRANSFER_CATEGORIES); health documents follow the horse (FD11).
+        if not isinstance(categories, list) or set(categories) - {"identity_public", "ownership_record", "care_summary", "health_documents"}: deny("Unsupported transfer category.", 422)
 
 
 # Dormant Care authority contract. No production policy is registered here.

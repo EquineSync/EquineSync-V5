@@ -11,6 +11,8 @@ in the spec are orientation only, and nothing here claims a level from those bod
 * A barn may switch a discipline off (Eventing goes off with any of its phases), and may
   set its own jump and fence heights. Defaults 45/70/85/100 cm. The settings are versioned
   with their history, so an assessment can record the heights in force that day.
+* A barn may name other staff trainers as assessors (``assessor_user_ids``, slice 2); see
+  core/rider_assessments.py for who else may assess.
 
 Behind ``TRAINING_FEATURES=assessments``. Recording assessments and who reads them are
 later slices; nothing here scores a rider.
@@ -36,6 +38,7 @@ DEFAULT_HEIGHTS = {2: 45, 3: 70, 4: 85, 5: 100}
 HEIGHT_RANGE = (20, 200)  # cm
 EVENTING_PHASES = ("dressage", "jumping", "cross_country")
 HISTORY = 50
+ASSESSORS_LIMIT = 50
 
 H = "{height} cm"  # filled from the barn's heights for this discipline and level
 
@@ -123,7 +126,7 @@ def _te():
 def default_settings(barn_id: str) -> Dict[str, Any]:
     return {"barn_id": barn_id, "version": 0, "disciplines_off": [],
             "heights": {key: {str(level): cm for level, cm in DEFAULT_HEIGHTS.items()} for key in HEIGHTED},
-            "history": []}
+            "assessor_user_ids": [], "history": []}
 
 
 async def settings(db, barn_id: str) -> Dict[str, Any]:
@@ -133,7 +136,8 @@ async def settings(db, barn_id: str) -> Dict[str, Any]:
 
 
 def _settings_view(row: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: deepcopy(row.get(k)) for k in ("barn_id", "version", "disciplines_off", "heights", "history", "updated_at")}
+    view = {k: deepcopy(row.get(k)) for k in ("barn_id", "version", "disciplines_off", "heights", "history", "updated_at")}
+    return {**view, "assessor_user_ids": list(row.get("assessor_user_ids") or [])}
 
 
 def rubric(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -151,15 +155,20 @@ def rubric(row: Dict[str, Any]) -> Dict[str, Any]:
         out.append({"key": discipline["key"], "label": discipline["label"], "levels": levels,
                     **({"requires_achieved": list(discipline["requires"])} if discipline.get("requires") else {})})
     return {"rubric_version": RUBRIC_VERSION, "settings_version": row.get("version", 0), "ratings": list(RATINGS),
-            "achieved_rule": "Every criterion Secure in two assessments on different days.",
-            "eventing_rule": "Eventing level N needs Dressage, Jumping and Cross-country each achieved at level N or above, "
-                             "plus the event-craft criteria at level N.",
+            "achieved_rule": "A skill is Achieved when it is rated Secure on one assessment. A level is Achieved when "
+                             "every skill is Achieved.",
+            "mastered_rule": "A skill is Mastered when it is rated Secure on two assessments on different days; two on "
+                             "the same day count once. A level is Mastered when every skill is Mastered.",
+            "height_rule": "Where the barn sets a height for a level, only assessments at the height it sets now count; "
+                           "changing the height starts that level's skills over.",
+            "eventing_rule": "Eventing level N needs Dressage, Jumping and Cross-country each Achieved (or Mastered) at "
+                             "level N or above, plus the event-craft skills at level N.",
             "orientation_only": "Levels are EquineSync's own and are not the certifications of any riding body.",
             "disciplines": out}
 
 
 def _clean(body: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, Any]:
-    unknown = set(body) - {"request_id", "version", "disciplines_off", "heights"}
+    unknown = set(body) - {"request_id", "version", "disciplines_off", "heights", "assessor_user_ids"}
     if unknown:
         raise HTTPException(422, f"Unknown rubric settings: {', '.join(sorted(unknown))}.")
     off = body.get("disciplines_off", current.get("disciplines_off") or [])
@@ -181,7 +190,38 @@ def _clean(body: Dict[str, Any], current: Dict[str, Any]) -> Dict[str, Any]:
             if any(b <= a for a, b in zip(values, values[1:])):
                 raise HTTPException(422, f"heights.{key} rise with each level.")
             heights[key] = {str(level): levels[str(level)] for level in sorted(DEFAULT_HEIGHTS)}
-    return {"disciplines_off": sorted(off, key=KEYS.index), "heights": heights}
+    assessors = body.get("assessor_user_ids", current.get("assessor_user_ids") or [])
+    if (not isinstance(assessors, list) or len(assessors) > ASSESSORS_LIMIT or len(set(map(str, assessors))) != len(assessors)
+            or any(not isinstance(a, str) or not a or len(a) > 100 for a in assessors)):
+        raise HTTPException(422, f"assessor_user_ids lists up to {ASSESSORS_LIMIT} different staff trainers.")
+    return {"disciplines_off": sorted(off, key=KEYS.index), "heights": heights, "assessor_user_ids": sorted(assessors)}
+
+
+async def _require_staff_trainers(db, barn_id: str, user_ids: List[str]) -> None:
+    """A named assessor is a current trainer in this barn: by their home barn, or through an active
+    membership here (FD-50, a trainer who works in several barns). Anyone else (a delegate, a groom,
+    a parent, an ended account, a platform admin) is refused: the same test rider_assessments._basis
+    makes when they assess."""
+    from core.active_barn import apply_active_barn
+    from core.permissions import can, is_platform_admin
+    missing = []
+    for uid in user_ids:
+        person = await db.users.find_one({"id": uid}, {"_id": 0})
+        if (not person or person.get("disabled")
+                or str(person.get("account_status") or "active").lower() in {"deleted", "disabled", "suspended"}):
+            missing.append(uid)
+            continue
+        person["barn_id"] = resolve_barn_id(person)  # as get_current_user does: a legacy record's barn is the primary
+        try:
+            await apply_active_barn(db, person, barn_id)  # their role here: home, or this barn's membership
+        except HTTPException:
+            missing.append(uid)
+            continue
+        if (person.get("barn_id") != barn_id or person.get("role") != "trainer" or not can(person, "training:write")
+                or is_platform_admin(person)):
+            missing.append(uid)
+    if missing:
+        raise HTTPException(422, f"Only this barn's current trainers are named as assessors: {', '.join(sorted(missing))}.")
 
 
 async def update_settings(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -198,12 +238,18 @@ async def update_settings(db, user, body: Dict[str, Any]) -> Dict[str, Any]:
     if version != current.get("version", 0):
         raise te._changed("rubric_settings_changed", "The rubric settings changed. Review the current settings.", _settings_view(current))
     fields = _clean(body, current)
-    if fields == {"disciplines_off": current.get("disciplines_off") or [], "heights": current.get("heights")}:
+    if fields == {"disciplines_off": current.get("disciplines_off") or [], "heights": current.get("heights"),
+                  "assessor_user_ids": sorted(current.get("assessor_user_ids") or [])}:
         raise te._changed("no_change", "Those are the current settings.")
+    # Only names being added are checked: one who has since left keeps no authority (rider_assessments
+    # checks the assessor's own role), and must not block unrelated changes until removed.
+    added = set(fields["assessor_user_ids"]) - set(current.get("assessor_user_ids") or [])
+    await _require_staff_trainers(db, barn_id, sorted(added))
     now = te._now()
     # The settings this save replaces, and who replaced them when (the last 50 are kept).
     earlier = {"version": current.get("version", 0), "disciplines_off": current.get("disciplines_off") or [],
-               "heights": current.get("heights"), "until": now, "ended_by_user_id": user.get("id")}
+               "heights": current.get("heights"), "assessor_user_ids": current.get("assessor_user_ids") or [],
+               "until": now, "ended_by_user_id": user.get("id")}
     change = {"$set": {**fields, "barn_id": barn_id, "updated_at": now, "updated_by_user_id": user.get("id")},
               "$inc": {"version": 1},
               "$push": {"history": {"$each": [earlier], "$slice": -HISTORY},

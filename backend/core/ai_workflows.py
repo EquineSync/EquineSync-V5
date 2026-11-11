@@ -18,6 +18,7 @@ from pymongo.errors import DuplicateKeyError
 from core.tenancy import resolve_barn_id, make_require_active_facility
 from core.active_barn import apply_active_barn
 from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES, can
+from core.ai_minor_names import INTAKE_REDACTED
 
 WORKFLOWS = "ai_workflows"
 COMMANDS = "ai_workflow_commands"
@@ -99,6 +100,34 @@ def command_key(workflow_id, request_id):
 
 def create_id(user, request_id):
     return "ai_wf_" + digest([resolve_barn_id(user), user["id"], request_id])
+
+
+def official_values(lane, item):
+    """The lane fields an official save writes from a reviewed unit's fields. write_unit
+    and the workflow view share it, so the confirmation shows exactly what is saved (FF-05-R008)."""
+    notes = item.get("notes") or []
+    common = {"name": item["name"], "notes": [notes] if isinstance(notes, str) else notes}
+    if lane == "inventory_supply":
+        return {
+            **common,
+            "category": item.get("category") or "uncategorized",
+            "quantity": item.get("quantity"),
+            "unit": item.get("unit"),
+            "location": item.get("storage_location"),
+            "storage_location": item.get("storage_location"),
+            "horse_or_barn_assignment": item.get("horse_or_barn_assignment"),
+        }
+    return {
+        **common,
+        "title": item.get("title") or item["name"],
+        "type": item.get("category") or "repair",
+        "details": item.get("details") or item["name"],
+        "priority": item.get("priority") or "standard",
+        "due_date": item.get("due_date"),
+        "assigned_user_id": item.get("assigned_user_id"),
+        "assigned_role": item.get("assigned_role"),
+        "status": "open",
+    }
 
 
 def command_projection(c):
@@ -311,6 +340,12 @@ class Coordinator:
                 "can_confirm": can_save and not gone and unit["state"] == "reviewed" and not unit.get("clarifications"),
                 "can_cancel": unit["state"] not in TERMINAL_UNITS,
             }
+            if (unit["capabilities"]["can_confirm"] and unit.get("lane") in ("inventory_supply", "work_task_repair")
+                    and isinstance(unit.get("fields"), dict)):
+                try:
+                    unit["official_preview"] = official_values(unit["lane"], unit["fields"])
+                except KeyError:  # no name yet: not confirmable in practice, and nothing to preview
+                    pass
         commands = (
             await self.db[COMMANDS]
             .find(
@@ -393,6 +428,9 @@ class Coordinator:
             fail("workflow_source_invalid", "Source identities must be distinct.", 422)
         for s in body["sources"]:
             s["source_type"] = policy().normalize_source_type(s["source_type"])
+        if any(s["source_type"] == "barn_walk" for s in body["sources"]):
+            from core.ai_barn_walk import current_walk_actor
+            await current_walk_actor(self.db, user)  # FF-38-R011 B2: barn staff, while its switch is on
         wid = create_id(user, body["request_id"])
         w = {
             "_id": wid,
@@ -474,6 +512,23 @@ class Coordinator:
     async def command(self, workflow_id, body, request, user):
         body = Command.model_validate(body).model_dump()
         action, payload = body["action"], body["payload"]
+        if action == "generate" and isinstance(payload.get("source_text"), str):
+            # Walk notes and voice transcripts, with their instructions, are redacted before the command is hashed or stored, so no young
+            # rider's name is kept in the receipt or its draft body. The draft job redacts again, on purpose: a command
+            # stored before this rule may still hold raw text when it is resumed. Both copies withhold every name; they
+            # differ only for a rider named like "the rider" itself, whose second pass reads "the the rider".
+            w = await self.load(workflow_id, user)
+            slot = next((s for s in w["sources"] if s["id"] == payload.get("source_slot_id")), None)
+            if slot and slot["source_type"] in INTAKE_REDACTED:
+                from core.ai_minor_names import INTAKE_PROMPT_MAX, redact_intake
+                if slot["source_type"] == "barn_walk":
+                    from core.ai_barn_walk import current_walk_actor
+                    reader = await current_walk_actor(self.db, user)
+                else:
+                    reader = await current_actor(self.db, user)
+                payload["source_text"] = await redact_intake(self.db, reader, payload["source_text"])
+                if isinstance(payload.get("prompt"), str) and payload["prompt"]:
+                    payload["prompt"] = await redact_intake(self.db, reader, payload["prompt"], INTAKE_PROMPT_MAX)  # the instructions too
 
         def keys(allowed):
             if set(payload) - set(allowed):
@@ -664,7 +719,9 @@ class Coordinator:
                             )
                         await self.validate_unit(w, u, user, session)
                     c["plan"] = deepcopy(selections)
-                    c["reviewer_note"] = payload.get("reviewer_note")
+                    # Only the note's presence, hash and length are kept, as the plain route does: the raw text
+                    # (which may name anyone) is never stored in the command or the saved record.
+                    c["reviewer_note_metadata"] = policy()._private_text_metadata("reviewer_note", payload.get("reviewer_note"))
                     for i in selections:
                         u = self.unit(w, i["unit_id"])
                         u.update(state="pending", command_id=c["request_id"])
@@ -1383,43 +1440,17 @@ class Coordinator:
                 "reviewed_item_index": u["source_item_index"],
                 "reviewer_user_id": user["id"],
                 "reviewer_role": user["role"],
-                **p._private_text_metadata(
-                    "reviewer_note", command.get("reviewer_note")
-                ),
+                # A command confirmed before the note was hashed at confirmation still holds the raw note.
+                **(command.get("reviewer_note_metadata")
+                   or p._private_text_metadata("reviewer_note", command.get("reviewer_note"))),
                 "created_at": stamp,
                 "updated_at": stamp,
                 "deleted_at": None,
-                "notes": item.get("notes") or [],
                 "review_status": "official_saved",
                 "source_workflow_id": w["id"],
                 "source_workflow_unit_id": u["id"],
             }
-            if lane == "inventory_supply":
-                record = {
-                    **base,
-                    "name": item["name"],
-                    "category": item.get("category") or "uncategorized",
-                    "quantity": item.get("quantity"),
-                    "unit": item.get("unit"),
-                    "location": item.get("storage_location"),
-                    "storage_location": item.get("storage_location"),
-                    "horse_or_barn_assignment": item.get("horse_or_barn_assignment"),
-                }
-            else:
-                record = {
-                    **base,
-                    "name": item["name"],
-                    "title": item.get("title") or item["name"],
-                    "type": item.get("category") or "repair",
-                    "details": item.get("details") or item["name"],
-                    "priority": item.get("priority") or "standard",
-                    "due_date": item.get("due_date"),
-                    "assigned_user_id": item.get("assigned_user_id"),
-                    "assigned_role": item.get("assigned_role"),
-                    "status": "open",
-                }
-            if isinstance(record["notes"], str):
-                record["notes"] = [record["notes"]]
+            record = {**base, **official_values(lane, item)}
             from core import ai_review_provenance as provenance
             if provenance.enabled():
                 record.update(provenance.record_fields(lane, u, user["id"], stamp))

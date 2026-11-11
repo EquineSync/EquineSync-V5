@@ -115,6 +115,16 @@ def test_a_recurrence_preview_writes_nothing_and_states_its_bound(client, db, on
     assert client.post("/api/arena-resources/recurrence-preview", headers=h(), json={**body, "until_date": None}).status_code == 422
 
 
+def test_each_previewed_date_says_whether_its_arena_is_set_up_now(client, db, on):
+    body = {"arena_name": " indoor ", "start_time": "10:30", "end_time": "11:30", "weekdays": [1],
+            "start_date": "2026-11-03", "until_date": "2026-11-10"}
+    before = client.post("/api/arena-resources/recurrence-preview", headers=h(), json=body).json()
+    assert [o["resource_configured"] for o in before["occurrences"]] == [False, False]
+    make(client, name="Indoor", booking_mode="exclusive", capacity_limit=None)
+    after = client.post("/api/arena-resources/recurrence-preview", headers=h(), json=body).json()
+    assert [o["resource_configured"] for o in after["occurrences"]] == [True, True]
+
+
 def test_the_board_shows_modes_limits_zone_and_unconfigured_arenas(client, db, on):
     make(client, name="Indoor", booking_mode="shared_arena", capacity_limit=4)
     client.post(BLOCKS, headers=h(), json={"data": booking(arena_name="Round pen")})

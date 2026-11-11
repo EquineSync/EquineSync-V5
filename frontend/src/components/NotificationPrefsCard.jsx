@@ -6,6 +6,7 @@ import { Card } from "./Primitives";
 import { Bell, Mail, Inbox, Sunrise } from "lucide-react";
 import { toast } from "sonner";
 import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 
 const EVENT_TYPES = [
   { key: "task.completed", label: "Completed" },
@@ -39,6 +40,8 @@ export default function NotificationPrefsCard() { const {user}=useAuth();return 
 function NotificationPrefsWorkspace() {
   const { user } = useAuth();
   const isOwner = user?.role === "horse_owner";
+  const showsDigest = isOwner || !isMinorAccount(user);   // an adult who owns a horse gets it whatever their role
+  const minorOwner = isOwner && isMinorAccount(user);     // a pause covers this account, not what a guardian receives
   const {form:prefs,setForm:setPrefs,loaded,loadError,editor}=useNotificationSettings({adapter:"notification_preferences",url:"/notifications/preferences",label:"Notification preferences",defaults:{inbox_enabled:true,email_enabled:true,push_enabled:false,digest_enabled:true,inbox_rules:{},email_rules:{}}});
   const saving=editor.busy;
   if(!loaded)return <Card className="mt-6"><p>{loadError||"Loading notification preferences…"}</p></Card>;
@@ -106,14 +109,16 @@ function NotificationPrefsWorkspace() {
         </div>
       </div>
 
-      {isOwner && (
+      {showsDigest && (
         <div className="bg-equine-soft/70 border border-equine-hairline rounded-xl px-4 py-3.5 mb-6 flex items-start justify-between gap-3 flex-wrap">
           <div className="flex items-start gap-2 min-w-[220px] flex-1">
             <Sunrise className="w-3.5 h-3.5 text-equine-navy mt-0.5" />
             <div>
               <div className="text-[13px] text-equine-ink">Morning digest</div>
               <div className="text-[11.5px] text-equine-inkMuted max-w-md">
-                One calm email each morning summarising your horse&apos;s care. Pause anytime.
+                {minorOwner ? "The morning digest and Sunday recap about your horse. A pause covers this account only. It doesn't change what a guardian receives."
+                  : `${isOwner ? "One calm email each morning summarising your horse's care, and a Sunday recap. Pause both anytime."
+                    : "If you own a horse, or are guardian to a child who does, you may get a morning email and a Sunday recap. Pause both anytime."} If you're a child's guardian, a pause can also hold their copy when no other guardian is getting one.`}
               </div>
             </div>
           </div>
@@ -128,7 +133,7 @@ function NotificationPrefsWorkspace() {
       <div className="overflow-x-auto scrollbar-luxe">
         <table className="w-full text-[12.5px] min-w-[640px]">
           <thead>
-            <tr className="text-left text-equine-inkSoft">
+            <tr className="text-left text-equine-inkMuted">
               <th className="py-2 pr-4 font-medium uppercase tracking-[0.18em] text-[10.5px]">Event × category</th>
               {CATEGORIES.map((c) => (
                 <th key={c} className="py-2 px-1 font-medium uppercase tracking-[0.18em] text-[10px] text-center">
@@ -144,10 +149,10 @@ function NotificationPrefsWorkspace() {
                   <div>{et.label}</div>
                   <div className="mt-1 flex items-center gap-3 text-[10.5px] uppercase tracking-[0.14em] text-equine-inkMuted">
                     <span className="inline-flex items-center gap-1">
-                      <Inbox className="w-3 h-3 text-equine-inkSoft" /> Inbox
+                      <Inbox className="w-3 h-3 text-equine-inkMuted" /> Inbox
                     </span>
                     <span className="inline-flex items-center gap-1">
-                      <Mail className="w-3 h-3 text-equine-inkSoft" /> Email
+                      <Mail className="w-3 h-3 text-equine-inkMuted" /> Email
                     </span>
                   </div>
                 </td>

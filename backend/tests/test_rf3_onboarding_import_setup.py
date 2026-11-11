@@ -74,6 +74,7 @@ class FakeDb:
     def __init__(self):
         for name in [
             "barn",
+            "barns",  # FF-05-R003: the preview names the barn the rows go to
             "feed_templates",
             "horses",
             "inventory",
@@ -82,6 +83,7 @@ class FakeDb:
             "owners",
             "riders",
             "staff_invites",
+            "users",  # FF-05-R003: a horse's owner may be a member of the barn
         ]:
             setattr(self, name, FakeCollection())
 
@@ -107,6 +109,14 @@ def _matches(row, filt):
             if "$in" in expected and actual not in expected["$in"]:
                 return False
             if "$ne" in expected and actual == expected["$ne"]:
+                return False
+            if "$nin" in expected and any(v in expected["$nin"] for v in (actual if isinstance(actual, list) else [actual])):
+                return False
+        elif key == "$or":
+            if not any(_matches(row, alt) for alt in expected):
+                return False
+        elif key == "$and":
+            if not all(_matches(row, part) for part in expected):
                 return False
         elif actual != expected:
             return False

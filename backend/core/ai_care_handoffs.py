@@ -21,7 +21,8 @@ COLLECTIONS = ("horse_daily_check_logs", "horse_ledger_audit", "horse_ledger_ale
 def planned_snapshot(horse, profile):
     """Only named care facts; no copied private/unknown profile fields."""
     from routes.horse_ledger import _project_schedule
-    feeding, turnout = profile.get("feeding") or {}, profile.get("turnout") or {}
+    from core.care_ledger_turnout import project  # C72: turnout group read from the horse record
+    feeding, turnout = profile.get("feeding") or {}, project("turnout", profile.get("turnout"), horse, ledger_barn_id=profile.get("barn_id")) or {}
     feeding = feeding if isinstance(feeding, dict) else {}
     turnout = turnout if isinstance(turnout, dict) else {}
     scalar = lambda row, keys: {k: deepcopy(row[k]) for k in keys if k in row and (row[k] is None or isinstance(row[k], (str, int, float, bool)))}
@@ -104,10 +105,12 @@ async def authorize_recovery(db, user, context):
     if context.get("source_version") != SCHEMA: raise HTTPException(422, "Invalid care handoff context.")
     job_id, candidate_id = split_record(context.get("record_id"))
     actor, job = await load_job(db, user, job_id)
-    if actor.get("role") not in {"admin", "barn_manager", "groom", "trainer", "vet", "staff"}:
+    from core.barn_scope import DAILY_CHECK_ROLES
+    if actor.get("role") not in DAILY_CHECK_ROLES:
         raise HTTPException(403, "Insufficient role for daily checks.")
     horse = await db.horses.find_one({"id": context.get("subject_id"), "barn_id": resolve_barn_id(actor)})
-    if not horse or actor["id"] in (horse.get("removed_custodian_user_ids") or []): raise HTTPException(404, "Horse not found.")
+    from core.horse_ledger_grants import is_removed_custodian
+    if not horse or is_removed_custodian(actor, horse): raise HTTPException(404, "Horse not found.")
     item = next((c for c in candidates(job.get("draft_result")) if c["candidate_id"] == candidate_id), None)
     if not item:
         raise HTTPException(409, "This care candidate changed. Review the current draft.")
@@ -172,6 +175,10 @@ def register(router, *, db, get_current_user, load_horse, require_creator, exper
         if body.confirm_exact_item is not True: raise HTTPException(422, "Review and confirm this exact item.")
         if body.expected_output_version != state[6] or base != state[7]:
             raise HTTPException(409, "The draft or care information changed. Review the current item again.")
+        # The barn's young riders are listed before the receipt is claimed: a barn too large to check names safely
+        # is refused here, so no receipt is left pending by the same refusal inside the write (Care, 1 Nov 2026).
+        from core.ai_minor_names import barn_minor_names
+        await barn_minor_names(db, state[0])
 
     async def execute(body, request, user, context, base, request_id):
         async def transaction(session):
@@ -203,9 +210,14 @@ def register(router, *, db, get_current_user, load_horse, require_creator, exper
                 changed = await store.horse_care_profiles.update_one({"horse_id": horse["id"]}, {"$inc": {"_care_handoff_revision": 1}})
                 if changed.matched_count != 1: raise HTTPException(409, "Care instructions changed.")
             kind = item["kind"]
+            # Names are withheld on AI paths (founder B21; lead, 1 Nov 2026): the quote was verified against the
+            # retained transcript above, and the check stores it with every young rider's name withheld, as a barn
+            # walk does, because the owner and a grant recipient read a confirmed check's notes as the care fact.
+            from core.ai_minor_names import barn_minor_names, redactor
+            words = redactor(await barn_minor_names(db, actor))(item["source_quote"], None)
             daily = {"check_type": "feed" if kind == "feed_completed" else "general",
-                     "status": "ok" if kind == "feed_completed" else "needs_attention", "notes": item["source_quote"],
-                     "payload": {"feed": {"given": True}} if kind == "feed_completed" else {"general": {"observation": item["source_quote"]}}}
+                     "status": "ok" if kind == "feed_completed" else "needs_attention", "notes": words,
+                     "payload": {"feed": {"given": True}} if kind == "feed_completed" else {"general": {"observation": words}}}
             provenance = {"source_job_id": job["id"], "source_output_version": output, "source_sha256": job.get("source_sha256"),
                           "candidate_id": item["candidate_id"], "source_version": base, "reviewed_by_user_id": actor["id"],
                           "request_id": request_id, "kind": kind, "planned_snapshot": plan,

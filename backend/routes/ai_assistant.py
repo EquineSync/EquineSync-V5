@@ -13,11 +13,11 @@ import logging
 import re
 import os
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, FiniteFloat, field_validator
 from pymongo.errors import CollectionInvalid, DuplicateKeyError, OperationFailure, PyMongoError
 from pymongo.read_concern import ReadConcern
 from pymongo.write_concern import WriteConcern
@@ -29,12 +29,16 @@ from services.ai_draft_extractor import (
     AIProviderOutcomeUnknown,
     AIProviderResultNotReady,
     AI_PROVIDER_FAILURE_CATEGORIES,
+    AI_TEXT_MIME,
+    DEFAULT_MODEL,
+    build_extractor,
     normalize_source_type,
     private_ai_storage_key,
     validate_ai_source,
     image_request_text,
 )
 
+from services.ai_model_shapes import GPT_41_MINI, shape_for
 from services.ai_usage_estimator import estimate_image_usage, supports_image_estimate
 from services import ai_provider_calls
 from services.ai_file_cleanup import (
@@ -55,11 +59,13 @@ AI_OFFICIAL_SAVE_COLLECTIONS = {
     "work_task_repair": "ai_work_repair_tickets",
 }
 AI_OFFICIAL_SAVE_SOURCE_TYPES = {
-    "inventory_supply": {"invoice", "service_invoice", "photo_inventory", "voice_transcript"},
-    "work_task_repair": {"training_note", "voice_transcript"},
+    "inventory_supply": {"invoice", "service_invoice", "photo_inventory", "voice_transcript", "barn_walk"},
+    "work_task_repair": {"training_note", "voice_transcript", "barn_walk"},
 }
 
 TERMINAL_REVIEW_STATES = {"approved_no_save", "rejected"}
+CERTIFICATE_ANSWER_OFFER_DAYS = 30
+CERTIFICATE_ANSWER_OFFERS = 5
 AI_DRAFT_ALLOWED_ROLES = {
     "admin",
     "barn_owner",
@@ -78,7 +84,7 @@ AI_OFFICIAL_SAVE_MIN_CONFIDENCE = 0.60
 AI_DEFAULT_DAILY_JOB_LIMIT = 50
 AI_DEFAULT_DAILY_ESTIMATED_TOKEN_LIMIT = 200_000
 AI_DEFAULT_DAILY_SOURCE_BYTE_LIMIT = 50 * 1024 * 1024
-AI_OUTPUT_TOKEN_BUDGET = 1800
+AI_OUTPUT_TOKEN_BUDGET = (shape_for(DEFAULT_MODEL) or GPT_41_MINI).max_output_tokens
 
 
 def _now_iso() -> str:
@@ -546,6 +552,8 @@ def _job_projection(doc: Dict[str, Any]) -> Dict[str, Any]:
         "provider_persistence_policy": doc.get("provider_persistence_policy", "not_recorded"),
         "provider_file_cleanup": cleanup_projection(doc),
         **({"capture_origin": doc["capture_origin"]} if doc.get("capture_origin") else {}),
+        **({"certificate_answer": doc["certificate_answer"]} if doc.get("certificate_answer") else {}),
+        **({"certificate_filed": doc["certificate_filed"]} if doc.get("certificate_filed") else {}),
     }
 
 
@@ -619,6 +627,19 @@ class DraftJobCreateIn(BaseModel):
         return value.strip()
 
 
+class CertificateVetNameIn(BaseModel):
+    expected_output_version: str = Field(..., pattern=r"^[a-f0-9]{64}$")
+    veterinarian_name: str = Field(..., max_length=160)
+
+    @field_validator("veterinarian_name")
+    @classmethod
+    def clean_name(cls, value):  # noqa: N805
+        name = " ".join(value.split())
+        if not name or not name.isprintable():
+            raise ValueError("Give the veterinarian's name as written on the certificate")
+        return name
+
+
 class DraftReviewIn(BaseModel):
     expected_output_version: str = Field(..., pattern=r"^[a-f0-9]{64}$")
     action: str = Field(..., max_length=32)
@@ -649,7 +670,7 @@ class CleanupRetryIn(BaseModel):
 class OfficialSaveItemIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=180)
     category: Optional[str] = Field(default=None, max_length=80)
-    quantity: Optional[float] = Field(default=None, ge=0, allow_inf_nan=False)
+    quantity: Optional[FiniteFloat] = Field(default=None, ge=0)
     unit: Optional[str] = Field(default=None, max_length=40)
     storage_location: Optional[str] = Field(default=None, max_length=160)
     horse_or_barn_assignment: Optional[str] = Field(default=None, max_length=160)
@@ -712,7 +733,7 @@ class OfficialSaveIn(BaseModel):
 
 def build_router(*, db, get_current_user, extractor=None, storage_client=None, audit_record=None, create_invoice=None) -> APIRouter:
     router = APIRouter(prefix="/ai/draft-jobs", tags=["ai-draft-jobs"])
-    extractor = extractor if extractor is not None else OpenAIDraftExtractor()
+    extractor = extractor if extractor is not None else build_extractor()
     storage_client = storage_client if storage_client is not None else AIStorageClient()
     audit_record = audit_record if audit_record is not None else _default_audit_record
 
@@ -753,7 +774,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         if not re.fullmatch(r"[A-Za-z0-9_-]{8,100}", request_id):
             raise HTTPException(422, "Invalid extraction request identifier")
         job = await _create_receipt(user, request_id)
-        if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+        if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
             # Absence is not proof that an earlier network request cannot
             # still arrive. The client must retain its unresolved command.
             raise HTTPException(404, "Extraction receipt is not available; keep this request for reconciliation")
@@ -766,8 +787,13 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         user=Depends(get_current_user),
     ):
         _require_ai_draft_role(user)
-        if body.source_type in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+        if body.source_type in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
             raise HTTPException(403, "Use the owning preparation workspace")
+        from core.ai_minor_names import INTAKE_REDACTED
+        if body.source_type in INTAKE_REDACTED:
+            # Barn walk notes and voice transcripts are typed or dictated text, redacted before they are kept;
+            # an uploaded file would reach storage before any young rider's name could be withheld.
+            raise HTTPException(422, "Barn walk notes and voice transcripts are typed or dictated text")
         try:
             mime_type = validate_ai_source(
                 source_type=body.source_type,
@@ -866,7 +892,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             {"id": source_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id")},
             {"_id": 0},
         )
-        if not source or source.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+        if not source or source.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
             raise HTTPException(404, "AI source not found")
         if source.get("status") != "upload_pending":
             if source.get("status") == "uploaded" and (not body.sha256 or source.get("sha256") == body.sha256.lower()) and (not body.byte_size or source.get("confirmed_byte_size") == body.byte_size):
@@ -911,7 +937,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         body: DraftJobCreateIn,
         request: Request,
         user,
-        *, workflow_context=None, billing_context=None, care_context=None, briefing_context=None, summary_context=None, explanation_context=None, comparison_context=None,
+        *, workflow_context=None, billing_context=None, care_context=None, briefing_context=None, summary_context=None, explanation_context=None, comparison_context=None, training_log_context=None, incident_report_context=None, owner_message_context=None,
     ):
         _require_ai_draft_role(user)
         if body.source_type == "billing_context":
@@ -956,10 +982,53 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             user = await current_comparison_actor(db, user, comparison_context.get("horse_id"))
         elif comparison_context:
             raise HTTPException(400, "Invalid equipment comparison context")
+        if body.source_type == "training_log":
+            from core.ai_training_log import OUTPUT as TRAINING_LOG_OUTPUT, current_training_log_actor
+            if not training_log_context or body.source_id or body.requested_output != TRAINING_LOG_OUTPUT:
+                raise HTTPException(403, "Use the training log draft on the training form")
+            user = await current_training_log_actor(db, user, training_log_context.get("horse_id"))
+        elif training_log_context:
+            raise HTTPException(400, "Invalid training log context")
+        if body.source_type == "incident_report":
+            from core.ai_incident_draft import OUTPUT as INCIDENT_OUTPUT, current_incident_actor
+            if not incident_report_context or body.source_id or body.requested_output != INCIDENT_OUTPUT:
+                raise HTTPException(403, "Use the incident draft on the incident form")
+            user = await current_incident_actor(db, user, incident_report_context.get("horse_id"))
+        elif incident_report_context:
+            raise HTTPException(400, "Invalid incident draft context")
+        if body.source_type == "owner_message":
+            from core.ai_owner_message import OUTPUT as OWNER_MESSAGE_OUTPUT, current_message_actor
+            if not owner_message_context or body.source_id or body.requested_output != OWNER_MESSAGE_OUTPUT:
+                raise HTTPException(403, "Use the message draft in the compose box")
+            user = await current_message_actor(db, user, owner_message_context.get("horse_id"))
+        elif owner_message_context:
+            raise HTTPException(400, "Invalid message draft context")
+        if body.source_type == "barn_walk":
+            # FF-38-R011 B2: barn staff's own typed or dictated walk notes, with young riders' names withheld
+            # before anything is hashed, stored or sent.
+            from core.ai_barn_walk import current_walk_actor, redact as redact_walk
+            from core.ai_minor_names import INTAKE_PROMPT_MAX, redact_intake
+            if body.source_id or not body.source_text:
+                raise HTTPException(422, "Barn walk notes are typed or dictated text")
+            user = await current_walk_actor(db, user)
+            body = body.model_copy(update={"source_text": await redact_walk(db, user, body.source_text),
+                                           "prompt": await redact_intake(db, user, body.prompt, INTAKE_PROMPT_MAX) if body.prompt else body.prompt})
+        elif body.source_type == "voice_transcript":
+            # Young riders' names in a transcript (typed or dictated) are withheld before the text is hashed,
+            # stored or sent, as for barn walk notes; a transcript is never an uploaded file.
+            from core.ai_minor_names import INTAKE_PROMPT_MAX, redact_intake
+            if body.source_id or not body.source_text:
+                raise HTTPException(422, "A voice transcript is typed or dictated text")
+            body = body.model_copy(update={"source_text": await redact_intake(db, user, body.source_text),
+                                           "prompt": await redact_intake(db, user, body.prompt, INTAKE_PROMPT_MAX) if body.prompt else body.prompt})
+        from core.ai_minor_names import LANE_MASKED, withheld_draft, withheld_upload
+        if body.source_type not in LANE_MASKED:
+            source_text, prompt, requested_output = await withheld_draft(db, user, body.source_text, body.prompt, body.requested_output)
+            body = body.model_copy(update={"source_text": source_text, "prompt": prompt, "requested_output": requested_output})
         if body.capture_origin:
             from core import ai_features
-            if not ai_features.enabled(ai_features.VOICE_CAPTURE) or body.source_type != "voice_transcript" or body.source_id:
-                raise HTTPException(422, "A dictation origin applies only to a typed voice transcript")
+            if not ai_features.enabled(ai_features.VOICE_CAPTURE) or body.source_type not in {"voice_transcript", "barn_walk"} or body.source_id:
+                raise HTTPException(422, "A dictation origin applies only to a typed voice transcript or barn walk notes")
         if bool(body.source_id) == bool(body.source_text):
             raise HTTPException(400, "Provide exactly one of source_id or source_text")
         barn_id = resolve_barn_id(user)
@@ -1051,6 +1120,12 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             job["agreement_explanation_context"] = dict(explanation_context)
         if comparison_context:
             job["equipment_comparison_context"] = dict(comparison_context)
+        if training_log_context:
+            job["training_log_context"] = dict(training_log_context)
+        if incident_report_context:
+            job["incident_report_context"] = dict(incident_report_context)
+        if owner_message_context:
+            job["owner_message_context"] = dict(owner_message_context)
         if body.capture_origin:
             job["capture_origin"] = body.capture_origin
         if body.idempotency_key:
@@ -1190,7 +1265,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
                 source_type=body.source_type,
                 prompt=body.prompt or body.requested_output,
                 text=source_text,
-                file_bytes=file_bytes,
+                file_bytes=await withheld_upload(db, user, file_bytes) if file_bytes is not None and mime_type in AI_TEXT_MIME else file_bytes,
                 mime_type=mime_type,
                 filename=filename,
                 **lifecycle_kwargs,
@@ -1354,7 +1429,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         # Lane-private jobs are read past and dropped, so they do not use up the list's slots.
         cursor = db[AI_JOB_COLLECTION].find(query, {"_id": 0, "prompt": 0}).sort("created_at", -1).limit(limit * 4)
         jobs = [job for job in await cursor.to_list(length=limit * 4)
-                if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}]
+                if job.get("source_type") not in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}]
         from core.ai_original_sources import SOURCE_STATE
         ids = sorted({job["source_id"] for job in jobs if job.get("source_id")})
         rows = await db[AI_SOURCE_COLLECTION].find(
@@ -1373,6 +1448,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         out = _job_projection(job)
         if await _output_removed(job):
             out.update(draft_result=None, output_removed=True)
+            out.pop("certificate_answer", None)
         return out
 
     async def _with_source(job: Dict[str, Any]) -> Dict[str, Any]:
@@ -1422,6 +1498,37 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             exc.headers = {**(exc.headers or {}), **PRIVATE_HEADERS}
             raise
 
+    async def _certificate_filed(job: Dict[str, Any]) -> bool:
+        """A document holds this certificate's typed name (core/document_editor_commands marks every draft of it)."""
+        from core.document_editor_commands import certificate_of
+        return bool(await db[AI_JOB_COLLECTION].find_one(
+            {**certificate_of(job), "certificate_filed": {"$exists": True}}, {"_id": 1}))
+
+    @router.get("/certificate-answers")
+    async def unused_certificate_answers(user=Depends(get_current_user)):
+        """The vet's names this person typed on drafts and hasn't used, for the horse documents form to offer. Anyone may ask
+        and sees only their own, so the form needn't know who holds an AI role. One row per certificate: a follow-up is a new
+        draft of the same source, and the latest answer stands."""
+        since = (datetime.now(timezone.utc) - timedelta(days=CERTIFICATE_ANSWER_OFFER_DAYS)).isoformat()
+        rows = await db[AI_JOB_COLLECTION].find(
+            {"user_id": user.get("id"), "barn_id": resolve_barn_id(user), "source_type": "care_evidence",
+             "certificate_answer": {"$exists": True}}, {"_id": 0, "prompt": 0},
+        ).sort("updated_at", -1).limit(50).to_list(length=50)
+        rows = sorted(rows, key=lambda row: row["certificate_answer"]["typed_at"], reverse=True)
+        latest: Dict[Any, Dict[str, Any]] = {}
+        for job in rows:
+            latest.setdefault(job.get("source_id") or job["id"], job)
+        answers = []
+        for job in latest.values():
+            answer = job["certificate_answer"]
+            # A rejected draft keeps its offer: rejecting the draft says nothing against the name typed on it.
+            if answer["typed_at"] < since or await _certificate_filed(job) or await _output_removed(job):
+                continue
+            kind = job["draft_result"]["care_evidence"]["certificate"]["type"]
+            answers.append({"job_id": job["id"], "veterinarian_name": answer["veterinarian_name"],
+                            "certificate_type": kind, "typed_at": answer["typed_at"]})
+        return {"answers": answers[:CERTIFICATE_ANSWER_OFFERS]}
+
     @router.get("/{job_id}")
     async def get_draft_job(job_id: str, user=Depends(get_current_user)):
         _require_ai_draft_role(user)
@@ -1429,7 +1536,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             {"id": job_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id")},
             {"_id": 0, "prompt": 0},
         )
-        if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+        if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
             raise HTTPException(404, "AI draft job not found")
         if await _output_removed(job):
             # FF-38-R014: a removed job, or one whose source document was removed, is
@@ -1449,7 +1556,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
 
         async def review_transaction(session):
             job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0}, session=session)
-            if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+            if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
                 raise HTTPException(404, "AI draft job not found")
             if job.get("workflow_id"):
                 raise HTTPException(409, {"code": "workflow_review_required", "message": "Review this job through its private workflow."})
@@ -1503,6 +1610,46 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
             "output_version": review["output_version"],
         }}
 
+    @router.post("/{job_id}/certificate-vet-name")
+    async def answer_certificate_vet_name(
+        job_id: str,
+        body: CertificateVetNameIn,
+        request: Request,
+        user=Depends(get_current_user),
+    ):
+        """The user's answer to the founder's vet-name question (6 Nov). It stays beside draft_result, never in it: every
+        later prompt is built from draft_result, and the answer is not to go back to the model. Typing it again replaces it."""
+        _require_ai_draft_role(user)
+        query = {"id": job_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id"), "source_type": "care_evidence"}
+        job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0, "prompt": 0})
+        if not job or await _output_removed(job):
+            raise HTTPException(404, "AI draft job not found")
+        _require_output_version(job, body.expected_output_version)
+        certificate = ((job.get("draft_result") or {}).get("care_evidence") or {}).get("certificate") or {}
+        if certificate.get("veterinarian_name_clear") is not False:
+            raise HTTPException(409, "This draft did not ask for a veterinarian's name")
+        if job.get("review_status") == "rejected":
+            raise HTTPException(409, "This draft was rejected")
+        if await _certificate_filed(job):
+            raise HTTPException(409, "This certificate's vet's name is already on the horse's documents. Correct it there.")
+        answer = {"veterinarian_name": body.veterinarian_name, "entry": "typed", "typed_at": _now_iso()}
+        written = await db[AI_JOB_COLLECTION].update_one(  # a rejection in between takes it, and nothing is kept
+            {**query, "review_status": job.get("review_status")},
+            {"$set": {"certificate_answer": answer, "updated_at": answer["typed_at"]}})
+        if written.matched_count != 1:
+            raise HTTPException(409, "This draft changed. Reload it and try again.")
+        job.update(certificate_answer=answer, updated_at=answer["typed_at"])
+        try:
+            await audit_record(
+                action="ai.draft_job.certificate_vet_name", user=user, request=request,
+                resource_type="ai_draft_job", resource_id=job_id, status_code=200,
+                # No hash: a vet's name is a short list to guess from, and this log is kept for years.
+                metadata={"veterinarian_name_present": True, "official_records_written": False},
+            )
+        except Exception as exc:
+            logger.warning("AI auxiliary audit unavailable (%s)", type(exc).__name__)
+        return {"job": await _with_source(job)}
+
     @router.post("/{job_id}/provider-file-cleanup")
     async def retry_provider_file_cleanup(
         job_id: str, body: CleanupRetryIn, response: Response,
@@ -1513,11 +1660,11 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         job = await db[AI_JOB_COLLECTION].find_one({
             "id": job_id, "barn_id": resolve_barn_id(user), "user_id": user.get("id"),
         }, {"_id": 0})
-        if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+        if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
             raise HTTPException(404, "AI draft job not found")
         if job.get("workflow_id"):
             raise HTTPException(409, {"code": "workflow_cleanup_required", "message": "This File is governed by its workflow cleanup journal."})
-        if not isinstance(extractor, OpenAIDraftExtractor) or not extractor.configured():
+        if not isinstance(extractor, OpenAIDraftExtractor) or not extractor.can_delete():
             raise HTTPException(503, "Provider cleanup is unavailable; existing state is retained")
         try:
             current = await JobFileCleanup(db, job).attempt(body.request_id, extractor.delete_remote_file)
@@ -1550,7 +1697,7 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
 
         async def save_transaction(session):
             job = await db[AI_JOB_COLLECTION].find_one(query, {"_id": 0}, session=session)
-            if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}:
+            if not job or job.get("source_type") in {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}:
                 raise HTTPException(404, "AI draft job not found")
             if job.get("workflow_id"):
                 raise HTTPException(409, {"code": "workflow_review_required", "message": "Review this job through its private workflow."})
@@ -1747,6 +1894,15 @@ def build_router(*, db, get_current_user, extractor=None, storage_client=None, a
         configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
     from routes.ai_equipment_comparison import build_router as build_comparison_router
     combined.include_router(build_comparison_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
+        configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
+    from routes.ai_training_log import build_router as build_training_log_router
+    combined.include_router(build_training_log_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
+        configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
+    from routes.ai_incident_draft import build_router as build_incident_draft_router
+    combined.include_router(build_incident_draft_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
+        configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
+    from routes.ai_owner_message import build_router as build_owner_message_router
+    combined.include_router(build_owner_message_router(db=db, get_current_user=get_current_user, create_job=_create_draft_job,
         configured=extractor.configured() if callable(getattr(extractor, "configured", None)) else not isinstance(extractor, OpenAIDraftExtractor)))
     from routes.ai_voice_capture import build_router as build_voice_capture_router
     combined.include_router(build_voice_capture_router(get_current_user=get_current_user))

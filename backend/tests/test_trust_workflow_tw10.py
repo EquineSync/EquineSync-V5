@@ -14,6 +14,7 @@ QA_REGISTRY = DOCS / "QUALITY_GATE_REGISTRY.csv"
 QUALITY_LIB = FRONTEND / "lib" / "qualityGate.js"
 QUALITY_PANEL = FRONTEND / "components" / "QualityGatePanel.jsx"
 MOBILE_READINESS = FRONTEND / "pages" / "MobileReadiness.jsx"
+ADMIN_FEATURES = FRONTEND / "pages" / "admin" / "AdminFeatures.jsx"
 APP = FRONTEND / "App.js"
 ROLE_LANDING = FRONTEND / "lib" / "roleLanding.js"
 ROLE_NAVIGATION = FRONTEND / "lib" / "roleNavigation.js"
@@ -119,14 +120,21 @@ def test_quality_gate_panel_renders_contract_markers():
     assert 'data-testid="tw10-launch-evidence"' in text
 
 
-def test_mobile_readiness_wires_quality_gate_panel():
-    text = _read(MOBILE_READINESS)
+def test_admin_features_wires_quality_gate_panel():
+    """The gate panel is engineering evidence, so it renders in the
+    platform-admin portal rather than on /mobile-readiness, which barn owners
+    and managers reach through ROLE_GROUPS.integrations."""
+    text = _read(ADMIN_FEATURES)
 
     assert "QualityGatePanel" in text
     assert "<QualityGatePanel />" in text
-    assert 'data-testid="mobile-readiness-page"' in text
-    assert "Limited field-recovery queue shape" in text
-    assert "Readiness hooks" in text
+    assert 'data-testid="admin-features-page"' in text
+
+    mobile = _read(MOBILE_READINESS)
+    assert "QualityGatePanel" not in mobile
+    assert 'data-testid="mobile-readiness-page"' in mobile
+    assert "Limited field-recovery queue shape" in mobile
+    assert "Readiness hooks" in mobile
 
 
 def test_route_role_metadata_remains_explicit_and_guarded():

@@ -23,7 +23,7 @@ actual location history."
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Set
 
 from fastapi import HTTPException
@@ -34,6 +34,10 @@ OPERATORS = {"admin", "barn_owner", "barn_manager"}
 PLAN_FIELDS = ("pasture", "group_name", "horse_names", "start_time", "end_time", "weather_rule")
 REFUSAL = ("Only barn managers, barn owners, trainers or someone they designate decide turnout groups and "
            "living locations. You can carry out the plan by updating its status.")
+# QR-094 limits plan authority to the trainer's "current ... program authority". A lesson
+# makes its horse current for this many days either side of it; a training-log entry does
+# not count (founder C101, 4 Nov 2026).
+CURRENT_LESSON_WINDOW_DAYS = 7
 
 
 def enabled() -> bool:
@@ -49,9 +53,49 @@ def _role(user: Dict[str, Any]) -> str:
     return str((user or {}).get("role") or "").strip().lower()
 
 
+def _today() -> date:
+    return datetime.now(timezone.utc).date()
+
+
 async def _roster(db, barn_id: str, trainer_id: str) -> Set[str]:
-    from core import community_help as ch
-    return set(await ch.trainer_roster_horse_ids(db, barn_id, trainer_id))
+    from core import trainer_authority
+    if trainer_authority.enabled():  # C72: the founder's grounds replace the lesson window
+        from core import community_help as ch
+        return set(await ch.trainer_roster_horse_ids(db, barn_id, trainer_id))
+    """The horses a trainer currently works with (QR-094): horses assigned to the
+    trainer, horses in an accepted training-program enrollment that covers today,
+    and horses on a lesson the trainer teaches that is not cancelled and falls
+    within CURRENT_LESSON_WINDOW_DAYS of today. A past, cancelled or handed-over
+    lesson, an enrollment whose period is over or a training-log entry grants
+    nothing, unlike the wider community_help.trainer_roster_horse_ids."""
+    if not trainer_id:
+        return set()
+    trainer = {"$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}]}
+    today = _today()
+    ids: Set[str] = set()
+    for row in await db.horses.find({"barn_id": barn_id, **trainer}, {"_id": 0, "id": 1}).to_list(1000):
+        ids.add(row.get("id"))
+    from core import training_programs as tp
+    # An enrollment ended early still runs to its end date (as training_programs treats it).
+    for row in await db[tp.ENROLLMENTS].find(
+            {"barn_id": barn_id, "trainer_user_id": trainer_id, "effective_from": {"$lte": today.isoformat()},
+             "$and": [{"$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
+                      {"$or": [{"effective_to": None}, {"effective_to": {"$gte": today.isoformat()}}]}]},
+            {"_id": 0, "horse_id": 1}).to_list(1000):
+        ids.add(row.get("horse_id"))
+    # A substituted lesson belongs to whoever teaches it, on the horse actually used.
+    window = timedelta(days=CURRENT_LESSON_WINDOW_DAYS)
+    for row in await db.lessons.find(
+            {"barn_id": barn_id, "deleted_at": {"$exists": False}, "status": {"$ne": "cancelled"}, "cancelled": {"$ne": True},
+             "start_time": {"$gte": (today - window).isoformat(), "$lt": (today + window + timedelta(days=1)).isoformat()},
+             "$or": [{"trainer_id": trainer_id}, {"trainer_user_id": trainer_id}, {"substitute_trainer_id": trainer_id}]},
+            {"_id": 0, "horse_id": 1, "substitute_horse_id": 1, "trainer_id": 1, "trainer_user_id": 1,
+             "substitute_trainer_id": 1}).to_list(1000):
+        teacher = row.get("substitute_trainer_id") or row.get("trainer_id") or row.get("trainer_user_id")
+        if teacher == trainer_id:
+            ids.add(row.get("substitute_horse_id") or row.get("horse_id"))
+    ids.discard(None)
+    return ids
 
 
 async def _designator_role(db, barn_id: str, user_id: Any) -> Optional[str]:
@@ -84,6 +128,14 @@ async def authority(db, barn_id: str, user: Dict[str, Any]) -> Optional[Dict[str
 def _names(value: Any) -> List[str]:
     from routes.backlog import _split_horse_names
     return [n for n in _split_horse_names(value) if n]
+
+
+async def _known_horse_ids(db, barn_id: str, names: List[str]) -> Set[str]:
+    """The horses among these names that are on record; names matching none (free text, a renamed horse) drop out."""
+    found: Set[str] = set()
+    for name in sorted({" ".join(n.split()).lower() for n in names}):  # as _horse_ids_for matches them
+        found |= (await _horse_ids_for(db, barn_id, [name])) or set()
+    return found
 
 
 async def _horse_ids_for(db, barn_id: str, names: List[str]) -> Optional[Set[str]]:
@@ -156,6 +208,15 @@ async def check(db, user: Dict[str, Any], barn_id: str, module_key: str, data: D
         return
     if not is_plan_change(module_key, data, previous, archive):
         return
+    from core import turnout_approvals
+    if turnout_approvals.enabled():  # C72: the owner decides, or the barn under the owner's standing authority
+        field = "horse_names" if module_key == "pasture-schedule" else "horse_name"
+        names = _names((data or {}).get(field)) + _names((previous or {}).get(field))
+        ids = await _known_horse_ids(db, barn_id, names)
+        await turnout_approvals.gate(db, user, barn_id, ids, names_given=bool(names),  # location (founder 11:33Z)
+                                     all_known=await _horse_ids_for(db, barn_id, names) is not None,
+                                     what="a turnout plan" if module_key == "pasture-schedule" else "a stall assignment")
+        return
     auth = await authority(db, barn_id, user)
     if auth is None:
         raise HTTPException(403, {"code": "plan_authority_required", "message": REFUSAL})
@@ -184,9 +245,29 @@ def move_entry(previous: Optional[Dict[str, Any]], data: Dict[str, Any], user: D
             "horse_ids": horse_ids}
 
 
+def _plan_value(value: Any) -> Any:
+    """A plan field's value for comparison: None, empty and whitespace-only text all mean "not set", so writing one
+    over another is no change (no authority check, no owner notice)."""
+    if isinstance(value, str):
+        return value.strip() or None
+    return value
+
+
+def _changed_plan_fields(horse: Dict[str, Any], updates: Dict[str, Any]) -> List[str]:
+    return [k for k in ("turnout_group", "stall", "turnout_schedule")
+            if k in updates and _plan_value(updates[k]) != _plan_value(horse.get(k))]
+
+
 async def check_horse_record(db, user: Dict[str, Any], barn_id: str, horse: Dict[str, Any], updates: Dict[str, Any]) -> None:
     """The horse record's own turnout group and stall fields are plan fields too."""
-    if not enabled() or not any(k in updates and updates[k] != horse.get(k) for k in ("turnout_group", "stall")):
+    if not enabled() or not _changed_plan_fields(horse, updates):
+        return
+    from core import turnout_approvals
+    if turnout_approvals.enabled():  # C72: the owner decides, or the barn under the owner's standing authority
+        changed = _changed_plan_fields(horse, updates)
+        await turnout_approvals.gate(db, user, barn_id, {horse["id"]}, names_given=True,
+                                     time_change=any(not turnout_approvals.is_location("horse", k) for k in changed),
+                                     what=" and ".join(k.replace("_", " ") for k in changed))
         return
     auth = await authority(db, barn_id, user)
     if auth is None or (auth["scope"] == "roster" and horse.get("id") not in auth["horse_ids"]):
@@ -202,9 +283,32 @@ async def list_designees(db, user, barn_id: str) -> List[Dict[str, Any]]:
     return await db[DESIGNEES].find(query, {"_id": 0}).to_list(500)
 
 
-async def designate(db, user, barn_id: str, target_id: Any, revoke: bool = False) -> Dict[str, Any]:
+def designee_capabilities(user) -> Dict[str, Any]:
+    """Under C72 a trainer's or designee's change is a request, and a designee can't raise one (care_plan_authority.plan_editor),
+    so a designation has no effect while it's on: designees are superseded there (lead, 4 Nov 2026)."""
+    from core import turnout_approvals
+    on = enabled()
+    return {"enabled": on, "can_designate": on and _role(user) in OPERATORS | {"trainer"},
+            "superseded": on and turnout_approvals.enabled()}
+
+
+async def designee_people(db, user, barn_id: str) -> List[Dict[str, Any]]:
+    """Whom this person can designate, by the check ``designate`` makes: staff here at home or by membership, which the
+    staff directory can't offer. Operators plan anyway, so they aren't offered, and nor is the reader."""
+    if _role(user) not in OPERATORS | {"trainer"}:
+        raise HTTPException(403, "Only operators see turnout designees.")
+    from core.barn_members import members  # call time: harnesses stub core modules
+    from core.facility_maintenance import barn_principals
+    from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
+    roles = set(STAFF_ASSIGNMENT_TARGET_ROLES) - OPERATORS
+    people = await barn_principals(db, barn_id, list(await members(db, barn_id, roles)))
+    return sorted(({"id": p["id"], "name": p["name"], "role": p["role"]} for p in people.values()
+                   if p.get("role") in roles and p["id"] != user.get("id")), key=lambda p: (str(p["name"]).lower(), p["id"]))
+
+
+async def designate(db, user, barn_id: str, target_id: Any, revoke: bool = False, designated_by: Any = None) -> Dict[str, Any]:
     """An operator or trainer designates a current staff member of this barn.
-    A designator ends their own designations; an operator may end any."""
+    A designator ends their own designations; an operator may end any, or the one ``designated_by`` names."""
     role = _role(user)
     if role not in OPERATORS | {"trainer"}:
         raise HTTPException(403, "Only barn managers, barn owners or trainers designate someone.")
@@ -215,10 +319,13 @@ async def designate(db, user, barn_id: str, target_id: Any, revoke: bool = False
         query = {"barn_id": barn_id, "user_id": target_id, "revoked_at": None}
         if role not in OPERATORS:
             query["designated_by"] = user.get("id")
+        elif isinstance(designated_by, str) and designated_by:
+            query["designated_by"] = designated_by
+        ended = sorted({r.get("designated_by") for r in await db[DESIGNEES].find(query, {"_id": 0, "designated_by": 1}).to_list(None)})
         result = await db[DESIGNEES].update_many(query, {"$set": {"revoked_at": now, "revoked_by": user.get("id")}})
         if not getattr(result, "matched_count", 0):
             raise HTTPException(409, "There is no designation of that person for you to end.")
-        return {"barn_id": barn_id, "user_id": target_id, "designated_by": user.get("id"), "revoked_at": now}
+        return {"barn_id": barn_id, "user_id": target_id, "designated_by": user.get("id"), "revoked_at": now, "ended_for": ended}
     from core.facility_maintenance import _staff_member
     member = await _staff_member(db, barn_id, target_id, "user_id")
     if hasattr(db[DESIGNEES], "create_index"):

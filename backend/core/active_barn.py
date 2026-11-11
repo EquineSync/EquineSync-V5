@@ -41,6 +41,9 @@ async def _other_memberships(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
         # The mirror row is the home barn itself; a row for the home barn adds nothing.
         if not barn_id or barn_id == home or row.get("source") == "users_mirror":
             continue
+        # A pending, rejected or otherwise not-current role is not membership (missing reads active).
+        if str(row.get("role_status") or "active").strip().lower() != "active":
+            continue
         out.setdefault(barn_id, row)
     return [{**row, "barn_id": barn_id} for barn_id, row in out.items()]
 

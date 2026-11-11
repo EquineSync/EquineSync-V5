@@ -43,6 +43,12 @@ def build_router(db, get_current_user) -> APIRouter:
         # Recipient names are for the sender only.
         response.headers["Cache-Control"] = "no-store, private"
 
+    @router.get("/broadcasts/people")
+    async def people(response: Response, user=Depends(get_current_user)):
+        barn_id = await sender(user)
+        private(response)
+        return await audiences.people(db, user, barn_id)
+
     @router.post("/broadcasts/audience-review")
     async def review_audience(body: ReviewIn, response: Response, user=Depends(get_current_user)):
         barn_id = await sender(user)

@@ -17,6 +17,8 @@ import { Card, StatusPill } from "./Primitives";
 import { MIN_TRAINER_PROCEEDS_CENTS, centsToMoney, dollarsToCents, packagePricing } from "../lib/trainerPackagePricing";
 import { purchaseLabel } from "./TrainerPackagesShop";
 import { describeTerms, expiryToSend, purchaseExpiry } from "../lib/packageExpiry";
+import { RefundDueSheet, refundDue } from "./TrainerRefundDue";
+import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
@@ -42,11 +44,15 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
   // the platform service fee is refunded or retained, and the trainer reads
   // that disclosure before committing. The buyer gets the same sentence.
   const [refunding, setRefunding] = useState(null);
+  // FF-14-R006: expired credits held as a refund due, confirmed one purchase at a time.
+  const [confirming, setConfirming] = useState(null);
+  const [walletVersion, setWalletVersion] = useState(0);
   const proceedsCents = dollarsToCents(form.proceeds);
   const preview = packagePricing(proceedsCents);
-  const editor = useFinanceEditor({ adapter: "trainer_package", form, setForm, emptyForm: EMPTY_FORM, label: "Lesson package", onRestore: () => setOpen(true), onLock: () => { packageGeneration.current+=1; purchaseGeneration.current+=1; setPackages(null); setPurchases([]); setRefunding(null); setPurchaseRead({status:"error",version:null}); }, onSuccess: () => { setOpen(false); load(); } });
+  const editor = useFinanceEditor({ adapter: "trainer_package", form, setForm, emptyForm: EMPTY_FORM, label: "Lesson package", onRestore: () => setOpen(true), onLock: () => { packageGeneration.current+=1; purchaseGeneration.current+=1; setPackages(null); setPurchases([]); setRefunding(null); setConfirming(null); setPurchaseRead({status:"error",version:null}); }, onSuccess: () => { setOpen(false); load(); } });
 
   const { capture, requestConfig, setError: setRecoveryError } = editor;
+  const wallets = useCreditWallets("/trainer/credit-wallets", walletVersion + purchaseRefreshVersion, requestConfig);
   const loadPackages = useCallback(() => {
     const current = capture(), generation = ++packageGeneration.current;
     if (!current()) return;
@@ -75,6 +81,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
   useEffect(() => { loadPurchases(); }, [loadPurchases, purchaseRefreshVersion]);
   const purchasesCurrent = purchaseRead.status === "ready" && purchaseRead.version === purchaseRefreshVersion;
   const refundPurchase = refunding && purchases.find(p => p.id === refunding.id);
+  const confirmPurchase = confirming && purchases.find(p => p.id === confirming.id);
   const refundCurrent = purchasesCurrent && refundPurchase?.status === "active" && !refundPurchase.financial_projection?.hold && (refundPurchase.lesson_credits_remaining ?? 0) > 0 && Boolean(refundPurchase.stripe_payment_intent_id);
 
   const submit = async (e) => {
@@ -118,7 +125,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
       <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
         <div>
           <h2 className="font-display text-2xl">Lesson packages</h2>
-          <p className="text-[12.5px] text-equine-platinum/60 mt-1">
+          <p className="text-[12.5px] text-equine-inkMuted mt-1">
             Clients buy a block of lesson credits; one credit comes off each time you complete a lesson for that rider.
           </p>
         </div>
@@ -128,7 +135,7 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
       </div>
 
       <FinanceRecovery editor={editor} />
-      {!purchasesCurrent && <div className="mb-3 text-[13px] text-equine-platinum/65" role="status">
+      {!purchasesCurrent && <div className="mb-3 text-[13px] text-equine-inkMuted" role="status">
         {purchaseRead.status === "error" ? "Package balances are unavailable. Your inputs are retained." : "Refreshing package balances…"}
         {purchaseRead.status === "error" && <button type="button" onClick={loadPurchases} className="btn-secondary ml-2 text-[12px]">Refresh package balances</button>}
       </div>}
@@ -141,13 +148,13 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
           <textarea value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="What the package includes (optional)" rows={2} className={`${input} md:col-span-4`} data-testid="trainer-package-description" />
           {(termsOptions || form.expires) && <ExpiryFields form={form} setForm={setForm} input={input} available={Boolean(termsOptions)} loading={termsOptions === undefined} />}
           <dl className="md:col-span-4 grid grid-cols-[1fr_auto] gap-x-4 gap-y-1 text-[13px] rounded-lg border border-equine-graphite/50 px-3 py-2.5" data-testid="trainer-package-pricing-preview">
-            <dt className="text-equine-platinum/65">You receive</dt>
+            <dt className="text-equine-inkMuted">You receive</dt>
             <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-proceeds">{centsToMoney(preview.trainer_proceeds_cents)}</dd>
-            <dt className="text-equine-platinum/65">Platform service fee (7%, minimum $2.00)</dt>
+            <dt className="text-equine-inkMuted">Platform service fee (7%, minimum $2.00)</dt>
             <dd className="text-equine-ivory text-right" data-testid="trainer-package-preview-fee">{centsToMoney(preview.platform_service_fee_cents)}</dd>
-            <dt className="text-equine-platinum/85">Buyers see</dt>
+            <dt className="text-equine-inkMuted">Buyers see</dt>
             <dd className="text-equine-ivory text-right font-display text-[15px]" data-testid="trainer-package-preview-price">{centsToMoney(preview.package_price_cents)}</dd>
-            <dd className="col-span-2 text-[12px] text-equine-platinum/55">The price buyers see includes the platform service fee. You receive the full amount you enter; minimum {centsToMoney(MIN_TRAINER_PROCEEDS_CENTS)} on new packages. Packages published before 28 September 2026 keep their price until you republish them.</dd>
+            <dd className="col-span-2 text-[12px] text-equine-inkMuted">The price buyers see includes the platform service fee. You receive the full amount you enter; minimum {centsToMoney(MIN_TRAINER_PROCEEDS_CENTS)} on new packages. Packages published before 28 September 2026 keep their price until you republish them.</dd>
           </dl>
           <div className="md:col-span-4">
             <button type="submit" disabled={saving} className="btn-primary inline-flex items-center gap-2" data-testid="trainer-package-submit">
@@ -158,9 +165,9 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
         </form>
       )}
 
-      {packages === null && <div className="text-[13px] text-equine-platinum/60">Loading…</div>}
+      {packages === null && <div className="text-[13px] text-equine-inkMuted">Loading…</div>}
       {packages && packages.length === 0 && (
-        <div className="text-[13px] text-equine-platinum/60" data-testid="trainer-packages-empty">No packages yet. Publish one to let your clients buy lesson credits.</div>
+        <div className="text-[13px] text-equine-inkMuted" data-testid="trainer-packages-empty">No packages yet. Publish one to let your clients buy lesson credits.</div>
       )}
       {packages && packages.length > 0 && (
         <div className="space-y-2" data-testid="trainer-packages-list">
@@ -168,14 +175,14 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
             <div key={p.id} className="py-3 hairline flex items-start justify-between gap-3" data-testid={`trainer-package-${p.id}`}>
               <div>
                 <div className="text-equine-ivory text-[15px]">{p.name}</div>
-                {p.description && <div className="text-[12.5px] text-equine-platinum/65 mt-0.5">{p.description}</div>}
-                <div className="text-[12px] text-equine-platinum/55 mt-1">{p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
-                {describeTerms(p.credit_expiry) && <div className="text-[12px] text-equine-platinum/65 mt-1" data-testid={`trainer-package-terms-${p.id}`}>{describeTerms(p.credit_expiry)}</div>}
+                {p.description && <div className="text-[12.5px] text-equine-inkMuted mt-0.5">{p.description}</div>}
+                <div className="text-[12px] text-equine-inkMuted mt-1">{p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
+                {describeTerms(p.credit_expiry) && <div className="text-[12px] text-equine-inkMuted mt-1" data-testid={`trainer-package-terms-${p.id}`}>{describeTerms(p.credit_expiry)}</div>}
               </div>
               <div className="text-right shrink-0">
                 <div className="font-display text-xl text-equine-ivory" data-testid={`trainer-package-price-${p.id}`}>{money(p.price)}</div>
                 {p.trainer_proceeds_cents != null && (
-                  <div className="text-[12px] text-equine-platinum/55" data-testid={`trainer-package-proceeds-${p.id}`}>you receive {centsToMoney(p.trainer_proceeds_cents)}</div>
+                  <div className="text-[12px] text-equine-inkMuted" data-testid={`trainer-package-proceeds-${p.id}`}>you receive {centsToMoney(p.trainer_proceeds_cents)}</div>
                 )}
                 <StatusPill tone={p.active ? "success" : "neutral"}>{p.active ? "on sale" : "inactive"}</StatusPill>
               </div>
@@ -191,28 +198,41 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
             {purchases.map((s) => (
               <div key={s.id} className="py-2 hairline text-[13px]" data-testid={`trainer-package-sale-${s.id}`}>
                 <div className="flex items-center justify-between gap-3 flex-wrap">
-                  <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span></div>
+                  <div className="text-equine-ink">{s.package_name} <span className="text-equine-inkMuted">· {money(s.price)}</span></div>
                   <div className="flex items-center gap-2">
                     {purchasesCurrent ? <>
                     <span className="text-[color:var(--es-text)]">{s.financial_projection?.hold ? "Needs review" : s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
                     <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
-                    </> : <span className="text-equine-platinum/65">Current balance unavailable</span>}
+                    </> : <span className="text-equine-inkMuted">Current balance unavailable</span>}
                     {purchasesCurrent && s.status === "active" && !s.financial_projection?.hold && (s.lesson_credits_remaining ?? 0) > 0 && s.stripe_payment_intent_id && (
-                      <button type="button" disabled={Boolean(refunding)} onClick={() => setRefunding((cur) => cur || s)} className="btn-secondary text-[12px] !py-1.5 !px-2.5 inline-flex items-center gap-1 disabled:opacity-40" data-testid={`trainer-package-refund-${s.id}`}>
+                      <button type="button" disabled={Boolean(refunding || confirming)} onClick={() => setRefunding((cur) => cur || s)} className="btn-secondary text-[12px] !py-1.5 !px-2.5 inline-flex items-center gap-1 disabled:opacity-40" data-testid={`trainer-package-refund-${s.id}`}>
                         <Undo2 className="w-3.5 h-3.5" /> Refund
                       </button>
                     )}
                   </div>
                 </div>
                 {purchasesCurrent && purchaseExpiry(s) && (
-                  <div className={`text-[12px] mt-1 ${purchaseExpiry(s).expired ? "text-equine-amber" : "text-equine-platinum/55"}`} data-testid={`trainer-package-sale-expiry-${s.id}`}>
+                  <div className={`text-[12px] mt-1 ${purchaseExpiry(s).expired ? "text-equine-clay" : "text-equine-inkMuted"}`} data-testid={`trainer-package-sale-expiry-${s.id}`}>
                     {purchaseExpiry(s).text}
-                    {/* The at-expiry step and its confirmation screen are not built yet (Finance, FF-14-R006 part 2). */}
-                    {purchaseExpiry(s).expired && !purchaseExpiry(s).review && (s.lesson_credits_remaining ?? 0) > 0 && s.credit_expiry?.at_expiry === "refund" && ` Refund due as ${s.credit_expiry.refund_form === "cash" ? "cash" : "account credit"}: not handled yet.`}
+                    {/* Before the expiry is applied the credits are still on the purchase; once applied they are held below for confirmation. */}
+                    {purchaseExpiry(s).expired && !purchaseExpiry(s).review && (s.lesson_credits_remaining ?? 0) > 0 && s.credit_expiry?.at_expiry === "refund" && ` Refund due as ${s.credit_expiry.refund_form === "cash" ? "cash" : "account credit"} once the expiry is applied; you then confirm it here.`}
+                  </div>
+                )}
+                {purchasesCurrent && refundDue(s).held && (
+                  <div className="text-[12px] mt-1 text-equine-clay flex flex-wrap items-center gap-2" data-testid={`trainer-package-sale-due-${s.id}`}>
+                    <span>Expired credits to return: {[refundDue(s).cashCredits > 0 && `${refundDue(s).cashCredits} as cash`, refundDue(s).creditCredits > 0 && `${refundDue(s).creditCredits} as account credit`].filter(Boolean).join(", ")}. Waiting for your confirmation.</span>
+                    {s.financial_projection?.hold
+                      ? <span data-testid={`trainer-package-due-hold-${s.id}`}>This purchase needs review before its refund can be confirmed.</span>
+                      : <button type="button" disabled={Boolean(refunding || confirming)} onClick={() => setConfirming((cur) => cur || s)} className="btn-secondary text-[12px] !py-1 !px-2.5 disabled:opacity-40" data-testid={`trainer-package-due-review-${s.id}`}>Review and confirm</button>}
+                  </div>
+                )}
+                {purchasesCurrent && refundDue(s).creditedCredits > 0 && (
+                  <div className="text-[12px] text-equine-inkMuted mt-1" data-testid={`trainer-package-sale-credited-${s.id}`}>
+                    {refundDue(s).creditedCredits} expired credit{refundDue(s).creditedCredits === 1 ? "" : "s"} returned as account credit ({centsToMoney(refundDue(s).creditedCents)})
                   </div>
                 )}
                 {purchasesCurrent && s.refunded_amount_cents > 0 && (
-                  <div className="text-[12px] text-equine-platinum/55 mt-1" data-testid={`trainer-package-sale-refunded-${s.id}`}>
+                  <div className="text-[12px] text-equine-inkMuted mt-1" data-testid={`trainer-package-sale-refunded-${s.id}`}>
                     Refunded {centsToMoney(s.refunded_amount_cents)}{s.platform_fee_retained_cents > 0 ? `; platform service fee ${centsToMoney(s.platform_fee_retained_cents)} retained` : ""}
                   </div>
                 )}
@@ -221,7 +241,12 @@ export default function TrainerPackagesPanel({ className = "", purchaseRefreshVe
           </div>
         </div>
       )}
-      {refunding && <p role="status" className="text-[12px] text-equine-platinum/65 mt-3">Finish or cancel the current refund before opening another.</p>}
+      {(refunding || confirming) && <p role="status" className="text-[12px] text-equine-inkMuted mt-3">Finish or cancel the current refund before opening another.</p>}
+      {confirming && <RefundDueSheet key={confirming.id} purchase={confirmPurchase || confirming} accountCredit={wallets.status}
+        balanceCurrent={Boolean(purchasesCurrent && confirmPurchase && refundDue(confirmPurchase).held && !confirmPurchase.financial_projection?.hold)}
+        onDone={() => { setConfirming(null); setWalletVersion((v) => v + 1); load(); }} onCancel={() => setConfirming(null)}
+        onRefresh={() => { setWalletVersion((v) => v + 1); loadPurchases(); }} />}
+      <CreditWalletList title="Account credit your clients hold" wallets={wallets.wallets} nameKey="payer_name" fallbackName="A client" spendScope={wallets.spend_scope} showScope testId="trainer-credit-wallets" />
       {refunding && <RefundSheet purchase={refundPurchase || refunding} balanceCurrent={Boolean(refundCurrent)} onDone={() => { setRefunding(null); load(); }} onCancel={() => setRefunding(null)} />}
     </Card>
   );
@@ -233,22 +258,22 @@ function ExpiryFields({ form, setForm, input, available, loading }) {
   const set = (patch) => setForm({ ...form, ...patch });
   const id = useId();
   const radio = (name, value, label, checked, onChange, testId) => (
-    <label className="inline-flex items-center gap-2 text-[13px] text-equine-silver/85 mr-4">
+    <label className="inline-flex items-center gap-2 text-[13px] text-equine-ink mr-4">
       <input type="radio" name={`${id}-${name}`} value={value} checked={checked} onChange={onChange} data-testid={testId} /> {label}
     </label>
   );
-  const legend = "text-[12.5px] text-equine-platinum/70 mb-1";
+  const legend = "text-[12.5px] text-equine-inkMuted mb-1";
   return (
     <fieldset className="md:col-span-4 rounded-lg border border-equine-graphite/50 px-3 py-2.5 space-y-2" data-testid="trainer-package-expiry">
       <legend className="sr-only">Credit expiry</legend>
-      {!available && !loading && <p role="status" className="text-[12.5px] text-equine-amber" data-testid="trainer-package-expiry-unavailable">Expiring credits are not available right now. Untick the box to publish credits that never expire.</p>}
+      {!available && !loading && <p role="status" className="text-[12.5px] text-equine-clay" data-testid="trainer-package-expiry-unavailable">Expiring credits are not available right now. Untick the box to publish credits that never expire.</p>}
       <label className="inline-flex items-center gap-2 text-[13px] text-equine-ivory">
         <input type="checkbox" checked={form.expires} onChange={(e) => set({ expires: e.target.checked })} data-testid="trainer-package-expires" />
         Lesson credits expire
       </label>
-      {!form.expires && <p className="text-[12px] text-equine-platinum/55">Unticked, credits never expire.</p>}
+      {!form.expires && <p className="text-[12px] text-equine-inkMuted">Unticked, credits never expire.</p>}
       {form.expires && available && <>
-        <label className="block text-[12.5px] text-equine-platinum/70">Days after the credits are issued
+        <label className="block text-[12.5px] text-equine-inkMuted">Days after the credits are issued
           <input type="text" inputMode="numeric" value={form.expires_after_days} onChange={(e) => set({ expires_after_days: e.target.value })} className={`${input} block mt-1 max-w-[10rem]`} data-testid="trainer-package-expiry-days" />
         </label>
         <fieldset>
@@ -260,7 +285,7 @@ function ExpiryFields({ form, setForm, input, available, loading }) {
           <legend className={legend}>Refund as</legend>
           {radio("refund-form", "account_credit", "Account credit", form.refund_form === "account_credit", () => set({ refund_form: "account_credit" }), "trainer-package-refund-credit")}
           {radio("refund-form", "cash", "Cash", form.refund_form === "cash", () => set({ refund_form: "cash" }), "trainer-package-refund-cash")}
-          <p className="text-[12px] text-equine-platinum/55 mt-1">Refunds at expiry wait for your confirmation.</p>
+          <p className="text-[12px] text-equine-inkMuted mt-1">Refunds at expiry wait for your confirmation.</p>
         </fieldset>}
       </>}
     </fieldset>
@@ -314,22 +339,22 @@ function RefundSheet({ purchase, balanceCurrent = true, onDone, onCancel }) {
       {!balanceCurrent && <p role="status">The current package balance or refund eligibility needs review. Your refund inputs are retained.</p>}
       <fieldset disabled={editor.disabled}>
       <div className="flex flex-wrap items-center gap-3">
-        <label className="text-[12px] text-equine-platinum/65">
+        <label className="text-[12px] text-equine-inkMuted">
           Lesson credits to refund {balanceCurrent ? `(of ${max} unused)` : "(current balance unavailable)"}
           <input type="text" inputMode="decimal" min="1" max={max} step="1" value={credits} onChange={(e) => setCredits(e.target.value)} className={`${input} block mt-1 w-28`} data-testid={`trainer-package-refund-credits-${purchase.id}`} />
         </label>
-        <label className="text-[12px] text-equine-platinum/65 flex-1 min-w-[200px]">
+        <label className="text-[12px] text-equine-inkMuted flex-1 min-w-[200px]">
           Reason the buyer will see
           <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="e.g. Rider moved away" className={`${input} block mt-1 w-full`} data-testid={`trainer-package-refund-reason-${purchase.id}`} />
         </label>
       </div>
       {plan && balanceCurrent && (
-        <div className="text-[12.5px] text-equine-platinum/80 rounded-lg bg-equine-soft/60 px-3 py-2" data-testid={`trainer-package-refund-preview-${purchase.id}`}>
+        <div className="text-[12.5px] text-equine-inkMuted rounded-lg bg-equine-soft/60 px-3 py-2" data-testid={`trainer-package-refund-preview-${purchase.id}`}>
           <div>Buyer receives <span className="text-equine-ivory">{centsToMoney(plan.refund_cents)}</span>. Comes out of your proceeds: {centsToMoney(plan.proceeds_refunded_cents)}.</div>
           <div className="mt-1">{plan.disclosure}</div>
         </div>
       )}
-      {error && <div className="text-[12.5px] text-equine-amber" role="alert">{error}</div>}
+      {error && <div className="text-[12.5px] text-equine-clay" role="alert">{error}</div>}
       <div className="flex gap-2">
         <button type="button" disabled={busy || !plan || !balanceCurrent} onClick={submit} className="btn-primary text-[12px] !py-2 !px-3 disabled:opacity-40" data-testid={`trainer-package-refund-submit-${purchase.id}`}>{busy ? "Refunding…" : "Issue refund"}</button>
         <button type="button" onClick={() => editor.guardLeave(onCancel)} className="btn-secondary text-[12px] !py-2 !px-3">Cancel</button>

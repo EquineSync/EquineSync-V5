@@ -51,3 +51,12 @@ test("any other failure is a plain error toast", async () => {
   await waitFor(() => expect(toast.error).toHaveBeenCalledWith("Server error"));
   expect(screen.queryByTestId("message-blocked-notice")).toBeNull();
 });
+
+test("C47: a refusal for messaging a minor shows its message and the hint", async () => {
+  api.post.mockRejectedValue({ response: { status: 403, data: { detail: { code: "MINOR_MESSAGING_NOT_PERMITTED",
+    message: "Only trainers, and barn owners or managers who run a training program, can message a rider under 18. You can message their guardian instead.",
+    hint: "If you run a training program, turn on \"Runs a training program\" for your account in Settings." } } } });
+  render(<Messaging />);
+  await fillAndSend();
+  await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("You can message their guardian instead. If you run a training program")));
+});

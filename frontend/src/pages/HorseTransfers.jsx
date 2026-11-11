@@ -1,8 +1,12 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, fmtDate } from "../lib/api";
 import { useAuth } from "../context/AuthContext";
+import { isMinorAccount } from "../lib/billingAccess";
 import useRegisteredEditor from "../hooks/useRegisteredEditor";
 import TransferContinuity, { errorText, useAttemptId } from "../components/TransferContinuity";
+import { Link, useSearchParams } from "react-router-dom";
+import BackLink from "../components/BackLink";
+import FeatureHomeTitle from "../components/FeatureHomeTitle";
 
 const boundedOwnershipId = value => typeof value === "string" && value.length <= 256 && value.trim().length > 0;
 // Care Command IDs use only this alphabet and 6..128 characters. Do not
@@ -242,7 +246,7 @@ function AcceptReview({ review, onConfirm, onClose, working }) {
   const items = review.critical_items || [];
   return (
     <section data-testid="transfer-accept-review"
-      className="mt-4 rounded border border-equine-silver/20 bg-equine-silver/5 p-3 space-y-2 text-[12px] text-equine-platinum/75">
+      className="mt-4 rounded border border-equine-silver/20 bg-equine-silver/5 p-3 space-y-2 text-[12px] text-equine-inkMuted">
       <p>Accepting makes you the owner now.</p>
       <p>
         {review.physical_movement_required
@@ -254,11 +258,11 @@ function AcceptReview({ review, onConfirm, onClose, working }) {
       ) : null}
       <div className="flex gap-2">
         <button type="button" onClick={onConfirm} disabled={working} data-testid="transfer-accept-confirm"
-          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40">
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-ink px-4 py-2 rounded disabled:opacity-40">
           {working ? "Accepting…" : "Confirm acceptance"}
         </button>
         <button type="button" onClick={onClose} disabled={working}
-          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 px-4 py-2 rounded">
+          className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted px-4 py-2 rounded">
           Not now
         </button>
       </div>
@@ -266,7 +270,7 @@ function AcceptReview({ review, onConfirm, onClose, working }) {
   );
 }
 
-function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipient }) {
+function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipient, minor }) {
   const [preview, setPreview] = useState(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
   const [working, setWorking] = useState(false);
@@ -347,9 +351,9 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
         <div className="min-w-0">
           <div className="label-eyebrow">Horse passport</div>
           <div className="text-[18px] font-serif text-equine-silver mt-1 break-words">
-            {transfer.horse_id}
+            {transfer.horse_name || transfer.horse_id}
           </div>
-          <div className="text-[12px] text-equine-platinum/60 mt-2">
+          <div className="text-[12px] text-equine-inkMuted mt-2">
             {[STATUS_COPY[transfer.status] || transfer.status, fmtDate(transfer.created_at)].filter(Boolean).join(" · ")}
           </div>
         </div>
@@ -359,7 +363,7 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
             onClick={loadPreview}
             disabled={loadingPreview || working}
             data-testid={`horse-transfer-preview-${transfer.id}`}
-            className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40"
+            className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40"
           >
             {loadingPreview ? "Loading…" : "Preview"}
           </button>
@@ -369,7 +373,7 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
               onClick={barnApprove}
               disabled={working}
               data-testid={`horse-transfer-barn-approve-${transfer.id}`}
-              className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 hover:text-equine-silver hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40"
+              className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink hover:bg-equine-silver/10 px-4 py-2 rounded disabled:opacity-40"
             >
               {working ? "Approving…" : "Barn Approve"}
             </button>
@@ -380,7 +384,7 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
               onClick={accept}
               disabled={working || transfer.status === "owner_approved"}
               data-testid={`horse-transfer-accept-${transfer.id}`}
-              className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-silver px-4 py-2 rounded disabled:opacity-40"
+              className="min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/30 bg-equine-silver/10 hover:bg-equine-silver/20 text-equine-ink px-4 py-2 rounded disabled:opacity-40"
             >
               {working ? "Accepting…" : "Accept"}
             </button>
@@ -390,16 +394,16 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
       {review ? (
         <AcceptReview review={review} working={working} onConfirm={confirmAccept} onClose={() => setReview(null)} />
       ) : null}
-      {transfer.continuity ? <TransferContinuity transfer={transfer} onChanged={onAccepted} /> : null}
+      {transfer.continuity ? <TransferContinuity transfer={transfer} onChanged={onAccepted} readOnly={minor} /> : null}
       {preview ? (
         <section
           data-testid={`horse-transfer-preview-body-${transfer.id}`}
           className="mt-4 rounded border border-equine-silver/10 bg-equine-silver/5 p-3"
         >
-          <div className="text-[12px] text-equine-platinum/70">
+          <div className="text-[12px] text-equine-inkMuted">
             {(preview.categories || []).join(", ")}
           </div>
-          <pre className="mt-3 max-h-52 overflow-auto whitespace-pre-wrap text-[11px] text-equine-platinum/60">
+          <pre className="mt-3 max-h-52 overflow-auto whitespace-pre-wrap text-[11px] text-equine-inkMuted">
             {JSON.stringify(preview, null, 2)}
           </pre>
         </section>
@@ -407,7 +411,7 @@ function TransferCard({ transfer, onAccepted, canBarnApprove, staged, isRecipien
       {error ? (
         <div
           data-testid={`horse-transfer-error-${transfer.id}`}
-          className="mt-3 text-[12.5px] text-equine-platinum/85 border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
+          className="mt-3 text-[12.5px] text-equine-ink border border-equine-silver/30 bg-equine-silver/5 px-3 py-2 rounded"
         >
           {error}
         </div>
@@ -423,41 +427,65 @@ export default function HorseTransfers() {
   const [error, setError] = useState(null);
   const canBarnApprove = ["admin", "barn_manager"].includes((user?.role || "").toLowerCase());
   const [staged, setStaged] = useState(null);
+  // FF-07-R009: the horse's page links here for that horse only.
+  const [params] = useSearchParams();
+  const horseId = params.get("horse_id");
 
+  const readEpoch = useRef(0);   // a reply for an earlier filter never overwrites the current one
   const refetch = () => {
+    const epoch = ++readEpoch.current;
     setLoading(true);
     setError(null);
-    api.get("/horse-transfers/pending")
+    api.get("/horse-transfers/pending", horseId ? { params: { horse_id: horseId } } : undefined)
       .then((response) => {
+        if (epoch !== readEpoch.current) return;
         setItems(response.data?.items || []);
         setLoading(false);
       })
       .catch((e) => {
+        if (epoch !== readEpoch.current) return;
         setError(e?.response?.data?.detail || "Could not load transfers.");
         setLoading(false);
       });
   };
 
   useEffect(() => {
-    refetch();
     api.get("/horse-transfers/capabilities")
       .then((response) => setStaged(Boolean(response.data?.staged_continuity?.available)))
       .catch(() => setStaged(null));
   }, []);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => { refetch(); }, [horseId]);
 
   if (loading) {
-    return <div className="p-6 text-equine-platinum/55" data-testid="horse-transfers-loading">Loading…</div>;
+    return <div className="p-6 text-equine-inkMuted" data-testid="horse-transfers-loading">Loading…</div>;
   }
+  const heading = (
+    <>
+      <BackLink />
+      <header className="space-y-2">
+        <div className="label-eyebrow">Horse passport</div>
+        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver"><FeatureHomeTitle>Pending transfers</FeatureHomeTitle></h1>
+        {horseId && (
+          <p className="text-[13px] text-equine-inkMuted" data-testid="horse-transfers-filter">
+            For {items[0]?.horse_name || "one horse"} only. <Link to="/horse-transfers" className="underline">Show every transfer</Link>
+          </p>
+        )}
+      </header>
+    </>
+  );
   if (error) {
-    return <div className="p-6 text-equine-platinum/75" data-testid="horse-transfers-error">{error}</div>;
+    return (
+      <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-transfers-page">
+        {heading}
+        <div className="text-equine-ink" role="alert" data-testid="horse-transfers-error">{error}</div>
+      </div>
+    );
   }
 
   return (
     <div className="max-w-4xl mx-auto px-4 sm:px-6 py-8 space-y-6" data-testid="horse-transfers-page">
-      <header className="space-y-2">
-        <div className="label-eyebrow">Horse passport</div>
-        <h1 className="text-3xl sm:text-4xl font-serif text-equine-silver">Pending transfers</h1>
-      </header>
+      {heading}
       {items.length ? (
         <div className="grid gap-3">
           {items.map((transfer) => (
@@ -467,14 +495,15 @@ export default function HorseTransfers() {
               onAccepted={refetch}
               canBarnApprove={canBarnApprove}
               staged={staged}
-              isRecipient={transfer.to_owner_user_id === user?.id}
+              isRecipient={(transfer.to_owner_user_id === user?.id || transfer.accepts_as_guardian) && !isMinorAccount(user)}
+              minor={isMinorAccount(user)}
             />
           ))}
         </div>
       ) : (
         <section
           data-testid="horse-transfers-empty"
-          className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-5 text-[13px] text-equine-platinum/65"
+          className="rounded-lg border border-equine-silver/10 bg-equine-black/40 p-5 text-[13px] text-equine-inkMuted"
         >
           No pending horse passport transfers.
         </section>

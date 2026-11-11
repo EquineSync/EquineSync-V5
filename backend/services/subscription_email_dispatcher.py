@@ -19,11 +19,12 @@ inflate the attempt counter beyond the actual mailer calls. Status values:
     sent       — mailer returned status=ok or status=dev
     failed     — mailer raised / returned an error; will retry
     permanent_failure — `MAX_ATTEMPTS` reached; key was pulled, no more retries
+    held       — C47: a minor with no guardian who may receive it; key was pulled, no retry
 
 Strict guardrails
 -----------------
 * Does NOT mutate `subscriptions` apart from `$pull`ing event keys on
-  terminal status (sent / permanent_failure). Stripe subscription state is
+  terminal status (sent / permanent_failure / held). Stripe subscription state is
   owned by `subscriptions_webhook_handlers.py`.
 * Brand name in all subject lines + template copy is **EquineSync**.
 * Per-row try/except: one bad subscription cannot halt the loop.
@@ -79,6 +80,9 @@ SUBJECTS: Dict[str, str] = {
     "dunning_restricted":    "EquineSync — your account access is now restricted",
     "dunning_restored":      "EquineSync — you're all set again",
 }
+
+READ_ONLY_SUBJECT = "EquineSync — your account is read-only until payment"
+READ_ONLY_TEMPLATE = "dunning_read_only"
 
 TEMPLATES: Dict[str, str] = {
     "trial_will_end":        "subscription_trial_will_end",
@@ -193,10 +197,10 @@ async def _send_one_event(
     # the counter so the new occurrence gets a full retry budget.
     # ------------------------------------------------------------------
     prev = await db.subscription_email_log.find_one(log_filter, {"_id": 0})
-    if prev and prev.get("status") in ("sent", "permanent_failure"):
+    if prev and prev.get("status") in ("sent", "permanent_failure", "held"):
         await db.subscription_email_log.update_one(
             log_filter,
-            {"$set": {"attempt": 0, "status": "queued",
+            {"$set": {"attempt": 0, "status": "queued", "emailed_to": [],
                       "last_error": None, "previous_terminal_status": prev["status"],
                       "previous_terminal_at": prev.get("updated_at"),
                       "updated_at": now.isoformat()}},
@@ -235,15 +239,38 @@ async def _send_one_event(
     variables = await _build_variables(db, sub, event_key, base_url)
     subject = SUBJECTS[event_key]
     template = TEMPLATES[event_key]
+    if event_key == "dunning_restricted":
+        from core.dunning import read_only_enabled
+        if read_only_enabled():
+            # FF-35-R006 (founder, C46): with read-only replacing the day-60 block, the same day-60 email
+            # says the account is read-only and its history stays readable and exportable.
+            subject, template = READ_ONLY_SUBJECT, READ_ONLY_TEMPLATE
 
     try:
-        result = await mailer["send"](
-            to=recipient,
-            subject=subject,
-            template=template,
-            variables=variables,
-            base="_base_auth",
-        )
+        # C47 design row 17: a minor account holder's billing mail copies their guardians, or is held with none.
+        from core.minor_communication import notice_addresses, send_notice
+        routed = await notice_addresses(db, user_id=sub.get("owner_user_id"), address=recipient, template="subscription_lifecycle",
+                                        source={"kind": "subscription_email", "id": f"{sub_id}:{event_key}"})
+        if not routed["deliveries"]:
+            await _mark_attempt(db, log_filter, "held", error=routed["held"], now=now)
+            await db.subscriptions.update_one({"stripe_subscription_id": sub_id}, {"$pull": {"pending_emails": event_key}})
+            stats["held"] = stats.get("held", 0) + 1
+            return
+
+        async def to_address(address):
+            return await mailer["send"](
+                to=address,
+                subject=subject,
+                template=template,
+                variables=variables,
+                base="_base_auth",
+            )
+        outcome = await send_notice(routed, to_address, already=(log_row or {}).get("emailed_to") or (),
+                                    accepted=lambda r: isinstance(r, dict) and r.get("status") in SUCCESS_MAILER_STATUSES)
+        if routed["deliveries"][1:] and outcome["reached"]:   # a retry reaches only who this attempt did not (user ids)
+            await db.subscription_email_log.update_one(log_filter, {"$addToSet": {"emailed_to": {"$each": outcome["reached"]}}})
+        # Nothing attempted means everyone was reached on an earlier attempt.
+        result = {"status": "sent"} if not outcome["attempted"] else outcome["result"]
         # mailer.send contract documented at top of file. Live success
         # ("sent"), dev-mode ("dev_logged"), and sandbox-rejected ("sandbox")
         # all count as delivered — matches how invites/auth treat them.

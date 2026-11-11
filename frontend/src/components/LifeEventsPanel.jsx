@@ -11,8 +11,8 @@ const EVENT_COPY = {
   disappearance: "Disappearance", found: "Found", death: "Death",
 };
 const STATUS_COPY = { unknown: "No life events recorded", alive: "Living", retired: "Retired", missing: "Missing", deceased: "Deceased" };
-const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-platinum/85";
-const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-platinum/70 hover:text-equine-silver px-4 py-2 rounded disabled:opacity-40";
+const input = "w-full rounded bg-equine-black/40 border border-equine-silver/20 p-2 text-[13px] text-equine-ink placeholder:text-equine-inkMuted";
+const button = "min-h-11 text-[11px] tracking-[0.18em] uppercase border border-equine-silver/20 text-equine-inkMuted hover:text-equine-ink px-4 py-2 rounded disabled:opacity-40";
 const newId = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`;
 const errorText = (e, fallback) => {
   const detail = e?.response?.data?.detail;
@@ -93,24 +93,24 @@ export default function LifeEventsPanel({ horseId }) {
   return (
     <section className="space-y-3" data-testid="life-events-panel" aria-labelledby="life-events-title">
       <h2 id="life-events-title" className="label-eyebrow">Life events</h2>
-      <p className="text-[13px] text-equine-platinum/80" data-testid="life-status">
+      <p className="text-[13px] text-equine-ink" data-testid="life-status">
         {STATUS_COPY[state.effective.life_status] || state.effective.life_status}
         {state.effective.meaning ? `. ${state.effective.meaning}` : ""}
       </p>
       <ul className="grid gap-2">
         {state.facts.map((fact) => (
           <li key={fact.id} data-testid={`life-fact-${fact.id}`}
-            className={`rounded border border-equine-silver/10 p-2 text-[12px] ${fact.superseded_by ? "opacity-60" : ""}`}>
-            <div className="text-equine-platinum/85">
+            className={`rounded border border-equine-silver/10 p-2 text-[12px] ${fact.superseded_by ? "border-dashed !border-equine-graphite" : ""}`}>
+            <div className="text-equine-ink">
               {EVENT_COPY[fact.event] || fact.event} · {fact.asserted_date} · {fact.source === "observed" ? "seen" : "reported"}
             </div>
-            <div className="text-equine-platinum/60">
+            <div className="text-equine-inkMuted">
               Source: {fact.source_detail}. Recorded by {fact.recorded_by_name} {fmtDate(fact.recorded_at)}.
               {fact.correction_reason ? ` Corrects an earlier record: ${fact.correction_reason}.` : ""}
               {fact.superseded_by ? " Corrected by a later record." : ""}
             </div>
             {state.can_record && !fact.superseded_by ? (
-              <button type="button" className="text-equine-lilac underline text-[12px] mt-1" onClick={() => startCorrection(fact)}
+              <button type="button" className="text-equine-ink underline text-[12px] mt-1" onClick={() => startCorrection(fact)}
                 data-testid={`life-fact-correct-${fact.id}`}>Correct</button>
             ) : null}
           </li>
@@ -118,7 +118,7 @@ export default function LifeEventsPanel({ horseId }) {
       </ul>
       {state.can_record ? (
         <fieldset className="grid gap-2 sm:grid-cols-2" data-testid="life-event-form">
-          <legend className="text-[12px] text-equine-platinum/75">{correcting ? "Correct this record" : "Record a life event"}</legend>
+          <legend className="text-[12px] text-equine-inkMuted">{correcting ? "Correct this record" : "Record a life event"}</legend>
           <select className={input} aria-label="Event" value={form.event} onChange={(e) => set({ event: e.target.value })}>
             {state.events.map((ev) => <option key={ev} value={ev}>{EVENT_COPY[ev] || ev}</option>)}
           </select>
@@ -146,7 +146,7 @@ export default function LifeEventsPanel({ horseId }) {
               <button type="button" className={button} onClick={() => { setCorrecting(null); setForm(EMPTY); setAttempt(null); }}>Cancel</button>
             ) : null}
           </div>
-          {error ? <p role="alert" className="text-[12px] text-equine-platinum/85 sm:col-span-2">{error}</p> : null}
+          {error ? <p role="alert" className="text-[12px] text-equine-clay sm:col-span-2">{error}</p> : null}
         </fieldset>
       ) : null}
     </section>

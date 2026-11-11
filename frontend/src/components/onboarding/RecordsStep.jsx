@@ -9,6 +9,7 @@ import useOperationalRecovery, { useOperationalContext } from "../../hooks/useOp
 import usePrivateAttachments from "../../hooks/usePrivateAttachments";
 import OperationalRecoveryStatus from "./OperationalRecoveryStatus";
 import { requestRecoveryLeave } from "../../lib/recoveryLifecycle";
+import { newHorseFields, useNewHorseTurnout } from "../../lib/turnoutLocation";
 
 /**
  * CsvImportPanel — paste-or-upload, preview, then commit. Shared by every
@@ -38,6 +39,12 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
     onLock: () => { inputVersion.current += 1; setPreview(null); setSelectedIndexes([]); resultGeneration.current += 1; setRowResults(null); setPreviewing(false); if (fileRef.current) fileRef.current.value = ""; },
     onDiscard: () => { inputVersion.current += 1; setPreview(null); setSelectedIndexes([]); if (fileRef.current) fileRef.current.value = ""; },
     onSuccess: async (result) => {
+      if (result.cancelled_at) {
+        // FF-05-R012: this exact file and selection were imported before and the rest was cancelled.
+        editor.setError(`This file was imported before (${result.created} ${noun} saved) and the rest was cancelled. Saved rows keep their results; edit the file to import the rows you still need.`);
+        setCsvOpen(true); setPreview(null); setSelectedIndexes([]); if (fileRef.current) fileRef.current.value = "";
+        return;
+      }
       const parts = [`Imported ${result.created} ${noun}`];
       if (result.skipped) parts.push(`${result.skipped} skipped (duplicates)`);
       if (result.held) parts.push(`${result.held} held for guardian review`);
@@ -68,7 +75,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
     previewGate.current = true; setPreviewing(true); const current = editor.capture(); const version = inputVersion.current;
     setPreview(null); setSelectedIndexes([]);
     try {
-      const r = await api.post("/onboarding/csv-preview", { kind, csv_text: csvText, ...(editor.lastResult?.batch_id ? { retry_batch_id: editor.lastResult.batch_id } : {}) }, editor.requestConfig);
+      const r = await api.post("/onboarding/csv-preview", { kind, csv_text: csvText, ...(editor.lastResult?.batch_id && !rowResults?.cancelled_at ? { retry_batch_id: editor.lastResult.batch_id } : {}) }, editor.requestConfig);
       if (current() && version === inputVersion.current) { setPreview(r.data); onAnyChange(); }
     } catch (e) { if (current()) editor.setError((typeof e?.response?.data?.detail === "string" ? e.response.data.detail : e?.response?.data?.detail?.message) || "CSV preview could not be loaded."); }
     finally { if (current()) { previewGate.current = false; setPreviewing(false); } }
@@ -107,6 +114,15 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
     // References are content-free; current scope is rechecked by the loader.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editor.lastResult?.batch_id, editor.pendingAttempt?.request_id]);
+  // FF-05-R012: stop what this import has not started; rows already saved keep their results.
+  const cancelRest = async () => {
+    const active = resultsRef.current; const current = active.capture(); const generation = ++resultGeneration.current;
+    if (!active.lastResult?.batch_id || active.locked) return;
+    try {
+      const response = await api.post(`/onboarding/csv-results/${kind}/${active.lastResult.batch_id}/cancel`, {}, active.requestConfig);
+      if (current() && generation === resultGeneration.current) setRowResults(response.data);
+    } catch { if (current() && generation === resultGeneration.current) active.setError("The import could not be cancelled just now. Check its row results and try again."); }
+  };
   const restoreFile = async id => {
     const current = editor.capture(); const version = ++inputVersion.current;
     try { const file = await attachments.restore(id); const text = await file.text(); if (current() && version === inputVersion.current) changeText(text); }
@@ -114,7 +130,9 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
   };
 
   const summary = preview?.review_summary;
-  const tone = { ready: "text-equine-sage", warning: "text-equine-amber", hold: "text-equine-lilac", error: "text-equine-clay" };
+  // The status is carried by its word. On this card (equine-card's near-white gradient paints over the soft colour)
+  // sage and lilac text measured 2.7 and 2.0:1, so ready and held are ink; warnings and errors keep clay (5.0:1).
+  const tone = { ready: "text-equine-ink", warning: "text-equine-clay font-semibold", hold: "text-equine-ink", error: "text-equine-clay font-semibold" };
   const wording = { ready: "ready", warning: "duplicate?", hold: "held", error: "error" };
 
   return (
@@ -130,9 +148,11 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
       </div>
 
       {(editor.lastResult || rowResults) && <div className="mb-3 rounded-lg border p-3" data-testid={`${kind}-csv-results`}>
-        <p>Import results: {(rowResults || editor.lastResult).created || 0} created · {(rowResults || editor.lastResult).skipped || 0} skipped · {(rowResults || editor.lastResult).held || 0} held · {(rowResults || editor.lastResult).errors || 0} invalid · {(rowResults || editor.lastResult).pending || 0} uncertain · {(rowResults || editor.lastResult).not_started || 0} not started</p>
+        <p>Import results: {(rowResults || editor.lastResult).created || 0} created · {(rowResults || editor.lastResult).skipped || 0} skipped · {(rowResults || editor.lastResult).held || 0} held · {(rowResults || editor.lastResult).errors || 0} invalid · {(rowResults || editor.lastResult).pending || 0} uncertain · {(rowResults || editor.lastResult).not_started || 0} not started{(rowResults || editor.lastResult).cancelled ? ` · ${(rowResults || editor.lastResult).cancelled} cancelled` : ""}</p>
+        {(rowResults || editor.lastResult).cancelled_at && <p className="text-sm" data-testid={`${kind}-csv-cancelled`}>The rest of this import was cancelled. Saved rows keep their results; cancelled rows were never started.</p>}
         <button type="button" className="btn-secondary" onClick={loadRowResults} disabled={editor.locked}>Check row results</button>
-        {editor.lastResult && !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} onClick={async () => { if (await editor.startNewImport()) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start another import</button>}
+        {editor.lastResult?.batch_id && !(rowResults || editor.lastResult).cancelled_at && ["errors", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} data-testid={`${kind}-csv-cancel`} onClick={cancelRest}>Cancel the rest of this import</button>}
+        {editor.lastResult && ((rowResults || editor.lastResult).cancelled_at ? !((rowResults || editor.lastResult).pending > 0) : !["held", "errors", "pending", "not_started"].some(key => (rowResults || editor.lastResult)[key] > 0)) && <button type="button" className="btn-secondary ml-2" disabled={editor.disabled} data-testid={`${kind}-csv-start-another`} onClick={async () => { if (await editor.startNewImport({ cancelled: Boolean((rowResults || editor.lastResult).cancelled_at) })) { resultGeneration.current += 1; setRowResults(null); setPreview(null); setCsvOpen(true); } }}>Start another import</button>}
         <div className="max-h-40 overflow-auto">{rowResults?.rows?.map(row => <p key={row.index}>Row {(rowResults.source_indexes?.[row.index] ?? row.index) + 1}: {row.state.replace("_", " ")}{row.record_id ? " · record saved" : ""}{row.selected === false ? " · not selected" : ""}</p>)}</div>
         <p className="text-sm">Keep the original row order when correcting invalid rows. A new preview includes only invalid or untouched rows; successful, held and uncertain rows are excluded.</p>
       </div>}
@@ -144,7 +164,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
             <Upload strokeWidth={1.4} className="text-equine-lilac" />
             <div className="font-display text-xl">Bulk import {noun} via CSV</div>
           </div>
-          <div className="text-[12.5px] text-equine-platinum/70 mb-3">
+          <div className="text-[12.5px] text-equine-inkMuted mb-3">
             Drag &amp; drop a .csv file or paste content. Headers should match the downloadable template. Loaded text and original file bytes are retained privately. Preview approval must be given again. Records are created only after a fresh preview and your import confirmation.
           </div>
           {oversized && <p role="alert" className="text-equine-clay mb-3">This CSV is too large for protected recovery. Keep this page open and split it into smaller files; this text cannot be safely retained or imported here.</p>}
@@ -155,14 +175,14 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                 ref={fileRef}
                 data-testid={`${kind}-csv-file`}
                 onChange={(e) => handleFile(e.target.files?.[0])}
-                className="block w-full text-[12.5px] text-equine-silver/80 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-equine-graphite file:bg-equine-card file:text-equine-ivory hover:file:bg-equine-tertiary file:cursor-pointer cursor-pointer"
+                className="block w-full text-[12.5px] text-equine-inkMuted file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border file:border-equine-graphite file:bg-equine-card file:text-equine-ivory hover:file:bg-equine-tertiary file:cursor-pointer cursor-pointer"
               />
               <textarea
                 value={csvText} disabled={editor.disabled} onChange={(e) => changeText(e.target.value)}
                 placeholder="…or paste CSV text here"
                 rows={6}
                 data-testid={`${kind}-csv-text`}
-                className="mt-3 w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[12.5px] font-mono text-equine-silver focus:border-equine-lilac outline-none"
+                className="mt-3 w-full bg-equine-card border border-equine-graphite/60 rounded-lg px-3 py-2 text-[12.5px] font-mono text-equine-silver placeholder:text-equine-inkMuted focus:border-equine-lilac outline-none"
               />
             </div>
             <div>
@@ -171,7 +191,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                   <div className="flex items-center justify-between mb-2 gap-2 flex-wrap">
                     <div className="label-eyebrow">Preview · {preview.count} rows</div>
                     {summary && (
-                      <div className="text-[11px] text-equine-platinum/70" data-testid={`${kind}-csv-summary`}>
+                      <div className="text-[11px] text-equine-inkMuted" data-testid={`${kind}-csv-summary`}>
                         {summary.ready} ready
                         {summary.warnings ? ` · ${summary.warnings} duplicate${summary.warnings > 1 ? "s" : ""}` : ""}
                         {summary.holds ? ` · ${summary.holds} held` : ""}
@@ -179,7 +199,7 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                       </div>
                     )}
                   </div>
-                  {preview.note && <div className="text-[11.5px] text-equine-platinum/60 mb-2">{preview.note}</div>}
+                  {preview.note && <div className="text-[11.5px] text-equine-inkMuted mb-2">{preview.note}</div>}
                   <div className="max-h-56 overflow-y-auto scrollbar-luxe rounded-lg border border-equine-graphite/40 divide-y divide-equine-graphite/30">
                     {preview.rows.map((r, i) => {
                       const review = preview.row_reviews?.[i];
@@ -192,23 +212,24 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
                               disabled={editor.disabled || previewing || status !== "ready"}
                               onChange={event => { const checked = event.target.checked; setSelectedIndexes(current => checked ? [...current, i].sort((a, b) => a - b) : current.filter(index => index !== i)); }} />
                             <span className={`shrink-0 w-[70px] uppercase tracking-wide text-[10px] ${tone[status]}`}>{wording[status]}</span>
-                            <span className="truncate text-equine-silver/90">
+                            <span className="truncate text-equine-ink">
                               {review?.display || r.name || r.full_name || r.email || JSON.stringify(r).slice(0, 60)}
                             </span>
                           </div>
                           {review?.messages?.length > 0 && (
-                            <div className="pl-[78px] text-[11px] text-equine-platinum/60">{review.messages.join(" ")}</div>
+                            <div className="pl-[78px] text-[11px] text-equine-inkMuted">{review.messages.join(" ")}</div>
                           )}
                         </div>
                       );
                     })}
                   </div>
                   {(summary?.errors > 0 || summary?.warnings > 0 || summary?.holds > 0) && (
-                    <div className="mt-2 text-[11.5px] text-equine-amber inline-flex items-center gap-1" data-testid={`${kind}-csv-blocked`}>
-                      <AlertTriangle className="w-3 h-3" />
+                    <div className="mt-2 text-[11.5px] text-equine-clay inline-flex items-center gap-1" data-testid={`${kind}-csv-blocked`}>
+                      <AlertTriangle className="w-3 h-3 text-equine-clay" />
                       Only ready rows can be selected. Other rows remain unresolved or skipped in the itemized results; correct them and preview again when appropriate.
                     </div>
                   )}
+                  {preview.dry_run && <DryRunStatement kind={kind} dryRun={preview.dry_run} />}
                   <button
                     onClick={doCommit}
                     disabled={editor.disabled || previewing || oversized || !selectedIndexes.length || !preview.source_version}
@@ -227,6 +248,37 @@ export const CsvImportPanel = ({ kind, label, onImported, onAnyChange = () => {}
           </div>
         </Card>
       )}
+    </div>
+  );
+};
+
+/**
+ * FF-05-R003: before the import, what it will do: where the records go, which column fills which field,
+ * who may import, what else happens, and that there is no bulk undo.
+ */
+const DryRunStatement = ({ kind, dryRun }) => {
+  const { destination = {}, mapping = [], ignored_columns: ignored = [], absent_fields: absent = [],
+    permission = {}, side_effects: effects = [], constraints = {} } = dryRun;
+  const used = mapping.filter((m) => m.field);
+  return (
+    <div className="mt-3 rounded-lg border border-equine-graphite/40 px-3 py-2 text-[11.5px] text-equine-inkMuted space-y-1.5" data-testid={`${kind}-csv-dry-run`}>
+      <div data-testid={`${kind}-csv-destination`}>
+        <span className="label-eyebrow mr-1">Goes to</span>
+        {destination.record_type} in {destination.barn_name || "this barn"}
+      </div>
+      <div data-testid={`${kind}-csv-mapping`}>
+        <span className="label-eyebrow mr-1">Columns</span>
+        {used.length ? used.map((m) => (m.column === m.field ? m.column : `${m.column} → ${m.field}`)).join(", ") : "none recognized"}
+        {ignored.length > 0 && <span className="text-equine-clay"> · ignored: {ignored.join(", ")}</span>}
+        {absent.length > 0 && <span className="text-equine-inkMuted"> · not in file: {absent.join(", ")}</span>}
+      </div>
+      <div data-testid={`${kind}-csv-permission`}>
+        <span className="label-eyebrow mr-1">Who may import</span>{permission.who_may_commit}
+      </div>
+      {effects.length > 0 && (
+        <ul className="list-disc pl-4" data-testid={`${kind}-csv-effects`}>{effects.map((e) => <li key={e}>{e}</li>)}</ul>
+      )}
+      {constraints.statement && <div className="text-equine-inkMuted" data-testid={`${kind}-csv-constraints`}>{constraints.statement}</div>}
     </div>
   );
 };
@@ -269,7 +321,7 @@ const RecordsWithCsvStep = ({ kind, endpoint, displayKey, fields, intro, noCsv, 
 
   return (
     <div data-testid={`step-${kind}`}>
-      <p className="text-equine-silver/70 text-[14px] mb-4">{intro}</p>
+      <p className="text-equine-inkMuted text-[14px] mb-4">{intro}</p>
       {!noCsv && <CsvImportPanel kind={kind} onImported={load} onAnyChange={onAnyChange} />}
 
       <OperationalRecoveryStatus editor={editor} />
@@ -307,7 +359,7 @@ const RecordsWithCsvStep = ({ kind, endpoint, displayKey, fields, intro, noCsv, 
       <div className="label-eyebrow mb-2">Roster · {loaded ? items.length : "unavailable"}</div>
       <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
         {loaded && items.length === 0 && (
-          <div className="text-equine-platinum/60 text-sm py-4 md:col-span-2">No records yet.</div>
+          <div className="text-equine-inkMuted text-sm py-4 md:col-span-2">No records yet.</div>
         )}
         {items.map((it) => (
           <div key={it.id} className="px-4 py-2.5 rounded-lg bg-equine-soft border border-equine-graphite/40 text-equine-silver text-[13.5px]">
@@ -349,6 +401,7 @@ export const HorsesStep = ({ onAnyChange }) => {
     } catch { if (current()) { setOwnerOptions([]); setOwnerState("error"); } }
   }, [capture, requestConfig]);
   useEffect(() => { loadOwners(); }, [loadOwners]);
+  const turnoutCaps = useNewHorseTurnout();  // C72/C73: who sets location; whether the owner is asked about authority
   if (locked) return <p>Sign in again and reopen this form to continue.</p>;
   return (<>
   {user?.role !== "horse_owner" && ownerState !== "loaded" && <div role="status" className="mb-4 space-y-2 text-sm">
@@ -359,7 +412,7 @@ export const HorsesStep = ({ onAnyChange }) => {
   <RecordsWithCsvStep
     kind="horses" endpoint="/horses" displayKey="name" onAnyChange={onAnyChange}
     intro="Each horse needs a profile and an owner. Add manually for elite-care detail, or upload a CSV for fast bulk import."
-    fields={[
+    fields={newHorseFields([
       { key: "name", label: "Show name", required: true, placeholder: "Horse name" },
       ...(user?.role !== "horse_owner" || ownerOptions.length ? [{ key: "owner_id", label: "Owner", kind: "select", required: true, opts: ownerOptions.map((o) => ({ v: o.id, l: o.label })) }] : []),
       { key: "barn_name", label: "Barn name", placeholder: "Barn name" },
@@ -371,7 +424,7 @@ export const HorsesStep = ({ onAnyChange }) => {
       { key: "stall", label: "Stall / Location", placeholder: "Stall ID" },
       { key: "turnout_group", label: "Turnout group" },
       { key: "feed_plan", label: "Feed notes" },
-    ]}
+    ], turnoutCaps)}
   />
   </>);
 };

@@ -136,7 +136,7 @@ def build_rf7_owner_client_portal_hardening(root: Path = ROOT) -> Dict[str, obje
                 ],
             )
             else "blocked",
-            evidence="RF1 owner-safe horse endpoints remain present and are based on stable owner, guardian, and rider identity fields.",
+            evidence="RF1 owner-safe horse endpoints remain present and are based on stable owner and rider identity fields and, for a minor owner's guardian, a guardian link that stands (B7-5).",
             next_action="Do not reintroduce `/horses` as the default owner portal inventory endpoint.",
         ),
         RF7Row(

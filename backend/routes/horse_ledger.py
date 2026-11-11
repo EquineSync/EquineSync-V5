@@ -57,6 +57,8 @@ from core.onboarding_import_kinds import PROVIDER_CATEGORIES
 from core.tenancy import barn_filter, resolve_barn_id
 from core import barn_scope
 from core import leasee_grants as fd08  # FF-07-R004: lessee reads go through the lease
+from core.horse_ledger_grants import is_removed_custodian, owns_in_own_right
+from core.horse_scope import NOT_MERGED
 from core.provider_lessee_reads import is_active_lessee
 from routes.admin_portal._helpers import _redact_stripe_in_string
 
@@ -111,7 +113,7 @@ _OWNER_SAFE_KEYS: Dict[str, frozenset] = {
     }),
     "turnout": frozenset({
         "schedule", "pasture_paddock_assignment", "turnout_group",
-        "buddies", "required_apparel",
+        "buddies", "required_apparel", "turnout_schedule",
     }),
     "riding_training": frozenset({
         "discipline", "current_level", "competition_goals",
@@ -125,7 +127,7 @@ _OWNER_SAFE_KEYS: Dict[str, frozenset] = {
 _DEFAULT_OWNER_POLICY: Dict[str, frozenset] = {
     "feeding":         frozenset({"grain_feed_type", "schedule", "supplements"}),
     "hay_access":      frozenset({"access_type", "hay_type", "quantity_per_feeding"}),
-    "turnout":         frozenset({"schedule", "pasture_paddock_assignment", "turnout_group"}),
+    "turnout":         frozenset({"schedule", "pasture_paddock_assignment", "turnout_group", "turnout_schedule"}),
     "riding_training": frozenset({"discipline", "current_level", "competition_goals"}),
     "equipment":       frozenset({"category", "label"}),
 }
@@ -228,6 +230,12 @@ def _project_owner_safe(section: str,
 
 # Daily-check reads leave out the replay bookkeeping (up to 50 client ids).
 _CHECK_READ_PROJECTION = {"_id": 0, "applied_amend_client_write_ids": 0}
+# The owner reads the recorded check, not the AI review behind it (lead, 1 Nov 2026): that record is staff working
+# material and its actual_snapshot can quote a transcript with other people's words or minors' names.
+_OWNER_CHECK_READ_PROJECTION = {**_CHECK_READ_PROJECTION, "ai_care_review": 0, "notes_review": 0}
+# The barn's review of a legacy note (core.care_note_release.REVIEW_FIELD) is staff-side: an owner is never told
+# whether a note was released or kept as a staff note (founder, 1 Nov 2026 05:14Z).
+_OWNER_ALERT_READ_PROJECTION = {"_id": 0, "notes_review": 0}
 
 
 def _scrub_strings(obj: Any) -> Any:
@@ -342,8 +350,12 @@ def _build_hay_access(profile: Optional[Dict[str, Any]],
 
 
 def _build_stall_bedding(profile: Optional[Dict[str, Any]],
-                         owner_view: bool) -> Optional[Dict[str, Any]]:
-    structured = (profile or {}).get("stall_bedding")
+                         owner_view: bool, horse: Optional[Dict[str, Any]] = None,
+                         show_had: bool = False) -> Optional[Dict[str, Any]]:
+    # With C72 on the stall is the horse record's; the ledger shows it, never stores it.
+    from core.care_ledger_turnout import project
+    structured = project("stall_bedding", (profile or {}).get("stall_bedding"), horse or {}, show_had,
+                         (profile or {}).get("barn_id"))
     if not structured:
         return None
     if owner_view:
@@ -354,9 +366,13 @@ def _build_stall_bedding(profile: Optional[Dict[str, Any]],
 
 def _build_turnout(horse: Dict[str, Any], profile: Optional[Dict[str, Any]],
                    owner_view: bool,
-                   policy_keys: Optional[set] = None) -> Optional[Dict[str, Any]]:
-    structured = (profile or {}).get("turnout")
-    legacy_group = horse.get("turnout_group")
+                   policy_keys: Optional[set] = None, show_had: bool = False) -> Optional[Dict[str, Any]]:
+    # With C72 on the turnout group and time are the horse record's; the ledger shows them, never stores them.
+    from core.care_ledger_turnout import project
+    structured = project("turnout", (profile or {}).get("turnout"), horse, show_had, (profile or {}).get("barn_id"))
+    # With C72 on the structured group is the horse record's own value, so the legacy line would repeat it.
+    from core.care_ledger_turnout import enabled as c72_on
+    legacy_group = None if c72_on() else horse.get("turnout_group")
     envelope = _legacy_envelope(structured, legacy_group)
     if envelope is None:
         return None
@@ -473,6 +489,9 @@ def _has_recorded_summary_value(value: Any) -> bool:
     return True
 
 
+from core.tenancy import current_barn_rows as barns_rows   # noqa: E402 (kept beside its readers)
+
+
 async def build_owner_full_care_summary(db, horse: Dict[str, Any]) -> Dict[str, Any]:
     """FD-2026-09-09-28: the owner's care summary is the full care profile,
     not the owner-safe projection (which ``build_owner_safe_transfer_care_summary``
@@ -486,7 +505,7 @@ async def build_owner_full_care_summary(db, horse: Dict[str, Any]) -> Dict[str, 
     return _scrub_strings({
         "feeding": _build_feeding(horse, profile, False),
         "hay_access": _build_hay_access(profile, False),
-        "stall_bedding": _build_stall_bedding(profile, False),
+        "stall_bedding": _build_stall_bedding(profile, False, horse),
         "turnout": _build_turnout(horse, profile, False),
         "handling_behavior": _build_handling_behavior(horse, profile, False),
         "riding_training": _build_riding_training(horse, profile, False),
@@ -552,7 +571,7 @@ def _build_health(meds: List[Dict[str, Any]],
 def build_router(*, db, get_current_user) -> APIRouter:
     router = APIRouter(tags=["horse_ledger"])
 
-    @router.get("/horse-ledger/{horse_id}")
+    @router.get("/horse-ledger/{horse_id}", response_model=None)
     async def get_horse_ledger(
         horse_id: str,
         user=Depends(get_current_user),
@@ -576,7 +595,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
         # A custodian the owner removed (FD-2026-09-09-27) has no forward
         # access to this horse; the miss reads like any other.
-        if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Horse not found")
 
         # ---- Role branch (fail-closed) ----
@@ -597,10 +616,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # provider reads through /horses/{id}/ledger-view and its grant.
         owner_view = False
         if not barn_scope.is_barn_staff(user):
-            primary = horse.get("primary_owner_id") or horse.get("owner_id")
-            secondary = horse.get("secondary_owner_ids") or []
-            uid = user.get("id")
-            if (user.get("role") or "").strip().lower() not in ("horse_owner", "parent") or (uid != primary and uid not in secondary):
+            if not _rider_owner(user, horse) and ((user.get("role") or "").strip().lower() not in ("horse_owner", "parent")
+                                                  or not fd08.is_owner_of(user, horse)):
                 raise HTTPException(404, "Horse not found")
             owner_view = True
 
@@ -612,47 +629,48 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # (always False here); ``owner_view`` only labels the response.
         owner_filter = False
         eff = lambda s: None  # noqa: E731 — no policy key sets apply to the owner any more
+        show_had = barn_scope.is_barn_management(user)
         # In 1-A, horse_equipment, service_providers, daily_check_logs,
         # alerts, and audit are queryable but empty by definition (no
         # 1-A writer exists). We still issue the reads so the response
         # shape is identical from day-one.
+        # The horse's current barn only: a move copies what travels (horse_moves.CARRIED_FIELDS) and leaves the rest,
+        # and the old barn's own rows, behind.
+        here = barns_rows(horse)
         equipment_rows = [
             r async for r in db.horse_equipment.find(
-                {"horse_id": horse_id, "status": {"$ne": "retired"}},
+                {**here, "status": {"$ne": "retired"}},
                 {"_id": 0},
             )
         ]
         provider_rows = [
             r async for r in db.horse_provider_assignments.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             ).sort("next_due_date", 1)
         ]
 
         # Existing care/health collections.
-        meds = [
+        from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
+        meds = without_author([
             m async for m in db.medications.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             )
-        ]
-        med_logs = [
-            m async for m in db.medication_logs.find(
-                {"horse_id": horse_id}, {"_id": 0},
-            ).sort("created_at", -1).limit(50)
-        ]
-        vet_records = [
+        ], keep_barn=horse.get("barn_id"))
+        med_logs = await _medication_logs(user, horse)
+        vet_records = without_author([
             v async for v in db.vet_records.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             ).sort("date", -1).limit(20)
-        ]
-        injuries = [
+        ], keep_barn=horse.get("barn_id"))
+        injuries = without_author([
             i async for i in db.injuries.find(
-                {"horse_id": horse_id, "status": {"$ne": "resolved"}},
+                {**here, "status": {"$ne": "resolved"}},
                 {"_id": 0},
             )
-        ]
+        ], keep_barn=horse.get("barn_id"))
         wellness = [
             w async for w in db.wellness.find(
-                {"horse_id": horse_id}, {"_id": 0},
+                here, {"_id": 0},
             ).sort("created_at", -1).limit(10)
         ]
 
@@ -660,6 +678,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "horse_id":     horse_id,
             "view":         "owner" if owner_view else "staff",
             "section_capabilities_version": "1a",
+            # FF-08-R002: this staff viewer may change only the plan fields (turnout_plans authority, not a mutator).
+            "plan_fields_editor": not owner_view and await _plan_editor(user, horse),
+            "plan_fields": _plan_fields_shape(),
 
             # FD-2026-09-09-28: the owner view carries the full ledger.
             "owner_visibility": "full" if owner_view else None,
@@ -669,8 +690,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "identity":         _build_identity(horse, owner_filter),
             "feeding":          _build_feeding(horse, profile, owner_filter, eff("feeding")),
             "hay_access":       _build_hay_access(profile, owner_filter, eff("hay_access")),
-            "stall_bedding":    _build_stall_bedding(profile, owner_filter),
-            "turnout":          _build_turnout(horse, profile, owner_filter, eff("turnout")),
+            # C72: the "Care Ledger had" note on a turnout or stall field is barn management's to see (lead, 3 Nov).
+            "stall_bedding":    _build_stall_bedding(profile, owner_filter, horse, show_had),
+            "turnout":          _build_turnout(horse, profile, owner_filter, eff("turnout"), show_had),
             "handling_behavior": _build_handling_behavior(horse, profile, owner_filter),
             "riding_training":  _build_riding_training(horse, profile, owner_filter, eff("riding_training")),
 
@@ -689,7 +711,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "daily_checks_recent": (
                 await db.horse_daily_check_logs.find(
                     {"horse_id": horse_id, "barn_id": horse["barn_id"]},
-                    _CHECK_READ_PROJECTION,
+                    _OWNER_CHECK_READ_PROJECTION if owner_view else _CHECK_READ_PROJECTION,
                 ).sort("checked_at", -1).to_list(20)
             ),
             # Top 20 active (open + acknowledged) alerts, severity desc then
@@ -698,7 +720,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 await db.horse_ledger_alerts.find(
                     {"horse_id": horse_id, "barn_id": horse["barn_id"],
                      "status": {"$in": ["open", "acknowledged"]}},
-                    {"_id": 0},
+                    _OWNER_ALERT_READ_PROJECTION if owner_view else {"_id": 0},
                 ).sort([("severity_rank", -1), ("last_seen_at", -1)]).to_list(20)
             ),
             "audit_recent":        [],
@@ -725,6 +747,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if role not in {"admin", "barn_manager"}:
             raise HTTPException(403, "Insufficient role for Care Ledger edit.")
         # barn_filter already enforced via the horse fetch.
+
+    def _field_sets(updates, existing):
+        from core import care_plan_authority
+        return care_plan_authority.field_sets(updates, existing)
+
+    def _plan_fields_shape():
+        from core import care_plan_authority
+        return {k: sorted(v) for k, v in care_plan_authority.PLAN_FIELDS.items()}
+
+    async def _plan_editor(user, horse) -> bool:
+        """FF-08-R002 (QR-094): plan authority for this horse held by someone who is not a mutator."""
+        from core import care_plan_authority  # read when used: harnesses stub core modules
+        return await care_plan_authority.plan_editor(db, user, horse)
+
+    async def _require_profile_writer(user, horse) -> bool:
+        """The mutator gate, widened for plan authority. True when the writer may change only the plan fields."""
+        if (user.get("role") or "").strip().lower() in {"admin", "barn_manager"}:
+            return False
+        if await _plan_editor(user, horse):
+            return True
+        raise HTTPException(403, "Insufficient role for Care Ledger edit.")
+
+    def _plan_fields_of(updates: Dict[str, Any], existing: Dict[str, Any]):
+        """A plan-only writer's write (core.care_plan_authority.plan_write): only the plan fields it changes, and their
+        paths; anything else it would change is refused, and what it sends unchanged is not written or recorded."""
+        from core import care_plan_authority
+        kept = care_plan_authority.plan_write(updates, existing)
+        return kept, [f"{s}.{k}" for s, b in kept.items() for k in b]
 
     async def _emit_audit(horse_id, barn_id, user, *, section, action,
                           field_paths, sensitivity, store=None):
@@ -773,7 +823,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         },
         "turnout": {
             "schedule", "pasture_paddock_assignment", "turnout_group",
-            "buddies", "avoid", "grass_restrictions", "mud_restrictions",
+            "buddies", "avoid", "grass_restrictions", "mud_restrictions", "turnout_schedule",
             "weather_rules", "required_apparel", "injury_risk_notes",
             "catching_notes",
         },
@@ -920,6 +970,26 @@ def build_router(*, db, get_current_user) -> APIRouter:
         },
     }
 
+    async def _medication_logs(user, horse):
+        """This barn's newest logs for the horse. A log stays in the barn that wrote it when the horse moves, and on the
+        old profile when it's merged, where the kept horse reads it through the pointer. How a record changed is for barn
+        staff and the owner side (see routes/care.py): a lessee on the owner summary reads it as it stands."""
+        barn_id = horse.get("barn_id")
+        horse_ids, frontier = [horse["id"]], [horse["id"]]
+        while frontier:
+            merged = await db.horses.find({"barn_id": barn_id, "merged_into_horse_id": {"$in": frontier}},
+                                          {"_id": 0, "id": 1}).to_list(100)
+            frontier = [row["id"] for row in merged if row["id"] not in horse_ids]
+            horse_ids += frontier
+        logs = await db.medication_logs.find({"barn_id": barn_id, "horse_id": {"$in": horse_ids}},
+                                             {"_id": 0}).sort("completed_at", -1).to_list(50)
+        if barn_scope.is_barn_staff(user):
+            return logs
+        from core import care_item_instructions as ci  # read when used: harnesses stub core modules
+        if await ci.speaks_for_horse(db, user, horse, barn_id or ""):
+            return logs
+        return [{k: v for k, v in row.items() if k not in ("corrections", "void_reason")} for row in logs]
+
     async def _load_horse_or_404(horse_id, user, *, store=None):
         horse = await (store if store is not None else db).horses.find_one(
             barn_filter(user, {"id": horse_id}), {"_id": 0},
@@ -928,19 +998,86 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Horse not found")
         # FD-2026-09-09-27: a custodian the owner removed from this horse has
         # no forward access to its ledger.
-        if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Horse not found")
         return horse
 
     def _owner_of(user, horse) -> bool:
         """FD-2026-09-09-28: the horse's owner reads everything about the
         horse, including history, daily checks, and alerts."""
-        uid = user.get("id")
-        if not uid or (user.get("role") or "").strip().lower() != "horse_owner":
-            return False
-        if horse.get("primary_owner_id") == uid or horse.get("owner_id") == uid:
+        if _rider_owner(user, horse):
             return True
-        return uid in (horse.get("secondary_owner_ids") or [])
+        return (user.get("role") or "").strip().lower() == "horse_owner" and fd08.is_owner_of(user, horse)
+
+    async def _owner_side_reader(user, horse) -> Optional[str]:
+        """Founder, 31 Oct 2026 15:21Z: the owner side reads every care item on the horse.
+        Returns "owner" (the direct owner, who has read notes since FD-28), "owner_side" (a linked
+        owner record, a minor owner's verified guardian, or an active lessee (founder Q2, 31 Oct
+        18:21Z): notes held until the reviewed notes release), or None for barn staff, who keep their
+        own gate. Anyone else is refused."""
+        role = (user.get("role") or "").strip().lower()
+        if role in _STAFF_CREATE_ROLES:
+            _require_check_creator(user, horse)
+            return None
+        if _owner_of(user, horse):
+            return "owner"
+        from core.care_item_instructions import speaks_for_horse
+        if await speaks_for_horse(db, user, horse, horse["barn_id"]) or await is_active_lessee(db, user, horse):
+            return "owner_side"
+        if role == "horse_owner":
+            raise HTTPException(404, "Horse not found")
+        _require_check_creator(user, horse)  # 403, as before, for other roles
+        return None
+
+    # What a newly admitted owner-side reader sees of a check or an alert: structured facts only, so nothing
+    # typed while owners never saw it (notes, payload, an AI review's quoted transcript, triggers) gets through.
+    _OWNER_SIDE_CHECK_FIELDS = ("id", "horse_id", "barn_id", "task_id", "check_type", "status", "checked_at",
+                                "created_at", "amended_at", "checked_by_user_id")
+    _OWNER_SIDE_ALERT_FIELDS = ("id", "horse_id", "barn_id", "alert_type", "severity", "severity_rank", "status",
+                                "title", "first_seen_at", "last_seen_at", "acknowledged_at", "closed_at",
+                                "occurrence_count")
+    # Owner transparency T4 (founder Q1-Q4, 31 Oct 2026 18:21Z): what "Show notes" adds for the owner side, as
+    # written, once core.care_note_release says the row's text may be read. An AI review stays out (AI path).
+    _OWNER_SIDE_CHECK_NOTE_FIELDS = ("notes", "payload")
+    _OWNER_SIDE_ALERT_NOTE_FIELDS = ("resolution_note", "triggers")
+    # The typed text a row can hold and when it was written: core.care_note_release keeps the rule, shared with
+    # the barn's legacy-note review (T5). Only a row with typed text says it is held.
+    def _check_text(r):
+        from core import care_note_release
+        return bool(care_note_release.check_texts(r))
+
+    def _alert_text(r):
+        from core import care_note_release
+        return bool(care_note_release.alert_texts(r))
+
+    def _check_written_at(r):
+        from core import care_note_release
+        return care_note_release.check_written_at(r)
+
+    def _alert_written_at(r):
+        from core import care_note_release
+        return care_note_release.alert_written_at(r)
+
+    def _notes_offer(reader) -> Dict[str, Any]:
+        """Whether this reader has notes to show (the "Show notes" control): the direct owner always (FD-28),
+        the owner side once the release is on. Said only when true; staff read notes in their own views."""
+        from core import care_note_release
+        if reader in ("owner", "owner_side") and care_note_release.enabled():
+            return {"notes_available": True}
+        return {}  # dormant: every response as before
+
+    def _owner_side_rows(rows, fields, note_fields, has_text, show_notes, written_at):
+        from core import care_note_release
+        out = []
+        for r in rows:
+            row = {k: r[k] for k in fields if k in r}
+            if show_notes and care_note_release.enabled() and has_text(r):
+                if care_note_release.releasable(r, written_at(r)):
+                    row.update({k: r[k] for k in note_fields if k in r})
+                elif care_note_release.held_state(r):
+                    row["notes_state"] = care_note_release.held_state(r)
+            out.append(row)
+        return out
 
     # ---------------- PATCH care-profile (section-scoped) ----------------
     def _validate_care_profile_body(body: Any):
@@ -979,6 +1116,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 out.add(section.replace("_", " "))
         return out
 
+    @router.post("/horse-ledger/{horse_id}/ledger-had/dismiss")
+    async def dismiss_ledger_had(horse_id: str, body: Dict[str, Any], user=Depends(get_current_user)):
+        """C72 (lead, 3 Nov): barn management dismisses a "Care Ledger had" note, where it is shown (C72 on, at the
+        horse's own barn). A note already gone is a no-op. One audit row, field path only."""
+        from core import care_ledger_turnout  # read when used: harnesses stub core modules
+        if not care_ledger_turnout.enabled():
+            raise HTTPException(404, "Not found")
+        horse = await _load_horse_or_404(horse_id, user)
+        if not barn_scope.is_barn_management(user):
+            raise HTTPException(403, "Barn management dismisses a Care Ledger note.")
+        section, field = str((body or {}).get("section") or ""), str((body or {}).get("field") or "")
+        dismissed = await care_ledger_turnout.dismiss_note(db, horse, section, field)
+        if dismissed:
+            await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="ledger_had_dismissed",
+                              field_paths=[f"{section}.{field}"], sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
+        return {"ok": True, "dismissed": dismissed}
+
     @router.post("/horse-ledger/{horse_id}/care-plan-changes")
     async def create_care_plan_change(horse_id: str, body: Dict[str, Any], request: Request,
                                       user=Depends(get_current_user)):
@@ -987,19 +1141,33 @@ def build_router(*, db, get_current_user) -> APIRouter:
         record, and (when asked) a published owner update. Owners read the
         history through GET; staff see the values, owners the fields."""
         horse = await _load_horse_or_404(horse_id, user)
-        _require_mutator(user, horse)
+        plan_only = await _require_profile_writer(user, horse)
         reason = str((body or {}).get("reason") or "").strip()
         if not reason:
             raise HTTPException(422, "A care-plan change needs its reason.")
         updates, changed_paths = _validate_care_profile_body((body or {}).get("sections"))
+        from core import care_ledger_turnout  # read when used: harnesses stub core modules
+        # C72: turnout group, stall and time are the horse record's; they are taken out and written there.
+        updates, taken = care_ledger_turnout.split_horse_fields(updates)
+        changed_paths = [p for p in changed_paths if p not in care_ledger_turnout.HORSE_FIELDS or not taken]
         existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
+        horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
+        if plan_only:
+            if (body or {}).get("notify_owner"):  # an owner update is published by barn management
+                raise HTTPException(403, {"code": "plan_fields_only",
+                                          "message": "Ask a barn manager to tell the owner about this change."})
+            updates, changed_paths = _plan_fields_of(updates, existing)
         previous = {section: {k: (existing.get(section) or {}).get(k) for k in section_body}
                     for section, section_body in updates.items()}
+        from core import care_instruction_reviews as cir
+        # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
+        await care_ledger_turnout.gate_save(db, user, horse, existing,
+                                            cir.profile_after(existing, _field_sets(updates, existing)), horse_changes)
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
             {"horse_id": horse_id},
-            {"$set": {**{f"{s}.{k}": v for s, sb in updates.items() for k, v in sb.items()},
+            {"$set": {**_field_sets(updates, existing),
                       "updated_at": now_iso, "updated_by": user.get("id"), "barn_id": horse["barn_id"]},
              "$setOnInsert": {"id": f"hcp_{_uuid.uuid4().hex[:24]}", "horse_id": horse_id, "created_at": now_iso}},
             upsert=True,
@@ -1007,13 +1175,30 @@ def build_router(*, db, get_current_user) -> APIRouter:
         change = {
             "id": f"cpc_{_uuid.uuid4().hex[:24]}",
             "horse_id": horse_id, "barn_id": horse["barn_id"],
-            "sections": updates, "previous": previous, "changed_paths": changed_paths,
+            "sections": {s: dict(b) for s, b in updates.items()}, "previous": previous, "changed_paths": changed_paths,
             "reason": reason[:1000],
             "effective_date": (body or {}).get("effective_date") or now_iso[:10],
             "notify_owner": bool((body or {}).get("notify_owner")),
             "created_at": now_iso, "created_by_user_id": user.get("id"), "created_by_name": user.get("full_name"),
         }
+        await care_ledger_turnout.write_horse_fields(db, horse, horse_changes, taken)
+        horse_paths = sorted(p for p, f in care_ledger_turnout.HORSE_FIELDS.items() if f in horse_changes)
+        for path in horse_paths:
+            section, _, key = path.partition(".")
+            await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="care_plan_changed",
+                              field_paths=[path], sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
+            change["sections"].setdefault(section, {})[key] = horse_changes[care_ledger_turnout.HORSE_FIELDS[path]]
+            change["previous"].setdefault(section, {})[key] = horse.get(care_ledger_turnout.HORSE_FIELDS[path])
+        if horse_paths:
+            change["changed_paths"] = sorted(set(change["changed_paths"]) | set(horse_paths))
         await db.care_plan_changes.insert_one(change)
+        await care_ledger_turnout.send_notices(db)
+        if cir.enabled():  # FF-08-R005: a material change asks the horse's workers to review the new version
+            change["instruction_review"] = await cir.after_write(
+                db, horse=horse, actor=user, source="care_plan_change", source_id=change["id"], reason=reason,
+                paths=cir.material_paths(existing, cir.profile_after(existing, _field_sets(updates, existing)), updates)
+                + horse_paths,
+                urgent=bool((body or {}).get("urgent")))
         for section in updates:
             await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="care_plan_changed",
                               field_paths=[p for p in changed_paths if p.startswith(section + ".")],
@@ -1029,6 +1214,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "source": {"kind": "care_plan_change", "id": change["id"]},
                 "created_at": now_iso, "updated_at": now_iso,
             }
+            from core import owner_update_readers  # C47 row 13: may the author reach a minor reader
+            update_doc.update(await owner_update_readers.stamp(db, horse["barn_id"], user.get("id")))
             await db.owner_updates.insert_one(update_doc)
             change["owner_update_id"] = update_doc["id"]
             # FF-29-R009 (COMMS_FEATURES=owner_update_email): readers who chose
@@ -1048,25 +1235,34 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def list_care_plan_changes(horse_id: str, user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
         role = (user.get("role") or "").strip().lower()
-        owner_view = role in {"horse_owner", "parent"}
-        if owner_view and not _owner_of(user, horse) and not await is_active_lessee(db, user, horse):
+        owns = await owns_in_own_right(db, user, horse)
+        owner_view = role in {"horse_owner", "parent"} or (role == "rider" and owns) or await _rider_guardian(user, horse)
+        from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+        if owner_view and not owns and not await is_active_lessee(db, user, horse) \
+                and not await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True):
             raise HTTPException(404, "Horse not found")
         if not owner_view and not barn_scope.is_barn_staff(user):
             raise HTTPException(404, "Horse not found")  # audit finding 18: full rows are the staff's
         rows = await db.care_plan_changes.find({"horse_id": horse_id, "barn_id": horse["barn_id"]}, {"_id": 0}).sort("created_at", -1).to_list(200)
         if not owner_view:
             return {"owner_view": False, "changes": rows}
+        # Founder, 31 Oct 2026 15:21Z: the owner sees every care-plan change and every field it touched.
+        # The values (and what they replaced) wait for the reviewed notes release.
+        # The reason is staff's typed text: it reaches the owner only where it did before (a change touching a
+        # field owners already saw, or one the owner was told about, as that update carried it).
         projected = []
         for r in rows:
             fields = {}
+            shown_before = False
             for section, section_body in (r.get("sections") or {}).items():
-                safe = _OWNER_SAFE_KEYS.get(section) or frozenset()
-                keys = [k for k in section_body if k in safe]
+                keys = [k for k in (section_body or {}) if isinstance(k, str) and not k.startswith("_")]
                 if keys:
                     fields[section] = keys
+                shown_before = shown_before or any(k in (_OWNER_SAFE_KEYS.get(section) or ()) for k in keys)
             if not fields:
-                continue  # nothing the owner may see changed
-            projected.append({"id": r["id"], "effective_date": r.get("effective_date"), "reason": r.get("reason"),
+                continue
+            reason = r.get("reason") if shown_before else ((r.get("reason") or "")[:400] or None) if r.get("notify_owner") else None
+            projected.append({"id": r["id"], "effective_date": r.get("effective_date"), "reason": reason,
                               "created_at": r.get("created_at"), "created_by_name": r.get("created_by_name"), "fields": fields})
         return {"owner_view": True, "changes": projected}
 
@@ -1074,7 +1270,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def patch_care_profile(horse_id: str, body: Dict[str, Any],
                                  user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
-        _require_mutator(user, horse)
+        plan_only = await _require_profile_writer(user, horse)
         if not isinstance(body, dict) or not body:
             raise HTTPException(422, "Empty body.")
         unknown_sections = [s for s in body if s not in _SECTION_WRITABLE]
@@ -1105,11 +1301,31 @@ def build_router(*, db, get_current_user) -> APIRouter:
             for k in section_body:
                 changed_paths.append(f"{section}.{k}")
 
+        from core import care_instruction_reviews as cir  # read when used: harnesses stub core modules
+        from core import care_ledger_turnout
+        # C72: turnout group, stall and time are the horse record's; they are taken out and written there.
+        updates, taken = care_ledger_turnout.split_horse_fields(updates)
+        changed_paths = [p for p in changed_paths if p not in care_ledger_turnout.HORSE_FIELDS or not taken]
+        existing = None
+        # The ledger as stored: for a plan-only writer, reviews and C72, and for a turnout or stall section whose
+        # "Care Ledger had" note a whole-section save must keep (C72 on or off).
+        if plan_only or cir.enabled() or care_ledger_turnout.enabled() or {"turnout", "stall_bedding"} & set(updates):
+            existing = await db.horse_care_profiles.find_one({"horse_id": horse_id}, {"_id": 0}) or {}
+        horse_changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
+        if plan_only:
+            updates, changed_paths = _plan_fields_of(updates, existing)
+        # A section is replaced whole by its editor; a plan-only writer sets just the plan fields it sent, so the
+        # rest of the section (written by barn management) stays as it was.
+        written = _field_sets(updates, existing) if plan_only else updates
+        if not plan_only and existing:   # C72: a section saved whole keeps its "Care Ledger had" note for unsent fields
+            written = care_ledger_turnout.carry_notes(written, existing, horse_changes)
+        # C72 (Facilities #992): turnout location and stall go through the owner's standing care authority.
+        await care_ledger_turnout.gate_save(db, user, horse, existing, cir.profile_after(existing, written), horse_changes)
         now_iso = datetime.now(timezone.utc).isoformat()
         import uuid as _uuid
         await care_editor_commands.update_one(db, "horse_care_profiles",
             {"horse_id": horse_id},
-            {"$set": {**updates, "updated_at": now_iso,
+            {"$set": {**written, "updated_at": now_iso,
                       "updated_by": user.get("id"),
                       "barn_id": horse["barn_id"]},
              "$setOnInsert": {"id": f"hcp_{_uuid.uuid4().hex[:24]}",
@@ -1125,8 +1341,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 field_paths=[p for p in changed_paths if p.startswith(section + ".")],
                 sensitivity=sens,
             )
-        return {"ok": True, "horse_id": horse_id,
-                "sections_updated": sorted(updates.keys())}
+        await care_ledger_turnout.write_horse_fields(db, horse, horse_changes, taken)
+        horse_paths = sorted(p for p, f in care_ledger_turnout.HORSE_FIELDS.items() if f in horse_changes)
+        for path in horse_paths:
+            section = path.partition(".")[0]
+            await _emit_audit(horse_id, horse["barn_id"], user, section=section, action="updated",
+                              field_paths=[path], sensitivity=_SECTION_SENSITIVITY.get(section, "staff_only"))
+        await care_ledger_turnout.send_notices(db)
+        out = {"ok": True, "horse_id": horse_id,
+               "sections_updated": sorted(set(updates) | {p.partition(".")[0] for p in horse_paths})}
+        if cir.enabled():  # FF-08-R005: the same test of what is material as a care-plan change
+            review = await cir.after_write(
+                db, horse=horse, actor=user, source="care_profile_edit", source_id=None,
+                paths=cir.material_paths(existing, cir.profile_after(existing, written), updates)
+                + horse_paths)
+            if review is not None:
+                out["instruction_review"] = review
+        return out
 
     # ---------------- PUT owner-visibility-policy ----------------
     # FD-2026-09-09-28 (10 Sep 2026): the owner reads the full ledger, so
@@ -1580,9 +1811,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     _BEDDING_CONDITIONS = {"clean", "damp", "soiled"}
 
     # Staff roles that may CREATE a daily check (hybrid gate). PATCH is
-    # restricted further to the original author or admin/barn_manager.
-    _STAFF_CREATE_ROLES = {"admin", "barn_manager", "groom", "trainer",
-                           "vet", "staff"}
+    # restricted further to the original author or barn management (admin, barn owner or manager).
+    # The barn's staff record daily checks (a barn owner running their own barn and a working student too, as
+    # everywhere else in Care): barn_scope.DAILY_CHECK_ROLES, shared with the recovery and editor gates.
+    _STAFF_CREATE_ROLES = set(barn_scope.DAILY_CHECK_ROLES)
 
     def _require_check_creator(user, horse):
         role = (user.get("role") or "").strip().lower()
@@ -1590,8 +1822,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(403, "Insufficient role for daily checks.")
 
     def _require_check_amender(user, horse, existing_log):
-        role = (user.get("role") or "").strip().lower()
-        if role in {"admin", "barn_manager"}:
+        if barn_scope.is_barn_management(user):  # admin, barn owner or manager (lead, 31 Oct)
             return
         if existing_log.get("checked_by_user_id") == user.get("id"):
             return
@@ -1610,7 +1841,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     async def _enforce_experience_gate(user, horse, check_type, *, store=None):
         role = (user.get("role") or "").strip().lower()
-        if role in {"admin", "barn_manager"}:
+        if barn_scope.is_barn_management(user):  # barn management bypasses it; a working student does not
             return
         if check_type not in _EXP_GATED_CHECK_TYPES:
             return
@@ -2014,29 +2245,35 @@ def build_router(*, db, get_current_user) -> APIRouter:
     register_care_handoffs(router, db=db, get_current_user=get_current_user,
         load_horse=_load_horse_or_404, require_creator=_require_check_creator,
         experience_gate=_enforce_experience_gate, record_check=_record_daily_check)
+    # FF-38-R011 B2: a walk's care observation reaches this log only when a care editor records it.
+    from core.ai_barn_walk import register as register_barn_walk
+    register_barn_walk(router, db=db, get_current_user=get_current_user,
+        load_horse=_load_horse_or_404, require_creator=_require_check_creator,
+        experience_gate=_enforce_experience_gate, record_check=_record_daily_check)
 
     @router.get("/horse-ledger/{horse_id}/daily-checks")
     async def list_daily_checks(horse_id: str,
                                 limit: int = 20,
                                 check_type: Optional[str] = None,
+                                notes: bool = False,
                                 user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
-        # FD-28: the horse's owner reads daily checks; staff need an in-barn role.
-        role = (user.get("role") or "").strip().lower()
-        if role == "horse_owner":
-            if not _owner_of(user, horse):
-                raise HTTPException(404, "Horse not found")
-        else:
-            _require_check_creator(user, horse)  # any in-barn staff role
+        # FD-28 and the founder's 31 Oct ruling: the owner side reads daily checks; staff need an in-barn role.
+        reader = await _owner_side_reader(user, horse)
         q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": horse["barn_id"]}
         if check_type is not None:
             if check_type not in _CHECK_TYPES:
                 raise HTTPException(422, "check_type invalid.")
             q["check_type"] = check_type
         limit = max(1, min(int(limit or 20), 100))
-        rows = await db.horse_daily_check_logs.find(q, _CHECK_READ_PROJECTION) \
+        # The owner side's rows keep the AI review internally: it dates their text (T4) and is never returned.
+        rows = await db.horse_daily_check_logs.find(q, _OWNER_CHECK_READ_PROJECTION if reader == "owner"
+                                                    else _CHECK_READ_PROJECTION) \
             .sort("checked_at", -1).to_list(limit)
-        return _scrub_strings({"items": rows})
+        if reader == "owner_side":  # notes on "Show notes" once released (T4); held otherwise
+            rows = _owner_side_rows(rows, _OWNER_SIDE_CHECK_FIELDS, _OWNER_SIDE_CHECK_NOTE_FIELDS, _check_text, notes,
+                                    _check_written_at)
+        return _scrub_strings({"items": rows, **_notes_offer(reader)})
 
     @router.patch("/horse-ledger/{horse_id}/daily-checks/{check_id}")
     async def patch_daily_check(horse_id: str, check_id: str,
@@ -2156,22 +2393,62 @@ def build_router(*, db, get_current_user) -> APIRouter:
     @router.get("/horse-ledger/{horse_id}/alerts")
     async def list_alerts(horse_id: str, status: Optional[str] = None,
                           limit: int = 20,
+                          notes: bool = False,
                           user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
-        # FD-28: the horse's owner reads alerts; staff need an in-barn role.
-        role = (user.get("role") or "").strip().lower()
-        if role == "horse_owner":
-            if not _owner_of(user, horse):
-                raise HTTPException(404, "Horse not found")
-        else:
-            _require_check_creator(user, horse)  # any in-barn staff role
+        # FD-28 and the founder's 31 Oct ruling: the owner side reads alerts; staff need an in-barn role.
+        reader = await _owner_side_reader(user, horse)
         if status is not None and status not in _ALERT_STATUS_FILTERS:
             raise HTTPException(422, "status filter invalid.")
         q = {"horse_id": horse_id, "barn_id": horse["barn_id"], **_alert_status_q(status)}
         limit = max(1, min(int(limit or 20), 100))
-        rows = await db.horse_ledger_alerts.find(q, {"_id": 0}) \
+        rows = await db.horse_ledger_alerts.find(q, _OWNER_ALERT_READ_PROJECTION if reader == "owner" else {"_id": 0}) \
             .sort([("severity_rank", -1), ("last_seen_at", -1)]).to_list(limit)
-        return _scrub_strings({"items": rows})
+        if reader == "owner_side":  # notes on "Show notes" once released (T4); held otherwise
+            # Triggers date from the first check; a resolution note from the close: both must be current.
+            rows = _owner_side_rows(rows, _OWNER_SIDE_ALERT_FIELDS, _OWNER_SIDE_ALERT_NOTE_FIELDS, _alert_text, notes,
+                                    _alert_written_at)
+        return _scrub_strings({"items": rows, **_notes_offer(reader)})
+
+    @router.get("/horse-ledger/{horse_id}/medications-given")
+    async def list_medications_given(horse_id: str, days: int = 30, limit: int = 50, user=Depends(get_current_user)):
+        """Founder, 8 Nov 2026 (item 10): who gave each dose (name and profile type), the medication, the dose, when,
+        and any notes, on the owner's care page. Read from the task path (core.care_dose_list); 404 while
+        CARE_OWNER_DOSE_LIST_ENABLED is off. Founder answer 11 (9 Nov 2026 07:56Z): "an active leasee may see
+        medication list and the medication given list", so the owner side reads it as the owner does, an active
+        lessee included, whatever the lease's terms. A lease that is pending, ended, revoked or past its end reads
+        nothing (provider_lessee_reads.is_active_lessee, through _owner_side_reader)."""
+        from core import care_dose_list
+        if not care_dose_list.enabled():
+            raise HTTPException(404, "Not found")
+        horse = await _load_horse_or_404(horse_id, user)
+        reader = await _owner_side_reader(user, horse)
+        if reader is None and not barn_scope.is_barn_staff(user):
+            # Another role the check gate admits (vet, staff): the list is the owner's page and the barn's, so they
+            # read it only as the horse's owner.
+            from core.care_item_instructions import speaks_for_horse   # owner records and guardians too (lead, 9 Nov)
+            if not await speaks_for_horse(db, user, horse, horse["barn_id"]):
+                raise HTTPException(403, "The medication list is for the horse's owner and the barn's staff.")
+            reader = "owner"
+        page = await care_dose_list.doses_for_horse(db, horse, staff=reader is None, days=days, limit=limit)
+        return _scrub_strings(page)
+
+    # Founder answer 11 (9 Nov 2026 07:56Z): an active lessee may see the horse's medication list. The lead's ruling:
+    # that list and the given list only, whatever the account's role, so a lessee reads this rather than the owner
+    # summary. The fields are the medication record's own, as the owner reads them; who entered it stays with the barn.
+    _LESSEE_MEDICATION_FIELDS = ("id", "horse_id", "name", "dosage", "route", "frequency", "start_date", "end_date",
+                                 "prescribing_vet", "notes", "times")
+
+    @router.get("/horse-ledger/{horse_id}/lessee-medications")
+    async def lessee_medications(horse_id: str, user=Depends(get_current_user)):
+        """The medication list of a horse the reader leases. Only an active lease reads it (pending, ended, revoked or
+        past its end: 404, as for anyone else); the owner and the barn read the list where they already do."""
+        horse = await _load_horse_or_404(horse_id, user)
+        if not await is_active_lessee(db, user, horse):
+            raise HTTPException(404, "Horse not found")
+        rows = await db.medications.find(barns_rows(horse), {"_id": 0}).sort("created_at", -1).to_list(200)
+        items = [{k: row[k] for k in _LESSEE_MEDICATION_FIELDS if k in row} for row in rows]
+        return _scrub_strings({"horse_id": horse["id"], "horse_name": horse.get("name"), "items": items})
 
     @router.patch("/horse-ledger/{horse_id}/alerts/{alert_id}")
     async def patch_alert(horse_id: str, alert_id: str,
@@ -2221,8 +2498,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 updates["resolution_note"] = body["resolution_note"]
             event_type = "closed"
         elif new_status == "open" and cur == "closed":
-            # Reopen — only managers may do this.
-            if role not in {"admin", "barn_manager"}:
+            # Reopen — only barn management may do this.
+            if not barn_scope.is_barn_management(user):
                 raise HTTPException(403, "Only a manager may reopen an alert.")
             updates["status"] = "open"
             updates["closed_at"] = None
@@ -2236,7 +2513,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # it, and setting it always emits an alert_event + audit row so
         # the change is visible on the alert's history.
         if "next_escalation_at" in body:
-            if role not in {"admin", "barn_manager"}:
+            if not barn_scope.is_barn_management(user):
                 raise HTTPException(
                     403, "Only a manager may set next_escalation_at.")
             v = body["next_escalation_at"]
@@ -2279,12 +2556,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
                           before: Optional[str] = None,
                           user=Depends(get_current_user)):
         horse = await _load_horse_or_404(horse_id, user)
-        role = (user.get("role") or "").strip().lower()
-        if role == "horse_owner":
-            if not _owner_of(user, horse):
-                raise HTTPException(404, "Horse not found")
-        else:
-            _require_check_creator(user, horse)
+        await _owner_side_reader(user, horse)  # the history carries no notes for anyone
         limit = max(1, min(int(limit or 50), 200))
         cap = limit * 3  # over-fetch each source so the merged window covers `limit`.
         barn_id = horse["barn_id"]
@@ -2306,16 +2578,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
             .sort("last_seen_at", -1).to_list(cap)
         # 3. recent audit (field_paths only — already that shape)
         audit_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id}
+        if not barn_scope.is_barn_management(user):   # C72: the "Care Ledger had" note, and its dismissal, are management's
+            audit_q["action"] = {"$ne": "ledger_had_dismissed"}
         if ts_q:
             audit_q["ts"] = ts_q
         audits = await db.horse_ledger_audit.find(audit_q, {"_id": 0}) \
             .sort("ts", -1).to_list(cap)
-        # 4. completed provider visits (core/care_provider_visits.py; owner-visible facts only)
+        # 4. completed provider visits (core/care_provider_visits.py; structured facts, and the provider's
+        #    words only where the owner approved them for this version, FF-46-R008-F1)
         visit_q: Dict[str, Any] = {"horse_id": horse_id, "barn_id": barn_id, "retracted": {"$ne": True}}
         if ts_q:
             visit_q["completed_at"] = ts_q
         visits = await db.horse_provider_visit_entries.find(visit_q, {"_id": 0}) \
             .sort("completed_at", -1).to_list(cap)
+        from core.care_provider_visits import public_facts as _visit_facts, shared_words as _visit_words
+        from core.horse_documents import owner_side_people as _owner_people
+        from core.provider_dormancy import deciders as _deciders
+        # FD11: whoever decides for the horse now (its owners, a record's people and adult account holder, a minor's
+        # guardians and the minor they act for), so only a release by someone who no longer does reads as a previous owner's
+        _current_owners: set = set()
+        if any(v.get("approved_words") for v in visits):   # worked out only when a visit has released words
+            _decide = await _deciders(db, horse)
+            _current_owners = await _owner_people(db, horse) | set(_decide) | {v for v in _decide.values() if v}
         # Merge + sort desc by ts (per-entry timestamp field varies).
         def _ts(entry, key):
             return entry.get(key) or ""
@@ -2337,11 +2621,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
                            "action": au.get("action"),
                            "field_paths": au.get("field_paths") or [],
                            "actor_user_id": au.get("actor_user_id")})
+        from core import provider_visits as _pv   # 14a: who made the visit and their practice, switch on
+        named = _pv.attribution_enabled()
         for v in visits:
             merged.append({"entry_type": "provider_visit", "ts": _ts(v, "completed_at"), "id": v["id"],
-                           "visit_id": v.get("visit_id"), "category": v.get("category"),
-                           "services": v.get("services") or [], "result": v.get("result"),
-                           "follow_up": v.get("follow_up"), "provider_name": v.get("provider_name")})
+                           "visit_id": v.get("visit_id"), **_visit_facts(v),
+                           "provider_name": v.get("provider_name"),
+                           **({"attribution": _pv.attribution(v)} if named else {}),
+                           # only what an owner approved for this version; one approved by a previous owner says so
+                           "shared_words": _visit_words(v, current_owner_ids=_current_owners)})
         merged.sort(key=lambda e: e["ts"], reverse=True)
         items = merged[:limit]
         # Stripe-scrub the merged response.
@@ -2362,6 +2650,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
     _STAFF_NOTE_MAX      = 500
     _OWNER_RATE_WINDOW_S = 3600
     _OWNER_RATE_CAP      = 5
+    _NOT_A_LESSON        = {"care", "hauling", "show_prep"}
     _OWNER_STATUS        = {"new", "in_progress", "resolved"}
     _OWNER_VALID_TRANS = {
         ("new", "in_progress"), ("new", "resolved"),
@@ -2369,31 +2658,47 @@ def build_router(*, db, get_current_user) -> APIRouter:
         ("resolved", "in_progress"),  # reopen
     }
 
-    def _is_horse_owner_for(user, horse) -> bool:
-        """Owner if `user.id` matches `horses.primary_owner_id` (the
-        locked Care Ledger field name from 1-A), `horses.owner_id`
-        (legacy alias still in use across older docs), or appears in
-        `horses.secondary_owner_ids`. Round-1 fix: 1-E originally
-        only checked `owner_id` which caused 404s for every horse
-        whose owner is recorded under `primary_owner_id`."""
-        uid = user.get("id")
-        if not uid:
-            return False
-        if horse.get("primary_owner_id") == uid:
-            return True
-        if horse.get("owner_id") == uid:
-            return True
-        sec = horse.get("secondary_owner_ids") or []
-        return isinstance(sec, list) and uid in sec
+    def _rider_owner(user, horse) -> bool:
+        """A rider who owns this horse stands as its owner; riding or leasing it doesn't make them one."""
+        return (user.get("role") or "").strip().lower() == "rider" and fd08.is_owner_of(user, horse)
 
-    def _is_horse_guardian_for(user, horse) -> bool:
-        uid = user.get("id")
-        if not uid:
-            return False
-        if horse.get("guardian_user_id") == uid:
-            return True
-        guardians = horse.get("guardian_user_ids") or []
-        return isinstance(guardians, list) and uid in guardians
+    async def _is_horse_guardian_for(user, horse) -> bool:
+        """A verified guardian of a minor who owns the horse, through a guardian link that stands
+        (core.care_item_instructions.guardian_of_minor_owner). Being named on the horse record
+        (guardian_user_id / guardian_user_ids) is not enough (founder B7-5; lead, 1 Nov 2026)."""
+        from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+        return await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "")
+
+    async def _request_owner_ids(user, horse) -> List[str]:
+        """Whose owner requests this reader sees: every owner's on the horse (founder C97), and a guardian's filed for a
+        minor owner. A lessee, who stands by the lease, sees their own."""
+        from core.horse_documents import owner_user_ids
+        owners = owner_user_ids(horse)
+        behind = await fd08.people_behind(db, owners)   # requests sit under the person, not the owner record that names them
+        people = {*owners, *behind, *await fd08.owner_guardians(db, sorted({*owners, *behind}), horse.get("barn_id"))}
+        role = (user.get("role") or "").strip().lower()
+        if role not in {"horse_owner", "parent", "rider"} or (
+                role == "rider" and not await owns_in_own_right(db, user, horse) and not await _rider_guardian(user, horse)):
+            return sorted(people)   # the staff preview
+        if is_removed_custodian(user, horse):
+            return [user["id"]]   # FD-27: a removed guardian keeps what they wrote and reads nobody else's
+        if user.get("id") in people:
+            return sorted(people)
+        return [user["id"]] if await is_active_lessee(db, user, horse) else sorted({*people, user["id"]})
+
+    async def _is_known_guardian_for(user, horse) -> bool:
+        """A guardian of a known minor owner. Someone of unknown age may be an adult, who answers for their own horse."""
+        from core import care_item_instructions as cii  # read when used: harnesses stub core modules
+        return await cii.guardian_of_minor_owner(db, user, horse, horse.get("barn_id") or "", known_only=True)
+
+    async def _rider_guardian(user, horse) -> bool:
+        """A rider who is a known minor owner's guardian: leasing or riding the horse is not enough."""
+        return (user.get("role") or "").strip().lower() == "rider" and await _is_known_guardian_for(user, horse)
+
+    async def _reads_as_owner(user, horse) -> bool:
+        """Founder 14d: the owner, or a guardian acting for a minor owner. A lessee, staff or a payer is not."""
+        from core import authorship   # one rule with the care lists (core/authorship.reads_as_owner)
+        return await authorship.reads_as_owner(db, user, horse)
 
     async def _can_use_owner_request_contract(user, horse) -> bool:
         role = (user.get("role") or "").strip().lower()
@@ -2401,15 +2706,18 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # the lease decides, so an expired one stops at its end, not at the expiry pass.
         if role in {"horse_owner", "parent", "rider"} and await is_active_lessee(db, user, horse):
             return True
-        if role == "horse_owner":
-            return _is_horse_owner_for(user, horse)
+        # FF-07-R001: named on the horse or on an owner record it names, whatever the account's role. Never a payer (B7-5).
+        if role in {"horse_owner", "parent", "rider"} and await owns_in_own_right(db, user, horse):
+            return True
         if role == "parent":
-            return _is_horse_guardian_for(user, horse)
-        return False
+            return await _is_horse_guardian_for(user, horse)
+        # Founder C104: guardianship is the link, not the role: a parent who also owns a horse holds horse_owner.
+        return role in {"horse_owner", "rider"} and await _is_known_guardian_for(user, horse)
 
     def _owner_safe_horse_projection(horse: Dict[str, Any]) -> Dict[str, Any]:
         data = horse.get("data") if isinstance(horse.get("data"), dict) else {}
         return _scrub_strings({
+            **({"merged": True} if horse.get("lifecycle_state") == "merged" else {}),
             "id": horse.get("id"),
             "name": horse.get("name") or data.get("name"),
             "barn_id": horse.get("barn_id"),
@@ -2419,7 +2727,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "discipline": horse.get("discipline") or data.get("discipline"),
         })
 
-    def _owner_safe_horse_clauses(user: Dict[str, Any], leased_ids: List[str]) -> List[Dict[str, Any]]:
+    def _owner_safe_horse_clauses(user: Dict[str, Any], leased_ids: List[str],
+                                  guarded_ids: List[str]) -> List[Dict[str, Any]]:
         uid = user.get("id")
         if not uid:
             return []
@@ -2429,8 +2738,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             {"secondary_owner_ids": uid},
             {"owner_user_id": uid},
             {"owner_user_ids": uid},
-            {"guardian_user_id": uid},
-            {"guardian_user_ids": uid},
+            # A minor owner's verified guardian, through a link that still stands; never the horse record's own
+            # guardian fields alone (founder B7-5; lead, 1 Nov 2026).
+            {"id": {"$in": guarded_ids}},
             {"rider_user_id": uid},
             {"rider_user_ids": uid},
             # FD-08: an active leasee grant (core/leasee_grants.py) reads like
@@ -2439,21 +2749,32 @@ def build_router(*, db, get_current_user) -> APIRouter:
             fd08.lessee_ids_clause(leased_ids),
         ]
 
-    async def _list_owner_safe_horses(user) -> Dict[str, Any]:
+    async def _list_owner_safe_horses(user, include_merged: bool = False) -> Dict[str, Any]:
         role = (user.get("role") or "").strip().lower()
         if role not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner-safe horse list is owner/guardian/rider only.")
-        clauses = _owner_safe_horse_clauses(user, await fd08.leased_horse_ids(db, user))
+        from core import care_item_instructions as cii
+        # A guardian's wards' horses, as the owner request contract admits them.
+        guarded = await cii.guardian_horse_ids(db, user, resolve_barn_id(user), known_only=role != "parent")
+        on_record = await fd08.owner_record_clauses(db, user.get("id"))
+        clauses = [*_owner_safe_horse_clauses(user, await fd08.leased_horse_ids(db, user), guarded), *on_record]
         if not clauses:
             return {"items": []}
         rows = await db.horses.find(
             {
                 "barn_id": resolve_barn_id(user),
                 "$or": clauses,
+                **({} if include_merged else NOT_MERGED),
             },
             {"_id": 0},
         ).sort("name", 1).to_list(200)
-        return {"items": [_owner_safe_horse_projection(row) for row in rows]}
+        # owned: whose horse it is, as this list also holds a rider's and a lessee's horses (the rider's menu reads it).
+        # guarded: a ward's that a guardian opens from the Owner Portal, as the documents read it (founder C104).
+        wards = {row.get("id") for row in rows if row.get("id") in guarded and not is_removed_custodian(user, row)
+                 and await cii.guardian_of_minor_owner(db, user, row, row.get("barn_id") or "", known_only=True)}
+        return {"items": [{**_owner_safe_horse_projection(row), **({"guarded": True} if row.get("id") in wards else {}),
+                           **({"owned": True} if await owns_in_own_right(db, user, row) else {})}
+                          for row in rows]}
 
     async def _load_horse_for_owner_or_404(horse_id, user):
         """Owner endpoints leak NO existence — non-owners and cross-
@@ -2463,10 +2784,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             raise HTTPException(404, "Not found.")
         # The staff owner-preview is a horse read too. It cannot restore
         # access that the owner ended through the FD-27 custodian removal.
-        if user.get("id") in (horse.get("removed_custodian_user_ids") or []):
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Not found.")
         role = (user.get("role") or "").strip().lower()
-        if role in {"horse_owner", "parent"}:
+        if role in {"horse_owner", "parent"} or (role == "rider" and await owns_in_own_right(db, user, horse)) \
+                or await _rider_guardian(user, horse):
             if horse.get("barn_id") != user.get("barn_id"):
                 raise HTTPException(404, "Not found.")
             if not await _can_use_owner_request_contract(user, horse):
@@ -2485,8 +2807,15 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return await _list_owner_safe_horses(user)
 
     @router.get("/owner-portal/horses")
-    async def owner_portal_horses(user=Depends(get_current_user)):
-        return await _list_owner_safe_horses(user)
+    async def owner_portal_horses(include_merged: bool = False, user=Depends(get_current_user)):
+        # include_merged: the portal reads open requests on a merged profile until its records move (FF-06-R005).
+        return await _list_owner_safe_horses(user, include_merged)
+
+    @router.get("/owner-portal/wards-waiting-on-an-age")
+    async def wards_waiting_on_an_age(user=Depends(get_current_user)):
+        """Why a guardian's list is short."""
+        from core import care_item_instructions as cii
+        return {"items": await cii.wards_waiting_on_an_age(db, user, resolve_barn_id(user))}
 
     def _owner_request_projection(row: Dict[str, Any]) -> Dict[str, Any]:
         """The owner's own request row, whole. FD-2026-09-09-28: the owner
@@ -2494,6 +2823,14 @@ def build_router(*, db, get_current_user) -> APIRouter:
         owner's request included (it was withheld as ``staff_note`` before
         10 Sep 2026)."""
         return dict(row or {})
+
+    def _shared_request_projection(row: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+        """A request as an owner-side reader sees it. Co-owners see each other's (founder C97); the manager's note
+        stays with the person it answered until the founder says it is shared."""
+        shown = _owner_request_projection(row)
+        if shown.get("owner_user_id") != user.get("id"):
+            shown.pop("staff_note", None)
+        return shown
 
     def _owner_visible_work_filter(horse: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
         return {
@@ -2541,11 +2878,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # the summary carries the full care profile and the full health
         # sections, not the owner-safe projection.
         care_sections = await build_owner_full_care_summary(db, horse)
-        meds = await db.medications.find({"horse_id": horse_id}, {"_id": 0}).to_list(200)
-        med_logs = await db.medication_logs.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(50)
-        vet_records = await db.vet_records.find({"horse_id": horse_id}, {"_id": 0}).sort("date", -1).to_list(20)
-        injuries = await db.injuries.find({"horse_id": horse_id, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
-        wellness = await db.wellness.find({"horse_id": horse_id}, {"_id": 0}).sort("created_at", -1).to_list(10)
+        from routes.care import without_author   # FF-06-R008: another barn's authors stay with that barn
+        here = barns_rows(horse)   # what the horse's current barn holds, as on the staff ledger
+        keep = horse.get("barn_id")
+        meds = await db.medications.find(here, {"_id": 0}).to_list(200)
+        med_logs = await _medication_logs(user, horse)
+        vet_records = await db.vet_records.find(here, {"_id": 0}).sort("date", -1).to_list(20)
+        injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).to_list(50)
+        # 14d: the owner reads who recorded each entry, including at a barn the horse has left. Only the owner side: a
+        # manager's preview of this page is the current barn's staff, and a lessee isn't the owner.
+        from core import authorship
+        if authorship.historical_attribution_on() and await _reads_as_owner(user, horse):
+            meds = await authorship.with_attribution(db, "medications", horse_id, meds, keep_barn=keep)
+            vet_records = await authorship.with_attribution(db, "vet_records", horse_id, vet_records, keep_barn=keep)
+            injuries = await authorship.with_attribution(db, "injuries", horse_id, injuries, keep_barn=keep)
+        else:
+            meds, vet_records, injuries = (without_author(rows, keep_barn=keep) for rows in (meds, vet_records, injuries))
+        wellness = await db.wellness.find(here, {"_id": 0}).sort("created_at", -1).to_list(10)
         visible_sections = {
             "identity": _build_identity(horse, False),
             **care_sections,
@@ -2555,8 +2904,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         # The active-alert lookup returns only "is there any?" — zero
         # detail crosses the boundary.
         role = (user.get("role") or "").strip().lower()
-        owner_uid = (user.get("id") if role in {"horse_owner", "parent"}
-                     else (horse.get("primary_owner_id") or horse.get("owner_id") or ""))
+        request_owners = await _request_owner_ids(user, horse)
         care_status = "all_clear"
         active_alert = await db.horse_ledger_alerts.find_one(
             {"horse_id": horse_id, "barn_id": horse["barn_id"],
@@ -2565,16 +2913,49 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         if active_alert:
             care_status = "barn_reviewing"
-        elif owner_uid:
+        elif request_owners:
             open_req = await db.service_requests.find_one(
                 {"horse_id": horse_id, "barn_id": horse["barn_id"],
                  "source": "owner_care_ledger",
-                 "owner_user_id": owner_uid,
+                 "owner_user_id": {"$in": request_owners},
                  "status": {"$in": ["new", "in_progress"]}},
                 {"_id": 0, "id": 1},
             )
             if open_req:
                 care_status = "follow_up_available"
+        # FF-11-R006 (founder, 31 Oct 2026 15:21Z): care_state says only what is open and when care was last
+        # recorded; it never concludes anything from what is missing. care_status stays beside it, unchanged,
+        # for older clients.
+        def _instant(value):
+            try:
+                parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+                return parsed if parsed.tzinfo else None
+            except (TypeError, ValueError):
+                return None
+        async def _newest(coll, query, field, keep=None):
+            # The newest few rows, so one malformed or excluded row falls back to the next.
+            rows = await coll.find(query, {"_id": 0, field: 1}).sort(field, -1).limit(5).to_list(5)
+            return next((r.get(field) for r in rows if _instant(r.get(field)) and (keep is None or keep(r))), None)
+        completed = await db.task_events.find(
+            {"tenant_id": "default", "barn_id": horse["barn_id"], "subject_horse_ids": horse_id,
+             "event_type": "task.completed"}, {"_id": 0}).sort("occurred_at", -1).limit(5).to_list(5)
+        ids = [(r.get("payload_snapshot") or {}).get("completion_id") for r in completed]
+        # task_id leads, so the (task_id, client_completion_id) index serves this rather than a scan.
+        voided = {c.get("id") for c in await db.task_completions.find(
+            {"task_id": {"$in": [r.get("task_id") for r in completed if r.get("task_id")]},
+             "id": {"$in": [i for i in ids if i]}, "voided": True}, {"_id": 0, "id": 1}).to_list(5)} if any(ids) else set()
+        latest = [v for v in (
+            next((r.get("occurred_at") for r in completed if _instant(r.get("occurred_at"))
+                  and (r.get("payload_snapshot") or {}).get("completion_id") not in voided), None),
+            await _newest(db.horse_daily_check_logs, {"barn_id": horse["barn_id"], "horse_id": horse_id}, "checked_at"),
+            await _newest(db.horse_provider_visit_entries, {"barn_id": horse["barn_id"], "horse_id": horse_id,
+                                                            "retracted": {"$ne": True}}, "completed_at"),
+        ) if v]
+        care_state = {
+            "state": {"barn_reviewing": "alerts_open", "follow_up_available": "owner_request_open"}.get(
+                care_status, "nothing_open"),
+            "last_recorded_at": max(latest, key=_instant) if latest else None,
+        }
         # Calm summary cards — server-side derived labels only.
         def _card(key, label, struct):
             # FD-28: nothing is hidden from the owner; an empty section
@@ -2595,15 +2976,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
             _card("equipment",       "Equipment",        visible_sections["equipment"]),
             _card("health",          "Health",           visible_sections["health"]),
         ]
-        # Owner's recent requests (own only — even when called by staff preview).
+        # The recent requests of everyone who stands as owner (founder C97), a lessee's own, or the staff preview's.
         recent_requests: List[Dict[str, Any]] = []
-        if owner_uid:
+        if request_owners:
             rows = await db.service_requests.find(
                 {"horse_id": horse_id, "barn_id": horse["barn_id"],
-                 "source": "owner_care_ledger", "owner_user_id": owner_uid},
+                 "source": "owner_care_ledger", "owner_user_id": {"$in": request_owners}},
                 {"_id": 0},
             ).sort("created_at", -1).to_list(10)
-            recent_requests = [_owner_request_projection(r) for r in rows]
+            preview = role in {"admin", "barn_manager"}
+            recent_requests = [_owner_request_projection(r) if preview else _shared_request_projection(r, user) for r in rows]
         owner_lessons = await db.lessons.find(
             _owner_visible_work_filter(horse, {"horse_id": horse_id}),
             {"_id": 0},
@@ -2623,6 +3005,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "owner_visibility_decision": "FD-2026-09-09-28",
             "listing":              (horse.get("listing") or {}).get("state") or "not_listed",
             "care_status":          care_status,
+            "care_state":           care_state,
             "summary_cards":        cards,
             "visible_sections":     visible_sections,
             "recent_owner_updates": [],  # reserved for a future phase
@@ -2632,6 +3015,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 "active_plans":     [_safe_plan_summary(r, horse) for r in owner_plans],
             },
             "recent_owner_requests":recent_requests,
+            # Founder C103: the screen hides an owner's writes from a minor; a minor leasing the horse keeps theirs.
+            "owner_writes_closed": await fd08.owner_writes_closed(db, user, horse),
+            # Starting a transfer is narrower: someone on an owner record can ask the barn, and can't start one.
+            "transfer_closed": not await fd08.may_write_as_owner(db, user, horse),
             "request_options": {
                 "request_type":      sorted(_OWNER_REQUEST_TYPES),
                 "preferred_contact": sorted(_OWNER_CONTACT),
@@ -2648,12 +3035,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
         return hashlib.sha256(json.dumps(scope, separators=(",", ":")).encode()).hexdigest()
 
     async def _owner_request_actor(horse_id, user):
-        if (user.get("role") or "").strip().lower() not in {"horse_owner", "parent"}:
+        if (user.get("role") or "").strip().lower() not in {"horse_owner", "parent", "rider"}:
             raise HTTPException(403, "Owner/guardian-only.")
-        horse = await _load_horse_for_owner_or_404(horse_id, user)
-        if user["id"] in (horse.get("removed_custodian_user_ids") or []):
+        horse = await _load_horse_for_owner_or_404(horse_id, user)   # a rider only for a horse they own
+        if is_removed_custodian(user, horse):
             raise HTTPException(404, "Not found.")
         return horse
+
+    async def _refuse_a_minor_owner(user, horse):
+        if await fd08.owner_writes_closed(db, user, horse):
+            raise HTTPException(403, fd08.MINOR_OWNER_MESSAGE)
 
     def _owner_request_ack(row, *, replayed=False):
         # The existing command creates a service request, not a delivery job.
@@ -2674,15 +3065,24 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def create_owner_request(horse_id: str, body: Dict[str, Any],
                                    user=Depends(get_current_user)):
         horse = await _owner_request_actor(horse_id, user)
+        await _refuse_a_minor_owner(user, horse)
         if not isinstance(body, dict):
             raise HTTPException(422, "Body must be an object.")
-        allowed = {"request_type", "message", "preferred_contact", "request_id"}
+        allowed = {"request_type", "message", "preferred_contact", "request_id", "service_type"}
         bad = [k for k in body if k not in allowed]
         if bad:
             raise HTTPException(422, f"Field not editable: {bad[0]!r}")
         rt = body.get("request_type")
         if rt not in _OWNER_REQUEST_TYPES:
             raise HTTPException(422, "request_type invalid.")
+        service_type = body.get("service_type")
+        if service_type is not None and (rt != "appointment_request" or service_type not in {"lesson", *_NOT_A_LESSON}):
+            raise HTTPException(422, "service_type invalid.")
+        # An appointment that doesn't say what it's for may be a lesson, so it's refused as one: a minor lessee's care
+        # request stays theirs (it says so), and a client that sends no marker doesn't get a lesson through.
+        if rt == "appointment_request" and service_type not in _NOT_A_LESSON:
+            from core import lesson_booking_requests
+            await lesson_booking_requests.refuse_a_minor(db, user)
         pc = body.get("preferred_contact")
         if pc is not None and pc not in _OWNER_CONTACT:
             raise HTTPException(422, "preferred_contact invalid.")
@@ -2721,6 +3121,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "horse_id": horse_id, "barn_id": horse["barn_id"],
             "owner_user_id": user["id"],
             "request_type": rt,
+            **({"service_type": service_type} if service_type else {}),
             "message": msg,
             "preferred_contact": pc or "app",
             "status": "new",
@@ -2741,8 +3142,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
 
     @router.get("/horse-ledger/{horse_id}/owner-service-requests")
     async def list_owner_requests(horse_id: str, user=Depends(get_current_user)):
-        # Owner/guardian sees own; manager/admin sees all owner-care
-        # requests on the horse. Other staff → 404 (founder lock #6 —
+        # Owners and guardians see every owner's; manager/admin sees all
+        # owner-care requests on the horse. Other staff → 404 (founder lock #6 —
         # no assigned-staff visibility in 1-E).
         horse = await db.horses.find_one({"id": horse_id}, {"_id": 0})
         if not horse:
@@ -2755,10 +3156,11 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "source": "owner_care_ledger",
         }
         owner_response = False
-        if role in {"horse_owner", "parent"}:
+        if role in {"horse_owner", "parent"} or (role == "rider" and await owns_in_own_right(db, user, horse)) \
+                or await _rider_guardian(user, horse):
             if not await _can_use_owner_request_contract(user, horse):
                 raise HTTPException(404, "Not found.")
-            q["owner_user_id"] = user["id"]
+            q["owner_user_id"] = {"$in": await _request_owner_ids(user, horse)}
             owner_response = True
         elif role in {"admin", "barn_manager"}:
             pass  # full barn-scoped view
@@ -2767,7 +3169,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         rows = await db.service_requests.find(q, {"_id": 0}) \
             .sort("created_at", -1).to_list(50)
         if owner_response:
-            rows = [_owner_request_projection(r) for r in rows]
+            rows = [_shared_request_projection(r, user) for r in rows]
         return _scrub_strings({"items": rows})
 
     @router.patch("/horse-ledger/{horse_id}/owner-service-requests/{rid}")
@@ -2832,6 +3234,28 @@ def build_router(*, db, get_current_user) -> APIRouter:
         _validate_care_profile_body(body.get("sections") if context["adapter"] == "care_editor_plan_change" else body)
         if context["adapter"] == "care_editor_plan_change" and not str(body.get("reason") or "").strip(): raise HTTPException(422, "A reason is required.")
         if context["adapter"] == "care_editor_profile" and set(body) != {context["record_id"]}: raise HTTPException(422, "This draft belongs to a different care section.")
+        # FF-08-R002: a plan editor's draft is checked here, before its command is claimed, so a refusal is a
+        # rejection the editor can show and release rather than a claimed command left pending.
+        horse = await db.horses.find_one({"id": context.get("subject_id")}, {"_id": 0})
+        # The same write the handler makes: the schedule split out first (it is the horse record's), the rest checked.
+        from core import care_ledger_turnout  # C72: refused before its command is claimed
+        plan_change = context["adapter"] == "care_editor_plan_change"
+        draft, taken = care_ledger_turnout.split_horse_fields((body.get("sections") if plan_change else body) or {})
+        plan_only = bool(horse) and await _plan_editor(user, horse)
+        if horse and care_ledger_turnout.enabled():
+            from core import care_instruction_reviews as cir
+            existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
+            changes = care_ledger_turnout.horse_changes(horse, taken, plan_only)
+            sets = _field_sets(draft, existing) if plan_change else draft
+            await care_ledger_turnout.gate_save(db, user, horse, existing, cir.profile_after(existing, sets), changes)
+        if horse and plan_only:
+            if plan_change and body.get("notify_owner"):
+                raise HTTPException(403, {"code": "plan_fields_only",
+                                          "message": "Ask a barn manager to tell the owner about this change."})
+            from core import care_plan_authority
+            existing = await db.horse_care_profiles.find_one({"horse_id": horse["id"]}, {"_id": 0}) or {}
+            if draft:
+                care_plan_authority.plan_write(draft, existing)
     async def validate_policy_editor(body, user, context):
         _validate_policy_sections(body.get("sections"))
     editors.bind(router, db, get_current_user, "plan_change", "save", create_care_plan_change, arguments={"horse_id": "subject_id"}, validator=validate_profile_editor)

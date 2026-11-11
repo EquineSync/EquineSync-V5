@@ -382,9 +382,28 @@ async def may_purchase(db, user: Dict[str, Any]) -> bool:
     return user.get("id") in await purchaser_ids(db, resolve_barn_id(user))
 
 
+async def holds_purchase_orders(db, user: Dict[str, Any]) -> bool:
+    """A trainer or groom named as a purchaser here: the menu entry for /purchase-orders. Management has /inventory."""
+    return enabled(PURCHASING) and _role(user) in PURCHASER_STAFF_ROLES - REVIEWERS and await may_purchase(db, user)
+
+
 async def require_purchaser(db, user: Dict[str, Any]) -> None:
     if not await may_purchase(db, user):
         raise HTTPException(403, "The barn owner, a manager or a designated purchaser does that.")
+
+
+async def purchaser_people(db, user: Dict[str, Any], barn_id: str, designated: List[str]) -> List[Dict[str, Any]]:
+    """Whom management can designate, by the check set_purchasers makes: staff here at home or by membership, which the
+    staff directory can't offer. Owners and managers purchase anyway, so they're listed only if already designated.
+    Names go to those who designate, not to everyone who can read the list."""
+    if _role(user) not in REVIEWERS:
+        return []
+    from core.barn_members import members  # call time: harnesses stub core modules
+    from core.facility_maintenance import barn_principals
+    staff = await members(db, barn_id, PURCHASER_STAFF_ROLES - REVIEWERS)
+    people = await barn_principals(db, barn_id, [*staff, *designated])
+    return sorted(({"id": p["id"], "name": p["name"], "role": p["role"]} for p in people.values()
+                   if p.get("role") in PURCHASER_STAFF_ROLES), key=lambda p: (str(p["name"]).lower(), p["id"]))
 
 
 async def set_purchasers(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
@@ -467,9 +486,13 @@ async def list_vendors(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
 
 # ---------------- purchase orders and receiving (FF-24-R003, R004) ----------------
 
-def _po_view(po: Dict[str, Any]) -> Dict[str, Any]:
-    return {k: po.get(k) for k in ("id", "vendor", "lines", "status", "discrepancies", "note", "created_by", "created_at",
+def _po_view(po: Dict[str, Any], user: Dict[str, Any]) -> Dict[str, Any]:
+    """Staff outside management see an order's total, not what each thing costs (lead, FF-24-R003), wherever it's returned."""
+    view = {k: po.get(k) for k in ("id", "vendor", "lines", "status", "discrepancies", "note", "created_by", "created_at",
                                    "version", "history", "receipts", "currency", "total")}
+    if _role(user) not in REVIEWERS:
+        view["lines"] = [{k: v for k, v in line.items() if k != "unit_price"} for line in view.get("lines") or []]
+    return view
 
 
 async def create_po(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str, Any]:
@@ -482,7 +505,7 @@ async def create_po(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str,
     if prior:
         if prior.get("create_fingerprint") != fingerprint:
             raise _conflict("request_id_reused", "That request id was used for a different order.")
-        return {**_po_view(prior), "replayed": True}
+        return {**_po_view(prior, user), "replayed": True}
     vendor = await db[VENDORS].find_one({"id": _id(body.get("vendor_id"), "vendor_id"), "barn_id": barn_id,
                                          "archived_at": None}, {"_id": 0})
     if not vendor:
@@ -515,9 +538,9 @@ async def create_po(db, user: Dict[str, Any], body: Dict[str, Any]) -> Dict[str,
     except DuplicateKeyError:
         prior = await db[PO_COLLECTION].find_one({"barn_id": barn_id, "create_request_id": request_id}, {"_id": 0})
         if prior and prior.get("create_fingerprint") == fingerprint:
-            return {**_po_view(prior), "replayed": True}
+            return {**_po_view(prior, user), "replayed": True}
         raise _conflict("request_id_reused", "That request id was used for a different order.")
-    return {**_po_view(doc), "replayed": False}
+    return {**_po_view(doc, user), "replayed": False}
 
 
 async def _po(db, barn_id: str, po_id: str) -> Dict[str, Any]:
@@ -537,7 +560,7 @@ async def act_on_po(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) 
     if action not in PO_MOVES:
         raise HTTPException(422, "action is approve, order, cancel or mark_received.")
     if body.get("version") != po["version"]:
-        raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po))
+        raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po, user))
     allowed, target = PO_MOVES[action]
     if po["status"] not in allowed:
         raise _conflict("order_state", f"An order that is {po['status'].replace('_', ' ')} cannot be "
@@ -556,7 +579,7 @@ async def act_on_po(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) 
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if saved is None:
         raise _conflict("order_changed", "This order changed. Review it first.")
-    return _po_view(saved)
+    return _po_view(saved, user)
 
 
 async def resolve_discrepancy(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) -> Dict[str, Any]:
@@ -564,7 +587,7 @@ async def resolve_discrepancy(db, user: Dict[str, Any], po_id: str, body: Dict[s
     barn_id = resolve_barn_id(user)
     po = await _po(db, barn_id, po_id)
     if body.get("version") != po["version"]:
-        raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po))
+        raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po, user))
     did = body.get("discrepancy_id")
     found = next((d for d in po.get("discrepancies") or [] if d["id"] == did), None)
     if not found or found["state"] != "open":
@@ -579,7 +602,7 @@ async def resolve_discrepancy(db, user: Dict[str, Any], po_id: str, body: Dict[s
         projection={"_id": 0}, return_document=ReturnDocument.AFTER)
     if saved is None:
         raise _conflict("order_changed", "This order changed. Review it first.")
-    return _po_view(saved)
+    return _po_view(saved, user)
 
 
 def _discrepancies_after(lines: List[Dict[str, Any]], entries: List[Dict[str, Any]], receipt_id: str, final: bool,
@@ -648,7 +671,7 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
         if po["status"] not in ("ordered", "receiving"):
             raise _conflict("order_state", "Only an ordered purchase order is received.")
         if body.get("version") != po["version"]:
-            raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po))
+            raise _conflict("order_changed", "This order changed. Review it first.", current=_po_view(po, user))
         raw = body.get("lines")
         final = body.get("final") is True
         # A final delivery may bring nothing: "nothing more is coming" alone opens the shortfalls.
@@ -702,15 +725,16 @@ async def receive(db, user: Dict[str, Any], po_id: str, body: Dict[str, Any]) ->
             await db[PO_COLLECTION].update_one({"id": po["id"], "barn_id": barn_id, "receipts.request_id": request_id},
                                                {"$set": {f"receipts.$.lines.{index}.stock_posted": True}})
     latest = await _po(db, barn_id, po["id"])
-    return {**_po_view(latest), "stock_problems": problems}
+    return {**_po_view(latest, user), "stock_problems": problems}
 
 
 async def _notify_purchasers(db, barn_id: str, po: Dict[str, Any], discrepancies: List[Dict[str, Any]]) -> None:
     ids = await purchaser_ids(db, barn_id)
     summary = "; ".join(f"{d['label']}: {d['kind']} {d['quantity']:g}" for d in discrepancies[:5])
     for uid in ids:
-        await db.notifications.insert_one({
-            "id": "ntf_" + uuid.uuid4().hex[:20], "user_id": uid, "event_id": po["id"], "event_type": "purchase_order_discrepancy",
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.insert_one(db, {
+            "id": "ntf_" + uuid.uuid4().hex[:20], "user_id": uid, "barn_id": barn_id, "event_id": po["id"], "event_type": "purchase_order_discrepancy",
             "category": "inventory", "title": f"Delivery from {po['vendor']['name']} needs a decision",
             "summary": summary, "task_id": None, "subject_horse_ids": [], "occurred_at": _now(), "read_at": None,
             "created_at": _now()})
@@ -720,7 +744,7 @@ async def list_pos(db, user: Dict[str, Any]) -> List[Dict[str, Any]]:
     require_permission(user, STAFF_CAP)
     barn_id = resolve_barn_id(user)
     rows = await db[PO_COLLECTION].find({"barn_id": barn_id}, {"_id": 0}).sort("created_at", -1).to_list(200)
-    return [_po_view(r) for r in rows]
+    return [_po_view(r, user) for r in rows]
 
 
 # ---------------- reads ----------------

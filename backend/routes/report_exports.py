@@ -30,6 +30,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 from fastapi.responses import JSONResponse
 
+from core import health_module_fence as health_fence
 from core import automation_visibility as automation_access
 from core import audit
 from core import report_exports as rx
@@ -72,6 +73,7 @@ def _normalise_format(value: Optional[str], *, allow_manifest: bool) -> str:
 def _file_response(content: bytes, fmt: str, filename: str, *, skipped: Optional[List[str]] = None,
                    row_count: int = 0, context=None) -> Response:
     headers = {
+        **rx.NO_STORE,
         "Content-Disposition": f'attachment; filename="{filename}"',
         "X-EquineSync-Row-Count": str(row_count),
     }
@@ -95,6 +97,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
             query["guardian_envelope_of"] = {"$exists": False}  # FF-30-R006: a guardian's copy is reported through its request
         if collection == automation_access.COLLECTION:
             query = automation_access.query(user, query)
+        query = await health_fence.scoped(db, user, collection, query, barn_id)
         async def project(rows):
             if collection == automation_access.COLLECTION:
                 rows = automation_access.project(user, rows)
@@ -133,7 +136,7 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if fmt == rx.FORMAT_MANIFEST:
             content = rx.manifest(name, sheets, family=family, generated_at=now, context=context)
             content.update(filename=filename, skipped_sources=skipped)
-            content = JSONResponse(content=content)  # Validate actual JSON bytes before success audit.
+            content = JSONResponse(content=content, headers=dict(rx.NO_STORE))  # Validate actual JSON bytes before success audit.
         elif fmt == rx.FORMAT_XLSX:
             content = rx.write_xlsx(sheets, title=name, generated_at=now, context=context)
         else:

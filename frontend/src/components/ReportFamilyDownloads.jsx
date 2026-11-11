@@ -70,7 +70,7 @@ function DownloadWorkspace() {
     }
   };
 
-  return <section className="mb-8 rounded-2xl border border-equine-cloud bg-white p-5" aria-labelledby="report-downloads-title">
+  return <section className="mb-8 rounded-2xl border border-equine-hairline bg-white p-5" aria-labelledby="report-downloads-title">
     <h2 id="report-downloads-title" className="font-display text-3xl text-equine-ink">Report downloads</h2>
     <p className="mt-2 text-sm text-equine-inkMuted">Download records for the current facility. Each file includes only sources your account can read.</p>
     {locked ? <p role="status" className="mt-3">Report downloads are locked. Reopen after signing in.</p>
@@ -85,7 +85,7 @@ function DownloadWorkspace() {
         {!families && !error && <p role="status" className="mt-3">Loading report downloads…</p>}
         {families?.length === 0 && <p role="status" className="mt-3">No report families are available.</p>}
         <div className="mt-4 grid gap-4 md:grid-cols-2">
-          {families?.map((family) => <div key={family.key} className="rounded-xl border border-equine-cloud p-4">
+          {families?.map((family) => <div key={family.key} className="rounded-xl border border-equine-hairline p-4">
             <h3 className="font-semibold text-equine-ink">{family.label}</h3>
             {!canDownload(family) && <p className="mt-1 text-sm">No sources available to this account.</p>}
             <div className="mt-3 flex flex-wrap gap-2">

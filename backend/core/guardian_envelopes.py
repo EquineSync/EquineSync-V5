@@ -14,7 +14,9 @@ itself never carries an envelope; ``settle`` derives its outcome from the
 rows after every status change:
 
 * the winner is the completed row with the earliest completion time
-  (``provider_status_changed_at``), ties broken by envelope id. The request
+  (``provider_event_at``: when the applied completion happened, the status
+  time or, with no envelope summary, DocuSign's event time; never an earlier
+  status time the row kept), ties broken by envelope id. The request
   records that guardian's consent with a compare-and-set that only ever
   moves to a strictly earlier completion, so concurrent settles converge;
 * every other completed row is marked ``superseded``, never counted;
@@ -98,7 +100,8 @@ async def _notify(db, *, user_ids: List[str], parent: Dict[str, Any], event: str
     now = _now()
     for uid in dict.fromkeys(u for u in user_ids if u):
         notice_id = "ntf_" + hashlib.sha256(f"{parent['id']}|{event}|{uid}".encode()).hexdigest()[:32]
-        await db.notifications.update_one({"id": notice_id}, {"$setOnInsert": {
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        await in_app_notices.update_one(db, {"id": notice_id}, {"$setOnInsert": {
             "id": notice_id, "user_id": uid, "event_id": parent["id"], "event_type": f"document_request.{event}",
             "category": NOTICE_CATEGORY, "title": title[:200], "summary": summary[:300], "link": NOTICE_LINK,
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now}}, upsert=True)
@@ -165,7 +168,8 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
 def _completion_key(row: Dict[str, Any]) -> str:
     """Completion time as one UTC format (so strings compare as instants),
     then the envelope id to break a tie. An unreadable time sorts last."""
-    raw = str(row.get("provider_status_changed_at") or row.get("updated_at") or "").strip()
+    raw = str(row.get("provider_event_at") or row.get("provider_status_changed_at")
+              or row.get("updated_at") or "").strip()
     try:
         when = datetime.fromisoformat(raw.replace("Z", "+00:00"))
         when = when if when.tzinfo else when.replace(tzinfo=timezone.utc)
@@ -281,7 +285,7 @@ async def settle(db, *, collection: str, child: Dict[str, Any], env: Optional[Ma
         first = completed[0]
         key = _completion_key(first)
         consent = {"guardian_user_id": first.get("guardian_user_id"), "row_id": first["id"],
-                   "completed_at": first.get("provider_status_changed_at"), "order_key": key, "recorded_at": _now()}
+                   "completed_at": first.get("provider_event_at") or first.get("provider_status_changed_at"), "order_key": key, "recorded_at": _now()}
         update = {CONSENT_FIELD: consent, "status": "completed", "local_status": "completed", "provider_status": "completed",
                   "provider_completion_evidence": "callback_only", "updated_at": consent["recorded_at"]}
         if first.get(receipts.ENVELOPE_FIELD):

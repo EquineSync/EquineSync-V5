@@ -25,6 +25,7 @@ import os
 import re
 from datetime import datetime, timezone, timedelta
 from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 from typing import Optional
 
 import httpx
@@ -36,6 +37,7 @@ from core import fcm_push
 from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
 
 logger = logging.getLogger(__name__)
+_no_barn_events = 0
 
 POLL_INTERVAL_SECONDS = int(os.environ.get("NOTIFY_POLL_SECONDS", "10"))
 BATCH_SIZE = int(os.environ.get("NOTIFY_BATCH_SIZE", "50"))
@@ -43,12 +45,33 @@ MAX_DISPATCH_ATTEMPTS = int(os.environ.get("NOTIFY_MAX_ATTEMPTS", "3"))
 # A claim outlives one event's dispatch; a drain that dies mid-send frees its
 # events for another pass once the lease ends.
 CLAIM_LEASE_SECONDS = int(os.environ.get("NOTIFY_CLAIM_LEASE_SECONDS", "300"))
+# How long dispatch_now waits for a pass that holds its event. A dispatch takes
+# moments, so running out means that pass is stuck, and the lease frees the event.
+DISPATCH_WAIT_SECONDS = int(os.environ.get("NOTIFY_DISPATCH_WAIT_SECONDS", "5"))
+DISPATCH_WAIT_STEP_SECONDS = 0.05
 EXPO_PUSH_SEND_URL = "https://exp.host/--/api/v2/push/send"
 PUSH_TOKEN_COLLECTION = "push_device_tokens"
 PUSH_SEND_COLLECTION = "push_send_attempts"
+# FF-01-R010 item 6: one push proof per request id, so a retry after a lost
+# answer replays the result instead of buzzing the phone again.
+PUSH_PROOF_REQUEST_COLLECTION = "push_proof_requests"
+PUSH_PROOF_STALE_CLAIM = timedelta(minutes=2)
+# Answered to a retry whose earlier send may have reached the phone (the provider
+# call failed mid-request). The card starts a new request id on it.
+PUSH_PROOF_UNKNOWN_DETAIL = "The earlier proof notification may already have reached your phone. Press Send again to send a new one."
 PUSH_PROOF_TITLE = "EquineSync"
 PUSH_PROOF_BODY = "Urgent barn update. Please open EquineSync for details."
 PUSH_PROOF_DATA = {"type": "founder_push_proof", "privacy": "generic"}
+
+
+def _require_generic_push(title, body, data):
+    """FF-48-R003: a locked phone shows only a generic preview (core/lock_screen). Checked before anything is
+    sent or recorded, on every push path; a refusal names nothing it refused."""
+    from core.lock_screen import NotGeneric, require_generic
+    try:
+        require_generic(title, body, data)
+    except NotGeneric:
+        raise HTTPException(500, "push_not_generic") from None
 
 # FD-2026-10-09-53: SMS is EquineSync's urgent channel, matching the A2P
 # campaign registered for emergency notifications. Reminders, digests,
@@ -102,7 +125,7 @@ class NotificationPrefsIn(BaseModel):
     inbox_enabled: bool = True
     email_enabled: bool = True
     push_enabled: bool = False
-    digest_enabled: bool = True  # owner-only; ignored for non-owner accounts
+    digest_enabled: bool = True  # the digest and recap: anyone a horse's record names as an adult owner
     # event_type -> categories list ([] = none, ["*"] = all)
     inbox_rules: Optional[dict] = None
     email_rules: Optional[dict] = None
@@ -129,6 +152,12 @@ class PushTokenDisableIn(BaseModel):
     device's token is disabled. With no body (the web, which registers no
     device) every enabled token of the account is disabled, as before."""
     device_id: Optional[str] = None
+
+
+class PushProofIn(BaseModel):
+    """Optional: the card's id for one send intent, kept across an unknown-outcome retry."""
+    model_config = ConfigDict(extra="forbid")
+    request_id: Optional[str] = Field(None, min_length=8, max_length=80, pattern=r"^[A-Za-z0-9_.:-]+$")
 
 
 class PushTokenIn(BaseModel):
@@ -319,6 +348,13 @@ def _expected_twilio_signature(url: str, params: dict[str, str], auth_token: str
     return base64.b64encode(digest).decode("utf-8")
 
 
+def _require_urlencoded(request: Request) -> None:
+    # These routes read a urlencoded form. A multipart request can name its own charset, and one that decodes to a value nothing can
+    # encode failed here before the signature check.
+    if not request.headers.get("content-type", "").lower().startswith("application/x-www-form-urlencoded"):
+        raise HTTPException(415, "Send this as a urlencoded form")
+
+
 async def _twilio_form_params(request: Request) -> dict[str, str]:
     form = await request.form()
     params: dict[str, str] = {}
@@ -340,7 +376,7 @@ def _validate_twilio_signature(request: Request, params: dict[str, str]) -> None
         {key: value for key, value in params.items() if value is not None},
         auth_token,
     )
-    if not hmac.compare_digest(provided, expected):
+    if not hmac.compare_digest(provided.encode(), expected.encode()):  # on two strs it raises for a non-ASCII header
         raise HTTPException(403, "Invalid Twilio webhook signature")
 
 
@@ -462,15 +498,29 @@ async def _deliver_inbox(db, recipient_user_id: str, event: dict) -> bool:
         "read_at": None,
         "created_at": _iso(_now()),
     }
+    conversation_id = (event.get("payload_snapshot") or {}).get("conversation_id")
+    if conversation_id:
+        # FF-28-R001: the bell opens this conversation (core/notification_links).
+        doc["conversation_id"] = conversation_id
     if _ledger_on():
         # Keyed by _id (unique by definition), so concurrent upserts cannot
         # both insert; readers project _id away and use the same value as id.
         key = _delivery_key(event["id"], recipient_user_id, "inbox")
         doc["id"] = key
-        result = await db.notifications.update_one({"_id": key}, {"$setOnInsert": doc}, upsert=True)
+        from core import in_app_notices  # C47: the one in-app notice writer (call time)
+        result = await in_app_notices.update_one(db, {"_id": key}, {"$setOnInsert": doc}, upsert=True,
+                                                 already_routed=_message_event(event))
         return getattr(result, "upserted_id", None) is not None
-    await db.notifications.insert_one(doc)
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.insert_one(db, doc, already_routed=_message_event(event))
     return True
+
+
+def _message_event(event: dict) -> bool:
+    """A message's own notice: its readers are the message's recipients, who already went through the
+    recipient rules when it was sent (a minor's guardians are recipients themselves), so it is not routed
+    again (founder C47 PR 2)."""
+    return str(event.get("event_type") or "").startswith("message.")
 
 
 def _summarize(event: dict) -> str:
@@ -479,6 +529,11 @@ def _summarize(event: dict) -> str:
     et = event.get("event_type")
     outcome = snap.get("outcome")
     if et == "task.completed":
+        # Only a done is "done": a partial or a problem closes the task too, and never reads as done (C58).
+        if outcome == "partial":
+            return f"{title} partly done"
+        if outcome == "issue":
+            return f"{title}: problem recorded"
         return f"{title} marked done"
     if et == "task.skipped":
         if outcome == "refused":
@@ -490,6 +545,9 @@ def _summarize(event: dict) -> str:
         return f"{title} scheduled"
     if et == "task.reassigned":
         return f"{title} reassigned"
+    if et == "message.received":
+        # FF-28-R001: the subject, never the body.
+        return snap.get("subject") or title
     return title
 
 
@@ -634,7 +692,9 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
       the hold gets no pending send.
     """
     actor = event.get("actor_user_id")
-    barn_id = event.get("barn_id") or event.get("tenant_id")
+    # task_engine.DEFAULT_TENANT_ID ("default") is stamped on every writer's events; it isn't a barn.
+    tenant = event.get("tenant_id")
+    barn_id = event.get("barn_id") or (tenant if tenant != "default" else None)
     from core import owner_update_email as oue
     if event.get("event_type") == oue.EVENT_TYPE:
         # FF-29-R009: an owner update names its audience (who reads it in the
@@ -644,13 +704,24 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
         # (current_audience counts current principals only.)
         still = set(await oue.current_audience(db, event))
         return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
+    if event.get("event_type") == "message.received":
+        # FF-28-R001: those who could read the message when it was sent and
+        # still can (the read paths are asked again), never its sender.
+        from core import message_notices
+        still = set(await message_notices.current_readers(db, event))
+        return sorted({str(x) for x in (event.get("recipient_user_ids") or []) if x and str(x) in still} - {actor})
+    if not barn_id:
+        # No barn, no audience: without one the queries below would reach admins and owners of every barn.
+        # The count shows whether any writer sends such events (3 Nov 2026).
+        global _no_barn_events
+        _no_barn_events += 1
+        logger.warning("task event %s (%s) names no barn or tenant, so nobody was told; %d this process",
+                       event.get("id"), event.get("event_type"), _no_barn_events)
+        return []
     recipients = set()
     # Staff/admins
-    staff_q = {"role": {"$in": ["admin", "barn_manager"]}}
-    if barn_id:
-        staff_q["barn_id"] = barn_id
     staff = await db.users.find(
-        staff_q, PRINCIPAL_STATUS_PROJECTION,
+        {"role": {"$in": ["admin", "barn_manager"]}, "barn_id": barn_id}, PRINCIPAL_STATUS_PROJECTION,
     ).to_list(100)
     for u in staff:
         if principal_is_current(u):
@@ -658,32 +729,46 @@ async def _candidate_recipients(db, event: dict) -> list[str]:
     # Horse owners whose horses are subjects of this event — curated categories only
     subjects = event.get("subject_horse_ids") or []
     if subjects and event.get("category") in {"medication", "farrier", "vet", "rehab", "feed"}:
-        horse_q = {"id": {"$in": subjects}}
-        if barn_id:
-            horse_q["barn_id"] = barn_id
+        from core.barn_members import ANY_ROLE, members  # call time: harnesses stub core modules
+        from core.horse_documents import owner_user_ids
+        from core.leasee_grants import OWNER_FIELDS, OWNER_LIST_FIELDS
         horses = await db.horses.find(
-            horse_q, {"_id": 0, "owner_id": 1},
+            {"id": {"$in": subjects}, "barn_id": barn_id},
+            {"_id": 0, **{field: 1 for field in (*OWNER_FIELDS, *OWNER_LIST_FIELDS)}},
         ).to_list(200)
-        owner_ids = [h.get("owner_id") for h in horses if h.get("owner_id")]
+        owner_ids = sorted({uid for h in horses for uid in owner_user_ids(h)})
         if owner_ids:
             # Directive 19 finding F-19-2: ownership is the horse's owner_id, not
             # the user's role. A login issued from a student profile is role
             # "rider" and a minor who owns a horse never became a candidate, so
             # the guardian-copy path for owner notices was unreachable. Any
-            # same-barn user the horse names as owner is a candidate; the
-            # delivery chokepoint decides what a minor owner may receive.
-            owner_q = {"id": {"$in": owner_ids}}
-            if barn_id:
-                owner_q["barn_id"] = barn_id
-            owner_users = await db.users.find(
-                owner_q,
-                PRINCIPAL_STATUS_PROJECTION,
-            ).to_list(200)
-            for u in owner_users:
-                if principal_is_current(u):
-                    recipients.add(u["id"])
+            # current member of this barn the horse names as owner is a
+            # candidate, co-owners included (founder C91); the delivery
+            # chokepoint decides what a minor owner may receive.
+            recipients.update(await members(db, barn_id, ANY_ROLE, only=owner_ids))
     recipients.discard(actor)
     return list(recipients)
+
+
+async def _roles_in_other_barns(db, user: dict, items: list) -> dict:
+    """{barn id: the reader's role there} for rows from a barn they aren't working in: a row's link is for the page
+    it opens in its own barn, and the bell switches to that barn first. A failed read leaves the links as they were."""
+    if not any(n.get("barn_id") and n["barn_id"] != user.get("barn_id") for n in items):
+        return {}
+    try:
+        from core.active_barn import barns_for
+        return {b["barn_id"]: b["role"] for b in await barns_for(db, user)
+                if b.get("barn_id") != user.get("barn_id") and b.get("role")}
+    except Exception:
+        logger.exception("the reader's roles in their other barns could not be read")
+        return {}
+
+
+async def _with_links(db, user: dict, items: list) -> list:
+    """Each row with the page it opens, for the role held in the row's own barn."""
+    from core.notification_links import with_link
+    roles = await _roles_in_other_barns(db, user, items)
+    return [with_link(n, {**user, "role": roles[n["barn_id"]]} if n.get("barn_id") in roles else user) for n in items]
 
 
 async def _quiet_hold(db, event: dict) -> Optional[str]:
@@ -711,13 +796,40 @@ async def _dispatch_event(db, event: dict, mailer):
         email_ok = prefs.get("email_enabled") and _rule_matches(
             prefs.get("email_rules"), et, cat,
         )
+        if et == "message.received":
+            # FF-28-R001: the bell only, on by default; a reader's own rule for
+            # this event type, if they have one, still decides. Never emailed.
+            rules = prefs.get("inbox_rules") or {}
+            inbox_ok = bool(prefs.get("inbox_enabled")) and (et not in rules or _rule_matches(rules, et, cat))
+            email_ok = False
         if et == "owner_update.published":
             # FF-29-R009: the owner's cadence decides, not the category rules.
             from core import owner_update_email as oue
             email_ok = bool(prefs.get("email_enabled")) and oue.enabled() and oue.wants_each_email(prefs, event)
+            if email_ok:
+                # Noted before sending, so the daily digest never repeats it; a reader
+                # the digest already took over (while the event was held) is not emailed.
+                noted = await db.task_events.update_one({"id": event["id"], oue.DIGEST_CLAIMED: {"$ne": uid}},
+                                                        {"$addToSet": {oue.EACH_EMAILED: uid}})
+                email_ok = bool(noted.matched_count)
+            elif uid in (event.get(oue.EACH_EMAILED) or []) and \
+                    not await oue.each_email_taken(db, event["id"], uid, event.get("barn_id")):
+                # A later pass (after a hold) no longer emails this reader and none was taken.
+                await db.task_events.update_one({"id": event["id"]}, {"$pull": {oue.EACH_EMAILED: uid}})
+        delivered_now = False
         if inbox_ok and not event.get("inbox_delivered_at"):
             await _deliver_inbox(db, uid, event)
             channels_used.append("inbox")
+            delivered_now = True
+        if et == "message.received" and (delivered_now or not inbox_ok):
+            # FF-28-R009: "notified" only for a bell written in this pass, "turned
+            # off" only when their settings said so (a re-dispatch after the bells
+            # went out records nothing), and never allowed to stop other readers'.
+            try:
+                from core import message_outcomes
+                await message_outcomes.record_notice(db, (event.get("payload_snapshot") or {}).get("message_id"), uid, delivered_now)
+            except Exception:
+                logger.exception("message notice outcome not recorded for event=%s", event.get("id"))
         if email_ok:
             email_wanted.append(uid)
     from core import recipient_quiet_hours as rqh
@@ -737,10 +849,11 @@ async def _dispatch_event(db, event: dict, mailer):
     if email_wanted:
         # FD-2026-09-20-03: every email with a user-addressed recipient goes
         # through the delivery-resolution chokepoint. A task event summary is a
-        # schedule or system notice on the founder's allowlist, so a 13 to 17
-        # recipient receives it without a guardian copy (an owner update is not,
-        # see below); an under-13 or unknown-age recipient is replaced by their
-        # guardians; a restricted adult-minor pair is held.
+        # schedule or system notice on the founder's allowlist, so with C47 off
+        # a 13 to 17 recipient receives it without a guardian copy (with C47 on
+        # it copies them; an owner update always does, see below); an under-13
+        # or unknown-age recipient is replaced by their guardians; a restricted
+        # adult-minor pair is held.
         from core.minor_communication import resolve_delivery_recipients
         actor = None
         if event.get("actor_user_id"):
@@ -856,15 +969,75 @@ async def _claim(db, event_id: str) -> Optional[dict]:
     )
 
 
+async def dispatch_claimed(db, ev: dict, mailer=None) -> None:
+    """Dispatch one event this caller has claimed (_claim). Transient-error
+    tolerance (Batch C, Feb 2026): an event that raises is retried up to
+    MAX_DISPATCH_ATTEMPTS times across polling cycles; only after the cap is it
+    marked dispatched-with-error, so a momentary DB hiccup or email-provider
+    blip no longer permanently drops an in-app notification."""
+    try:
+        await _dispatch_event(db, ev, mailer)
+    except Exception:
+        attempts = int(ev.get("dispatch_attempts") or 0) + 1
+        logger.exception(
+            "Notification dispatch failed for event=%s (attempt %d/%d)",
+            ev.get("id"), attempts, MAX_DISPATCH_ATTEMPTS,
+        )
+        if attempts >= MAX_DISPATCH_ATTEMPTS:
+            # Cap reached — finalise so we don't loop forever. An email
+            # still waiting for quiet hours will not be sent; say so.
+            await db[DELIVERY_COLLECTION].update_many(
+                {"event_id": ev["id"], "state": EMAIL_DEFERRED},
+                {"$set": {"state": EMAIL_NOT_SENT, "closed_reason": "dispatch_failed", "updated_at": _iso(_now())}})
+            await db.task_events.update_one(
+                {"id": ev["id"]},
+                {"$set": {
+                    "dispatched_at": _iso(_now()),
+                    "dispatched_channels": ["error"],
+                    "dispatch_attempts": attempts,
+                }, "$unset": {"dispatch_claim": ""}},
+            )
+        else:
+            # Leave dispatched_at unset so the next poll picks it up again.
+            await db.task_events.update_one(
+                {"id": ev["id"]},
+                {"$set": {
+                    "dispatch_attempts": attempts,
+                    "last_attempt_at": _iso(_now()),
+                }, "$unset": {"dispatch_claim": ""}},
+            )
+
+
+async def dispatch_now(db, event_id: str, mailer=None) -> bool:
+    """Dispatch one event in the caller's own request, as a drain pass would,
+    so its effects exist when the caller returns rather than arriving later.
+    When a pass already holds it, wait for that pass, and take over if it lets
+    go without sending. True once it was dispatched, here or by that pass, or
+    tried here (a failure is left to the drain's retries). False when it can't
+    be: it doesn't exist, it is held until later, or the pass holding it is
+    still at it after DISPATCH_WAIT_SECONDS, when it arrives late."""
+    deadline = asyncio.get_running_loop().time() + DISPATCH_WAIT_SECONDS
+    while True:
+        ev = await _claim(db, event_id)
+        if ev is not None:
+            await dispatch_claimed(db, ev, mailer)
+            return True
+        row = await db.task_events.find_one({"id": event_id}, {"_id": 0, "dispatched_at": 1, "hold_until": 1})
+        if row is None:
+            return False
+        if row.get("dispatched_at"):
+            return True
+        if row.get("hold_until") and row["hold_until"] > _iso(_now()):
+            return False
+        if asyncio.get_running_loop().time() >= deadline:
+            logger.warning("Notification event=%s still held by another pass after %ss", event_id, DISPATCH_WAIT_SECONDS)
+            return False
+        await asyncio.sleep(DISPATCH_WAIT_STEP_SECONDS)
+
+
 async def drain_once(db, mailer=None) -> int:
     """One pass: dispatch up to BATCH_SIZE undispatched events this pass claims.
-    Returns how many it claimed.
-
-    Transient-error tolerance (Batch C, Feb 2026): events that raise during
-    dispatch are retried up to MAX_DISPATCH_ATTEMPTS times across polling
-    cycles. Only after the cap do we mark them dispatched-with-error, so a
-    momentary DB hiccup or email-provider blip no longer permanently drops
-    an in-app notification.
+    Returns how many it claimed (each through dispatch_claimed, with its retries).
     """
     cursor = db.task_events.find(_due_filter(_iso(_now())), {"_id": 0}).sort("occurred_at", 1).limit(BATCH_SIZE)
     events = await cursor.to_list(BATCH_SIZE)
@@ -874,37 +1047,7 @@ async def drain_once(db, mailer=None) -> int:
         if ev is None:
             continue
         claimed += 1
-        try:
-            await _dispatch_event(db, ev, mailer)
-        except Exception:
-            attempts = int(ev.get("dispatch_attempts") or 0) + 1
-            logger.exception(
-                "Notification dispatch failed for event=%s (attempt %d/%d)",
-                ev.get("id"), attempts, MAX_DISPATCH_ATTEMPTS,
-            )
-            if attempts >= MAX_DISPATCH_ATTEMPTS:
-                # Cap reached — finalise so we don't loop forever. An email
-                # still waiting for quiet hours will not be sent; say so.
-                await db[DELIVERY_COLLECTION].update_many(
-                    {"event_id": ev["id"], "state": EMAIL_DEFERRED},
-                    {"$set": {"state": EMAIL_NOT_SENT, "closed_reason": "dispatch_failed", "updated_at": _iso(_now())}})
-                await db.task_events.update_one(
-                    {"id": ev["id"]},
-                    {"$set": {
-                        "dispatched_at": _iso(_now()),
-                        "dispatched_channels": ["error"],
-                        "dispatch_attempts": attempts,
-                    }, "$unset": {"dispatch_claim": ""}},
-                )
-            else:
-                # Leave dispatched_at unset so the next poll picks it up again.
-                await db.task_events.update_one(
-                    {"id": ev["id"]},
-                    {"$set": {
-                        "dispatch_attempts": attempts,
-                        "last_attempt_at": _iso(_now()),
-                    }, "$unset": {"dispatch_claim": ""}},
-                )
+        await dispatch_claimed(db, ev, mailer)
     return claimed
 
 
@@ -937,17 +1080,33 @@ async def start_dispatcher(db, mailer=None):
 async def ensure_indexes(db):
     await db.notifications.create_index([("user_id", 1), ("created_at", -1)])
     await db.notifications.create_index([("user_id", 1), ("read_at", 1)])
+    # FF-28-R009: a message's recipient outcomes are read by message (core/message_outcomes).
+    await db["message_recipient_outcomes"].create_index([("message_id", 1)])
     await db.notification_preferences.create_index([("user_id", 1)], unique=True)
     await db[PUSH_TOKEN_COLLECTION].create_index(
         [("user_id", 1), ("token_hash", 1)],
         unique=True,
     )
     await db[PUSH_TOKEN_COLLECTION].create_index([("user_id", 1), ("enabled", 1), ("updated_at", -1)])
+    # A registration disables other people's enabled rows for the same device token.
+    await db[PUSH_TOKEN_COLLECTION].create_index([("token_hash", 1), ("enabled", 1)])
     await db[PUSH_SEND_COLLECTION].create_index([("user_id", 1), ("created_at", -1)])
     await db.sms_consent_records.create_index([("user_id", 1), ("created_at", -1)])
     await db.sms_consent_records.create_index([("phone_hash", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("message_sid", 1), ("created_at", -1)])
     await db.sms_delivery_events.create_index([("phone_hash", 1), ("created_at", -1)])
+    # Last and guarded: a failure here must never stop the indexes above.
+    try:
+        await ensure_push_proof_claim_indexes(db)
+    except Exception:
+        logger.exception("Could not create push proof claim indexes")
+
+
+async def ensure_push_proof_claim_indexes(db) -> None:
+    """One claim per person and request id; a request id only has to outlive a retry,
+    so claims go after a day."""
+    await db[PUSH_PROOF_REQUEST_COLLECTION].create_index([("user_id", 1), ("request_id", 1)], unique=True)
+    await db[PUSH_PROOF_REQUEST_COLLECTION].create_index("claimed_at_dt", expireAfterSeconds=86400)
 
 
 # ---------- router ----------
@@ -955,7 +1114,7 @@ async def ensure_indexes(db):
 def build_sms_webhook_router(db) -> APIRouter:
     router = APIRouter()
 
-    @router.post("/notifications/sms/inbound")
+    @router.post("/notifications/sms/inbound", dependencies=[Depends(_require_urlencoded)])
     async def sms_inbound(
         request: Request,
         From: str = Form(...),  # noqa: N803 - Twilio form key
@@ -1034,7 +1193,7 @@ def build_sms_webhook_router(db) -> APIRouter:
             return _reply(SMS_HELP_MESSAGE)
         return Response(content="", media_type="application/xml")
 
-    @router.post("/notifications/sms/status")
+    @router.post("/notifications/sms/status", dependencies=[Depends(_require_urlencoded)])
     async def sms_status_callback(
         request: Request,
         MessageSid: str = Form(""),  # noqa: N803 - Twilio form key
@@ -1063,15 +1222,27 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
 
     @router.get("/notifications")
     async def list_notifications(user=Depends(get_current_user),
-                                  unread_only: bool = False, limit: int = 50):
+                                  unread_only: bool = False, limit: int = 50, view: str = "all"):
+        # FF-29-R001: All / Unread / Action needed. Unread is the read marker;
+        # Action needed is the state of each record in its own domain, read or
+        # not (core/notification_actions.py), so the two never settle each other.
+        from core import notification_actions as actions
+        if view not in ("all", "unread", "action"):
+            raise HTTPException(422, "view must be all, unread or action")
+        size = min(limit, 200)
         q = {"user_id": user["id"]}
-        if unread_only:
+        if unread_only or view == "unread":
             q["read_at"] = None
-        items = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(min(limit, 200)).to_list(min(limit, 200))
+        if view == "action":
+            q["event_type"] = {"$in": sorted(actions.TRACKED)}
+            candidates = await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(200).to_list(200)
+            items = [n for n in await actions.annotate(db, candidates, user) if n.get("action_needed")][:size]
+        else:
+            items = await actions.annotate(
+                db, await db.notifications.find(q, {"_id": 0}).sort("created_at", -1).limit(size).to_list(size), user)
         unread = await db.notifications.count_documents({"user_id": user["id"], "read_at": None})
         # Every notification opens its related page (core/notification_links.py).
-        from core.notification_links import with_link
-        return {"items": [with_link(n, user) for n in items], "unread": unread}
+        return {"items": await _with_links(db, user, items), "unread": unread, "view": view}
 
     @router.post("/notifications/{notif_id}/read")
     async def mark_read(notif_id: str, user=Depends(get_current_user)):
@@ -1136,13 +1307,20 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         from core import owner_update_email as oue
         if not oue.enabled():
             raise HTTPException(404, "Not found")
-        current = oue.choice(await _get_user_prefs(db, user["id"]))
+        prefs = await _get_user_prefs(db, user["id"])
+        current = oue.choice(prefs)
         if body.cadence != current["cadence"] or current["changed_at"] is None:
-            # The moment of the change is what keeps "each" from replaying earlier updates.
-            await db.notification_preferences.update_one(
-                {"user_id": user["id"]},
-                {"$set": {"owner_update_email": body.cadence, "owner_update_email_changed_at": _iso(_now())},
-                 "$setOnInsert": {"user_id": user["id"]}}, upsert=True)
+            # The moment of the change is what keeps "each" from replaying earlier updates;
+            # the earlier choices tell the daily digest what applied when each update was published.
+            update = {"$set": {"owner_update_email": body.cadence, "owner_update_email_changed_at": _iso(_now())},
+                      "$setOnInsert": {"user_id": user["id"]}}
+            if body.cadence != current["cadence"]:
+                # The default applied since always before the first recorded choice.
+                entries = [{"cadence": current["cadence"], "since": current["changed_at"]}]
+                if not prefs.get(oue.HISTORY):
+                    entries = [{"cadence": oue.DEFAULT, "since": None}] + (entries if current["changed_at"] else [])
+                update["$push"] = {oue.HISTORY: {"$each": entries, "$slice": -oue.HISTORY_KEPT}}
+            await db.notification_preferences.update_one({"user_id": user["id"]}, update, upsert=True)
         return {**oue.choice(await _get_user_prefs(db, user["id"])), "options": list(oue.CADENCES),
                 "daily_digest_available": oue.DAILY_DIGEST_AVAILABLE}
 
@@ -1321,11 +1499,13 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             _db=db,
         )
 
-    async def _send_fcm_proof(user: dict, token_doc: dict) -> dict:
+    async def _send_fcm_proof(user: dict, token_doc: dict, claim: Optional[tuple] = None) -> dict:
         """The founder's push proof through Firebase Cloud Messaging (FD-2026-09-11-02).
         Same generic body, same record shape, no token in the record."""
         if not fcm_push.fcm_configured():
+            await _settle_push_proof(claim, "failed")
             raise HTTPException(503, "fcm_not_configured")
+        await _refuse_unless_generic(claim)
         now = _iso(_now())
         record = {
             "id": _new_id(),
@@ -1341,26 +1521,38 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
                 token_doc["push_token"], title=PUSH_PROOF_TITLE, body=PUSH_PROOF_BODY, data=PUSH_PROOF_DATA,
             )
         except Exception:
+            # The request may have reached Google before it failed: a retry must not send again.
+            await _settle_push_proof(claim, "unknown")
             logger.exception(
-                "FCM push proof failed for user=%s token_hash=%s", user.get("id"), token_doc.get("token_hash_short"),
+                "FCM push proof failed for user=%s device=%s", user.get("id"), token_doc.get("token_hash_short"),
             )
             record.update({"provider_ok": False, "error": "send_failed"})
             await db[PUSH_SEND_COLLECTION].insert_one(record)
             await _audit_push_proof(user, record, outcome="failure", status_code=502)
             raise HTTPException(502, "FCM push proof failed")
-        record.update({k: v for k, v in result.items() if k != "provider"})
-        await db[PUSH_SEND_COLLECTION].insert_one(record)
-        await _audit_push_proof(user, record, outcome="success" if result.get("provider_ok") else "failure",
-                                status_code=None if result.get("provider_ok") else 502)
-        if not result.get("provider_ok"):
-            raise HTTPException(502, "FCM push provider rejected proof send")
-        return {
+        answer = {
             "ok": True,
             "provider": fcm_push.PROVIDER,
             "purpose": "founder_push_proof",
             "token_hash": token_doc.get("token_hash_short"),
             "message": PUSH_PROOF_BODY,
         }
+        # Settle before any bookkeeping can fail: accepted replays on retry; only a 4xx
+        # is a definite refusal (nothing delivered) that may be sent again. Anything
+        # else not OK (a 5xx behind Google's front end, a 2xx without a message name,
+        # no status at all) may have been delivered, so it is unknown.
+        if result.get("provider_ok"):
+            await _settle_push_proof(claim, "sent", answer)
+        else:
+            refused = 400 <= (result.get("http_status") or 0) < 500
+            await _settle_push_proof(claim, "failed" if refused else "unknown")
+        record.update({k: v for k, v in result.items() if k != "provider"})
+        await db[PUSH_SEND_COLLECTION].insert_one(record)
+        await _audit_push_proof(user, record, outcome="success" if result.get("provider_ok") else "failure",
+                                status_code=None if result.get("provider_ok") else 502)
+        if not result.get("provider_ok"):
+            raise HTTPException(502, "FCM push provider rejected proof send")
+        return answer
 
     @router.post("/notifications/push-token")
     async def register_push_token(body: PushTokenIn, user=Depends(get_current_user)):
@@ -1385,11 +1577,23 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "privacy_policy": "generic_previews_only",
             "updated_at": now,
         }
+        change = {"$set": doc, "$setOnInsert": {"created_at": now}}
+        if body.enabled:
+            # Re-enabled (for example reclaimed after a reassignment): drop the old reason.
+            change["$unset"] = {"disabled_at": "", "disabled_reason": ""}
         await db[PUSH_TOKEN_COLLECTION].update_one(
             {"user_id": user["id"], "token_hash": token_hash},
-            {"$set": doc, "$setOnInsert": {"created_at": now}},
+            change,
             upsert=True,
         )
+        if body.enabled:
+            # A device token belongs to whoever registered it last. If a
+            # sign-out could not disable it (offline, failed), the previous
+            # person's row would keep receiving this device's pushes.
+            await db[PUSH_TOKEN_COLLECTION].update_many(
+                {"token_hash": token_hash, "user_id": {"$ne": user["id"]}, "enabled": True},
+                {"$set": {"enabled": False, "disabled_at": now, "disabled_reason": "device_reassigned", "updated_at": now}},
+            )
         return {
             "ok": True,
             "provider": body.provider,
@@ -1414,7 +1618,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         return {"ok": True, "disabled_count": result.modified_count, "scope": "device" if device_id else "account"}
 
     @router.post("/notifications/push-proof/send-me")
-    async def send_push_proof_to_self(user=Depends(get_current_user)):
+    async def send_push_proof_to_self(body: Optional[PushProofIn] = None, user=Depends(get_current_user)):
         # A7 (12 Oct 2026): the founder's on-device proof. The founder's barn
         # role is horse_owner and their platform role is super_admin, so the
         # platform roles may fire it as well as a barn's admin or manager. It
@@ -1436,8 +1640,104 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         )
         if not token_doc:
             raise HTTPException(404, "No enabled push token registered")
+        request_id = body.request_id if body else None
+        if not request_id or not await _claim_index_ready():
+            # No id, or no unique index to make a claim safe: send as before, write no claim.
+            return await _send_proof(user, token_doc)
+        replay, lease = await _claim_push_proof(user["id"], request_id)
+        if replay is not None:
+            return replay
+        claim = (user["id"], request_id, lease)
+        try:
+            result = await _send_proof(user, token_doc, claim)
+        except BaseException:
+            # The senders settle every outcome they know (sent, failed, unknown). A claim
+            # still "sending" here means one they could not record, for example the settle
+            # write itself failed after the provider accepted, so it is unknown, never
+            # failed: a retry then answers 409 and sends nothing.
+            await _settle_push_proof(claim, "unknown")
+            raise
+        await _settle_push_proof(claim, "sent", result)
+        return result
+
+    claim_index = {"ready": False}
+
+    async def _claim_index_ready() -> bool:
+        if claim_index["ready"]:
+            return True
+        try:
+            await ensure_push_proof_claim_indexes(db)
+        except Exception:
+            logger.warning("push proof claim index unavailable; proof sends without a claim", exc_info=True)
+            return False
+        claim_index["ready"] = True
+        return True
+
+    async def _refuse_unless_generic(claim: Optional[tuple]) -> None:
+        try:
+            _require_generic_push(PUSH_PROOF_TITLE, PUSH_PROOF_BODY, PUSH_PROOF_DATA)
+        except BaseException:
+            await _settle_push_proof(claim, "failed")  # refused before any provider call
+            raise
+
+    async def _settle_push_proof(claim: Optional[tuple], state: str, result: Optional[dict] = None) -> None:
+        if not claim:
+            return
+        change = {"state": state, "updated_at": _iso(_now())}
+        if result is not None:
+            change["result"] = result
+        # Only this request's own claim (its lease), and only while still "sending".
+        await db[PUSH_PROOF_REQUEST_COLLECTION].update_one(
+            {"user_id": claim[0], "request_id": claim[1], "lease": claim[2], "state": "sending"}, {"$set": change},
+        )
+
+    async def _claim_push_proof(user_id: str, request_id: str) -> tuple:
+        """Claim this request id for one send, or answer from the earlier one.
+
+        Returns (replay, lease): the earlier result to hand back, or the lease of
+        a fresh claim this request now holds.
+
+        Sent: the earlier result comes back with ``replayed`` and nothing is sent.
+        Unknown (the provider call failed mid-request, answered 5xx, or a claim
+        was left "sending" longer than PUSH_PROOF_STALE_CLAIM, so the phone may
+        have it): 409 PUSH_PROOF_UNKNOWN_DETAIL and nothing is sent; the card
+        starts a new id. Failed (refused before any provider call, or a provider
+        4xx or ticket error; the senders mark it): this request retakes the claim
+        and sends again. Still being sent: 409, and the card keeps the id."""
+        claims = db[PUSH_PROOF_REQUEST_COLLECTION]
+        now = _now()
+        lease = _new_id()
+        try:
+            await claims.insert_one({"user_id": user_id, "request_id": request_id, "state": "sending",
+                                     "lease": lease, "claimed_at": _iso(now), "claimed_at_dt": now})
+            return None, lease
+        except DuplicateKeyError:
+            pass
+        claim = await claims.find_one({"user_id": user_id, "request_id": request_id}) or {}
+        if claim.get("state") == "sent" and isinstance(claim.get("result"), dict):
+            return {**claim["result"], "replayed": True}, None
+        if claim.get("state") == "unknown":
+            raise HTTPException(409, PUSH_PROOF_UNKNOWN_DETAIL)
+        # A send left mid-way past the window (worker killed, a stalled call) may
+        # have reached the phone: record it unknown rather than send again.
+        stale = await claims.update_one(
+            {"user_id": user_id, "request_id": request_id, "state": "sending",
+             "claimed_at_dt": {"$lt": now - PUSH_PROOF_STALE_CLAIM}},
+            {"$set": {"state": "unknown", "updated_at": _iso(now)}},
+        )
+        if getattr(stale, "modified_count", 0):
+            raise HTTPException(409, PUSH_PROOF_UNKNOWN_DETAIL)
+        taken = await claims.update_one(
+            {"user_id": user_id, "request_id": request_id, "state": "failed"},
+            {"$set": {"state": "sending", "lease": lease, "claimed_at": _iso(now), "claimed_at_dt": now}},
+        )
+        if not getattr(taken, "modified_count", 0):
+            raise HTTPException(409, "This proof notification is already being sent. Try again in a moment.")
+        return None, lease
+
+    async def _send_proof(user: dict, token_doc: dict, claim: Optional[tuple] = None) -> dict:
         if token_doc.get("provider") == fcm_push.PROVIDER:
-            return await _send_fcm_proof(user, token_doc)
+            return await _send_fcm_proof(user, token_doc, claim)
 
         payload = {
             "to": token_doc["expo_push_token"],
@@ -1446,6 +1746,7 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
             "body": PUSH_PROOF_BODY,
             "data": PUSH_PROOF_DATA,
         }
+        await _refuse_unless_generic(claim)
         now = _iso(_now())
         record = {
             "id": _new_id(),
@@ -1459,43 +1760,54 @@ def build_router(db, get_current_user, *, include_sms_webhooks: bool = True) -> 
         try:
             async with httpx.AsyncClient(timeout=15) as client:
                 response = await client.post(EXPO_PUSH_SEND_URL, json=payload)
-            provider_payload = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
-            ticket = provider_payload.get("data") if isinstance(provider_payload, dict) else None
-            ticket_status = ticket.get("status") if isinstance(ticket, dict) else None
-            record.update(
-                {
-                    "http_status": response.status_code,
-                    "provider_ok": response.status_code < 400 and ticket_status in (None, "ok"),
-                    "provider_response_shape": "json" if provider_payload else "non_json",
-                    "ticket_status": ticket_status,
-                    "ticket_id_present": bool(isinstance(ticket, dict) and ticket.get("id")),
-                    **_expo_ticket_diagnostics(ticket),
-                }
-            )
-            await db[PUSH_SEND_COLLECTION].insert_one(record)
-            if response.status_code >= 400:
-                raise HTTPException(502, "Expo push provider rejected proof send")
-            if ticket_status and ticket_status != "ok":
-                raise HTTPException(502, "Expo push proof ticket returned an error")
-        except HTTPException:
-            raise
         except Exception:
+            # The request may have reached Expo before it failed: a retry must not send again.
+            await _settle_push_proof(claim, "unknown")
             logger.exception(
-                "Expo push proof failed for user=%s token_hash=%s",
+                "Expo push proof failed for user=%s device=%s",
                 user.get("id"),
                 token_doc.get("token_hash_short"),
             )
             record.update({"provider_ok": False, "error": "send_failed"})
             await db[PUSH_SEND_COLLECTION].insert_one(record)
             raise HTTPException(502, "Expo push proof failed")
-
-        return {
+        try:
+            provider_payload = response.json() if response.headers.get("content-type", "").startswith("application/json") else {}
+        except ValueError:
+            provider_payload = {}
+        ticket = provider_payload.get("data") if isinstance(provider_payload, dict) else None
+        ticket_status = ticket.get("status") if isinstance(ticket, dict) else None
+        provider_ok = response.status_code < 400 and ticket_status in (None, "ok")
+        answer = {
             "ok": True,
             "provider": "expo",
             "purpose": "founder_push_proof",
             "token_hash": token_doc.get("token_hash_short") or _redact_token_hash(token_doc["expo_push_token"]),
             "message": PUSH_PROOF_BODY,
         }
+        # Settle before any bookkeeping can fail: accepted replays on retry; a 4xx or a
+        # ticket error (nothing accepted) may be sent again; a 5xx may follow an
+        # acceptance behind Expo's front end, so it is unknown.
+        if provider_ok:
+            await _settle_push_proof(claim, "sent", answer)
+        else:
+            await _settle_push_proof(claim, "unknown" if response.status_code >= 500 else "failed")
+        record.update(
+            {
+                "http_status": response.status_code,
+                "provider_ok": provider_ok,
+                "provider_response_shape": "json" if provider_payload else "non_json",
+                "ticket_status": ticket_status,
+                "ticket_id_present": bool(isinstance(ticket, dict) and ticket.get("id")),
+                **_expo_ticket_diagnostics(ticket),
+            }
+        )
+        await db[PUSH_SEND_COLLECTION].insert_one(record)
+        if response.status_code >= 400:
+            raise HTTPException(502, "Expo push provider rejected proof send")
+        if ticket_status and ticket_status != "ok":
+            raise HTTPException(502, "Expo push proof ticket returned an error")
+        return answer
 
     @router.post("/notifications/drain")
     async def manual_drain(user=Depends(get_current_user)):

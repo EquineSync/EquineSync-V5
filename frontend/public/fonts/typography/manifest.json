@@ -1,7 +1,8 @@
 {
-  "decision_date": "2026-10-19",
+  "decision_date": "2026-10-31",
   "css_family_names": [
-    "Lora",
+    "Bodoni Moda",
+    "Libre Bodoni",
     "Source Sans 3"
   ],
   "scope": "Full upstream font character inventories; no subsetting.",
@@ -11,203 +12,121 @@
   },
   "assets": [
     {
-      "family": "Lora",
+      "family": "Bodoni Moda",
       "style": "normal",
-      "filename": "lora-normal-v3.008-329f11728034.woff2",
-      "bytes": 90424,
-      "sha256": "329f117280347b897ad73f2dc16388d75395c0ff0bf5aa34a7af08625724aeb2",
-      "source_url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/lora/Lora%5Bwght%5D.ttf",
+      "filename": "bodoni-moda-normal-v2.005-99846cc37bb4.woff2",
+      "bytes": 74372,
+      "sha256": "99846cc37bb4b3f43db103b15e259f333df784dd6252331f327d2cea7ceea6fb",
+      "source_url": "https://raw.githubusercontent.com/google/fonts/6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec/ofl/bodonimoda/BodoniModa%5Bopsz%2Cwght%5D.ttf",
       "source_repository": "google/fonts",
-      "source_commit": "47d54ca1ebb14fd864695f1d39dc734f39017c33",
-      "source_filename": "Lora[wght].ttf",
-      "source_bytes": 212196,
-      "source_sha256": "822a6621ccbe8d97d20ac88c1c41f5615c9c2c202eaa75f272cd452aac6475a7",
+      "source_commit": "6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec",
+      "source_filename": "BodoniModa[opsz,wght].ttf",
+      "source_bytes": 162104,
+      "source_sha256": "550f5e34ee0a828d7941b1fe9bc58b34e5260d3f33a61532e6d0a0114e79a5cf",
       "conversion": {
-        "method": "WOFF2 compression only, transform_tables=set(); recalcBBoxes=False; recalcTimestamp=False",
+        "method": "WOFF2 compression only, fontTools default table transformation (glyf and loca transformed); recalcBBoxes=False; recalcTimestamp=False",
         "all_original_tables_preserved": true,
         "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
         "metadata_before_after_equal": true,
         "woff_specific_metadata": "omitted"
       },
       "family_names": [
-        "Lora"
+        "Bodoni Moda"
       ],
       "typographic_family_names": [],
       "subfamily_names": [
         "Regular"
       ],
       "version_strings": [
-        "Version 3.008"
-      ],
-      "postscript_names": [
-        "Lora-Regular"
+        "Version 2.005"
       ],
       "axes": [
         {
           "tag": "wght",
           "min": 400.0,
           "default": 400.0,
-          "max": 700.0
-        }
-      ],
-      "named_instances": [
-        {
-          "weight": 400.0,
-          "name": [
-            "Regular"
-          ]
+          "max": 900.0
         },
         {
-          "weight": 500.0,
-          "name": [
-            "Medium"
-          ]
-        },
-        {
-          "weight": 600.0,
-          "name": [
-            "SemiBold"
-          ]
-        },
-        {
-          "weight": 700.0,
-          "name": [
-            "Bold"
-          ]
-        }
-      ],
-      "glyph_count": 892,
-      "unicode_codepoint_count": 778,
-      "opentype_features": [
-        "aalt",
-        "calt",
-        "case",
-        "ccmp",
-        "frac",
-        "kern",
-        "liga",
-        "locl",
-        "mark",
-        "mkmk",
-        "ordn",
-        "pnum",
-        "rvrn",
-        "sups",
-        "tnum"
-      ],
-      "sample_missing_characters": {
-        "brand": "",
-        "accents": "",
-        "currency": "₹₩₦₱₫฿",
-        "operations": "",
-        "greek": "Αθήνα",
-        "cyrillic": "",
-        "vietnamese": ""
-      },
-      "metrics": {
-        "units_per_em": 1000,
-        "x_height": 500,
-        "cap_height": 700,
-        "hhea_ascent": 1006,
-        "hhea_descent": -274,
-        "hhea_line_gap": 0,
-        "typo_ascent": 1006,
-        "typo_descent": -274,
-        "typo_line_gap": 0,
-        "use_typo_metrics": true
-      },
-      "unicode_ranges": {
-        "ulUnicodeRange1": 2684355327,
-        "ulUnicodeRange2": 1342185547,
-        "ulUnicodeRange3": 0,
-        "ulUnicodeRange4": 0
-      },
-      "italic_angle": 0.0,
-      "upstream_source_commit": "403b1a66ca2e79f81d749c5299559e168591a4df",
-      "upstream_ttf_url": "https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/403b1a66ca2e79f81d749c5299559e168591a4df/fonts/variable/Lora%5Bwght%5D.ttf",
-      "google_and_upstream_ttf_byte_identical": true,
-      "verified_weight_instances": [
-        {
-          "weight": 400,
-          "default_digit_advance_widths": [
-            621,
-            364,
-            537,
-            557,
-            542,
-            545,
-            578,
-            461,
-            562,
-            578
-          ],
-          "H_outline_sha256": "40299db49b8686280b1f282a943ba442ad08e55bae6bc13415cfe8eaf9093146"
-        },
-        {
-          "weight": 500,
-          "default_digit_advance_widths": [
-            626,
-            378,
-            536,
-            558,
-            544,
-            543,
-            577,
-            464,
-            565,
-            577
-          ],
-          "H_outline_sha256": "2c71c6ebf4d8cafa1dda633c39de8600fa5e5051783202312867ff156e791597"
-        },
-        {
-          "weight": 600,
-          "default_digit_advance_widths": [
-            631,
-            392,
-            534,
-            559,
-            545,
-            542,
-            576,
-            466,
-            569,
-            577
-          ],
-          "H_outline_sha256": "d8b585f75c44f588e4139a7a96eace35ed02be5db4bb6ec3ba7ab5b3ff9049d4"
+          "tag": "opsz",
+          "min": 6.0,
+          "default": 11.0,
+          "max": 96.0
         }
       ]
     },
     {
-      "family": "Lora",
+      "family": "Bodoni Moda",
       "style": "italic",
-      "filename": "lora-italic-v3.008-7ac88a954494.woff2",
-      "bytes": 97428,
-      "sha256": "7ac88a954494438409f623682be8fb425248e4ca1d24d84c24279a9458054ce7",
-      "source_url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/lora/Lora-Italic%5Bwght%5D.ttf",
+      "filename": "bodoni-moda-italic-v2.005-62755d5579f6.woff2",
+      "bytes": 85000,
+      "sha256": "62755d5579f65068ef031614a3214a56bbe3c95d45fa957f8789a1fa931a8dbe",
+      "source_url": "https://raw.githubusercontent.com/google/fonts/6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec/ofl/bodonimoda/BodoniModa-Italic%5Bopsz%2Cwght%5D.ttf",
       "source_repository": "google/fonts",
-      "source_commit": "47d54ca1ebb14fd864695f1d39dc734f39017c33",
-      "source_filename": "Lora-Italic[wght].ttf",
-      "source_bytes": 221232,
-      "source_sha256": "22d8d8854b53807aa664ca34f2031a9ed57a1d0dea296b8b96cdd3aad937a2b3",
+      "source_commit": "6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec",
+      "source_filename": "BodoniModa-Italic[opsz,wght].ttf",
+      "source_bytes": 176300,
+      "source_sha256": "dfff1619f8f6871c6372f8855b67211f9a73b4e93d45aca868cd8f46a48622de",
       "conversion": {
-        "method": "WOFF2 compression only, transform_tables=set(); recalcBBoxes=False; recalcTimestamp=False",
+        "method": "WOFF2 compression only, fontTools default table transformation (glyf and loca transformed); recalcBBoxes=False; recalcTimestamp=False",
         "all_original_tables_preserved": true,
         "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
         "metadata_before_after_equal": true,
         "woff_specific_metadata": "omitted"
       },
       "family_names": [
-        "Lora"
+        "Bodoni Moda"
       ],
       "typographic_family_names": [],
       "subfamily_names": [
         "Italic"
       ],
       "version_strings": [
-        "Version 3.008"
+        "Version 2.005"
       ],
-      "postscript_names": [
-        "Lora-Italic"
+      "axes": [
+        {
+          "tag": "wght",
+          "min": 400.0,
+          "default": 400.0,
+          "max": 900.0
+        },
+        {
+          "tag": "opsz",
+          "min": 6.0,
+          "default": 11.0,
+          "max": 96.0
+        }
+      ]
+    },
+    {
+      "family": "Libre Bodoni",
+      "style": "normal",
+      "filename": "libre-bodoni-normal-v2.005-b31a6bf57f1b.woff2",
+      "bytes": 42632,
+      "sha256": "b31a6bf57f1be9e9c5a297c456d21eea0bc7d012c20dc239b54e04f8d6bc8644",
+      "source_url": "https://raw.githubusercontent.com/google/fonts/6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec/ofl/librebodoni/LibreBodoni%5Bwght%5D.ttf",
+      "source_repository": "google/fonts",
+      "source_commit": "6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec",
+      "source_filename": "LibreBodoni[wght].ttf",
+      "source_bytes": 112160,
+      "source_sha256": "0d543665bd869819ffd7d46608804e245497ba835960832d44be89e561b0c717",
+      "conversion": {
+        "method": "WOFF2 compression only, fontTools default table transformation (glyf and loca transformed); recalcBBoxes=False; recalcTimestamp=False",
+        "all_original_tables_preserved": true,
+        "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
+        "metadata_before_after_equal": true,
+        "woff_specific_metadata": "omitted"
+      },
+      "family_names": [
+        "Libre Bodoni"
+      ],
+      "typographic_family_names": [],
+      "subfamily_names": [
+        "Regular"
+      ],
+      "version_strings": [
+        "Version 2.005;gftools[0.9.23]"
       ],
       "axes": [
         {
@@ -216,131 +135,43 @@
           "default": 400.0,
           "max": 700.0
         }
-      ],
-      "named_instances": [
-        {
-          "weight": 400.0,
-          "name": [
-            "Italic"
-          ]
-        },
-        {
-          "weight": 500.0,
-          "name": [
-            "Medium Italic"
-          ]
-        },
-        {
-          "weight": 600.0,
-          "name": [
-            "SemiBold Italic"
-          ]
-        },
-        {
-          "weight": 700.0,
-          "name": [
-            "Bold Italic"
-          ]
-        }
-      ],
-      "glyph_count": 889,
-      "unicode_codepoint_count": 778,
-      "opentype_features": [
-        "aalt",
-        "calt",
-        "case",
-        "ccmp",
-        "frac",
-        "kern",
-        "liga",
-        "locl",
-        "mark",
-        "mkmk",
-        "ordn",
-        "pnum",
-        "rvrn",
-        "sups",
-        "tnum"
-      ],
-      "sample_missing_characters": {
-        "brand": "",
-        "accents": "",
-        "currency": "₹₩₦₱₫฿",
-        "operations": "",
-        "greek": "Αθήνα",
-        "cyrillic": "",
-        "vietnamese": ""
+      ]
+    },
+    {
+      "family": "Libre Bodoni",
+      "style": "italic",
+      "filename": "libre-bodoni-italic-v2.005-f798d75dfccb.woff2",
+      "bytes": 45344,
+      "sha256": "f798d75dfccb7c6583cc108aef1d96b7ebb5d9e9b6654d96bb866ce63b1f0497",
+      "source_url": "https://raw.githubusercontent.com/google/fonts/6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec/ofl/librebodoni/LibreBodoni-Italic%5Bwght%5D.ttf",
+      "source_repository": "google/fonts",
+      "source_commit": "6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec",
+      "source_filename": "LibreBodoni-Italic[wght].ttf",
+      "source_bytes": 112608,
+      "source_sha256": "6a9b0c88764dcf6c094653e3c28da045fcebca48734254afdcbfec46b9ab4fcd",
+      "conversion": {
+        "method": "WOFF2 compression only, fontTools default table transformation (glyf and loca transformed); recalcBBoxes=False; recalcTimestamp=False",
+        "all_original_tables_preserved": true,
+        "comparison_ignores_only": "head.checkSumAdjustment bytes 8-11 and WOFF2-required head.flags bit 11",
+        "metadata_before_after_equal": true,
+        "woff_specific_metadata": "omitted"
       },
-      "metrics": {
-        "units_per_em": 1000,
-        "x_height": 500,
-        "cap_height": 700,
-        "hhea_ascent": 1006,
-        "hhea_descent": -274,
-        "hhea_line_gap": 0,
-        "typo_ascent": 1006,
-        "typo_descent": -274,
-        "typo_line_gap": 0,
-        "use_typo_metrics": true
-      },
-      "unicode_ranges": {
-        "ulUnicodeRange1": 2684355327,
-        "ulUnicodeRange2": 1342185547,
-        "ulUnicodeRange3": 0,
-        "ulUnicodeRange4": 0
-      },
-      "italic_angle": -3.0,
-      "upstream_source_commit": "403b1a66ca2e79f81d749c5299559e168591a4df",
-      "upstream_ttf_url": "https://raw.githubusercontent.com/cyrealtype/Lora-Cyrillic/403b1a66ca2e79f81d749c5299559e168591a4df/fonts/variable/Lora-Italic%5Bwght%5D.ttf",
-      "google_and_upstream_ttf_byte_identical": true,
-      "verified_weight_instances": [
+      "family_names": [
+        "Libre Bodoni"
+      ],
+      "typographic_family_names": [],
+      "subfamily_names": [
+        "Italic"
+      ],
+      "version_strings": [
+        "Version 2.005;gftools[0.9.23]"
+      ],
+      "axes": [
         {
-          "weight": 400,
-          "default_digit_advance_widths": [
-            597,
-            354,
-            525,
-            545,
-            527,
-            523,
-            554,
-            452,
-            564,
-            552
-          ],
-          "H_outline_sha256": "3130306e31b3c013be6c698e6cf00d5f1524bd33a5e7ca448befd198af715b29"
-        },
-        {
-          "weight": 500,
-          "default_digit_advance_widths": [
-            606,
-            368,
-            524,
-            545,
-            529,
-            525,
-            556,
-            455,
-            563,
-            555
-          ],
-          "H_outline_sha256": "0194284d963c45810cc248e8f0e08c917facee02fb076faa81b0b79267f8f771"
-        },
-        {
-          "weight": 600,
-          "default_digit_advance_widths": [
-            616,
-            383,
-            523,
-            546,
-            531,
-            527,
-            558,
-            457,
-            563,
-            558
-          ],
-          "H_outline_sha256": "5d937f68162db36eb09cba5962dbeb5058c37f9d04fde3f224f31f060cd593f9"
+          "tag": "wght",
+          "min": 400.0,
+          "default": 400.0,
+          "max": 700.0
         }
       ]
     },
@@ -486,7 +317,7 @@
       "sample_missing_characters": {
         "brand": "",
         "accents": "",
-        "currency": "฿",
+        "currency": "\u0e3f",
         "operations": "",
         "greek": "",
         "cyrillic": "",
@@ -703,7 +534,7 @@
       "sample_missing_characters": {
         "brand": "",
         "accents": "",
-        "currency": "฿",
+        "currency": "\u0e3f",
         "operations": "",
         "greek": "",
         "cyrillic": "",
@@ -783,11 +614,19 @@
   ],
   "licenses": [
     {
-      "family": "Lora",
-      "filename": "Lora-OFL.txt",
-      "source_url": "https://raw.githubusercontent.com/google/fonts/47d54ca1ebb14fd864695f1d39dc734f39017c33/ofl/lora/OFL.txt",
-      "sha256": "1d9a970809ac804b582a6ce7f0ebc4e7fefcbfd7ff6299cad35ee656a21be716",
-      "bytes": 4423,
+      "family": "Bodoni Moda",
+      "filename": "Bodoni-Moda-OFL.txt",
+      "source_url": "https://raw.githubusercontent.com/google/fonts/6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec/ofl/bodonimoda/OFL.txt",
+      "sha256": "931dfe2e0cd3c9443295f5c1d754b8a8403bf060df50c1d5900267ade83d0046",
+      "bytes": 4400,
+      "license": "SIL Open Font License 1.1"
+    },
+    {
+      "family": "Libre Bodoni",
+      "filename": "Libre-Bodoni-OFL.txt",
+      "source_url": "https://raw.githubusercontent.com/google/fonts/6c1dbe27dcf7d817d4b62cec033ba77fa8e2a5ec/ofl/librebodoni/OFL.txt",
+      "sha256": "7ce3bf8e8087bf7495a3e1ed2044e83439db990c778d61b128fd09b7876d0420",
+      "bytes": 4492,
       "license": "SIL Open Font License 1.1"
     },
     {

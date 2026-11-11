@@ -8,6 +8,7 @@ jest.mock("../components/LeaseeGrantsPanel", () => () => null);
 jest.mock("../components/HorseLedgerAccessPanel", () => () => null);
 jest.mock("../components/HorseDocumentsSection", () => () => <section>Existing horse documents</section>);
 jest.mock("../components/EmergencyVetAuthorizationCard", () => () => null);
+jest.mock("../components/HealthReviewGrantToggle", () => () => null);
 jest.mock("../components/StallRestPanel", () => () => null);
 jest.mock("../components/CarePlanChangesPanel", () => () => null);
 jest.mock("../components/ProviderDocumentsList", () => () => <section>Existing provider documents</section>);
@@ -132,10 +133,17 @@ test('requests returned empty is qualified recent content and still uses the exi
   expect(screen.getByTestId('owner-request-ask-button')).toHaveTextContent('Ask the barn');
   expect(api.post).not.toHaveBeenCalled();
 });
+test.each([['parent','parent'],['horse_owner','horse_owner']])('the heading doesn\'t call the horse theirs for %s',async(_,role)=>{
+  // A guardian can hold either role (guardianship is the link), so the page says what's true of everyone who reaches it.
+  mockActor={id:'someone',role,barn_id:'barn'};
+  render(<MemoryRouter initialEntries={['/owner/horses/horse']}><Routes><Route path='/owner/horses/:horseId' element={<OwnerCareLedger/>}/></Routes></MemoryRouter>);
+  await screen.findByTestId('owner-care-status');
+  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This horse's care");
+});
 test('query strings cannot turn the existing care route into a different content purpose',async()=>{
   render(<MemoryRouter initialEntries={['/owner/horses/horse?purpose=health&from=training']}><Routes><Route path='/owner/horses/:horseId' element={<OwnerCareLedger/>}/></Routes></MemoryRouter>);
   await screen.findByTestId('owner-care-status');
-  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("Your horse's care");
+  expect(screen.getByRole('heading',{level:1})).toHaveTextContent("This horse's care");
   expect(screen.getByTestId('owner-care-details')).toBeInTheDocument();
   expect(screen.getByRole('link',{name:'Back to Training Notes'})).toHaveAttribute('href','/my-horses/training');
 });

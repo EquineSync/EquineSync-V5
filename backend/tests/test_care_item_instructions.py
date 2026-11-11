@@ -310,8 +310,17 @@ def test_another_barns_staff_cannot_confirm_delivery(on):
 
 
 def _minor_owner(owner_id="owner-1", guardians=("parent-1",)):
+    """A minor owner whose guardians are verified: each holds a guardian link that stands (active, scoped, same barn)."""
     async def resolve(db_, *, barn_id, user_ids):
-        return [{"user_id": owner_id, "guardian_user_ids": list(guardians)}] if owner_id in list(user_ids) else []
+        if owner_id not in list(user_ids):
+            return []
+        sp = f"sp-{owner_id}"
+        if not await db_.student_profiles.find_one({"id": sp}):
+            db_.seed("student_profiles", [{"id": sp, "barn_id": BARN, "user_id": owner_id}])
+            db_.seed("guardian_links", [{"id": f"gl-{sp}-{g}", "student_profile_id": sp, "guardian_user_id": g,
+                                         "barn_id": BARN, "status": "active", "authority_scopes": ["COMMUNICATION"]}
+                                        for g in guardians])
+        return [{"user_id": owner_id, "student_profile_id": sp, "guardian_user_ids": list(guardians)}]
     return resolve
 
 
@@ -423,3 +432,41 @@ def test_the_people_on_a_minors_owner_record_keep_their_place(on, monkeypatch):
     assert err.value.status_code == 403  # but does not act
     assert _client(db, payer).get(url).status_code == 404
     assert run(cii.mark_purchased(db, barn_id=BARN, actor=coowner, facilities_recommendation_id=REC))["instruction"]
+
+
+def test_owner_records_still_count_after_the_horse_moves_barns(on, monkeypatch):
+    """Horse moves keep owner records in the barn they were written in (Providers' #810 review, 31 Oct)."""
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-m", "barn_id": BARN, "owner_id": "own-old-1"},
+                       {"id": "horse-n", "barn_id": BARN, "owner_id": "own-old-2"}])
+    db.seed("owners", [{"id": "own-old-1", "barn_id": "barn-old", "user_id": "owner-rec-user"},
+                       {"id": "own-old-2", "barn_id": "barn-old", "user_id": "minor-1", "account_user_id": "payer-1"}])
+    adult = _user("owner-rec-user", "horse_owner")
+    payer = _user("payer-1", "parent")
+    db.seed("users", [adult, _user("minor-1", "rider"), payer])
+    horse_m = next(h for h in db.horses.rows if h["id"] == "horse-m")
+    assert run(cii.speaks_for_horse(db, adult, horse_m, BARN)) is True  # the record's own person, after the move
+    assert run(cii.speaks_for_horse(db, _user("someone", "horse_owner"), horse_m, BARN)) is False
+    monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", _minor_owner("minor-1"))
+    horse_n = next(h for h in db.horses.rows if h["id"] == "horse-n")
+    assert run(cii.speaks_for_horse(db, PARENT, horse_n, BARN)) is True  # the minor's verified guardian
+    assert run(cii.speaks_for_horse(db, payer, horse_n, BARN)) is False  # a payer on the minor's record, still not
+
+
+def test_an_owner_record_the_horse_does_not_name_gives_nothing(on, monkeypatch):
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-z", "barn_id": BARN, "owner_id": "own-z"}])
+    db.seed("owners", [{"id": "own-z", "barn_id": BARN, "user_id": "real-owner"},
+                       {"id": "own-other", "barn_id": "barn-old", "user_id": "stranger"}])
+    horse = next(h for h in db.horses.rows if h["id"] == "horse-z")
+    assert run(cii.speaks_for_horse(db, _user("stranger", "horse_owner"), horse, BARN)) is False
+
+
+def test_an_adult_records_account_holder_named_as_a_secondary_owner_counts_after_a_move(on):
+    db = _seeded_db()
+    db.seed("horses", [{"id": "horse-s", "barn_id": BARN, "owner_id": "someone-else", "secondary_owner_ids": ["own-old-3"]}])
+    db.seed("owners", [{"id": "own-old-3", "barn_id": "barn-old", "account_user_id": "adult-x"}])
+    adult = _user("adult-x", "horse_owner")
+    db.seed("users", [adult])
+    horse = next(h for h in db.horses.rows if h["id"] == "horse-s")
+    assert run(cii.speaks_for_horse(db, adult, horse, BARN)) is True

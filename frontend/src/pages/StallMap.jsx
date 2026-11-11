@@ -5,6 +5,7 @@ import { api } from "../lib/api";
 import { Card, Empty, PageHeader, StatusPill } from "../components/Primitives";
 import QuickAddSheet from "../components/QuickAddSheet";
 import FacilityLocationsCard from "../components/FacilityLocationsCard";
+import TurnoutDesigneesCard from "../components/TurnoutDesigneesCard";
 import { refusalText, versionConfig } from "../lib/recordWrites";
 
 const GRID_ROWS = 4;
@@ -171,10 +172,11 @@ export default function StallMap() {
       </div>
 
       <FacilityLocationsCard caps={caps} canManage={Boolean(caps.can_manage)} />
+      <TurnoutDesigneesCard />
 
       {loading ? (
         <Card hover={false}>
-          <div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading stall map…</div>
+          <div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading stall map…</div>
         </Card>
       ) : error ? (
         <Card hover={false}>
@@ -188,7 +190,7 @@ export default function StallMap() {
         <Empty>
           <MapIcon strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No stalls mapped yet</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add the first stall, then arrange it on the barn grid.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add the first stall, then arrange it on the barn grid.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="stall-map-empty-add">
             <Plus className="w-4 h-4" /> Add first stall
           </button>
@@ -207,8 +209,8 @@ export default function StallMap() {
                 }`}
               >
                 <div className="flex items-center justify-between mb-2">
-                  <div className="text-[10px] uppercase tracking-[0.2em] text-equine-inkSoft">R{cell.row} C{cell.column}</div>
-                  <div className="text-[10px] text-equine-inkSoft">{cell.items.length || "open"}</div>
+                  <div className="text-[10px] uppercase tracking-[0.2em] text-equine-inkMuted">R{cell.row} C{cell.column}</div>
+                  <div className="text-[10px] text-equine-inkMuted">{cell.items.length || "open"}</div>
                 </div>
                 <div className="space-y-2">
                   {cell.items.map((record) => {
@@ -226,13 +228,13 @@ export default function StallMap() {
                         }`}
                       >
                         <div className="flex items-start gap-2">
-                          <Grip className="w-3.5 h-3.5 text-equine-inkSoft mt-1 flex-shrink-0" />
+                          <Grip className="w-3.5 h-3.5 text-equine-inkMuted mt-1 flex-shrink-0" />
                           <div className="min-w-0 flex-1">
                             <div className="font-display text-xl text-equine-ink leading-none truncate">{data.stall_id}</div>
                             <div className="text-[12.5px] text-equine-inkMuted truncate mt-1">{data.horse_name}</div>
                             <div className="flex items-center gap-2 flex-wrap mt-2">
                               <StatusPill tone={statusTone[status] || "neutral"}>{status}</StatusPill>
-                              {data.barn_area && <span className="text-[11px] text-equine-inkSoft">{data.barn_area}</span>}
+                              {data.barn_area && <span className="text-[11px] text-equine-inkMuted">{data.barn_area}</span>}
                             </div>
                           </div>
                         </div>

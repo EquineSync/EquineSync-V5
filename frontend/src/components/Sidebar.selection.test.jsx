@@ -44,7 +44,8 @@ test.each([
 test("a path with a matching text prefix is not a current route", () => {
   mockActor = { id: "synthetic", role: "barn_manager", barn_id: "barn" };
   render(<MemoryRouter initialEntries={["/billing-history-unrelated"]}><Sidebar /></MemoryRouter>);
-  expect(screen.getAllByRole("link").filter(link => link.getAttribute("aria-current") === "page")).toHaveLength(0);
+  // Every link, including those in closed sections (expandable headers, 1 Nov 2026).
+  expect(screen.getAllByRole("link", { hidden: true }).filter(link => link.getAttribute("aria-current") === "page")).toHaveLength(0);
 });
 
 test.each([

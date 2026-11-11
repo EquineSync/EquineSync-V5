@@ -4,6 +4,7 @@ import { useAuth } from "../context/AuthContext";
 import { Card, PageHeader } from "../components/Primitives";
 import SessionsCard from "../components/SessionsCard";
 import MfaCard from "../components/MfaCard";
+import ReferralCard from "../components/ReferralCard";
 import { canAccessSubscriptionBilling, isPlatformAdmin } from "../lib/permissions";
 import { isMinorAccount } from "../lib/billingAccess";
 
@@ -24,6 +25,7 @@ export default function Account() {
       </Card>
       <SessionsCard />
       <MfaCard className="mt-6" platformRole={isPlatformAdmin(user)} />
+      <ReferralCard />
       {!isMinorAccount(user) && <Card className="mt-6" data-testid="account-subscription">
         <h2 className="font-display text-2xl">EquineSync subscription</h2>
         {canAccessSubscriptionBilling(user) ? <>

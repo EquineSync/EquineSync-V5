@@ -21,17 +21,26 @@ const ICON = {
   planned: CircleDot,
 };
 
-const labelFor = (value) => String(value || "").replace(/_/g, " ");
+// The raw status keys are internal; these are what a barn owner reads.
+const STATUS_LABEL = {
+  complete: "Done",
+  in_progress: "In progress",
+  pending: "To do",
+  provider_required: "Needs setup",
+  gated: "Not yet available",
+  planned: "Planned",
+};
+const labelFor = (value) => STATUS_LABEL[value] || String(value || "").replace(/_/g, " ");
 
 export default function FacilityReadinessPanel({ progress, steps = [], testid = "facility-readiness-panel" }) {
   return (
     <Card hover={false} className="mb-8" data-testid={testid}>
       <div className="flex items-start justify-between gap-4 flex-wrap mb-5">
         <div>
-          <div className="label-eyebrow mb-2">Launch Readiness</div>
+          <div className="label-eyebrow mb-2">Setup progress</div>
           <h2 className="font-display text-3xl text-equine-ink leading-tight">Facility Readiness</h2>
           <p className="mt-2 text-[13px] leading-relaxed text-equine-inkMuted max-w-2xl">
-            Setup, provider, and permission signals show what is ready, blocked, or still governed before a facility expands use.
+            What is set up, what still needs attention, and what is not available yet.
           </p>
         </div>
         <StatusPill tone={progress?.completed ? "success" : "warning"} dot>

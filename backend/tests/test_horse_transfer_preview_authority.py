@@ -22,6 +22,9 @@ class _PreviewCollection:
                 if isinstance(value, dict) and "$ne" in value:
                     if row.get(key) == value["$ne"]:
                         return False
+                elif isinstance(value, dict) and "$in" in value:
+                    if row.get(key) not in value["$in"]:
+                        return False
                 elif row.get(key) != value:
                     return False
             return True
@@ -170,6 +173,14 @@ def test_preview_current_authority_permitted_and_owner_safe(preview_case, actor)
     assert case.db.rows == before
 
 
+@pytest.mark.parametrize("field,value", [("owner_user_id", "named"), ("owner_user_ids", ["named"])])
+def test_preview_admits_an_owner_named_in_any_field(preview_case, field, value):
+    case = preview_case
+    case.actor = {"id": "named", "role": "horse_owner", "barn_id": "source"}
+    case.horse[field] = value
+    assert case.preview()["identity_public"]["id"] == "preview-horse"
+
+
 @pytest.mark.parametrize("actor", [
     {"id": "recipient", "role": "horse_owner", "barn_id": "destination"},
     {"id": "recipient", "role": "horse_owner", "barn_id": "source"},
@@ -205,7 +216,6 @@ def test_preview_current_authority_history_or_wrong_context_is_not_a_grant(previ
     ("transfer", "categories", []),
     ("horse", "barn_id", "destination"),
     ("horse", "primary_owner_id", "new-owner"),
-    ("horse", "removed_custodian_user_ids", ["owner"]),
 ])
 def test_preview_current_authority_stale_or_ineligible_request_is_denied(preview_case, change):
     from fastapi import HTTPException
@@ -259,6 +269,32 @@ def test_preview_current_authority_change_during_projection_discards_snapshot(pr
         case.preview()
     assert error.value.status_code == 404
     assert case.summary_calls == case.auth_calls == 1
+
+
+@pytest.mark.parametrize("stands_as", ["record_person", "guardian"])
+def test_preview_current_authority_who_stops_standing_during_projection_gets_nothing(preview_case, monkeypatch, stands_as):
+    """Their link or their place on the owner record ends; the horse, the transfer and their session don't change."""
+    from fastapi import HTTPException
+    from core import care_item_instructions as cii
+    case = preview_case
+    guards = {"now": stands_as == "guardian"}
+
+    async def guardian_of_minor_owner(*_args, **_kwargs):
+        return guards["now"]
+    monkeypatch.setattr(cii, "guardian_of_minor_owner", guardian_of_minor_owner)
+    case.actor = {"id": "person", "role": "horse_owner", "barn_id": "source"}
+    case.db.rows["users"] = [{"id": "person"}]
+    case.db.rows["owners"] = [{"id": "owner-record", "user_id": "person" if stands_as == "record_person" else "someone-else"}]
+    case.horse["secondary_owner_ids"] = ["co-owner", "owner-record"]
+    assert case.preview()["horse_id"] == "preview-horse"   # as they stood, they may read it
+
+    def stop():
+        guards["now"] = False
+        case.db.rows["owners"][0]["user_id"] = "someone-else"
+    case.after_summary = stop
+    with pytest.raises(HTTPException) as error:
+        case.preview()
+    assert error.value.status_code == 404
 
 
 @pytest.mark.parametrize("status", [401, 403])

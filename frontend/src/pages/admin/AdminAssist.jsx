@@ -29,16 +29,25 @@ const Section = ({ title, children, testId }) => (
   </section>
 );
 
+// The reason and the reference go in headers, percent-encoded, never in the URL:
+// a URL lands in access logs, and a reason often names a person.
+function assistHeaders(reason, caseRef) {
+  const headers = { "X-Assist-Reason": encodeURIComponent(reason.trim()) };
+  if (caseRef.trim()) headers["X-Assist-Case-Ref"] = encodeURIComponent(caseRef.trim());
+  return headers;
+}
+
 export default function AdminAssist() {
   const [query, setQuery] = useState("");
   const [results, setResults] = useState(null);
   const [kind, setKind] = useState("accounts");
   const [targetId, setTargetId] = useState("");
   const [reason, setReason] = useState("");
+  const [caseRef, setCaseRef] = useState("");
   const [view, setView] = useState(null);
   const [busy, setBusy] = useState(false);
   const generation=useRef(0);
-  const editor=useRegisteredEditor({adapter:"admin_assist_editor",subjectId:"assist",form:{kind,targetId,reason},setForm:v=>{setKind(v.kind||"accounts");setTargetId(v.targetId||"");setReason(v.reason||"");},label:"Assistance request context",onLock:()=>{generation.current+=1;setView(null);setResults(null);setReason("");setTargetId("");}});
+  const editor=useRegisteredEditor({adapter:"admin_assist_editor",subjectId:"assist",form:{kind,targetId,reason,caseRef},setForm:v=>{setKind(v.kind||"accounts");setTargetId(v.targetId||"");setReason(v.reason||"");setCaseRef(v.caseRef||"");},label:"Assistance request context",onLock:()=>{generation.current+=1;setView(null);setResults(null);setReason("");setCaseRef("");setTargetId("");}});
 
   const search = async (e) => {
     e.preventDefault();
@@ -65,7 +74,7 @@ export default function AdminAssist() {
     const current=editor.capture(),attempt=++generation.current;
     setBusy(true);
     try {
-      const r = await api.get(`/admin/portal/assist/${kind}/${encodeURIComponent(targetId.trim())}`, { ...editor.requestConfig, params: { reason: reason.trim() } });
+      const r = await api.get(`/admin/portal/assist/${kind}/${encodeURIComponent(targetId.trim())}`, { ...editor.requestConfig, headers: assistHeaders(reason, caseRef) });
       if(current() && attempt===generation.current)setView({ kind, id: targetId.trim(), data: r.data });
     } catch (err) {
       if(!current() || attempt!==generation.current)return;
@@ -113,12 +122,13 @@ export default function AdminAssist() {
       </Section>
 
       <Section title="Open a record" testId="assist-open">
-        <form onSubmit={open} className="grid grid-cols-1 sm:grid-cols-4 gap-2">
+        <form onSubmit={open} className="grid grid-cols-1 sm:grid-cols-5 gap-2">
           <select value={kind} onChange={(e) => setKind(e.target.value)} className="border border-slate-300 rounded-lg px-3 py-2 text-[13px]" data-testid="assist-kind">
             {KINDS.map((k) => <option key={k.key} value={k.key}>{k.label}</option>)}
           </select>
           <input value={targetId} onChange={(e) => setTargetId(e.target.value)} placeholder={KINDS.find((k) => k.key === kind)?.placeholder} className="border border-slate-300 rounded-lg px-3 py-2 text-[13px]" data-testid="assist-target-id" />
           <input value={reason} onChange={(e) => setReason(e.target.value)} placeholder="Why you are opening it (audited)" className="border border-slate-300 rounded-lg px-3 py-2 text-[13px]" data-testid="assist-reason" />
+          <input value={caseRef} onChange={(e) => setCaseRef(e.target.value)} maxLength={120} placeholder="Ticket or incident ID (not a person's name)" aria-label="Ticket or incident ID, optional, not a person's name" className="border border-slate-300 rounded-lg px-3 py-2 text-[13px]" data-testid="assist-case-ref" />
           <button type="submit" disabled={busy || editor.locked} className="rounded-lg bg-slate-900 text-white px-4 py-2 text-[13px] disabled:opacity-50" data-testid="assist-open-submit">Open</button>
         </form>
       </Section>

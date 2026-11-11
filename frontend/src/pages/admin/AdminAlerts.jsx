@@ -16,6 +16,7 @@ const ALERT_LABEL = {
   payment_failure: "Failed payment",
   pending_user_approval_stale: "Pending user approval > 48h",
   denied_admin_access_pattern: "Denied admin access spike",
+  rider_health_purge_failed: "Rider health purge failed (deleted account)",
 };
 
 const formatTs = (iso) => {
@@ -60,7 +61,7 @@ export default function AdminAlerts() {
           <div className="text-[11px] tracking-[0.28em] uppercase text-equinesync-graphite/55 font-medium">
             Admin Portal · Alerts
           </div>
-          <h1 className="font-display text-3xl font-light text-equinesync-graphite mt-2">Alerts</h1>
+          <h1 className="font-display text-3xl font-medium text-equinesync-graphite mt-2">Alerts</h1>
           <p className="mt-2 text-[13.5px] text-equinesync-graphite/65 max-w-2xl">
             Live signals derived from billing, webhook, user approval, and
             denied-access data. Read-only; no dismissal in this phase.

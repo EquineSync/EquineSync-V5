@@ -59,6 +59,7 @@ PARTIAL_EVENT = "task.partial_recorded"
 CORRECTED_EVENT = "task.outcome_corrected"
 CORRECTIONS = "task_outcome_corrections"
 OUTCOMES = ("done", "partial", "skipped", "refused", "issue")
+MEDICATION_CATEGORY = "medication"   # a dose: corrected and voided under C59 (core/dose_corrections)
 
 
 def enabled(env: Optional[Mapping[str, str]] = None) -> bool:
@@ -95,17 +96,18 @@ _claim_index_ready: set = set()
 _log = logging.getLogger(__name__)
 
 
-async def ensure_claim_index(db, *, strict: bool = False) -> None:
-    """The partial unique index behind one closing completion per task.
+async def ensure_claim_index(db, *, strict: bool = False) -> bool:
+    """Whether the partial unique index behind one closing completion per task stands.
 
     Only rows that carry the claim are indexed, so rows written before this
     lane never conflict. Built at startup (``strict``: a failure surfaces in
     the index bootstrap) and checked again before a claimed write; there a
-    failure is logged and the completion still goes through, unguarded until
-    the index exists, rather than failing the person recording care."""
+    failure is logged and the completion goes through with no claim, rather
+    than failing the person recording care, so unindexed claims can't pile up
+    duplicates that would stop the index ever building."""
     key = id(db)
     if key in _claim_index_ready:
-        return
+        return True
     try:
         await db.task_completions.create_index(
             [("tenant_id", 1), ("barn_id", 1), (CLAIM_FIELD, 1)], unique=True, name=CLAIM_INDEX,
@@ -115,8 +117,35 @@ async def ensure_claim_index(db, *, strict: bool = False) -> None:
             raise
         _log.warning("care: could not ensure index %s; closing completions are unguarded", CLAIM_INDEX,
                      exc_info=True)
-        return
+        return False
     _claim_index_ready.add(key)
+    return True
+
+
+# FF-10-R002: a medication log that took its dose without an override claims it here, so two people can't both commit one
+# dose. A void gives the claim back. Rows written before this carry none, and the overlap check still sees them.
+MED_OCCURRENCE_FIELD = "occurrence_key"
+MED_OCCURRENCE_INDEX = "medication_log_one_per_occurrence"
+_med_occurrence_index_ready: set = set()
+
+
+async def ensure_med_occurrence_index(db, *, strict: bool = False) -> bool:
+    """Whether the partial unique index behind one log per dose stands. Built at startup and checked before a claimed
+    write. A failure is logged and the caller writes no claim: the dose is still recorded, and an unindexed key can't pile
+    up duplicates that would stop the index ever building."""
+    key = id(db)
+    if key in _med_occurrence_index_ready:
+        return True
+    try:
+        await db.medication_logs.create_index(MED_OCCURRENCE_FIELD, unique=True, name=MED_OCCURRENCE_INDEX,
+                                              partialFilterExpression={MED_OCCURRENCE_FIELD: {"$type": "string"}})
+    except Exception:
+        if strict:
+            raise
+        _log.warning("care: could not ensure index %s; doses are unguarded", MED_OCCURRENCE_INDEX, exc_info=True)
+        return False
+    _med_occurrence_index_ready.add(key)
+    return True
 
 
 def is_claim_conflict(error) -> bool:
@@ -206,6 +235,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         raise HTTPException(409, {"code": "care_correction_not_supported",
                                   "message": "This kind of task keeps its own record. Void the outcome and "
                                              "record it again instead."})
+    from core import care_dose_outcomes
     key = correction_key(task_id, barn_id, user["id"], body.client_correction_id)
     row = await db[CORRECTIONS].find_one({"_id": key})
     if row is None:
@@ -213,12 +243,20 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
             {"id": body.completion_id, "task_id": task_id, "barn_id": barn_id}, {"_id": 0})
         if not completion or completion.get("voided"):
             raise HTTPException(404, "Recorded outcome not found")
-        if not is_lead and completion.get("completed_by_user_id") != user["id"]:
+        if task.get("category") == MEDICATION_CATEGORY:
+            # Founder C59: a dose is corrected by whoever recorded it, within 24 hours of recording it (the server's
+            # time), or by barn management at any time, always with a reason. A trainer is not management here.
+            from core import dose_corrections
+            dose_corrections.require_corrector(user, recorded_by=completion.get("completed_by_user_id"),
+                                               recorded_at=completion.get("server_received_at"))
+            dose_corrections.require_reason(body.reason)
+        elif not is_lead and completion.get("completed_by_user_id") != user["id"]:
             raise HTTPException(403, "Only the person who recorded it, barn management or a trainer can correct it")
         before = completion.get("outcome")
         if body.outcome == before:
             raise HTTPException(409, {"code": "care_correction_no_change",
                                       "message": f"It is already recorded as {before}."})
+        care_dose_outcomes.check_correction(task, before, body.outcome)   # C58: only what the record can still say
         was_progress = bool(completion.get(PROGRESS_FIELD))
         becomes_progress = leaves_open(body.outcome)
         if was_progress and not becomes_progress and await db.task_completions.find_one(
@@ -245,6 +283,7 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         raise HTTPException(409, {"code": "care_correction_operation_reused",
                                   "message": "That correction id was already used for a different change."})
     if row["state"] == "applied":
+        await _tell_if_error(db, task, row, user, barn_id)   # a resend tells whoever the first attempt missed
         return {"correction": _public(row), "replayed": True}
     if row["state"] == "conflict":
         raise HTTPException(409, {"code": "care_correction_conflict",
@@ -265,8 +304,8 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
         if row["after"][PROGRESS_FIELD]:
             change["$unset"] = {CLAIM_FIELD: ""}
         elif row["before"][PROGRESS_FIELD]:
-            await ensure_claim_index(db)
-            update[CLAIM_FIELD] = task_id
+            if await ensure_claim_index(db):
+                update[CLAIM_FIELD] = task_id
         try:
             moved = await db.task_completions.update_one(
                 {"id": row["completion_id"], "barn_id": barn_id, "outcome": row["before"]["outcome"],
@@ -295,13 +334,28 @@ async def correct(db, engine, *, user: Dict[str, Any], barn_id: str, task_id: st
                                     task=task, actor_user_id=user["id"], event_id=event_id,
                                     extra={"completion_id": row["completion_id"], "correction_id": key,
                                            "before": row["before"]["outcome"], "after": row["after"]["outcome"],
-                                           "reason": row["reason"]})
+                                           "reason": row["reason"],
+                                           "corrected_at": row["corrected_at"]})  # when typed (owner T4)
         except DuplicateKeyError:
             pass  # a resend of this correction wrote it first
+    await _tell_if_error(db, task, row, user, barn_id)   # before "applied", so a crash here is retried by a resend
     await db[CORRECTIONS].update_one({"_id": key, "state": "applying"},
                                      {"$set": {"state": "applied", "task_status": status}})
     row = {**row, "state": "applied", "task_status": status}
     return {"correction": _public(row), "replayed": replayed, "task_status": status}
+
+
+async def _tell_if_error(db, task: Dict[str, Any], row: Dict[str, Any], user: Dict[str, Any], barn_id: str) -> None:
+    """C58: a dose corrected to an error tells the people it names. Idempotent (one notice per record and person), and
+    it never raises, so it can run on every attempt of the same correction."""
+    if row["after"]["outcome"] != "issue":
+        return
+    from core import care_dose_outcomes
+    if not (care_dose_outcomes.enabled() and care_dose_outcomes.is_dose(task)):
+        return
+    corrected = await db.task_completions.find_one({"id": row["completion_id"], "barn_id": barn_id}, {"_id": 0})
+    if corrected:
+        await care_dose_outcomes.after_record(db, task, corrected, user)
 
 
 async def mark_audited(db, key: str) -> None:

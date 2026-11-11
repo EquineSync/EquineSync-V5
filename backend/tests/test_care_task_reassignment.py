@@ -361,10 +361,16 @@ def test_a_move_read_before_another_landed_cannot_replace_that_ones_stamp(on, mo
     assert next(r for r in db[ctr.COLLECTION].rows if r["_id"] == s2)["state"] == "committed"
 
 
+# A daily series is expanded in the barn's local time (the seeded barn has none: the default barn zone), so its
+# evening occurrence keeps its local hour across a daylight-saving change and may fall on another UTC date. The
+# series starts at 18:00 local tomorrow, whatever the wall clock, and days are counted in local dates.
 def _daily(db, c, **over):
-    from datetime import timedelta
+    from datetime import datetime, time, timedelta, timezone
+    from core.barn_clock import zone_for
     from task_engine import iso, now_utc
-    start = (now_utc() + timedelta(hours=2)).replace(minute=0, second=0, microsecond=0)
+    tz = zone_for(None)
+    first_day = now_utc().astimezone(tz).date() + timedelta(days=1)
+    start = datetime.combine(first_day, time(18, 0), tzinfo=tz).astimezone(timezone.utc)
     body = {"category": "custom", "title": "Evening meds", "linked_horse_ids": ["horse-1"],
             "rrule": "FREQ=DAILY", "dtstart": iso(start), "default_assignee_user_id": "groom-1", **over}
     tpl = c.post("/api/task-templates", json=body).json()["template"]
@@ -372,9 +378,15 @@ def _daily(db, c, **over):
     return tpl, body, series[1], start
 
 
+def _local_day(when):
+    from core.barn_clock import zone_for
+    from task_engine import parse_iso
+    return parse_iso(when).astimezone(zone_for(None)).date()
+
+
 def _day_tasks(db, tpl_id, when):
-    day = when[:10]
-    return [t for t in db.tasks.rows if t.get("template_id") == tpl_id and t["scheduled_at"][:10] == day]
+    day = _local_day(when)
+    return [t for t in db.tasks.rows if t.get("template_id") == tpl_id and _local_day(t["scheduled_at"]) == day]
 
 
 @pytest.mark.parametrize("recurrence", ["", "1"])
@@ -739,3 +751,36 @@ def test_writing_a_plan_drops_an_older_plan_for_the_same_task(on):
     assert _edit_time(c, tpl, body, start).status_code == 200
     assert "carry_pending" not in next(r for r in db[ctr.COLLECTION].rows if r["_id"] == "trs_stale")
     assert _day_tasks(db, tpl["id"], tomorrow["scheduled_at"])[0]["assignee_user_id"] == "trainer-1"
+
+
+def test_a_reassigned_evening_task_carries_across_the_daylight_saving_change(on, monkeypatch):
+    """US daylight saving ends 1 Nov 2026. A daily 18:00 (local) task reassigned for that day, then moved to
+    19:00, is one task at 19:00 EST (00:00 UTC on 2 Nov) that keeps its reassigned person."""
+    from datetime import datetime, timezone
+    import task_engine
+    fixed = datetime(2026, 10, 31, 12, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(task_engine, "now_utc", lambda: fixed)
+    db = _seeded_db()
+    c = _client(db, MANAGER)
+    body = {"category": "custom", "title": "Evening meds", "linked_horse_ids": ["horse-1"], "rrule": "FREQ=DAILY",
+            "dtstart": "2026-10-31T22:00:00+00:00", "default_assignee_user_id": "groom-1"}  # 18:00 EDT
+    tpl = c.post("/api/task-templates", json=body).json()["template"]
+    nov1 = next(t for t in db.tasks.rows if t.get("template_id") == tpl["id"] and t["scheduled_at"].startswith("2026-11-01"))
+    assert nov1["scheduled_at"] == "2026-11-01T23:00:00+00:00"  # still 18:00 local, now EST
+    assert _move(db, tid=nov1["id"], assignee_user_id="trainer-1", reason="Groom off sick").status_code == 200
+    edit = {**body, "title": "Evening meds HALF DOSE", "dtstart": "2026-10-31T23:00:00+00:00"}  # 19:00 EDT
+    assert c.patch(f"/api/task-templates/{tpl['id']}", json=edit).status_code == 200
+    day = _day_tasks(db, tpl["id"], nov1["scheduled_at"])
+    assert len(day) == 1, day
+    assert day[0]["scheduled_at"] == "2026-11-02T00:00:00+00:00"  # 19:00 EST on 1 Nov
+    assert day[0]["assignee_user_id"] == "trainer-1" and day[0]["title"] == "Evening meds HALF DOSE"
+
+
+def test_the_reassigned_event_keeps_when_its_reason_was_typed(on):
+    """Owner transparency T4: a recovered move is emitted later, so the event carries the reason's own time."""
+    db = _seeded_db()
+    _task(db)["assignee_user_id"] = "trainer-1"
+    assert _move(db, assignee_user_id="groom-1", reason="Trainer is at a show today").status_code == 200
+    event = next(e for e in db.task_events.rows if e["event_type"] == "task.reassigned")
+    record = db[ctr.COLLECTION].rows[0]
+    assert record["reassigned_at"] and event["payload_snapshot"]["reassigned_at"] == record["reassigned_at"]

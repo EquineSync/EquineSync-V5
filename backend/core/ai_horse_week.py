@@ -21,7 +21,7 @@ from datetime import datetime, timedelta, timezone
 
 from core.ai_cited_summaries import Spec, fail
 from core.ai_features import ASSISTANT_HORSE_WEEK
-from core.ai_minor_names import barn_minor_names, redactor, scrub
+from core.ai_minor_names import barn_minor_names, day, redactor, scrub
 from core.barn_scope import role_of
 
 FEATURE = ASSISTANT_HORSE_WEEK
@@ -88,12 +88,16 @@ async def actor(db, user):
 
 
 def _owned(reader, horse_id):
+    from core.leasee_grants import owner_clause
     from core.tenancy import barn_filter
-    uid = reader["id"]
-    # The horse ledger's owner rule (routes/horse_ledger.py _is_horse_owner_for), which
-    # guards the health sections read here, and its refusal of removed custodians.
-    return barn_filter(reader, {"id": horse_id, "removed_custodian_user_ids": {"$ne": uid},
-                                "$or": [{"primary_owner_id": uid}, {"owner_id": uid}, {"secondary_owner_ids": uid}]})
+    # The horse ledger's owner rule, which guards the health sections read here.
+    # The FD-27 fence never reaches an owner.
+    return barn_filter(reader, {"id": horse_id, **owner_clause(reader["id"])})
+
+
+async def _minor_filter(db, reader) -> bool:
+    from core import owner_update_readers
+    return owner_update_readers.in_effect() and await owner_update_readers.is_minor_reader(db, reader)
 
 
 async def sources(db, reader, horse_id):
@@ -123,35 +127,41 @@ async def sources(db, reader, horse_id):
                                                           "date": {"$gte": first, "$lte": last}}), {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take([r for r in training if not (r.get("cancelled") or r.get("status") == "cancelled")]):
         shared = owner_training_summary(row, horse)
-        rows.append({"id": "training:" + row["id"], "kind": "shared_training", "label": clean(f"Training {str(shared.get('date') or '')[:10]}", 120),
+        rows.append({"id": "training:" + row["id"], "kind": "shared_training", "label": clean(f"Training {day(shared.get('date'))}", 120),
                      "values": {key: clean(shared.get(key), 500) for key in ("date", "discipline", "exercises", "homework", "trainer_name")
                                 if shared.get(key) not in (None, "")}, "as_of": shared.get("shared_at")})
 
     updates = await db.owner_updates.find(barn_filter(reader, {"horse_id": horse["id"], "status": "published", "visibility": "owner_facing",
                                                               "published_at": {"$gte": since}}), {"_id": 0}).sort([("published_at", -1), ("id", 1)]).to_list(100)
+    if await _minor_filter(db, reader):  # C47 row 13: a minor's summary uses only the updates the app shows them
+        from core import owner_update_readers
+        updates = await owner_update_readers.visible_to_minor(db, updates, author_field="author_user_id", kind="ai_week",
+                                                              barn_id=horse.get("barn_id"))
     for row in take(updates):
-        rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {str(row.get('published_at') or '')[:10]}", 120),
+        rows.append({"id": "update:" + row["id"], "kind": "owner_update", "label": clean(f"Update {day(row.get('published_at'))}", 120),
                      "values": {"kind": clean(row.get("kind"), 50), "body": clean(row.get("body"), 1500), "published_at": row.get("published_at")},
                      "as_of": row.get("published_at")})
 
     # The horse ledger owner summary's health sections (owner-safe fields), within the week where dated.
-    vets = await db.vet_records.find({"horse_id": horse["id"], "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
+    from core.tenancy import current_barn_rows   # the current barn's rows: after a move the old barn keeps its originals
+    here = current_barn_rows(horse)
+    vets = await db.vet_records.find({**here, "date": {"$gte": first, "$lte": last}}, {"_id": 0}).sort([("date", -1), ("id", 1)]).to_list(100)
     for row in take(vets):
-        rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {str(row.get('date') or '')[:10]}", 120),
+        rows.append({"id": "vet:" + row["id"], "kind": "vet_record", "label": clean(f"Vet record {day(row.get('date'))}", 120),
                      "values": {"title": clean(row.get("title"), 200), "date": row.get("date")}, "as_of": row.get("date")})
-    meds = await db.medications.find({"horse_id": horse["id"], "active": {"$ne": False}}, {"_id": 0}).sort([("name", 1), ("id", 1)]).to_list(100)
+    meds = await db.medications.find({**here, "active": {"$ne": False}}, {"_id": 0}).sort([("name", 1), ("id", 1)]).to_list(100)
     for row in take(meds):
         rows.append({"id": "medication:" + row["id"], "kind": "medication", "label": clean(f"Medication: {row.get('name') or 'recorded'}", 120),
                      "values": {"name": clean(row.get("name"), 120), "dosage": clean(row.get("dosage"), 120),
                                 "frequency": clean(row.get("frequency"), 120)}, "as_of": row.get("updated_at")})
-    injuries = await db.injuries.find({"horse_id": horse["id"], "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
+    injuries = await db.injuries.find({**here, "status": {"$ne": "resolved"}}, {"_id": 0}).sort([("id", 1)]).to_list(100)
     for row in take(injuries):
         rows.append({"id": "injury:" + row["id"], "kind": "injury", "label": clean(f"Injury: {row.get('title') or 'recorded'}", 120),
                      "values": {"title": clean(row.get("title"), 200), "status": clean(row.get("status"), 50)}, "as_of": row.get("updated_at")})
-    wellness = await db.wellness.find({"horse_id": horse["id"], "created_at": {"$gte": since}}, {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
+    wellness = await db.wellness.find({**here, "created_at": {"$gte": since}}, {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
     for row in take(wellness):
         # No score: a number that reads like a health score never reaches the AI.
-        rows.append({"id": "wellness:" + row["id"], "kind": "wellness", "label": clean(f"Wellness check {str(row.get('created_at') or '')[:10]}", 120),
+        rows.append({"id": "wellness:" + row["id"], "kind": "wellness", "label": clean(f"Wellness check {day(row.get('created_at'))}", 120),
                      "values": {"status": clean(row.get("status"), 50), "summary": clean(row.get("summary"), 500)}, "as_of": row.get("created_at")})
 
     from core import horse_documents as hdocs
@@ -160,9 +170,10 @@ async def sources(db, reader, horse_id):
                                             "status": {"$in": list(hdocs.LISTED_STATUSES)}, "created_at": {"$gte": since}},
                                            {"_id": 0}).sort([("created_at", -1), ("id", 1)]).to_list(100)
     for row in take(documents):
-        # The document's description only; the file itself is not read.
+        # The document's description only; the file itself is not read. Who issued it stays out: that is a name someone
+        # typed, often a vet's the model could not read, and it does not go back to the model.
         rows.append({"id": "document:" + row["id"], "kind": "horse_document", "label": clean(f"Document: {row.get('title') or row.get('kind') or 'added'}", 120),
-                     "values": {"title": clean(row.get("title"), 200), "kind": clean(row.get("kind"), 60), "issuer": clean(row.get("issuer"), 120),
+                     "values": {"title": clean(row.get("title"), 200), "kind": clean(row.get("kind"), 60),
                                 "issued_at": row.get("issued_at"), "expires_at": row.get("expires_at")}, "as_of": row.get("created_at")})
 
     scope = {"horse_id": horse["id"], "horse": name, "from": first, "to": today.isoformat(), "days": DAYS}
@@ -171,7 +182,7 @@ async def sources(db, reader, horse_id):
 
 SPEC = Spec(
     kind="horse-week", feature=FEATURE, label="Your horse's week", actor=actor, sources=sources, subject=True,
-    notice=NOTICE, sensitive_kinds=HEALTH_KINDS,
+    notice=NOTICE, sensitive_kinds=HEALTH_KINDS, reader_filtered=_minor_filter,
     prompt=("Write a short, plain-language summary for the owner of how the horse's week went, from the separately "
             "identified records: shared training, published updates, vet visits, medications, injuries, wellness "
             "checks and documents. For any vet, provider, medication, injury or wellness record, restate only what "

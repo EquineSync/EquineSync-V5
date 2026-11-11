@@ -15,7 +15,7 @@ from core.auth import create_token
 
 BARN = "barn_doc"
 ROOT = "/api/training-events"
-ROLES = {"trainer_doc": "trainer", "owner_doc": "horse_owner", "owner2_doc": "horse_owner"}
+ROLES = {"trainer_doc": "trainer", "trainer2_doc": "trainer", "owner_doc": "horse_owner", "owner2_doc": "horse_owner"}
 REQS = [{"key": "coggins", "kind": "coggins_eia", "purpose": "Show office entry"},
         {"key": "health_cert", "kind": "cvi", "purpose": "Crossing state lines"}]
 
@@ -227,9 +227,82 @@ def test_a_horse_that_left_the_barn_shows_no_documents_and_cannot_be_accepted(cl
     db.horses.update_one({"id": "h1"}, {"$set": {"barn_id": "barn_elsewhere"}})
     view = readiness(client, event)
     assert states(view, entry["id"])[0] == {"coggins": "horse_unavailable", "health_cert": "horse_unavailable"}
-    assert "c_moved" not in str(view) and "Other vet" not in str(view)
+    assert "c_moved" not in str(view) and "2027-06-01" not in str(view)
     refused = accept(client, event, entry, "coggins", "c_moved", "doc-acc-moved")
     assert refused.status_code == 409 and refused.json()["detail"]["code"] == "document_not_acceptable"
+
+
+def test_a_custodian_the_owner_removed_sees_no_documents_for_that_horse_and_cannot_accept_them(client, db, on):
+    event = make_event(client)
+    enter(client, event, "doc-fd27")
+    doc(db, "c_fd27")
+    doc(db, "cvi_fd27", kind="cvi")
+    entry = entry_id(client, event)
+    ok(accept(client, event, entry, "health_cert", "cvi_fd27", "doc-acc-before"))
+    entry = entry_id(client, event)
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["trainer_doc"]}})
+    removed = readiness(client, event)
+    assert states(removed, entry["id"])[0] == {"coggins": "horse_unavailable", "health_cert": "horse_unavailable"}  # even what they accepted
+    assert "c_fd27" not in str(removed) and "cvi_fd27" not in str(removed) and "2027-06-01" not in str(removed)
+    refused = accept(client, event, entry, "coggins", "c_fd27", "doc-acc-removed")
+    assert refused.status_code == 409 and refused.json()["detail"]["code"] == "document_not_acceptable"
+    stored = db.training_event_entries.find_one({"id": entry["id"]})
+    assert set(stored["document_acceptances"]) == {"health_cert"} and stored["version"] == entry["version"]
+    assert states(readiness(client, event, "trainer2_doc"), entry["id"])[0] == {"coggins": "needs_review", "health_cert": "accepted"}
+
+
+def test_a_custodian_the_owner_removed_cannot_see_the_horses_name_or_enter_it(client, db, on):
+    event = make_event(client)
+    enter(client, event, "doc-fd27-name")
+    entry = entry_id(client, event)
+    assert entry["horse_name"] == "Horse 1"
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["trainer_doc"]}})
+    assert entry_id(client, event)["horse_name"] == "Horse no longer listed"
+    other = ok(client.get(f"{ROOT}/{event['id']}", headers=h("trainer2_doc")))["entries"]
+    assert [row["horse_name"] for row in other] == ["Horse 1"]
+    refused = client.post(f"{ROOT}/{event['id']}/entries", headers=h("trainer_doc"), json={
+        "request_id": "doc-fd27-enter", "intent": "enter", "rider_id": "r2", "horse_id": "h1", "division_id": event["divisions"][0]["id"]})
+    moved = client.post(f"{ROOT}/{event['id']}/entries", headers=h("trainer_doc"), json={
+        "request_id": "doc-fd27-gone", "intent": "enter", "rider_id": "r2", "horse_id": "no_such_horse", "division_id": event["divisions"][0]["id"]})
+    assert refused.status_code == moved.status_code == 422 and refused.json() == moved.json()      # no different from a horse that is not here
+    assert ok(client.post(f"{ROOT}/{event['id']}/entries", headers=h("trainer2_doc"), json={
+        "request_id": "doc-fd27-other", "intent": "enter", "rider_id": "r2", "horse_id": "h1", "division_id": event["divisions"][0]["id"]}))
+
+
+def test_the_owner_of_a_horse_is_never_fenced_from_it(client, db, on):
+    event = make_event(client)
+    enter(client, event, "doc-fd27-owner")
+    doc(db, "c_owner")
+    entry = entry_id(client, event)
+    db.horses.update_one({"id": "h1"}, {"$set": {"owner_id": "trainer_doc", "removed_custodian_user_ids": ["trainer_doc"]}})  # bought it after removal
+    assert states(readiness(client, event), entry["id"])[0]["coggins"] == "needs_review"
+    assert entry_id(client, event)["horse_name"] == "Horse 1"
+    ok(accept(client, event, entry, "coggins", "c_owner", "doc-acc-owner"))
+
+
+def test_a_co_owner_is_never_fenced_and_an_owner_may_enter_their_horse(client, db, on):
+    event = make_event(client)
+    enter(client, event, "doc-fd27-co")
+    doc(db, "c_co")
+    entry = entry_id(client, event)
+    db.horses.update_one({"id": "h1"}, {"$set": {"secondary_owner_ids": ["trainer_doc"], "removed_custodian_user_ids": ["trainer_doc"]}})
+    assert states(readiness(client, event), entry["id"])[0]["coggins"] == "needs_review"
+    ok(client.post(f"{ROOT}/{event['id']}/entries", headers=h("trainer_doc"), json={
+        "request_id": "doc-fd27-co-enter", "intent": "enter", "rider_id": "r2", "horse_id": "h1", "division_id": event["divisions"][0]["id"]}))
+
+
+def test_a_rider_the_owner_removed_is_told_only_that_a_document_is_outstanding(client, db, on):
+    # A family login reaches the removed list as a trainer who was removed and later changed role.
+    event = make_event(client)
+    enter(client, event, "doc-fd27-rider", rider="r2", horse="h1")
+    doc(db, "cvi_fd27", kind="cvi")
+    entry = entry_id(client, event, rider="r2")
+    ok(accept(client, event, entry, "health_cert", "cvi_fd27", "doc-acc-rider"))
+    assert states(readiness(client, event, "owner2_doc"), entry["id"])[0]["health_cert"] == "accepted"
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["owner2_doc"]}})
+    assert states(readiness(client, event, "owner2_doc"), entry["id"])[0]["health_cert"] == "outstanding"
+    itinerary = ok(client.get(f"{ROOT}/{event['id']}/itinerary", headers=h("owner2_doc")))
+    assert states({"entries": itinerary["personal"]["documents"]}, entry["id"])[0]["health_cert"] == "outstanding"  # the same on both pages
 
 
 def test_one_request_id_cannot_accept_two_requirements(client, db, on):

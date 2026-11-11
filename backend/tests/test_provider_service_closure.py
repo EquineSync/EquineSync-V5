@@ -195,7 +195,8 @@ def test_a_guardian_without_communication_authority_is_held_by_the_send_path(cli
     db.guardian_links.update_one({"id": "gl_sc"}, {"$set": {"authority_scopes": []}})
     out = client.post(f"/api/horses/sc-h2/provider-visits/{VISIT}/question", headers=h(GUARD),
                       json={"text": "When will Pip be seen?"})
-    assert out.status_code == 403                    # the one send path's guardian gate applies
+    # A link with no authority no longer makes them a decider (lead, 1 Nov 2026), so the horse is not theirs to see.
+    assert out.status_code == 404
     assert db.messages.count_documents({"provider_visit_id": VISIT}) == 0
 
 

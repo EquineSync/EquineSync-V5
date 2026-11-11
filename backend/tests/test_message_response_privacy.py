@@ -34,6 +34,8 @@ def seed(db, status="minor_13_to_17"):
         db.account_memberships.insert_one({"id": "member-" + uid, "user_id": uid, "account_type": "facility",
                                           "account_id": barn, "barn_id": barn, "role": role,
                                           "membership_status": "active", "role_status": "active"})
+    # Founder C47: the manager who messages the minor here runs a training program in this barn.
+    db.training_program_runners.insert_one({"_id": f"tpr:{BARN}:manager", "barn_id": BARN, "user_id": "manager", "on": True, "version": 1})
     db.horses.insert_one({"id": "horse", "name": "Synthetic protected horse", "barn_id": BARN,
                          "owner_id": "minor", "status": "active"})
     db.student_profiles.insert_one({"id": STUDENT, "barn_id": BARN, "user_id": "minor", "minor_status": status})
@@ -135,3 +137,9 @@ def test_legacy_guarded_mode_uses_same_private_projection_and_stable_replay(clie
     assert db.messages.count_documents({}) == 1
     assert_public(sent, message_id)
     assert_public(replay, message_id)
+
+
+@pytest.fixture(autouse=True)
+def _c47_in_effect(monkeypatch):
+    """Founder C47 is behind COMMS_FEATURES, off by default; these tests describe it in effect."""
+    monkeypatch.setenv("COMMS_FEATURES", "minor_sender_policy")

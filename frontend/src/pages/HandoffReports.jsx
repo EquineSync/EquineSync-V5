@@ -11,7 +11,7 @@ import { useAuth } from "../context/AuthContext";
 
 const STATUSES = ["draft", "submitted", "reviewed"];
 const STATUS_TONE = { draft: "neutral", submitted: "warning", reviewed: "success" };
-const PRIORITY_TONE = { low: "neutral", normal: "info", high: "critical" };
+const PRIORITY_TONE = { low: "neutral", normal: "info", high: "urgent" };
 
 const today = () => new Date().toISOString().slice(0, 10);
 const labelFor = (value) => String(value || "").replace(/_/g, " ");
@@ -125,7 +125,7 @@ export default function HandoffReports() {
 
       <OperationalProofPanel
         proofKey="handoff"
-        title="Handoff Proof Snapshot"
+        title="About these handovers"
         testid="handoff-proof-snapshot"
       />
 
@@ -187,7 +187,7 @@ export default function HandoffReports() {
       </div>
 
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading handoff reports...</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading handoff reports...</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -200,7 +200,7 @@ export default function HandoffReports() {
         <Empty>
           <FileText strokeWidth={1.4} className="w-7 h-7 mx-auto mb-3 text-equine-lilac" />
           <div className="font-display text-2xl text-equine-ivory mb-1">No handoff reports</div>
-          <div className="text-[13px] text-equine-platinum/60 mb-4">Add the first end-of-shift handoff report.</div>
+          <div className="text-[13px] text-equine-inkMuted mb-4">Add the first end-of-shift handoff report.</div>
           <button onClick={() => setAddOpen(true)} className="btn-primary inline-flex items-center gap-2" data-testid="handoff-reports-empty-add">
             <Plus className="w-4 h-4" /> Add first report
           </button>
@@ -222,12 +222,12 @@ export default function HandoffReports() {
                   </div>
                   <div className="flex flex-col items-end gap-2">
                     <StatusPill tone={STATUS_TONE[status]}>{labelFor(status)}</StatusPill>
-                    <StatusPill tone={PRIORITY_TONE[priority]}>{labelFor(priority)}</StatusPill>
+                    <StatusPill tone={priority === "high" && status === "reviewed" ? "critical" : PRIORITY_TONE[priority]}>{labelFor(priority)}</StatusPill>
                   </div>
                 </div>
                 <div className="text-[13.5px] text-equine-inkMuted leading-relaxed">{data.summary}</div>
                 {data.open_items && (
-                  <div className="mt-3 rounded-lg border border-equine-cloud bg-white/60 p-3">
+                  <div className="mt-3 rounded-lg border border-equine-hairline bg-white/60 p-3">
                     <div className="label-eyebrow-muted mb-1">Open items</div>
                     <div className="text-[13px] text-equine-inkMuted">{data.open_items}</div>
                   </div>
@@ -282,7 +282,7 @@ export default function HandoffReports() {
 }
 
 const Metric = ({ label, value, tone }) => (
-  <div className="rounded-lg border border-equine-cloud bg-white/70 p-4">
+  <div className="rounded-lg border border-equine-hairline bg-white/70 p-4">
     <div className="label-eyebrow-muted mb-2 capitalize">{label}</div>
     <div className="flex items-end justify-between gap-3">
       <div className="font-display text-4xl text-equine-ink leading-none">{value}</div>
@@ -292,7 +292,7 @@ const Metric = ({ label, value, tone }) => (
 );
 
 const SoftEmpty = ({ text }) => (
-  <div className="rounded-xl border border-dashed border-equine-cloud bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
+  <div className="rounded-xl border border-dashed border-equine-hairline bg-white/45 py-8 text-center text-[13px] text-equine-inkMuted">
     {text}
   </div>
 );

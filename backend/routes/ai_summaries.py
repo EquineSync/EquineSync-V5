@@ -1,7 +1,7 @@
 """Cited summaries for the approved AI packages (FF-38-R011). See core/ai_cited_summaries.py."""
-from typing import Optional
+from typing import List, Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 
 from core.ai_cited_summaries import PRIVATE, Prepare, Summaries, context, current_summary_actor, fail, spec_for
 
@@ -26,8 +26,9 @@ def build_router(*, db, get_current_user, create_job, configured):
         return {"offered": True, "kind": kind, "label": spec.label, "configured": configured}
 
     @router.get("/{kind}/context")
-    async def sources(kind: str, subject: Optional[str] = None, user=Depends(get_current_user)):
-        return {**await context(db, user, kind, subject), "configured": configured, "effect": "private_review_only"}
+    async def sources(kind: str, subject: Optional[str] = None, selected: Optional[List[str]] = Query(default=None, max_length=30),
+                      user=Depends(get_current_user)):
+        return {**await context(db, user, kind, subject, selected), "configured": configured, "effect": "private_review_only"}
 
     @router.get("/{kind}/jobs")
     async def recent(kind: str, subject: Optional[str] = None, user=Depends(get_current_user)):

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { api, fmtDate, fmtTime, money } from "../lib/api";
+import { withMergedHorses } from "../lib/ownerNeeded";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Stethoscope, Hammer, Calendar, Activity } from "lucide-react";
 
@@ -23,7 +24,7 @@ const UpcomingRow = ({ task, horseLookup, icon: Icon }) => {
       </div>
       <div className="text-right flex-shrink-0">
         <div className="text-[12px] text-equine-ink">{fmtDate(task.scheduled_at)}</div>
-        <div className="text-[11px] text-equine-inkSoft">{fmtTime(task.scheduled_at)}</div>
+        <div className="text-[11px] text-equine-inkMuted">{fmtTime(task.scheduled_at)}</div>
       </div>
     </div>
   );
@@ -40,7 +41,7 @@ export default function Health() {
     api.get("/vet-records").then((r) => setVet(r.data)).catch(() => {});
     api.get("/farrier-history").then((r) => setFarrier(r.data)).catch(() => setFarrier([]));
     api.get("/injuries").then((r) => setInjuries(r.data)).catch(() => {});
-    api.get("/horses").then((r) => {
+    api.get("/horses", withMergedHorses()).then((r) => {
       const map = {};
       (r.data || []).forEach((h) => { map[h.id] = h; });
       setHorses(map);
@@ -77,7 +78,7 @@ export default function Health() {
           <StatusPill tone="info">{upcoming.length} scheduled</StatusPill>
         </div>
         {upcoming.length === 0 ? (
-          <div className="text-equine-inkSoft text-[13px] py-6 text-center italic">
+          <div className="text-equine-inkMuted text-[13px] py-6 text-center italic">
             No vet or farrier visits scheduled in the next 30 days.
           </div>
         ) : (
@@ -96,7 +97,7 @@ export default function Health() {
         <Card>
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Recent vet records</h2>
           {vet.length === 0 && (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">No vet records yet.</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No vet records yet.</div>
           )}
           {vet.slice(0, 12).map((v) => (
             <div key={v.id} className="py-3 hairline">
@@ -129,7 +130,7 @@ export default function Health() {
             <Hammer className="w-4 h-4 text-equine-navy" /> Farrier history
           </h2>
           {farrier.length === 0 ? (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center italic">
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center italic">
               Farrier visits will appear here automatically when completed.
             </div>
           ) : (
@@ -164,7 +165,7 @@ export default function Health() {
             <Activity className="w-4 h-4 text-equine-navy" /> Injuries & rehab
           </h2>
           {injuries.length === 0 && (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">No active injuries.</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No active injuries.</div>
           )}
           {injuries.map((i) => (
             <div key={i.id} className="py-3 hairline">

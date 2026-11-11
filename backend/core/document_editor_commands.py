@@ -22,8 +22,10 @@ class Attach(BaseModel):
     issued_at:str=''
     expires_at:str=''
     issuer:str=''
+    certificate_job_id:str=''   # the AI draft whose typed vet's name this uses (routes/ai_assistant.answer_certificate_vet_name)
     supersedes_document_id:str=''
     correction_reason:str=''
+    expiry:str=''   # FF-10-R007 slice 3: "unknown" in place of expires_at; refused as unknown while the lane is off
 class RequestDocument(BaseModel):
     kind:str
     note:str=''
@@ -32,17 +34,36 @@ class Reason(BaseModel):
     reason:str=Field(min_length=1,max_length=1000)
     document_id:str
 
+async def typed_name_draft(db,user,body):
+    """The AI draft whose typed vet's name this document holds, or None. Advisory: it never refuses, since the document is
+    the person's to file whatever the link says. It counts only while the box holds that name as saved, on a certificate
+    whose name isn't already on a document."""
+    if not body.certificate_job_id:return None
+    job=await db.ai_draft_jobs.find_one({'id':body.certificate_job_id,'user_id':user['id'],'source_type':'care_evidence'},{'_id':0,'id':1,'user_id':1,'barn_id':1,'source_id':1,'certificate_answer':1})
+    answer=(job or {}).get('certificate_answer') or {}
+    if not answer or ' '.join(body.issuer.split())!=answer.get('veterinarian_name'):return None
+    if await db.ai_draft_jobs.find_one({**certificate_of(job),'certificate_filed':{'$exists':True}},{'_id':1}):return None
+    return job
+
+def certificate_of(job):
+    """Every draft of one certificate: a follow-up is a new draft of the same source."""
+    return {'source_id':job['source_id'],'user_id':job['user_id'],'barn_id':job['barn_id']} if job.get('source_id') else {'id':job['id']}
+
 async def attach_preflight(db,user,context,body):
-    horse,viewer=await docs.resolve_horse_for_reader(db,user,context['subject_id']);docs.require_uploader(viewer)
+    horse,viewer=await docs.resolve_horse_for_reader(db,user,context['subject_id']);docs.require_uploader(viewer,user)
     private,key,item=await manifest(db,user,body.private_draft_id,body.private_attachment_id)
     if private['adapter']!='document_editor_upload' or private.get('subject_id')!=horse['id'] or item['state']!='ready':fail(409,'document_source_invalid','Preserve the complete file in this horse document editor first.')
     metadata=json.loads(decrypt(key,private['draft_id'],item['attachment_id'],'manifest',item['manifest']))
     docs.validate_upload('document',metadata['type'],metadata['size'])
     if body.kind not in docs.DOCUMENT_KINDS:fail(422,'document_kind','Choose a supported horse document kind.')
     docs._clean_date(body.issued_at or None,'issued_at');docs._clean_date(body.expires_at or None,'expires_at')
+    from core import care_document_review
+    care_document_review.refuse_unknown_field_when_off('expiry' in body.model_fields_set)
+    care_document_review.upload_fields(body.issued_at,body.expires_at,body.expiry)
     if body.supersedes_document_id:
         prior=await docs._document_on_horse(db,horse,body.supersedes_document_id)
         if prior.get('kind')!=body.kind or prior.get('status') not in {docs.STATUS_UPLOADED,docs.STATUS_DECLINED} or not body.correction_reason.strip():fail(409,'document_correction','Review the current document and explain its correction.')
+        docs.require_may_correct(viewer,prior,horse)
     return horse,viewer,private,item,metadata
 
 
@@ -51,20 +72,25 @@ def register(router,db,get_current_user):
     async def attach(body,request,user,context,base,request_id):
         horse,viewer,private,item,metadata=await attach_preflight(db,user,context,body)
         identity=version([user['id'],horse['id'],'horse-document',request_id])
+        typed_draft=await typed_name_draft(db,user,body)
         dep={'kind':'horse_document','target_id':identity,'state':'accepted','policy':'official_record_controls'}
         await db[COLLECTION].update_one({'_id':item['_id']},{'$addToSet':{'dependencies':dep},'$set':{'dependency_inventory':'official_reference'}})
         row={'_id':identity,'id':identity,'barn_id':horse['barn_id'],'horse_id':horse['id'],'horse_name':horse.get('name'),
              'owner_user_id':horse.get('owner_id'),'kind':body.kind,'title':body.title.strip()[:160] or docs.KIND_LABELS[body.kind],
              'filename':metadata['name'],'mime_type':metadata['type'],'byte_size':metadata['size'],
              'issued_at':docs._clean_date(body.issued_at or None,'issued_at'),'expires_at':docs._clean_date(body.expires_at or None,'expires_at'),
-             'issuer':body.issuer.strip()[:160] or None,'uploaded_by_user_id':user['id'],'uploaded_by_role':viewer,
-             'uploaded_by_name':user.get('full_name'),'status':docs.STATUS_PENDING,'created_at':now(),'uploaded_at':None,
+             **docs.issuer_fields(body.issuer),'uploaded_by_user_id':user['id'],'uploaded_by_role':viewer,
+             'uploaded_by_name':user.get('full_name'),**(await docs.uploader_fields(db,horse,viewer)),**(await docs.owner_side_stamp(db,user,horse,viewer,act='filed')),'status':docs.STATUS_PENDING,'created_at':now(),'uploaded_at':None,
              'storage_provider':'protected_recovery','private_draft_id':private['draft_id'],'private_attachment_id':item['attachment_id'],
              'supersedes_document_id':body.supersedes_document_id or None,'correction_reason':body.correction_reason.strip() or None,
              'recovery_request_id':request_id}
+        from core import care_document_review  # FF-10-R007 slice 3: awaiting review, when on
+        row.update(care_document_review.upload_fields(body.issued_at,body.expires_at,body.expiry))
         await effects.prepare_attachment(db,user,horse,row,metadata['sha256'])
         try:await db[docs.COLLECTION].insert_one(row)
         except DuplicateKeyError:pass
+        if typed_draft:   # the first document to use a certificate's name keeps it; each draft says which name that was
+            await db.ai_draft_jobs.update_many({**certificate_of(typed_draft),'certificate_filed':{'$exists':False}},{'$set':{'certificate_filed':{'document_id':identity,'veterinarian_name':typed_draft['certificate_answer']['veterinarian_name']}}})
         persisted=await db[docs.COLLECTION].find_one({'id':identity})
         result=await effects.repair(db,docs.COLLECTION,persisted,effects.effect_id(user,'attach',request_id))
         await record_audit(db,user,request,horse,result,'uploaded')

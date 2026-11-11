@@ -1,9 +1,13 @@
 """Local contract checks for backlog module metadata and permissions."""
 
+import re
+from pathlib import Path
+
 import pytest
 
 from core.permissions import can
 from routes.backlog import (
+    CALENDAR_EXPORT_DIRECTION,
     BACKLOG_AUDIT_COLLECTION,
     BACKLOG_COLLECTIONS,
     BACKLOG_LOCATION_SHARE_COLLECTION,
@@ -185,3 +189,18 @@ def test_an_active_turnout_keeps_an_earlier_plan_for_a_horse_with_no_stall():
     )
     row = payload["horse_locations"][0]
     assert row["pasture"] == "North" and row["planned"] is False and row["planned_turnout"]["pasture"] == "South"
+
+
+def test_calendar_export_says_it_is_one_way_and_claims_no_sync():
+    # FF-40-R003: the .ics export is the only calendar direction built. Nothing
+    # reads a calendar back, and lessons are not among its sources.
+    assert CALENDAR_EXPORT_DIRECTION.startswith("One-way export")
+    assert "do not come back to EquineSync" in CALENDAR_EXPORT_DIRECTION
+    assert not re.search(r"\bsync", CALENDAR_EXPORT_DIRECTION, re.IGNORECASE)  # "EquineSync" is not a claim
+    source = (Path(__file__).resolve().parents[1] / "routes" / "backlog.py").read_text(encoding="utf-8")
+    placeholder = next(line for line in source.splitlines() if '"provider": "google_calendar", "status"' in line)
+    assert '"ready_for": ["one_way_ics_export"]' in placeholder
+    assert not re.search(r"\bsync|_sync", placeholder)
+    assert '"message": CALENDAR_EXPORT_DIRECTION' in source
+    # Preparing the calendar card says the same, not the other providers' "live sync" line.
+    assert '"message": CALENDAR_EXPORT_DIRECTION if provider == "google_calendar"' in source

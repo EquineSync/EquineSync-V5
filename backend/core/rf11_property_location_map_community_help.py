@@ -137,7 +137,7 @@ def build_rf11_property_location_map_community_help(root: Path = ROOT) -> Dict[s
                     'row["weather_rule"] = data.get("weather_rule") or ""',
                     "_share_payload(share, owner_view=owner_view)",
                     "_location_board_payload(share=share, stalls=stalls, pastures=pastures, owner_view=owner_view,",
-                    "visible_horse_names=visible_names)",
+                    "ids=ids, apart=location_ids.enabled(), visible_horse_ids=visible_ids)",
                 ],
             )
             and _contains_all(rf11_tests, ['"created_by" not in body["share"]', '"updated_by" not in body["share"]'])

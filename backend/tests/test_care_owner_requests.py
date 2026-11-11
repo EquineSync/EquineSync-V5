@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from core import care_owner_requests as cor
 from routes.care_owner_requests import build_router
 
-from .test_community_help import GROOM, MANAGER, OWNER, PARENT, RIDER, TRAINER, _capture_audit, _seeded_db, _user
+from .test_community_help import ADMIN, GROOM, MANAGER, OWNER, PARENT, RIDER, TRAINER, _capture_audit, _seeded_db, _user
 
 URL = "/api/horses/horse-2/care-requests"  # Bella, owned by owner-1
 
@@ -75,7 +75,7 @@ def test_a_temporary_care_change_needs_its_full_terms(on):
     assert r.status_code == 200, r.text
     req = r.json()["request"]
     assert req["category"] == "care_change" and req["temporary"] == good and req["status"] == "submitted"
-    assert db.written <= {cor.COLLECTION}  # no plan, task, booking or charge was touched
+    assert db.written <= {cor.COLLECTION, "notifications"}  # no plan, task, booking or charge was touched
 
 
 def test_each_kind_takes_only_its_own_terms(on):
@@ -103,7 +103,7 @@ def test_an_offered_service_shows_its_listed_price_and_a_custom_one_is_not_quote
         assert r.status_code == 422 and r.json()["detail"]["code"] == "care_request_unknown_service", item
     assert _post(db, request_id="req-000003", category="service", details="x",
                  service={"catalog_item_id": "svc-clip", "custom": "both"}).status_code == 422
-    assert db.written <= {cor.COLLECTION}
+    assert db.written <= {cor.COLLECTION, "notifications"}
 
 
 def test_a_visibility_request_says_what_and_with_whom(on):
@@ -142,8 +142,13 @@ def test_only_the_owner_side_submits(on):
 def test_a_minor_owner_is_answered_for_by_their_verified_guardian(on, monkeypatch):
     db = _db()
 
+    db.seed("student_profiles", [{"id": "sp-owner-1", "barn_id": "barn-1", "user_id": "owner-1"}])
+    db.seed("guardian_links", [{"id": "gl-1", "student_profile_id": "sp-owner-1", "guardian_user_id": "parent-1",
+                                "barn_id": "barn-1", "status": "active", "authority_scopes": ["COMMUNICATION"]}])
+
     async def resolve(db_, *, barn_id, user_ids):
-        return [{"user_id": "owner-1", "guardian_user_ids": ["parent-1"]}] if "owner-1" in list(user_ids) else []
+        return ([{"user_id": "owner-1", "student_profile_id": "sp-owner-1", "guardian_user_ids": ["parent-1"]}]
+                if "owner-1" in list(user_ids) else [])
     monkeypatch.setattr("core.minor_communication.resolve_minor_recipients", resolve)
     assert _post(db, OWNER, category="care_change", details="x").status_code == 403
     assert _post(db, PARENT, category="care_change", details="x").status_code == 200
@@ -173,6 +178,8 @@ def test_reads_the_owner_sees_their_own_and_leads_see_all(on):
                               "requested_by": {"user_id": "co-owner"}, "created_at": "2026-01-01"}])
     assert [i["details"] for i in _client(db, OWNER).get(URL).json()["items"]] == ["Owner ask"]
     assert len(_client(db, MANAGER).get(URL).json()["items"]) == 2
+    assert _client(db, TRAINER).get(URL).status_code == 404  # not Bella's trainer (founder: only horses they train)
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["trainer_id"] = "trainer-1"
     assert len(_client(db, TRAINER).get(URL).json()["items"]) == 2
     assert _client(db, GROOM).get(URL).status_code == 404
     assert _client(db, _user("manager-b2", "barn_manager", barn_id="barn-2")).get(URL).status_code == 404
@@ -186,9 +193,10 @@ def test_a_removed_custodian_cannot_see_or_ask_about_the_horse(on):
     next(h for h in db.horses.rows if h["id"] == "horse-2")["removed_custodian_user_ids"] = ["manager-1", "trainer-1", "owner-1"]
     for who in (MANAGER, TRAINER):
         assert _client(db, who).get(URL).status_code == 404, who["id"]
-    assert _client(db, OWNER).get(URL).status_code == 404
-    assert _post(db, OWNER, request_id="req-000009", category="care_change", details="x").status_code == 404
-    assert _client(db, OWNER).get("/api/horses/horse-2/care-requests/receipts/req-000001").status_code == 404
+    # FD-27: the list never fences an owner, so one left on it keeps their requests.
+    assert _client(db, OWNER).get(URL).status_code == 200
+    assert _post(db, OWNER, request_id="req-000009", category="care_change", details="x").status_code == 200
+    assert _client(db, OWNER).get("/api/horses/horse-2/care-requests/receipts/req-000001").status_code == 200
 
 
 def test_a_resend_stays_a_replay_after_the_service_is_retired(on):
@@ -226,3 +234,22 @@ def test_monthly_items_are_not_requestable(on):
     for item in ("svc-board", "svc-fly", "svc-board-flipped"):  # recurring by kind, or a board level by category
         r = _post(db, request_id=f"req-{item}", category="service", details="x", service={"catalog_item_id": item})
         assert r.status_code == 422 and r.json()["detail"]["code"] == "care_request_unknown_service", item
+
+
+def test_a_manager_the_owner_removed_is_not_told_about_a_care_request(on):
+    db = _db()
+    next(h for h in db.horses.rows if h["id"] == "horse-2")["removed_custodian_user_ids"] = ["manager-1"]
+    sent = _post(db, category="care_change", details="Half ration", duration="ongoing")
+    assert sent.status_code < 300, sent.text
+    told = {n["user_id"] for n in db.notifications.rows}
+    assert ADMIN["id"] in told and "manager-1" not in told   # management is told; never the one the owner removed
+
+
+def test_a_manager_on_the_removed_list_who_owns_the_horse_is_told_about_a_care_request(on):
+    db = _db()
+    horse = next(h for h in db.horses.rows if h["id"] == "horse-2")
+    horse["removed_custodian_user_ids"] = ["manager-1"]
+    horse["secondary_owner_ids"] = ["manager-1"]
+    sent = _post(db, category="care_change", details="Half ration", duration="ongoing")
+    assert sent.status_code < 300, sent.text
+    assert "manager-1" in {n["user_id"] for n in db.notifications.rows}

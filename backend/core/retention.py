@@ -1,7 +1,7 @@
 """core/retention.py — the retention and deletion job (FD-2026-09-09-20).
 
 The retention table in ``docs/SERVICE_PROVIDER_REGISTER.md`` section 2 is the
-specification; this module is the job it specifies. Three passes, each
+specification; this module is the job it specifies. Four passes, each
 bounded and idempotent:
 
 1. **Soft-delete recovery expired.** Feature-module records archived through
@@ -19,6 +19,9 @@ bounded and idempotent:
    invoices, and the audit trail reference its id.
 3. **Legal records expired.** Audit log entries and the billing ledgers are
    kept seven years, then removed.
+4. **Clinical records expired.** Archived dose records (C59: the original and
+   its corrections are kept) stay out of pass 1 and are removed seven years
+   after archive (FD-2026-09-20-01 D-V6).
 
 A **legal hold** (``legal_holds`` collection, placed and lifted through
 ``routes/retention.py``) blocks every pass for the records it names: by
@@ -39,9 +42,10 @@ what the retention table says must go.
 from __future__ import annotations
 
 import os
+import re
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from core import audit
 
@@ -50,6 +54,10 @@ RETENTION_POLICY_VERSION = "FD-2026-09-09-20"
 SOFT_DELETE_RECOVERY_DAYS = 30
 DELETED_ACCOUNT_PURGE_DAYS = 90
 LEGAL_RECORD_RETENTION_DAYS = 7 * 365 + 2  # seven years, leap days included
+# Clinical records: the founder's seven-year default for clinical records
+# (FD-2026-09-20-01 D-V6). Counted from archive, so a record archived long after it
+# was made keeps the longer period. The founder may set a longer override.
+CLINICAL_RECORD_RETENTION_DAYS = 7 * 365 + 2
 
 LEGAL_HOLDS_COLLECTION = "legal_holds"
 RUNS_COLLECTION = "retention_runs"
@@ -120,6 +128,40 @@ LEGAL_RECORD_COLLECTIONS: Dict[str, str] = {
     "payment_profiles": "created_at",
     "recurring_billing_rules": "created_at",
     "time_clock_entries": "created_at",
+    # Rider-health consent ledger (FF-48-R005): grants, revokes and deletion records, ids and text versions only,
+    # no readings. A consent record in the register's legal class (lead, 9 Nov 2026; consent draft 7.4), kept seven
+    # years from when it stopped being relied on: core/rider_health stamps retention_from on a revoke or a deletion
+    # record when it is made, and on a grant only once a later event has replaced it and none of that type's
+    # readings remain. A grant still in force, or whose data is still stored, has no retention_from, so the $lte
+    # window never selects it. The ledger outlives the account.
+    "rider_health_consent_events": "retention_from",
+}
+
+# Clinical records inside a soft-delete collection: collection -> (timestamp
+# field the seven-year window runs from, query naming the clinical rows). The
+# soft-delete pass leaves these rows alone; only this window removes them.
+#
+# medication_administration_logs: a dose record (C59, #1345) is kept with its
+# corrections, archive reason included, because "the original is kept". It is
+# routes/backlog.py _was_dose_record's test, widened only towards keeping: an
+# outcome status (administered, missed, held; any case or spacing, so rows from
+# before #1345 count), or a recorder, record time or corrections field present. An
+# archived plan that never became a dose still goes after thirty days.
+# Whitespace as Python's str.strip() (which _was_dose_record uses) sees it, not
+# PCRE's ASCII \s: a pre-#1345 status padded with a no-break space is a dose too.
+_STRIP_WHITESPACE = "[" + "".join(re.escape(ch) for ch in map(chr, range(0x110000)) if ch.isspace()) + "]*"
+DOSE_STATUS_PATTERN = f"^{_STRIP_WHITESPACE}(administered|missed|held){_STRIP_WHITESPACE}$"
+DOSE_RECORD_QUERY: Dict[str, Any] = {"$or": [
+    {"data.status": {"$regex": DOSE_STATUS_PATTERN, "$options": "i"}},
+    # Only a dose is ever stamped with these (routes/backlog.py), so their presence
+    # alone marks one. Presence keeps every row _was_dose_record calls a dose,
+    # whatever the value's shape: the safe direction for a clinical record.
+    {"recorded_by": {"$exists": True}},
+    {"recorded_at": {"$exists": True}},
+    {"corrections": {"$exists": True}},
+]}
+CLINICAL_RECORD_COLLECTIONS: Dict[str, Tuple[str, Dict[str, Any]]] = {
+    "medication_administration_logs": ("archived_at", DOSE_RECORD_QUERY),
 }
 
 # Safeguarding evidence: never purged by this job and never deleted by any
@@ -143,14 +185,27 @@ DELETED_ACCOUNT_COLLECTIONS: tuple = (
     "inbox_imports",
 )
 
-# Row fields a legal hold's ``user_id`` scope is matched against.
-_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id")
+# Row fields a legal hold's ``user_id`` scope is matched against. ``subject_user_id`` names the person a
+# rider-health consent ledger row is about; adding a field only ever holds more rows, never fewer.
+_USER_FIELDS = ("user_id", "owner_user_id", "uploaded_by_user_id", "created_by", "author_user_id", "subject_user_id")
+
+# Audit rows name their person differently: ``actor_user_id`` is who acted,
+# and a ``resource_type`` of "user" with ``resource_id`` is who was acted on.
+# Without these a user hold never covered that person's audit trail. Rows
+# written with no barn (and, since #1299, every rider-health audit row)
+# sit under the platform barn, so a barn hold does not cover them
+# either. Rows that name a person only by
+# ``actor_email`` (failed and locked logins) are not matched: see
+# docs/DATA_RETENTION_JOB.md section 3.
+_AUDIT_USER_FIELDS = ("actor_user_id",)
 
 # The only fields the job reads from a candidate row. Content never leaves
 # the collection through this module.
 _CANDIDATE_PROJECTION = {
     "_id": 1, "id": 1, "barn_id": 1, "storage_key": 1,
     **{field: 1 for field in _USER_FIELDS},
+    **{field: 1 for field in _AUDIT_USER_FIELDS},
+    "resource_type": 1, "resource_id": 1,
 }
 
 
@@ -194,8 +249,10 @@ def policy() -> Dict[str, Any]:
         "soft_delete_recovery_days": SOFT_DELETE_RECOVERY_DAYS,
         "deleted_account_purge_days": DELETED_ACCOUNT_PURGE_DAYS,
         "legal_record_retention_days": LEGAL_RECORD_RETENTION_DAYS,
+        "clinical_record_retention_days": CLINICAL_RECORD_RETENTION_DAYS,
         "soft_delete_collections": list(SOFT_DELETE_COLLECTIONS),
         "legal_record_collections": dict(LEGAL_RECORD_COLLECTIONS),
+        "clinical_record_collections": {name: field for name, (field, _) in CLINICAL_RECORD_COLLECTIONS.items()},
         "deleted_account_collections": list(DELETED_ACCOUNT_COLLECTIONS),
         "automation_enabled": automation_enabled(),
         "apply_mode_enabled": apply_mode_enabled(),
@@ -295,6 +352,10 @@ def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any
     user_ids = {row.get(field) for field in _USER_FIELDS if row.get(field)}
     if collection == "users" and row_id:
         user_ids.add(row_id)
+    if collection == "audit_log":
+        user_ids.update(row.get(field) for field in _AUDIT_USER_FIELDS if row.get(field))
+        if row.get("resource_type") == "user" and row.get("resource_id"):
+            user_ids.add(row["resource_id"])
     barn_id = row.get("barn_id")
     for hold in holds:
         if hold.get("status") != HOLD_ACTIVE:
@@ -313,6 +374,46 @@ def hold_for(row: Dict[str, Any], collection: str, holds: Iterable[Dict[str, Any
         if scope.get("barn_id") and barn_id and scope["barn_id"] == barn_id:
             return hold
     return None
+
+
+def hold_clauses(collection: str, holds: Iterable[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Query clauses matching the rows ``hold_for`` holds in ``collection``.
+
+    The same rule as ``hold_for``, written as a query, so the candidate query
+    can leave held rows out (``$nor``) and the report can count them (``$or``)
+    in the database. Without it, held rows came back first in every batch and
+    one hold covering a full batch stopped the collection from ever purging.
+    """
+    clauses: List[Dict[str, Any]] = []
+    for hold in holds:
+        if hold.get("status") != HOLD_ACTIVE:
+            continue
+        scope = hold.get("scope") or {}
+        if scope.get("collection") and scope["collection"] != collection:
+            continue
+        if scope.get("record_id"):
+            clauses.append({"id": scope["record_id"]})
+            continue
+        if scope.get("user_id"):
+            user_id = scope["user_id"]
+            fields = list(_USER_FIELDS)
+            if collection == "users":
+                fields.append("id")
+            if collection == "audit_log":
+                fields.extend(_AUDIT_USER_FIELDS)
+                clauses.append({"resource_type": "user", "resource_id": user_id})
+            clauses.extend({field: user_id} for field in fields)
+            continue
+        if scope.get("barn_id"):
+            clauses.append({"barn_id": scope["barn_id"]})
+    return clauses
+
+
+def _split_by_holds(query: Dict[str, Any], clauses: List[Dict[str, Any]]) -> tuple:
+    """(query for rows no hold covers, query for held rows or None)."""
+    if not clauses:
+        return query, None
+    return {"$and": [query, {"$nor": clauses}]}, {"$and": [query, {"$or": clauses}]}
 
 
 # ---------------------------------------------------------------------------
@@ -344,18 +445,22 @@ async def _purge_collection(
     db, collection: str, query: Dict[str, Any], *, holds: List[Dict[str, Any]],
     apply: bool, limit: int, run_id: str, actor: Optional[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    rows = await db[collection].find(query, _CANDIDATE_PROJECTION).to_list(limit)
+    # Held rows are left out of the batch, so a hold over more rows than the
+    # batch size never stops the rest of the collection from purging. They
+    # are counted, not listed.
+    open_query, held_query = _split_by_holds(query, hold_clauses(collection, holds))
+    rows = await db[collection].find(open_query, _CANDIDATE_PROJECTION).to_list(limit)
+    held = await db[collection].count_documents(held_query) if held_query else 0
     stats = {
-        "candidates": len(rows), "held": 0, "purged": 0,
+        "candidates": len(rows), "held": held, "purged": 0,
         "objects_deleted": 0, "object_failures": 0,
     }
-    held_refs: List[str] = []
     purged_refs: List[str] = []
     for row in rows:
-        hold = hold_for(row, collection, holds)
-        if hold:
+        if hold_for(row, collection, holds):
+            # Second check: the query and hold_for state one rule, so this
+            # should never fire; if it does the row is still kept.
             stats["held"] += 1
-            held_refs.append(_row_ref(row))
             continue
         if not apply:
             stats["purged"] += 1
@@ -380,7 +485,6 @@ async def _purge_collection(
                 "objects_deleted": stats["objects_deleted"],
             },
         )
-    stats["held_record_ids"] = held_refs
     return stats
 
 
@@ -393,16 +497,18 @@ async def _purge_deleted_accounts(
         "deleted_at": {"$lte": cutoff},
         "retention_purged_at": {"$exists": False},
     }
-    users = await db.users.find(query, {"_id": 0, "id": 1, "barn_id": 1, "deleted_at": 1}).to_list(limit)
+    open_query, held_query = _split_by_holds(query, hold_clauses("users", holds))
+    users = await db.users.find(open_query, {"_id": 0, "id": 1, "barn_id": 1, "deleted_at": 1}).to_list(limit)
     stats: Dict[str, Any] = {
-        "candidates": len(users), "held": 0, "purged": 0,
+        "candidates": len(users),
+        "held": await db.users.count_documents(held_query) if held_query else 0,
+        "purged": 0,
         "rows_removed": {name: 0 for name in DELETED_ACCOUNT_COLLECTIONS},
-        "held_user_ids": [], "purged_user_ids": [],
+        "purged_user_ids": [],
     }
     for user in users:
         if hold_for(user, "users", holds):
-            stats["held"] += 1
-            stats["held_user_ids"].append(user["id"])
+            stats["held"] += 1  # second check, as in _purge_collection
             continue
         removed: Dict[str, int] = {}
         for name in DELETED_ACCOUNT_COLLECTIONS:
@@ -434,7 +540,7 @@ async def run_retention_job(
     trigger: str = "admin", actor: Optional[Dict[str, Any]] = None,
     limit: Optional[int] = None,
 ) -> Dict[str, Any]:
-    """One bounded pass over the three retention windows.
+    """One bounded pass over the four retention windows.
 
     ``apply=False`` (the default) reports and writes nothing except the run
     record. ``apply=True`` removes what the report names. Shared by the
@@ -449,11 +555,16 @@ async def run_retention_job(
     soft_cutoff = iso(current - timedelta(days=SOFT_DELETE_RECOVERY_DAYS))
     account_cutoff = iso(current - timedelta(days=DELETED_ACCOUNT_PURGE_DAYS))
     legal_cutoff = iso(current - timedelta(days=LEGAL_RECORD_RETENTION_DAYS))
+    clinical_cutoff = iso(current - timedelta(days=CLINICAL_RECORD_RETENTION_DAYS))
 
     soft: Dict[str, Any] = {"cutoff": soft_cutoff, "collections": {}}
     for name in SOFT_DELETE_COLLECTIONS:
+        query: Dict[str, Any] = {"archived_at": {"$lte": soft_cutoff}}
+        if name in CLINICAL_RECORD_COLLECTIONS:
+            # Clinical rows wait for their own seven-year window below.
+            query = {"$and": [query, {"$nor": [CLINICAL_RECORD_COLLECTIONS[name][1]]}]}
         soft["collections"][name] = await _purge_collection(
-            db, name, {"archived_at": {"$lte": soft_cutoff}},
+            db, name, query,
             holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
         )
 
@@ -469,8 +580,15 @@ async def run_retention_job(
             holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
         )
 
+    clinical: Dict[str, Any] = {"cutoff": clinical_cutoff, "collections": {}}
+    for name, (field, rows) in CLINICAL_RECORD_COLLECTIONS.items():
+        clinical["collections"][name] = await _purge_collection(
+            db, name, {"$and": [{field: {"$lte": clinical_cutoff}}, rows]},
+            holds=holds, apply=apply, limit=per_collection, run_id=run_id, actor=actor,
+        )
+
     totals = {"candidates": 0, "held": 0, "purged": 0, "objects_deleted": 0, "object_failures": 0}
-    for block in (soft, legal):
+    for block in (soft, legal, clinical):
         for stats in block["collections"].values():
             for key in totals:
                 totals[key] += stats.get(key, 0)
@@ -491,6 +609,7 @@ async def run_retention_job(
             "soft_delete_recovery_expired": soft,
             "deleted_accounts": accounts,
             "legal_records_expired": legal,
+            "clinical_records_expired": clinical,
         },
         "totals": totals,
     }

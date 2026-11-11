@@ -5,6 +5,8 @@ export const OWNER_ROLES = ["horse_owner", "parent"];
 // Shared with the existing explicit care route guards. These are navigation
 // eligibility rules; current record access is still decided by the APIs.
 export const OWNER_HORSE_ROLES = ["horse_owner"];
+// A rider who owns a horse has the list too; the server decides which horses are theirs, and the menu shows only then.
+export const OWNER_HORSE_LIST_ROLES = [...OWNER_HORSE_ROLES, "rider"];
 export const CARE_WORKFLOW_ROLES = ["admin", "barn_owner", "barn_manager", "trainer", "groom", "working_student"];
 // Marketplace-only roles — these accounts are self-signup. They get a session
 // but no privileged scope; `role_status` (`active` | `pending_review`) gates
@@ -25,13 +27,22 @@ export const ROLE_GROUPS = {
   financial: ADMIN_ROLES,
   training: STAFF_ROLES,
   communication: STAFF_ROLES,
+  // Forms and signatures are management's work, so a facility owner's too. Its own group: `communication` opens more.
+  documents: [...STAFF_ROLES, "barn_owner"],
   operations: STAFF_ROLES,
   locationShare: [...STAFF_ROLES, ...OWNER_ROLES],
   // FF-18-R009: the facility board is also the barn owner's own.
   locationBoard: [...STAFF_ROLES, ...OWNER_ROLES, "barn_owner"],
   // FF-19-R009: so is the arena schedule (GET /arena-schedule-share already serves barn owners).
   arenaSchedule: [...STAFF_ROLES, ...OWNER_ROLES, "barn_owner"],
+  // FF-25-R009: the barn's equipment is the barn owner's too (every API the page reads already admits them).
+  equipment: [...STAFF_ROLES, "barn_owner"],
   stallMap: [...STAFF_ROLES, "barn_owner"],
+  // C72 turnout requests: barn management, trainers and the owner side (a minor owner may hold the rider role);
+  // the server decides what each person sees and decides.
+  turnoutRequests: ["admin", "barn_owner", "barn_manager", "trainer", ...OWNER_ROLES, "rider"],
+  // C72 slice c: trainers and the people they invite (owners and guardians).
+  trainerConnections: ["trainer", ...OWNER_ROLES],
   reporting: ["admin", "barn_manager", "trainer"],
   integrations: ADMIN_ROLES,
   ownerPortal: ["admin", "barn_manager", "trainer", ...OWNER_ROLES],
@@ -100,9 +111,11 @@ export const ADMIN_SECTION_CAPS = {
   dashboard:     ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
   users:         ["super_admin", "platform_admin", "support_admin", "read_only_auditor"],
   platform_roles: ["super_admin", "read_only_auditor"],
+  emergency_access: ["super_admin"],
   facilities:    ["super_admin", "platform_admin", "support_admin"],
   horses:        ["super_admin", "platform_admin", "support_admin"],
   approvals:     ["super_admin", "platform_admin"],
+  credentials:   ["super_admin", "platform_admin", "support_admin"],
   subscriptions: ["super_admin", "platform_admin", "support_admin", "billing_admin", "read_only_auditor"],
   billing:       ["super_admin", "platform_admin", "billing_admin", "read_only_auditor"],
   permissions:   ["super_admin", "platform_admin"],
@@ -131,3 +144,15 @@ export const ADMIN_REPORTS_CSV_ROLES = [
 
 export const canExportAdminReports = (user) =>
   ADMIN_REPORTS_CSV_ROLES.includes(getPlatformRole(user));
+
+// The server's capability table (backend core/permissions.py CAPABILITIES) for actions the UI offers; a backend test
+// keeps each entry equal to the server's. A capability delegated to the user counts, as it does on the server.
+export const CAPABILITY_ROLES = {
+  "incident:escalate": STAFF_ROLES,
+  "incident:evidence": STAFF_ROLES,
+  "incident:resolve": ["admin", "barn_manager", "trainer"],
+  "care:acknowledge_miss": ["admin", "barn_owner", "barn_manager", "trainer"],
+  "stall_rest:manage": ["admin", "barn_owner", "barn_manager", "trainer"],
+};
+export const can = (user, capability) => Boolean(user && ((CAPABILITY_ROLES[capability] || []).includes(user.role)
+  || (Array.isArray(user.delegated_capabilities) && user.delegated_capabilities.includes(capability))));

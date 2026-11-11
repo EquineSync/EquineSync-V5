@@ -168,28 +168,22 @@ async def require_grant(db, user: Dict[str, Any], barn_id: Optional[str]) -> Dic
 
 async def _barn_management_ids(db, barn_id: str) -> List[str]:
     from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
-    ids = set()
+    from core.barn_members import member_ids
+    ids = set(await member_ids(db, barn_id, MANAGEMENT_ROLES))
     barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "owner_user_id": 1})
     if (barn or {}).get("owner_user_id"):
         ids.add(barn["owner_user_id"])
-    for row in await db.users.find({"barn_id": barn_id, "role": {"$in": list(MANAGEMENT_ROLES)}},
-                                   {"_id": 0, "id": 1}).to_list(50):
-        ids.add(row["id"])
-    for row in await db.account_memberships.find(
-            {"barn_id": barn_id, "membership_status": "active", "role": {"$in": list(MANAGEMENT_ROLES)}},
-            {"_id": 0, "user_id": 1}).to_list(50):
-        if row.get("user_id"):
-            ids.add(row["user_id"])
     people = await db.users.find({"id": {"$in": sorted(ids)}}, PRINCIPAL_STATUS_PROJECTION).to_list(len(ids) or 1)
     return sorted(p["id"] for p in people if principal_is_current(p))
 
 
-async def _store_notice(db, grant_id: str, uid: str, summary: str, now: str) -> None:
-    await db.notifications.update_one(
+async def _store_notice(db, grant_id: str, uid: str, summary: str, now: str, barn_id: str = None) -> None:
+    from core import in_app_notices  # C47: the one in-app notice writer (call time)
+    await in_app_notices.update_one(db, 
         {"event_id": grant_id, "event_type": "break_glass_used", "user_id": uid},
         {"$setOnInsert": {
             "id": str(uuid.uuid4()), "user_id": uid, "event_id": grant_id, "event_type": "break_glass_used",
-            "category": "break_glass", "title": "Emergency access to your barn's records", "summary": summary,
+            **({"barn_id": barn_id} if barn_id else {}), "category": "break_glass", "title": "Emergency access to your barn's records", "summary": summary,
             "task_id": None, "subject_horse_ids": [], "occurred_at": now, "read_at": None, "created_at": now,
         }}, upsert=True)
 
@@ -217,7 +211,7 @@ async def _notify_barn(db, row: Dict[str, Any]) -> int:
                    f"on {opened} UTC for up to one hour, read-only. Reason given: {row.get('reason')}")
         now = iso(now_utc())
         for uid in recipients:
-            await _store_notice(db, row["id"], uid, summary, now)
+            await _store_notice(db, row["id"], uid, summary, now, row.get("barn_id"))
     except Exception:
         # Release the claim so the next pass retries straight away.
         await db[COLLECTION].update_one({"id": row["id"]}, {"$set": {"notice_claimed_at": None}})
@@ -301,7 +295,8 @@ async def flag_overdue_reviews(db) -> int:
             continue
         now = iso(now_utc())
         for admin in await db.users.find({"platform_role": OPERATOR_ROLE}, {"_id": 0, "id": 1}).to_list(10):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()), "user_id": admin["id"], "event_id": row["id"],
                 "event_type": "break_glass_review_overdue", "category": "break_glass",
                 "title": "An emergency access review is overdue",

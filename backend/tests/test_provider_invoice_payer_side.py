@@ -182,6 +182,31 @@ def test_a_barn_payer_is_told_through_its_current_billing_staff(monkeypatch):
     run(case, monkeypatch)
 
 
+def test_a_billing_person_who_moved_barns_is_not_told_about_the_old_barns_invoice(monkeypatch):
+    """Facilities' 4 Nov assessment: a corrected row (barn_id NEW, stale account_id OLD) kept a moved billing person in
+    OLD's recipients; a closed account or a suspended role was told too. core/barn_members decides now."""
+    async def case(c, db, actors, actor, sessions):
+        await db.users.insert_many([
+            {"id": "home-mgr", "barn_id": "barn", "role": "barn_manager", "account_status": "active"},
+            {"id": "moved-mgr", "barn_id": "elsewhere", "role": "barn_manager", "account_status": "active"},
+            {"id": "closed-mgr", "barn_id": "barn", "role": "barn_manager", "account_status": "closed"},
+            {"id": "paused-mgr", "barn_id": "elsewhere", "role": "barn_manager", "account_status": "active"},
+        ])
+        await db.account_memberships.insert_many([
+            {"id": "m-moved", "user_id": "moved-mgr", "barn_id": "newbarn", "account_id": "barn",
+             "account_type": "facility", "role": "barn_manager", "membership_status": "active"},
+            {"id": "m-paused", "user_id": "paused-mgr", "barn_id": "barn", "account_type": "facility",
+             "role": "barn_manager", "role_status": "suspended", "membership_status": "active"},
+        ])
+        monkeypatch.setattr(ppd, "current_basis", AsyncMock(return_value={
+            "basis": "designated", "payer_kind": "facility", "payer_id": "barn", "payer_name": "Barn",
+            "payer_designation_id": "d", "payer_designation_version": 1}))
+        inv = await issue(c, actors, actor)
+        told = {n["user_id"] async for n in db.notifications.find({"event_id": inv["id"]})}
+        assert told == {"home-mgr"}
+    run(case, monkeypatch)
+
+
 def test_a_returned_transfer_reaches_who_paid_and_who_pays_now(monkeypatch):
     async def case(c, db, actors, actor, sessions):
         monkeypatch.delenv("STRIPE_PROVIDER_WEBHOOK_SECRET", raising=False)

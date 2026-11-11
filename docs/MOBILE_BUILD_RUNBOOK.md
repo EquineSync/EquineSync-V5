@@ -10,7 +10,7 @@ Secrets never enter the repository or this document. The vault policy (FD-OPS-03
 
 | Need | How |
 | --- | --- |
-| Xcode 16 or later with the iOS simulator runtime | Mac App Store, then `xcodebuild -version` and `xcrun simctl list runtimes` |
+| Xcode 26 with the iOS and watchOS platforms (dictation needs the iOS 26 SDK; the embedded Apple Watch app needs watchOS) | Mac App Store, then `xcodebuild -downloadPlatform watchOS` if it's missing; check with `xcodebuild -version` and `xcrun simctl list runtimes` |
 | Apple Developer Program team on this Mac | Xcode › Settings › Accounts, signed in with the founder's Apple ID |
 | Android Studio with SDK Platform 36 and build tools, and a JDK 21 | `java -version` prints 21 (Capacitor 8's Android library compiles for Java 21; a 17 JDK fails with "invalid source release: 21"); `ANDROID_HOME` set |
 | Node 22 | `node -v`; use `nvm use 22` if needed. The Capacitor CLI (`cap sync`) refuses Node below 22; the web CI jobs still run on 20 |
@@ -47,9 +47,11 @@ npx cap sync android
 ```bash
 cd frontend
 xcodebuild -project ios/App/App.xcodeproj -scheme App -configuration Debug \
-  -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' \
+  -destination 'generic/platform=iOS Simulator' \
   CODE_SIGNING_ALLOWED=NO build
 ```
+
+Don't add `-sdk iphonesimulator` (or `-sdk iphoneos` to an archive). Since 2 Nov 2026 the iPhone app embeds the Apple Watch app (FF-48-R004), and `-sdk` forces every target onto the iOS SDK, so the watch's icon catalog fails with "did not have any applicable content". The `-destination` picks the right SDK for each target. For a release archive use `-destination 'generic/platform=iOS'`.
 
 Leave DerivedData at its default location: the RF16 report looks for `~/Library/Developer/Xcode/DerivedData/App-*/Build/Products/Debug-iphonesimulator/App.app`.
 
@@ -91,6 +93,38 @@ For a physical iPhone or iPad the first run needs a development signing team: op
 Walk the pilot surfaces on each device class (phone, tablet, Android) and record findings as tickets per `docs/PILOT_SUPPORT_RUNBOOK.md`. Screenshots for the BN2 mobile matrix and the store listings are taken here; keep them redacted per `docs/PILOT_EVIDENCE_PRIVACY_PROTOCOL.md` (test accounts only).
 
 ## 7. TestFlight
+
+**Since 2 Nov 2026 the usual route is GitHub** (founder decision): Actions › **iOS TestFlight** › Run workflow, on `main`. An archive needs about 11 GB free, more than the founder's Mac can spare. The workflow (`.github/workflows/ios-testflight.yml`) runs on a macOS runner with Xcode 26.3. It builds the web bundle for the server you pick (staging or production), syncs the iOS shell, and archives with automatic signing through the App Store Connect API key. The upload step signs with Apple's cloud-managed distribution certificate. The archive step uses Xcode's development signing, which on a fresh runner creates a development certificate each run ("Created via API" in Certificates) and needs development profiles for the iPhone and watch apps. Since 3 Nov 2026 a late step revokes that certificate again, found by serial number among the certificates whose private key is in the runner's keychain (`.github/scripts/revoke_run_dev_cert.py`, standard library and the runner's openssl, nothing downloaded), so they don't pile up. It never touches any other certificate, and a revoke that fails, or a successful archive after which no such certificate is found, only adds a warning to the run. If a run shows that warning, revoke the leftover "Created via API" development certificate in the developer portal by hand. The two made by the first runs on 3 Nov predate this step and are revoked by hand the same way. If the archive can't get a watch development profile, the follow-up is to sign the archive with one stored certificate instead. **Run it with upload off first** after any signing change. It then checks the archive (the watch app is embedded, both apps carry the build number you gave, the bundle points at the chosen server) and uploads only when **upload** is ticked.
+
+- **Build number:** higher than the last upload of the same version. Read it in App Store Connect › TestFlight. The workflow sets it for the iPhone and watch apps together, so don't edit the project for it.
+- **Launch wave (`launch_wave`):** off by default. On, the web bundle is built with the mascot's two switches set to `true` (see the workflow's Web build step), so this build shows the once-a-day launch wave and the mascot's badge on its two approved cards, the empty-barn card and the setup-complete panel, as production web already does. The phone app bundles the web build, so this is chosen per build; the web never shows the wave.
+- **Protected environment `testflight`**, set up once, **in this order, before the workflow is first run**. A dispatch before setup would create the environment with no rules.
+  1. Settings › Environments › New environment `testflight`.
+  2. Deployment branches: selected branches, `main` only.
+  3. Required reviewers: the founder. Leave **Prevent self-review** off: the founder's account both starts and approves runs, so with it on nobody could approve.
+  4. Turn off **Allow administrators to bypass**. The founder's account is an admin, and agent sessions use the same GitHub login.
+  5. Add the four secrets below as **environment secrets** of `testflight`.
+  6. Confirm that no repository or organization secret has these names or holds these values. GitHub never shows secret values, so check the names; the founder confirms nothing else holds them. A copy there could be read by any workflow outside the environment.
+
+  **Who does what (founder decision, 2 Nov 2026).** At the founder's request, Cowork may do steps 1–4 and 6 in the founder's signed-in browser, start runs, and type each secret's *name* in step 5. **The founder pastes every secret value and approves every run in person.** GitHub's secret Value box shows a pasted value in plain text, so after typing a name Cowork hands the browser to the founder, who pastes and clicks **Add secret**; Cowork takes no screenshot and does nothing in the browser until the founder says the secret is saved. No agent session pastes, reads or prints a secret value, or approves or rejects a run. No agent session changes the environment's rules unless the founder asks. Agent sessions share the founder's admin GitHub login, so these rules hold only by that discipline: the founder checks the saved rules after setup. While they hold, only jobs on `main` that the founder approves can read the secrets.
+- **The environment secrets** (never printed):
+  - `ASC_API_KEY_ID`: the Admin App Store Connect key's id. In 1Password it's `APPLE_ASC_API_KEY_ID` in the Employee vault.
+  - `ASC_API_ISSUER_ID`: the issuer id. In 1Password it's `APPLE_ASC_API_ISSUER_ID` in EquineSync Development.
+  - `ASC_API_KEY_P8_B64`: that key's `.p8` file, base64. In 1Password it's the document `APPLE_ASC_API_KEY_P8` in the Employee vault.
+  - `IOS_GOOGLE_SERVICE_INFO_PLIST_B64`: `frontend/ios/App/App/GoogleService-Info.plist` from the founder's Mac, base64.
+
+  To paste a value without it appearing in a terminal, the founder runs these from the main checkout (`~/EquineSync-V5`; the Firebase config is gitignored and isn't in worktrees), pastes into the secret's Value box, then copies something harmless before handing the browser back:
+
+  ```bash
+  op read "op://Employee/APPLE_ASC_API_KEY_ID/credential" | tr -d '\n' | pbcopy
+  op read "op://EquineSync Development/APPLE_ASC_API_ISSUER_ID/credential" | tr -d '\n' | pbcopy
+  op document get APPLE_ASC_API_KEY_P8 --vault Employee | base64 | tr -d '\n' | pbcopy
+  base64 -i frontend/ios/App/App/GoogleService-Info.plist | tr -d '\n' | pbcopy
+  ```
+- **What happens to the private files:** the workflow writes the key and the Firebase config to the runner, uses them, and deletes them in its last step even if a step fails. Runners are discarded after each job.
+- **Cost:** macOS runner minutes are billed at a multiple of Linux minutes, and one run takes about 20–30 minutes.
+
+The local route below still works on a Mac with enough disk.
 
 1. Create the App Store Connect record for `com.equinesync.app` once (Cowork workstream A). Bump `MARKETING_VERSION` and `CURRENT_PROJECT_VERSION` in the Xcode project for every upload.
 2. Archive and export with the App Store Connect API key from the vault (never the Apple ID password):

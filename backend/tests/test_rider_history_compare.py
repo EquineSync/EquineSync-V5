@@ -55,11 +55,11 @@ def db(isolated_app_database, monkeypatch):
     d.guardian_links.insert_one({"id": "gl", "barn_id": BARN, "guardian_user_id": "guardian_rh", "student_profile_id": "s_minor",
                                  "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
     d.training_events.insert_many([
-        {"id": "ev_dressage", "barn_id": BARN, "status": "closed", "title": "Autumn Dressage", "discipline": "Dressage",
+        {"id": "ev_dressage", "create_request_id": "ev_dressage", "barn_id": BARN, "status": "closed", "title": "Autumn Dressage", "discipline": "Dressage",
          "start_date": "2026-09-10", "divisions": [{"id": "d1", "name": "Training Level"}]},
-        {"id": "ev_jump", "barn_id": BARN, "status": "closed", "title": "Fall Jumpers", "discipline": "Show jumping",
+        {"id": "ev_jump", "create_request_id": "ev_jump", "barn_id": BARN, "status": "closed", "title": "Fall Jumpers", "discipline": "Show jumping",
          "start_date": "2026-09-20", "divisions": [{"id": "d1", "name": "0.9 m"}]},
-        {"id": "ev_draft", "barn_id": BARN, "status": "draft", "title": "Draft", "discipline": "Dressage", "start_date": "2026-09-30"}])
+        {"id": "ev_draft", "create_request_id": "ev_draft", "barn_id": BARN, "status": "draft", "title": "Draft", "discipline": "Dressage", "start_date": "2026-09-30"}])
     d.training_event_results.insert_many([
         result("res_d1", "ev_dressage", score=68.5, placing=2, class_size=9),
         result("res_d2", "ev_dressage", score=None, placing=4, class_size=7),
@@ -192,7 +192,7 @@ def test_a_trainer_sees_only_ratings_from_lessons_they_taught(client, db):
 
 
 def test_pieces_of_different_kinds_never_share_a_group(client, db):
-    db.training_events.insert_one({"id": "ev_none", "barn_id": BARN, "status": "closed", "title": "Clinic", "start_date": "2026-09-25"})
+    db.training_events.insert_one({"id": "ev_none", "create_request_id": "ev_none", "barn_id": BARN, "status": "closed", "title": "Clinic", "start_date": "2026-09-25"})
     db.training_event_results.insert_one(result("res_none", "ev_none", score=7.0))
     view = ok(compare(client, ["lesson:l_done", "practice_report:pr1", "event_result:res_none"]))
     assert [(g["discipline"], g["kind"]) for g in view["groups"]] == [
@@ -226,7 +226,7 @@ def test_cancelled_deleted_archived_and_foreign_rows_never_appear(client, db):
         {"id": "l_cancel", "barn_id": BARN, "rider_id": "r_adult", "start_time": "2026-10-07T15:00:00+00:00", "completed": True, "cancelled": True},
         {"id": "l_deleted", "barn_id": BARN, "rider_id": "r_adult", "start_time": "2026-10-08T15:00:00+00:00", "completed": True,
          "deleted_at": "2026-10-09"}])
-    db.training_events.insert_one({"id": "ev_arch", "barn_id": BARN, "status": "closed", "discipline": "Dressage", "start_date": "2026-09-01",
+    db.training_events.insert_one({"id": "ev_arch", "create_request_id": "ev_arch", "barn_id": BARN, "status": "closed", "discipline": "Dressage", "start_date": "2026-09-01",
                                    "archived_at": "2026-10-01"})
     db.training_event_results.insert_many([result("res_arch", "ev_arch", score=1.0),
                                            {**result("res_foreign", "ev_dressage", score=2.0), "barn_id": "barn_rh_other"},

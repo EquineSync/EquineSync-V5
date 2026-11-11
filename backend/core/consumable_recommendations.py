@@ -115,7 +115,7 @@ async def _advisor(db, user: Dict[str, Any], horse_id: Any) -> str:
     from core import barn_scope
     if _tr()._role(user) == "trainer":
         from core import community_help as ch
-        if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, user.get("id")):
+        if horse_id in await ch.trainer_roster_horse_ids(db, barn_id, user.get("id"), "recommend"):
             return barn_id
     elif barn_scope.is_barn_management(user):
         return barn_id
@@ -469,9 +469,9 @@ async def _owned_horse(db, user: Dict[str, Any], horse_id: Any) -> Optional[Dict
         return None
     if not isinstance(horse_id, str) or not horse_id.strip():
         raise HTTPException(422, "horse_id is a horse id or null.")
-    from core.horse_documents import owner_user_ids
+    from core.horse_ledger_grants import owns_in_own_right
     horse = await db.horses.find_one({"id": horse_id, "archived_at": {"$exists": False}}, {"_id": 0})
-    if not horse or user.get("id") not in owner_user_ids(horse):
+    if not horse or not await owns_in_own_right(db, user, horse):
         raise HTTPException(422, "A recurring order can name only a horse you own.")
     return {"id": horse["id"], "name": horse.get("name")}
 

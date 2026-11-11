@@ -766,6 +766,8 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/operations/{operation_id}/reconcile": ("op_p01d_reconcile", {}),
     "/api/admin/subscriptions/email-pass": (None, {}),
     "/api/admin/care-reminders/run": (None, {}),
+    "/api/admin/digest/run-now": (None, {}),
+    "/api/admin/weekly-recap/run-now": (None, {}),
     "/api/admin/billing/kyc/reminders/run": (None, {}),
     "/api/admin/provider-invoices/run": (None, {}),
     "/api/admin/tenant-reset": (None, {"confirm": "RESET"}),
@@ -777,7 +779,6 @@ _INVENTORY_REQUESTS = {
     "/api/admin/portal/users/{user_id}/reactivate": ("TARGET", {}),
     "/api/admin/portal/facilities/{barn_id}/disable": ("barn_p01d", {"reason_category": "other", "reason_details": "p01d"}),
     "/api/admin/portal/facilities/{barn_id}/reenable": ("barn_p01d", {}),
-    "/api/admin/users/{user_id}/grant-facility-access": ("TARGET", {"create_new_barn": False}),
     "/api/admin/review-queue/{user_id}/approve": ("TARGET", {}),
     "/api/admin/review-queue/{user_id}/reject": ("TARGET", {"reason": "p01d"}),
     "/api/admin/provider-credentials/{credential_id}/decision": ("cred_p01d", {"action": "reject", "expected_revision": 0, "reason": "p01d"}),
@@ -789,6 +790,8 @@ _INVENTORY_REQUESTS = {
     "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override": ("provider/TARGET", {"action": "hold", "reason": "p01d hold"}),
     "/api/admin/billing/resync": (None, {"kind": "subscription", "stripe_id": "sub_p01d"}),
     "/api/admin/billing/subscriptions/{subscription_id}/resync": ("sub_p01d", {}),
+    "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync": ("provider/TARGET", {"reason": "p01d resync"}),
+    "/api/admin/billing/barn-credit/applications/{entry_id}/give-back": ("bce_p01d", {"reason": "p01d give back", "evidence_reference": "p01d-ref"}),
     "/api/admin/billing/trainer-package-purchases/{purchase_id}/resync": ("tpp_p01d", {}),
     "/api/admin/billing/payouts/backfill": (None, {"account_id": "acct_p01d_123456"}),
     "/api/seed": (None, {"confirm": "SEED"}),
@@ -882,7 +885,7 @@ def test_pd19_the_whole_step_up_inventory_refuses_a_stale_step_up_with_zero_effe
     assert r.status_code == 200, r.text
     assert db.users.find_one({"id": target})["account_status"] == "active"
     # The whole inventory is what the packet says it is.
-    assert len(ps.STEP_UP_ACTIONS) == 44 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
+    assert len(ps.STEP_UP_ACTIONS) == 47 and len(ps.STEP_UP_ON_APPLY_ACTIONS) == 2
 
 
 # ---------------------------------------------------------------------------

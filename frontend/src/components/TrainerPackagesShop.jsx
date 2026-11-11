@@ -13,9 +13,12 @@ import { toast } from "sonner";
 import { api } from "../lib/api";
 import { Card, StatusPill } from "./Primitives";
 import { describeTerms, purchaseExpiry } from "../lib/packageExpiry";
+import { CreditWalletList, useCreditWallets } from "./AccountCreditWallets";
 
 const money = (v) => `$${Number(v || 0).toFixed(2)}`;
 const PURCHASE_TONE = { active: "success", pending: "warning", depleted: "neutral", refunded: "neutral", void: "neutral" };
+
+const expiry = (purchase) => purchaseExpiry(purchase, undefined, purchase.barn_timezone); // it is a cutoff against lesson times, so it reads on the barn's clock
 
 export default function TrainerPackagesShop({ className = "" }) {
   const [packages, setPackages] = useState(null);
@@ -30,6 +33,8 @@ export default function TrainerPackagesShop({ className = "" }) {
   const [rails, setRails] = useState([{ rail: "card", label: "Card", discount_bps: 0 }]);
   const [choosing, setChoosing] = useState(null);
   const [rail, setRail] = useState("card");
+  // FF-14-R006: account credit held with trainers (only while the API offers it).
+  const wallets = useCreditWallets("/trainer-credit-wallets");
 
   const load = useCallback(() => {
     api.get("/trainer-packages").then((r) => setPackages(r.data)).catch(() => setPackages([]));
@@ -75,12 +80,12 @@ export default function TrainerPackagesShop({ className = "" }) {
       <div className="flex items-center justify-between gap-3 mb-4 flex-wrap">
         <div>
           <h2 className="font-display text-2xl">Lesson packages</h2>
-          <p className="text-[12.5px] text-equine-platinum/60 mt-1">
+          <p className="text-[12.5px] text-equine-inkMuted mt-1">
             Buy a block of lesson credits from a trainer in your barn. One credit is used each time a lesson is completed for the rider.
           </p>
         </div>
         {riders.length > 0 && (
-          <label className="text-[12px] text-equine-platinum/60">
+          <label className="text-[12px] text-equine-inkMuted">
             For rider
             <select value={riderId} onChange={(e) => setRiderId(e.target.value)} className="block mt-1 bg-equine-soft border border-equine-graphite/60 rounded-lg px-3 py-2 text-equine-ivory text-[13px] min-h-[40px]" data-testid="trainer-package-rider">
               <option value="">Choose…</option>
@@ -91,13 +96,13 @@ export default function TrainerPackagesShop({ className = "" }) {
       </div>
 
       {riders.length === 0 && (
-        <div className="mb-4 text-[12.5px] text-equine-platinum/70" data-testid="trainer-package-no-riders">
+        <div className="mb-4 text-[12.5px] text-equine-inkMuted" data-testid="trainer-package-no-riders">
           No rider is linked to your account yet. Ask the barn to link you to your rider, or to your child through a guardian link, and they will appear here.
         </div>
       )}
 
       {notice && (
-        <div className="mb-4 rounded-lg border border-equine-amber/40 bg-equine-amber/10 px-3 py-2.5 text-[12.5px] text-equine-platinum/85" role="status" data-testid="trainer-package-notice">
+        <div className="mb-4 rounded-lg border border-equine-amber/40 bg-equine-amber/10 px-3 py-2.5 text-[12.5px] text-equine-inkMuted" role="status" data-testid="trainer-package-notice">
           {notice}
         </div>
       )}
@@ -108,9 +113,9 @@ export default function TrainerPackagesShop({ className = "" }) {
             <div key={p.id} className="py-3 hairline flex flex-wrap items-start justify-between gap-3" data-testid={`shop-package-${p.id}`}>
               <div>
                 <div className="text-equine-ivory text-[15px]">{p.name}</div>
-                <div className="text-[12px] text-equine-platinum/55 mt-0.5">{p.trainer_name || "Trainer"} · {p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
-                {p.description && <div className="text-[12.5px] text-equine-platinum/65 mt-1">{p.description}</div>}
-                {describeTerms(p.credit_expiry) && <div className="text-[12.5px] text-equine-platinum/80 mt-1" data-testid={`shop-package-terms-${p.id}`}>{describeTerms(p.credit_expiry)}</div>}
+                <div className="text-[12px] text-equine-inkMuted mt-0.5">{p.trainer_name || "Trainer"} · {p.lesson_credits} lesson credit{p.lesson_credits === 1 ? "" : "s"}</div>
+                {p.description && <div className="text-[12.5px] text-equine-inkMuted mt-1">{p.description}</div>}
+                {describeTerms(p.credit_expiry) && <div className="text-[12.5px] text-equine-inkMuted mt-1" data-testid={`shop-package-terms-${p.id}`}>{describeTerms(p.credit_expiry)}</div>}
               </div>
               <div className="text-right shrink-0">
                 <div className="font-display text-xl text-equine-ivory mb-1">{money(p.price)}</div>
@@ -132,11 +137,11 @@ export default function TrainerPackagesShop({ className = "" }) {
           <div className="space-y-2">
             {purchases.map((s) => (
               <div key={s.id} className="py-2 hairline flex flex-wrap items-center justify-between gap-3 text-[13px]" data-testid={`shop-purchase-${s.id}`}>
-                <div className="text-equine-silver/85">{s.package_name} <span className="text-equine-platinum/55">· {money(s.price)}</span>
-                  {purchaseExpiry(s) && <div className={`text-[12px] mt-0.5 ${purchaseExpiry(s).expired ? "text-equine-amber" : "text-equine-platinum/55"}`} data-testid={`shop-purchase-expiry-${s.id}`}>{purchaseExpiry(s).text}</div>}
+                <div className="text-equine-ink">{s.package_name} <span className="text-equine-inkMuted">· {money(s.price)}</span>
+                  {expiry(s) && <div className={`text-[12px] mt-0.5 ${expiry(s).expired ? "text-equine-clay" : "text-equine-inkMuted"}`} data-testid={`shop-purchase-expiry-${s.id}`}>{expiry(s).text}</div>}
                 </div>
                 <div className="flex items-center gap-2">
-                  <span className="text-equine-platinum/65">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
+                  <span className="text-equine-inkMuted">{s.lesson_credits_remaining ?? 0}/{s.lesson_credits_total ?? 0} credits left</span>
                   <StatusPill tone={PURCHASE_TONE[s.status] || "neutral"}>{purchaseLabel(s)}</StatusPill>
                 </div>
               </div>
@@ -144,6 +149,7 @@ export default function TrainerPackagesShop({ className = "" }) {
           </div>
         </div>
       )}
+      <CreditWalletList title="Your account credit with trainers" wallets={wallets.wallets} nameKey="trainer_name" fallbackName="Trainer" testId="shop-credit-wallets" />
     </Card>
   );
 }
@@ -167,13 +173,13 @@ function RailChooser({ pkg, bankTransfer, rail, setRail, busy, onConfirm }) {
         <span className="flex items-center justify-between gap-3 text-[13.5px] text-equine-ivory">
           <span>{label}</span><span className="font-display">{cents(amount)}</span>
         </span>
-        {note && <span className="block text-[12px] text-equine-platinum/60 mt-0.5">{note}</span>}
+        {note && <span className="block text-[12px] text-equine-inkMuted mt-0.5">{note}</span>}
       </span>
     </label>
   );
   return (
     <div className="basis-full mt-3 space-y-2" data-testid={`shop-rail-chooser-${pkg.id}`}>
-      <div className="text-[12.5px] text-equine-platinum/70">How would you like to pay?</div>
+      <div className="text-[12.5px] text-equine-inkMuted">How would you like to pay?</div>
       {option("card", "Card", priceCents, "Lesson credits are available right away.", `shop-rail-card-${pkg.id}`)}
       {option(
         "bank_transfer",

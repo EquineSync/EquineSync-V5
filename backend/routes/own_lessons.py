@@ -1,7 +1,23 @@
-"""Read-only participant/guardian lesson workspace; no staff editing authority."""
+"""Participant/guardian lesson workspace; no staff editing authority. The one write is a family's own cancel (FF-15-R008)."""
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import BaseModel
+from core import barn_clock, lesson_client_cancel, training_features
 from core.own_lessons import workspace
 from core.lesson_preparation import preparation
+from core.tenancy import resolve_barn_id
+
+
+async def _may_ask(db, user, riders) -> bool:
+    """Whether this page should offer Find a lesson time: the environment has lesson requests, and this person may ask
+    for at least one of these riders (a minor's own login may not, nor anyone whose age is unknown; the server decides)."""
+    if not training_features.enabled(training_features.LESSONS):
+        return False
+    from core.lesson_booking_requests import riders_they_may_ask_for
+    return bool(await riders_they_may_ask_for(db, user, [rider['id'] for rider in riders]))
+
+
+class FamilyCancelIn(BaseModel):
+    request_id: str
 
 
 def build_router(*, db, get_current_user):
@@ -11,7 +27,19 @@ def build_router(*, db, get_current_user):
     async def own_lessons(response: Response, user=Depends(get_current_user)):
         response.headers['Cache-Control'] = 'no-store'
         response.headers['Vary'] = 'Authorization, X-Active-Barn'
-        return await workspace(db, user)
+        view = await workspace(db, user)
+        zone = await barn_clock.barn_zone(db, resolve_barn_id(user))  # a lesson happens at the barn: its time reads on the barn's clock
+        return {**view, 'barn_timezone': getattr(zone, 'key', None),
+                'lesson_requests_available': await _may_ask(db, user, view['riders']),
+                'practice_available': training_features.enabled(training_features.PRACTICE),
+                **({'cancellable_rider_ids': await lesson_client_cancel.cancellable_rider_ids(db, user, [rider['id'] for rider in view['riders']])}
+                   if lesson_client_cancel.available() else {})}
+
+    @router.post('/my-lessons/{lesson_id}/cancel')
+    async def cancel_my_lesson(lesson_id: str, body: FamilyCancelIn, request: Request, user=Depends(get_current_user)):
+        if not lesson_client_cancel.available():
+            raise HTTPException(404, 'Not found')
+        return await lesson_client_cancel.cancel(db, user, lesson_id, body, request)
 
     @router.get('/my-lessons/{lesson_id}/preparation')
     async def lesson_preparation(lesson_id: str, request: Request, response: Response, user=Depends(get_current_user)):

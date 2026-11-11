@@ -112,7 +112,9 @@ def test_switching_it_on_mounts_every_route_behind_the_facility_gate():
     assert [(m, p) for m, p, _ in rows] == [
         ("GET", "/api/care-help/requests"), ("GET", "/api/care-help/settings"),
         ("POST", "/api/care-help/contacts"), ("POST", "/api/care-help/requests"),
-        ("POST", "/api/care-help/requests/{request_id}/acknowledge"), ("PUT", "/api/care-help/settings")]
+        ("POST", "/api/care-help/requests/{request_id}/acknowledge"),
+        ("POST", "/api/care-help/requests/{request_id}/close"),
+        ("POST", "/api/care-help/requests/{request_id}/take"), ("PUT", "/api/care-help/settings")]
     assert all(gated for _, _, gated in rows)
 
 

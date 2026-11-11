@@ -23,7 +23,7 @@ from typing import Any, Dict, List
 
 from core import ai_features
 
-OBSERVED_INVENTORY_SOURCES = frozenset({"photo_inventory", "invoice", "service_invoice"})
+OBSERVED_INVENTORY_SOURCES = frozenset({"photo_inventory", "invoice", "service_invoice", "barn_walk"})
 
 
 def enabled() -> bool:

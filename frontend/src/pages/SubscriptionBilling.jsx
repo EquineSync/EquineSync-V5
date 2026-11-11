@@ -276,7 +276,7 @@ function SubscriptionBillingWorkspace() {
   const manualAccessNote = (
     <div
       data-testid="subscription-manual-access-note"
-      className="text-[11.5px] text-equine-inkSoft text-right max-w-[220px] leading-relaxed"
+      className="text-[11.5px] text-equine-inkMuted text-right max-w-[220px] leading-relaxed"
     >
       <div className="text-equine-ink font-medium">Pilot/free access is managed by EquineSync.</div>
       <div>Pilot/free access is founder-managed and does not require Stripe payment setup.</div>
@@ -320,14 +320,14 @@ function SubscriptionBillingWorkspace() {
         </Card>
       )}
 
-      <BusinessReadinessPanel title="Plan Fit & Billing Proof" testid="subscription-business-readiness" />
+      <BusinessReadinessPanel title="Plan and billing status" testid="subscription-business-readiness" />
 
       {/* RESUME CTA — primary placement when the subscription is canceled,
           past_due, unpaid, or incomplete_expired. Soft-warn, not blocking. */}
       {isResumable && (
         <Card
           hover={false}
-          className="mb-6 border-equine-clay/40 bg-equine-clay/8"
+          className="mb-6 border-equine-clay/40 bg-none bg-equine-clay/10"
           data-testid="subscription-resume-card"
         >
           <div className="flex items-start gap-4 flex-wrap">
@@ -346,7 +346,7 @@ function SubscriptionBillingWorkspace() {
             </div>
             <div className="flex flex-wrap gap-2">
               {nativeShell && webSourcedInShell && (
-                <div data-testid="subscription-native-billing-note" className="text-[12px] text-equine-inkSoft">
+                <div data-testid="subscription-native-billing-note" className="text-[12px] text-equine-inkMuted">
                   {NATIVE_BILLING_NOTE}
                 </div>
               )}
@@ -361,7 +361,7 @@ function SubscriptionBillingWorkspace() {
                 </button>
               )}
               {!nativeShell && storeSourced && (
-                <div data-testid="subscription-store-managed-resume-note" className="text-[12px] text-equine-inkSoft max-w-[260px]">
+                <div data-testid="subscription-store-managed-resume-note" className="text-[12px] text-equine-inkMuted max-w-[260px]">
                   {storeManagedNote(sub?.manage_through)}
                 </div>
               )}
@@ -378,7 +378,7 @@ function SubscriptionBillingWorkspace() {
                         className={
                           i === 0
                             ? "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
-                            : "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
+                            : "px-4 py-2 rounded-full text-[12.5px] tracking-wide font-medium border border-equine-lavenderDeep/50 text-equine-ink hover:bg-equine-lavenderSoft/15 disabled:opacity-50 disabled:cursor-not-allowed transition-colors inline-flex items-center gap-1.5"
                         }
                         title={ok ? `Resume on the ${CYCLE_SENTENCE[c]} cycle` : `${CYCLE_TITLE[c]} cycle is unavailable for this plan`}
                       >
@@ -391,7 +391,7 @@ function SubscriptionBillingWorkspace() {
               {!nativeShell && !storeSourced && resumePending && (
                 <div
                   data-testid="subscription-resume-billing-setup-pending"
-                  className="text-[12px] text-equine-amber bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
+                  className="text-[12px] text-equine-ink bg-equine-amber/10 border border-equine-amber/30 rounded-full px-4 py-2 inline-flex items-center gap-1.5"
                 >
                   <AlertTriangle className="w-3.5 h-3.5" /> Billing setup pending — contact support to resume
                 </div>
@@ -419,7 +419,7 @@ function SubscriptionBillingWorkspace() {
                   </span>
                 )}
                 {sub?.billing_cycle && (
-                  <span className="text-[11.5px] uppercase tracking-[0.2em] text-equine-inkSoft">
+                  <span className="text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted">
                     {CYCLE_TITLE[sub.billing_cycle] || sub.billing_cycle} cycle
                   </span>
                 )}
@@ -439,14 +439,14 @@ function SubscriptionBillingWorkspace() {
                 ) : webSourcedInShell ? (
                   <div
                     data-testid="subscription-native-portal-note"
-                    className="text-[11.5px] text-equine-inkSoft text-right max-w-[220px] leading-relaxed"
+                    className="text-[11.5px] text-equine-inkMuted text-right max-w-[220px] leading-relaxed"
                   >
                     {NATIVE_BILLING_NOTE}
                   </div>
                 ) : manualOrFreeSubscription ? (
                   manualAccessNote
                 ) : (
-                  <div className="text-[11px] text-equine-inkSoft text-right max-w-[180px]">
+                  <div className="text-[11px] text-equine-inkMuted text-right max-w-[180px]">
                     Choose a plan below to subscribe in the app.
                   </div>
                 )
@@ -464,14 +464,14 @@ function SubscriptionBillingWorkspace() {
               ) : storeSourced ? (
                 <div
                   data-testid="subscription-store-managed-note"
-                  className="text-[11.5px] text-equine-inkSoft text-right max-w-[240px] leading-relaxed"
+                  className="text-[11.5px] text-equine-inkMuted text-right max-w-[240px] leading-relaxed"
                 >
                   {storeManagedNote(sub?.manage_through)}
                 </div>
               ) : manualOrFreeSubscription ? (
                 manualAccessNote
               ) : (
-                <div className="text-[11px] text-equine-inkSoft text-right max-w-[180px]">
+                <div className="text-[11px] text-equine-inkMuted text-right max-w-[180px]">
                   Available after your first subscription checkout.
                 </div>
               )}
@@ -480,7 +480,7 @@ function SubscriptionBillingWorkspace() {
                   onClick={restoreFromStore}
                   disabled={busyAction === "restore"}
                   data-testid="subscription-store-restore-btn"
-                  className="text-[11.5px] uppercase tracking-[0.2em] text-equine-inkSoft hover:text-equine-ink transition-colors disabled:opacity-40"
+                  className="text-[11.5px] uppercase tracking-[0.2em] text-equine-inkMuted hover:text-equine-ink transition-colors disabled:opacity-40"
                 >
                   {busyAction === "restore" ? "Restoring…" : "Restore purchases"}
                 </button>
@@ -639,7 +639,7 @@ function Detail({ label, value, testid, icon: Icon }) {
   return (
     <div data-testid={testid}>
       <div className="label-eyebrow mb-1.5 flex items-center gap-1.5">
-        {Icon && <Icon strokeWidth={1.5} className="w-3 h-3 text-equine-inkSoft" />}
+        {Icon && <Icon strokeWidth={1.5} className="w-3 h-3 text-equine-inkMuted" />}
         {label}
       </div>
       <div className="text-equine-ink text-[14px]">{value}</div>
@@ -796,7 +796,7 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
         ) : (
           <div className="font-display text-3xl text-equine-ink">
             {formatCents(priceCentsForCycle(plan, cycle))}
-            <span className="text-[12px] text-equine-inkSoft font-sans ml-1">{CYCLE_SUFFIX[cycle]}</span>
+            <span className="text-[12px] text-equine-inkMuted font-sans ml-1">{CYCLE_SUFFIX[cycle]}</span>
           </div>
         )}
         {plan.description && (
@@ -833,18 +833,18 @@ function PlanPickerCard({ plan, currentTier, currentCycle, onCheckout, busyActio
         data-testid={`plan-cta-${plan.tier_code}`}
         className={`w-full text-[12.5px] tracking-wide font-medium py-2.5 rounded-full transition-colors inline-flex items-center justify-center gap-1.5 ${
           isCurrentCycle
-            ? "bg-equine-soft text-equine-inkSoft cursor-default"
+            ? "bg-equine-soft text-equine-inkMuted cursor-default"
             : isCurrent || contactSales
-            ? "border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15"
-            : "bg-equine-navy text-white hover:bg-equine-navyLift"
-        } disabled:opacity-60 disabled:cursor-not-allowed`}
+            ? "border border-equine-lavenderDeep/50 text-equine-lavenderDeep hover:bg-equine-lavenderSoft/15 disabled:opacity-60 disabled:cursor-not-allowed"
+            : "bg-equine-navy text-white hover:bg-equine-navyLift disabled:opacity-60 disabled:cursor-not-allowed"
+        }`}
       >
         {ctaCopy} {!isCurrentCycle && checkoutable && !contactSales && <ArrowRight className="w-3.5 h-3.5" />}
       </button>
       {noCyclesAvailable && (
         <div
           data-testid={`plan-billing-setup-pending-${plan.tier_code}`}
-          className="mt-2 text-[11px] text-equine-amber leading-snug"
+          className="mt-2 text-[11px] text-equine-clay leading-snug"
         >
           Stripe pricing for this plan is being configured. Contact support to subscribe.
         </div>

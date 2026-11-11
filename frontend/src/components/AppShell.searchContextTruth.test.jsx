@@ -18,6 +18,7 @@ jest.mock("../lib/recoveryLifecycle", () => ({ sealRecovery: jest.fn(), requestR
 jest.mock("./Sidebar", () => () => <aside>Sidebar</aside>);
 jest.mock("./ProfileMenu", () => () => <button>Profile menu</button>);
 jest.mock("./NotificationsBell", () => () => <button>Notifications</button>);
+jest.mock("./MissingAgesPrompt", () => () => null);
 jest.mock("../lib/roleNavigation", () => ({ getRoleNavigation: user => [{ items: user?.role === "trainer" ? [{ label: "AI Drafts", to: "/ai-automation" }] : [] }] }));
 jest.mock("../lib/edgeSwipe", () => ({ attachEdgeSwipe: () => () => {} }));
 jest.mock("../lib/nativeShell", () => ({ isNativeShell: () => false }));

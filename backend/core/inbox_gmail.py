@@ -59,7 +59,7 @@ MAX_PART_BYTES = 20 * 1024 * 1024  # the AI source limit (services.ai_draft_extr
 # Parts a person may import; the AI source rules (type, size) apply again on import.
 IMPORTABLE_MIME = {"application/pdf", "image/jpeg", "image/png", "image/webp", "text/plain", "text/csv"}
 # Source types an inbox part may become; owning-workspace types are excluded as in the upload route.
-EXCLUDED_SOURCE_TYPES = {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison"}
+EXCLUDED_SOURCE_TYPES = {"billing_context", "care_checklist", "shift_briefing", "cited_summary", "agreement_explanation", "equipment_comparison", "training_log", "incident_report", "owner_message"}
 
 _SENDER = re.compile(r"^(?:[A-Za-z0-9._%+\-]+)?@[A-Za-z0-9.\-]+\.[A-Za-z]{2,}$")
 MESSAGE_ID = re.compile(r"^[A-Za-z0-9]{1,64}$")

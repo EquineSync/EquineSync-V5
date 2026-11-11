@@ -6,15 +6,14 @@ const activeIdentity = user => Boolean(user?.id && !user.disabled && ![user.stat
 
 export const canReadWaitlist = user => activeIdentity(user) && ROLE_GROUPS.operations.includes(user.role);
 
-// Contextual entry points use the current App route roles. This deliberately
-// does not widen operations routes to barn_owner; that existing route/API
-// mismatch is tracked separately. The API remains the action authority.
+// Contextual entry points use the current App route roles. The waitlist stays
+// with the operations routes; Equipment & Tack follows its own route group,
+// which admits the barn owner (FF-25-R009). The API remains the action authority.
 export const getOperationalResources = ({ user, barnId, locked = false }) => {
   if (locked || !activeIdentity(user) || typeof barnId !== "string" || !barnId.trim()) return [];
   const entries = [];
-  if (canReadWaitlist(user)) {
-    entries.push({ to: "/waitlist", label: "Waitlist" }, { to: "/equipment", label: "Equipment & Tack" });
-  }
+  if (canReadWaitlist(user)) entries.push({ to: "/waitlist", label: "Waitlist" });
+  if (ROLE_GROUPS.equipment.includes(user.role)) entries.push({ to: "/equipment", label: "Equipment & Tack" });
   if (ROLE_GROUPS.financial.includes(user.role) && !isMinorAccount(user)) {
     entries.push({ to: "/expenses", label: "Expenses" });
   }

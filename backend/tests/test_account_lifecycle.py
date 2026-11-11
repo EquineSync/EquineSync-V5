@@ -51,6 +51,9 @@ def _matches(doc: Dict[str, Any], query: Dict[str, Any]) -> bool:
         elif isinstance(expected, dict) and "$ne" in expected:
             if actual == expected["$ne"]:
                 return False
+        elif isinstance(actual, list) and not isinstance(expected, (dict, list)):
+            if expected not in actual:   # as MongoDB matches a value inside an array
+                return False
         elif actual != expected:
             return False
     return True
@@ -120,6 +123,10 @@ class _FakeDB:
         self.student_profiles = _Collection([])
         self.riders = _Collection([])
         self.guardian_links = _Collection([])
+        self.horse_health_review_grants = _Collection([])
+        self.trainer_horse_grants = _Collection([])
+        self.trainer_client_links = _Collection([])
+        self.horse_health_review_delegations = _Collection([])
         self.guardian_workflow_consents = _Collection([])
         self.owners = _Collection([])
         self.invoices = _Collection([])
@@ -134,6 +141,7 @@ class _FakeDB:
         self.account_memberships = _Collection([])
         self.owner_tack_items = _Collection([])
         self.recurring_orders = _Collection([])
+        self.safeguarding_reports = _Collection([])   # C48: the export hides a case's rows from its parties
 
     def __getitem__(self, name):
         return getattr(self, name)
@@ -453,6 +461,16 @@ def test_export_omits_malformed_containers_in_allowed_fields(fake_db, overrides,
     result = asyncio.run(export_user_data(fake_db, user))
     assert result["account"] == _adult(**expected)
     assert user == original
+
+
+@pytest.mark.parametrize("field,value", [("primary_owner_id", "SELF"), ("secondary_owner_ids", ["SELF"]), ("owner_user_ids", ["SELF"])])
+def test_export_names_a_horse_the_person_co_owns_and_no_other(fake_db, field, value):
+    user = _adult()
+    named = [user["id"]] if isinstance(value, list) else user["id"]
+    fake_db.horses.rows.extend([{"id": "horse-1", "name": "Mine", "barn_id": "barn-1", "owner_id": "someone", field: named},
+                                {"id": "horse-2", "name": "Theirs", "barn_id": "barn-1", "owner_id": "someone", "trainer_id": user["id"]}])
+    result = asyncio.run(export_user_data(fake_db, user))
+    assert result["horses_owned_reference"] == [{"id": "horse-1", "name": "Mine"}]
 
 
 def test_export_preserves_envelope_records_and_repeated_request_audit(fake_db):

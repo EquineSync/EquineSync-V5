@@ -5,6 +5,7 @@ module.exports = {
   theme: {
     extend: {
       fontFamily: {
+        hero: ['var(--font-hero)'],
         display: ['var(--font-display)'],
         sans: ['var(--font-interface)'],
       },
@@ -17,6 +18,7 @@ module.exports = {
           elevated:    '#FFFFFF',  // top elevation
           tertiary:    '#F0EDF5',
           hairline:    '#E0DCEC',
+          field:       '#828292',  // form-control border: 3.78:1 on white, 3.10:1 on soft (WCAG 1.4.11)
           graphite:    '#B8BDC9',  // brushed silver (borders, dividers)
 
           /* ============ TEXT (ink-style) ============ */
@@ -37,6 +39,7 @@ module.exports = {
           icy:         '#A7B7E7',  // icy blue (primary accent)
           icyLight:    '#C2CDEC',  // light icy blue
           ice:         '#DCEEFA',  // ice blue (approved accent alias)
+          glacier:     '#BCC9D6',  // Glacier Silver Blue (Approved Brand Color System; sidebar options alternative)
           lilac:       '#B8AECF',  // smoky lilac (approved accent alias)
           lavender:    '#D8D2E3',  // frosted lavender gray (approved accent alias)
           lavenderSoft:'#C7B6D9',  // dusty lavender

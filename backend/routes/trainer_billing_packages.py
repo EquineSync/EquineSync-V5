@@ -25,20 +25,23 @@ surface carries its own copy next to the code it guards).
 """
 from __future__ import annotations
 
+import asyncio
+import hashlib
 import logging
 import os
 import stripe
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, FiniteFloat
+from pymongo.errors import DuplicateKeyError
 
 from core import audit
 from core import connect_webhook_ledger as ledger
 from core import provider_kyc as kyc
-from core import billing_access, rider_access
+from core import barn_clock, billing_access, rider_access
 from core import provider_payouts as payouts
 from core import platform_service_fee as psf
 from core import privileged_session
@@ -66,7 +69,7 @@ from core.stripe_client import (
     stripe_key_mode,
     stripe_live_session_enabled,
 )
-from core.tenancy import barn_filter, stamp_barn
+from core.tenancy import barn_filter, resolve_barn_id, stamp_barn
 from core.trainer_billing_packages import (
     ACH_DISCOUNT_BPS,
     ACH_SETTLEMENT_BUSINESS_DAYS,
@@ -105,6 +108,73 @@ def _now() -> datetime:
 
 def _iso(dt: datetime) -> str:
     return dt.isoformat()
+
+
+# FF-01-R010 item 3 (lead, 9 Nov 2026): a retry never repeats a write. A buyer's
+# double click, a network retry or a second tab reuses the one open pending
+# purchase for the same package and rider, and its one Checkout Session.
+# The Session is created with an idempotency key built from that purchase's id,
+# and its parameters come only from the stored purchase, so the same key always
+# carries the same request. An open purchase is reused for CHECKOUT_REUSE_WINDOW;
+# its Session expires an hour later (Stripe's expires_at must be at least 30
+# minutes ahead when the Session is made) and Stripe keeps a key for 24 hours.
+CHECKOUT_REUSE_WINDOW = timedelta(hours=22)
+CHECKOUT_SESSION_LIFETIME = timedelta(hours=23)
+CHECKOUT_REPLAY_ATTEMPTS = 3
+
+
+def purchase_attempt_key(user_id: str, package_id: str, rider_id: str) -> str:
+    """One open purchase per buyer, package and rider. The rail is one of its terms,
+    so choosing another rail supersedes (and expires) the earlier Checkout rather
+    than leaving two ways to pay open. Hashed, so the key carries no ids in clear;
+    the buyer's id is part of it, so two buyers never share one."""
+    raw = "|".join(str(part or "") for part in (user_id, package_id, rider_id))
+    return "tpa_" + hashlib.sha256(raw.encode("utf-8")).hexdigest()[:40]
+
+
+def checkout_idempotency_key(purchase_id: str) -> str:
+    return "trainer-package-checkout:" + purchase_id
+
+
+# Everything the buyer is shown and charged for on this attempt. A reused purchase
+# must carry the same terms, or the buyer would get what an earlier click showed.
+CHECKOUT_TERM_FIELDS = (
+    "package_id", "package_name", "checkout_product_name", "trainer_user_id", "trainer_connect_account_id",
+    "rider_id", "payment_rail", "amount_cents", "package_price_cents", "discount_cents",
+    "trainer_proceeds_cents", "platform_service_fee_cents", "platform_service_fee_bps",
+    "lesson_credits_total", "credit_expiry", "checkout_base_url",
+)
+
+
+def checkout_terms_key(doc: Dict[str, Any]) -> str:
+    import json
+    terms = {field: doc.get(field) for field in CHECKOUT_TERM_FIELDS}
+    return hashlib.sha256(json.dumps(terms, sort_keys=True, default=str).encode("utf-8")).hexdigest()
+
+
+def stripe_key_in_flight(exc: Exception) -> bool:
+    """Stripe answers 409 idempotency_key_in_use while another request holds the key;
+    stripe 15 raises that as a plain APIError."""
+    return getattr(exc, "http_status", None) == 409 or getattr(exc, "code", None) == "idempotency_key_in_use"
+
+
+def stripe_error_is_transient(exc: Exception) -> bool:
+    """A failure Stripe does not store against the key, so the same key may be retried."""
+    return isinstance(exc, (stripe.APIConnectionError, stripe.RateLimitError))
+
+
+def attempt_is_open(row: Optional[Dict[str, Any]], now: datetime) -> bool:
+    """Still reusable: pending, never authorised or paid, and inside its reuse window.
+    (The webhook also closes the attempt on completion; this is the second line.)"""
+    if not row or row.get("status") != "pending":
+        return False
+    if row.get("settlement_status") not in (None, "awaiting_authorization") or row.get("authorized_at"):
+        return False
+    until = row.get("checkout_open_until")
+    try:
+        return bool(until) and datetime.fromisoformat(str(until)) > now
+    except ValueError:
+        return False
 
 
 def _is_production() -> bool:
@@ -163,7 +233,7 @@ class TrainerPackageIn(BaseModel):
     name: str = Field(..., min_length=1, max_length=200)
     description: Optional[str] = None
     trainer_proceeds_cents: Optional[int] = Field(None, gt=0)
-    price: Optional[float] = Field(None, gt=0)
+    price: Optional[FiniteFloat] = Field(None, gt=0)
     lesson_credits: int = Field(..., gt=0)
     # FF-14-R006 (founder, 31 Oct 2026): the trainer decides whether credits expire, and
     # what happens at expiry. Checked by core.package_terms.clean; absent means never.
@@ -190,12 +260,26 @@ class PurchaseIn(BaseModel):
     guardian_state_token: Optional[str] = None
 
 
+class RefundDueCreditIn(BaseModel):
+    """FF-14-R006: confirm the purchase's expired credits held as account credit."""
+    refund_due_entry_id: str = Field(..., min_length=1, max_length=64)
+    reason: str = Field(..., min_length=1, max_length=500)
+
+
+class CreditSettingsIn(BaseModel):
+    spend_scope: str = Field(..., min_length=1, max_length=40)
+
+
 class PurchaseRefundIn(BaseModel):
     """Terms 4.1: the trainer's own cancellation policy decides whether and how
     much of their proceeds go back; Option C decides the fee. `lesson_credits`
     defaults to every remaining credit."""
     lesson_credits: Optional[int] = Field(None, gt=0)
     reason: str = Field(..., min_length=1, max_length=500)
+    # FF-14-R006: confirm the refund held at expiry (core.trainer_package_expiry) as cash,
+    # naming any one held cash entry; all of the purchase's held cash entries are refunded
+    # together, from refund_due_credits, never from `lesson_credits`.
+    refund_due_entry_id: Optional[str] = Field(None, min_length=1, max_length=64)
 
 
 def _safe_row(row: Dict[str, Any]) -> Dict[str, Any]:
@@ -438,7 +522,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             barn_filter(user, {"purchased_by_user_id": user["id"]}), {"_id": 0},
         ).sort([("created_at", -1)]).to_list(length=500)
         from core.billing_projection import project_package_purchase
-        return [{**row, "financial_projection": project_package_purchase(row)} for row in rows]
+        # A package's expiry is a cutoff against lesson times, so a family reads it on the barn's clock.
+        zone = getattr(await barn_clock.barn_zone(db, resolve_barn_id(user)), "key", None)
+        return [{**row, "financial_projection": project_package_purchase(row), "barn_timezone": zone} for row in rows]
 
     # ---------------- Guardian/minor payment guard ----------------
     # Faithful copy of routes/billing.py's subject-resolution + gate closures,
@@ -549,30 +635,55 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
 
-    async def _own_refundable_purchase(user, purchase_id: str) -> Dict[str, Any]:
+    async def _own_refundable_purchase(user, purchase_id: str, refund_due_entry_id: Optional[str] = None) -> Dict[str, Any]:
         purchase = await db.trainer_package_purchases.find_one(
             {"id": purchase_id, "trainer_user_id": user["id"]}, {"_id": 0})
         if not purchase:
             raise HTTPException(404, "Purchase not found")
         if purchase.get("status") not in ("active", "depleted"):
             raise HTTPException(409, f"A {purchase.get('status')} purchase cannot be refunded.")
-        if int(purchase.get("lesson_credits_remaining") or 0) <= 0:
+        if refund_due_entry_id:
+            entry = _refund_due_entry(purchase, refund_due_entry_id)
+            if entry is None or entry.get("state") != "due":
+                raise HTTPException(409, "That expired-credit refund is not waiting for confirmation.")
+            if entry.get("refund_form") != "cash":
+                raise HTTPException(409, "Confirm an account-credit refund as account credit, not as cash.")
+            if any(type(e.get("credits")) is not int or e["credits"] < 1 or not isinstance(e.get("id"), str) or not e["id"]
+                   for e in _held_cash(purchase)):  # checked before Stripe is called
+                raise HTTPException(409, "This purchase's held refund needs review before it can be confirmed.")
+        elif int(purchase.get("lesson_credits_remaining") or 0) <= 0:
             raise HTTPException(409, "No unused lesson credits remain to refund.")
         if not purchase.get("stripe_payment_intent_id"):
             raise HTTPException(409, "This purchase has no recorded payment to refund.")
         return purchase
 
+    def _refund_due_entry(purchase: Dict[str, Any], entry_id: str) -> Optional[Dict[str, Any]]:
+        return next((e for e in purchase.get("refund_due") or [] if e.get("id") == entry_id), None)
+
+    def _held_cash(purchase: Dict[str, Any]) -> list:
+        """Every cash refund still held on the purchase. They are confirmed together, so
+        Option C sees the whole package (an expiry entry plus one from a later undo)."""
+        return [e for e in purchase.get("refund_due") or [] if e.get("state") == "due" and e.get("refund_form") == "cash"]
+
+    def _refund_request(purchase: Dict[str, Any], lesson_credits: Optional[int], refund_due_entry_id: Optional[str]):
+        """The credits and plan source for a refund: an expired-credit refund takes the
+        held entry's credits; an ordinary one takes the request or every remaining credit."""
+        if refund_due_entry_id:
+            return sum(e["credits"] for e in _held_cash(purchase)), "refund_due"
+        return lesson_credits or int(purchase.get("lesson_credits_remaining") or 0), "remaining"
+
     @router.get("/trainer/package-purchases/{purchase_id}/refund-preview")
     async def refund_preview(purchase_id: str, lesson_credits: Optional[int] = None,
+                             refund_due_entry_id: Optional[str] = None,
                              user=Depends(get_current_user)):
         """What a refund would do before the trainer commits: the buyer's
         refund, the fee refunded or retained, and the disclosure the buyer
         will read (terms 4.2, Option C)."""
         _require_trainer(user)
-        purchase = await _own_refundable_purchase(user, purchase_id)
-        credits = lesson_credits or int(purchase.get("lesson_credits_remaining") or 0)
+        purchase = await _own_refundable_purchase(user, purchase_id, refund_due_entry_id)
+        credits, source = _refund_request(purchase, lesson_credits, refund_due_entry_id)
         try:
-            plan = refund_plan(purchase, credits)
+            plan = refund_plan(purchase, credits, source=source)
         except ValueError as ex:
             raise HTTPException(422, str(ex))
         plan["disclosure"] = refund_disclosure(plan, purchase.get("package_name") or "the package")
@@ -582,10 +693,10 @@ def build_router(*, db, get_current_user) -> APIRouter:
     async def refund_purchase(purchase_id: str, body: PurchaseRefundIn, request: Request,
                               user=Depends(get_current_user)):
         _require_trainer(user)
-        purchase = await _own_refundable_purchase(user, purchase_id)
-        credits = body.lesson_credits or int(purchase.get("lesson_credits_remaining") or 0)
+        purchase = await _own_refundable_purchase(user, purchase_id, body.refund_due_entry_id)
+        credits, source = _refund_request(purchase, body.lesson_credits, body.refund_due_entry_id)
         try:
-            plan = refund_plan(purchase, credits)
+            plan = refund_plan(purchase, credits, source=source)
         except ValueError as ex:
             raise HTTPException(422, str(ex))
         if plan["refund_cents"] <= 0:
@@ -609,6 +720,9 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "fee_refunded_cents": plan["fee_refunded_cents"],
             "fee_retained_cents": plan["fee_retained_cents"],
             "full_unused_package": plan["full_unused_package"],
+            "refund_due_entry_id": body.refund_due_entry_id,
+            # Every held cash entry this confirmation settles, recorded before the refund.
+            "refund_due_entry_ids": sorted(e["id"] for e in _held_cash(purchase)) if body.refund_due_entry_id else None,
             "reverse_transfer": plan["full_unused_package"],
             "refund_application_fee": plan["full_unused_package"],
         }
@@ -701,13 +815,23 @@ def build_router(*, db, get_current_user) -> APIRouter:
             "last_refund_disclosure": disclosure,
             "refunds": list(purchase.get("refunds") or []) + [entry],
         }
-        if remaining_after == 0:
+        if body.refund_due_entry_id:
+            # The held entry is settled; the claim pinned refund_due, so this read is current.
+            updates["refund_due_credits"] = int(purchase.get("refund_due_credits") or 0) - plan["credits_to_refund"]
+            settled = {e["id"] for e in _held_cash(purchase)}
+            updates["refund_due"] = [
+                {**e, "state": "refunded", "refunded_at": ts, "refund_entry_id": entry["id"],
+                 "stripe_refund_id": entry["stripe_refund_id"]} if e.get("id") in settled else e
+                for e in purchase.get("refund_due") or []]
+            entry["refund_due_entry_ids"] = sorted(settled)
+        if remaining_after == 0 and int(updates.get("refund_due_credits", purchase.get("refund_due_credits") or 0)) == 0:
             updates["status"] = "refunded"
             updates["refunded_at"] = ts
         await effects.complete(db.trainer_package_purchases, purchase, effect, updates, provider_id=refund_obj["id"])
 
         if purchase.get("purchased_by_user_id"):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["purchased_by_user_id"],
                 "event_id": entry["id"],
@@ -732,6 +856,144 @@ def build_router(*, db, get_current_user) -> APIRouter:
         )
         row = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
         return {"purchase": _safe_row(row or {}), "refund": entry, "disclosure": disclosure}
+
+    # ---------------- account credit (FF-14-R006, FINANCE_FEATURES=account_credit) ----------------
+
+    def _require_account_credit():
+        from core import trainer_credit_ledger
+        if not trainer_credit_ledger.enabled():
+            raise HTTPException(404, "Not found")
+        return trainer_credit_ledger
+
+    @router.post("/trainer/package-purchases/{purchase_id}/refund-due/credit")
+    async def credit_refund_due(purchase_id: str, body: RefundDueCreditIn, request: Request,
+                                user=Depends(get_current_user)):
+        """The trainer confirms expired credits held as account credit: the buyer's wallet
+        with this trainer is credited and the held entries are settled, in one
+        transaction. No money moves and no fee applies. Refused (409) until founder
+        question C14 decides what the credit is worth."""
+        credit = _require_account_credit()
+        _require_trainer(user)
+        purchase = await db.trainer_package_purchases.find_one(
+            {"id": purchase_id, "trainer_user_id": user["id"]}, {"_id": 0})
+        if not purchase:
+            raise HTTPException(404, "Purchase not found")
+        if purchase.get("status") not in ("active", "depleted"):
+            raise HTTPException(409, f"A {purchase.get('status')} purchase cannot be credited.")
+        if purchase.get("financial_effect"):
+            raise HTTPException(409, "A financial action needs confirmation. Check its saved receipt before another action.")
+        held = [e for e in purchase.get("refund_due") or []
+                if e.get("state") == "due" and e.get("refund_form") == "account_credit"]
+        if body.refund_due_entry_id not in {e.get("id") for e in held}:
+            raise HTTPException(409, "That expired-credit refund is not waiting for account credit.")
+        if any(type(e.get("credits")) is not int or e["credits"] < 1 or not isinstance(e.get("id"), str) or not e["id"]
+               for e in held):
+            raise HTTPException(409, "This purchase's held refund needs review before it can be credited.")
+        payer = purchase.get("purchased_by_user_id")
+        if not payer:
+            raise HTTPException(409, "This purchase has no recorded buyer to credit.")
+        credits = sum(e["credits"] for e in held)
+        try:
+            plan = refund_plan(purchase, credits, source="refund_due")
+        except ValueError as ex:
+            raise HTTPException(422, str(ex))
+        try:
+            value = credit.credit_value_cents(plan)
+        except credit.Undecided as ex:
+            raise HTTPException(409, str(ex))
+        if value <= 0:  # as the cash route refuses a refund of nothing
+            raise HTTPException(409, "These expired credits have no value left to credit; review the purchase.")
+        ids = sorted(e["id"] for e in held)
+        ts = _iso(_now())
+        barn_id = purchase.get("barn_id") or user.get("barn_id") or "primary"
+        scope = await credit.spend_scope(db, user["id"])
+        await credit.ensure_indexes(db)
+        remaining_due = int(purchase.get("refund_due_credits") or 0) - credits
+        settled = {
+            "refund_due": [{**e, "state": "credited", "credited_at": ts, "credit_cents": value}
+                           if e.get("id") in ids else e for e in purchase.get("refund_due") or []],
+            "refund_due_credits": remaining_due,
+            "last_credited_at": ts,
+        }
+        if int(purchase.get("lesson_credits_remaining") or 0) == 0 and remaining_due == 0:
+            settled.update({"status": "refunded", "refunded_at": ts})
+        # Every field this write was decided from must still read the same: a lesson
+        # undone, a failed payment or a cash refund since the read makes it a 409.
+        pinned = {k: purchase[k] if k in purchase else {"$exists": False}
+                  for k in ("refund_due", "refund_due_credits", "refunded_credits", "lesson_credits_remaining",
+                            "status", "settlement_status")}
+
+        async def apply(session):
+            changed = await db.trainer_package_purchases.update_one(
+                {"id": purchase_id, "trainer_user_id": user["id"], "financial_effect": None, **pinned},
+                {"$set": settled, "$inc": {"refunded_credits": credits}}, session=session)
+            if changed.matched_count != 1:
+                raise HTTPException(409, "The purchase changed; review it before crediting again.")
+            try:
+                issued = await credit.issue(
+                    db, session, barn_id=barn_id, trainer_user_id=user["id"], payer_user_id=payer,
+                    amount_cents=value, source_ref=f"trainer-package-refund-due:{purchase_id}:{','.join(ids)}",
+                    reason=body.reason, at=ts, actor_id=user["id"], spend_scope=scope, require_new=True)
+            except credit.DuplicateSource:
+                raise HTTPException(409, "This credit was already issued; review the purchase.")
+            # The buyer's notice is owed from the moment the credit exists (FU-FIN-01): recorded in
+            # the same transaction, pulled once written, resent by the expiry sweep if lost.
+            owed = credit.owed_notice(purchase_id=purchase_id, entry=issued, credits=credits,
+                                      package_name=purchase.get("package_name"))
+            await db.trainer_package_purchases.update_one(
+                {"id": purchase_id}, {"$push": {credit.NOTICES_OWED: owed}}, session=session)
+            return issued, owed
+        entry, owed = await credit.in_transaction(db, apply)
+        await audit.record(
+            action="trainer_package.account_credit", user=user, request=request,
+            resource_type="trainer_package_purchase", resource_id=purchase_id,
+            metadata={"credit_cents": value, "lesson_credits": credits, "refund_due_entry_ids": ids,
+                      "ledger_entry_id": entry["id"], "wallet_id": entry["wallet_id"]},
+            _db=db,
+        )
+        # The credit is committed; a lost notice must not turn it into an error the trainer
+        # retries into a 409. It stays owed on the purchase and the expiry sweep resends it.
+        await credit.send_notice(db, owed, at=ts)
+        return {"ok": True, "credit_cents": value, "credits": credits, "entry_id": entry["id"],
+                "wallet_id": entry["wallet_id"], "refund_due_entry_ids": ids}
+
+    async def _named(wallets, key, name_key):
+        """Each wallet with the other party's display name, for the balance lists."""
+        ids = sorted({w[key] for w in wallets if w.get(key)})
+        rows = await db.users.find({"id": {"$in": ids}}, {"_id": 0, "id": 1, "full_name": 1}).to_list(length=len(ids) or 1) if ids else []
+        names = {r["id"]: r.get("full_name") for r in rows}
+        return [{**w, name_key: names.get(w.get(key))} for w in wallets]
+
+    @router.get("/trainer/credit-wallets")
+    async def trainer_credit_wallets(user=Depends(get_current_user)):
+        """What this trainer's clients hold as account credit with them."""
+        credit = _require_account_credit()
+        _require_trainer(user)
+        wallets = await credit.wallets(db, trainer_user_id=user["id"])
+        return {"wallets": await _named(wallets, "payer_user_id", "payer_name"),
+                "spend_scope": await credit.spend_scope(db, user["id"])}
+
+    @router.get("/trainer-credit-wallets")
+    async def payer_credit_wallets(user=Depends(get_current_user)):
+        """The account credit this person holds with each trainer."""
+        credit = _require_account_credit()
+        billing_access.require_not_minor(user)
+        wallets = await credit.wallets(db, payer_user_id=user["id"])
+        return {"wallets": await _named(wallets, "trainer_user_id", "trainer_name")}
+
+    @router.put("/trainer/credit-settings")
+    async def set_credit_settings(body: CreditSettingsIn, user=Depends(get_current_user)):
+        """The trainer chooses what account credit with them may be spent on (founder).
+        Refused (409) until C14 decides the choices."""
+        credit = _require_account_credit()
+        _require_trainer(user)
+        try:
+            scope = await credit.set_spend_scope(db, user["id"], body.spend_scope, _iso(_now()))
+        except credit.Undecided as ex:
+            raise HTTPException(409, str(ex))
+        except ValueError as ex:
+            raise HTTPException(422, str(ex))
+        return {"spend_scope": scope}
 
     @router.get("/trainer-packages/payment-options")
     async def payment_options(user=Depends(get_current_user)):
@@ -801,6 +1063,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         amount_cents = charge["amount_cents"]
         fee_cents = charge["application_fee_cents"]
         base_url = (os.environ.get("APP_BASE_URL") or "http://localhost:3000").rstrip("/")
+        now = _now()
+        attempt_key = purchase_attempt_key(user.get("id"), package_id, body.rider_id)
 
         purchase_doc = {
             "id": purchase_id,
@@ -826,51 +1090,191 @@ def build_router(*, db, get_current_user) -> APIRouter:
             # The expiry terms the buyer was shown, kept as they were (FF-14-R006).
             **({"credit_expiry": package["credit_expiry"]} if package.get("credit_expiry") else {}),
             "status": "pending",
-            "created_at": _iso(_now()),
+            "created_at": _iso(now),
             "guardian_guard_scope_reference": gate.get("scope_reference"),
             "guardian_guard_policy_version": "billing-payment-v1",
             "guardian_guard_state_token": gate.get("state_token"),
+            # FF-01-R010: what the Checkout Session is made from, so a retry sends the same request.
+            "open_attempt_key": attempt_key,
+            "checkout_open_until": _iso(now + CHECKOUT_REUSE_WINDOW),
+            "checkout_expires_at": int((now + CHECKOUT_SESSION_LIFETIME).timestamp()),
+            "checkout_product_name": f"{package['name']} — {package.get('trainer_name') or 'trainer'}",
+            "trainer_connect_account_id": connect_account_id,
+            "checkout_base_url": base_url,
         }
+        purchase_doc["checkout_terms"] = checkout_terms_key(purchase_doc)
         stamp_barn(user, purchase_doc)
 
-        session_params = {
+        # FF-01-R010: reuse the open purchase for this buyer, package and rider,
+        # unless it is no longer open or its terms changed since (then it is closed,
+        # and its Session expired so the earlier tab can no longer pay for it).
+        existing = await db.trainer_package_purchases.find_one({"open_attempt_key": attempt_key}, {"_id": 0})
+        reuse = bool(existing) and attempt_is_open(existing, now) \
+            and existing.get("checkout_terms") == purchase_doc["checkout_terms"]
+        if reuse and existing.get("stripe_checkout_session_id"):
+            # Inside the reuse window the stored Session is handed back only while Stripe still has it
+            # open. One expired early (by the API or the dashboard) is dead even if its webhook was lost;
+            # a complete one is paid with its webhook on the way. Either way _close_attempt decides:
+            # expired or missing starts fresh, complete refuses. If Stripe cannot answer, the stored
+            # Session is reused as before: at worst a dead link, never a second payable Session.
+            reuse = _stripe_session_status(client, existing["stripe_checkout_session_id"]) \
+                not in ("expired", "missing", "complete")
+        if existing and not reuse:
+            await _close_attempt(client, existing, now)
+            existing = None
+        if existing is None:
+            try:
+                await db.trainer_package_purchases.insert_one(dict(purchase_doc))
+            except DuplicateKeyError:
+                # A second click raced the first: use the row it stored.
+                existing = await db.trainer_package_purchases.find_one({"open_attempt_key": attempt_key}, {"_id": 0})
+                if existing is None or existing.get("checkout_terms") != purchase_doc["checkout_terms"]:
+                    # Gone already, or started on terms that changed in between: never reuse it as this click.
+                    raise HTTPException(409, "This purchase is already being started. Try again in a moment.")
+        purchase = existing or purchase_doc
+        purchase_id = purchase["id"]
+
+        session_obj = await _checkout_session_for(
+            client, purchase, user=user, request=request,
+            audit_metadata={"amount_cents": purchase["amount_cents"], "fee_cents": purchase["platform_service_fee_cents"],
+                            "is_live": is_live},
+        )
+        return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id"),
+                "trainer_package_purchase_id": purchase_id}
+
+    def _checkout_params(purchase: Dict[str, Any]) -> Dict[str, Any]:
+        """The Checkout Session request, built only from the stored purchase."""
+        purchase_id = purchase["id"]
+        rail = purchase.get("payment_rail") or RAIL_CARD
+        base_url = purchase.get("checkout_base_url") or "http://localhost:3000"
+        params: Dict[str, Any] = {
             "mode": "payment",
-            "payment_method_types": STRIPE_PAYMENT_METHOD_TYPES[body.payment_rail],
+            "payment_method_types": STRIPE_PAYMENT_METHOD_TYPES[rail],
             "line_items": [{
                 "price_data": {
                     "currency": "usd",
-                    "product_data": {"name": f"{package['name']} — {package.get('trainer_name') or 'trainer'}"},
-                    "unit_amount": amount_cents,
+                    "product_data": {"name": purchase.get("checkout_product_name") or purchase.get("package_name") or "Package"},
+                    "unit_amount": purchase["amount_cents"],
                 },
                 "quantity": 1,
             }],
             "payment_intent_data": {
-                "application_fee_amount": fee_cents,
-                "transfer_data": {"destination": connect_account_id},
+                "application_fee_amount": purchase["platform_service_fee_cents"],
+                "transfer_data": {"destination": purchase.get("trainer_connect_account_id")},
                 "metadata": {"trainer_package_purchase_id": purchase_id},
             },
             "metadata": {"trainer_package_purchase_id": purchase_id},
             "success_url": f"{base_url}/billing/trainer-packages/{purchase_id}?paid=1",
             "cancel_url": f"{base_url}/billing/trainer-packages/{purchase_id}",
         }
-        if body.payment_rail == RAIL_BANK_TRANSFER:
+        if purchase.get("checkout_expires_at"):
+            params["expires_at"] = purchase["checkout_expires_at"]
+        if rail == RAIL_BANK_TRANSFER:
             # Clauses 3.2 and 3.6: settlement wait and returned-payment fee
             # disclosed beside the authorisation itself.
-            session_params["custom_text"] = {"submit": {"message": ach_authorisation_text(charge)}}
+            params["custom_text"] = {"submit": {"message": ach_authorisation_text({
+                "amount_cents": purchase["amount_cents"],
+                "discount_cents": purchase.get("discount_cents") or 0,
+                "application_fee_cents": purchase["platform_service_fee_cents"],
+            })}}
             # F-26-7: instant verification only; manual entry would park the purchase on microdeposits.
-            session_params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
-        session = client.v1.checkout.sessions.create(params=session_params)
-        session_obj = session if isinstance(session, dict) else session.to_dict()
-        purchase_doc["stripe_checkout_session_id"] = session_obj.get("id")
+            params["payment_method_options"] = dict(psf.BANK_TRANSFER_PAYMENT_METHOD_OPTIONS)
+        return params
 
-        await db.trainer_package_purchases.insert_one(purchase_doc)
-        await audit.record(
-            action="trainer_package.checkout_created", user=user, request=request,
-            resource_type="trainer_package_purchase", resource_id=purchase_id,
-            metadata={"amount_cents": amount_cents, "fee_cents": fee_cents, "is_live": is_live},
+    def _stripe_session_status(client, session_id: str) -> Optional[str]:
+        try:
+            found = client.v1.checkout.sessions.retrieve(session_id)
+        except stripe.StripeError as exc:
+            if getattr(exc, "code", None) == "resource_missing" or getattr(exc, "http_status", None) == 404:
+                # Not in this Stripe account or mode (e.g. after a test-to-live key change): nothing payable.
+                return "missing"
+            logger.warning("trainer package checkout session %s could not be read: %s", session_id, exc)
+            return None
+        return (found if isinstance(found, dict) else found.to_dict()).get("status")
+
+    async def _close_attempt(client, row: Dict[str, Any], now: datetime) -> None:
+        """Stop reusing a purchase. A pending purchase with a Session is closed only
+        once Stripe says that Session is expired: an open one is expired first, so an
+        earlier tab cannot pay for it; a complete one (paid, perhaps with its webhook
+        still on the way) or one Stripe cannot report starts nothing new. Stripe is
+        always asked: a Session paid before its expiry stays complete, not expired."""
+        session_id = row.get("stripe_checkout_session_id")
+        if row.get("status") == "pending" and session_id:
+            status = _stripe_session_status(client, session_id)
+            if status == "open":
+                try:
+                    client.v1.checkout.sessions.expire(session_id)
+                    status = "expired"
+                except stripe.StripeError:
+                    status = _stripe_session_status(client, session_id)
+            if status not in ("expired", "missing"):
+                logger.warning("trainer package checkout %s not closed: Session %s is %s", row.get("id"), session_id, status)
+                raise HTTPException(409, "Your earlier checkout for this package may have just gone through. "
+                                         "Refresh your purchases before buying again.")
+        # Close only the row as read: if another request stored a Session on it since, this
+        # matches nothing, the insert that follows hits the open-attempt index, and the click is
+        # refused rather than leaving that Session payable beside a new one.
+        await db.trainer_package_purchases.update_one(
+            {"id": row["id"], "open_attempt_key": row.get("open_attempt_key"),
+             "stripe_checkout_session_id": session_id if session_id else {"$exists": False}},
+            {"$set": {"open_attempt_key": None, "open_attempt_closed_at": _iso(now)}},
         )
-        return {"url": session_obj.get("url"), "stripe_checkout_session_id": session_obj.get("id"),
-                "trainer_package_purchase_id": purchase_id}
+
+    async def _checkout_session_for(client, purchase: Dict[str, Any], *, user, request: Request,
+                                    audit_metadata: Dict[str, Any]) -> Dict[str, Any]:
+        """The purchase's one Checkout Session: the stored one, or Stripe's answer
+        for its idempotency key. A second request that arrives while the first is
+        still talking to Stripe (409 idempotency_key_in_use) waits for the stored
+        Session rather than racing it. A failure Stripe stores against the key
+        (anything but a connection or rate-limit error) would replay for 24 hours,
+        so the Session-less purchase is removed and the next click starts fresh."""
+        purchase_id = purchase["id"]
+        last_error: Optional[Exception] = None
+        for attempt in range(CHECKOUT_REPLAY_ATTEMPTS):
+            if purchase.get("stripe_checkout_session_id") and purchase.get("stripe_checkout_url"):
+                return {"id": purchase["stripe_checkout_session_id"], "url": purchase["stripe_checkout_url"]}
+            try:
+                session = client.v1.checkout.sessions.create(
+                    params=_checkout_params(purchase),
+                    options={"idempotency_key": checkout_idempotency_key(purchase_id)},
+                )
+            except stripe.StripeError as exc:
+                if stripe_key_in_flight(exc):
+                    last_error = exc
+                    await asyncio.sleep(0.5 * (attempt + 1))
+                    purchase = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0}) or purchase
+                    continue
+                if not stripe_error_is_transient(exc):
+                    await db.trainer_package_purchases.delete_one(
+                        {"id": purchase_id, "stripe_checkout_session_id": {"$exists": False}})
+                raise
+            session_obj = session if isinstance(session, dict) else session.to_dict()
+            stored = await db.trainer_package_purchases.update_one(
+                {"id": purchase_id, "stripe_checkout_session_id": {"$exists": False},
+                 "open_attempt_key": purchase.get("open_attempt_key")},
+                {"$set": {"stripe_checkout_session_id": session_obj.get("id"),
+                          "stripe_checkout_url": session_obj.get("url")}},
+            )
+            if getattr(stored, "matched_count", 1):
+                # This request stored the Session, so it records the checkout (once per purchase).
+                await audit.record(
+                    action="trainer_package.checkout_created", user=user, request=request,
+                    resource_type="trainer_package_purchase", resource_id=purchase_id, metadata=audit_metadata,
+                )
+                return session_obj
+            # Not stored by this request: hand back a URL only if the purchase holds this very Session,
+            # never one for a purchase another request has removed (paying it would credit nothing).
+            current = await db.trainer_package_purchases.find_one({"id": purchase_id}, {"_id": 0})
+            if current and current.get("stripe_checkout_session_id") == session_obj.get("id"):
+                return session_obj
+            # The attempt was closed (terms changed, or removed) while this Session was being made:
+            # it must not stay payable beside the newer one.
+            try:
+                client.v1.checkout.sessions.expire(session_obj.get("id"))
+            except stripe.StripeError as exc:
+                logger.warning("superseded trainer package checkout %s could not be expired: %s", session_obj.get("id"), exc)
+            raise HTTPException(409, "This purchase could not be started. Try again.")
+        raise HTTPException(409, "This purchase is already being started. Try again in a moment.") from last_error
 
     # =========================================================================
     # Webhook — anonymous, signature-verified. A separate Stripe webhook
@@ -912,7 +1316,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
         if purchase.get("trainer_user_id"):
             rider = await db.riders.find_one({"id": purchase.get("rider_id")}, {"_id": 0, "full_name": 1}) or {}
             rider_name = rider.get("full_name") or "a rider"
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["trainer_user_id"],
                 "event_id": purchase_id,
@@ -956,7 +1361,8 @@ def build_router(*, db, get_current_user) -> APIRouter:
             }},
         )
         if purchase.get("purchased_by_user_id"):
-            await db.notifications.insert_one({
+            from core import in_app_notices  # C47: the one in-app notice writer (call time)
+            await in_app_notices.insert_one(db, {
                 "id": str(uuid.uuid4()),
                 "user_id": purchase["purchased_by_user_id"],
                 "event_id": purchase_id,
@@ -1138,6 +1544,16 @@ def build_router(*, db, get_current_user) -> APIRouter:
                 # trainer's panel and the admin KYC tab can show where the money went.
                 await payouts.record_payout_event(db, event, request=request)
                 outcome, summary, resource_id = ledger.STATUS_OK, f"payout_recorded {obj.get('id')}", obj.get("id")
+
+            if event_type in ("checkout.session.completed", "checkout.session.async_payment_succeeded",
+                              "checkout.session.async_payment_failed", "checkout.session.expired"):
+                # FF-01-R010: a paid, authorised, failed or expired checkout is never reused. Only
+                # after the event above was applied: if that raised, the attempt stays open and
+                # the next click still refuses, rather than starting fresh beside a payment.
+                closing_id = (obj.get("metadata") or {}).get("trainer_package_purchase_id")
+                if closing_id:
+                    await db.trainer_package_purchases.update_one(
+                        {"id": closing_id}, {"$set": {"open_attempt_key": None}})
         except Exception as ex:
             logger.exception("stripe-trainer-packages webhook handler failed event=%s type=%s", event.get("id"), event_type)
             await ledger.finalize(db, "trainer_package_billing_events", event, ledger.STATUS_FAILED,

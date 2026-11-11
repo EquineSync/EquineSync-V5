@@ -229,12 +229,28 @@ def verify_docusign_hmac(
     return docusign_hmac_failure(body, headers, env) is None
 
 
+# A Connect configuration that does not include the envelope summary sends
+# only the event's name; these name the envelope's status.
+DOCUSIGN_ENVELOPE_EVENT_STATUS = {
+    "envelope-created": "created",
+    "envelope-sent": "sent",
+    "envelope-delivered": "delivered",
+    "envelope-completed": "completed",
+    "envelope-declined": "declined",
+    "envelope-voided": "voided",
+    # One recipient declining ends the whole envelope as declined.
+    "recipient-declined": "declined",
+}
+
+
 def docusign_webhook_status(payload: Mapping[str, Any]) -> str:
     """Extract provider status from a DocuSign Connect JSON payload."""
     data = (payload or {}).get("data") or {}
     summary = data.get("envelopeSummary") or {}
-    status = summary.get("status") or payload.get("event") or ""
-    return str(status).strip().lower()
+    if summary.get("status"):
+        return str(summary["status"]).strip().lower()
+    event = str((payload or {}).get("event") or "").strip().lower()
+    return DOCUSIGN_ENVELOPE_EVENT_STATUS.get(event, event)
 
 
 def docusign_webhook_envelope_id(payload: Mapping[str, Any]) -> str:

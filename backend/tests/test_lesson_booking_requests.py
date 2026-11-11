@@ -5,10 +5,13 @@ Real app and MongoDB. Dates are derived from today so the suite never goes stale
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from core import schedule_fences
 from core.auth import create_token
+from core.lesson_openings import COMMITMENTS
 
 BARN = "barn_br"
 ROLES = {"trainer_br": "trainer", "trainer_2": "trainer", "manager_br": "barn_manager", "rider_br": "rider", "rider_b": "rider",
@@ -85,6 +88,75 @@ def decide(client, req, user="trainer_br", rid="br-dec-1", **body):
 def book(db, lid="l_booked", rider="r_a", trainer="trainer_br", start=None):
     db.lessons.insert_one({"id": lid, "barn_id": BARN, "rider_id": rider, "trainer_id": trainer, "duration_min": 45,
                            "start_time": start or f"{DAY3.isoformat()}T10:00:00+00:00"})
+
+
+def forget_ada_age(db):
+    db.student_profiles.update_one({"id": "s_a"}, {"$set": {"minor_status": "unknown"}})
+    db.riders.update_one({"id": "r_a"}, {"$set": {"minor_status": "unknown"}})
+
+
+def guards_tia(db, user):
+    db.guardian_links.insert_one({"id": f"gl_{user}", "barn_id": BARN, "guardian_user_id": user, "student_profile_id": "s_m",
+                                  "status": "active", "consent_status": "granted", "authority_scopes": ["LESSON_PARTICIPATION"]})
+
+
+def test_my_lessons_says_whether_this_person_may_ask(client, db, monkeypatch):
+    def may_ask(user):
+        return ok(client.get("/api/my-lessons", headers=h(user)))["lesson_requests_available"]
+    assert may_ask("rider_br") is True and may_ask("guardian_br") is True
+    assert may_ask("minor_br") is False                                 # a minor's own login: their guardian asks
+    assert may_ask("stranger_br") is False                              # no rider to ask for
+    forget_ada_age(db)
+    assert may_ask("rider_br") is False                                 # an age not recorded: the server would refuse
+    guards_tia(db, "rider_br")
+    assert may_ask("rider_br") is True                                  # refused for themselves, but may ask for Tia
+    monkeypatch.setenv("TRAINING_FEATURES", "")
+    assert may_ask("guardian_br") is False                              # the environment does not offer it
+
+
+def test_my_lessons_gives_the_barns_clock(client, db):
+    def zone():
+        return ok(client.get("/api/my-lessons", headers=h()))["barn_timezone"]
+    assert zone() == "UTC"
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Chicago"}})
+    assert zone() == "America/Chicago"
+    db.barns.update_one({"id": BARN}, {"$unset": {"timezone": ""}})
+    assert zone() == "America/New_York"                                 # the default, which the screen names rather than hides
+
+
+def test_a_start_stored_with_no_offset_reaches_a_family_as_the_barns_wall_clock(client, db):
+    db.barns.update_one({"id": BARN}, {"$set": {"timezone": "America/Chicago"}})
+    book(db, "l_naive", start=f"{DAY3.isoformat()}T17:00:00")
+    book(db, "l_offset", start=f"{DAY3.isoformat()}T17:00:00+00:00")
+    book(db, "l_unreadable", start="not a time")
+    book(db, "l_date_only", start=DAY3.isoformat())
+    shown = {row["id"]: row["start_time"] for row in ok(client.get("/api/my-lessons", headers=h()))["lessons"]}
+    wall_clock = datetime.fromisoformat(f"{DAY3.isoformat()}T17:00:00").replace(tzinfo=ZoneInfo("America/Chicago")).isoformat()
+    assert shown["l_naive"] == wall_clock
+    assert shown["l_offset"] == f"{DAY3.isoformat()}T17:00:00+00:00" and shown["l_unreadable"] == "not a time"
+    assert shown["l_date_only"] == DAY3.isoformat()                     # a date alone is not a time, so none is invented
+
+    def prepared(lesson):
+        return ok(client.get(f"/api/my-lessons/{lesson}/preparation", headers=h()))["preparation"]["facts"]["start_time"]
+    assert prepared("l_naive") == wall_clock and prepared("l_date_only") is None    # the same answer as the schedule
+
+
+def test_find_a_lesson_time_offers_only_the_riders_this_person_may_ask_for(client, db, opening):
+    def offered(user):
+        return {tuple(t["for_rider_ids"]) for t in ok(client.get("/api/my-lessons/find-a-time", headers=h(user)))["times"]}
+    assert offered("rider_br") == {("r_a",)} and offered("guardian_br") == {("r_m",)}
+    assert offered("minor_br") == set()                                 # nobody here may ask, so no open time is offered
+    forget_ada_age(db)
+    assert offered("rider_br") == set()
+    guards_tia(db, "rider_br")
+    assert offered("rider_br") == {("r_m",)}                            # Tia is offered; their own rider would only be refused
+
+
+def test_a_rider_who_may_not_ask_still_sees_their_own_held_time(client, db, opening):
+    db[COMMITMENTS].insert_one({"id": "c_m", "barn_id": BARN, "opening_id": opening["id"], "rider_id": "r_m",
+                                "starts_on": TODAY.isoformat(), "ends_on": None, "status": "active"})
+    times = ok(client.get("/api/my-lessons/find-a-time", headers=h("minor_br")))["times"]
+    assert times and {t["standing_for_rider_id"] for t in times} == {"r_m"}
 
 
 def test_a_family_asks_for_an_opening_date_and_nothing_is_booked(client, db, opening):
@@ -166,26 +238,240 @@ def test_an_audience_outside_rider_cannot_see_the_opening_to_ask(client, db, ope
     assert ask(client, opening).status_code == 404
 
 
-def test_the_trainer_approves_by_linking_the_lesson_they_booked(client, db, opening):
+def test_the_trainer_approves_and_the_lesson_is_booked_with_it(client, db, opening):
+    """FF-15-R010 3b: approving books the lesson (the request's rider, trainer, time and length) in one transaction
+    with the request settling; a retry with the same request id answers with the same lesson."""
     req = ok(ask(client, opening))
-    assert decide(client, req, decision="approve").status_code == 422  # book it first
-    book(db, lid="l_wrong_time", start=f"{DAY3.isoformat()}T11:00:00+00:00")
-    assert code(decide(client, req, decision="approve", lesson_id="l_wrong_time")) == "lesson_mismatch"
-    book(db, lid="l_other_rider", rider="r_b")
-    assert code(decide(client, req, rid="br-dec-2", decision="approve", lesson_id="l_other_rider")) == "lesson_mismatch"
-    book(db, lid="l_ok")
-    done = ok(decide(client, req, rid="br-dec-3", decision="approve", lesson_id="l_ok"))
-    assert (done["status"], done["lesson_id"]) == ("approved", "l_ok")
+    assert decide(client, req, decision="approve", lesson_id="l_any").status_code == 422  # no longer linked by id
+    assert decide(client, req, decision="approve", lesson={"rider_id": "r_b"}).status_code == 422  # the request's own
+    assert db.lessons.count_documents({}) == 0
+    done = ok(decide(client, req, decision="approve", lesson={"focus": "Canter work"}))
+    assert done["status"] == "approved" and done["lesson_id"]
+    lesson = db.lessons.find_one({"id": done["lesson_id"]})
+    assert (lesson["rider_id"], lesson["trainer_id"], lesson["duration_min"], lesson["focus"]) == ("r_a", "trainer_br", 45, "Canter work")
+    assert lesson["start_time"] == req["start_time"] and lesson["barn_id"] == BARN
+    again = ok(decide(client, req, decision="approve", lesson={"focus": "Canter work"}))
+    assert again["lesson_id"] == done["lesson_id"] and db.lessons.count_documents({}) == 1
     assert code(decide(client, {**req, "version": done["version"]}, rid="br-dec-4", decision="decline", reason="x")) == "request_settled"
 
 
-def test_one_lesson_answers_one_request(client, db, opening):
+def test_management_approves_with_the_requested_trainer(client, db, opening):
+    req = ok(ask(client, opening))
+    done = ok(decide(client, req, user="manager_br", decision="approve", lesson={"notes": "Booked by the office"}))
+    lesson = db.lessons.find_one({"id": done["lesson_id"]})
+    assert (lesson["trainer_id"], lesson["trainer_name"], lesson["rider_id"]) == ("trainer_br", "Name trainer_br", "r_a")
+    assert lesson["notes"] == "Booked by the office"
+
+
+def test_an_approval_with_a_trainer_who_has_left_books_nothing(client, db, opening):
+    req = ok(ask(client, opening))
+    db.users.update_one({"id": "trainer_br"}, {"$set": {"account_status": "disabled"}})
+    assert code(decide(client, req, user="manager_br", decision="approve")) == "trainer_unavailable"
+    assert db.lessons.count_documents({}) == 0
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+
+
+def test_an_answered_or_withdrawn_request_books_no_lesson(client, db, opening):
+    req = ok(ask(client, opening))
+    ok(client.post(f"/api/my-lessons/booking-requests/{req['id']}/withdraw", headers=h(),
+                   json={"request_id": "br-wd-1", "version": req["version"]}))
+    assert code(decide(client, req, decision="approve")) == "request_changed"
+    assert code(decide(client, {**req, "version": req["version"] + 1}, rid="br-dec-2", decision="approve")) == "request_settled"
+    assert db.lessons.count_documents({}) == 0
+
+
+def test_a_request_that_changes_during_the_booking_leaves_no_lesson(client, db, opening, monkeypatch):
+    """The settle compares the request again inside the lesson's transaction; its refusal rolls the lesson back."""
+    from core import lesson_booking_requests as lbr
+    req = ok(ask(client, opening))
+    db.lesson_booking_requests.update_one({"id": req["id"]}, {"$inc": {"version": 1}})  # changed after it was read
+    monkeypatch.setattr(lbr, "_still_pending", lambda *args, **kwargs: None)  # as if read just before the change
+    monkeypatch.setattr(lbr, "_request", _row_at(req, lbr._request))
+    assert code(decide(client, req, decision="approve")) == "request_changed"
+    assert db.lessons.count_documents({}) == 0
+
+
+def _row_at(req, original):
+    async def read(db, user, booking_request_id):
+        row = await original(db, user, booking_request_id)
+        return {**row, "version": req["version"]}  # the version this approval read
+    return read
+
+
+def test_an_approval_for_a_minor_needs_the_guardian_clearance(client, db, opening):
+    """The guardian gate POST /lessons runs: no lesson until the guardian's lesson consent stands, and a stale
+    guardian state token is refused; with the consent and no stale token the approval books."""
+    from core.minor_safety import WORKFLOW_LESSON_READY, student_workflow_scope
+    req = ok(ask(client, opening, rider="r_m", user="guardian_br", rid="br-ask-m"))
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and code(refused) == "STUDENT_WORKFLOW_BLOCKED", refused.text
+    assert db.lessons.count_documents({}) == 0
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+    db.guardian_workflow_consents.insert_one({
+        "id": "consent_m", "barn_id": BARN, "student_profile_id": "s_m", "guardian_user_id": "guardian_br",
+        "workflow": WORKFLOW_LESSON_READY, "scope_reference": student_workflow_scope("s_m", WORKFLOW_LESSON_READY),
+        "policy_version": "lesson-ready-v1", "status": "granted", "version": 1})
+    stale = decide(client, req, rid="br-dec-m2", decision="approve", lesson={"guardian_state_token": "stale-token"})
+    assert stale.status_code == 409 and db.lessons.count_documents({}) == 0, stale.text
+    done = ok(decide(client, req, rid="br-dec-m3", decision="approve"))
+    assert db.lessons.find_one({"id": done["lesson_id"]})["rider_id"] == "r_m"
+
+
+def test_an_approval_against_an_active_safety_stop_books_nothing(client, db, opening):
+    req = ok(ask(client, opening))
+    db.safety_stops.insert_one({"id": "stop_br", "barn_id": BARN, "subject_type": "rider", "subject_id": "r_a",
+                                "status": "active", "reason": "Fall"})
+    refused = decide(client, req, decision="approve")
+    assert refused.status_code == 409 and "Safety Stop" in refused.json()["detail"]
+    assert db.lessons.count_documents({}) == 0
+    assert db.lesson_booking_requests.find_one({"id": req["id"]})["status"] == "pending"
+
+
+def test_two_approvals_at_once_book_one_lesson(client, db, opening):
+    from concurrent.futures import ThreadPoolExecutor
+    req = ok(ask(client, opening))
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(lambda pair: decide(client, req, user=pair[0], rid=pair[1], decision="approve"),
+                                [("trainer_br", "br-dec-t"), ("manager_br", "br-dec-m")]))
+    assert sorted(r.status_code for r in answers) == [200, 409], [r.text for r in answers]
+    assert db.lessons.count_documents({}) == 1
+    approved = db.lesson_booking_requests.find_one({"id": req["id"]})
+    assert approved["status"] == "approved" and db.lessons.find_one({"id": approved["lesson_id"]})
+
+
+def test_an_approval_without_the_lesson_booking_is_refused():
+    import asyncio
+    from fastapi import HTTPException
+    from core import lesson_booking_writer
+    try:
+        asyncio.run(lesson_booking_writer.book(None, {}, None, {}, None))
+    except HTTPException as error:
+        assert error.status_code == 503
+    else:
+        raise AssertionError("an approval must never book without the lesson checks")
+
+
+# Lead ruling 3 Nov: an approval refuses a recorded trainer, rider or horse overlap, read inside its transaction by
+# the participant check reschedule uses; "unknown" is a warning; POST /lessons only reports overlaps.
+
+def _slot():
+    return f"{DAY3.isoformat()}T10:00:00+00:00"
+
+
+def test_a_second_approval_into_the_same_slot_is_refused_trainer_busy(client, db, opening):
     a = ok(ask(client, opening))
-    start = f"{DAY3.isoformat()}T10:00:00+00:00"
-    b = ok(extra(client, start, minutes=45))
-    book(db, lid="l_ok")
-    ok(decide(client, a, decision="approve", lesson_id="l_ok"))
-    assert code(decide(client, b, rid="br-dec-b", decision="approve", lesson_id="l_ok")) == "lesson_already_linked"
+    b = ok(extra(client, _slot(), rider="r_b", user="rider_b", rid="br-extra-b", minutes=45))
+    ok(decide(client, a, decision="approve"))
+    refused = decide(client, b, rid="br-dec-b", decision="approve")
+    assert code(refused) == "trainer_busy", refused.text
+    assert refused.json()["detail"]["overlaps"] == [{"subject": "trainer", "state": "recorded_conflict", "with": ["lesson"]}]
+    assert db.lessons.count_documents({}) == 1
+    assert db.lesson_booking_requests.find_one({"id": b["id"]})["status"] == "pending"
+
+
+def test_a_rider_already_in_a_lesson_at_that_time_is_refused_rider_busy(client, db, opening):
+    req = ok(ask(client, opening))
+    db.lessons.insert_one({"id": "l_other_trainer", "barn_id": BARN, "rider_id": "r_a", "trainer_id": "trainer_2",
+                           "start_time": _slot(), "duration_min": 30})
+    assert code(decide(client, req, decision="approve")) == "rider_busy"
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_a_horse_already_in_a_lesson_at_that_time_is_refused_horse_busy(client, db, opening):
+    req = ok(ask(client, opening))
+    db.horses.insert_one({"id": "h_br", "barn_id": BARN, "name": "Comet", "status": "active"})
+    db.lessons.insert_one({"id": "l_horse", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_2", "horse_id": "h_br",
+                           "start_time": f"{DAY3.isoformat()}T10:30:00+00:00", "duration_min": 60})
+    assert code(decide(client, req, decision="approve", lesson={"horse_id": "h_br"})) == "horse_busy"
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_a_cancelled_lesson_at_that_time_does_not_block(client, db, opening):
+    req = ok(ask(client, opening))
+    db.lessons.insert_one({"id": "l_cancelled", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_br",
+                           "start_time": _slot(), "duration_min": 45, "cancelled": True, "status": "cancelled"})
+    assert ok(decide(client, req, decision="approve"))["status"] == "approved"
+
+
+def test_two_approvals_for_one_slot_at_once_book_one_lesson(client, db, opening):
+    """Different requests, different riders: only the trainer's fence makes the two transactions conflict, so
+    the second sees the first lesson and is refused."""
+    from concurrent.futures import ThreadPoolExecutor
+    a = ok(ask(client, opening))
+    b = ok(extra(client, _slot(), rider="r_b", user="rider_b", rid="br-extra-b", minutes=45))
+    with ThreadPoolExecutor(2) as pool:
+        answers = list(pool.map(lambda pair: decide(client, pair[0], user=pair[1], rid=pair[2], decision="approve"),
+                                [(a, "trainer_br", "br-dec-a"), (b, "manager_br", "br-dec-b")]))
+    assert sorted(r.status_code for r in answers) == [200, 409], [r.text for r in answers]
+    assert [code(r) for r in answers if r.status_code == 409] == ["trainer_busy"]
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_an_approval_waits_on_the_trainers_fence_and_sees_the_lesson_booked_meanwhile(client, db, opening):
+    """Deterministic: another booking for the trainer holds the trainer's fence uncommitted; the approval's insert
+    conflicts on it, retries after that booking commits, sees its lesson and is refused. Only the trainer's fence
+    is shared: the other lesson has another rider and no horse."""
+    import threading
+    import time
+    from pymongo.read_concern import ReadConcern
+    from pymongo.write_concern import WriteConcern
+    req = ok(ask(client, opening))
+    fence = schedule_fences._key({"barn_id": BARN}, "trainers", "trainer_br")
+    for name in ("lessons", "safety_stops", "lesson_subject_fences"):
+        if name not in db.list_collection_names():
+            db.create_collection(name)
+    db.lesson_subject_fences.update_one({"_id": fence}, {"$setOnInsert": {"revision": 0}}, upsert=True)
+    result = {}
+    with db.client.start_session() as session:
+        session.start_transaction(read_concern=ReadConcern("snapshot"), write_concern=WriteConcern("majority"))
+        db.lesson_subject_fences.update_one({"_id": fence}, {"$inc": {"revision": 1}}, session=session)
+        db.lessons.insert_one({"id": "l_meanwhile", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_br",
+                               "start_time": _slot(), "duration_min": 45}, session=session)
+        worker = threading.Thread(target=lambda: result.update(answer=decide(client, req, decision="approve")))
+        worker.start()
+        time.sleep(1.5)
+        assert worker.is_alive()  # waiting on the trainer's fence, not booking past the uncommitted lesson
+        session.commit_transaction()
+    worker.join(30)
+    assert code(result["answer"]) == "trainer_busy", result["answer"].text
+    assert db.lessons.count_documents({}) == 1
+
+
+def test_an_unreadable_trainer_day_warns_and_still_books(client, db, opening):
+    """A training session has a day but no time: the trainer's availability is unknown, which never refuses."""
+    req = ok(ask(client, opening))
+    db.training.insert_one({"id": "t_day", "barn_id": BARN, "trainer_id": "trainer_br", "horse_id": "h_none",
+                            "date": DAY3.isoformat()})
+    done = ok(decide(client, req, decision="approve"))
+    assert done["status"] == "approved" and done["overlaps"] == [{"subject": "trainer", "state": "unknown"}]
+
+
+def test_a_trainers_own_booking_reports_its_overlap_and_books(client, db, opening):
+    db.lessons.insert_one({"id": "l_first", "barn_id": BARN, "rider_id": "r_b", "trainer_id": "trainer_br",
+                           "start_time": _slot(), "duration_min": 45})
+    made = ok(client.post("/api/lessons", headers=h("trainer_br"),
+                          json={"rider_id": "r_a", "start_time": _slot(), "duration_min": 45}))
+    assert made["overlaps"] == [{"subject": "trainer", "state": "recorded_conflict", "with": ["lesson"]}]
+    assert db.lessons.count_documents({}) == 2
+
+
+def test_a_lesson_with_no_trainer_reports_no_trainer_warning(client, db, opening):
+    made = ok(client.post("/api/lessons", headers=h("manager_br"),
+                          json={"rider_id": "r_a", "start_time": _slot(), "duration_min": 45}))
+    assert not made.get("trainer_id") and made["overlaps"] == []
+
+
+def test_a_guardian_without_granted_consent_reads_no_lessons_on_either_endpoint(client, db):
+    """FF-15-R010: a family's GET /lessons uses /my-lessons' riders, so a guardian link that still reads "active" but
+    whose consent was withdrawn shows the minor's lessons on neither."""
+    db.lessons.insert_one({"id": "l_minor", "barn_id": BARN, "rider_id": "r_m", "trainer_id": "trainer_br",
+                           "start_time": _slot(), "duration_min": 45, "notes": "PRIVATE-NOTE"})
+    before = ok(client.get("/api/lessons", headers=h("guardian_br")))
+    assert [row["id"] for row in before] == ["l_minor"] and "notes" not in before[0]
+    assert ok(client.get("/api/my-lessons", headers=h("guardian_br")))["lessons"] == before
+    db.guardian_links.update_one({"id": "gl"}, {"$set": {"consent_status": "revoked"}})  # status stays "active"
+    assert ok(client.get("/api/lessons", headers=h("guardian_br"))) == []
+    assert ok(client.get("/api/my-lessons", headers=h("guardian_br")))["lessons"] == []
 
 
 def test_declining_needs_a_reason_and_only_the_trainer_or_management_answer(client, db, opening):
@@ -250,31 +536,6 @@ def test_withdrawing_is_only_for_the_family_that_asked(client, db, opening):
     for n, user in enumerate(("rider_b", "stranger_br", "trainer_br")):
         assert client.post(f"/api/my-lessons/booking-requests/{req['id']}/withdraw", headers=h(user),
                            json={"request_id": f"br-wd-x{n}", "version": req["version"]}).status_code in (403, 404)
-
-
-@pytest.mark.parametrize("lesson", [{"trainer_id": "trainer_2"}, {"cancelled": True}, {"status": "cancelled"},
-                                    {"deleted_at": "2026-10-01"}, {"duration_min": 60}])
-def test_an_approval_needs_the_lesson_that_truly_answers_it(client, db, opening, lesson):
-    req = ok(ask(client, opening))
-    db.lessons.insert_one({"id": "l_x", "barn_id": BARN, "rider_id": "r_a", "trainer_id": "trainer_br", "duration_min": 45,
-                           "start_time": f"{DAY3.isoformat()}T10:00:00+00:00", **lesson})
-    assert code(decide(client, req, decision="approve", lesson_id="l_x")) == "lesson_mismatch"
-
-
-def test_a_racing_second_approval_of_one_lesson_is_refused_by_the_index(client, db, opening, monkeypatch):
-    from core import lesson_booking_requests as lbr
-    db.lesson_booking_requests.drop_indexes()  # a reused local test database keeps indexes; prove this code makes them
-    a = ok(ask(client, opening))
-    b = ok(extra(client, f"{DAY3.isoformat()}T10:00:00+00:00", minutes=45))
-    book(db, lid="l_ok")
-    ok(decide(client, a, decision="approve", lesson_id="l_ok"))
-
-    # The plain "already linked" look misses the winner, as a race would; the index still refuses.
-    async def miss(*args, **kwargs):
-        return None
-    monkeypatch.setattr(lbr, "_linked", miss, raising=False)
-    assert code(decide(client, b, rid="br-dec-r", decision="approve", lesson_id="l_ok")) == "lesson_already_linked"
-
 
 
 def test_a_blackout_is_the_trainers_date_for_every_opening(client, db, opening):

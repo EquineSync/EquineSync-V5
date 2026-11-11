@@ -220,25 +220,31 @@ def test_active_membership_is_revalidated_and_fenced_in_owning_transaction(setup
     assert len(db.horse_daily_check_logs.rows) == 1
 
 
-def test_owner_and_granted_daily_read_get_only_bounded_planned_snapshot(setup):
+def test_owner_and_granted_daily_read_get_the_check_but_never_its_ai_review(setup):
+    """Lead, 1 Nov 2026: the owner and a grant recipient read the recorded check; the AI review behind it (the
+    bounded planned snapshot, the actual snapshot, the source ids) is staff working material and stays off their
+    paths. Staff still read it."""
     db, user, client = setup
     db.horse_care_profiles.rows[0]["feeding"].update(staff_only_warnings="private-warning", unknown_private="hidden",
         schedule=[{"time": "08:00", "label": "Morning", "amount": 2, "staff_note": "private-schedule"}])
     db.horse_care_profiles.rows[0]["turnout"] = {"required_apparel": ["light blanket"], "staff_only_warnings": "private-turnout"}
     view = preview(client)
     response = client.post(PATH, json=command(view)); assert response.status_code == 200, response.text
+    staff = client.get("/api/horse-ledger/valencia/daily-checks").json()["items"][0]
+    assert staff["ai_care_review"]["occurred_at"] is None  # staff keep the bounded review record
+    assert staff["ai_care_review"]["time_basis"] == "recorded_at_confirmation_actual_time_unspecified"
+    staff_encoded = json.dumps(staff["ai_care_review"])
+    assert "private-warning" not in staff_encoded and "private-schedule" not in staff_encoded and "hidden" not in staff_encoded
+    assert "private-turnout" not in staff_encoded
     user.update(id="owner", role="horse_owner"); db.horses.rows[0]["owner_id"] = "owner"
     response = client.get("/api/horse-ledger/valencia/daily-checks"); assert response.status_code == 200, response.text
     encoded = json.dumps(response.json())
     assert "private-warning" not in encoded and "private-schedule" not in encoded and "private-turnout" not in encoded and "hidden" not in encoded
     row = response.json()["items"][0]
-    assert row["ai_care_review"]["occurred_at"] is None
-    assert row["ai_care_review"]["time_basis"] == "recorded_at_confirmation_actual_time_unspecified"
+    assert row["id"] == staff["id"] and row["check_type"] == staff["check_type"] and "ai_care_review" not in row
     from core.horse_ledger_grants import compose_granted_view
     granted = asyncio.run(compose_granted_view(db, db.horses.rows[0], {"id": "grant", "category": "provider"}))
-    # The existing full-material-record grant has its own care_profile view;
-    # this assertion covers the newly added immutable daily-check projection.
-    assert granted["daily_checks"][0]["ai_care_review"] == row["ai_care_review"]
+    assert granted["daily_checks"][0]["id"] == staff["id"] and "ai_care_review" not in granted["daily_checks"][0]
 
 
 @pytest.mark.parametrize("change", ["source_removed", "workflow_rejected"])
@@ -252,3 +258,48 @@ def test_a_removed_source_or_rejected_workflow_output_is_not_readable_here_eithe
         db.ai_draft_jobs.rows[0].update(workflow_id="wf-1", review_status="rejected")
     response = client.get("/api/ai/care-handoffs/job")
     assert response.status_code == 404 and "Fed Valencia" not in response.text
+
+
+
+def test_a_named_young_rider_never_reaches_the_check(setup):
+    """Lead, 1 Nov 2026: names are withheld on AI paths (founder B21). The quote is verified against the retained
+    transcript as dictated, then stored with every young rider's name withheld, in the notes, the observation and
+    the review's actual snapshot alike, because the owner and a grant recipient read a confirmed check's notes."""
+    db, user, client = setup
+    text = "Mia Lowe left the blanket off Clover again. Dana Adult checked his water."
+    source, job = db.ai_draft_sources.rows[0], db.ai_draft_jobs.rows[0]
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    source.update(sha256=digest, byte_size=len(text.encode()))
+    source["inline_original"] = seal(source, "job", text)
+    job["source_sha256"] = digest
+    job["draft_result"] = normalize_draft_payload({"draft_care_candidates": [
+        {"kind": "observation", "horse_name": "Clover", "source_quote": "Mia Lowe left the blanket off Clover again"},
+        {"kind": "observation", "horse_name": "Clover", "source_quote": "Dana Adult checked his water"}]},
+        source_type="voice_transcript")
+    db.riders.rows = [{"id": "r-mia", "barn_id": "barn", "full_name": "Mia Lowe", "age": 11},
+                      {"id": "r-adult", "barn_id": "barn", "full_name": "Dana Adult", "minor_status": "adult",
+                       "birthdate": "1990-01-01"}]
+    for index, request_id in ((0, "care-command-minor"), (1, "care-command-adult")):
+        view = preview(client, index, "clover")
+        response = client.post(PATH, json=command(view, request_id=request_id))
+        assert response.status_code == 200, response.text
+    minor, adult = sorted(db.horse_daily_check_logs.rows, key=lambda r: "Dana" in str(r))
+    assert "Mia" not in str(minor) and "Lowe" not in str(minor)  # notes, observation, actual_snapshot
+    assert "the rider" in minor["notes"] and minor["payload"]["general"]["observation"] == minor["notes"]
+    assert minor["ai_care_review"]["actual_snapshot"]["notes"] == minor["notes"]
+    assert adult["notes"] == "Dana Adult checked his water"  # an adult's name is not withheld
+
+
+
+def test_a_barn_too_large_to_check_names_is_refused_before_any_receipt(setup, monkeypatch):
+    """The name check refuses a barn with more riders than it can cover (core.ai_minor_names.MAX_RIDERS). That
+    refusal comes in preflight, before the receipt is claimed, so nothing is left pending and nothing is written."""
+    from core import ai_minor_names
+    db, user, client = setup
+    monkeypatch.setattr(ai_minor_names, "MAX_RIDERS", 1)
+    db.riders.rows = [{"id": f"r{i}", "barn_id": "barn", "full_name": f"Rider {i}", "age": 10} for i in range(2)]
+    response = client.post(PATH, json=command(preview(client)))
+    assert response.status_code == 422, response.text
+    assert not db.registered_editor_command_receipts.rows and not db.horse_daily_check_logs.rows
+    monkeypatch.setattr(ai_minor_names, "MAX_RIDERS", 5000)  # back within the limit, the same request records
+    assert client.post(PATH, json=command(preview(client))).status_code == 200

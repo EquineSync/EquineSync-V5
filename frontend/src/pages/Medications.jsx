@@ -3,8 +3,9 @@ import { api, fmtTime } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { Pill, Check, CheckCircle2, AlertTriangle, Clock } from "lucide-react";
 import { useEngineTasksToday, horseLabel } from "../lib/engineTasks";
+import { InstructionReviewNotices } from "../components/InstructionReviewNotice";
 
-const DoseRow = ({ task, horses, onComplete, onSkip, syncState }) => {
+const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews }) => {
   const done = task.status === "completed" || task.status === "skipped";
   const payload = task.payload || {};
   const detail = [payload.med_name, payload.dose && `${payload.dose} ${payload.unit || ""}`, payload.route]
@@ -15,12 +16,13 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState }) => {
     <div data-testid={`med-dose-row-${task.id}`} className="flex items-center gap-3 py-3 hairline">
       <div className="font-display text-xl text-equine-lilac w-20 flex-shrink-0">
         <span className="inline-flex items-center gap-1.5">
-          <Clock className="w-3 h-3 text-equine-inkSoft" /> {fmtTime(task.scheduled_at)}
+          <Clock className="w-3 h-3 text-equine-inkMuted" /> {fmtTime(task.scheduled_at)}
         </span>
       </div>
       <div className="flex-1 min-w-0">
         <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)} — {payload.med_name || task.title}</div>
         <div className="text-[12px] text-equine-inkMuted truncate">{detail}</div>
+        {!done && <InstructionReviewNotices task={task} horses={horses} reviews={reviews} />}
         {task.priority === "critical" && (
           <div className="text-[11px] text-equine-clay inline-flex items-center gap-1 mt-0.5">
             <AlertTriangle className="w-3 h-3" /> Critical
@@ -60,7 +62,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState }) => {
 };
 
 export default function Medications() {
-  const { tasks, horses, loading, complete, skip, syncStateForTask } =
+  const { tasks, horses, loading, complete, skip, syncStateForTask, instructionReviews } =
     useEngineTasksToday(["medication"]);
   const [activeTemplates, setActiveTemplates] = useState([]);
 
@@ -88,9 +90,9 @@ export default function Medications() {
         <Card data-testid="med-today-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Today's doses</h2>
           {loading && tasks.length === 0 ? (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">Loading…</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">Loading…</div>
           ) : tasks.length === 0 ? (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">No doses scheduled today.</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No doses scheduled today.</div>
           ) : (
             tasks.map((t) => (
               <DoseRow
@@ -100,6 +102,7 @@ export default function Medications() {
                 onComplete={complete}
                 onSkip={skip}
                 syncState={syncStateForTask(t.id)}
+                reviews={instructionReviews}
               />
             ))
           )}
@@ -108,7 +111,7 @@ export default function Medications() {
         <Card data-testid="med-prescriptions-card">
           <h2 className="font-display text-2xl mb-4 text-equine-ink">Active prescriptions</h2>
           {activeTemplates.length === 0 ? (
-            <div className="text-equine-inkSoft text-[13px] py-6 text-center">No active medication templates.</div>
+            <div className="text-equine-inkMuted text-[13px] py-6 text-center">No active medication templates.</div>
           ) : (
             activeTemplates.map((m) => {
               const p = m.payload_defaults || {};

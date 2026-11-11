@@ -21,6 +21,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from core import agreement_text_receipts
+from core import barn_scope
 from core import guardian_envelopes
 from core import audit
 from core import comms_features
@@ -77,9 +78,9 @@ from core.tenancy import barn_filter, resolve_barn_id
 logger = logging.getLogger(__name__)
 
 
-DOCUMENT_MANAGER_ROLES = {"admin", "barn_manager"}
+DOCUMENT_MANAGER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES
 OWNER_DOCUMENT_ROLES = {"horse_owner", "parent", "rider"}
-DOCUMENT_READ_CAPABILITY = "communication" + ":read"
+DOCUMENT_READ_CAPABILITY = "document_forms" + ":read"
 TEMPLATE_STATUSES = {"draft", "active", "archived"}
 
 
@@ -101,6 +102,8 @@ class DocumentRequestCreate(BaseModel):
     platform_countersigner_user_id: Optional[str] = None
     expires_at: Optional[str] = None
     note: Optional[str] = None
+    # FF-07-R002: a lease agreement names the lease (an awaiting lessee grant) its completed envelope starts.
+    leasee_grant_id: Optional[str] = None
 
 
 def _now_iso() -> str:
@@ -245,6 +248,36 @@ async def _load_student_profile(database, user: Dict[str, Any], student_id: Opti
     return student
 
 
+STUDENT_PROFILE_REQUIRED = {
+    "code": "student_profile_required",
+    "message": "An agreement about a minor names the student profile, so each guardian can be checked.",
+}
+SUBJECT_NOT_STUDENT = "The subject must be this student's own account."
+SUBJECT_AGE_UNKNOWN = {
+    "code": "subject_age_unknown",
+    "message": ("This person has no age on file, so they are treated as a possible minor. Record their date of "
+                "birth (they are asked when they sign in, or the barn records it), then create the request again."),
+}
+COUNTERSIGNER_NOT_MANAGEMENT = {
+    "code": "countersigner_not_barn_management",
+    "message": "The barn's countersigner is one of this barn's managers.",
+}
+
+
+async def _subject_minor_status(database, user: Dict[str, Any], subject_user_id: Optional[str]) -> str:
+    """The subject account's age as the recipient rules read it (its own records in any barn); an id they do not
+    list is an adult (the 6 Sep account rule). Never the client's word (lead, 3 Nov 2026)."""
+    from core.minor_communication import account_minor_status  # call time: harnesses stub core modules
+    if not subject_user_id:
+        return MINOR_STATUS_UNKNOWN
+    return await account_minor_status(database, barn_id=resolve_barn_id(user), user_id=str(subject_user_id))
+
+
+def _student_account_ids(student: Dict[str, Any]) -> set:
+    from core.minor_communication import _STUDENT_USER_FIELDS
+    return {str(student.get(field)) for field in _STUDENT_USER_FIELDS if student.get(field)}
+
+
 def _document_guard_workflow(document_type: str) -> str:
     normalized = (document_type or "").strip().lower()
     if normalized == "media_photo_release":
@@ -324,6 +357,33 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             _db=database,
         )
         raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(gate))
+
+    async def _require_each_guardian_verified(*, workflow: str, student: Dict[str, Any], guardian_user_ids: List[str],
+                                             subject_user_id: Optional[str], scope_reference: str, policy_version: str,
+                                             expected_state_token: Optional[str], request: Request,
+                                             user: Dict[str, Any]) -> None:
+        """Every listed guardian signer is a verified guardian of this student on their own (the per-person check
+        docusign_sending makes before sending), never the student or the subject: a minor or an unrelated adult
+        listed beside a real guardian is refused with the guard's own 403 (lead, 3 Nov 2026)."""
+        barn_id = resolve_barn_id(user)
+        links, consents = await load_guardian_minor_authority_rows(
+            database, barn_id=barn_id, student_profile_ids=[student.get("id")], workflow=workflow)
+        not_signers = _student_account_ids(student) | ({str(subject_user_id)} if subject_user_id else set())
+        for gid in dict.fromkeys(str(g) for g in guardian_user_ids if g):
+            gate = guardian_minor_workflow_gate(
+                workflow=workflow, students=[student], guardian_links=links, workflow_consents=consents, barn_id=barn_id,
+                participant_user_ids=[gid], scope_reference=scope_reference, policy_version=policy_version,
+                expected_state_token=expected_state_token, require_guardian_participant=True,
+                action="document_request.create")
+            if gid not in not_signers and gate["decision"] == DECISION_ALLOW \
+                    and gid in [str(q) for q in gate.get("qualifying_guardian_user_ids") or []]:
+                continue
+            blocked = gate if gate["decision"] != DECISION_ALLOW else {**gate, "decision": "block", "public_code": None}
+            await audit.record(
+                action="document_request.guardian_minor_blocked", user=user, request=request,
+                resource_type="document_request", resource_id=scope_reference, outcome="denied", status_code=403,
+                metadata={**audit_safe_guardian_minor_metadata(blocked), "listed_signer_not_verified": True}, _db=database)
+            raise HTTPException(status_code=403, detail=guardian_minor_public_error_detail(blocked))
 
     @router.get(
         "/document-signatures/providers",
@@ -456,16 +516,47 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
         if not body.subject_user_id and not body.subject_student_profile_id:
             raise HTTPException(status_code=422, detail="subject_user_id or subject_student_profile_id is required")
         template = await _load_template_or_404(database, user, body.template_id)
-        minor_status = normalize_minor_status(body.minor_status or MINOR_STATUS_UNKNOWN)
+        lease = None
+        if body.leasee_grant_id:  # FF-07-R002: the lease this agreement starts when its envelope completes
+            from core import lease_agreements
+            lease = await lease_agreements.grant_for_signature_request(
+                database, user, body.leasee_grant_id, body.subject_user_id, template["document_type"],
+                body.subject_student_profile_id)
+        # The subject's age is the server's reading, never the client's (lead, 3 Nov 2026): the named student
+        # profile, else the recipient rules' reading of the subject account. body.minor_status is ignored.
         student = None
         if body.subject_student_profile_id:
             student = await _load_student_profile(database, user, body.subject_student_profile_id)
             minor_status = minor_status_for_student(student)
+            if body.subject_user_id and str(body.subject_user_id) not in _student_account_ids(student):
+                raise HTTPException(status_code=422, detail=SUBJECT_NOT_STUDENT)
+            # The account's own reading never loosens the profile's (the stricter of the two, as the recipient
+            # rules take it).
+            from core.minor_communication import _stricter
+            for account_id in sorted(_student_account_ids(student)):   # every account the profile names
+                minor_status = _stricter(minor_status, await _subject_minor_status(database, user, account_id))
+        else:
+            minor_status = await _subject_minor_status(database, user, body.subject_user_id)
         signer_contract = signer_requirements_for_subject(
             template["document_type"],
             minor_status=minor_status,
         )
         signer_roles = list(signer_contract["signer_roles"])
+        if SIGNER_GUARDIAN in signer_roles and not student:
+            if minor_status == MINOR_STATUS_UNKNOWN:
+                # No age on file (an invited rider with none is a possible minor, FF-04-R008): recording it is the fix.
+                raise HTTPException(status_code=422, detail=SUBJECT_AGE_UNKNOWN)
+            # Each guardian signer is checked against the student's own guardian links, so the profile is named
+            # (as docusign_sending already requires before sending).
+            raise HTTPException(status_code=422, detail=STUDENT_PROFILE_REQUIRED)
+        if SIGNER_FACILITY_COUNTERSIGNER in signer_roles and body.facility_countersigner_user_id:
+            # The same rule sending applies (docusign_envelopes.load_signers): one of this barn's managers.
+            from core.docusign_envelopes import FACILITY_COUNTERSIGNER_ROLES
+            counter = await database.users.find_one({"id": body.facility_countersigner_user_id},
+                                                    {"_id": 0, "role": 1, "barn_id": 1})
+            if not counter or counter.get("role") not in FACILITY_COUNTERSIGNER_ROLES \
+                    or counter.get("barn_id") != resolve_barn_id(user):
+                raise HTTPException(status_code=422, detail=COUNTERSIGNER_NOT_MANAGEMENT)
         if SIGNER_GUARDIAN in signer_roles and not [gid for gid in body.guardian_user_ids if gid]:
             raise HTTPException(status_code=422, detail="guardian_user_ids is required for guardian-required document requests")
         guard_workflow = _document_guard_workflow(template["document_type"])
@@ -483,6 +574,11 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
                 request=request,
                 user=user,
             )
+            if SIGNER_GUARDIAN in signer_roles:
+                await _require_each_guardian_verified(
+                    workflow=guard_workflow, student=student, guardian_user_ids=body.guardian_user_ids,
+                    subject_user_id=body.subject_user_id, scope_reference=guard_scope, policy_version=guard_policy,
+                    expected_state_token=body.guardian_state_token, request=request, user=user)
         else:
             gate = None
         required_signer_user_ids = _required_signer_ids(signer_roles, body)
@@ -517,6 +613,9 @@ def build_router(*, get_current_user, db=None, include_webhook: bool = True) -> 
             "guardian_guard_scope_reference": guard_scope,
             "guardian_guard_policy_version": guard_policy,
             "guardian_guard_state_token": gate.get("state_token") if gate else None,
+            **({"leasee_grant_id": lease["id"], "horse_id": lease.get("horse_id"),
+                # the lease terms this agreement carries (the lessee accepts exactly these by signing)
+                "lease_terms_v2_version": lease.get("lease_terms_v2_version") or 0} if lease else {}),
         }
         await database[DOCUMENT_REQUESTS_COLLECTION].insert_one(doc)
         await audit.record(
@@ -659,6 +758,9 @@ def build_webhook_router(*, db=None) -> APIRouter:
             if changed_at:  # with no status time the last recorded one stays the staleness bound
                 update.update({"provider_status_changed_at": changed_at,
                                "provider_status_changed_basis": webhook_gate.CHANGED_AT_BASIS})
+            # When this applied status happened, for ordering guardian copies (never staleness):
+            # the status time, else DocuSign's event time (no envelope summary), else receipt.
+            update["provider_event_at"] = changed_at or webhook_gate.event_time(payload) or now
             if local_status == "completed":
                 update["provider_completion_evidence"] = "callback_only"
             if local_status in ("viewed", "completed") and doc.get("delivery_state") == "autoresponded":
@@ -702,6 +804,18 @@ def build_webhook_router(*, db=None) -> APIRouter:
             _db=database,
         )
         return {"accepted": True, "matched": True, "status": webhook_gate.current_status(doc), "outcome": outcome}
+
+    async def _start_linked_lease(request_id: str) -> None:
+        """FF-07-R002: a completed lease agreement starts its lease. Read after the status (and any guardian
+        settlement) is written, so it sees the request as stored; repeated events change nothing."""
+        stored = await database[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": request_id}, {"_id": 0})
+        if stored and stored.get(guardian_envelopes.PARENT_FIELD):
+            # A guardian's copy of a minor's agreement: its request (settled just before this) names the lease.
+            stored = await database[DOCUMENT_REQUESTS_COLLECTION].find_one(
+                {"id": stored[guardian_envelopes.PARENT_FIELD], "barn_id": stored.get("barn_id")}, {"_id": 0})
+        if stored and stored.get("leasee_grant_id"):
+            from core import lease_agreements
+            await lease_agreements.start_from_signed_request(database, stored)
 
     @router.post("/document-signatures/docusign/webhook")
     async def docusign_connect_webhook(request: Request):
@@ -753,13 +867,21 @@ def build_webhook_router(*, db=None) -> APIRouter:
             result = await _gated_webhook_update(request, doc, match_filter, payload, provider_status, local_status)
             # FF-30-R006: a guardian's copy settles its request (first signature counts, the rest are voided).
             await guardian_envelopes.settle_after_status(database, doc)
+            await _start_linked_lease(doc["id"])
             return result
+        if local_status == webhook_gate.ATTENTION and \
+                str(payload.get("event") or "").strip().lower() in webhook_gate.NO_STATUS_EVENTS:
+            # The event leaves the envelope's status as it is (see signature_webhook_gate).
+            return {"accepted": True, "matched": True, "status": doc.get("local_status") or doc.get("status"),
+                    "outcome": webhook_gate.NO_STATUS_CHANGE}
         now = _now_iso()
+        changed_at = docusign_webhook_status_changed_at(payload)
         update = {
             "provider_status": provider_status,
             "status": local_status,
             "local_status": local_status,
-            "provider_status_changed_at": docusign_webhook_status_changed_at(payload),
+            "provider_status_changed_at": changed_at,
+            "provider_event_at": changed_at or now,
             "updated_at": now,
         }
         await database[DOCUMENT_REQUESTS_COLLECTION].update_one(
@@ -772,6 +894,7 @@ def build_webhook_router(*, db=None) -> APIRouter:
             database, DOCUMENT_REQUESTS_COLLECTION, doc, local_status=local_status, now=now,
         )
         await guardian_envelopes.settle_after_status(database, doc)
+        await _start_linked_lease(doc["id"])
         await audit.record(
             action="document_request.provider_status_updated",
             actor_email="docusign-connect@system",

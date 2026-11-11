@@ -14,6 +14,8 @@ import { api } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
 import { useAuth } from "../context/AuthContext";
 import { isMinorAccount } from "../lib/billingAccess";
+import { isPastDue, pastDueTone, pastDueWord } from "../lib/invoices";
+import { invoiceFinancialProjection } from "../lib/invoiceFinancialProjection";
 
 const cents = (c) => `$${(Number(c || 0) / 100).toFixed(2)}`;
 const TONE = { paid: "success", open: "warning", overdue: "warning", refunded: "neutral", partially_refunded: "neutral", void: "neutral" };
@@ -106,7 +108,7 @@ export default function InvoicePaymentReturn({ kind = "barn" }) {
                 <div className="text-equine-ink text-[16px]">{kind === "provider" ? (row.branding?.business_name || row.provider_name || "Provider") : "Barn"} invoice</div>
                 <div className="text-[12.5px] text-equine-inkMuted">{row.horse_name ? `${row.horse_name} · ` : ""}{row.due_date ? `Due ${row.due_date}` : ""}</div>
               </div>
-              <StatusPill tone={TONE[row.status] || "neutral"}>{row.financial_projection?.collection_hold ? "Needs review" : processing ? "awaiting bank transfer" : returned ? "payment returned" : row.status}</StatusPill>
+              <StatusPill tone={isPastDue(row) ? pastDueTone(row, !invoiceFinancialProjection(row) || Boolean(row.financial_projection?.collection_hold)) : TONE[row.status] || "neutral"}>{processing ? "awaiting bank transfer" : row.financial_projection?.collection_hold ? "Needs review" : isPastDue(row) && !invoiceFinancialProjection(row) ? "Needs review" : returned ? (pastDueWord(row) === "overdue" ? "overdue · payment returned" : pastDueWord(row) || "payment returned") : pastDueWord(row) || (row.status === "overdue" ? "open" : row.status)}</StatusPill>
             </div>
             {row.platform_service_fee_cents != null && !row.financial_projection?.collection_hold && (
               <dl className="grid grid-cols-[1fr_auto] gap-x-4 gap-y-0.5 text-[12.5px] mb-3 rounded-lg border border-equine-hairline px-3 py-2" data-testid="invoice-payment-receipt">

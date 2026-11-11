@@ -161,9 +161,16 @@ class TestCuratedTimeline:
         assert r2.status_code == 200
         data = r2.json()
         items = data if isinstance(data, list) else data.get("items", data.get("timeline", []))
+        # Founder, 31 Oct 2026 15:21Z: the owner sees every task category (never an internal stream); on an event
+        # owners did not see before, nothing typed (notes, payload, an unseen category's title) is shown.
+        task_categories = CURATED | {"turnout_out", "turnout_in", "stall_clean", "custom"}
         cats = {it.get("category") for it in items if it.get("category")}
-        bad = cats - CURATED
-        assert not bad, f"owner saw non-curated categories: {bad}"
+        bad = cats - task_categories
+        assert not bad, f"owner saw non-task categories: {bad}"
+        for it in items:
+            if it.get("category") not in CURATED or it.get("event_type") != "task.completed":
+                snap = it.get("payload_snapshot") or {}
+                assert "notes" not in snap and "payload" not in snap, it.get("id")
 
 
 # ---------- 5. Engine-backed tasks endpoints ----------

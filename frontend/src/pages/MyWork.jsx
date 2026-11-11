@@ -4,6 +4,7 @@ import { AlertTriangle, CalendarDays, CheckCircle2, Clock, ClipboardList, FileTe
 import { toast } from "sonner";
 import { api, fmtDateTime as fmtDateTimeShared } from "../lib/api";
 import { Card, PageHeader, StatusPill } from "../components/Primitives";
+import StaffReviewsCard from "../components/StaffReviewsCard";
 
 const STATUS_TONE = { open: "info", in_progress: "warning", blocked: "critical", complete: "success" };
 
@@ -107,8 +108,10 @@ export default function MyWork() {
         <p>Personal assignments appear here. For shared daily care, open <Link to="/today" className="underline inline-flex items-center min-h-[44px]">Shared barn care</Link>.</p>
       </div>
 
+      <StaffReviewsCard />
+
       {loading ? (
-        <Card hover={false}><div className="py-10 text-center text-equine-inkSoft text-[13px]">Loading your work…</div></Card>
+        <Card hover={false}><div className="py-10 text-center text-equine-inkMuted text-[13px]">Loading your work…</div></Card>
       ) : error ? (
         <Card hover={false}>
           <div className="py-10 text-center">
@@ -212,7 +215,7 @@ const WorkSection = ({ title, icon: Icon, empty, children }) => {
   return (
     <Card hover={false} className="p-4">
       <div className="flex items-center gap-2 mb-4">
-        <Icon className="w-4 h-4 text-equine-inkSoft" />
+        <Icon className="w-4 h-4 text-equine-inkMuted" />
         <h2 className="font-display text-2xl text-equine-ink">{title}</h2>
       </div>
       {hasChildren ? <div className="space-y-3">{children}</div> : (
@@ -225,7 +228,7 @@ const WorkSection = ({ title, icon: Icon, empty, children }) => {
 };
 
 const TaskButton = ({ onClick, icon: Icon, children }) => (
-  <button type="button" onClick={onClick} className="text-[12px] text-equine-navy hover:text-equine-lilac inline-flex items-center gap-1">
+  <button type="button" onClick={onClick} className="text-[12px] text-equine-navy underline inline-flex items-center gap-1">
     <Icon className="w-3.5 h-3.5" /> {children}
   </button>
 );

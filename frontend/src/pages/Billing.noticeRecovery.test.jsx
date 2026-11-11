@@ -28,6 +28,7 @@ test.each(['pending','unknown','held'])('inbox %s never becomes a false failed c
  expect(copy).not.toContain('failed'); expect(copy).not.toContain('delivered');
  expect(copy).toContain(status==='pending'?'pending confirmation':status);
 });
+test('a notice only the guardians got says so',()=>expect(invoiceNoticeSummary({...delivery,in_app:{status:'guardian_copies'},email:{status:'pending'}})).toContain("In-app notice sent to the recipient's guardians."));
 test('legacy false inbox without status stays unknown',()=>expect(invoiceNoticeSummary({inbox:false})).toContain('In-app notice outcome unknown'));
 test('pending invoice does not appear sent',()=>expect(deliveryLabel({delivery_state:'notification_pending'})).toBe('Issued; notices pending confirmation'));
 test('explicit repair uses original request only and never invokes Send', async()=>{

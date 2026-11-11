@@ -60,13 +60,12 @@ async def _responsible(db, user, user_id: Any) -> Optional[str]:
     """A current staff member of the barn, or none (role-limited assignment)."""
     if user_id is None:
         return None
-    from core.account_memberships import PRINCIPAL_STATUS_PROJECTION, principal_is_current
     from core.permissions import STAFF_ASSIGNMENT_TARGET_ROLES
     from core.tenancy import resolve_barn_id
     if not isinstance(user_id, str):
         raise HTTPException(422, "Choose a person from this barn.")
-    row = await db.users.find_one({"id": user_id, "barn_id": resolve_barn_id(user)}, {**PRINCIPAL_STATUS_PROJECTION, "role": 1})
-    if not row or not principal_is_current(row) or row.get("role") not in STAFF_ASSIGNMENT_TARGET_ROLES:
+    from core.barn_members import members  # call time: harnesses stub core modules
+    if user_id not in await members(db, resolve_barn_id(user), STAFF_ASSIGNMENT_TARGET_ROLES, only=[user_id]):
         raise HTTPException(422, "Choose a current staff member of this barn.")
     return user_id
 

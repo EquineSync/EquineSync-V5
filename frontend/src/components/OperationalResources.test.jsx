@@ -11,7 +11,7 @@ test.each([
   ["trainer", ["Waitlist", "Equipment & Tack"]],
   ["groom", ["Waitlist", "Equipment & Tack"]],
   ["working_student", ["Waitlist", "Equipment & Tack"]],
-  ["barn_owner", ["Expenses"]],
+  ["barn_owner", ["Equipment & Tack", "Expenses"]],
   ["horse_owner", []], ["parent", []], ["rider", []], ["service_provider", []],
 ])("%s sees only existing route-permitted operational resources", (role, expected) => {
   renderResources({ id: "viewer", role, minor_status: "adult" });

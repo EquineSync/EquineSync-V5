@@ -2,9 +2,101 @@
 <html lang="en">
     <head>
         <meta charset="utf-8" />
+        <!--
+        Native shell only (launch screen B, 8 Nov 2026). Inside the Capacitor
+        shells the launch screen is Midnight Graphite; without this the page
+        showed white with the fallback text below until React mounted. When
+        the Capacitor bridge is present, the page stays #232734 with #root
+        hidden until the first screen has drawn: React has replaced the
+        fallback and a direct child of the app wrapper is at least half the
+        viewport tall (9 Nov:
+        "/" first renders only a redirect, which drew the bare page before
+        sign-in). It is shown anyway 1.5 seconds after React mounts, or 10
+        seconds after load. On the web and with no JavaScript nothing here
+        applies, and the page is unchanged. nativeBootScript.test.js pins both
+        cases.
+        -->
+        <script id="es-native-boot">
+            (function () {
+                var w = window;
+                var bridge = w.androidBridge || (w.webkit && w.webkit.messageHandlers && w.webkit.messageHandlers.bridge);
+                if (!bridge) return;
+                var html = document.documentElement;
+                var fallback = null;
+                var observer = null;
+                var timer = null;
+                var grace = null;
+                function done() {
+                    if (observer) observer.disconnect();
+                    clearTimeout(timer);
+                    clearTimeout(grace);
+                    html.classList.remove("es-native-boot");
+                }
+                function screenDrawn(root) {
+                    // The wrapper itself (min-height 100vh) and #root (height 100%)
+                    // are screen-tall before anything has drawn, so only the
+                    // wrapper's children count.
+                    var height = w.innerHeight || html.clientHeight;
+                    var wrapper = root.firstElementChild;
+                    var kids = wrapper ? wrapper.children : [];
+                    for (var i = 0; i < kids.length; i++) {
+                        if (height && kids[i].offsetHeight >= height / 2) return true;
+                    }
+                    return false;
+                }
+                timer = setTimeout(done, 10000);
+                html.classList.add("es-native-boot");
+                observer = new MutationObserver(function () {
+                    var root = document.getElementById("root");
+                    if (!root) return;
+                    if (!fallback) {
+                        fallback = root.querySelector("main");
+                        return;
+                    }
+                    if (root.contains(fallback)) return;
+                    if (!grace) grace = setTimeout(done, 1500);
+                    if (screenDrawn(root)) done();
+                });
+                observer.observe(html, { childList: true, subtree: true });
+            })();
+        </script>
+        <style>
+            html.es-native-boot,
+            html.es-native-boot body {
+                background: #232734 !important;
+            }
+            html.es-native-boot #root {
+                visibility: hidden;
+            }
+        </style>
         <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
         <meta name="theme-color" content="#232734" />
         <meta name="description" content="EquineSync provides stable operating software for barn operations, owner horse management, trainer programs, provider coordination, billing, records, and scheduling." />
+        <!--
+        Share card. Every link to the product pasted into a message, a feed or a
+        chat renders from these; without them the preview is a bare URL. The
+        URLs are absolute and hard-coded because Open Graph requires an absolute
+        image URL and %PUBLIC_URL% only ever resolves to a path. The host is the
+        canonical one fixed at cutover (V5_PRODUCTION_CUTOVER_PLAN.md 4.6) and
+        enforced in backend/core/production_environment_proof.py, so it does not
+        drift per environment; a preview deployment therefore advertises the
+        production card, which is correct - previews are not shared publicly.
+        -->
+        <meta property="og:type" content="website" />
+        <meta property="og:site_name" content="EquineSync" />
+        <meta property="og:url" content="https://www.equine-sync.com/" />
+        <meta property="og:title" content="EquineSync — Every Horse. Every Task. In Sync." />
+        <meta property="og:description" content="Stable operating software for horse owners, barns, trainers and service providers — care records, scheduling, billing and documents in one place." />
+        <meta property="og:image" content="https://www.equine-sync.com/og-card.jpg" />
+        <meta property="og:image:type" content="image/jpeg" />
+        <meta property="og:image:width" content="1200" />
+        <meta property="og:image:height" content="630" />
+        <meta property="og:image:alt" content="The EquineSync horse mark and wordmark over midnight graphite, above the line Every Horse. Every Task. In Sync." />
+        <meta name="twitter:card" content="summary_large_image" />
+        <meta name="twitter:title" content="EquineSync — Every Horse. Every Task. In Sync." />
+        <meta name="twitter:description" content="Stable operating software for horse owners, barns, trainers and service providers — care records, scheduling, billing and documents in one place." />
+        <meta name="twitter:image" content="https://www.equine-sync.com/og-card.jpg" />
+        <meta name="twitter:image:alt" content="The EquineSync horse mark and wordmark over midnight graphite, above the line Every Horse. Every Task. In Sync." />
         <link rel="icon" href="%PUBLIC_URL%/favicon.ico" sizes="any" />
         <link rel="icon" type="image/png" sizes="16x16" href="%PUBLIC_URL%/favicon-16.png" />
         <link rel="icon" type="image/png" sizes="32x32" href="%PUBLIC_URL%/favicon-32.png" />
@@ -32,7 +124,7 @@
         <noscript>You need to enable JavaScript to run this app.</noscript>
         <div id="root">
             <main style="font-family: 'Source Sans 3', 'Segoe UI', Arial, sans-serif; max-width: 840px; margin: 48px auto; padding: 0 24px; color: #172033; line-height: 1.6;">
-                <p style="color: #2f6f5f; font-family: Lora, Georgia, serif; font-size: 2rem; font-weight: 600; letter-spacing: -0.02em;">EquineSync</p>
+                <p style="color: #2f6f5f; font-family: 'Libre Bodoni', Didot, Georgia, 'Times New Roman', serif; font-size: 2rem; font-weight: 600; letter-spacing: -0.02em;">EquineSync</p>
                 <h1 style="font-family: 'Source Sans 3', 'Segoe UI', Arial, sans-serif; font-size: 1.25rem; font-weight: 500; line-height: 1.5; margin: 0 0 1rem;">Every Horse. Every Task. In Sync.</h1>
                 <p>
                     EquineSync helps horse owners, trainers, barn teams, and equine service providers coordinate horse care,

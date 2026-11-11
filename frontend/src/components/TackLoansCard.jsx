@@ -10,6 +10,13 @@ import { useMaintenanceCapabilities } from "../lib/maintenanceCapability";
 // person at a time; a return is its own record with the actual time and
 // condition, and never changes the item's condition or any restriction.
 const CONDITION = { as_lent: "As lent", needs_review: "Needs review", damaged: "Damaged", incomplete: "Incomplete", unknown: "Unknown" };
+// The words carry the waiting review, because the label's dot can't.
+const returnWords = (loan) => {
+  const condition = loan.return?.condition;
+  const word = CONDITION[condition] || condition;
+  if (condition === "needs_review") return loan.review_needed ? word : "Reviewed";
+  return loan.review_needed ? `${word} · awaiting review` : word;
+};
 const refusal = (err, fallback) => {
   const detail = err?.response?.data?.detail;
   return typeof detail === "string" ? detail : detail?.message || fallback;
@@ -222,7 +229,7 @@ export default function TackLoansCard({ className = "mb-6" }) {
                 {loan.expected_return_at && <span className="text-equine-inkMuted">· expected back {fmtDate(loan.expected_return_at)}</span>}
                 {loan.state === "out" ? <StatusPill tone="info">Out</StatusPill> : (
                   <StatusPill tone={loan.review_needed ? "warning" : "neutral"}>
-                    Returned {fmtDate(loan.return?.returned_at)} · {CONDITION[loan.return?.condition] || loan.return?.condition}
+                    Returned {fmtDate(loan.return?.returned_at)} · {returnWords(loan)}
                   </StatusPill>
                 )}
                 {loan.may_record_return && (

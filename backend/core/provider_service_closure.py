@@ -7,7 +7,14 @@ raise a question related to visit, or raise concern if there is an inaccuracy or
 
 * **Service closes when the provider records it.** A horse's part of a visit is closed when the
   provider's latest result for that horse is ``completed`` (core/provider_visits.py). There is no owner
-  confirm step. (The care-ledger write on completion goes through Care's writer and is a separate slice.)
+  confirm step. That completion goes into the horse's care ledger automatically (``sync_ledger``, through
+  Care's writer core/care_provider_visits.py, with its provenance): structured values only, namely the
+  visit's category, the provider, the day the work was done and the follow-up date. Nothing the provider
+  typed (the service label, what was performed, notes, remaining work) is sent: it stays guarded and is
+  shared only at the owner's approval (founder, 31 Oct 2026 13:10Z; follow-up FF-46-R008-F1). A correction to a result
+  that is no longer complete takes the entry out of the history; a later completion brings it back. A
+  refusal from Care (the same version with changed facts, or a horse no longer in the visit's barn) is
+  audited and never undoes the provider's own result.
 * **Money is its own record.** An invoice may name the visit it bills (``provider_visit_id``, stamped at
   issue when the provider names one of their own visits on that horse). The closure view shows the
   service state and the money state side by side and never derives one from the other: an unpaid
@@ -65,6 +72,99 @@ async def _decider_horse(db, user: Dict[str, Any], visit: Dict[str, Any], horse_
     return horse, who[user["id"]]
 
 
+def _follow_up(latest: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    # Structured values only (founder, 31 Oct 2026 13:10Z: the provider's own words stay guarded and are shared
+    # only at the owner's approval): the follow-up date, never the typed remaining-work text.
+    due = latest.get("follow_up_due")
+    return {"due_date": due, "services": []} if isinstance(due, str) and due else None
+
+
+async def _completed_at(db, visit: Dict[str, Any], mine: list, latest: Dict[str, Any]) -> str:
+    """When the work was done: the day it was performed, at noon in the visit's barn (a calendar day with no
+    invented hour that a zone shift could move to another day); else when the first result was recorded, so
+    a correction does not move the ledger's date."""
+    performed = latest.get("performed_on")
+    if isinstance(performed, str) and performed:
+        from datetime import date, datetime, time
+        from core.barn_clock import barn_zone
+        try:
+            return datetime.combine(date.fromisoformat(performed), time(12, 0),
+                                    await barn_zone(db, visit.get("barn_id"))).isoformat()
+        except ValueError:
+            pass
+    return mine[0].get("recorded_at") or latest.get("recorded_at")
+
+
+async def sync_ledger(db, visit: Dict[str, Any], horse_id: str, *, user=None, request=None
+                      ) -> Optional[Dict[str, Any]]:
+    """After a provider writes a horse's result: the latest result, if completed, goes into the care ledger
+    through Care's writer; a correction away from completed takes it out. Safe to repeat (Care's writer is
+    idempotent per result version), so a retried result write heals a ledger write that did not happen."""
+    if not enabled():
+        return None
+    import logging
+    from core import audit
+    from core import care_provider_visits as care
+    mine = sorted((r for r in visit.get("results") or [] if r.get("horse_id") == horse_id),
+                  key=lambda r: r.get("version") or 0)
+    if not mine:
+        return None
+    latest = mine[-1]
+    where = {"barn_id": visit.get("barn_id"), "visit_id": visit.get("id"), "horse_id": horse_id,
+             "result_version": latest.get("version")}
+    from core import provider_word_sharing as ws
+    try:
+        # First, so a kept approval is on the new version when the ledger below asks for it.
+        followed = await ws.follow_correction(db, visit, horse_id)
+    except Exception:   # the result is saved and the ledger write still runs; the next write to this result finishes it
+        logging.getLogger(__name__).exception("Word approval did not follow the correction on visit %s", visit.get("id"))
+        followed = []
+    for action, share_id in followed:
+        try:
+            await audit.record(action=f"provider_visit.words_{action}_on_correction", user=user, request=request,
+                               barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
+                               metadata={"horse_id": horse_id, "result_version": latest.get("version"), "share_id": share_id})
+        except Exception:
+            logging.getLogger(__name__).exception("Audit of word approval %s failed", share_id)
+    from core.authorship import AUTHOR_FIELDS   # at call time: harnesses stub core modules
+    try:
+        if latest.get("outcome") == "completed":
+            out = await care.record_completed_visit(
+                db, **where,
+                provider={"user_id": visit.get("provider_user_id"), "name": visit.get("provider_name") or "Provider",
+                          **{k: visit[k] for k in AUTHOR_FIELDS if k in visit}},   # 14a: as the visit recorded it
+                completed_at=await _completed_at(db, visit, mine, latest),
+                # Structured values only: the visit's category (an enum) and the dates. The service label and
+                # what was performed are typed by the provider, so they stay guarded like the notes.
+                category=visit.get("category") if visit.get("category") in pv.CATEGORIES else "other", services=[],
+                result=None, follow_up=_follow_up(latest))
+            # A share the owner side made before this entry existed, or one a correction kept, joins it now.
+            shared = await ws.ledger_share(db, visit, horse_id)
+            if shared and shared.startswith("provider_visit_"):   # Care refused the share: on record, never retried
+                await audit.record(action="provider_visit.words_ledger_refused", user=user, request=request,
+                                   barn_id=visit.get("barn_id"), resource_type="provider_visit",
+                                   resource_id=visit.get("id"),
+                                   metadata={"horse_id": horse_id, "result_version": latest.get("version"),
+                                             "code": shared})
+            return {"ledger": "recorded", "replayed": bool(out.get("replayed"))}
+        if any(r.get("outcome") == "completed" for r in mine[:-1]):
+            await care.retract_completed_visit(db, **where)
+            return {"ledger": "retracted"}
+        return None
+    except HTTPException as exc:   # Care refused: the provider's result stands; the refusal is on record
+        await audit.record(action="provider_visit.ledger_refused", user=user, request=request,
+                           barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
+                           metadata={"horse_id": horse_id, "result_version": latest.get("version"),
+                                     "status": exc.status_code})
+        return {"ledger": "refused", "status": exc.status_code}
+    except Exception:   # the result is saved; the ledger write did not happen, and a replay of the write heals it
+        logging.getLogger(__name__).exception("Care ledger write failed for visit %s", visit.get("id"))
+        await audit.record(action="provider_visit.ledger_failed", user=user, request=request,
+                           barn_id=visit.get("barn_id"), resource_type="provider_visit", resource_id=visit.get("id"),
+                           metadata={"horse_id": horse_id, "result_version": latest.get("version")})
+        return {"ledger": "failed"}
+
+
 async def link_for_invoice(db, provider: Dict[str, Any], *, visit_id: str, horse_id: str) -> str:
     """The visit an invoice may name: the provider's own, not cancelled, with this horse on it."""
     visit = await _visit(db, visit_id)
@@ -81,7 +181,8 @@ async def closure(db, user: Dict[str, Any], visit_id: str, horse_id: str) -> Dic
     """The service state and the money state of one horse's part of a visit, side by side."""
     visit = await _visit(db, visit_id)
     horse, acting_for = await _decider_horse(db, user, visit, horse_id)
-    own = next((v for v in await pv.for_horse(db, horse, owner=True) if v.get("id") == visit_id), None)
+    own = next((v for v in await pv.for_horse(db, horse, owner=True, provider_words=True)   # a decider: the owner side
+                if v.get("id") == visit_id), None)
     if own is None:
         raise HTTPException(404, "Visit not found")
     # Only the reader's own money and concerns: invoices billed to them (or to the minor they act for) or

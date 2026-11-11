@@ -42,6 +42,21 @@ test("lends a lendable item to a barn member", async () => {
     item_id: "eq1", holder_user_id: "r1", use_location: "Indoor", expected_return_at: null })));
 });
 
+test.each([
+  ["as_lent", true, "As lent · awaiting review", "warning"],
+  ["damaged", true, "Damaged · awaiting review", "warning"],
+  ["needs_review", true, "Needs review", "warning"],
+  ["needs_review", false, "Reviewed", "neutral"],
+  ["damaged", false, "Damaged", "neutral"],
+])("a %s return with review_needed %s says so in words", async (condition, review_needed, words, tone) => {
+  api.get.mockImplementation(reply({ items: [], loans: [{ id: "l1", item_id: "eq1", item_name: "Spare bridle", holder: { name: "Rae" }, lender: { name: "Mo" },
+    checked_out_at: "2026-10-27T10:00:00+00:00", state: "returned", review_needed, return: { returned_at: "2026-10-27T11:00:00+00:00", condition } }] }));
+  ui();
+  const label = (await screen.findByTestId("tack-loan-l1")).querySelector(".status-label");
+  expect(label.textContent.endsWith(`· ${words}`)).toBe(true);
+  expect(label).toHaveAttribute("data-tone", tone);
+});
+
 test("records a return with its condition and points a damaged one to Report a problem", async () => {
   const out = { id: "l1", item_id: "eq1", item_name: "Spare bridle", holder: { name: "Rae" }, lender: { name: "Mo" },
     checked_out_at: "2026-10-27T10:00:00+00:00", state: "out", may_record_return: true };

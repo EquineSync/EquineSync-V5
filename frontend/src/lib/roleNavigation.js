@@ -34,11 +34,17 @@ export const FACILITY_ADMIN_NAVIGATION = [
       item("/owners", "Owners", "users"),
       item("/riders", "Riders", "profile"),
       item("/staff", "Staff", "team"),
+      item("/time-clock", "Time Clock", "tasks"),
+      item("/handoff-reports", "Shift Handoffs", "documents"),
       item("/add-people", "Add People", "users"),
       item("/horse-moves", "Move a Horse", "horse"),
+      item("/horse-transfers", "Horse Transfers", "horse"),
       item("/arena-schedule", "Schedule", "calendar"),
       item("/barn-locations", "Facility", "map"),
+      item("/stall-map", "Stalls & Locations", "map"),
+      item("/incidents", "Incidents", "shield"),
       item("/today", "Tasks", "tasks"),
+      item("/my-work", "My Tasks", "clipboard"),
       item("/community-help", "Community Help", "clipboard"),
     ],
   },
@@ -65,13 +71,18 @@ export const MANAGER_NAVIGATION = [
       item(DASHBOARD_PATHS.manager, "Dashboard", "dashboard", { end: true }),
       item(SETUP_ROUTE, "Setup", "sparkles"),
       item("/today", "Tasks", "tasks"),
+      item("/my-work", "My Tasks", "clipboard"),
       item("/horses", "Horses", "horse"),
       item("/training", "Training Log", "training"),
       item("/staff", "Staff", "team"),
+      item("/time-clock", "Time Clock", "tasks"),
+      item("/handoff-reports", "Shift Handoffs", "documents"),
       item("/add-people", "Add People", "users"),
       item("/horse-moves", "Move a Horse", "horse"),
+      item("/horse-transfers", "Horse Transfers", "horse"),
       item("/arena-schedule", "Schedule", "calendar"),
       item("/health", "Health Alerts", "health"),
+      item("/incidents", "Incidents", "shield"),
       item("/review-queue", "Owner Requests", "requests", { reviewBadge: true }),
       item("/community-help", "Community Help", "clipboard"),
     ],
@@ -80,8 +91,10 @@ export const MANAGER_NAVIGATION = [
     label: "Operations",
     items: [
       item("/barn-locations", "Facility", "map"),
+      item("/stall-map", "Stalls & Locations", "map"),
       item("/inventory", "Inventory", "clipboard"),
       item("/billing", "Billing", "billing"),
+      item("/forms-signatures", "Documents", "documents"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/reports", "Reports", "reports"),
       item("/messaging", "Messages", "messages"),
@@ -98,12 +111,14 @@ export const TRAINER_NAVIGATION = [
     items: [
       item(DASHBOARD_PATHS.trainer, "Dashboard", "dashboard", { end: true }),
       item("/today", "Tasks", "tasks"),
+      item("/my-work", "My Tasks", "clipboard"),
       item("/horses", "Horses", "horse"),
       item("/training", "Training Log", "training"),
       item("/add-people", "Add People", "users"),
       item("/horse-moves", "Move a Horse", "horse"),
       item("/arena-schedule", "Schedule", "calendar"),
       item("/health", "Health Alerts", "health"),
+      item("/incidents", "Incidents", "shield"),
       item("/review-queue", "Owner Requests", "requests", { reviewBadge: true }),
       item("/community-help", "Community Help", "clipboard"),
     ],
@@ -133,14 +148,20 @@ export const BARN_OWNER_NAVIGATION = [
       item("/training", "Training Log", "training"),
       item("/owners", "Owners", "users"),
       item("/riders", "Riders", "profile"),
+      item("/time-clock", "Time Clock", "tasks"),
+      item("/handoff-reports", "Shift Handoffs", "documents"),
       item("/add-people", "Add People", "users"),
       item("/horse-moves", "Move a Horse", "horse"),
       item("/lesson-packages", "Lesson Packages", "calendar"),
       item("/today", "Tasks", "tasks"),
+      item("/incidents", "Incidents", "shield"),
       item("/barn-locations", "Facility", "map"),
+      item("/stall-map", "Stalls & Locations", "map"),
       item("/arena-schedule", "Schedule", "calendar"),
       item("/inventory", "Inventory", "clipboard"),
+      item("/equipment", "Equipment", "facility"),
       item("/reports", "Reports", "reports"),
+      item("/forms-signatures", "Documents", "documents"),
       item("/messaging", "Messages", "messages"),
       item("/community-help", "Community Help", "clipboard"),
       item("/ai-automation", "AI Drafts", "sparkles"),
@@ -157,6 +178,7 @@ export const STAFF_NAVIGATION = [
       item(DASHBOARD_PATHS.staff, "Today", "tasks", { end: true }),
       item("/my-work", "My Tasks", "clipboard"),
       item("/today", "Horse Checks", "health"),
+      item("/incidents", "Incidents", "shield"),
       item("/horses", "Horse List", "horse"),
       item("/today", "Facility Checks", "facility"),
       item("/messaging", "Messages", "messages"),
@@ -175,6 +197,7 @@ export const OWNER_NAVIGATION = [
       item("/my-horses", "My Horses", "heart", { end: true }),
       item("/my-horses/care", "Daily Care", "health"),
       item("/arena-schedule", "Barn Schedule", "calendar"),
+      item("/barn-locations", "Facility", "map"),
       item("/my-lessons", "My Lessons", "training"),
       item("/my-horses/training", "Training Notes", "training"),
       item("/my-horses/health", "Health", "health"),
@@ -186,6 +209,7 @@ export const OWNER_NAVIGATION = [
       item("/community-help", "Community Help", "clipboard"),
       item("/owner-documents", "Documents", "documents"),
       item("/horse-moves", "Move a Horse", "horse"),
+      item("/horse-transfers", "Horse Transfers", "horse"),
       item("/ai-automation", "AI Drafts", "sparkles"),
       item("/messaging", "Messages", "messages"),
       item("/settings", "Settings", "settings"),
@@ -208,6 +232,7 @@ export const INDIVIDUAL_OWNER_NAVIGATION = [
       item("/billing/subscription", "Membership", "billing"),
       item("/community-help", "Community Help", "clipboard"),
       item("/owner-documents", "Documents", "documents"),
+      item("/horse-transfers", "Horse Transfers", "horse"),   // a new owner may have no horse yet to reach it from
       item("/ai-automation", "AI Drafts", "sparkles"),
       item("/messaging", "Messages", "messages"),
       item("/settings", "Settings", "settings"),
@@ -222,7 +247,13 @@ export const GUARDIAN_NAVIGATION = [
     items: [
       item("/my-lessons", "Rider Overview", "profile", { end: true }),
       item("/my-lessons", "Schedule", "calendar"),
+      item("/barn-locations", "Facility", "map"),
       item(dashboardFor("guardian"), "Progress Notes", "documents"),
+      // A guardian's ward's horses are on the Owner Portal too (founder C83: the guardian decides for them).
+      item("/owner-portal", "My horses", "heart"),
+      // Founder C104: a minor's horse is moved or transferred by their guardian's acts.
+      item("/horse-moves", "Move a Horse", "horse"),
+      item("/horse-transfers", "Horse Transfers", "horse"),
       // FD-2026-10-02-41: a parent is a payer; their invoices and Pay flow are
       // on the Owner Portal.
       item("/owner-portal", "Billing", "billing"),
@@ -355,15 +386,23 @@ export const getRoleNavigation = (user) => {
     }
     const personal = isBillingPayer(user) || user?.billing_capabilities?.review_responsibility || user?.billing_capabilities?.historical_bills;
     if (personal) {
-      nav = nav.map((section) => ({ ...section, items: section.items.map((entry) =>
-        ["horse_owner", "parent"].includes(user?.role) && entry.label === "Billing" ? { ...entry, to: "/my-bills" }
-          : user?.billing_capabilities?.manage_invoices && entry.to === "/billing" ? { ...entry, label: "Manage invoices" } : entry) }));
+      nav = nav.map((section) => ({ ...section, items: section.items.flatMap((entry) => {
+        if (["horse_owner", "parent"].includes(user?.role) && entry.label === "Billing") {
+          // The owner's requests, including arena use, stay on the Owner Portal; a guardian has "My horses" for it.
+          const portal = user?.role === "horse_owner" ? [item("/owner-portal", "Owner Portal", "requests")] : [];
+          return [{ ...entry, to: "/my-bills" }, ...portal];
+        }
+        return user?.billing_capabilities?.manage_invoices && entry.to === "/billing" ? [{ ...entry, label: "Manage invoices" }] : [entry];
+      }) }));
       if (!nav.some((section) => section.items.some((entry) => entry.to === "/my-bills"))) {
         const billsEntry = item("/my-bills", "My bills", "billing");
         nav = nav.some((section) => section.label === "Personal")
           ? nav.map((section) => section.label === "Personal" ? { ...section, items: [...section.items, billsEntry] } : section)
           : [...nav, { label: "Personal", items: [billsEntry] }];
       }
+    }
+    if (user?.purchase_orders === true) {  // named as a purchaser here: the server sets it for this barn only
+      nav = [...nav, { label: "Purchasing", items: [item("/purchase-orders", "Purchase orders", "clipboard")] }];
     }
     if (user?.billing_capabilities?.manage_responsibilities) {
       nav = [...nav, { label: "Billing setup", items: [item("/billing/responsibilities", "Billing responsibilities", "billing")] }];

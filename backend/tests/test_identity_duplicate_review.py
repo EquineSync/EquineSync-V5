@@ -14,6 +14,7 @@ from fastapi import FastAPI
 from privileged_session_support import proven_verdict
 from test_care_editor_recovery import run_db
 from core import audit
+from core import identity_duplicates as identity_core
 from routes import identity_duplicates
 
 BASE = "/api/admin/identity/duplicate-cases"
@@ -391,4 +392,17 @@ def test_a_platform_admin_can_reverse_an_alias_plan_directly():
                         {"action": "reverse", "reason": "wrong survivor", "expected_revision": 2})
         body = r.json()
         assert body["status"] == "open" and body["reversed_decisions"][0]["survivor_user_id"] == "u-b"
+    run_db(check)
+
+
+def test_impact_counts_every_field_a_horse_names_an_owner_in(_require_mongo):
+    async def check(db):
+        await db.horses.insert_many([{"id": "h1", "owner_id": "u-a"}, {"id": "h2", "primary_owner_id": "u-a"},
+                                     {"id": "h3", "owner_user_id": "u-a"}, {"id": "h4", "secondary_owner_ids": ["u-a"]},
+                                     {"id": "h5", "owner_user_ids": ["u-a"]}, {"id": "h6", "trainer_id": "u-a"}])
+        out = await identity_core.impact(db, [{"id": "u-a"}])
+        rows = [r for r in out["accounts"]["u-a"] if r["collection"] == "horses"]
+        assert {r["field"]: r["count"] for r in rows} == {
+            "owner_id": 1, "primary_owner_id": 1, "owner_user_id": 1, "secondary_owner_ids": 1, "owner_user_ids": 1}
+        assert {f"horses.{r['field']}" for r in rows} <= set(out["counted"])
     run_db(check)

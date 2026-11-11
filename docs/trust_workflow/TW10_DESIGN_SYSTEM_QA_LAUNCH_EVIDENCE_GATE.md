@@ -22,7 +22,11 @@ These changes provide final source-level review evidence. They do not create lau
 
 - Added `frontend/src/lib/qualityGate.js` as the shared source for TW10 QA checks, route matrix, and launch-readiness evidence.
 - Added `frontend/src/components/QualityGatePanel.jsx` for the visible QA evidence panel.
-- Wired the quality gate panel into `frontend/src/pages/MobileReadiness.jsx`.
+- Wired the quality gate panel into `frontend/src/pages/admin/AdminFeatures.jsx`.
+  It was first wired into `frontend/src/pages/MobileReadiness.jsx`, which is
+  barn-facing: `ROLE_GROUPS.integrations` resolves to `ADMIN_ROLES`, which is
+  barn-level. The panel is engineering evidence, so it moved to the
+  platform-admin portal, beside the RF4 classification it reports against.
 - Added `docs/trust_workflow/QUALITY_GATE_REGISTRY.csv`.
 - Added `backend/tests/test_trust_workflow_tw10.py`.
 - Updated the product-status registry for mobile/app-store readiness and design-system QA.

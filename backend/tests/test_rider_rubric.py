@@ -59,7 +59,8 @@ def test_without_the_switch_nothing_answers(client, db, monkeypatch):
 def test_the_approved_rubric_with_default_heights(client, db):
     r = ok(client.get("/api/rider-rubric", headers=h("trainer_rr")))
     assert r["rubric_version"] == "rider-rubric-2026-10-31-v2" and r["settings_version"] == 0
-    assert r["ratings"] == ["not_shown", "developing", "secure"] and "two assessments on different days" in r["achieved_rule"]
+    assert r["ratings"] == ["not_shown", "developing", "secure"] and "Secure on one assessment" in r["achieved_rule"]
+    assert "two assessments on different days" in r["mastered_rule"] and "same day count once" in r["mastered_rule"]  # C33
     assert [d["key"] for d in r["disciplines"]] == ["flatwork", "jumping", "horse_care", "dressage", "cross_country", "western", "eventing"]
     assert all([lv["level"] for lv in d["levels"]] == [1, 2, 3, 4, 5] for d in r["disciplines"])
     assert all(3 <= len(lv["criteria"]) <= 5 for d in r["disciplines"] for lv in d["levels"])

@@ -16,7 +16,7 @@ Founder rows:
 
 * D1: boarding agreements, lease agreements, liability waivers and releases,
   and training and lesson contracts go to DocuSign; anything else stays an
-  in-app acknowledgement (``SEND_TYPES``; lease has no document type yet).
+  in-app acknowledgement (``SEND_TYPES``; the lease is ``lease_agreement``, FF-07-R002).
 * D3: for a minor, any one verified guardian signs and the minor never does.
   The guardian must hold a current guardian link, checked at send through the
   same guardian guard as every other document action; an account link never
@@ -45,6 +45,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional
 from urllib.parse import urlparse
 
+from core import barn_scope
+
 FEATURE = "docusign_send"
 LIVE_FLAG = "DOCUSIGN_LIVE_ENVELOPES_ENABLED"
 LIVE_AUTH_SERVER = "account.docusign.com"
@@ -62,8 +64,9 @@ SEND_TYPES = frozenset({
     "minor_participant_liability_waiver",
     "lesson_program_agreement",
     "trainer_service_provider_agreement",
+    "lease_agreement",
 })
-FACILITY_COUNTERSIGNER_ROLES = frozenset({"admin", "barn_manager", "barn_owner"})
+FACILITY_COUNTERSIGNER_ROLES = barn_scope.BARN_MANAGEMENT_ROLES
 
 SEND_FIELD = "docusign_send"
 CLAIMED, SENT, FAILED = "claimed", "sent", "failed"

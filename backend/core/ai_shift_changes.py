@@ -59,8 +59,11 @@ def _render(value, clean, limit=500):
     (core/ai_minor_names: never cut a name before it is redacted)."""
     if value is None or isinstance(value, (int, float, bool)):
         return value
-    full = value if isinstance(value, str) else json.dumps(value, sort_keys=True, ensure_ascii=False, default=str)
-    return clean(full, limit)
+    from core.ai_minor_names import withheld_fields
+    if isinstance(value, str):
+        return clean(value, limit)
+    # The strings are masked before dumping: an escaped newline would hide the name after it.
+    return clean(json.dumps(withheld_fields(value, clean), sort_keys=True, ensure_ascii=False, default=str), limit)
 
 
 def _leaf(section, path):
@@ -118,7 +121,7 @@ async def sources(db, reader):
     from core.ai_minor_names import barn_minor_names, redactor, scrub
     from core.barn_clock import barn_zone, local_day_bounds
     from core.helpers import iso
-    from core.turnout_plans import is_plan_change
+    from core.turnout_plans import _names as plan_names, is_plan_change
 
     barn_id = resolve_barn_id(reader)
     zone = await barn_zone(db, barn_id)
@@ -128,13 +131,17 @@ async def sources(db, reader):
     since = iso(start)
     clean = redactor(await barn_minor_names(db, reader))
     rows, omitted = [], 0
+    from core.horse_scope import fence_clause   # FD-27: nothing about a horse whose owner removed the reader
+    by_horse = await fence_clause(db, reader, "horse_id", barn_id)
+    by_resource = await fence_clause(db, reader, "resource_id", barn_id)
 
-    changes, beyond = await _window(db, "care_plan_changes", {"barn_id": barn_id, "created_at": {"$gte": since}}, "created_at")
+    changes, beyond = await _window(db, "care_plan_changes", {"barn_id": barn_id, "created_at": {"$gte": since},
+                                                             **by_horse}, "created_at")
     omitted += beyond
     audits, beyond = await _window(db, "horse_ledger_audit", {"barn_id": barn_id, "section": {"$in": list(SECTIONS)},
-                                                           "action": "updated", "ts": {"$gte": since}}, "ts")
+                                                           "action": "updated", "ts": {"$gte": since}, **by_horse}, "ts")
     omitted += beyond
-    meals, beyond = await _window(db, "audit_log", {"barn_id": barn_id, "ts": {"$gte": since},
+    meals, beyond = await _window(db, "audit_log", {"barn_id": barn_id, "ts": {"$gte": since}, **by_resource,
                                                  "action": {"$in": ["horse.feed_schedule.on", "horse.feed_schedule.off"]}}, "ts")
     omitted += beyond
 
@@ -198,6 +205,26 @@ async def sources(db, reader):
     events, beyond = await _window(db, "backlog_audit_events", {"barn_id": barn_id, "module_key": {"$in": list(TURNOUT_MODULES)},
                                                              "created_at": {"$gte": since}}, "created_at")
     omitted += beyond
+    # FD-27: turnout and stall plans name horses by name (horse_names, horse_name), not id; a plan naming a horse
+    # whose owner removed the reader, by its name or barn name, is left out (one sharing that name with it too).
+    fenced_names = set()
+    if by_horse:
+        fenced_rows = await db.horses.find({"id": {"$in": by_horse["horse_id"]["$nin"]}},
+                                           {"_id": 0, "name": 1, "barn_name": 1}).to_list(1000)
+        for horse in fenced_rows:
+            fenced_names |= {" ".join(str(n).split()).lower() for n in (horse.get("name"), horse.get("barn_name")) if n}
+
+    def names_a_fenced_horse(event) -> bool:
+        for side in ("before", "after"):
+            data = (event.get(side) or {}).get("data") or {}
+            named = data.get("horse_names") or []
+            # Free text on the pasture schedule ("June, Pip", or one per line), split as every other reader does.
+            named = plan_names(named) if isinstance(named, str) else list(named)
+            named.append(data.get("horse_name"))
+            if any(n and " ".join(str(n).split()).lower() in fenced_names for n in named):
+                return True
+        return False
+    events = [e for e in events if not names_a_fenced_horse(e)]
     plans = []
     for event in events:
         before = (event.get("before") or {}).get("data")

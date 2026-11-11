@@ -3,6 +3,10 @@
 Only a fresh, reviewed command may reserve an untouched or proven invalid row.
 A read may confirm an existing domain record; it never inserts an import row.
 No CSV text, contact fields or invitation token enters these receipts.
+
+FF-05-R012: an author may cancel the rest of a finished batch. Its untouched rows become ``cancelled`` (never
+started, never retried) and the batch takes no further retries; rows already decided keep their receipts, and an
+uncertain row keeps being reconciled against the record it may have made.
 """
 from datetime import datetime, timezone
 from fastapi import HTTPException
@@ -13,7 +17,7 @@ from core.onboarding_import_kinds import normalize_row, review_rows, STATUS_READ
 
 BATCHES = "csv_import_batches"
 ROWS = "csv_import_row_receipts"
-TERMINAL = {"created", "skipped", "held", "error"}
+TERMINAL = {"created", "skipped", "held", "error", "cancelled"}
 
 def scope(user, kind):
     return {"actor_id": user["id"], "barn_id": resolve_barn_id(user), "kind": kind}
@@ -77,7 +81,8 @@ async def view(db, user, kind, batch_id, collection):
             if actual:
                 await db[ROWS].update_one({"_id": row["_id"], "state": "pending"}, {"$set": {"state": "created", "record_id": actual.get("id"), "reconciled": True}})
                 row.update(state="created", record_id=actual.get("id"))
-    result = {"kind": kind, "batch_id": batch_id, "created": 0, "skipped": 0, "held": 0, "errors": 0, "pending": 0, "not_started": 0, "rows": [], "source_count": batch.get("source_count", batch["count"]), "source_indexes": batch.get("source_indexes", list(range(batch["count"])))}
+    result = {"kind": kind, "batch_id": batch_id, "created": 0, "skipped": 0, "held": 0, "errors": 0, "pending": 0, "not_started": 0, "cancelled": 0, "rows": [], "source_count": batch.get("source_count", batch["count"]), "source_indexes": batch.get("source_indexes", list(range(batch["count"])))}
+    if batch.get("cancelled_at"): result["cancelled_at"] = batch["cancelled_at"]
     selection = batch.get("selected_indexes")
     if selection is not None: result["selected_indexes"] = selection
     for row in records:
@@ -89,6 +94,30 @@ async def view(db, user, kind, batch_id, collection):
     result["complete"] = len(records) == batch["count"] and all(row["state"] in TERMINAL for row in records)
     return result
 
+async def cancel(db, user, kind, batch_id, collection):
+    """Cancel the rest of this author's finished batch. Safe to repeat; a running batch is still being recorded."""
+    batch = await db[BATCHES].find_one({"_id": batch_id, **scope(user, kind)})
+    if not batch: raise HTTPException(404, "Import result not found in this author context.")
+    if batch.get("execution_state") == "running":
+        raise HTTPException(409, "The import is still being recorded. Check its row results, then cancel the rest.")
+    if not batch.get("cancelled_at"):
+        await db[BATCHES].update_one({"_id": batch_id, "cancelled_at": {"$exists": False}},
+                                     {"$set": {"cancelled_at": datetime.now(timezone.utc).isoformat(),
+                                               "cancelled_by": user["id"]}})
+    result = await view(db, user, kind, batch_id, collection)   # every row has its receipt row from here
+    # Untouched rows only, and never one a retry already claimed: decided and uncertain rows are left as they are.
+    await db[ROWS].update_many({"batch_id": batch_id, "state": "not_started", "retry_claim": {"$exists": False}},
+                               {"$set": {"state": "cancelled", "retry_claim": "batch_cancelled"}})
+    # Invalid rows keep their state and receipt, but no retry may claim them from now on (one already past the
+    # cancelled check cannot reserve them either).
+    await db[ROWS].update_many({"batch_id": batch_id, "state": "error", "retry_claim": {"$exists": False}},
+                               {"$set": {"retry_claim": "batch_cancelled"}})
+    return await view(db, user, kind, batch_id, collection) if result["not_started"] else result
+
+async def is_cancelled(db, user, kind, batch_id):
+    batch = await db[BATCHES].find_one({"_id": batch_id, **scope(user, kind)}, {"cancelled_at": 1})
+    return bool(batch and batch.get("cancelled_at"))
+
 async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry_indexes=None, selected_indexes=None):
     rows = [normalize_row(row) for row in rows]
     if not rows or len(rows) > 5000: raise HTTPException(422, "Import between 1 and 5000 rows at a time.")
@@ -96,6 +125,8 @@ async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry
     parent = None
     if retry_batch_id:
         parent = await completed_view(db, user, kind, retry_batch_id, spec.collection)
+        if parent.get("cancelled_at"):
+            raise HTTPException(409, "That import was cancelled. Start a new import for the rows you still need.")
         indexes = retry_indexes or []
         if len(indexes) != len(rows) or len(set(indexes)) != len(indexes): raise HTTPException(422, "Retry rows must identify each original row once.")
         eligible = {r["index"] for r in parent["rows"] if r["state"] in {"error", "not_started"}}
@@ -137,6 +168,10 @@ async def run(db, user, kind, rows, spec, context, *, retry_batch_id=None, retry
             if claimed.matched_count != 1: continue
             if state != "pending": continue
             doc = {**result.doc, "_import_receipt_id": row_id}
+            if spec.collection == "horses" and doc.get("id"):   # founder answer 18: who made the profile, kept off the horse
+                from core import horse_profile_creators
+                await horse_profile_creators.record(db, horse_id=doc.get("id"), barn_id=doc.get("barn_id"), user=user,
+                                                    now=doc.get("created_at") or datetime.now(timezone.utc).isoformat())
             await db[spec.collection].insert_one(doc)
             await db[ROWS].update_one({"_id": row_id, "state": "pending"}, {"$set": {"state": "created", "record_id": doc.get("id")}})
             context.remember(result.key)

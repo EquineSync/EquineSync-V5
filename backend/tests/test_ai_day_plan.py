@@ -34,7 +34,7 @@ def _clock():
 
 
 def matches(row, query):
-    """The shared matcher plus the range operators the day plan queries use."""
+    """The shared matcher plus the range operators and the array match the day plan queries use."""
     plain = {}
     for key, value in query.items():
         if isinstance(value, dict) and set(value) & {"$lt", "$gte"}:
@@ -44,6 +44,9 @@ def matches(row, query):
                 return False
             if rest:
                 plain[key] = rest
+        elif not isinstance(value, (dict, list)) and isinstance(care_tests.field(row, key), list):
+            if value not in care_tests.field(row, key):   # Mongo: a scalar matches an array holding it
+                return False
         else:
             plain[key] = value
     return care_tests.matches(row, plain)
@@ -251,10 +254,30 @@ def test_tied_times_show_the_same_rows_on_every_read(on):
     assert [s["id"] for s in first["sources"]][:25] == [f"task:tie{i:02d}" for i in range(25)] and first["omitted"] == 5
 
 
-def test_a_barn_owner_gets_no_care_lists_its_care_routes_refuse(on):
+def test_a_barn_owner_gets_the_care_lists_their_care_routes_now_admit(on):
+    # C75 (founder, 3 Nov 2026): the barn owner reads, acknowledges and manages missed care and stall rest, so the
+    # day plan, which includes a source only for readers its own route admits, includes both.
     _, _, client = setup("barn_owner")
     ids = [s["id"] for s in client.get(ROOT + "/context").json()["sources"]]
-    assert ids == ["task:t-over", "task:t-early", "task:t-late", "handoff:hand1"]
+    assert ids == ["task:t-over", "task:t-early", "task:t-late", "miss:m1", "stall_rest:s1", "handoff:hand1"]
+
+
+def test_a_removed_custodian_gets_nothing_about_that_horse(on):
+    # FD-27 (lead, 3 Nov 2026): the owner removed the reader from Juniper (h1); every task, miss and stall-rest order
+    # here names h1, so only the handoff is left, and a task naming no horse still shows.
+    db, _, client = setup()
+    db.horses.rows[0]["removed_custodian_user_ids"] = ["reader"]
+    db.horses.rows.append({"id": "h2", "barn_id": "barn", "name": "Pip"})   # not fenced: everything about Pip stays
+    db.tasks.rows += [task("t-yard", TODAY, "10", title="Sweep the yard", linked_horse_ids=[]),
+                      task("t-pip", TODAY, "11", title="Pip's hay", linked_horse_ids=["h2"])]
+    db.care_misses.rows.append({"id": "m-pip", "barn_id": "barn", "task_title": "Pip's water", "horse_ids": ["h2"],
+                                "missed_at": f"{YESTERDAY}T20:00:00+00:00", "acknowledged_at": None})
+    db.stall_rest_orders.rows.append({"id": "s-pip", "barn_id": "barn", "horse_id": "h2", "horse_name": "Pip",
+                                      "reason": "Bruise", "restrictions": {"turnout": "none"}, "started_at": YESTERDAY,
+                                      "ended_at": None})
+    ctx = client.get(ROOT + "/context").json()
+    assert [s["id"] for s in ctx["sources"]] == ["task:t-yard", "task:t-pip", "miss:m-pip", "stall_rest:s-pip", "handoff:hand1"]
+    assert ctx["omitted"] == 0   # a fenced row is not even counted as left out
 
 
 def test_a_groom_sees_only_tasks_assigned_to_them(on):

@@ -27,6 +27,9 @@ export const decryptDraft = async (key, binding, snapshot) => {
   finally { plaintext.fill(0); }
 };
 
+const isBlank = (value) => value === null || value === undefined || value === "" || value === false
+  || (Array.isArray(value) ? value.every(isBlank) : typeof value === "object" && Object.values(value).every(isBlank));
+
 // A discard authorizes removal of its exact acknowledged snapshot only.
 // An offline branch, conflict archive or completion receipt is not that copy.
 export const matchesDiscardReceipt = (record, receipt) => Boolean(
@@ -159,6 +162,10 @@ export const createDraftJournal = (indexedDB = globalThis.indexedDB) => {
 };
 
 const sameCiphertext = (a, b) => a && b && a.nonce_b64 === b.nonce_b64 && a.ciphertext_b64 === b.ciphertext_b64;
+// The account copy is this record's write: its exact ciphertext, or, where the server re-encrypted a copy it
+// redacted (barn walk notes and voice transcripts), the write id and revision the server reports for it.
+const serverHolds = (record, data) => Boolean(sameCiphertext(record, data?.snapshot)
+  || (record?.write_id && data?.snapshot && data.snapshot_write_id === record.write_id && data.snapshot.revision === record.revision));
 const errorCode = (error) => error?.response?.data?.detail?.code;
 export const recoveryError = (error) => {
   if (error?.response?.status === 401 || error?.response?.status === 403) return "Recovery is locked until your current access is confirmed.";
@@ -208,27 +215,27 @@ export class ProtectedDraftSession {
     // unknown work. It also must not prevent opening an otherwise valid draft.
     await this.reconcileDisposed().catch(() => {});
     const records = await this.journal.list(this.id);
-    for (const record of records) this.reportBranch(record, record.acknowledged && sameCiphertext(record, data.snapshot) ? "acknowledged" : "retained");
+    for (const record of records) this.reportBranch(record, record.acknowledged && serverHolds(record, data) ? "acknowledged" : "retained");
     this.retainedCopies = records.some((record) => record.conflict_archive);
     if (this.locked) { this.key = null; return null; }
     // A response can be lost after the mirror committed. Its exact ciphertext
     // is an acknowledgment, including on a later mount with a new writer id.
     // Without updating the local receipt it looks like a competing tab.
     for (const record of records) {
-      if (!record.acknowledged && sameCiphertext(record, data.snapshot)) await this.journal.acknowledge(record);
+      if (!record.acknowledged && serverHolds(record, data)) await this.journal.acknowledge(record);
     }
     const completions = records.filter((record) => record.completed && !record.conflict_archive);
     const completedIds = new Set(completions.map((record) => record.record_id));
     const pending = [];
-    for (const record of records.filter((r) => !r.completed && !r.acknowledged && !r.conflict_archive && !completedIds.has(r.id) && !sameCiphertext(r, data.snapshot))) {
+    for (const record of records.filter((r) => !r.completed && !r.acknowledged && !r.conflict_archive && !completedIds.has(r.id) && !serverHolds(r, data))) {
       const value = await decryptDraft(this.key, this.binding, record);
       if (value?._recovery_completed !== true) pending.push(record);
     }
     const serverValue = data.snapshot ? await decryptDraft(this.key, this.binding, data.snapshot) : null;
     const serverCompleted = serverValue?._recovery_completed === true;
     if (serverCompleted || completions.length) {
-      const knownSnapshot = !data.snapshot || serverCompleted || completions.some((record) => sameCiphertext(record, data.snapshot))
-        || records.some((record) => completedIds.has(record.id) && sameCiphertext(record, data.snapshot));
+      const knownSnapshot = !data.snapshot || serverCompleted || completions.some((record) => serverHolds(record, data))
+        || records.some((record) => completedIds.has(record.id) && serverHolds(record, data));
       if (pending.length || !knownSnapshot) {
         this.conflicted = true;
         this.state("conflict", "A submitted action is recorded, and separate unfinished input is retained. Review the unfinished copies before continuing.");
@@ -243,7 +250,10 @@ export class ProtectedDraftSession {
         await this.write({ _recovery_completed: true }); await this.synchronize();
       }
       await this.journal.archive(records.filter((record) => record.completed || completedIds.has(record.id)), []);
-      this.latest = null; this.record = null; this.retainedCopies = records.some((record) => record.conflict_archive && !record.completed);
+      // A sent reply's own pre-send copy is archived above, so on a later open it is no longer in `completedIds`. It is that
+      // reply, not separate work: counting it would hold the next reply on this device for ever.
+      const sentCopies = new Set(records.filter((record) => record.completed).map((record) => record.record_id));
+      this.latest = null; this.record = null; this.retainedCopies = records.some((record) => record.conflict_archive && !record.completed && !sentCopies.has(record.id));
       this.state("ready");
       return { restored: false, retainedCopies: this.retainedCopies, ...(reviewCompletion ? { completionReviewed: true } : {}) };
     }
@@ -407,19 +417,19 @@ export class ProtectedDraftSession {
     const records = await this.journal.list(this.id);
     const completedReceipts = records.filter((record) => record.completed);
     const completedIds = new Set(completedReceipts.map((record) => record.record_id));
-    const completedSnapshot = completedReceipts.some((record) => sameCiphertext(record, data.snapshot));
+    const completedSnapshot = completedReceipts.some((record) => serverHolds(record, data));
     const choices = [];
-    if (data.snapshot && !completedSnapshot) {
-      const value = await decryptDraft(key, this.binding, data.snapshot);
-      if (value?._recovery_completed !== true) choices.push({ id: "account", label: "Copy saved to your account", value });
-    }
+    const serverValue = data.snapshot ? await decryptDraft(key, this.binding, data.snapshot) : null;
+    const serverCompleted = serverValue?._recovery_completed === true;
+    if (data.snapshot && !completedSnapshot && !serverCompleted) choices.push({ id: "account", label: "Copy saved to your account", value: serverValue });
     for (const record of records) {
-      if (record.completed || completedIds.has(record.id) || sameCiphertext(record, data.snapshot) || completedReceipts.some((receipt) => sameCiphertext(receipt, record))) continue;
+      if (record.completed || completedIds.has(record.id) || serverHolds(record, data) || completedReceipts.some((receipt) => sameCiphertext(receipt, record))) continue;
       const value = await decryptDraft(key, this.binding, record);
       if (value?._recovery_completed === true) continue;
       choices.push({ id: record.id, label: record.conflict_archive ? "Previously retained copy on this device" : "Saved private copy on this device", value });
     }
-    if (currentValue && !choices.some((choice) => JSON.stringify(choice.value) === JSON.stringify(currentValue))) choices.push({ id: "current", label: "Current input on this screen", value: JSON.parse(JSON.stringify(currentValue)) });
+    // An empty box is nothing to keep, and choosing it would write over the record that the reply was sent.
+    if (currentValue && !(serverCompleted && isBlank(currentValue)) && !choices.some((choice) => JSON.stringify(choice.value) === JSON.stringify(currentValue))) choices.push({ id: "current", label: "Current input on this screen", value: JSON.parse(JSON.stringify(currentValue)) });
     this.conflictChoices = { choices, records, revision: data.revision, snapshot: data.snapshot };
     return choices;
   }

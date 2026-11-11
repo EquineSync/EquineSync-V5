@@ -136,6 +136,8 @@ UNRESOLVED = frozenset({
     ("GET", "/api/admin/billing/kyc/accounts/{kind}/{account_id}"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/review"),
     ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/override"),
+    ("POST", "/api/admin/billing/kyc/accounts/{kind}/{account_id}/resync"),  # FF-33-R004, FINANCE_FEATURES=connect_resync
+    ("POST", "/api/admin/billing/barn-credit/applications/{entry_id}/give-back"),  # FU-FIN-05, FINANCE_FEATURES=barn_credit
     ("GET", "/api/admin/billing/barn-platform-fee"),
     ("GET", "/api/admin/billing/barn-platform-fee/revenue"),
     ("GET", "/api/admin/billing/barns/{barn_id}/platform-fee"),
@@ -195,6 +197,10 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     # verified standing; it is on the D-03 step-up inventory (access_change,
     # Founder decision 25 Oct 2026) and steps up in its handler too. Its audit
     # row is the plain fail-open audit.record after the write.
+    # routes/digests.py (#1152): a pass emails every barn's owners, for super_admin and platform_admin, with a step-up
+    # (D-03, lead, 4 Nov 2026). Its audit row is the plain fail-open audit.record after the pass.
+    ("POST", "/api/admin/digest/run-now"),
+    ("POST", "/api/admin/weekly-recap/run-now"),
     ("GET", "/api/admin/provider-credentials"),
     ("GET", "/api/admin/provider-credentials/{credential_id}"),
     ("POST", "/api/admin/provider-credentials/{credential_id}/decision"),
@@ -210,6 +216,12 @@ OUTSIDE_P01E_ROUTERS = frozenset({
     ("POST", "/api/admin/identity/duplicate-cases/{case_id}/decision"),
     ("POST", "/api/admin/identity/duplicate-cases/{case_id}/challenge"),
     ("POST", "/api/admin/identity/duplicate-cases/{case_id}/withdraw"),
+    # routes/birthdate_corrections.py (lead, 9 Nov 2026), behind IDENTITY_FEATURES=birthdate_required.
+    # Platform admins; steps up in its handler before any read and writes a required audit row
+    # (audit.record_required, the change put back if it fails) with the old and new date, the
+    # reason and any evidence note. The D-02 class and a D-03 inventory entry await a Founder
+    # classification, as for break-glass below.
+    ("POST", "/api/admin/identity/birthdate-corrections/{user_id}"),
     # routes/break_glass.py (FF-42-R006), behind IDENTITY_FEATURES=break_glass. Super_admin
     # only; opening a grant steps up in its handler and writes a required audit row
     # (audit.record_required) before it returns. The D-02 class and a D-03 inventory

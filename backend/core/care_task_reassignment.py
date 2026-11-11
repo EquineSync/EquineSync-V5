@@ -105,6 +105,7 @@ async def finish_move(db, engine, task_scope: Dict[str, Any], landed: Dict[str, 
             actor_user_id=landed["reassigned_by"]["user_id"], event_id="ev_" + landed["id"],
             extra={"previous_assignee_user_id": landed["before"]["assignee_user_id"],
                    "previous_assignee_role": landed["before"]["assignee_role"], "reason": landed["reason"],
+                   "reassigned_at": landed.get("reassigned_at"),  # when the reason was typed (owner T4)
                    "reassignment_id": landed["id"]})
     except DuplicateKeyError:
         pass  # a resend already recorded it

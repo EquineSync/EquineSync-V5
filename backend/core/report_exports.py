@@ -44,6 +44,10 @@ FORMAT_PDF = "pdf"
 FORMAT_MANIFEST = "manifest"
 FORMATS = (FORMAT_XLSX, FORMAT_PDF, FORMAT_MANIFEST)
 
+# FF-31-R006: an export carries barn or provider records (health, finance), so no browser, proxy or shared cache
+# may store it. Every export response sends this, the barn's and the provider's alike.
+NO_STORE = {"Cache-Control": "no-store, private"}
+
 CONTENT_TYPES = {
     FORMAT_XLSX: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     FORMAT_PDF: "application/pdf",
@@ -164,10 +168,10 @@ FAMILIES: Dict[str, Family] = {
         [
             Source("health_documents", "Health documents", "health_documents", "health:read",
                    ("id", "horse_name", "document_type", "expires_at", "shared_with", "notes", "created_at")),
-            Source("document_requests", "Document requests", "document_requests", "communication:read",
+            Source("document_requests", "Document requests", "document_requests", "document_forms:read",
                    ("id", "template_id", "title", "recipient_user_id", "status", "acknowledged_at", "requested_at",
                     "created_at")),
-            Source("digital_forms", "Forms & signatures", "digital_forms", "communication:read",
+            Source("digital_forms", "Forms & signatures", "digital_forms", "document_forms:read",
                    ("id", "form_name", "recipient", "status", "signed_at", "created_at")),
         ],
     ),

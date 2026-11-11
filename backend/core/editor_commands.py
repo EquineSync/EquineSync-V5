@@ -26,6 +26,16 @@ class LessonCompletionNotApplied(HTTPException):
         self.proof = proof
 
 
+class ModuleActionNotApplied(HTTPException):
+    """Server-only witness for a workspace action refused before its write began (or, for a module, from inside its
+    aborted transaction). The caller proves the order: routes/backlog.register_module_action and, for an invitation's
+    resend or withdrawal, routes/invites.register_invite_action. The receipt then says nothing was saved, so one refusal
+    no longer holds every later action on the page."""
+    def __init__(self, proof, detail):
+        super().__init__(409, detail)
+        self.proof = proof
+
+
 class ManualPaymentNotApplied(Exception):
     """Server-only witness for the allowlisted manual-payment claim denial."""
     def __init__(self, proof):
@@ -49,6 +59,9 @@ class CommandNotApplied(Exception):
 
 
 _NOT_APPLIED_CODE = "command_not_applied"
+MODULE_NOT_APPLIED_CODE = "module_action_not_applied"
+RELEASED_WORKSPACE_ADAPTERS = frozenset({"workspace_module", "workspace_invite_action"})
+MODULE_NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Review the current records before another."
 _NOT_APPLIED_SCHEMA = "admin_action_not_applied/v1"
 _NOT_APPLIED_MESSAGE = "Nothing was saved by this action. Submit it again."
 _NOT_APPLIED_PROOF_FIELDS = ("schema", "claim_id", "action_id", "reason", "sealed_at")
@@ -201,6 +214,10 @@ def receipt_view(row, *, not_applied_validated=False):
     elif row["state"] == "rejected" and row.get("rejection_code") == "lesson_completion_not_applied" and row.get("adapter") == "lesson_completion":
         out.update(rejection_code="lesson_completion_not_applied", requires_source_review=True,
                    message=row.get("rejection_message") or "Completion not recorded. Review the current lesson before another action.")
+    elif (row["state"] == "rejected" and row.get("rejection_code") == MODULE_NOT_APPLIED_CODE
+          and row.get("adapter") in RELEASED_WORKSPACE_ADAPTERS):
+        out.update(rejection_code=MODULE_NOT_APPLIED_CODE, requires_source_review=True,
+                   message=row.get("rejection_message") or MODULE_NOT_APPLIED_MESSAGE)
     else:
         out["message"] = "This action is not yet confirmed. Check its receipt; do not repeat it."
     return out
@@ -1082,6 +1099,24 @@ def register_editor_command(router, *, db, get_current_user, adapter, action, mo
             await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending", "fingerprint": fingerprint},
                 {"$set": {"state": "rejected", "rejection_code": "lesson_completion_not_applied", "no_effect_proof": safe_proof,
                           "rejection_message": error.detail.get("message"), "rejected_at": datetime.now(timezone.utc).isoformat()}})
+            saved = await db[COLLECTION].find_one(key)
+            if not saved or saved.get("state") != "rejected" or saved.get("no_effect_proof") != safe_proof:
+                raise HTTPException(409, "The rejection acknowledgement is unconfirmed. Check the saved action.")
+            return receipt_view(saved)
+        except ModuleActionNotApplied as error:
+            if protected_receipt_handler is not None or adapter not in RELEASED_WORKSPACE_ADAPTERS:
+                raise _held() from error
+            expected = {"actor_id": user["id"], "barn_id": key["barn_id"], "request_id": body.request_id, "action": action,
+                        "subject_id": context.get("subject_id"), "target_id": (body.data or {}).get("target_id"),
+                        "effect": "not_recorded"}
+            if any(error.proof.get(k) != v for k, v in expected.items()) or set(error.proof) != set(expected):
+                raise _held() from error
+            detail = error.detail.get("message") if isinstance(error.detail, dict) else error.detail
+            safe_proof = validate_projection(expected)
+            await db[COLLECTION].update_one({"_id": row["_id"], "state": "pending", "fingerprint": fingerprint},
+                {"$set": {"state": "rejected", "rejection_code": MODULE_NOT_APPLIED_CODE, "no_effect_proof": safe_proof,
+                          "rejection_message": detail[:500] if isinstance(detail, str) and detail.strip() else None,
+                          "rejected_at": datetime.now(timezone.utc).isoformat()}})
             saved = await db[COLLECTION].find_one(key)
             if not saved or saved.get("state") != "rejected" or saved.get("no_effect_proof") != safe_proof:
                 raise HTTPException(409, "The rejection acknowledgement is unconfirmed. Check the saved action.")
