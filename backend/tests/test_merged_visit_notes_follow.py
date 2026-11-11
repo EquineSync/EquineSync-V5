@@ -80,6 +80,21 @@ def test_the_share_still_reads_them_after_the_kept_horse_moves_barns(isolated_ap
     assert {n["id"] for n in _view(db)["provider_visit_notes"]} == SHOWN
 
 
+def test_a_note_written_after_its_merge_finished_never_shows(isolated_app_database):
+    """A run moved the rows written before it finished (the sweep advances running runs only), so a note a provider
+    writes on the merged-away profile afterwards stayed there, as it does now. Along a chain the earliest finish
+    bounds it: dup's own merge finished first, so a later note on dup2 never reached the kept horse."""
+    db = isolated_app_database
+    pvs.seed(db)
+    _layout(db, barn=pvs.BARN, kept="pvs-h1", provider=pvs.VET, prefix="pvs")
+    db.horse_merge_runs.update_one({"source_horse_id": "pvs-dup"}, {"$set": {"finished_at": "2026-11-02T12:00:00+00:00"}})
+    db.horse_merge_runs.update_one({"source_horse_id": "pvs-dup2"}, {"$set": {"finished_at": "2026-11-09T00:00:00+00:00"}})
+    db.provider_visit_notes.insert_one({"id": "n-late", "provider_user_id": pvs.VET, "horse_id": "pvs-dup",
+                                        "barn_id": pvs.BARN, "title": "x", "created_at": "2026-11-05T00:00:00+00:00"})
+    # n-dup (2 Nov, before the finish) still shows; n-chain (3 Nov) and n-late (5 Nov) were written after dup's merge.
+    assert {n["id"] for n in _view(db)["provider_visit_notes"]} == {"n-kept", "n-dup"}
+
+
 def test_a_run_with_no_barn_reaches_the_notes_with_no_barn(isolated_app_database):
     """A merge run moved rows in its barn as stored, and _one_pass queried barn_id: None for a run with none, which
     matches the rows with no barn and only those."""

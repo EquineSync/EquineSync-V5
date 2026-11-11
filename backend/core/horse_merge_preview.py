@@ -44,23 +44,28 @@ async def merged_away(db, horse_id: str) -> List[Dict[str, Any]]:
     such a row once it moved reads it through the kept horse with these, so it sees exactly what it saw then (lead,
     11 Nov 2026), whatever barn the kept horse is in now. Only a merge run moved rows (none while the move switch was
     off), and only the merge route writes runs. Along a chain a row reached this horse only if every merge on the way
-    ran in its barn."""
+    ran in its barn. A run moved only the rows written before it finished."""
     clauses: List[Dict[str, Any]] = []
     # A run's barn as _one_pass used it: a run with none moved the rows with none ({"barn_id": None} matches those).
-    seen, frontier = {horse_id}, {horse_id: _KEPT}
+    # A run moved the rows there until it finished (the sweep advances running runs only), so a row written on the
+    # profile after its run finished never moved; along a chain, the earliest finish on the way bounds it.
+    seen, frontier = {horse_id}, {horse_id: (_KEPT, None)}
     while frontier:
         runs = await db.horse_merge_runs.find({"target_horse_id": {"$in": list(frontier)}},
-                                              {"_id": 0, "source_horse_id": 1, "target_horse_id": 1, "barn_id": 1}
-                                              ).sort("source_horse_id", 1).to_list(None)
+                                              {"_id": 0, "source_horse_id": 1, "target_horse_id": 1, "barn_id": 1,
+                                               "finished_at": 1}).sort("source_horse_id", 1).to_list(None)
         reached: Dict[str, Any] = {}
         for run in runs:
             source, barn = run.get("source_horse_id"), run.get("barn_id")
-            onward = frontier[run["target_horse_id"]]   # the query asked for these targets only
+            onward, bound = frontier[run["target_horse_id"]]   # the query asked for these targets only
             if not source or source in seen or (onward is not _KEPT and barn != onward):
                 continue
+            finished = run.get("finished_at") if isinstance(run.get("finished_at"), str) else None
+            until = min(b for b in (bound, finished) if b) if (bound or finished) else None
             seen.add(source)
-            reached[source] = barn
-            clauses.append({"horse_id": source, "barn_id": barn})
+            reached[source] = (barn, until)
+            clauses.append({"horse_id": source, "barn_id": barn,
+                            **({"created_at": {"$not": {"$gt": until}}} if until else {})})
         frontier = reached
     return clauses
 
