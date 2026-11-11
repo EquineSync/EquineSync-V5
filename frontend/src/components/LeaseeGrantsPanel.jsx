@@ -4,7 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import PrivacyNudge from "./PrivacyNudge";
 import { toast } from "sonner";
 import { api, fmtDate } from "../lib/api";
-import { DOCUMENT_UPLOAD, documentFileProblem, documentUploadHint } from "../lib/uploadLimits";
+import { DOCUMENT_UPLOAD, documentFileProblem, documentFileType, documentUploadHint } from "../lib/uploadLimits";
 import { putToIntent } from "../lib/uploads";
 import { LeaseTermsV2Editor, LeaseTermsV2Summary } from "./LeaseTermsV2";
 import { useAuth } from "../context/AuthContext";
@@ -219,12 +219,13 @@ export default function LeaseeGrantsPanel({ horseId, tone = "dark" }) {
   // FF-07-R002: upload the signed paper lease, then confirm it; confirming puts the agreement in effect.
   const uploadSignedCopy = async (grant, file) => {
     if (!file) return;
-    const problem = documentFileProblem(file);
+    const type = documentFileType(file);
+    const problem = documentFileProblem(file, type);
     if (problem) { toast.error(problem); return; }
     setSaving(true);
     try {
       const base = `/horses/${horseId}/leasee-grants/${grant.id}/signed-copy`;
-      const { data: intent } = await api.post(base, { filename: file.name, mime_type: file.type || "application/pdf", byte_size: file.size });
+      const { data: intent } = await api.post(base, { filename: file.name, mime_type: type, byte_size: file.size });
       await putToIntent(intent.upload, file);
       const { data: done } = await api.post(`${base}/${intent.copy.id}/confirm`, { byte_size: file.size });
       toast.success(done.grant?.status === "active" ? "Signed lease in effect; the lease has started."

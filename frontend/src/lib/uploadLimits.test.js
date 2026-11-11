@@ -1,5 +1,5 @@
 // FF-31-R012: the client refuses what the server would, in the server's words.
-import { documentFileProblem, documentUploadHint } from "./uploadLimits";
+import { documentFileProblem, documentFileType, documentUploadHint } from "./uploadLimits";
 
 const file = (type, size) => ({ type, size, name: "f" });
 
@@ -18,4 +18,14 @@ test("another type, an empty file or one over the limit says what to do", () => 
   expect(documentFileProblem(file("", 10))).toBe("This file type is not accepted here. Use a PDF, JPEG or PNG file.");
   expect(documentFileProblem(file("application/pdf", 0))).toBe("This file is empty. Choose the file again.");
   expect(documentFileProblem(file("application/pdf", 20 * 1024 * 1024 + 1))).toBe("This file is 20.1 MB; files here can be up to 20 MB.");
+});
+
+test("a file with no browser type takes the type its name says, when a caller asks", () => {
+  expect(documentFileType({ type: "", name: "Signed Lease.PDF" })).toBe("application/pdf");
+  expect(documentFileType({ type: "", name: "scan.jpg" })).toBe("image/jpeg");
+  expect(documentFileType({ type: "", name: "scan" })).toBe("");
+  expect(documentFileType({ type: "image/png", name: "x.pdf" })).toBe("image/png");
+  const untyped = { type: "", name: "lease.pdf", size: 10 };
+  expect(documentFileProblem(untyped)).toBe("This file type is not accepted here. Use a PDF, JPEG or PNG file.");
+  expect(documentFileProblem(untyped, documentFileType(untyped))).toBeNull();
 });

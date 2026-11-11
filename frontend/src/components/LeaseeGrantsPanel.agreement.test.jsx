@@ -84,3 +84,22 @@ test("FF-31-R012: the upload says what it accepts and refuses another type befor
   expect(toast.error).toHaveBeenCalledWith("This file type is not accepted here. Use a PDF, JPEG or PNG file.");
   expect(api.post).not.toHaveBeenCalled();
 });
+
+test("FF-31-R012: a signed lease the browser gives no type is sent with the type its name says", async () => {
+  mockUser = { id: "mgr-1", role: "barn_manager" };
+  listing([awaiting], "barn_manager");
+  api.post.mockImplementation((url) => {
+    if (url.endsWith("/signed-copy")) return Promise.resolve({ data: { copy: { id: "copy-1" }, upload: { upload_url: "stub", upload_method: "PUT" } } });
+    return Promise.resolve({ data: { grant: started } });
+  });
+  render(<LeaseeGrantsPanel horseId="h1" />);
+  const input = await screen.findByTestId("leasee-grant-upload-hag_1");
+  const scanned = new File(["%PDF"], "lease.pdf", { type: "" });
+  fireEvent.change(input, { target: { files: [scanned] } });
+  await waitFor(() => expect(api.post).toHaveBeenCalledWith("/horses/h1/leasee-grants/hag_1/signed-copy",
+                                                            { filename: "lease.pdf", mime_type: "application/pdf", byte_size: scanned.size }));
+  api.post.mockReset();
+  fireEvent.change(input, { target: { files: [new File(["x"], "scan", { type: "" })] } });
+  expect(toast.error).toHaveBeenCalledWith("This file type is not accepted here. Use a PDF, JPEG or PNG file.");
+  expect(api.post).not.toHaveBeenCalled();
+});

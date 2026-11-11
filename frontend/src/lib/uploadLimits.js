@@ -9,11 +9,22 @@ export const DOCUMENT_UPLOAD = {
 
 export const documentUploadHint = `${DOCUMENT_UPLOAD.types}, up to ${DOCUMENT_UPLOAD.maxMb} MB`;
 
+const TYPE_BY_EXTENSION = { pdf: "application/pdf", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png" };
+
+// The file's type, or, when the browser gives none (some scanners, cloud
+// pickers and Android providers), the type its name says. For uploads that
+// send the type themselves; a file kept privately records the browser's type.
+export function documentFileType(file) {
+  if (file?.type) return file.type;
+  const extension = String(file?.name || "").split(".").pop().toLowerCase();
+  return TYPE_BY_EXTENSION[extension] || "";
+}
+
 // The same words the server uses when it refuses, said before the file is
 // saved or sent, so nobody waits on an upload that cannot be accepted.
-export function documentFileProblem(file) {
+export function documentFileProblem(file, type = file?.type) {
   if (!file) return null;
-  if (!DOCUMENT_UPLOAD.accept.split(",").includes(file.type)) {
+  if (!DOCUMENT_UPLOAD.accept.split(",").includes(type)) {
     return `This file type is not accepted here. Use a ${DOCUMENT_UPLOAD.types} file.`;
   }
   if (!(file.size > 0)) return "This file is empty. Choose the file again.";
