@@ -90,9 +90,9 @@ only a light silhouette**: a horse 1.66 times wider than tall has too few pixels
 size. A purpose-drawn small glyph would be a separate design decision.
 
 The email files draw the horse in one colour, Frost White, with the wordmark in the on-dark
-colours. In an email the horse is about 25px tall on a standard screen, which is below the
-two-colour minimum, so this is a variation made under the founder's rule (see "Making new
-variations").
+colours. In an email the horse is 25px (the mark) to 27px (the lockup) tall on a standard
+screen, which is below the two-colour minimum, so this is a variation made under the
+founder's rule (see "Making new variations").
 
 Native app icons and launch screens live in `frontend/ios/` and `frontend/android/` and feed
 TestFlight builds. They are not in this folder and change only through a separate, approved
@@ -107,21 +107,21 @@ separate step.
 
 | Piece | Smallest | Below that |
 |---|---|---|
-| Mark, on-dark | The horse **40 device pixels tall** (an image 60px tall, clear space included) | Use a mono version |
-| Mark, on-light | The horse **28 device pixels tall** (an image 42px tall) | Use a mono version |
+| Mark, on-dark | The horse **42 device pixels tall** (an image 63px tall, clear space included) | Use a mono version |
+| Mark, on-light | The horse **27 device pixels tall** (an image 41px tall) | Use a mono version |
 | Mark, mono, and the one-colour email horse | The horse 20 device pixels tall; 8mm in print | Use the favicon files |
-| Horizontal lockup | On-dark 330px wide, on-light 230px, mono 170px (the horse is 0.124 of the width) | Use the mark alone |
-| Stacked lockup | 160px wide, and only where the tagline renders at 14px or more | Use the horizontal lockup |
+| Horizontal lockup | On-dark 340px wide, on-light 220px (the horse is 0.124 of the width); mono 180px, where the wordmark reaches 24px | Use the mark alone |
+| Stacked lockup | 200px wide, where the tagline reaches 14px | Use the horizontal lockup |
 | Wordmark | 24px type size (the brand guide's compact wordmark) | Use the mark alone |
 
 These floors are measured by `python scripts/build_brand_logo_set.py check-sizes`.
-- **How it measures:** it renders each version's horse at every height from 20 to 64px, at
-  16 sub-pixel offsets. A logo placed by CSS or inside an SVG can land anywhere on the pixel
-  grid, so the offsets matter. Each floor is the smallest height from which every ink holds
-  3:1 at every offset.
+- **How it measures:** it renders each version's horse at every whole-pixel height from 20
+  to 64px, each at 64 sub-pixel offsets (an 8 × 8 grid). A logo placed by CSS or inside an
+  SVG can land anywhere on the pixel grid, so the offsets matter. Each floor is the smallest
+  height from which every ink holds 3:1 at every offset (on-dark dips to 2.95:1 at 41px).
 - **Why the floor exists:** below it the lines are thinner than a pixel and the circuit
   lines blend into the background. With the horse 24px tall, the worst offset shows the
-  on-dark circuits at 2.37:1 and the on-light ones at 2.59:1.
+  on-dark circuits at 2.37:1 and the on-light ones at 2.58:1.
 - **Junctions don't count:** where a circuit line meets the outline, a few smoothed pixels
   mix the two colours into neither. Those belong to the junction, so the sweep judges only
   the version's own ink colours.
@@ -184,17 +184,21 @@ graphical objects). All of them do. The lowest is the on-dark circuit lines on S
 at 3.37:1. At sizes below the minimums above, thin lines read lighter than these figures.
 
 **Method.** `scripts/brand_logo_contrast.py` measures the vector files, because every PNG
-here is rendered from one of them:
+here is rendered from the same paths and colours:
 - **Rendering:** each SVG is drawn 1024px on its long side with edge smoothing switched off.
   Every pixel is then either empty or one drawn ink, at its exact colour and opacity. With
   smoothing on, a smoothed edge can't be told apart from a line drawn at partial opacity.
-- **What counts as ink:** every distinct ink is measured, however few pixels it covers.
-  Pixels that show as the file's own background (an icon's field, the lilac tile) are not
-  ink.
+- **What counts as ink:** every distinct ink is measured, however few pixels it covers,
+  including one that matches the background (it fails at 1.00:1). The only pixels left out
+  are a file's own tile, named as `field` in `contrast.json` (the medallion's and favicon's
+  Graphite, the lilac square), and only where it is fully opaque.
+- **Limits:** a shape thinner than one pixel of the 1024px render can vanish, and SVG blend
+  modes are not modelled. No file here uses either: every ink also covers large areas.
 - **Comparison:** ratios are compared before rounding, and printed rounded down.
 
-`contrast.json` lists every SVG on every background meant for it. The PNGs are byte-for-byte
-renders of these masters (the build is deterministic), so their colours are the same. To
+`contrast.json` lists every SVG on every background meant for it. The PNGs are rendered
+from the same paths and colours by a deterministic build (the `png/` files add clear space,
+and the app icons differ as listed below the table), so they draw the same inks. To
 reproduce the table:
 
 ```bash

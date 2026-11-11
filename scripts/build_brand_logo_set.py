@@ -12,8 +12,9 @@ Two stages, run from the repository root:
          PNG renders (only ever scaled down from the vectors), app icons and contrast.json
          (every SVG on each background it is meant for).
 
-  check-sizes  Prints the smallest horse height at which each version holds 3:1 at 16
-         sub-pixel offsets: the README's minimum sizes.
+  check-sizes  Prints the smallest horse height at which each version holds 3:1 at every
+         whole-pixel height from 20 to 64 and 64 sub-pixel offsets: the README's minimum
+         sizes. Takes about six minutes.
 
 The wordmark is outlined from the bundled Libre Bodoni at weight 600 and the tagline
 from Source Sans 3 at weight 500, shaped with HarfBuzz so kerning matches the browser,
@@ -385,14 +386,16 @@ def build(_args) -> int:
     tagline = Typeface(TAGLINE_FONT, 500)
     written, manifest = [], []
 
-    def save_svg(rel, text, backgrounds=()):
+    def save_svg(rel, text, backgrounds=(), field=None):
         path = BRAND / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
         written.append(rel)
-        # contrast.json gates on the vectors: every PNG here is a render of one of them.
+        # contrast.json gates on the vectors. Every PNG is rendered from the same paths and
+        # colours (some with padding, a thicker favicon stroke or the medallion's geometry).
+        # "field" names a tile the file draws behind its mark: the only pixels not judged.
         for bg in backgrounds:
-            manifest.append({"file": rel, "background": bg})
+            manifest.append({"file": rel, "background": bg, **({"field": field} if field else {})})
 
     def save_png(rel, svg):
         path = BRAND / rel
@@ -425,11 +428,11 @@ def build(_args) -> int:
     side = max(box[2] - box[0], box[3] - box[1]) + 2 * pad
     cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     square = (cx - side / 2, cy - side / 2, cx + side / 2, cy + side / 2)
-    save_svg("mark-on-lilac.svg", svg_doc(paths, square, background=LILAC), [LILAC])
+    save_svg("mark-on-lilac.svg", svg_doc(paths, square, background=LILAC), [LILAC], field=LILAC)
     save_png("png/mark-on-lilac-512.png", svg_doc(paths, square, background=LILAC, width=512, height=512))
 
     # Email: the compact lockup at 2x of 220px wide, and the mark alone at 2x of 42px square.
-    # On a 1x screen the email horse is about 25px tall, under the two-colour minimum, so its
+    # On a 1x screen the email horse is 25-27px tall, under the two-colour minimum, so its
     # horse is one colour (EMAIL); the wordmark keeps the on-dark colours.
     paths, box, unit = compose("lockup-horizontal", EMAIL, vb, layers, wordmark, tagline)
     w, h = box[2] - box[0], box[3] - box[1]
@@ -442,7 +445,7 @@ def build(_args) -> int:
     save_png("email/mark-email-84.png", svg_doc(paths, sq, width=84, height=84))
 
     # App icons.
-    save_svg("app-icons/medallion.svg", medallion(vb, layers, 1024), [GRAPHITE])
+    save_svg("app-icons/medallion.svg", medallion(vb, layers, 1024), [GRAPHITE], field=GRAPHITE)
     for px in (1024, 512, 192, 180):
         name = {1024: "medallion-1024", 512: "icon-512", 192: "icon-192", 180: "apple-touch-icon-180"}[px]
         save_png(f"app-icons/{name}.png", medallion(vb, layers, px))
@@ -464,7 +467,7 @@ def build(_args) -> int:
                               extra_stroke=stroke_px / k, circuits=False)
         svg = svg_doc(paths, (0, 0, px, px), background=GRAPHITE, width=px, height=px, rounded=0.22)
         if px == 48:
-            save_svg("app-icons/favicon.svg", svg, [GRAPHITE])
+            save_svg("app-icons/favicon.svg", svg, [GRAPHITE], field=GRAPHITE)
         save_png(f"app-icons/favicon-{px}.png", svg)
         icons[px] = render(svg)
     ico = BRAND / "app-icons/favicon.ico"
@@ -479,7 +482,8 @@ def build(_args) -> int:
 
 def check_sizes(_args) -> int:
     """Smallest horse height, in device pixels, at which each version holds 3:1 wherever it
-    lands on the pixel grid: rendered at 16 sub-pixel offsets, measured with the PNG method.
+    lands on the pixel grid: every whole-pixel height from 20 to 64, each rendered at 64
+    sub-pixel offsets (an 8 x 8 grid), measured with the PNG method.
 
     Only the version's own ink colours are judged. Where a circuit line meets the outline,
     smoothing mixes the two colours into a few pixels of neither; those belong to the
@@ -489,8 +493,8 @@ def check_sizes(_args) -> int:
     import brand_logo_contrast as contrast
 
     vb, layers = load_master()
-    offsets = [(dx / 4, dy / 4) for dx in range(4) for dy in range(4)]
-    heights = list(range(20, 66, 2))
+    offsets = [(dx / 8, dy / 8) for dx in range(8) for dy in range(8)]
+    heights = list(range(20, 65))
     with tempfile.TemporaryDirectory() as tmp:
         for name, version in list(VERSIONS.items()) + [("email", EMAIL)]:
             backgrounds = INTENDED.get(name, [NAVY])
@@ -513,6 +517,8 @@ def check_sizes(_args) -> int:
                     render(svg_doc(paths, view, width=cw, height=ch)).save(f)
                     for bg in backgrounds:
                         inks = [g for g in contrast.measure_png(f, contrast.parse_hex(bg)) if own(g)]
+                        if not inks:
+                            raise ValueError(f"{name} at {h}px on {bg}: none of its own inks found")
                         low = min(low, min(g["ratio"] for g in inks))
                 worst[h] = low
             floor = next((h for h in heights if all(worst[x] >= 3.0 for x in heights if x >= h)), None)

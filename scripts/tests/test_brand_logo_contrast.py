@@ -177,13 +177,47 @@ class SvgContrastTests(unittest.TestCase):
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(main(["file", str(path), "#2E3550"]), 1)
 
-    def test_a_files_own_background_is_not_ink(self):
+    def test_a_declared_field_is_not_ink(self):
         with tempfile.TemporaryDirectory() as folder:
             path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="100" fill="#232734"/>'
                                           '<circle cx="50" cy="50" r="20" fill="#F7F8FA"/>')
-            inks = measure_svg(path, parse_hex("#232734"))
+            inks = measure_svg(path, parse_hex("#232734"), field=parse_hex("#232734"))
         self.assertEqual([g["colour"] for g in inks], ["#F7F8FA"])
         self.assertAlmostEqual(inks[0]["ratio"], 14.00, places=2)
+
+    def test_an_ink_matching_the_background_fails(self):
+        # Without a declared field, a shape drawn in the background colour is an invisible ink.
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="60" fill="#FFFFFF"/>'
+                                          '<rect x="0" y="70" width="100" height="20" fill="#232734"/>')
+            inks = measure_svg(path, parse_hex("#232734"))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", str(path), "#232734"]), 1)
+        self.assertAlmostEqual(min(g["ratio"] for g in inks), 1.0, places=2)
+
+    def test_a_field_hides_only_its_fully_opaque_pixels(self):
+        # The field colour drawn at partial opacity is still ink, and still fails.
+        with tempfile.TemporaryDirectory() as folder:
+            path = self.write_svg(folder, '<rect x="0" y="0" width="100" height="60" fill="#232734"/>'
+                                          '<rect x="0" y="70" width="100" height="20" fill="#232734" fill-opacity="0.5"/>')
+            inks = measure_svg(path, parse_hex("#232734"), field=parse_hex("#232734"))
+        # (The renderer stores colour premultiplied, so a 50% ink can read back a level off.)
+        self.assertEqual([g["opacity"] for g in inks], [0.5])
+        self.assertLess(inks[0]["ratio"], 1.05)
+
+    def test_manifest_field_is_read(self):
+        with tempfile.TemporaryDirectory() as folder:
+            self.write_svg(folder, '<rect x="0" y="0" width="100" height="100" fill="#B8AECF"/>'
+                                   '<circle cx="50" cy="50" r="20" fill="#232734"/>', name="tile.svg")
+            manifest = Path(folder) / "m.json"
+            rows = [{"file": "tile.svg", "background": "#B8AECF"}]
+            manifest.write_text(json.dumps(rows))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", "--manifest", str(manifest)]), 1)
+            rows[0]["field"] = "#B8AECF"
+            manifest.write_text(json.dumps(rows))
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(main(["file", "--manifest", str(manifest)]), 0)
 
     def test_edges_are_not_smoothed(self):
         # A circle has curved edges; rendered crisp it is exactly one colour.

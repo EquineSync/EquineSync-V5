@@ -13,9 +13,14 @@ Modes:
 
         An SVG is rendered 1024px on its long side with edge smoothing off
         (shape-rendering="crispEdges"), so every pixel is either empty or one
-        drawn ink at its exact colour and opacity. Every ink is measured; pixels
-        that show as the background itself (an icon's own field) are not ink.
-        This is exact and is what contrast.json gates on.
+        drawn ink at its exact colour and opacity. Every ink is measured, even
+        one that matches the background (it fails at 1.00:1). The only pixels
+        left out are a file's own field, named with --field (or "field" in a
+        manifest row): that colour, fully opaque, is the tile behind the mark.
+        This is exact and is what contrast.json gates on. Two limits: a shape
+        thinner than one pixel of the 1024px render can vanish, and SVG blend
+        modes (mix-blend-mode) are not modelled, since the file is rendered on
+        transparent and laid on the background afterwards.
 
         A PNG has smoothed edges, which are indistinguishable from an ink drawn
         at partial opacity, so PNG results are an estimate: near-identical
@@ -29,7 +34,8 @@ Modes:
           python scripts/brand_logo_contrast.py file frontend/public/brand/mark-on-dark.svg '#2E3550'
 
         With --manifest, measures every row of a JSON list of
-        {"file": ..., "background": ...} and prints a Markdown table.
+        {"file": ..., "background": ..., "field": ... (optional)} and prints a
+        Markdown table.
 
 Exit status: 0 when every ratio reaches --min (default 3.0, compared before
 rounding; printed rounded down), 1 when one does not, 2 for bad input or a
@@ -181,16 +187,18 @@ def _crisp_pixels(path: str) -> Counter:
     return Counter(data[i:i + 4] for i in range(0, len(data), 4))
 
 
-def measure_svg(path: Path, background: tuple[int, int, int]):
-    """Every ink an SVG draws, exactly: one dict per distinct colour and opacity."""
+def measure_svg(path: Path, background: tuple[int, int, int], field: tuple[int, int, int] | None = None):
+    """Every ink an SVG draws, exactly: one dict per distinct colour and opacity.
+
+    ``field`` is the colour of a tile the file draws behind its mark (an app
+    icon's disc, the lilac square); its fully opaque pixels are not ink. Any
+    other pixel is, even one that shows as the background (it fails at 1:1)."""
     pixels = _crisp_pixels(str(path))
     inks = []
     for (r, g, b, a), count in pixels.items():
-        if a == 0:
+        if a == 0 or (a == 255 and (r, g, b) == field):
             continue
         shown = blend((r, g, b), background, a / 255)
-        if shown == background:
-            continue  # the file's own background, not ink
         inks.append({"colour": to_hex((r, g, b)), "opacity": round(a / 255, 2), "shown": to_hex(shown),
                      "count": count, "ratio": contrast_ratio(shown, background), "thin": False})
     total = sum(i["count"] for i in inks)
@@ -199,9 +207,11 @@ def measure_svg(path: Path, background: tuple[int, int, int]):
     return sorted(inks, key=lambda i: -i["share"])
 
 
-def measure_file(path: Path, background, args):
+def measure_file(path: Path, background, args, field=None):
     if path.suffix.lower() == ".svg":
-        return measure_svg(path, background)
+        return measure_svg(path, background, field)
+    if field is not None:
+        raise ValueError(f"{path}: --field applies to SVG files only")
     return measure_png(path, background, ink_alpha=args.ink_alpha, min_share=args.min_share,
                        peak_share=args.peak_share)
 
@@ -221,18 +231,18 @@ def _cmd_png(args) -> int:
     if args.manifest:
         manifest = Path(args.manifest)
         for row in json.loads(manifest.read_text()):
-            rows.append((manifest.parent / row["file"], row["background"]))
+            rows.append((manifest.parent / row["file"], row["background"], row.get("field")))
     else:
         if not args.file or not args.background:
-            raise ValueError("png mode needs FILE and BACKGROUND, or --manifest")
-        rows.append((Path(args.file), args.background))
+            raise ValueError("file mode needs FILE and BACKGROUND, or --manifest")
+        rows.append((Path(args.file), args.background, args.field))
 
     failed = False
     if args.manifest:
         print("| File | Background | Inks (ratio) | Lowest |")
         print("|---|---|---|---|")
-    for path, bg_hex in rows:
-        inks = measure_file(path, parse_hex(bg_hex), args)
+    for path, bg_hex, field_hex in rows:
+        inks = measure_file(path, parse_hex(bg_hex), args, parse_hex(field_hex) if field_hex else None)
         if not inks:
             raise ValueError(f"{path}: no ink found")
         lowest = min(g["ratio"] for g in inks)
@@ -272,7 +282,8 @@ def main(argv=None) -> int:
     p_png = sub.add_parser("file", aliases=["png"], parents=[common], help="inks of an SVG or PNG on a background")
     p_png.add_argument("file", nargs="?")
     p_png.add_argument("background", nargs="?")
-    p_png.add_argument("--manifest", help="JSON list of {file, background}, paths relative to it")
+    p_png.add_argument("--manifest", help="JSON list of {file, background, field?}, paths relative to it")
+    p_png.add_argument("--field", help="SVG only: colour of the file's own tile, left out when fully opaque")
     p_png.add_argument("--min-share", type=float, default=0.005,
                        help="smallest share of ink pixels a colour needs to be measured (default 0.005)")
     p_png.add_argument("--peak-share", type=float, default=0.10,
