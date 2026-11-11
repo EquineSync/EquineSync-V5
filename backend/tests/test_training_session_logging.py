@@ -263,6 +263,37 @@ def test_another_barns_enrollment_grant_cover_or_horse_counts_for_nothing(client
     assert _loggable(client, "trainer_3")["horse_ids"] == []
 
 
+def test_a_training_ended_before_it_was_accepted_makes_no_lead(client, db, restricted):
+    db.training_enrollments.update_one({"id": restricted["id"]}, {"$set": {"state": "ended", "ended_from_state": "proposed"}})
+    assert _refused(_log(client), leads=())
+
+
+def test_a_lead_who_no_longer_trains_here_isnt_named_in_a_refusal(client, db, restricted):
+    db.users.update_one({"id": "trainer_tp"}, {"$set": {"role_status": "suspended"}})
+    assert _refused(_log(client, "trainer_3"), leads=())
+
+
+def test_a_horse_whose_owner_removed_the_trainer_isnt_listed(client, db, restricted):
+    db.horses.update_one({"id": "h2"}, {"$set": {"trainer_id": "trainer_2", "removed_custodian_user_ids": ["trainer_2"]}})
+    assert _loggable(client, "trainer_2")["horse_ids"] == []
+
+
+def test_another_barns_horse_naming_the_trainer_isnt_among_their_grounds(client, db, restricted):
+    # Every caller reads a horse in its own barn anyway; the grounds themselves stay in the barn asked about.
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+    db.horses.insert_one({"id": "h_other", "barn_id": "barn_tp_other", "name": "Elsewhere", "trainer_id": "trainer_3"})
+
+    async def named():
+        connection = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=3000)
+        try:
+            return (await logging_rules.grounds(connection[os.environ["DB_NAME"]], "barn_tp", ["trainer_3"], TODAY)).named
+        finally:
+            connection.close()
+    assert asyncio.run(named()) == set()
+
+
 def test_an_enrollment_ended_early_runs_to_its_end_date(client, db, restricted):
     db.training_enrollments.update_one({"id": restricted["id"]}, {"$set": {
         "state": "ended", "ended_from_state": "accepted", "effective_to": "2099-01-12"}})
