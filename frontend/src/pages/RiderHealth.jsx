@@ -31,6 +31,11 @@ function newRequestId() {
   return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, "0").slice(0, 32);
 }
 
+// A ride or part with no end and no length is still going; one with an end but no length was not recorded.
+function lengthWords(item) {
+  return item.duration_seconds == null && !item.ended_at ? "still recording" : duration(item.duration_seconds);
+}
+
 function duration(seconds) {
   if (seconds == null) return "length not recorded";
   const h = Math.floor(seconds / 3600);
@@ -46,15 +51,19 @@ function gapWords(gap) {
   return `${duration(secs)} not recorded`;
 }
 
+function readingWords(n) {
+  return `${n} ${n === 1 ? "reading" : "readings"}`;
+}
+
 function heartRateWords(summary) {
   const hr = summary?.heart_rate;
   if (!hr) return null;
-  return `Heart rate: lowest ${hr.min}, average ${hr.mean}, highest ${hr.max} beats per minute (${hr.count} readings).`;
+  return `Heart rate: lowest ${hr.min}, average ${hr.mean}, highest ${hr.max} beats per minute (${readingWords(hr.count)}).`;
 }
 
 function energyWords(summary) {
   const ae = summary?.active_energy;
-  return ae ? `Active energy: ${ae.total} kcal in total (${ae.count} readings).` : null;
+  return ae ? `Active energy: ${ae.total} kcal in total (${readingWords(ae.count)}).` : null;
 }
 
 function savedTypes(counts) {
@@ -109,8 +118,8 @@ function HeartRateLine({ parts, words }) {
           <path d={geometry.path} fill="none" stroke="#2E3448" strokeWidth="2" strokeLinejoin="round" strokeLinecap="round"
             vectorEffect="non-scaling-stroke" />
         )}
-        {geometry.singles.map((p) => (
-          <circle key={`${p.at}-${p.value}`} data-testid="rider-health-hr-dot" cx={p.cx} cy={p.cy} r="3" fill="#2E3448" />
+        {geometry.singles.map((p, i) => (
+          <circle key={`${i}-${p.at}`} data-testid="rider-health-hr-dot" cx={p.cx} cy={p.cy} r="3" fill="#2E3448" />
         ))}
         {hover && (
           <g>
@@ -150,7 +159,7 @@ function RideDetail({ sessionId, refresh }) {
   return (
     <div className="mt-4" data-testid="rider-health-ride">
       <p className="text-[13.5px] text-equine-ink">
-        {fmtDate(ride.started_at)}, {fmtTime(ride.started_at)} · {duration(ride.duration_seconds)}
+        {fmtDate(ride.started_at)}, {fmtTime(ride.started_at)} · {lengthWords(ride)}
       </p>
       {stopped.length > 0 && (
         <p className="text-[12.5px] text-equine-inkMuted mt-1" data-testid="rider-health-stopped-note">
@@ -189,7 +198,7 @@ function RideDetail({ sessionId, refresh }) {
             {ride.segments.map((s, i) => (
               <tr key={s.id} className="border-t border-equine-hairline">
                 <td className="py-1 pr-3">{i + 1}{s.readings_cut ? " (not all shown)" : ""}</td>
-                <td className="py-1 pr-3">{duration(s.duration_seconds)}</td>
+                <td className="py-1 pr-3">{lengthWords(s)}</td>
                 <td className="py-1 pr-3">{s.summary?.heart_rate ? `${s.summary.heart_rate.min} / ${s.summary.heart_rate.mean} / ${s.summary.heart_rate.max}` : "—"}</td>
                 <td className="py-1">{s.summary?.active_energy ? `${s.summary.active_energy.total} kcal` : "—"}</td>
               </tr>
@@ -232,7 +241,7 @@ function DeleteControl({ onDone }) {
       const r = await api.post("/rider-health/data/delete", { request_id: newRequestId(), data_types: [key] });
       setResult(deletedWords(r.data?.deleted));
       close(key);
-      onDone?.();
+      onDone?.(key);
     } catch {
       setError("Nothing was deleted. Try again.");
       setTimeout(() => confirmButton.current?.focus(), 0);  // back to the safe choice once the buttons are enabled
@@ -307,6 +316,8 @@ export default function RiderHealth() {
       setNotice(type === "workout"
         ? "Ride sessions are off. EquineSync stops saving rides, heart rate and active energy now. Saved readings stay until you delete them."
         : `${LABEL[type]} is off. EquineSync stops saving it now. Readings already saved stay until you delete them.`);
+      // Shown at once: if the reload below fails, the list must not still say "On".
+      setConsents((cs) => cs.map((c) => (c.data_type === type ? { ...c, effective: false } : c)));
       await load();
     } catch {
       setNotice("That did not go through. Try again.");
@@ -328,7 +339,7 @@ export default function RiderHealth() {
   return (
     <div data-testid="rider-health-page">
       <PageHeader eyebrow="Settings" title="Rider health"
-        subtitle="Readings from Apple Health that you chose to save while riding. Only you can see them." />
+        subtitle="Ride readings from Apple Health that are saved for you appear here. Only you can see them." />
       {loadError && (
         <div className="mb-4 flex items-center gap-3" role="alert">
           <p className="text-[13.5px] text-equine-clay">{loadError}</p>
@@ -404,7 +415,12 @@ export default function RiderHealth() {
             <p className="text-[13.5px] text-equine-inkMuted mt-2">
               Deleting removes the readings for good. A record that you deleted them, with no readings in it, is kept.
             </p>
-            <DeleteControl onDone={() => { setOpen(null); load(); }} />
+            <DeleteControl onDone={(type) => {
+              // Shown at once: if the reload fails, the rides list must not still hold what was deleted.
+              setOpen(null);
+              setSessions((ss) => (type === "workout" ? [] : ss.map((r) => ({ ...r, sample_counts: { ...r.sample_counts, [type]: 0 } }))));
+              load();
+            }} />
           </Card>
         </>
       )}

@@ -144,6 +144,7 @@ test('a failed delete deletes nothing and says so',async()=>{
   fireEvent.click(within(del).getByRole('button',{name:'Delete heart rate'}));
   await act(async()=>{fireEvent.click(within(del).getByRole('button',{name:'Delete'}));});
   expect(await within(del).findByRole('alert')).toHaveTextContent('Nothing was deleted. Try again.');
+  expect(within(del).queryByRole('status')).not.toBeInTheDocument();   // never a success line beside the failure
   await waitFor(()=>expect(within(del).getByRole('button',{name:'Keep them'})).toHaveFocus());
 });
 
@@ -169,6 +170,52 @@ test('a failed reload after a change keeps what was shown, and an open ride refe
   expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
   expect(screen.getByTestId('rider-health-choices')).toBeInTheDocument();   // kept, not replaced
   expect(screen.getByTestId('rider-health-rides')).toBeInTheDocument();
+  // ...but the change itself shows: Ride sessions no longer reads "On" with a Turn off button.
+  const choices=screen.getByTestId('rider-health-choices');
+  expect(within(choices).queryByText('On')).not.toBeInTheDocument();
+  expect(within(choices).getAllByRole('button',{name:'Turn off'})).toHaveLength(1);
+});
+
+test('a delete that went through shows at once, even when the reload after it fails',async()=>{
+  routes();
+  api.post.mockResolvedValue({data:{deleted:{samples:4},data_types:['heart_rate']}});
+  page();
+  const rides=await screen.findByTestId('rider-health-rides');
+  expect(rides).toHaveTextContent('Heart rate and Active energy');
+  routes({fail:'/rider-health/sessions'});
+  const del=screen.getByTestId('rider-health-delete');
+  fireEvent.click(within(del).getByRole('button',{name:'Delete heart rate'}));
+  await act(async()=>{fireEvent.click(within(del).getByRole('button',{name:'Delete'}));});
+  expect(await screen.findByText(/could not be loaded/)).toBeInTheDocument();
+  expect(screen.getByTestId('rider-health-rides')).not.toHaveTextContent('Heart rate');
+  expect(screen.getByTestId('rider-health-rides')).toHaveTextContent('Active energy');
+  api.post.mockResolvedValue({data:{deleted:{samples:2,sessions:1},data_types:['workout']}});
+  fireEvent.click(within(del).getByRole('button',{name:'Delete ride sessions'}));
+  await act(async()=>{fireEvent.click(within(del).getByRole('button',{name:'Delete'}));});
+  expect(await screen.findByTestId('rider-health-no-rides')).toBeInTheDocument();
+});
+
+test('one reading reads as one, a part still going says so, and a cut part says not all is shown',async()=>{
+  const going={...RIDE,ended_at:null};
+  const one={truncated:true,collecting:READINGS.collecting,session:{...going,duration_seconds:null,
+    summary:{heart_rate:{unit:'count/min',count:1,min:90,mean:90,max:90}},
+    segments:[{id:'segment_0001',ended_at:'2026-10-26T14:10:00+00:00',duration_seconds:600,readings_cut:true,readings:{},summary:{}},
+              {id:'segment_0002',ended_at:null,duration_seconds:null,readings_cut:false,readings:{heart_rate:[{at:'2026-10-26T14:16:00+00:00',value:90}]},
+               summary:{heart_rate:{min:90,mean:90,max:90,count:1}}}]}};
+  routes({sessions:[going],readings:one});
+  page();
+  const rides=await screen.findByTestId('rider-health-rides');
+  expect(rides).toHaveTextContent('still recording');
+  fireEvent.click(within(rides).getByRole('button'));
+  const ride=await screen.findByTestId('rider-health-ride');
+  expect(ride).toHaveTextContent('still recording');
+  expect(ride).not.toHaveTextContent('length not recorded');
+  expect(within(ride).getByTestId('rider-health-ride-summary')).toHaveTextContent('(1 reading).');
+  fireEvent.click(within(ride).getByRole('button',{name:/show the numbers by part/i}));
+  const table=within(ride).getByTestId('rider-health-ride-table');
+  expect(table).toHaveTextContent('1 (not all shown)');
+  expect(table).toHaveTextContent('10 min');
+  expect(table).toHaveTextContent('still recording');
 });
 
 test('deleting one reading type reports readings only',async()=>{
