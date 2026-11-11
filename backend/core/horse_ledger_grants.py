@@ -580,6 +580,10 @@ async def extend(db, *, grant_row: Dict[str, Any], actor: Dict[str, Any], ends_a
                   "grantee_user_id": grant_row.get("grantee_user_id"), "previous_ends_at": grant_row["ends_at"],
                   "ends_at": iso(new_end)},
     )
+    # Providers 5b: approving a provider's request for more time is this extension, so it answers any open request on
+    # this access, with the date given. Here, not in a route, so every way of extending answers it. Never fails this.
+    from core import provider_access_requests
+    await provider_access_requests.answer_with_extension(db, grant_row, new_end, actor, current)
     return await db[COLLECTION].find_one({"id": grant_row["id"]}, {"_id": 0})
 
 

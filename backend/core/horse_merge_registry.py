@@ -128,7 +128,10 @@ STAYS: Tuple[str, ...] = (
     "notifications", "notification_digest_log", "horse_open_move_claims", "lesson_subject_fences", "care_ledger_c72_migration",
     "stall_assignments", "facility_care_authority_notices", "training_event_entries", "training_event_stabling",
     "provider_succession_requests", "provider_visit_word_shares", "show_approvals", "message_attachments", "lesson_training_events",
-    "ai_draft_sources", "ai_draft_jobs", "automation_suggestions", "staff_task_assignments", "horse_transfers", *HOLDS)
+    "ai_draft_sources", "ai_draft_jobs", "automation_suggestions", "staff_task_assignments", "horse_transfers",
+    # Providers 5b: a request asks about one grant; an open one exists only while its grant is active, which holds the
+    # merge (HOLDS), so the rest are evidence and stay.
+    "provider_access_requests", *HOLDS)
 # Shown on the preview as staying: collection, and the field that names the horse.
 SHOWN_STAYING: Dict[str, str] = {"invoices": "horse_id", "provider_invoices": "horse_id", "incidents": "horse_id",
                                  "lease_agreement_copies": "horse_id", "medication_logs": "horse_id", "provider_visits": "horse_ids"}
