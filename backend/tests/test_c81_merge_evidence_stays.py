@@ -72,3 +72,15 @@ def test_a_lesson_meets_the_kept_horses_own_safety_flags(client, isolated_app_da
     run = _run(client)
     assert run["left"] == 1 and db.lessons.find_one({"id": "clear"})["horse_id"] == "h_dup"
     assert db.horse_merge_move_items.find_one({"collection": "lessons", "state": "left"})["reason"] == reason
+
+
+def test_the_preview_names_the_evidence_that_stays(client, isolated_app_database):
+    """The person merging is told what won't follow the horse: these stay on the old profile."""
+    from test_c81_merge_run import _headers
+    db = isolated_app_database
+    _seed(db)
+    for collection, fields in STAYING[:4]:
+        db[collection].insert_one({"id": f"{collection}_row", "barn_id": BARN, "horse_id": "h_dup", **fields})
+    preview = client.get("/api/horses/h_main/merge-preview?source_horse_id=h_dup", headers=_headers()).json()
+    assert preview["stays"] == {"training_event_results": 1, "rider_assessments": 1, "provider_visit_notes": 1,
+                                "planned_rides": 1}, preview
