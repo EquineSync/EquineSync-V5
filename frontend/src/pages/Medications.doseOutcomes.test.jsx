@@ -14,12 +14,13 @@ const mockSkip = jest.fn(async () => true);
 let mockTasks;
 let mockEarlierError = false;
 let mockReadError = false;
+let mockSyncState;
 let mockHookOptions;
 jest.mock("../lib/engineTasks", () => ({
   horseLabel: () => "Comet",
   useEngineTasksToday: (_cats, options) => (mockHookOptions = options, {
     tasks: mockTasks,
-    horses: {}, loading: false, complete: mockComplete, skip: mockSkip, syncStateForTask: () => undefined,
+    horses: {}, loading: false, complete: mockComplete, skip: mockSkip, syncStateForTask: () => mockSyncState,
     instructionReviews: {}, earlierError: mockEarlierError, readError: mockReadError,
   }),
 }));
@@ -52,7 +53,7 @@ const open = async () => {
 const save = () => screen.getByRole("button", { name: "Save dose" });
 
 beforeEach(() => {   // the test setup resets mocks before each test, so the queue's answers are set here
-  jest.clearAllMocks(); resetDoseOutcomeRules(); window.localStorage.clear(); mockEarlierError = false; mockReadError = false;
+  jest.clearAllMocks(); resetDoseOutcomeRules(); window.localStorage.clear(); mockEarlierError = false; mockReadError = false; mockSyncState = undefined;
   mockTasks = [{ id: "dose", category: "medication", title: "Bute", status: "due", scheduled_at: new Date().toISOString(),
                  payload: { med_name: "Bute", dose: 2, unit: "g" } }];
   mockComplete.mockImplementation(async () => true);
@@ -261,12 +262,36 @@ test("off, Given switches to the form if the switch was turned on meanwhile", as
   expect(await screen.findByTestId("med-record-dose")).toBeInTheDocument();
 });
 
-test("a partial just recorded shows on its row while the server may keep the task open", async () => {
-  await show(true);
+const PART_GIVEN = { ...RULES, outcomes: RULES.outcomes.map((r) => (r.outcome === "partial" ? { ...r, word: "part given" } : r)) };
+
+const recordPartial = async () => {
+  api.get.mockImplementation((path) => (path === "/care/dose-outcomes" ? Promise.resolve({ data: PART_GIVEN })
+    : Promise.resolve({ data: { items: [] } })));
+  let view;
+  await act(async () => { view = render(<Medications />); });
   await open();
-  fireEvent.click(screen.getByLabelText("Partial"));
+  fireEvent.click(screen.getByLabelText("Part given"));
   fireEvent.change(screen.getByLabelText("Amount actually given"), { target: { value: "1 g" } });
   fireEvent.change(screen.getByLabelText("Why"), { target: { value: "spat some" } });
   await act(async () => { fireEvent.click(save()); });
+  return view;
+};
+
+test("a partial just recorded shows on its row, read from the outcome whatever its word", async () => {
+  await recordPartial();
   expect(screen.getByTestId("med-partly-dose")).toBeInTheDocument();
+});
+
+test.each(["failed", "held"])("a partial the queue %s is never read as recorded", async (state) => {
+  const view = await recordPartial();
+  mockSyncState = state;
+  await act(async () => { view.rerender(<Medications />); });
+  expect(screen.queryByTestId("med-partly-dose")).toBeNull();
+});
+
+test.each([["queued", "Queued"], ["syncing", "Syncing"], ["failed", "Sync failed"], ["held", "Held for review"],
+           ["something new", "Not yet saved"]])("a record %s says so in words", async (state, words) => {
+  mockSyncState = state;
+  await show(true);
+  expect(screen.getByTestId("med-sync-dose")).toHaveTextContent(words);
 });

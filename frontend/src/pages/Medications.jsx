@@ -7,6 +7,10 @@ import { InstructionReviewNotices } from "../components/InstructionReviewNotice"
 import { amountMatcher, localNow, plannedAmount, useDoseOutcomes, withZone } from "../lib/doseOutcomes";
 
 const capitalised = (word) => word.charAt(0).toUpperCase() + word.slice(1);
+// The queue's states in words, as Today's badges say them (components/today/SyncBadges.jsx). Held and failed records
+// are not on the server.
+const SYNC_WORDS = { queued: "Queued", syncing: "Syncing", failed: "Sync failed", held: "Held for review" };
+const NOT_APPLIED = ["failed", "held"];
 const earlierDay = (iso) => {
   const midnight = new Date(); midnight.setHours(0, 0, 0, 0);
   return new Date(iso) < midnight;
@@ -119,7 +123,7 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
       <div className="flex-1 min-w-0">
         <div className="text-[14px] text-equine-ink truncate">{horseLabel(task, horses)} — {payload.med_name || task.title}</div>
         <div className="text-[12px] text-equine-inkMuted truncate">{detail}</div>
-        {!done && ((recorded?.outcome === "partial" && syncState !== "failed") || task.status === "in_progress") && (
+        {!done && ((recorded?.outcome === "partial" && !NOT_APPLIED.includes(syncState)) || task.status === "in_progress") && (
           <div className="text-[11px] text-equine-clay mt-0.5" data-testid={`med-partly-${task.id}`}>
             Part of this dose has been recorded. Check what was given before recording the rest.
           </div>
@@ -138,9 +142,9 @@ const DoseRow = ({ task, horses, onComplete, onSkip, syncState, reviews, rules, 
       {syncState && (
         <span className="inline-flex items-center gap-1 text-[11px] text-equine-inkMuted" data-testid={`med-sync-${task.id}`}>
           <span aria-hidden="true" className={`w-1.5 h-1.5 rounded-full ${
-            syncState === "failed" ? "bg-equine-clay" : "bg-equine-lavender animate-pulse"
+            NOT_APPLIED.includes(syncState) ? "bg-equine-clay" : "bg-equine-lavender animate-pulse"
           }`} />
-          {syncState === "failed" ? "Sync failed" : syncState === "syncing" ? "Syncing" : "Queued"}
+          {SYNC_WORDS[syncState] || "Not yet saved"}
         </span>
       )}
       {done ? (
