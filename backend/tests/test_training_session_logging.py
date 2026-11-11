@@ -304,7 +304,8 @@ def test_a_trainer_the_owner_removed_from_the_horse_passes_nothing_on_for_it(cli
         db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "trainer_tp"}})
     ok(_log(client, "assist_tp"))
     db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["trainer_tp"]}})
-    assert _log(client, "assist_tp", day="2099-01-11").status_code == 403
+    # Refused, and not pointed at the trainer the owner removed.
+    assert _refused(_log(client, "assist_tp", day="2099-01-11"), leads=())
 
 
 def test_an_enrollment_ended_early_runs_to_its_end_date(client, db, restricted):

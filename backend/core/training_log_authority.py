@@ -205,9 +205,14 @@ async def _refusals(db, barn_id: str, pairs: List[Tuple[str, str]]) -> Dict[Tupl
     current = set(await members(db, barn_id, tp.TRAINER_ROLES, only=candidates)) if candidates else set()
     users = await db.users.find({"id": {"$in": sorted(current)}}, {"_id": 0, "id": 1, "full_name": 1, "name": 1}).to_list(None)
     names = {u["id"]: u.get("full_name") or u.get("name") for u in users}
+    from core.horse_ledger_grants import REMOVED_FIELD
+    removed = {h["id"]: set(h.get(REMOVED_FIELD) or []) for h in await db.horses.find(
+        {"barn_id": barn_id, "id": {"$in": horse_ids}}, {"_id": 0, "id": 1, REMOVED_FIELD: 1}).to_list(None)}
     out: Dict[Tuple[str, str], str] = {}
     for horse_id, day in pairs:
+        # A lead the owner removed from the horse can't add anyone there: they aren't named.
         leads = {horse_id: [r["trainer_user_id"] for r in rows if r.get("horse_id") == horse_id and r.get("trainer_user_id") in current
+                            and r["trainer_user_id"] not in removed.get(horse_id, set())
                             and r.get("effective_from") and r["effective_from"] <= day
                             and (not r.get("effective_to") or day <= r["effective_to"])]}
         out[(horse_id, day)] = await _ask(db, leads, names, horse_id)
