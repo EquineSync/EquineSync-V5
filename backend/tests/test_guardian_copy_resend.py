@@ -292,3 +292,38 @@ def test_a_retry_docusign_refuses_writes_nothing_to_the_request(on_mongo, ds):
         assert await db.audit_log.count_documents({"action": "document_request.docusign_sent_to_guardians"}) == 1
         assert (await listed(db))["guardian_copies"] == {"sent": 1, "not_sent": 1}
     on_mongo(scenario)
+
+
+def test_a_send_in_another_mode_reports_the_agreements_mode(on_mongo, ds, monkeypatch):
+    from test_docusign_sending import LIVE_HOSTS
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await send(api)                                                    # both copies go in test mode
+        for key, value in {**LIVE_HOSTS, "DOCUSIGN_LIVE_ENVELOPES_ENABLED": "true"}.items():
+            monkeypatch.setenv(key, value)
+        r = await send(api)
+        assert r.status_code == 200 and r.json()["docusign_send"]["mode"] == "sandbox"
+        modes = [row["metadata"]["docusign_mode"] async for row in
+                 db.audit_log.find({"action": "document_request.docusign_sent_to_guardians"})]
+        assert modes == ["sandbox", "sandbox"]
+    on_mongo(scenario)
+
+
+def test_the_copies_mode_holds_even_when_the_first_send_stopped_before_recording_it(on_mongo, ds, monkeypatch):
+    from test_docusign_sending import LIVE_HOSTS
+
+    async def scenario(db, api):
+        await minor_setup(db)
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": ""}})
+        await send(api)                                                    # mom's test copy goes
+        # As if that send had stopped before writing anything to the request:
+        await db[REQUESTS].update_one({"id": "req-1"}, {"$unset": {fanout.FANOUT_FIELD: ""},
+                                                         "$set": {"status": "draft", "local_status": "draft"}})
+        await db.users.update_one({"id": "dad"}, {"$set": {"email": "dad@example.test"}})
+        for key, value in {**LIVE_HOSTS, "DOCUSIGN_LIVE_ENVELOPES_ENABLED": "true"}.items():
+            monkeypatch.setenv(key, value)
+        r = await send(api)
+        assert r.status_code == 409 and r.json()["detail"]["code"] == "send_mode_changed"
+        assert len(ds.created) == 1
+    on_mongo(scenario)

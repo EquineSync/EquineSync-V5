@@ -187,13 +187,13 @@ def build_router(*, db, get_current_user) -> APIRouter:
         doc = await db[DOCUMENT_REQUESTS_COLLECTION].find_one({"id": doc["id"], "barn_id": doc["barn_id"]}, {"_id": 0})
         await audit.record(action="document_request.docusign_sent_to_guardians", user=user, request=request,
                            resource_type="document_request", resource_id=doc["id"],
-                           metadata={**audit_safe_document_metadata(doc), "docusign_mode": send_mode,
+                           metadata={**audit_safe_document_metadata(doc), "docusign_mode": outcome.get("mode") or send_mode,
                                      "guardian_copies_sent": len(outcome["sent"]),
                                      "guardian_copies_not_sent": len(outcome["refused"]),
                                      "guardians_not_verified": len(set(candidates) - set(verified))},
                            _db=db)
         projected = project_document_record(doc, include_provider_refs=False)
-        projected["docusign_send"] = {"state": "sent_to_guardians", "mode": send_mode,
+        projected["docusign_send"] = {"state": "sent_to_guardians", "mode": outcome.get("mode") or send_mode,
                                       "guardian_copies_sent": len(outcome["sent"]),
                                       "guardian_copies_not_sent": len(outcome["refused"])}
         return projected

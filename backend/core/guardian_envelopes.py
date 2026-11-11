@@ -145,19 +145,23 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
             sent.append(gid)
         else:
             missing.append(gid)
-    if missing and parent.get(FANOUT_FIELD):
+    # Copies that already went say what this agreement is: their mode and text (each copy records both when sent),
+    # even when the request's own record never got written (a send that stopped before recording itself).
+    from core import agreement_text_receipts as receipts
+    went = (await db[collection].find({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
+                                       "provider_envelope_id": {"$ne": None}},
+                                      {"_id": 0, receipts.ENVELOPE_FIELD: 1, envelopes.SEND_FIELD: 1}).to_list(None)
+            if sent else [])
+    went_modes = {((row.get(envelopes.SEND_FIELD) or {}).get("sent") or {}).get("mode") for row in went} - {None}
+    agreement_mode = (parent.get(FANOUT_FIELD) or {}).get("mode") or (sorted(went_modes)[0] if went_modes else None)
+    if missing and went:
         # Sending the rest of one agreement's copies keeps to what the first ones were: never test and live copies
         # of one agreement, and never a different text from the one the other guardians were sent.
-        earlier_mode = (parent.get(FANOUT_FIELD) or {}).get("mode")
-        if earlier_mode and earlier_mode != send_mode:
+        if (went_modes | ({agreement_mode} if agreement_mode else set())) - {send_mode}:
             raise envelopes.SendRefused(409, "send_mode_changed",
                                         "This agreement's copies were sent in another mode (test or live), so the "
                                         "rest can't be sent from it now. A new request sends it to every verified "
                                         "guardian in the current mode.")
-        from core import agreement_text_receipts as receipts
-        went = await db[collection].find({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"],
-                                          "provider_envelope_id": {"$ne": None}},
-                                         {"_id": 0, receipts.ENVELOPE_FIELD: 1}).to_list(None)
         versions = {str((row.get(receipts.ENVELOPE_FIELD) or {}).get("version_id")) for row in went
                     if (row.get(receipts.ENVELOPE_FIELD) or {}).get("version_id")}
         if versions and versions != {str(text_row["id"])}:
@@ -197,7 +201,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
     sent_nothing_new = bool(parent.get(FANOUT_FIELD) and refused and not new and not raced and not behind)
     # The first send's mode is the agreement's: a later send never changes it (copies of one agreement stay test or
     # live), even one that found nothing missing.
-    mode = (parent.get(FANOUT_FIELD) or {}).get("mode") or send_mode
+    mode = agreement_mode or send_mode
     if sent and not sent_nothing_new:
         await db[collection].update_one(
             {"id": parent["id"], "barn_id": parent["barn_id"], CONSENT_FIELD: {"$exists": False}},
@@ -217,7 +221,7 @@ async def fan_out(db, *, collection: str, parent: Dict[str, Any], guardians: Lis
         if (current or {}).get(CONSENT_FIELD):
             any_copy = await db[collection].find_one({PARENT_FIELD: parent["id"], "barn_id": parent["barn_id"]}, {"_id": 0})
             await settle(db, collection=collection, child=any_copy, env=env)
-    return {"sent": sent, "new": new, "raced": raced, "sent_nothing_new": sent_nothing_new,
+    return {"sent": sent, "new": new, "raced": raced, "sent_nothing_new": sent_nothing_new, "mode": mode,
             "refused": refused, "errors": errors}
 
 
