@@ -413,3 +413,21 @@ def test_a_correction_stores_its_count(client, barn, on):
     _patch(client, people["manager"], made["id"], {"amount": 31}, "second")
     stored = _stored(db, made["id"])
     assert stored["correction_count"] == 2 == len(stored["corrections"])
+
+
+def test_with_export_provenance_on_too_a_corrected_expense_carries_both(client, barn, monkeypatch):
+    """#1378 (export provenance) and this PR both add to the accounting CSV's expense rows; together they do not clash."""
+    db, people = barn
+    monkeypatch.setenv("FINANCE_FEATURES", "expense_corrections,export_provenance")
+    made = _create(client, people["manager"])
+    _patch(client, people["manager"], made["id"], {"amount": 30}, "typo")
+    manifest = client.post("/api/integrations/quickbooks/export", headers=people["manager"], json={}).json()
+    columns = manifest["columns"]
+    at = columns.index("transaction_date") + 1
+    assert columns[at:at + 5] == ["legal_entity_id", "legal_entity_name", "source_created_at", "mapping_version",
+                                  "account_mapping"]
+    assert columns[-4:] == ["original_amount", "original_currency", "original_basis", "correction_count"]
+    row = next(r for r in manifest["rows"] if r["transaction_id"] == made["id"])
+    assert row["amount"] == "30.00" and row["original_amount"] == "25.00" and row["correction_count"] == 1
+    assert row["legal_entity_id"] == BARN and row["account_mapping"] == "mapped" and row["source_created_at"]
+    assert not any(key.startswith("_") for r in manifest["rows"] for key in r)

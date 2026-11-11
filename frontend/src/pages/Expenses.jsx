@@ -218,6 +218,12 @@ function ScopedExpenses() {
                   {total.transaction_type} · {total.currency}: {expenseMoney(total.amount_cents, total.currency)}
                 </span>)}
                 <span className="block">Invoice and expense totals are separate; no combined profit or payment total.</span>
+                {Array.isArray(quickBooksManifest.unmapped_items) && quickBooksManifest.unmapped_items.length > 0 && (
+                  <span className="block text-equine-clay" data-testid="quickbooks-unmapped">
+                    {quickBooksManifest.unmapped_items.length} row(s) have no category, so no account: review them before importing.
+                  </span>
+                )}
+                {typeof quickBooksManifest.mapping_version === "string" && quickBooksManifest.mapping_version.trim() !== "" && <span className="block">Mapping version {quickBooksManifest.mapping_version}</span>}
               </div>
             </div>
             <StatusPill tone="success">CSV ready</StatusPill>

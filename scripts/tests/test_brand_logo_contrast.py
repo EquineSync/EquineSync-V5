@@ -153,6 +153,22 @@ class PngContrastTests(unittest.TestCase):
                 manifest.write_text(json.dumps(rows))
                 self.assertEqual(main(["file", "--manifest", str(manifest)]), 1)
 
+    def test_manifest_base_points_at_another_folder(self):
+        # docs/brand/contrast.json names files in frontend/public/brand through "base".
+        with tempfile.TemporaryDirectory() as folder:
+            served = Path(folder) / "public" / "brand"
+            served.mkdir(parents=True)
+            self.make_png(served, [((0xF7, 0xF8, 0xFA, 255), 60)], "ok.png")
+            docs = Path(folder) / "docs" / "brand"
+            docs.mkdir(parents=True)
+            manifest = docs / "contrast.json"
+            manifest.write_text(json.dumps({"base": "../../public/brand",
+                                            "rows": [{"file": "ok.png", "background": "#232734"}]}))
+            out = io.StringIO()
+            with redirect_stdout(out):
+                self.assertEqual(main(["file", "--manifest", str(manifest)]), 0)
+        self.assertIn("| `ok.png` |", out.getvalue())
+
 
 @unittest.skipIf(Image is None or resvg_py is None, "Pillow or resvg-py is not installed")
 class SvgContrastTests(unittest.TestCase):
