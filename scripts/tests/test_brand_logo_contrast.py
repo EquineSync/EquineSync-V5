@@ -227,6 +227,25 @@ class SvgContrastTests(unittest.TestCase):
             with redirect_stderr(io.StringIO()):
                 self.assertEqual(main(["file", str(path), "#232734"]), 2)
 
+    def test_a_tile_that_is_not_what_lies_under_the_ink_is_refused(self):
+        # White ink on a graphite tile marker, on a white page; each variant makes the real
+        # underlay something other than the declared tile, so the file must be refused.
+        tile = '<rect x="0" y="0" width="100" height="100" fill="#232734" data-field="tile"{extra}/>'
+        ink = '<rect x="30" y="30" width="40" height="40" fill="#FFFFFF"/>'
+        cases = {
+            "in defs": "<defs>" + tile.format(extra="") + "</defs>" + ink,
+            "drawn over the ink": ink + tile.format(extra=""),
+            "recoloured by CSS": "<style>rect{fill:#FFFFFF}</style>" + tile.format(extra="") + ink,
+            "faded by a group": '<g opacity=".05">' + tile.format(extra="") + "</g>" + ink,
+            "moved by a group": '<g transform="scale(.2)">' + tile.format(extra="") + "</g>" + ink,
+            "stroked another colour": tile.format(extra=' stroke="#FFFFFF" stroke-width="100"') + ink,
+        }
+        for name, body in cases.items():
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                path = self.write_svg(folder, body)
+                with redirect_stderr(io.StringIO()), redirect_stdout(io.StringIO()):
+                    self.assertEqual(main(["file", str(path), "#FFFFFF"]), 2)
+
     def test_edges_are_not_smoothed(self):
         # A circle has curved edges; rendered crisp it is exactly one colour.
         with tempfile.TemporaryDirectory() as folder:

@@ -200,11 +200,14 @@ here is rendered from the same paths and colours:
 - **Files with their own tile** (the medallion's and favicon's Graphite, the lilac square)
   mark that `<rect>` `data-field="tile"`. The tool takes the tile out by shape, not colour,
   and judges every remaining ink against the tile's colour, so an ink in the tile's colour
-  fails at 1.00:1. An ink that is not on the tile is refused.
+  fails at 1.00:1. The tile must render as its own solid fill, lie under every ink, and,
+  with the artwork laid over it, reproduce the whole file; otherwise the file is refused.
 - **Limits:** a shape thinner than one pixel of the 1024px render can vanish; SVG blend
   modes are not modelled; and live `<text>` keeps smoothed edges (so it fails, never passes,
-  falsely: outline text first). No file here uses any of these: the text is outlined and
-  every ink also covers large areas.
+  falsely: outline text first). Only a marked tile counts as an underlay: an ink drawn over
+  another ink is judged against the background, not that ink. No file here is affected: the
+  text is outlined, every ink also covers large areas, and the circuits sit under the
+  outline, not on it.
 - **Comparison:** ratios are compared before rounding, and printed rounded down.
 
 `contrast.json` lists every SVG on every background meant for it. The PNGs are rendered

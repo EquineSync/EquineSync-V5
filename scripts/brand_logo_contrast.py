@@ -21,8 +21,10 @@ Modes:
         This is exact and is what contrast.json gates on. Limits: a shape
         thinner than one pixel of the 1024px render can vanish; SVG blend
         modes (mix-blend-mode) are not modelled, since the file is rendered on
-        transparent and laid on the background afterwards; and live <text> is
-        smoothed even so (it fails, never passes, falsely), so outline text.
+        transparent and laid on the background afterwards; live <text> is
+        smoothed even so (it fails, never passes, falsely), so outline text;
+        and only a marked tile counts as an underlay: an ink drawn over
+        another ink is judged against the background, not that ink.
 
         A PNG has smoothed edges, which are indistinguishable from an ink drawn
         at partial opacity, so PNG results are an estimate: near-identical
@@ -171,7 +173,7 @@ TILE = re.compile(r'<rect\b[^>]*\bdata-field="tile"[^>]*/>')
 
 
 @lru_cache(maxsize=16)
-def _crisp_rgba(text: str) -> bytes:
+def _crisp_rgba(text: str):
     """RGBA bytes of an SVG rendered without edge smoothing, 1024px on its long side."""
     import resvg_py
     from PIL import Image
@@ -186,7 +188,7 @@ def _crisp_rgba(text: str) -> bytes:
     attrs = attrs.replace("<svg", f'<svg width="{round(vw * scale)}" height="{round(vh * scale)}" '
                                   'shape-rendering="crispEdges"', 1)
     png = bytes(resvg_py.svg_to_bytes(svg_string=text.replace(root.group(0), attrs, 1)))
-    return Image.open(io.BytesIO(png)).convert("RGBA").tobytes()
+    return Image.open(io.BytesIO(png)).convert("RGBA")
 
 
 def split_tile(text: str):
@@ -210,6 +212,25 @@ def split_tile(text: str):
     return text.replace(tile, "", 1), parse_hex(fill.group(1)), root + tile + "</svg>"
 
 
+def _check_tile(text, art_image, tile_image, tile):
+    """Refuse a tile marker that does not describe what the file shows.
+
+    The tile drawn alone must be one solid colour, its declared fill, and must
+    lie under every ink; and the artwork laid over the tile must reproduce the
+    whole file (within rounding). That catches a tile hidden in <defs>, drawn
+    over the ink, recoloured by CSS, stroked, faded or moved by a group."""
+    from PIL import Image, ImageChops
+
+    colours = {c for _, c in tile_image.getcolors(maxcolors=1 << 24) if c[3]}
+    if colours != {tile + (255,)}:
+        raise ValueError("the tile does not render as its own solid fill")
+    if any(a and t != 255 for a, t in zip(art_image.tobytes()[3::4], tile_image.tobytes()[3::4])):
+        raise ValueError("ink outside its tile; it would be judged against the wrong colour")
+    composite = Image.alpha_composite(tile_image, art_image)
+    if max(high for _, high in ImageChops.difference(composite, _crisp_rgba(text)).getextrema()) > 2:
+        raise ValueError("the artwork over its tile does not reproduce the file; the tile is not what lies under the ink")
+
+
 def measure_svg(path: Path, background: tuple[int, int, int]):
     """Every ink an SVG draws, exactly: one dict per distinct colour and opacity.
 
@@ -220,15 +241,14 @@ def measure_svg(path: Path, background: tuple[int, int, int]):
     text = Path(path).read_text()
     try:
         art, tile, tile_doc = split_tile(text)
-        data = _crisp_rgba(art)
+        art_image = _crisp_rgba(art)
         under = background
         if tile is not None:
             under = tile
-            tile_alpha = _crisp_rgba(tile_doc)[3::4]
-            if any(a and t != 255 for a, t in zip(data[3::4], tile_alpha)):
-                raise ValueError("ink outside its tile; it would be judged against the wrong colour")
+            _check_tile(text, art_image, _crisp_rgba(tile_doc), tile)
     except ValueError as error:
         raise ValueError(f"{path}: {error}") from None
+    data = art_image.tobytes()
     pixels = Counter(data[i:i + 4] for i in range(0, len(data), 4))
     inks = []
     for (r, g, b, a), count in pixels.items():
