@@ -68,7 +68,7 @@ def test_management_adds_an_accepted_medication_to_the_barns_list_once(client, i
     assert (stored["name"], stored["dosage"], stored["frequency"]) == (MED["name"], MED["dosage"], MED["frequency"])
     assert stored["route"] is None   # the provider named none and the manager chose none (C54: never filled in)
     assert stored["notes"] == "Hand walk ten minutes before work."
-    assert stored["source"] == {"kind": "provider_recommendation", "id": rid, "provider_user_id": VET}
+    assert stored["source"] == {"kind": "provider_recommendation", "id": rid}   # never the provider's account id (option A)
     assert db.medication_logs.count_documents({}) == 0   # no dose
     assert made.json()["order"] == {"id": stored["id"]} and VET not in str(made.json())   # never the provider's account id
     view = made.json()["recommendation"]
@@ -265,3 +265,84 @@ def test_a_second_press_that_loses_the_race_is_told_it_was_already_added(client,
     assert db.provider_recommendations.find_one({"id": rid})["order"]["by_user_id"] == BARN_OWNER
     assert db.audit_log.count_documents({"action": "provider.recommendation.ordered"}) == 0
     assert _notices(db, VET, "provider.recommendation.ordered") == []
+
+
+def _sources(value, found):
+    """Every recommendation source anywhere in a response."""
+    if isinstance(value, dict):
+        if isinstance(value.get("source"), dict) and value["source"].get("kind") == "provider_recommendation":
+            found.append(value["source"])
+        for inner in value.values():
+            _sources(inner, found)
+    elif isinstance(value, list):
+        for inner in value:
+            _sources(inner, found)
+    return found
+
+
+def _core(db, call):
+    import asyncio
+    import os
+    from motor.motor_asyncio import AsyncIOMotorClient
+
+    async def go():
+        mongo = AsyncIOMotorClient(os.environ["MONGO_URL"])
+        try:
+            return await call(mongo[db.name])
+        finally:
+            mongo.close()
+    return asyncio.run(go())
+
+
+def test_no_reader_of_the_ordered_row_gets_the_providers_account_id(client, isolated_app_database):
+    """Lead's ruling (11 Nov 2026), option A: Care stores the source as {kind, id} only. Every reader the review named
+    reaches the ordered row, and none of them carries the provider's account id in its source."""
+    from core import ai_horse_week
+    from core.horse_ledger_grants import compose_granted_view
+    db = isolated_app_database
+    _world(db)
+    rid = _accepted(client)
+    order_id = _order(client, rid).json()["order"]["id"]
+    stored = db.medications.find_one({"id": order_id}, {"_id": 0})
+    assert stored["source"] == {"kind": "provider_recommendation", "id": rid}
+    assert VET not in str(stored)   # nothing stored, so no reader, now or later, can hand it out
+
+    problems = []
+
+    def clean(name, body):   # collect, so one run names every reader that leaks
+        if order_id not in str(body):
+            problems.append(f"{name} never reached the ordered row")
+        if not all(set(s) == {"kind", "id"} for s in _sources(body, [])):
+            problems.append(f"{name} returns more than the source's kind and id")
+
+    for uid in (MANAGER, OWNER):
+        got = client.get("/api/medications", headers=h(uid), params={"horse_id": "pvs-h1"})
+        assert got.status_code == 200, (uid, got.text)
+        clean(f"GET /api/medications as {uid}", got.json())
+        if not _sources(got.json(), []):   # the source itself is returned here, as {kind, id}
+            problems.append(f"GET /api/medications as {uid} returned no source")
+    for uid in (MANAGER, OWNER):   # _build_health: staff read whole rows; the owner-safe branch keeps four fields
+        ledger = client.get("/api/horse-ledger/pvs-h1", headers=h(uid))
+        assert ledger.status_code == 200, (uid, ledger.text)
+        clean(f"horse ledger as {uid}", ledger.json())
+    summary = client.get("/api/horse-ledger/pvs-h1/owner-summary", headers=h(OWNER))
+    assert summary.status_code == 200, summary.text
+    clean("owner summary", summary.json())
+    horse = db.horses.find_one({"id": "pvs-h1"}, {"_id": 0})
+    clean("granted view", _core(db, lambda mdb: compose_granted_view(
+        mdb, horse, {"id": "grant-x", "horse_id": "pvs-h1", "category": "provider", "redactions": []})))
+    owner = db.users.find_one({"id": OWNER}, {"_id": 0})
+    clean("AI horse week", _core(db, lambda mdb: ai_horse_week.sources(mdb, owner, "pvs-h1")))
+    assert problems == []
+
+
+def test_the_two_other_readers_never_take_the_source():
+    """routes/sync_conflicts.py reads an ordered row for its horse only and returns none of it; the lessee list
+    (routes/horse_ledger.py) returns an allowlist of fields without the source."""
+    from pathlib import Path
+    routes = Path(__file__).resolve().parents[1] / "routes"
+    held = (routes / "sync_conflicts.py").read_text()
+    assert 'conflict["barn_id"]},\n                                            {"_id": 0, "horse_id": 1})' in held
+    ledger = (routes / "horse_ledger.py").read_text()
+    lessee = ledger.split("_LESSEE_MEDICATION_FIELDS = (", 1)[1].split(")", 1)[0]
+    assert '"name"' in lessee and "source" not in lessee
