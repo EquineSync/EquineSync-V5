@@ -196,11 +196,11 @@ test('a delete that went through shows at once, even when the reload after it fa
 });
 
 test('one reading reads as one, a part still going says so, and a cut part says not all is shown',async()=>{
-  const going={...RIDE,ended_at:null};
+  const going={...RIDE,ended_at:null,state:'open'};
   const one={truncated:true,collecting:READINGS.collecting,session:{...going,duration_seconds:null,
     summary:{heart_rate:{unit:'count/min',count:1,min:90,mean:90,max:90}},
-    segments:[{id:'segment_0001',ended_at:'2026-10-26T14:10:00+00:00',duration_seconds:600,readings_cut:true,readings:{},summary:{}},
-              {id:'segment_0002',ended_at:null,duration_seconds:null,readings_cut:false,readings:{heart_rate:[{at:'2026-10-26T14:16:00+00:00',value:90}]},
+    segments:[{id:'segment_0001',state:'complete',ended_at:'2026-10-26T14:10:00+00:00',duration_seconds:600,readings_cut:true,readings:{},summary:{}},
+              {id:'segment_0002',state:'open',ended_at:null,duration_seconds:null,readings_cut:false,readings:{heart_rate:[{at:'2026-10-26T14:16:00+00:00',value:90}]},
                summary:{heart_rate:{min:90,mean:90,max:90,count:1}}}]}};
   routes({sessions:[going],readings:one});
   page();
@@ -245,4 +245,39 @@ test('the Settings card still offers the page when its check fails for another r
   api.get.mockRejectedValue({response:{status:500}});
   render(<MemoryRouter><RiderHealthCard/></MemoryRouter>);
   expect(await screen.findByTestId('rider-health-link')).toBeInTheDocument();
+});
+
+test('a closed ride never reads as still recording, even for a part it closed without an end time',async()=>{
+  // close_session marks an open part "partial" and leaves its end empty.
+  const closed={truncated:false,collecting:READINGS.collecting,session:{...RIDE,state:'closed',duration_seconds:null,summary:{},
+    segments:[{id:'segment_0001',state:'partial',ended_at:null,duration_seconds:null,readings_cut:false,readings:{},summary:{}}]}};
+  routes({readings:closed});
+  page();
+  fireEvent.click(within(await screen.findByTestId('rider-health-rides')).getByRole('button'));
+  const ride=await screen.findByTestId('rider-health-ride');
+  fireEvent.click(within(ride).getByRole('button',{name:/show the numbers by part/i}));
+  expect(ride).not.toHaveTextContent('still recording');
+  expect(within(ride).getByTestId('rider-health-ride-table')).toHaveTextContent('length not recorded');
+  expect(ride.querySelector('p')).toHaveTextContent('length not recorded');
+});
+
+test('an older reload that finishes late does not bring deleted rides back',async()=>{
+  routes();
+  page();
+  await screen.findByTestId('rider-health-rides');
+  let releaseOld;
+  const oldSessions=new Promise((resolve)=>{releaseOld=()=>resolve({data:{sessions:[RIDE]}});});
+  const base=api.get.getMockImplementation();
+  api.get.mockImplementation((url)=>url==='/rider-health/sessions'?oldSessions:base(url));
+  api.post.mockResolvedValue({data:{}});
+  fireEvent.click(within(screen.getByTestId('rider-health-choices')).getAllByRole('button',{name:'Turn off'})[1]);   // reload 1 waits
+  await waitFor(()=>expect(api.post).toHaveBeenCalledTimes(1));
+  api.get.mockImplementation((url)=>url==='/rider-health/sessions'?Promise.resolve({data:{sessions:[]}}):base(url));
+  api.post.mockResolvedValue({data:{deleted:{samples:6,sessions:1},data_types:['workout']}});
+  const del=screen.getByTestId('rider-health-delete');
+  fireEvent.click(within(del).getByRole('button',{name:'Delete ride sessions'}));
+  await act(async()=>{fireEvent.click(within(del).getByRole('button',{name:'Delete'}));});
+  expect(await screen.findByTestId('rider-health-no-rides')).toBeInTheDocument();
+  await act(async()=>{releaseOld();await Promise.resolve();});   // the older reload lands last
+  expect(screen.getByTestId('rider-health-no-rides')).toBeInTheDocument();
 });

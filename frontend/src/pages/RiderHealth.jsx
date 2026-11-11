@@ -31,9 +31,10 @@ function newRequestId() {
   return `${Date.now().toString(16)}${Math.random().toString(16).slice(2)}`.padEnd(32, "0").slice(0, 32);
 }
 
-// A ride or part with no end and no length is still going; one with an end but no length was not recorded.
-function lengthWords(item) {
-  return item.duration_seconds == null && !item.ended_at ? "still recording" : duration(item.duration_seconds);
+// Only an open ride, or an open part of an open ride, is still going. Closing a ride marks its open parts
+// "partial" and leaves their end empty (core/rider_health.close_session): those read "length not recorded".
+function lengthWords(item, rideOpen = true) {
+  return item.duration_seconds == null && item.state === "open" && rideOpen ? "still recording" : duration(item.duration_seconds);
 }
 
 function duration(seconds) {
@@ -198,7 +199,7 @@ function RideDetail({ sessionId, refresh }) {
             {ride.segments.map((s, i) => (
               <tr key={s.id} className="border-t border-equine-hairline">
                 <td className="py-1 pr-3">{i + 1}{s.readings_cut ? " (not all shown)" : ""}</td>
-                <td className="py-1 pr-3">{lengthWords(s)}</td>
+                <td className="py-1 pr-3">{lengthWords(s, ride.state === "open")}</td>
                 <td className="py-1 pr-3">{s.summary?.heart_rate ? `${s.summary.heart_rate.min} / ${s.summary.heart_rate.mean} / ${s.summary.heart_rate.max}` : "—"}</td>
                 <td className="py-1">{s.summary?.active_energy ? `${s.summary.active_energy.total} kcal` : "—"}</td>
               </tr>
@@ -291,16 +292,20 @@ export default function RiderHealth() {
   const [notice, setNotice] = useState(null);
   const [turning, setTurning] = useState(null);
 
+  const latest = useRef(0); // only the newest load may write: an older one finishing late must not undo a change
   const load = useCallback(async () => {
+    const mine = ++latest.current;
     try {
       const [, c, s] = await Promise.all([
         api.get("/rider-health/consent-text"), api.get("/rider-health/consents"), api.get("/rider-health/sessions")]);
+      if (mine !== latest.current) return;
       setConsents(c.data?.consents || []);
       setSessions(s.data?.sessions || []);
       setLoadError(null);
       setAvailable(true);
       setRefresh((n) => n + 1);
     } catch (e) {
+      if (mine !== latest.current) return;
       if (e?.response?.status === 404) setAvailable(false);  // the switch is off: every route answers 404
       else setLoadError("Rider health could not be loaded. Try again.");  // keep what was shown
     }
