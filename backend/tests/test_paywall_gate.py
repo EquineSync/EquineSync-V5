@@ -73,9 +73,13 @@ def _owner(**over):
     (_owner(workspace=None), False),
     (_owner(barn_id="barn-joined"), False),                                  # joined a barn
     (_owner(enrollment_path="limited_trial_prospective_owner"), False),      # limited trial
+    (_owner(platform_role="billing_admin"), False),                         # platform staff, session or not
+    (_owner(platform_role=" Super_Admin "), False),
+    (_owner(platform_role="hacker"), True),                                  # an unknown role is no exemption
     (None, False),
 ], ids=["owner", "owner_plus", "free_plan", "barn_owner", "trainer", "provider", "parent", "rider", "invited",
-        "legacy", "no_workspace", "joined_a_barn", "limited_trial", "none"])
+        "legacy", "no_workspace", "joined_a_barn", "limited_trial", "platform_staff", "platform_staff_spaced",
+        "unknown_platform_role", "none"])
 def test_who_the_gate_applies_to(user, applies, monkeypatch):
     monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
     assert gate.applies_to(user) is applies
@@ -100,6 +104,20 @@ def test_a_self_serve_owner_who_has_not_paid_is_refused_and_told(client, isolate
     # What they need to pay, and to leave, stays open.
     for path in ("/api/billing/plans", "/api/subscriptions/me", "/api/account/export"):
         assert client.get(path, headers=headers).status_code != 402, path
+
+
+def test_platform_staff_without_a_privileged_session_get_that_refusal_not_a_402(client, isolated_app_database,
+                                                                                monkeypatch):
+    """A platform account that began as a self-serve owner, presenting a token with no privileged session: the app
+    must be told to start one (403), never sent to billing (402)."""
+    monkeypatch.delenv(gate.DISABLE_ENV, raising=False)
+    user, headers = _signup(client)
+    isolated_app_database.users.update_one({"id": user["id"]}, {"$set": {"platform_role": "billing_admin"}})
+    run = client.post("/api/admin/care-reminders/run", headers=headers)
+    assert run.status_code == 403, run.text
+    assert client.get(PRODUCT, headers=headers).status_code != 402
+    me = client.get("/api/auth/me", headers=headers)
+    assert me.status_code == 200 and me.json()["payment_required"] is False
 
 
 def _money(db, user, evidence):

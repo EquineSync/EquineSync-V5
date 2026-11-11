@@ -20,9 +20,9 @@ if money was actually collected for it at some point (or EquineSync comped it): 
 rules in core.tenancy, where a horse owner keeps their data, since the carve-out is for paying customers who fall
 behind. A trial that ended without a charge (cancelled in the trial, or the card failed at its end) is refused again.
 
-Never gated: platform roles (bypassed before this check), barn staff, invited owners, an owner whose barn is no longer
-their own workspace, parents and guardians, limited trials, riders, providers, trainers and facility owners, and
-legacy accounts with no sign-up source.
+Never gated: platform roles (with or without a privileged session), barn staff, invited owners, an owner whose barn
+is no longer their own workspace, parents and guardians, limited trials, riders, providers, trainers and facility
+owners, and legacy accounts with no sign-up source.
 
 Emergency off switch: ``PAYWALL_GATE_DISABLED=1`` returns to the behaviour before this gate (no 402, and
 /auth/me reports ``payment_required: false``), so a wrong refusal never needs a code change to undo.
@@ -35,6 +35,7 @@ from typing import Any, Dict, Mapping, Optional
 from core.billing_provisioning import PLAN_CATALOG
 from core.billing_workspace import personal_workspace_id
 from core.limited_trial import is_limited_trial_account, is_limited_trial_path
+from core.permissions import PLATFORM_ROLES, platform_role
 from core.entitlements import normalize_subscription_status
 from core.store_subscriptions import is_active
 
@@ -90,9 +91,11 @@ def applies_to(user: Optional[Dict[str, Any]]) -> bool:
     if not user.get("id") or user.get("barn_id") != personal_workspace_id(user):
         return False
     plan = (user.get("subscription_plan_code") or user.get("membership_tier") or "").strip().lower()
-    if plan not in GATED_PLANS:
+    if plan not in GATED_PLANS or is_limited_trial_account(user):
         return False
-    return not is_limited_trial_account(user)
+    # Platform staff are never gated, with or without a privileged session: without one, the route's own refusal
+    # (no_session, step_up_required) must reach the app, not a 402 that sends an operator to billing.
+    return platform_role(user) not in PLATFORM_ROLES
 
 
 def refuses_signup_tier(role: Optional[str], tier: Optional[str], enrollment_path: Optional[str]) -> bool:
