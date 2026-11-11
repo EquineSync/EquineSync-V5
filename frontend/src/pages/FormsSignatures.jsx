@@ -114,7 +114,11 @@ export default function FormsSignatures() {
   const afterSend = async (requestId, note) => {
     if (note) setSendNotes((notes) => ({ ...notes, [requestId]: note }));
     await loadDocumentWorkflow();
-    document.getElementById(`document-request-${requestId}`)?.focus();
+    // The send's panel goes away, so focus is on the page, or still on (or inside) the request's row. Unless the
+    // person has moved somewhere else meanwhile, bring it to the row.
+    const row = document.getElementById(`document-request-${requestId}`);
+    const active = document.activeElement;
+    if (row && (!active || active === document.body || !active.isConnected || row.contains(active))) row.focus();
   };
 
   const archiveRecord = async (record) => {

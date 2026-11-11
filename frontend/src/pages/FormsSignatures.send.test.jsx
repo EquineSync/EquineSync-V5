@@ -31,7 +31,7 @@ function wire({ mode, requests }) {
 }
 const show = async () => { await act(async () => { render(<FormsSignatures />); }); };
 const row = id => screen.getByText(`Agreement ${id}`).closest("div.rounded-xl");
-const openButton = id => screen.getByRole("button", { name: `Send Agreement ${id} for signature` });
+const openButton = id => screen.getByRole("button", { name: `Send for signature: Agreement ${id}` });
 const requestLoads = () => api.get.mock.calls.filter(([url]) => url === "/document-signatures/requests").length;
 const sendNow = async () => { await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Send now" })); }); };
 
@@ -63,7 +63,7 @@ test("only an unsent DocuSign agreement of a sendable type offers the button, na
     request("other", { document_type: "arena_facility_rules_acknowledgement" }),
   ] });
   await show();
-  expect(within(row("draft")).getByRole("button", { name: "Send Agreement draft for signature" })).toBeInTheDocument();
+  expect(within(row("draft")).getByRole("button", { name: "Send for signature: Agreement draft" })).toBeInTheDocument();
   expect(screen.queryByText(/no envelope is sent/)).toBeNull();
   expect(screen.queryByText(/without claiming live legal delivery/)).toBeNull();
   expect(screen.getByText(/EquineSync never creates one/)).toBeInTheDocument();
@@ -78,7 +78,7 @@ test("an adult's agreement: asks first, says the barn countersigns after, posts,
   await show();
   fireEvent.click(openButton("r1"));
   expect(api.post).not.toHaveBeenCalled();
-  const panel = screen.getByRole("group", { name: "Send Agreement r1 for signature" });
+  const panel = screen.getByRole("group", { name: "Send for signature: Agreement r1" });
   expect(panel).toHaveFocus();
   expect(panel).toHaveTextContent("DocuSign emails the signer a copy of the stored agreement text to sign. Once they've signed, DocuSign emails you to countersign for the barn.");
   expect(panel).not.toHaveTextContent(/guardian/i);
@@ -96,7 +96,7 @@ test("a minor's agreement the barn countersigns: guardians each get a copy, afte
   api.post.mockResolvedValue({ data: { docusign_send: { state: "sent_to_guardians", mode: "sandbox", guardian_copies_sent: 2, guardian_copies_not_sent: 0 } } });
   await show();
   fireEvent.click(openButton("r1"));
-  const panel = screen.getByRole("group", { name: "Send Agreement r1 for signature" });
+  const panel = screen.getByRole("group", { name: "Send for signature: Agreement r1" });
   expect(panel).toHaveTextContent("DocuSign sends each verified guardian their own copy and the minor doesn't sign. The first guardian to sign completes it");
   expect(panel).toHaveTextContent("You countersign each guardian's copy first: DocuSign emails you one copy per guardian, and each guardian is emailed once you've signed theirs.");
   expect(panel).toHaveTextContent("Test mode: DocuSign's emails go to the test inbox, not to the people named. The guardians are still told in EquineSync that it was sent.");
@@ -109,7 +109,7 @@ test("the route, not the signer roles, decides a minor's agreement goes to the g
   wire({ mode: "live", requests: [request("r1", { document_type: "trainer_service_provider_agreement", minor_status: "unknown", signer_roles: ["subject", "facility_countersigner"] })] });
   await show();
   fireEvent.click(openButton("r1"));
-  const panel = screen.getByRole("group", { name: "Send Agreement r1 for signature" });
+  const panel = screen.getByRole("group", { name: "Send for signature: Agreement r1" });
   expect(panel).toHaveTextContent("each verified guardian their own copy");
   expect(panel).not.toHaveTextContent("DocuSign emails the signer");
 });
@@ -124,7 +124,7 @@ test("guardian copies that couldn't be sent are said beside the request, after t
   fireEvent.click(openButton("r1"));
   await sendNow();
   expect(toast.success).toHaveBeenCalledWith("Sent to 1 guardian");
-  expect(within(row("r1")).getByRole("status")).toHaveTextContent("Sent to 1 guardian. 2 guardians' copies couldn't be sent, so those guardians can't sign this agreement.");
+  expect(within(row("r1")).getByRole("status")).toHaveTextContent("Sent to 1 guardian. 2 guardians' copies couldn't be sent, so those guardians haven't been sent this agreement.");
   expect(within(row("r1")).queryByRole("button", { name: /for signature/i })).toBeNull();
 });
 
@@ -163,4 +163,32 @@ test("a second press while sending sends nothing more", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Sending…" }));
   expect(api.post).toHaveBeenCalledTimes(1);
   await act(async () => { finish({ data: {} }); });
+});
+
+test("once sent, the button doesn't come back while the list reloads, or if the reload fails", async () => {
+  wire({ mode: "live", requests: [request("r1")] });
+  api.post.mockResolvedValue({ data: { docusign_send: { state: "sent", mode: "live" } } });
+  await show();
+  api.get.mockImplementation(url => (url === "/document-signatures/requests" ? Promise.reject(new Error("Network Error")) : Promise.resolve({ data: {} })));
+  fireEvent.click(openButton("r1"));
+  await sendNow();
+  expect(toast.success).toHaveBeenCalledWith("Sent for signature");
+  expect(screen.getByText("Agreement r1")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /send for signature/i })).toBeNull();
+});
+
+test("a send doesn't pull focus back from somewhere the person has moved to", async () => {
+  wire({ mode: "live", requests: [request("r1")] });
+  let reloaded;
+  api.post.mockResolvedValue({ data: { docusign_send: { state: "sent", mode: "live" } } });
+  await show();
+  const refreshButton = screen.getByTestId("forms-refresh");
+  api.get.mockImplementation(url => (url === "/document-signatures/requests"
+    ? new Promise(resolve => { reloaded = () => resolve({ data: { requests: [request("r1", { status: "sent" })] } }); })
+    : Promise.resolve({ data: {} })));
+  fireEvent.click(openButton("r1"));
+  await sendNow();
+  refreshButton.focus();
+  await act(async () => { reloaded(); });
+  expect(refreshButton).toHaveFocus();
 });

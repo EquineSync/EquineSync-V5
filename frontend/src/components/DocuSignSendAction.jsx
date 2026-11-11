@@ -54,7 +54,7 @@ function outcome(data, testMode) {
       message: `Sent${testMode ? " in test mode" : ""} to ${guardians(got)}`,
       note: missed > 0
         ? `Sent to ${guardians(got)}. ${missed === 1 ? "1 guardian's copy" : `${missed} guardians' copies`} couldn't be `
-          + `sent, so ${missed === 1 ? "that guardian" : "those guardians"} can't sign this agreement.`
+          + `sent, so ${missed === 1 ? "that guardian hasn't" : "those guardians haven't"} been sent this agreement.`
         : null,
     };
   }
@@ -65,6 +65,8 @@ export default function DocuSignSendAction({ request, mode, onSent }) {
   const [confirming, setConfirming] = useState(false);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState(null);
+  // Sent: nothing more to offer here, even before (or if never) the reloaded list shows the request as sent.
+  const [sent, setSent] = useState(false);
   const openButton = useRef(null);
   const panel = useRef(null);
   const cancelled = useRef(false);
@@ -86,6 +88,7 @@ export default function DocuSignSendAction({ request, mode, onSent }) {
       const { data } = await api.post(`/document-signatures/requests/${encodeURIComponent(request.id)}/docusign-send`, {});
       const result = outcome(data, testMode);
       toast.success(result.message);
+      setSent(true);
       setConfirming(false);
       if (onSent) onSent(request.id, result.note);
     } catch (err) {
@@ -95,15 +98,17 @@ export default function DocuSignSendAction({ request, mode, onSent }) {
     }
   };
 
+  if (sent) return null;
+
   return (
     <div className="mt-3" data-testid={`docusign-send-${request.id}`}>
       {!confirming ? (
-        <button type="button" ref={openButton} onClick={open} aria-label={`Send ${name} for signature`}
+        <button type="button" ref={openButton} onClick={open} aria-label={`Send for signature: ${name}`}
           className="btn-secondary text-[12px] py-2 px-4 min-h-11 inline-flex items-center gap-2">
           <Send className="w-4 h-4" aria-hidden="true" /> Send for signature
         </button>
       ) : (
-        <div ref={panel} tabIndex={-1} role="group" aria-label={`Send ${name} for signature`}
+        <div ref={panel} tabIndex={-1} role="group" aria-label={`Send for signature: ${name}`}
           className="rounded-lg border border-equine-hairline bg-white/70 p-3 space-y-2 focus:outline-none">
           <div className="text-[13px] text-equine-ink">{confirmText(request)}</div>
           {testMode && (
