@@ -165,9 +165,8 @@ class TransferReconcile(BaseModel):
 DOCUMENT_SNAPSHOT_FIELDS = (
     "id", "kind", "kind_label", "title", "filename", "mime_type", "byte_size", "status", "expiry_state", "issued_at",
     "expires_at", "issuer", "uploaded_at", "uploaded_by_role", "uploaded_by_name", "uploaded_by_barn_name",
-    "filed_by_previous_owner", "revoked_at", "revoked_by_name", "revoked_by_role", "revoked_by_previous_owner",
-    "supersedes_document_id", "superseded_by_document_id", "superseded_at",
-)
+    "filed_by_previous_owner",
+)   # list_for_horse lists only uploaded and declined documents, so nothing revoked or superseded is carried
 
 
 def _as_the_new_owner_holds_it(transfer: Dict[str, Any], horse: Dict[str, Any]) -> Dict[str, Any]:

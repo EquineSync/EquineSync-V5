@@ -85,7 +85,8 @@ const TRANSFER_SAFE_CATEGORIES = [
   { value: "ownership_record", label: "Ownership record" },
   { value: "care_summary", label: "Care summary" },
   // Founder 18c (FD11): health documents follow the horse; the transfer carries what they are and who filed them.
-  { value: "health_documents", label: "Health documents" },
+  // "Horse documents" as the horse's Care section names them (Coggins, CVI, vaccinations): not the Health Documents page.
+  { value: "health_documents", label: "Horse documents" },
 ];
 
 const TRANSFER_BLOCKED_CATEGORIES = [

@@ -98,3 +98,18 @@ def test_other_blocked_categories_are_still_refused(client, isolated_app_databas
     _seed(db, client)
     refused = _transfer(client, ["identity_public", "messages"])
     assert refused.status_code == 422 and "blocked" in refused.text
+
+
+
+def test_the_owner_pages_transfer_draft_takes_the_default_categories():
+    """The transfer form ticks every safe category, health documents included, and keeps a private draft before it
+    sends; the draft's own category check takes them (the independent review found it refused them, so a transfer with
+    the default ticks could never be sent). Anything still blocked is refused there too."""
+    import pytest
+    from fastapi import HTTPException
+    from core.recovery_care_editors import validate_payload
+    from routes.horse_transfers import SAFE_TRANSFER_CATEGORIES
+    validate_payload("care_editor_transfer", {"form": {"categories": sorted(SAFE_TRANSFER_CATEGORIES)}})
+    with pytest.raises(HTTPException) as refused:
+        validate_payload("care_editor_transfer", {"form": {"categories": ["identity_public", "messages"]}})
+    assert refused.value.status_code == 422
