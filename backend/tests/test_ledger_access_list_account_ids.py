@@ -5,7 +5,9 @@ GET /horses/{id}/ledger-access names each grantee and keys its actions on the gr
 account id: the grantee's, who granted, revoked, activated or extended it (history and extended_review included).
 active_viewer_user_ids is gone (no screen read it; each item's in_effect says the same). Whether this reader gave the
 grant comes as granted_by_me, which is what the panel's End reads for a trainer; revoking still checks may_revoke.
-The custodian-removal impact names the grants the custodian gave, without the grantee's account id.
+The custodian-removal impact names the grants the custodian gave, without the grantee's account id (lease grants
+too: nothing reads it). Every action on a ledger grant answers the same way: create, revoke (a repeat too), extend,
+and a new owner's held-grant list, keep and end; a held lease grant is left as it is.
 
 The FD-27 grants harness: the real router over the fake DB."""
 from __future__ import annotations
@@ -145,17 +147,26 @@ def test_every_action_on_a_ledger_grant_answers_without_account_ids(monkeypatch,
     _clean(again.json()["grant"], VIEWED, "revoke again")
     # held after a sale: the new owner's list, keep and end
     kept_id, end_id = _made(db, OWNER, "vet-1"), _made(db, OWNER, "farrier-1")
+    # a lease the owner gave, through the lease route: held with the rest, and left as it is (the lead's scope)
+    import test_leasee_grants as fd08t
+    if not any(u["id"] == fd08t.LESSEE["id"] for u in db.users.rows):
+        db.users.rows.append(dict(fd08t.LESSEE))
+    leased = fd08t._grant(db, fd08t.OWNER, user_id=fd08t.LESSEE["id"])
+    assert leased.status_code == 200, leased.text
+    lease_id = leased.json()["grant"]["id"]
     db.users.rows.append(dict(NEW_OWNER))
     horse = next(h for h in db.horses.rows if h["id"] == "h-bella")
     horse.update({"owner_id": "new-owner", "primary_owner_id": "new-owner", "owner_user_ids": ["new-owner"]})
     db.horse_transfer_requests.rows.append({"id": "t-ids", "to_owner_user_id": "new-owner", "status": "accepted"})
-    assert asyncio.run(tgr.hold_prior_owner_grants(db, horse=horse, transfer_id="t-ids", new_owner_id="new-owner")) == 2
+    assert asyncio.run(tgr.hold_prior_owner_grants(db, horse=horse, transfer_id="t-ids", new_owner_id="new-owner")) == 3
     buyer = _client(db, NEW_OWNER)
     held = buyer.get("/api/horses/h-bella/held-grants")
     assert held.status_code == 200, held.text
-    for item in held.json()["items"]:
-        _clean(item, HELD | {"grantee"}, "held list")
-    assert {i["grantee"]["full_name"] for i in held.json()["items"]} == {"Vic", "Fay"}
+    items = {i["id"]: i for i in held.json()["items"]}
+    for gid in (kept_id, end_id):
+        _clean(items[gid], HELD | {"grantee"}, "held list")
+    assert {items[kept_id]["grantee"]["full_name"], items[end_id]["grantee"]["full_name"]} == {"Vic", "Fay"}
+    assert items[lease_id]["grantee_user_id"] == fd08t.LESSEE["id"]   # a lease grant is left as it is
     kept = buyer.post(f"/api/horses/h-bella/held-grants/{kept_id}/keep")
     assert kept.status_code == 200, kept.text
     _clean(kept.json()["grant"], HELD, "keep")

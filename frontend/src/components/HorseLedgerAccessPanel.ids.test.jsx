@@ -40,3 +40,9 @@ test("a grantee with no name and no email reads Not named, never an id", async (
   render(<HorseLedgerAccessPanel horseId="h1" />);
   expect(await screen.findByTestId("ledger-grant-g1")).toHaveTextContent("Not named");
 });
+
+test("an account with no name reads by its role, still never by id", async () => {
+  api.get.mockResolvedValue(asTrainer([grant({ id: "g2", granted_by_me: false, grantee: { full_name: null, role: "farrier" }, grantee_email: null })]));
+  render(<HorseLedgerAccessPanel horseId="h1" />);
+  expect(await screen.findByTestId("ledger-grant-g2")).toHaveTextContent("Not named (farrier)");
+});
