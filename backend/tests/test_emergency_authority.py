@@ -103,3 +103,12 @@ def test_no_change_of_owner_on_record_is_current(client, world, on):
     _set(client, world)
     world["db"].horses.update_one({"id": world["hid"]}, {"$set": {"emergency_vet_authorization.updated_at": "not a time"}})
     assert _read(client, world)["state"] == "set"
+
+
+def test_withholding_who_owns_the_horse_also_withholds_in_what_capacity_it_was_set():
+    """A guardian's capacity says the owner is a minor: the owner_identity redaction drops it with the name."""
+    from core import horse_ledger_grants as hlg
+    row = {"authorized": True, "max_amount": 500, "updated_by_name": "Gail", "updated_by_user_id": "u-g", "set_as": "guardian"}
+    assert hlg.redact_horse({"emergency_vet_authorization": row}, ["owner_identity"]) == \
+        {"emergency_vet_authorization": {"authorized": True, "max_amount": 500}}
+    assert sg.authorization_view(hlg.redact_horse({"emergency_vet_authorization": row}, ["owner_identity"]))["set"] is True

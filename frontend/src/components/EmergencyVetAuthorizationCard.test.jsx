@@ -129,3 +129,16 @@ test("a reader who may not edit sees the warning and no confirm control", async 
   expect(await screen.findByTestId("emergency-authorization-stale")).toBeInTheDocument();
   expect(screen.queryByTestId("emergency-authorization-edit")).toBeNull();
 });
+
+test("with the switch on, a setter no longer named reads as such, and nothing set says so", async () => {
+  api.get.mockResolvedValue({ data: { ...set, updated_by_name: null, state: "set", set_as: "owner" } });
+  const { unmount } = render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-set-by")).toHaveTextContent(/^Set 2026-11-01 by someone no longer named as the owner$/);
+  unmount();
+  api.get.mockResolvedValue({ data: { horse_id: "h1", can_edit: true, set: false, state: "not_set", set_as: null } });
+  render(<EmergencyVetAuthorizationCard horseId="h1" />);
+  expect(await screen.findByTestId("emergency-authorization-summary")).toHaveTextContent("No emergency authorization on file");
+  expect(screen.queryByTestId("emergency-authorization-set-by")).toBeNull();
+  expect(screen.queryByTestId("emergency-authorization-stale")).toBeNull();
+  expect(screen.getByTestId("emergency-authorization-edit")).toHaveTextContent("Set authorization");
+});
