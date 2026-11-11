@@ -22,12 +22,17 @@ def barn(client, isolated_app_database, monkeypatch):   # after the client, whic
         _person("vet", "veterinarian", minor_status="adult", barn_id="barn_vet_practice"),
         _person("old_vet", "veterinarian", minor_status="adult", barn_id="barn_vet_practice"),
         _person("farrier", "farrier", minor_status="adult", barn_id="barn_vet_practice"),
-        _person("removed_manager", "barn_manager", minor_status="adult")])
+        _person("removed_manager", "barn_manager", minor_status="adult"),
+        _person("elsewhere_manager", "barn_manager", minor_status="adult", barn_id="barn_c103_b"),
+        _person("ended_vet", "veterinarian", minor_status="adult", barn_id="barn_vet_practice"),
+        _person("other_barn_vet", "veterinarian", minor_status="adult", barn_id="barn_vet_practice")])
     db.horses.update_one({"id": "h_adult"}, {"$set": {"trainer_id": "coach", "removed_custodian_user_ids": ["removed_manager"]}})
-    for grantee, status in (("vet", "active"), ("old_vet", "revoked"), ("farrier", "active")):
+    for grantee, status, extra in (("vet", "active", {}), ("old_vet", "revoked", {}), ("farrier", "active", {}),
+                                   ("ended_vet", "active", {"ends_at": "2020-01-01T00:00:00+00:00"}),
+                                   ("other_barn_vet", "active", {"barn_id": "barn_c103_b"})):
         db.horse_access_grants.insert_one({"id": f"g_{grantee}", "horse_id": "h_adult", "barn_id": BARN,
                                            "grant_type": "ledger_view", "category": "provider",
-                                           "grantee_user_id": grantee, "status": status})
+                                           "grantee_user_id": grantee, "status": status, **extra})
     return db
 
 
@@ -64,10 +69,15 @@ def test_barn_staff_c55_does_not_name_are_refused(client, barn, uid, role):
     assert barn.medications.count_documents({}) == 0
 
 
-@pytest.mark.parametrize("uid,role", [("old_vet", "veterinarian"), ("farrier", "farrier"), ("stranger", "parent"),
-                                      ("removed_manager", "barn_manager"), ("buyer", "horse_owner")])
-def test_anyone_else_finds_no_horse(client, barn, uid, role):
-    refused = _order(client, uid, role)
+@pytest.mark.parametrize("uid,role,horse", [
+    ("old_vet", "veterinarian", "h_adult"), ("ended_vet", "veterinarian", "h_adult"),
+    ("other_barn_vet", "veterinarian", "h_adult"), ("farrier", "farrier", "h_adult"), ("stranger", "parent", "h_adult"),
+    ("removed_manager", "barn_manager", "h_adult"), ("buyer", "horse_owner", "h_adult"),
+    ("elsewhere_manager", "barn_manager", "h_adult"),   # management of another barn: no leak that the horse exists
+    ("minor", "horse_owner", "h_minor"),   # a minor owner: their guardian orders (C103)
+])
+def test_anyone_else_finds_no_horse(client, barn, uid, role, horse):
+    refused = _order(client, uid, role, horse)
     assert (refused.status_code, refused.json()["detail"]) == (404, "Horse not found")
     assert barn.medications.count_documents({}) == 0
 
@@ -101,3 +111,20 @@ def test_a_recommendation_accepted_by_management_still_orders_once(client, barn)
     first, again = asyncio.run(go())
     assert first == again and barn.medications.count_documents({}) == 1
     assert first["barn_id"] == BARN and first["source"] == {"kind": "provider_recommendation", "id": "rec-9"}
+
+
+@pytest.mark.parametrize("flag,detail", [({"status": "disabled"}, "Facility unavailable"),
+                                         ({"dunning_restricted": True}, None)])
+def test_nothing_is_ordered_into_a_barn_that_is_closed_to_writes(client, barn, flag, detail):
+    barn.barns.update_one({"id": BARN}, {"$set": flag})
+    refused = _order(client, "vet", "veterinarian")   # the vet's own barn is open: the horse's barn decides
+    assert refused.status_code == 403, refused.text
+    if detail:
+        assert refused.json()["detail"] == detail
+    assert barn.medications.count_documents({}) == 0
+
+
+def test_the_owner_still_orders_in_a_barn_dunning_holds(client, barn):
+    barn.barns.update_one({"id": BARN}, {"$set": {"dunning_restricted": True}})
+    made = _order(client, "adult", "horse_owner")   # the founder's continuity carve-out for horse owners
+    assert made.status_code == 200, made.text

@@ -95,10 +95,27 @@ async def order_author_basis(db, actor: Dict[str, Any], horse: Dict[str, Any]) -
         return "trainer"
     if await _vet_holds_grant(db, actor, horse):
         return "vet"
-    from core.care_item_instructions import speaks_for_horse
-    if await speaks_for_horse(db, actor, horse, barn_id):
+    from core.care_item_instructions import speaks_for_horse, stopped_as_a_minor
+    # A minor's own account doesn't act for a horse: their guardian does (C103), as every owner-side write rules.
+    if await speaks_for_horse(db, actor, horse, barn_id) and not await stopped_as_a_minor(db, actor, barn_id):
         return "owner_side"
     return None
+
+
+async def _require_open_barn(db, actor: Dict[str, Any], barn_id: str) -> None:
+    """The facility gate checks the person's own barn; an order written into the horse's barn meets the same rule there:
+    nothing is written into a disabled barn, nor one dunning holds read-only, except by the horse's owner (founder)."""
+    from core.dunning import read_only_enabled
+    from core.tenancy import READ_ONLY_DETAIL
+    barn = await db.barns.find_one({"id": barn_id}, {"_id": 0, "status": 1, "dunning_restricted": 1,
+                                                       "dunning_read_only": 1})
+    if not barn:
+        return
+    if (barn.get("status") or "").strip().lower() == "disabled":
+        raise HTTPException(403, "Facility unavailable")
+    held = barn.get("dunning_restricted") or (read_only_enabled() and barn.get("dunning_read_only"))
+    if held and (actor.get("role") or "").strip().lower() != "horse_owner":
+        raise HTTPException(403, READ_ONLY_DETAIL)
 
 
 def require_order_writer(actor: Dict[str, Any]) -> None:
@@ -170,7 +187,8 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
     """Create one medication order as ``actor`` and return it as POST /api/medications does.
 
     ``horse`` is read only for its id: the horse is found again under the actor's own barn scope and removed-custodian
-    fence. ``fields`` are MedicationIn's names without horse_id. With ``source``, a second call for the same source
+    fence; with CARE_ORDER_AUTHORS_ENABLED, by its id, and the actor must be an author for it (order_author_basis), and
+    the order belongs to the horse's barn. ``fields`` are MedicationIn's names without horse_id. With ``source``, a second call for the same source
     returns the first order and writes nothing. No dose and no medication log is written here.
     """
     checked_source = _checked_source(source)
@@ -186,6 +204,7 @@ async def create_medication_order(db, actor: Dict[str, Any], *, horse: Dict[str,
             if seen:   # barn staff who can see the horse but may not order for it
                 raise HTTPException(403, NOT_AN_AUTHOR)
             raise HTTPException(404, "Horse not found")
+        await _require_open_barn(db, actor, found["barn_id"])
     else:
         require_order_writer(actor)
         found = await db.horses.find_one(horse_read_filter(actor, {"id": horse_id}), {"_id": 0, "id": 1, "barn_id": 1}) \
