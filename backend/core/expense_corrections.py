@@ -42,6 +42,8 @@ from fastapi import HTTPException
 
 ORIGINAL_FIELDS = ("vendor", "category", "amount", "currency", "spent_at", "receipt_url", "notes")
 MAX_REASON = 500
+# The same exact-integer limit the expense report puts on a current amount (routes/backlog.py _REPORT_MAX_CENTS).
+MAX_CENTS = 9_007_199_254_740_991
 
 
 def _changed(before: Dict[str, Any], after: Dict[str, Any]) -> list:
@@ -111,7 +113,9 @@ def original_amount_cents(record: Dict[str, Any]) -> Optional[int]:
         cents = Decimal(str(raw)) * 100
     except (ArithmeticError, ValueError):   # every decimal error (InvalidOperation, Overflow, ...) reads as unavailable
         return None
-    if not cents.is_finite() or cents != cents.to_integral_value():
+    # The size check comes before anything that builds the integer: a huge but in-range value would otherwise make
+    # an integer too long to serialise, or take minutes to build.
+    if not cents.is_finite() or abs(cents) > MAX_CENTS or cents != cents.to_integral_value():
         return None
     return int(cents)
 

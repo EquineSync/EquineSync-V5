@@ -255,7 +255,7 @@ def test_the_accounting_export_carries_the_original_only_when_something_was_corr
         {"transaction_type": "Expense", "currency": "USD", "amount_cents": 2500 + 3000}]
 
 
-@pytest.mark.parametrize("raw", ["1e999999", "-1e999999"])
+@pytest.mark.parametrize("raw", ["1e999999", "-1e999999", "1e4400", "-1e4400", "9.99e999990", "90071992547409.92"])
 def test_an_absurd_original_amount_reads_unavailable_and_breaks_nothing(client, barn, on, raw):
     db, people = barn
     record_id = f"exp_{uuid.uuid4().hex}"
@@ -442,3 +442,10 @@ def test_with_export_provenance_on_too_a_corrected_expense_carries_both(client, 
     assert row["amount"] == "30.00" and row["original_amount"] == "25.00" and row["correction_count"] == 1
     assert row["legal_entity_id"] == BARN and row["account_mapping"] == "mapped" and row["source_created_at"]
     assert not any(key.startswith("_") for r in manifest["rows"] for key in r)
+
+
+def test_an_original_amount_at_the_report_limit_still_reads():
+    from core.expense_corrections import MAX_CENTS, original_amount_cents
+    assert original_amount_cents({"original": {"amount": "90071992547409.91"}}) == MAX_CENTS
+    assert original_amount_cents({"original": {"amount": "90071992547409.92"}}) is None
+    assert original_amount_cents({"original": {"amount": "-90071992547409.91"}}) == -MAX_CENTS
