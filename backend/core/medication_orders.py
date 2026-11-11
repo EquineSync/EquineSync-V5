@@ -113,9 +113,13 @@ async def _require_open_barn(db, actor: Dict[str, Any], barn_id: str) -> None:
         return
     if (barn.get("status") or "").strip().lower() == "disabled":
         raise HTTPException(403, "Facility unavailable")
-    held = barn.get("dunning_restricted") or (read_only_enabled() and barn.get("dunning_read_only"))
-    if held and (actor.get("role") or "").strip().lower() != "horse_owner":
-        raise HTTPException(403, READ_ONLY_DETAIL)
+    if (actor.get("role") or "").strip().lower() == "horse_owner":
+        return
+    if read_only_enabled():
+        if barn.get("dunning_read_only") or barn.get("dunning_restricted"):
+            raise HTTPException(403, READ_ONLY_DETAIL)
+    elif barn.get("dunning_restricted"):   # the gate's words when read-only is off: the older day-60 block
+        raise HTTPException(403, "Account access restricted — subscription payment required")
 
 
 def require_order_writer(actor: Dict[str, Any]) -> None:

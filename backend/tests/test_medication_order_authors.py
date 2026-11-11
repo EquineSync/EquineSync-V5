@@ -113,14 +113,21 @@ def test_a_recommendation_accepted_by_management_still_orders_once(client, barn)
     assert first["barn_id"] == BARN and first["source"] == {"kind": "provider_recommendation", "id": "rec-9"}
 
 
-@pytest.mark.parametrize("flag,detail", [({"status": "disabled"}, "Facility unavailable"),
-                                         ({"dunning_restricted": True}, None)])
-def test_nothing_is_ordered_into_a_barn_that_is_closed_to_writes(client, barn, flag, detail):
+@pytest.mark.parametrize("flag,read_only,detail", [
+    ({"status": "disabled"}, False, "Facility unavailable"),
+    ({"dunning_restricted": True}, False, "Account access restricted — subscription payment required"),
+    ({"dunning_read_only": True}, True, None),
+])
+def test_nothing_is_ordered_into_a_barn_that_is_closed_to_writes(client, barn, monkeypatch, flag, read_only, detail):
+    from core import dunning
+    monkeypatch.setattr(dunning, "read_only_enabled", lambda: read_only)
     barn.barns.update_one({"id": BARN}, {"$set": flag})
     refused = _order(client, "vet", "veterinarian")   # the vet's own barn is open: the horse's barn decides
     assert refused.status_code == 403, refused.text
     if detail:
         assert refused.json()["detail"] == detail
+    else:
+        assert "read-only" in refused.json()["detail"]
     assert barn.medications.count_documents({}) == 0
 
 
