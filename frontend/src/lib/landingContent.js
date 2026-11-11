@@ -25,6 +25,16 @@ export const HERO_FEATURES = [
   "Works with no signal",
 ];
 
+// The panel beside the sign-in form, and the line under it that the
+// invitation page shares. The same promise as the landing hero, so a person
+// who arrives at sign-in first meets the same company.
+export const SIGN_IN_PANEL = {
+  eyebrow: "For owners, barns, trainers, vets and farriers",
+  title: ["Everyone who cares for your horse, ", "on the same page", "."],
+  body: "One shared record of what was planned, what was done and what changed. The horse comes first, and the horse's story stays whole when it moves barns or changes hands.",
+};
+export const BRAND_FOOTLINE = "Built by horse owners for the people who care for horses";
+
 // What the company stands for. Four, in the founder's own order.
 export const PRINCIPLES = [
   {
