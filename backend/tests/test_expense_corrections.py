@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import html
 import io
+import json
 import uuid
 import zipfile
 from datetime import datetime, timezone
@@ -397,3 +398,32 @@ def test_a_copy_typed_in_by_a_correction_never_shows_in_its_before_or_after(clie
     assert "real reason" in text                                       # the correction itself still shows
     for forgery in ("FORGED-ORIGINAL", "FORGED-ACCOUNT", "FORGED-REVIEWED", "FORGED-SOURCE", "FORGED-REASON"):
         assert forgery not in text, forgery
+    # ...with its real before and after values.
+    expected_before, expected_after = {"amount": 25}, {"amount": 30}
+    if path == "/api/reports/export":
+        [entry] = next(r for r in response.json()["rows"] if r["id"] == made["id"])["data"]["corrections"]
+        assert entry["before"] == expected_before and entry["after"] == expected_after
+    elif path.startswith("/api/reports/families/"):
+        [cell] = [row["corrections"] for s in response.json()["sections"] for row in s["rows"] if row.get("id") == made["id"]]
+        assert '"before": {"amount": 25}' in cell and '"after": {"amount": 30}' in cell, cell
+
+
+@pytest.mark.parametrize("path,body", [
+    ("/api/reports/export", {"name": "R", "module_keys": ["expenses"], "format": "xlsx"}),
+    ("/api/reports/families/finance/export", {"format": "manifest"}),
+])
+def test_a_stamp_typed_in_by_a_correction_never_shows_in_its_before_or_after(client, barn, on, path, body):
+    db, people = barn
+    made = _create(client, people["manager"])
+    stamps = {"created_at": "FORGED-CREATED", "updated_at": "FORGED-UPDATED", "id": "FORGED-ID"}
+    assert _patch(client, people["manager"], made["id"], {"amount": 30, **stamps}, "real reason").status_code == 200
+    response = client.post(path, headers=people["manager"], json=body)
+    assert response.status_code == 200, response.text
+    if path == "/api/reports/export":
+        [entry] = next(r for r in response.json()["rows"] if r["id"] == made["id"])["data"]["corrections"]
+        cell = json.dumps(entry)
+    else:
+        [cell] = [row["corrections"] for s in response.json()["sections"] for row in s["rows"] if row.get("id") == made["id"]]
+    assert "real reason" in cell and '"amount": 30' in cell
+    for forgery in stamps.values():
+        assert forgery not in cell, forgery

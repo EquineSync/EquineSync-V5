@@ -313,7 +313,9 @@ def fence_fields(collection: Optional[str], fields: Dict[str, Any]) -> Dict[str,
         # A correction's before and after hold whichever record fields changed; only allowed ones are shown here.
         # A server-only field's name in them can only be a copy someone typed into data, so it is never shown
         # (FF-36-R005: a typed "original" or "reviewed" must not sit in a report beside the real ones).
-        shown = set(allowed) - set(SERVER_FIELDS.get(collection or "", ()))
+        # The same goes for a stamp's name (id, created_at, updated_at) where a collection has server fields.
+        server = SERVER_FIELDS.get(collection or "", ())
+        shown = set(allowed) - set(server) - (set(_STAMPS) if server else set())
         out["corrections"] = [{k: ({f: v for f, v in c[k].items() if f in shown} if isinstance(c[k], dict) else c[k])
                                for k in CORRECTION_FIELDS if k in c}
                               for c in out["corrections"] if isinstance(c, dict)]
