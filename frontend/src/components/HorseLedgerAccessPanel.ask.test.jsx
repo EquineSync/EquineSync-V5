@@ -3,7 +3,7 @@
 // sent to the provider. The provider's card (on their horses page) asks, withdraws, and says how it was answered,
 // never by whom. Shapes as core/provider_access_requests.py returns them.
 import React from "react";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 jest.mock("sonner", () => ({ toast: { success: jest.fn(), error: jest.fn() } }));
@@ -160,8 +160,8 @@ test("an extension and a request that no longer applies each say so", async () =
 test("with the switch off the provider's page shows no card, and the owner portal's card never asks", async () => {
   serveProvider(Object.assign(new Error("404"), { response: { status: 404 } }));
   const { unmount } = render(<MyLedgerAccessCard askForTime />);
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/service-provider/access-requests"));
-  await waitFor(() => expect(api.get).toHaveBeenCalledWith("/me/ledger-access"));
+  await act(async () => {});   // both reads settle: the access list arrives, asking is refused (switched off)
+  expect(api.get).toHaveBeenCalledWith("/service-provider/access-requests");
   expect(screen.queryByTestId("my-ledger-access-card")).toBeNull();   // dormant: the page is as it was
   unmount();
   jest.clearAllMocks();
@@ -169,4 +169,21 @@ test("with the switch off the provider's page shows no card, and the owner porta
   render(<MyLedgerAccessCard />);
   await screen.findByTestId("my-ledger-grant-g1");
   expect(api.get.mock.calls.map(([url]) => url)).toEqual(["/me/ledger-access"]);
+});
+
+test("with asking on, a failed reread keeps the card and what it showed", async () => {
+  serveProvider([offer()]);
+  render(<MyLedgerAccessCard askForTime />);
+  expect(await screen.findByTestId("my-ledger-ask-g1")).toBeInTheDocument();
+  api.get.mockImplementation((url) => (url === "/service-provider/access-requests"
+    ? Promise.reject(Object.assign(new Error("offline"), { response: undefined }))
+    : Promise.resolve({ data: { items: mine } })));
+  api.post.mockRejectedValue(Object.assign(new Error("offline"), { response: undefined }));
+  await userEvent.click(screen.getByTestId("my-ledger-ask-open-g1"));
+  await userEvent.type(screen.getByTestId("my-ledger-ask-to"), "2027-01-15");
+  await userEvent.click(screen.getByTestId("my-ledger-ask-send"));
+  await waitFor(() => expect(toast.error).toHaveBeenCalled());
+  await act(async () => {});
+  expect(screen.getByTestId("my-ledger-access-card")).toBeInTheDocument();
+  expect(screen.getByTestId("my-ledger-ask-g1")).toBeInTheDocument();
 });

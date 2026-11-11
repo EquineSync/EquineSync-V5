@@ -12,7 +12,8 @@ owns the horse is requestable (20d).
 - **A decline** may carry an explanation, which is sent to the provider; the screen says so. Who declined is never shown.
 - **One open request per provider per horse** (a unique key, ``open_key``).
 - **After a decline** the provider may ask again only after their next completed visit with the horse, in person or
-  virtual (20f; ``provider_visits.completed_visit_since``).
+  virtual (20f; ``provider_visits.completed_visit_since``). A decline by the owners before the horse's latest ownership
+  change holds nothing back from the new owners, as a request made of them lapses.
 - **A request that no longer applies** (the access ended, was revoked or held after a sale, or already lasts as long as
   asked) reads ``lapsed`` and can't be declined or approved; the provider's next request closes it.
 

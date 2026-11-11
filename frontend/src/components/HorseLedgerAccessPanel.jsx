@@ -724,7 +724,8 @@ export function MyLedgerAccessCard({ className = "", askForTime = false }) {
     if (!askForTime) return;
     api.get("/service-provider/access-requests")
       .then((r) => { setOffers(Object.fromEntries((r.data?.items || []).map((o) => [o.grant_id, o]))); setAsking(true); })
-      .catch(() => { setOffers({}); setAsking(false); });
+      // Only "switched off" (404) hides the card; any other failure keeps what it showed, so a blip hides nothing.
+      .catch((error) => { if (error?.response?.status === 404) { setOffers({}); setAsking(false); } });
   }, [askForTime]);
   useEffect(() => {
     api.get("/me/ledger-access")
