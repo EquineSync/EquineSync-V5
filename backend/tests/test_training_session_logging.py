@@ -284,6 +284,7 @@ def test_another_barns_horse_naming_the_trainer_isnt_among_their_grounds(client,
     import os
     from motor.motor_asyncio import AsyncIOMotorClient
     db.horses.insert_one({"id": "h_other", "barn_id": "barn_tp_other", "name": "Elsewhere", "trainer_id": "trainer_3"})
+    db.horses.update_one({"id": "h2"}, {"$set": {"trainer_id": "trainer_3"}})   # the read finds this barn's horse
 
     async def named():
         connection = AsyncIOMotorClient(os.environ["MONGO_URL"], serverSelectionTimeoutMS=3000)
@@ -291,7 +292,19 @@ def test_another_barns_horse_naming_the_trainer_isnt_among_their_grounds(client,
             return (await logging_rules.grounds(connection[os.environ["DB_NAME"]], "barn_tp", ["trainer_3"], TODAY)).named
         finally:
             connection.close()
-    assert asyncio.run(named()) == set()
+    assert asyncio.run(named()) == {"h2"}
+
+
+@pytest.mark.parametrize("ground", ["named", "lead"])
+def test_a_trainer_the_owner_removed_from_the_horse_passes_nothing_on_for_it(client, db, restricted, person, ground):
+    # The owner took trainer_tp off h1 (core/horse_scope): their delegate can't log there for them either.
+    _delegate(db, person, "trainer_tp")
+    if ground == "named":
+        db.training_enrollments.delete_many({})
+        db.horses.update_one({"id": "h1"}, {"$set": {"trainer_id": "trainer_tp"}})
+    ok(_log(client, "assist_tp"))
+    db.horses.update_one({"id": "h1"}, {"$set": {"removed_custodian_user_ids": ["trainer_tp"]}})
+    assert _log(client, "assist_tp", day="2099-01-11").status_code == 403
 
 
 def test_an_enrollment_ended_early_runs_to_its_end_date(client, db, restricted):

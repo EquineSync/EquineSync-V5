@@ -97,19 +97,25 @@ async def grounds(db, barn_id: str, trainer_ids: List[str], today: str, *, grant
     from core import training_programs as tp
     from core import training_secondary_grants as secondary
     from core.leasee_grants import TRAINER_FIELDS
+    from core.horse_ledger_grants import REMOVED_FIELD
     if not trainer_ids:
         return Grounds(set(), [])
-    named = {r["id"] for r in await db.horses.find(
-        {"barn_id": barn_id, "$or": [{f: {"$in": trainer_ids}} for f in TRAINER_FIELDS]}, {"_id": 0, "id": 1}).to_list(None)
-        if r.get("id")}
-    spans: List[Tuple[str, str, Optional[str]]] = []
+    wanted = set(trainer_ids)
+    named: Set[str] = set()
+    # A trainer the horse's owner removed from it (core/horse_scope) stands on nothing there, whoever logs for them.
+    for row in await db.horses.find({"barn_id": barn_id, "$or": [{f: {"$in": trainer_ids}} for f in TRAINER_FIELDS]},
+                                    {"_id": 0, "id": 1, REMOVED_FIELD: 1, **{f: 1 for f in TRAINER_FIELDS}}).to_list(None):
+        removed = set(row.get(REMOVED_FIELD) or [])
+        if row.get("id") and any(row.get(f) in wanted and row.get(f) not in removed for f in TRAINER_FIELDS):
+            named.add(row["id"])
+    held: List[Tuple[str, str, str, Optional[str]]] = []   # (trainer, horse, first day, last day or None)
     # (a) an accepted enrollment, or one ended after it was accepted, which runs to its end date.
     for row in await db[tp.ENROLLMENTS].find(
             {"barn_id": barn_id, "trainer_user_id": {"$in": trainer_ids},
              "$or": [{"state": tp.ACCEPTED}, {"state": tp.ENDED, "ended_from_state": tp.ACCEPTED}]},
-            {"_id": 0, "horse_id": 1, "effective_from": 1, "effective_to": 1}).to_list(None):
+            {"_id": 0, "trainer_user_id": 1, "horse_id": 1, "effective_from": 1, "effective_to": 1}).to_list(None):
         if row.get("horse_id") and row.get("effective_from"):
-            spans.append((row["horse_id"], row["effective_from"], row.get("effective_to")))
+            held.append((row["trainer_user_id"], row["horse_id"], row["effective_from"], row.get("effective_to")))
     # (b) a specialty or clinic grant in force, over its dates.
     if grants and secondary.enabled():
         rows = await db[secondary.GRANTS].find({"barn_id": barn_id, "trainer_user_id": {"$in": trainer_ids},
@@ -119,7 +125,11 @@ async def grounds(db, barn_id: str, trainer_ids: List[str], today: str, *, grant
         for row in rows:
             horse = horses.get(row.get("horse_id"))
             if horse and row.get("date_from") and await secondary._in_force(db, row, horse, today):
-                spans.append((row["horse_id"], row["date_from"], row.get("date_to")))
+                held.append((row["trainer_user_id"], row["horse_id"], row["date_from"], row.get("date_to")))
+    removed_from = {h["id"]: set(h.get(REMOVED_FIELD) or []) for h in await db.horses.find(
+        {"barn_id": barn_id, "id": {"$in": sorted({horse for _, horse, _, _ in held})}},
+        {"_id": 0, "id": 1, REMOVED_FIELD: 1}).to_list(None)}
+    spans = [(horse, first, last) for trainer, horse, first, last in held if trainer not in removed_from.get(horse, set())]
     return Grounds(named, spans)
 
 
