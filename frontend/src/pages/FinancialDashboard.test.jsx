@@ -97,3 +97,10 @@ test("unknown overdue classification leaves verified balances visible without a 
  expect(screen.getByTestId("finance-USD-overdue_service_amount_cents")).toHaveTextContent("Overdue status unavailable");
  const [,config]=api.get.mock.calls.find(([path])=>path==="/reports/backlog-dashboard"); expect(config.params?.as_of_date).toBeUndefined();
 });
+test("a corrected expense shows its first-recorded amount beside the current one (FF-36-R005)", async () => {
+ data=report({expense_rows:[{ id: "fixed", vendor: "Feed barn", amount_cents: 3000, currency: "USD", original_amount_cents: 2500, original_currency: "USD", correction_count: 1 }, { id: "plain", vendor: "Plain", amount_cents: 1000, currency: "USD" }]});
+ show();
+ expect(await screen.findByTestId("finance-expense-original-fixed")).toHaveTextContent("Corrected; first recorded as $25.00");
+ expect(screen.getByTestId("finance-expense-fixed")).toHaveTextContent("$30.00");
+ expect(screen.queryByTestId("finance-expense-original-plain")).not.toBeInTheDocument();
+});

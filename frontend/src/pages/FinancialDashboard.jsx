@@ -86,7 +86,7 @@ function ScopedFinancialDashboard() {
             {!report.invoice_rows.length && <p>No invoices in this report.</p>}
           </Card>
           <Card hover={false}><h2 className="font-display text-2xl">Recent expenses</h2>
-            {report.expense_rows.slice(0, 6).map(expense => <div key={expense.id} className="border-b py-3" data-testid={`finance-expense-${expense.id}`}><div>{expense.vendor || "Expense"} · {fmtDate(expense.spent_at)}</div><div>{expense.collection_hold ? "Needs review" : reportMoney(expense.amount_cents, expense.currency)}</div></div>)}
+            {report.expense_rows.slice(0, 6).map(expense => <div key={expense.id} className="border-b py-3" data-testid={`finance-expense-${expense.id}`}><div>{expense.vendor || "Expense"} · {fmtDate(expense.spent_at)}</div><div>{expense.collection_hold ? "Needs review" : reportMoney(expense.amount_cents, expense.currency)}</div>{Number.isSafeInteger(expense.correction_count) && <div className="text-[12.5px] text-equine-inkMuted" data-testid={`finance-expense-original-${expense.id}`}>Corrected; first recorded as {reportMoney(expense.original_amount_cents, expense.original_currency)}</div>}</div>)}
             {!report.expense_rows.length && <p>No expenses in this report.</p>}
           </Card>
           <Card hover={false}><h2 className="font-display text-2xl">Recorded payment profiles</h2>
