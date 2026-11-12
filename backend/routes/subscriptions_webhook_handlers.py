@@ -736,6 +736,12 @@ async def _deleted_owner(db, owner_id: Optional[str]) -> Optional[dict]:
     return owner if owner and (owner.get("account_status") or "").strip().lower() == "deleted" else None
 
 
+def _began_after_deletion(owner: dict, ts: Optional[int]) -> bool:
+    """True when a plan that began charging at ``ts`` (epoch seconds) began after the owner's account was deleted."""
+    deleted_at = _iso_to_dt(owner.get("deleted_at"))
+    return bool(deleted_at and ts) and datetime.fromtimestamp(ts, timezone.utc) > deleted_at
+
+
 def _as_dict(obj: Any) -> dict:
     if obj is None or isinstance(obj, dict):
         return obj or {}
@@ -744,7 +750,7 @@ def _as_dict(obj: Any) -> dict:
 
 async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_subscription_id: str,
                                     plan_tier_code: Optional[str], customer: Optional[str],
-                                    amount_cents: Optional[int], started_ts: Optional[int]):
+                                    amount_cents: Optional[int], charged_ts: Optional[int]):
     """End a plan whose owner's account is deleted (lead, 12 Nov 2026): a deleted account is never billed. Called by
     checkout.session.completed, customer.subscription.created and .updated, before any of them writes an active row or
     moves a barn's plan pointer.
@@ -753,17 +759,18 @@ async def _cancel_for_deleted_owner(db, *, owner: dict, barn_id: str, stripe_sub
       replayed event never cancels twice). If the call errors or answers anything but "canceled", Stripe is read back:
       a plan Stripe already reports cancelled (by the account deletion's own cancel, by support, or a lost reply) is
       confirmed, but not recorded as a cancellation of ours.
-    - "Paid after deletion" is decided by time: the checkout or subscription started after the account's deleted_at.
-      Only then is the row stamped for a support alert (the payment taken is for support; refunding is the founder's
-      call). A plan that started before the deletion, arriving late, is ended without that alert.
+    - "Paid after deletion" is decided by when the plan began charging (``charged_ts``): for a checkout, the completion
+      event (the payment; a session opened before the deletion and paid after it counts), for a subscription event,
+      the subscription's creation. Only a payment after the account's deleted_at stamps the row for a support alert
+      (the payment taken is for support; refunding is the founder's call). A payment from before the deletion,
+      delivered late, is ended without that alert.
     - If Stripe does not confirm the cancellation, the row is marked for support (a critical alert) and the event
       answers 502 so Stripe retries. A row first inserted here is never written as active for a plan Stripe reports
       cancelled.
     """
     now = _now_iso()
     deleted_at = _iso_to_dt(owner.get("deleted_at"))
-    started = datetime.fromtimestamp(started_ts, timezone.utc) if started_ts else None
-    paid_after = deleted_at is None or started is None or started > deleted_at
+    paid_after = deleted_at is None or not charged_ts or _began_after_deletion(owner, charged_ts)
     base = {"id": stripe_subscription_id, "stripe_subscription_id": stripe_subscription_id, "barn_id": barn_id,
             "owner_user_id": owner["id"], "plan_tier_code": plan_tier_code, "stripe_customer_id": customer,
             "updated_at": now}
@@ -842,7 +849,7 @@ async def _h_checkout_session_completed(db, event):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=plan_tier_code, customer=_ref_id(session.get("customer")),
-            amount_cents=session.get("amount_total"), started_ts=session.get("created"))
+            amount_cents=session.get("amount_total"), charged_ts=event.get("created"))
 
     # Idempotent path — if a subscription row already exists, ensure barn
     # pointer is repaired (same contract as the 15.A handler).
@@ -936,11 +943,15 @@ async def _h_subscription_created(db, event):
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     owner = await _deleted_owner(db, (existing or {}).get("owner_user_id") or metadata.get("owner_user_id"))
-    if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING:
+    # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
+    # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
+    # review, 12 Nov 2026: another person never changes someone's billing).
+    if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
+            _began_after_deletion(owner, obj.get("created")):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=normalize_plan_code(metadata.get("plan_tier_code")) or (existing or {}).get("plan_tier_code"),
-            customer=_ref_id(obj.get("customer")), amount_cents=None, started_ts=obj.get("created"))
+            customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"))
     # Same upsert contract as checkout — idempotent.
     plan_tier_code = normalize_plan_code(
         metadata.get("plan_tier_code")
@@ -1019,11 +1030,15 @@ async def _h_subscription_updated(db, event):
     if not barn_id:
         raise _MetadataMissing(retryable=True, reason="barn_id not resolvable yet")
     owner = await _deleted_owner(db, (local or {}).get("owner_user_id") or metadata.get("owner_user_id"))
-    if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING:
+    # Only a plan that began after the deletion (a checkout paid after it): an older plan of a deleted owner, such as
+    # a facility's plan bought before 12 Nov by a manager since deleted, is never ended by a renewal event (money
+    # review, 12 Nov 2026: another person never changes someone's billing).
+    if owner and (obj.get("status") or "").strip().lower() in _DELETED_OWNER_CHARGING and \
+            _began_after_deletion(owner, obj.get("created")):
         return await _cancel_for_deleted_owner(
             db, owner=owner, barn_id=barn_id, stripe_subscription_id=stripe_subscription_id,
             plan_tier_code=normalize_plan_code(metadata.get("plan_tier_code")) or (local or {}).get("plan_tier_code"),
-            customer=_ref_id(obj.get("customer")), amount_cents=None, started_ts=obj.get("created"))
+            customer=_ref_id(obj.get("customer")), amount_cents=None, charged_ts=obj.get("created"))
     items = (obj.get("items") or {}).get("data") or [{}]
     new_price_id = (items[0].get("price") or {}).get("id")
 

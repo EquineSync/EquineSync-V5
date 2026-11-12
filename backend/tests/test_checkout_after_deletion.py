@@ -12,6 +12,7 @@ The real app over a real MongoDB; Stripe is a fake that keeps its own state.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 import uuid
 
 import pytest
@@ -222,10 +223,11 @@ def test_under_a_live_key_a_missing_plan_with_no_recorded_mode_refuses(
 
 # --- paid after deletion ------------------------------------------------------------------------------------------------
 
-def _completed(user, sid, amount=4900):
-    return {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "checkout.session.completed", "created": int(time.time()),
+def _completed(user, sid, amount=4900, *, opened=None, paid=None):
+    """checkout.session.completed: the session opened at ``opened``, the event (the payment) at ``paid``."""
+    return {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": "checkout.session.completed", "created": paid or int(time.time()),
             "data": {"object": {"id": f"cs_{uuid.uuid4().hex[:8]}", "mode": "subscription", "subscription": sid,
-                                "customer": "cus_personal", "amount_total": amount, "created": int(time.time()),
+                                "customer": "cus_personal", "amount_total": amount, "created": opened or int(time.time()),
                                 "metadata": {"barn_id": personal_workspace_id(user), "owner_user_id": user["id"],
                                              "plan_tier_code": "individual_owner", "billing_cycle": "monthly"}}}}
 
@@ -390,10 +392,46 @@ def test_a_plan_stripe_had_already_cancelled_is_confirmed_not_claimed_and_never_
 def test_a_plan_that_started_before_the_deletion_is_ended_without_the_paid_after_deletion_alert(
         client, isolated_app_database, stripe):
     db = isolated_app_database
-    user = _deleted_owner(client, db, deleted_at="2099-01-01T00:00:00+00:00")   # the session started before this
+    user = _deleted_owner(client, db, deleted_at="2099-01-01T00:00:00+00:00")   # paid before this, delivered late
     sid = f"sub_{uuid.uuid4().hex[:10]}"
     stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
     assert client.post("/api/webhook/stripe-subscriptions", json=_completed(user, sid)).status_code == 200
     row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
     assert row["status"] == "canceled" and row["canceled_reason"] == "account_deleted"
     assert "owner_deleted_payment_at" not in row and "owner_deleted_amount_cents" not in row
+
+
+def test_a_checkout_opened_before_the_deletion_and_paid_after_it_is_alerted(client, isolated_app_database, stripe):
+    """The case the rule is about: opened at T0, account deleted at T1, paid at T2 (money review, 12 Nov 2026)."""
+    db = isolated_app_database
+    now = int(time.time())
+    deleted = datetime.fromtimestamp(now - 3600, timezone.utc).isoformat()
+    user = _deleted_owner(client, db, deleted_at=deleted)
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    event = _completed(user, sid, amount=4900, opened=now - 7200, paid=now)
+    assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 200
+    assert [c["id"] for c in stripe.cancels] == [sid]
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0})
+    assert row["status"] == "canceled" and row["canceled_reason"] == "owner_deleted_before_payment"
+    assert row["owner_deleted_payment_at"] and row["owner_deleted_amount_cents"] == 4900
+
+
+@pytest.mark.parametrize("kind", ["customer.subscription.created", "customer.subscription.updated"])
+def test_a_plan_that_began_before_the_deletion_is_left_to_its_renewal(client, isolated_app_database, stripe, kind):
+    """A subscription event for an older plan of a deleted owner (a facility's plan bought by a manager since deleted,
+    or a plan from before deletions read Stripe) changes nothing at Stripe, as before this change."""
+    db = isolated_app_database
+    now = int(time.time())
+    user = _deleted_owner(client, db, deleted_at=datetime.fromtimestamp(now - 3600, timezone.utc).isoformat())
+    sid = f"sub_{uuid.uuid4().hex[:10]}"
+    stripe.subs[sid] = {"id": sid, "customer": "cus_personal", "status": "active"}
+    event = {"id": f"evt_{uuid.uuid4().hex[:12]}", "type": kind, "created": now,
+             "data": {"object": {"id": sid, "status": "active", "customer": "cus_personal", "created": now - 30 * 86400,
+                                 "metadata": {"barn_id": personal_workspace_id(user), "owner_user_id": user["id"],
+                                              "plan_tier_code": "individual_owner"},
+                                 "items": {"data": [{"price": {"id": "price_x", "unit_amount": 4900}}]}}}}
+    assert client.post("/api/webhook/stripe-subscriptions", json=event).status_code == 200
+    assert stripe.cancels == []
+    row = db.subscriptions.find_one({"stripe_subscription_id": sid}, {"_id": 0}) or {}
+    assert "owner_deleted_payment_at" not in row and row.get("status") != "canceled"
