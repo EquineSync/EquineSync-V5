@@ -197,7 +197,9 @@ def test_a_turnout_permission_refusal_still_comes_first_on_a_merged_profile(clie
     assert self_decide.status_code == 403 and "merged" not in self_decide.text, self_decide.text
 
 
-def test_a_retry_of_a_request_made_before_the_merge_answers_with_that_request(client, turnout):
+def test_a_retry_after_the_merge_replays_the_stored_answer_and_never_acts_again(client, turnout):
+    """A request made before the merge, retried with its request_id after it: the stored request comes back as it
+    was; nothing new is asked, the stored row is not touched, and the paddock is unchanged."""
     first = client.post(f"{ROOT}/horses/h_ace/turnout-requests", headers=th("trainer_t"),
                         json={"target": "care_ledger", "field": "pasture_paddock_assignment", "value": "East",
                               "request_id": "retry-before-merge"})
@@ -208,7 +210,11 @@ def test_a_retry_of_a_request_made_before_the_merge_answers_with_that_request(cl
                               "request_id": "retry-before-merge"})
     assert again.status_code == 200, again.text
     assert again.json()["id"] == first.json()["id"] and again.json()["replayed"] is True
+    assert again.json()["state"] == "pending" and again.json()["version"] == first.json()["version"]
     assert turnout.turnout_change_requests.count_documents({}) == 1
+    stored = turnout.turnout_change_requests.find_one({"id": first.json()["id"]}, {"_id": 0})
+    assert stored["state"] == "pending" and stored["version"] == first.json()["version"]
+    assert turnout.horse_care_profiles.find_one({"horse_id": "h_ace"})["turnout"]["pasture_paddock_assignment"] == "North"
 
 
 def test_a_merge_between_the_check_and_the_horse_write_leaves_the_horse_unchanged(client, turnout, monkeypatch):
