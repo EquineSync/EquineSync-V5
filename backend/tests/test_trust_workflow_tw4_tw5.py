@@ -100,7 +100,7 @@ def test_operational_proof_source_declares_boundaries_and_readiness_statuses():
         "export const FACILITY_READINESS_AREAS = [",
         "export const readinessStatusFor",
         "No Unsafe Impersonation",
-        "Provider access and data export are not available yet. Card payments start once your barn connects its payment provider; signing documents in EquineSync is not switched on yet.",
+        "Provider access is not available yet. Card payments start once your barn connects its payment provider; signing documents in EquineSync is not switched on yet.",
         "provider_required",
         "gated",
         "planned",

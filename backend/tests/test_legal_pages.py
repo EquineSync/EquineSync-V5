@@ -99,7 +99,7 @@ def test_privacy_policy_answers_the_store_forms_and_keeps_the_carrier_language()
         "does not knowingly create an account for a child under 13", "guardian-only messaging under 13, guardian copy from 13 to 17",
         # retention and deletion
         "Routine backups are kept for 30 days", "Crash reports in Sentry are kept for 90 days",
-        "10. Deleting your account", "Settings, Account, Delete account", "acknowledge deletion requests within 5 business days",
+        "10. Deleting your account", "Settings, Your data, Delete account", "acknowledge deletion requests within 5 business days",
         # rights, security, transfers
         "data portability", "encrypted in transit", "processed in the United States",
     ):

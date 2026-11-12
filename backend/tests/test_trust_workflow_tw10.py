@@ -63,6 +63,9 @@ def test_tw10_gate_doc_declares_scope_and_boundaries():
         "No document signature activation",
         "No provider lifecycle activation",
         "No live data export or account portability workflow",
+        # The founder made the account-data download and account deletion live on 12 Nov 2026; the gate
+        # document keeps its approved line and records the change beside it.
+        'Superseded on 2026-11-12 by the founder: "Yes, downloads and account cancelation should be functional"',
         "No external SMS, push, email, or broad messaging delivery",
         "No native app or app-store launch",
         "No service worker or broad offline sync engine",
