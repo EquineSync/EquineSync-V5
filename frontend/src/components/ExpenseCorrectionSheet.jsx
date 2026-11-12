@@ -8,11 +8,26 @@ export const MAX_REASON = 500;
 const STALE = "This expense changed since you opened it. Reload and correct the current version.";
 
 const asText = (value) => (value === null || value === undefined ? "" : String(value));
+// A complete number, as the Add sheet accepts it; anything else (blank, "$30", "30,00") is not one.
+const asNumber = (value) => (asText(value).trim() === "" ? null : (Number.isFinite(Number(value)) ? Number(value) : null));
 
-/** The fields whose text differs from the stored expense: only these are sent. */
-export function changedFields(before, form, keys) {
+/** Number fields whose typed text is not a complete number. Blank is left to the server's required check. */
+export function badNumbers(form, fields) {
+  return fields.filter((f) => f.type === "number" && asText(form[f.key]).trim() !== "" && asNumber(form[f.key]) === null);
+}
+
+/**
+ * The fields that differ from the stored expense: only these are sent. A number field compares as a number
+ * (25 and "25.00" are no change) and is sent as one, the way the Add sheet stores it; other fields compare as text.
+ */
+export function changedFields(before, form, fields) {
   const changed = {};
-  for (const key of keys) if (asText(form[key]) !== asText(before?.[key])) changed[key] = form[key];
+  for (const f of fields) {
+    const typed = form[f.key];
+    if (f.type === "number" && asNumber(typed) !== null) {
+      if (asNumber(typed) !== asNumber(before?.[f.key])) changed[f.key] = asNumber(typed);
+    } else if (asText(typed) !== asText(before?.[f.key])) changed[f.key] = typed;
+  }
   return changed;
 }
 
@@ -37,7 +52,7 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
   const firstField = useRef(null);
   useEffect(() => { firstField.current?.focus(); }, []);
 
-  const changed = changedFields(before, form, fields.map((f) => f.key));
+  const changed = changedFields(before, form, fields);
   const why = reason.trim();
   const ready = Object.keys(changed).length > 0 && why.length > 0 && why.length <= MAX_REASON;
   const update = (key, value) => { setForm((f) => ({ ...f, [key]: value })); setError(null); };
@@ -45,6 +60,8 @@ export default function ExpenseCorrectionSheet({ record, fields, onSubmit, onClo
   const submit = async (event) => {
     event.preventDefault();
     if (!ready || sending.current) return;
+    const bad = badNumbers(form, fields);
+    if (bad.length) { setError({ message: `${bad[0].label} must be a complete number. Your input is retained.` }); return; }
     sending.current = true; setSaving(true); setError(null);
     try {
       await onSubmit({ data: changed, reason: why, seen_updated_at: record.updated_at });

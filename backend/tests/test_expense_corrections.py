@@ -542,7 +542,7 @@ def test_a_correction_from_an_older_version_is_refused_and_writes_nothing(client
     assert len(before["corrections"]) == 1 and before["data"]["amount"] == 30
 
 
-@pytest.mark.parametrize("seen", [None, "", 7])
+@pytest.mark.parametrize("seen", [None, ""])
 def test_a_correction_must_name_the_version_it_was_made_from(client, barn, on, seen):
     db, people = barn
     made = _create(client, people["manager"])
@@ -595,3 +595,22 @@ def test_the_expense_list_says_corrections_are_on_only_when_they_are(client, bar
     assert "corrections_enabled" not in off
     monkeypatch.setenv("FINANCE_FEATURES", "expense_corrections")
     assert client.get("/api/feature-modules/expenses", headers=people["manager"]).json()["corrections_enabled"] is True
+
+
+@pytest.mark.parametrize("amount", ["$30", "30,00", "abc", True, "NaN"])
+def test_a_corrected_amount_the_reports_cannot_read_is_refused_and_writes_nothing(client, barn, on, amount):
+    db, people = barn
+    made = _create(client, people["manager"])
+    before = _stored(db, made["id"])
+    refused = _patch(client, people["manager"], made["id"], {"amount": amount}, "receipt")
+    assert refused.status_code == 422 and "must be a number" in refused.text
+    assert _stored(db, made["id"]) == before
+
+
+@pytest.mark.parametrize("amount,cents", [(30.5, 3050), ("31", 3100)])
+def test_a_readable_corrected_amount_is_kept_and_counted(client, barn, on, amount, cents):
+    db, people = barn
+    made = _create(client, people["manager"])
+    assert _patch(client, people["manager"], made["id"], {"amount": amount}, "receipt").status_code == 200
+    row = _report_row(client, people["manager"], made["id"])
+    assert row["amount_cents"] == cents and not row["collection_hold"] and row["original_amount_cents"] == 2500

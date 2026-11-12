@@ -59,17 +59,37 @@ test("a correction sends only what changed, the reason and the version it was op
   await act(async () => { fireEvent.click(submit()); });
   expect(api.patch).toHaveBeenCalledTimes(1);
   expect(api.patch.mock.calls[0][0]).toBe("/feature-modules/expenses/records/e1");
-  expect(api.patch.mock.calls[0][1]).toEqual({ data: { amount: "30" }, reason: "Receipt says 30", seen_updated_at: SEEN });
+  expect(api.patch.mock.calls[0][1]).toEqual({ data: { amount: 30 }, reason: "Receipt says 30", seen_updated_at: SEEN });   // a number, as Add stores it
   expect(toast.success).toHaveBeenCalledWith("Correction saved");
   await waitFor(() => expect(screen.queryByTestId("expense-correct-sheet")).not.toBeInTheDocument());
   expect(api.get).toHaveBeenCalledTimes(2);              // the list reloads to show the correction and "Not reviewed yet"
 });
 
-test("typing a value back to what is stored is no change", async () => {
+test.each(["25", "25.00", " 25 "])("an amount typed as the stored number (%p) is no change", async (typed) => {
   renderPage();
   await open();
-  type("amount", "30"); type("amount", "25"); type("reason", "typo");
+  type("amount", "30"); type("amount", typed); type("reason", "typo");
   expect(submit()).toBeDisabled();
+});
+
+test.each(["$30", "30,00", "abc"])("an amount that is not a complete number (%p) is not sent and the input stays", async (typed) => {
+  renderPage();
+  await open();
+  type("amount", typed); type("reason", "typo");
+  await act(async () => { fireEvent.click(submit()); });
+  expect(api.patch).not.toHaveBeenCalled();
+  expect(screen.getByTestId("expense-correct-error")).toHaveTextContent("Amount must be a complete number. Your input is retained.");
+  expect(screen.getByTestId("expense-correct-amount")).toHaveValue(typed);
+});
+
+test("a cleared amount is sent as blank, for the server to refuse as required", async () => {
+  api.patch.mockRejectedValue({ response: { status: 422, data: { detail: "Missing required field(s): amount" } } });
+  renderPage();
+  await open();
+  type("amount", ""); type("reason", "typo");
+  await act(async () => { fireEvent.click(submit()); });
+  expect(api.patch.mock.calls[0][1].data).toEqual({ amount: "" });
+  expect(screen.getByTestId("expense-correct-error")).toHaveTextContent("Missing required field(s): amount");
 });
 
 test("a reason over 500 characters cannot be saved", async () => {
@@ -133,8 +153,12 @@ test("cancel closes the sheet and sends nothing", async () => {
   expect(api.patch).not.toHaveBeenCalled();
 });
 
-test("changedFields compares as text, so a stored number is not a change", () => {
-  expect(changedFields({ amount: 25, notes: null }, { amount: "25", notes: "" }, ["amount", "notes"])).toEqual({});
-  expect(changedFields({ amount: 25 }, { amount: "25.5" }, ["amount"])).toEqual({ amount: "25.5" });
-  expect(changedFields({ notes: "late" }, { notes: "" }, ["notes"])).toEqual({ notes: "" });
+test("changedFields compares numbers as numbers and other fields as text", () => {
+  const amount = { key: "amount", type: "number" }; const notes = { key: "notes" }; const vendor = { key: "vendor" };
+  expect(changedFields({ amount: 25, notes: null }, { amount: "25", notes: "" }, [amount, notes])).toEqual({});
+  expect(changedFields({ amount: "25" }, { amount: "25.0" }, [amount])).toEqual({});
+  expect(changedFields({ amount: 25 }, { amount: "25.5" }, [amount])).toEqual({ amount: 25.5 });
+  expect(changedFields({ amount: "abc" }, { amount: "30" }, [amount])).toEqual({ amount: 30 });   // a stored unreadable amount can be fixed
+  expect(changedFields({ notes: "late" }, { notes: "" }, [notes])).toEqual({ notes: "" });
+  expect(changedFields({ vendor: "25" }, { vendor: "25.0" }, [vendor])).toEqual({ vendor: "25.0" });
 });

@@ -51,6 +51,16 @@ def _changed(before: Dict[str, Any], after: Dict[str, Any]) -> list:
     return sorted(k for k in set(before) | set(after) if before.get(k) != after.get(k))
 
 
+def _readable_amount(value: Any) -> bool:
+    """A finite number, or text that reads as one. "$30", "30,00", a boolean or a blank is not."""
+    if value is None or isinstance(value, bool):
+        return False
+    try:
+        return Decimal(str(value)).is_finite()
+    except (ValueError, ArithmeticError):   # InvalidOperation is an ArithmeticError
+        return False
+
+
 def carries_state(record: Dict[str, Any]) -> bool:
     """True once an expense has an original, corrections or a review status."""
     return any(key in record for key in ("original", "corrections", "review_status"))
@@ -68,6 +78,9 @@ def correction_fields(existing: Dict[str, Any], data: Dict[str, Any], user: Dict
     changed = _changed(previous, data)
     if not changed:
         return {}
+    if "amount" in changed and not _readable_amount(data.get("amount")):
+        # A corrected amount the reports cannot read would hold every total and the accounting export.
+        raise HTTPException(422, "Amount must be a number.")
     why = (reason or "").strip()
     if not why:
         raise HTTPException(422, "Say why this expense is being corrected.")
